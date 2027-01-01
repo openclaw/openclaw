@@ -767,6 +767,62 @@ describe("runNodeDaemonInstall", () => {
     );
   });
 
+  it("keeps the saved absolute config in the pairing tip when the state .env selector is relative", async () => {
+    const stateDir = launcherDirs.make("openclaw-node-state-");
+    writeFileSync(path.join(stateDir, ".env"), "OPENCLAW_CONFIG_PATH=./node.json\n");
+    const serviceConfig = path.resolve("node.json");
+    vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+    const definition = {
+      programArguments: directLaunch,
+      environment: {
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_CONFIG_PATH: serviceConfig,
+        OPENCLAW_WRAPPER: path.join(realpathSync(stateDir), "wrapper"),
+      },
+    };
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      ...definition,
+      managedDefinition: definition,
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(mocks.service.install).not.toHaveBeenCalled();
+    const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join(
+      "\n",
+    );
+    expect(output).toContain(`OPENCLAW_CONFIG_PATH=${quoteCliArg(serviceConfig)} set`);
+  });
+
+  it("names the exact verified file in the pairing tip when the working directory is missing", async () => {
+    const stateDir = launcherDirs.make("openclaw-node-state-");
+    const workingDirectory = path.join(launcherDirs.make("openclaw-node-working-"), "mnt");
+    vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+    const definition = {
+      programArguments: directLaunch,
+      environment: {
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_CONFIG_PATH: "../node.json",
+      },
+      workingDirectory,
+    };
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      ...definition,
+      managedDefinition: definition,
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(mocks.service.install).not.toHaveBeenCalled();
+    const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join(
+      "\n",
+    );
+    expect(output).toContain(
+      `if it is not ${path.resolve(workingDirectory, "../node.json")}, restore access to the configured working directory ${workingDirectory} before retrying`,
+    );
+    expect(output).not.toContain("not under the configured working directory");
+  });
+
   it("names the service-only settings a fresh install would drop", async () => {
     vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
     mocks.service.isLoaded.mockResolvedValue(true);

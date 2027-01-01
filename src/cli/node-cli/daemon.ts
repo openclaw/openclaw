@@ -189,23 +189,32 @@ function formatNodeStateSelectors(
   env: Record<string, string | undefined>,
   stateDir: string,
   configPath: string | undefined,
-  defaultConfigPath = process.env.OPENCLAW_CONFIG_PATH?.trim()
-    ? undefined
-    : resolveConfigPath(
-        resolveStartupEnv({
-          ...(env.HOME ? { HOME: env.HOME } : {}),
-          ...(env.OPENCLAW_HOME ? { OPENCLAW_HOME: env.OPENCLAW_HOME } : {}),
-          OPENCLAW_STATE_DIR: stateDir,
-        }),
-        stateDir,
-      ),
+  defaultConfigPath?: string,
 ): string[] {
+  // A relative selector in the state .env resolves against the install
+  // shell's working directory, so matching it here does not prove the
+  // retry (or the wrapper) reads the same file: keep the absolute path.
+  const effectiveDefaultConfigPath =
+    defaultConfigPath ??
+    (process.env.OPENCLAW_CONFIG_PATH?.trim()
+      ? undefined
+      : (() => {
+          const startupEnv = resolveStartupEnv({
+            ...(env.HOME ? { HOME: env.HOME } : {}),
+            ...(env.OPENCLAW_HOME ? { OPENCLAW_HOME: env.OPENCLAW_HOME } : {}),
+            OPENCLAW_STATE_DIR: stateDir,
+          });
+          return relativeConfigPath(startupEnv)
+            ? undefined
+            : resolveConfigPath(startupEnv, stateDir);
+        })());
   return [
     ...(env.OPENCLAW_HOME ? [`OPENCLAW_HOME=${quoteCliArg(env.OPENCLAW_HOME)}`] : []),
     ...(env.OPENCLAW_STATE_DIR ? [`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)}`] : []),
     ...(configPath &&
-    (!defaultConfigPath ||
-      normalizePathForComparison(configPath) !== normalizePathForComparison(defaultConfigPath))
+    (!effectiveDefaultConfigPath ||
+      normalizePathForComparison(configPath) !==
+        normalizePathForComparison(effectiveDefaultConfigPath))
       ? [`OPENCLAW_CONFIG_PATH=${quoteCliArg(configPath)}`]
       : []),
   ];
@@ -609,7 +618,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             ? [`To keep the current pairing, reinstall the node with ${keep.join(" and ")}.`]
             : []
           : [
-              `To keep the current pairing, first verify the config file the service reads${serviceConfig === null && existingManagedCommand.workingDirectory ? `; if it is not under the configured working directory ${existingManagedCommand.workingDirectory}, restore access to that directory before retrying, or the retry will refuse again` : ""}, then reinstall the node with ${[...keep, "OPENCLAW_CONFIG_PATH set to that verified absolute path"].join(" and ")}. Do not reinstall with the state settings alone, or the service's relative OPENCLAW_CONFIG_PATH would be dropped.`,
+              `To keep the current pairing, first verify the config file the service reads${serviceConfig === null && existingManagedCommand.workingDirectory ? `; if it is not ${path.resolve(existingManagedCommand.workingDirectory, relativeConfigPath(resolveStartupEnv(serviceEnv)) ?? ".")}, restore access to the configured working directory ${existingManagedCommand.workingDirectory} before retrying, or the retry will refuse again` : ""}, then reinstall the node with ${[...keep, "OPENCLAW_CONFIG_PATH set to that verified absolute path"].join(" and ")}. Do not reinstall with the state settings alone, or the service's relative OPENCLAW_CONFIG_PATH would be dropped.`,
             ]),
         `To use ${shellState} instead, pair a node from this shell if it has none. If the Gateway uses Cloudflare Access, set its variables in this shell. Then run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
       ],
@@ -789,7 +798,12 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const updateSelectors =
     process.platform === "win32"
       ? []
-      : formatNodeStateSelectors(environment, shellState, shellConfig, freshShellConfig);
+            : formatNodeStateSelectors(
+          environment,
+          shellState,
+          shellConfig,
+          relativeConfigPath(freshShellEnv) ? undefined : freshShellConfig,
+        );
   const updateCommand = formatCliCommand("openclaw node install --force", installEnv).replace(
     "openclaw",
     "npx -y openclaw@latest",
