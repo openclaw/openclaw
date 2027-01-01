@@ -973,24 +973,44 @@ export async function buildStatusReplyParts(
   const verbosityModel = preparedUsage.activeModel?.trim();
   let preparedTextVerbosity: ReturnType<typeof resolveOpenAITextVerbosity>;
   if (verbosityProvider === "openai" && verbosityModel) {
+    const lookupProvider = preparedUsage.contextLookupProvider?.trim();
+    const lookupModel = preparedUsage.contextLookupModel?.trim();
+    let activeProfileEntry: { id: string; nativeRuntime?: string } | undefined;
+    if (lookupProvider === verbosityProvider && lookupModel) {
+      if (catalog && catalogView) {
+        const entry = findModelInCatalog(catalog.entries, lookupProvider, lookupModel);
+        activeProfileEntry =
+          entry &&
+          catalogView.selectRuntimeEntry({
+            entry,
+            runtimeId: effectiveHarness ?? "openclaw",
+            allowApiFallback: false,
+          }).variants[0];
+      } else {
+        activeProfileEntry = findModelInCatalog(contextCatalog, lookupProvider, lookupModel);
+      }
+    }
+    const wireModelId = activeProfileEntry?.id;
     const profilePolicy = resolveProviderModelProfilePolicy({ provider: verbosityProvider });
     const profileContext = statusProfile?.modelProfile.resolved.context;
     const modelProfile =
       statusProfile &&
       profileContext?.providerId === verbosityProvider &&
       profileContext.canonicalModelId === verbosityModel &&
-      profileContext.runtime === profileRuntime
+      profileContext.runtime === profileRuntime &&
+      profileContext.wireModelId === wireModelId
         ? statusProfile.modelProfile
         : resolveBuiltInModelProfile(
             {
               providerId: verbosityProvider,
               canonicalModelId: verbosityModel,
+              wireModelId,
               runtime: profileRuntime,
               task: "chat",
             },
             effectiveHarness === "openclaw" ||
               (effectiveHarness !== undefined &&
-                initialActiveCatalogEntry?.nativeRuntime === effectiveHarness)
+                activeProfileEntry?.nativeRuntime === effectiveHarness)
               ? profileSelection
               : undefined,
             profilePolicy,

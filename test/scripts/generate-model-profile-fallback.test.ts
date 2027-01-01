@@ -13,6 +13,7 @@ import {
   generateModelProfileModules,
   type ProfileSource,
 } from "../../scripts/generate-model-profile-base.mjs";
+import { intersectProfileScopes } from "../../scripts/lib/model-profile-scope.mjs";
 import type { ProviderModelProfilePolicy } from "../../src/agents/model-profile.types.js";
 import type { StreamFn } from "../../src/agents/runtime/index.js";
 import { makeProviderModelFixture } from "../../src/agents/test-helpers/provider-model-fixture.js";
@@ -319,6 +320,19 @@ it("checks transport-only effort without installing a host binding", async () =>
   );
 });
 
+it.each([
+  [[], undefined],
+  [[undefined, undefined], undefined],
+  [
+    [["realtime", "chat"], undefined, ["chat", "realtime"]],
+    ["realtime", "chat"],
+  ],
+  [[["chat"], ["realtime"]], []],
+  [[undefined, [], ["chat"]], []],
+] as const)("intersects profile scopes %j", (layers, expected) => {
+  expect(intersectProfileScopes(layers)).toEqual(expected);
+});
+
 const familySource = "extensions/openai/model-profiles/layered-family.yml";
 const classSource = "extensions/openai/model-profiles/gpt-6-astra.yml";
 const familyProfileId = "openclaw/layered-family";
@@ -355,7 +369,7 @@ async function compileGeneratedModule(source: string) {
   return "data:text/javascript;base64," + Buffer.from(code).toString("base64");
 }
 
-it("serializes automatic and named class defaults for all catalog Astra Responses models", async () => {
+it("serializes catalog Astra profile defaults and reports the active wire in status", async () => {
   const { recipe } = putLayeredInventory();
   const [wireModelId, canonicalModelId] = openaiModels;
   const exactSource = "extensions/openai/model-profiles/astra-exact-demo.yml";
@@ -511,6 +525,90 @@ it("serializes automatic and named class defaults for all catalog Astra Response
         ]);
       }
     }
+
+    const { buildStatusText } = await import("../../src/status/status-text.js");
+    const { withOpenClawTestState } = await import("../../src/test-utils/openclaw-test-state.js");
+    const { createModelRuntimeChoiceOwnerFixture } =
+      await import("../../src/agents/model-runtime-choice.test-support.js");
+    const preparedCatalog = await import("../../src/agents/prepared-model-catalog.js");
+    const candidateProfiles = await import("../../src/agents/model-profile-selection.js");
+    const builtInProfiles = await import("../../src/agents/model-profiles/built-in.js");
+    const providerPolicySurface = await import("../../src/plugins/provider-policy-surface.js");
+    await withOpenClawTestState({ label: "status-layered-astra" }, async () => {
+      const logical = { provider: "openai", id: openaiModels[2], name: "Astra" };
+      const differentWire = { ...logical, id: "gpt-6.1-sol" };
+      const readProviderPolicy = providerPolicySurface.resolveDirectBundledProviderPolicySurface;
+      using directPolicy = vi.spyOn(
+        providerPolicySurface,
+        "resolveDirectBundledProviderPolicySurface",
+      );
+      directPolicy.mockImplementation((providerId) => {
+        const surface = readProviderPolicy(providerId);
+        return providerId === "openai"
+          ? {
+              ...surface,
+              normalizeModelCatalogId: (params) =>
+                params.modelId === differentWire.id
+                  ? logical.id
+                  : (surface?.normalizeModelCatalogId?.(params) ?? null),
+            }
+          : surface;
+      });
+      const cfg = {};
+      using catalogOwner = vi.spyOn(preparedCatalog, "getPreparedModelCatalogOwnerSnapshot");
+      using prepareProfile = vi.spyOn(candidateProfiles, "prepareCandidateModelProfile");
+      const renderStatus = (row: {
+        provider: string;
+        id: string;
+        name: string;
+        nativeRuntime?: string;
+      }) => {
+        catalogOwner.mockReturnValue(
+          createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+            modelCatalog: { entries: [logical], routeVariants: [row] },
+          }),
+        );
+        return buildStatusText({
+          cfg,
+          sessionKey: "agent:main:main",
+          statusChannel: "mobilechat",
+          provider: logical.provider,
+          model: logical.id,
+          resolvedHarness: "openclaw",
+          resolvedVerboseLevel: "off",
+          resolvedReasoningLevel: "off",
+          resolveDefaultThinkingLevel: async () => undefined,
+          defaultGroupActivation: () => "mention",
+          isGroup: false,
+          modelAuthOverride: "api-key",
+          activeModelAuthOverride: "api-key",
+          includeTranscriptUsage: false,
+          pluginHealthLineOverride: "Plugins: test",
+        });
+      };
+      const wrongRuntime = { ...logical, nativeRuntime: "codex" };
+      expect(await renderStatus(logical)).toContain("text low");
+      expect(await renderStatus(differentWire)).not.toContain("text low");
+      expect(await renderStatus(wrongRuntime)).not.toContain("text low");
+      expect(prepareProfile).not.toHaveBeenCalled();
+
+      const stale = candidateProfiles.prepareCandidateModelProfile({
+        provider: logical.provider,
+        modelId: logical.id,
+        wireModelId: logical.id,
+        runtime: "openclaw",
+        policy,
+      });
+      using reasoningProfile = vi
+        .spyOn(builtInProfiles, "hasBuiltInReasoningDefault")
+        .mockReturnValue(true);
+      prepareProfile.mockClear();
+      prepareProfile.mockReturnValue(stale);
+      expect(await renderStatus(differentWire)).not.toContain("text low");
+      expect(await renderStatus(wrongRuntime)).not.toContain("text low");
+      expect(prepareProfile).toHaveBeenCalledTimes(2);
+      expect(reasoningProfile).toHaveBeenCalledWith("openai", "embedded");
+    });
 
     const crossRoute = { ...context, canonicalModelId, wireModelId };
     const exactWinner = resolveBuiltInModelProfile(crossRoute, undefined, policy).resolved;

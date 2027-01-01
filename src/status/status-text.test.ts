@@ -484,6 +484,44 @@ describe("prepared status", () => {
     }
   });
 
+  it("defers named native verbosity when transcript usage changes to a route without a native row", async () => {
+    const provider = "openai";
+    const model = "gpt-6.3-astra";
+    const transcriptModel = "gpt-6.2-astra";
+    const usage = vi
+      .spyOn(transcriptUsage, "readRecentSessionUsageFromTranscriptAsync")
+      .mockResolvedValue({
+        modelProvider: provider,
+        model: transcriptModel,
+        inputTokens: 10,
+        outputTokens: 2,
+      });
+    const resolveProfile = vi.spyOn(builtInProfiles, "resolveBuiltInModelProfile");
+    await prepared({
+      cfg: { agents: { defaults: { modelProfile: "openclaw/base" } } },
+      provider,
+      model,
+      resolvedHarness: "codex",
+      sessionEntry: entry(),
+      includeTranscriptUsage: true,
+      thinkingCatalog: [
+        { provider, id: model, nativeRuntime: "codex" },
+        { provider, id: transcriptModel, nativeRuntime: "openclaw" },
+      ],
+    });
+    expect(usage).toHaveBeenCalledOnce();
+    expect(resolveProfile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: provider,
+        canonicalModelId: transcriptModel,
+        runtime: "codex",
+        wireModelId: undefined,
+      }),
+      undefined,
+      expect.anything(),
+    );
+  });
+
   it.each([
     [undefined, "text low"],
     [{ textVerbosity: "high" }, "text high"],
