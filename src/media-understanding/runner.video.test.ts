@@ -1,5 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
+import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { resolveApiKeyForProviderCore } from "../agents/model-auth.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
@@ -16,14 +18,6 @@ type RunParams = Parameters<typeof runCapability>[0];
 
 vi.mock("../media/channel-inbound-roots.js", () => ({
   resolveChannelInboundAttachmentRoots: () => undefined,
-}));
-
-vi.mock("../agents/api-key-rotation.js", () => ({
-  collectProviderApiKeysForExecution: ({ primaryApiKey }: { primaryApiKey?: string }) => [
-    primaryApiKey ?? "test-key",
-  ],
-  executeWithApiKeyRotation: async <T>({ execute }: { execute: (apiKey: string) => Promise<T> }) =>
-    execute("test-key"),
 }));
 
 vi.mock("../plugins/capability-provider-runtime.js", async () => {
@@ -90,6 +84,63 @@ async function runNativeVideo(ctx: RunParams["ctx"]) {
 }
 
 describe("runCapability video", () => {
+  it.each([
+    [undefined, "unrelated", "primary"],
+    [" gemini-2.5-flash ", "unrelated", "primary"],
+    [undefined, "matching", "backup"],
+    [" gemini-2.5-flash ", "matching", "backup"],
+    [undefined, "billing", "backup"],
+  ] as const)(
+    "selects the video account for model %s and %s limit",
+    async (model, limit, expected) => {
+      const realAuth =
+        await vi.importActual<typeof import("../agents/model-auth.js")>("../agents/model-auth.js");
+      const videoModel = model?.trim() ?? "gemini-3-flash-preview";
+      const until = Date.now() + 60_000;
+      const store: AuthProfileStore = {
+        version: 1,
+        profiles: {
+          "google:primary": { type: "api_key", provider: "google", key: "primary" },
+          "google:backup": { type: "api_key", provider: "google", key: "backup" },
+        },
+        usageStats: {
+          "google:primary":
+            limit === "billing"
+              ? { disabledReason: "billing", disabledUntil: until }
+              : {
+                  cooldownReason: "rate_limit",
+                  cooldownModel: limit === "matching" ? videoModel : "gemini-2.5-pro",
+                  cooldownUntil: until,
+                },
+        },
+      };
+      const describeVideo = vi.fn(async () => ({ text: "A red video." }));
+      await vi.mocked(resolveApiKeyForProviderCore).withImplementation(
+        (params) => realAuth.resolveApiKeyForProviderCore({ ...params, store }),
+        async () => {
+          const result = await runVideo(
+            {
+              id: "google",
+              capabilities: ["video"],
+              defaultModels: { video: "gemini-3-flash-preview" },
+              describeVideo,
+            },
+            {
+              auth: { order: { google: ["google:primary", "google:backup"] } },
+              tools: {
+                media: { models: [{ provider: "google", model }], video: { enabled: true } },
+              },
+            },
+          );
+          expect(result.outputs[0]?.text).toBe("A red video.");
+          expect(describeVideo).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ apiKey: expected, model: videoModel }),
+          );
+        },
+      );
+    },
+  );
+
   it.each<[string, OpenClawConfig, string, ModelProviderConfig["api"]?]>([
     ["configured video", nativeVideoConfig(), handoff],
     ["text-only model", nativeVideoConfig(["text"]), "no-model"],

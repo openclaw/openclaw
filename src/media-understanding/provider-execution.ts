@@ -293,6 +293,7 @@ export async function isMediaModelEntryAvailable(params: {
 export async function resolveProviderExecutionAuth(params: {
   configuredModelIndex?: number;
   resolveModelBearerToken?: ResolveModelBearerToken;
+  modelId?: string;
   capability: MediaUnderstandingCapability;
   cfg: OpenClawConfig;
   entry: MediaUnderstandingModelConfig;
@@ -327,6 +328,7 @@ export async function resolveProviderExecutionAuth(params: {
     const auth = await resolveApiKeyForProviderCore({
       provider: params.providerId,
       capability: params.capability,
+      modelId: params.modelId,
       cfg: params.cfg,
       profileId: params.entry.profile,
       preferredProfile: params.entry.preferredProfile,
