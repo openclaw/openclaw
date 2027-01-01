@@ -47,6 +47,7 @@ have independent budgets so that stopping the attempt does not abandon remote wo
 | `cancellation`    |  30,000 | Native cancellation request and wait for idle                                                                                                             |
 | `settlement`      |  30,000 | Attempt settlement, including final reconciliation and transcript drain                                                                                   |
 | `drain`           |  95,000 | Wait for an active run to drain on reset, deletion or harness shutdown                                                                                    |
+| `prior-history`   |  30,000 | Read earlier turns and their items when resuming a session. If the read times out, the current turn continues.                                            |
 | `usage-read`      |   5,000 | Wait for settled turns to report usage                                                                                                                    |
 | `isolated-create` |  60,000 | Isolated session creation within the overall completion deadline                                                                                          |
 | `isolated-delete` |  30,000 | Deletion of a settled isolated session                                                                                                                    |

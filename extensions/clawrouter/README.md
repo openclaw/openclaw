@@ -70,6 +70,9 @@ positive milliseconds; an explicit timeout on a request takes precedence.
 | `plugin.clawrouter.pool-status`                 |        10000 | Pool status request and response-body idle timeout                                    |
 | `plugin.clawrouter.web-search`                  |        30000 | Search including catalog lookup, unless `tools.web.search.timeoutSeconds` is set      |
 
+Quick start uses `models.providers.clawrouter.timeoutSeconds` for the model
+list after key confirmation. Without that setting, it waits up to five seconds.
+
 When another operation needs the capability catalog, its lookup cannot outlive
 the remaining operation budget. A longer operation timeout does not by itself
 extend the discovery timeout.

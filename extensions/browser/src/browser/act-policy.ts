@@ -56,12 +56,18 @@ export function resolveBrowserHookRequestTimeoutMs(
   path: BrowserHookPath,
   timeoutMs?: number,
 ): number {
-  const operationMs =
-    clampPositiveTimerTimeoutMs(timeoutMs) ??
-    (path === "/download" || path === "/wait/download"
-      ? resolveTimeoutMs("plugin.browser.download", DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS)
-      : DEFAULT_BROWSER_HOOK_TIMEOUT_MS);
-  return resolveBrowserOperationRequestTimeoutMs(operationMs);
+  const download = path === "/download" || path === "/wait/download";
+  const defaultTimeoutMs = download
+    ? resolveTimeoutMs("plugin.browser.download", DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS)
+    : DEFAULT_BROWSER_HOOK_TIMEOUT_MS;
+  const requestedMs = clampPositiveTimerTimeoutMs(timeoutMs) ?? defaultTimeoutMs;
+  const playwrightMs = resolveActPhaseTimeoutMs("wait", {
+    timeoutMs: requestedMs,
+    defaultTimeoutMs,
+  });
+  return resolveBrowserOperationRequestTimeoutMs(
+    download ? playwrightMs : Math.max(requestedMs, playwrightMs),
+  );
 }
 
 export function resolveBrowserNavigationTimeoutMs(

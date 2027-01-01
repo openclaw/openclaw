@@ -76,10 +76,16 @@ export function createAgentsApiSessionHistory(options: {
       readSignal.throwIfAborted();
     }
   };
-  const reconcilePriorHistory = async (readClient: AgentsApiClient, readSignal: AbortSignal) => {
+  const reconcilePriorHistory = async (readClient: AgentsApiClient, signal: AbortSignal) => {
     if (!options.getBaselineTurnId() || !options.callbacks.onReconcileHistory) {
       return;
     }
+    const readSignal = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(
+        resolveTimeoutMs("plugin.agentsapi.prior-history", 30_000, options.config),
+      ),
+    ]);
     const turns = await readClient.turns(sessionId, readSignal);
     readSignal.throwIfAborted();
     const baselineIndex = turns.findIndex((turn) => turn.id === options.getBaselineTurnId());

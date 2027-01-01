@@ -30,7 +30,7 @@ let savedItems: AgentsApiItem[];
 let savedSession: AgentSession;
 let inputTypes: string[];
 let post: (type: string, request: GuardedRequest) => Response | Promise<Response>;
-let read: (url: string) => Response | Promise<Response>;
+let read: (url: string, signal?: AbortSignal) => Response | Promise<Response>;
 
 beforeEach(() => {
   fetchWithSsrFGuardMock.mockReset();
@@ -56,7 +56,7 @@ beforeEach(() => {
     } else if (new Headers(request.init?.headers).get("accept") === "text/event-stream") {
       response = stream.response(request.signal);
     } else {
-      response = await read(request.url);
+      response = await read(request.url, request.signal);
     }
     return { response, finalUrl: request.url, release: async () => {} };
   });
@@ -351,14 +351,104 @@ describe("Agents API native session receipts", () => {
     },
   );
 
-  it.each(["release", "abort"])(
-    "orders terminal reconciliation after pending prior history on stream failure (%s)",
-    async (action) => {
+  it.each([
+    { configured: undefined, expected: 30_000 },
+    { configured: 0, expected: 30_000 },
+    { configured: 250, expected: 250 },
+    { configured: 75_000, expected: 75_000 },
+    { configured: 75_000, expected: 75_000, cancel: true },
+  ])(
+    "bounds prior history at $expected ms without replay (configured=$configured, cancel=$cancel)",
+    async ({ configured, expected, cancel }) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        const deadline = new AbortController();
+        setTimeout(() => deadline.abort(), ms);
+        return deadline.signal;
+      });
+      const prior = createTurn({ id: "previous" });
+      savedTurns = [prior];
+      const waiting = deferred<AbortSignal>();
+      read = (url, signal) => {
+        const { pathname, searchParams } = new URL(url);
+        if (
+          pathname.endsWith("/turns") &&
+          searchParams.get("order") === "asc" &&
+          !searchParams.has("after")
+        ) {
+          if (!signal) {
+            throw new Error("Expected a cancellable history request");
+          }
+          waiting.resolve(signal);
+          return new Promise<never>((_, reject) => {
+            signal.addEventListener("abort", () => reject(new Error("History read stopped")), {
+              once: true,
+            });
+          });
+        }
+        return savedStateResponse(url);
+      };
+      const onPriorHistoryError = vi.fn();
+      const { session, result } = startSession(
+        createSession({
+          config:
+            configured === undefined
+              ? {}
+              : { timeouts: { "plugin.agentsapi.prior-history": configured } },
+          onReconcileHistory: async () => {},
+          onPriorHistoryError,
+        }),
+      );
+      try {
+        const [signal] = await Promise.all([waiting.promise, submitted.promise]);
+        completeSavedState();
+        savedTurns.unshift(prior);
+        await vi.advanceTimersByTimeAsync(cancel ? 1 : expected - 1);
+        expect(signal.aborted).toBe(false);
+        if (cancel) {
+          const reason = new Error("Stop the attempt");
+          controller.abort(reason);
+          await expect(result).rejects.toBe(reason);
+          await session.close();
+          expect(onPriorHistoryError).not.toHaveBeenCalled();
+          expect(inputTypes).toEqual(["agent.session.input.message", "agent.session.input.cancel"]);
+        } else {
+          await vi.advanceTimersByTimeAsync(1);
+          expect(signal.aborted).toBe(true);
+          await stream.send({ type: "agent.session.idle" });
+          await expect(result).resolves.toMatchObject({ turn: { id: "turn-fixture" } });
+          expect(onPriorHistoryError).toHaveBeenCalledOnce();
+          expect(inputTypes).toEqual(["agent.session.input.message"]);
+        }
+        expect(signal.aborted).toBe(true);
+      } finally {
+        timeout.mockRestore();
+        await abortSession(session, result);
+      }
+    },
+  );
+
+  it.each(
+    ["release", "abort"].flatMap((action) => [false, true].map((delayed) => ({ action, delayed }))),
+  )(
+    "orders terminal reconciliation after pending prior history on stream failure ($action, delayed receipt: $delayed)",
+    async ({ action, delayed }) => {
       const prior = createTurn({ id: "previous" });
       savedTurns = [prior];
       const reading = deferred<void>();
       const release = deferred<void>();
       const projected: string[] = [];
+      const posted = deferred<void>();
+      const receipt = deferred<Response>();
+      if (delayed) {
+        post = (type) => {
+          if (type === "agent.session.input.message") {
+            posted.resolve();
+            return receipt.promise;
+          }
+          return Response.json({});
+        };
+      }
       const { session, result } = startSession(
         createSession({
           onReconcileHistory: async (entries) => {
@@ -373,12 +463,22 @@ describe("Agents API native session receipts", () => {
       );
       const cleanup = new AbortController();
       try {
-        await Promise.all([reading.promise, submitted.promise]);
+        await Promise.all([reading.promise, delayed ? posted.promise : submitted.promise]);
         completeSavedState();
         savedTurns.unshift(prior);
-        void stream.send({ type: "agent.session.turn.completed", turn: prior, turn_id: "other" });
-        await expect(result).rejects.toThrow("different turn identities");
-        await session.close();
+        if (delayed) {
+          void stream.send({ type: "agent.session.in_progress", session_id: "other" });
+          await expect(result).rejects.toThrow("outside the requested session");
+        } else {
+          void stream.send({ type: "agent.session.turn.completed", turn: prior, turn_id: "other" });
+          await expect(result).rejects.toThrow("different turn identities");
+        }
+        const closing = session.close();
+        if (delayed) {
+          expect(inputTypes).toEqual(["agent.session.input.message"]);
+          receipt.resolve(Response.json({}));
+        }
+        await closing;
         expect(inputTypes).toEqual(["agent.session.input.message", "agent.session.input.cancel"]);
         const reconciled = session.reconcileAfterClose(cleanup.signal);
         await new Promise<void>((resolve) => {
@@ -394,6 +494,7 @@ describe("Agents API native session receipts", () => {
           expect(projected).toEqual([prior.id, "turn-fixture"]);
         }
       } finally {
+        receipt.resolve(Response.json({}));
         release.resolve();
         await abortSession(session, result);
       }

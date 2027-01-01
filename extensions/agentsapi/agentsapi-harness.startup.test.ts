@@ -163,9 +163,13 @@ it.each([
   },
 );
 
-it.each(["session", "current turn", "prior turn only"])(
-  "counts only admitted progress while earlier history is pending: %s",
-  async (progress) => {
+it.each(
+  ["session", "current turn", "prior turn only"].flatMap((progress) =>
+    [false, true].map((delayed) => ({ progress, delayed })),
+  ),
+)(
+  "counts only admitted progress while earlier history is pending: $progress (delayed receipt: $delayed)",
+  async ({ progress, delayed }) => {
     await withPersistenceFixture("session-fixture", async (fixture) => {
       await fixture.run();
       const binding = await fixture.openStore().lookup(fixture.params.sessionId);
@@ -211,7 +215,13 @@ it.each(["session", "current turn", "prior turn only"])(
           content: [{ type: "output_text", text: "Completed" }],
         },
       ]);
-      fixture.message.mockImplementation(async () => sent.resolve());
+      const receipt = createDeferred<void>();
+      fixture.message.mockImplementation(async () => {
+        sent.resolve();
+        if (delayed) {
+          await receipt.promise;
+        }
+      });
       vi.spyOn(client, "subscribe").mockImplementation(async (_id, signal) =>
         (async function* () {
           await sent.promise;
@@ -242,7 +252,12 @@ it.each(["session", "current turn", "prior turn only"])(
         await vi.advanceTimersByTimeAsync(1);
         const stalled = progress === "prior turn only";
         expect(signal.aborted).toBe(stalled);
-        await vi.advanceTimersByTimeAsync(5_000);
+        await vi.advanceTimersByTimeAsync(2_000);
+        if (delayed) {
+          expect(cancel).not.toHaveBeenCalled();
+        }
+        receipt.resolve();
+        await vi.advanceTimersByTimeAsync(3_000);
         expect(onRunProgress).not.toHaveBeenCalled();
         history.resolve();
         const outcome = await result;
@@ -259,6 +274,7 @@ it.each(["session", "current turn", "prior turn only"])(
         expect(fixture.create).toHaveBeenCalledOnce();
         expect(await fixture.openStore().lookup(fixture.params.sessionId)).toEqual(binding);
       } finally {
+        receipt.resolve();
         history.resolve();
         await result;
       }

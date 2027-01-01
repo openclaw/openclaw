@@ -155,13 +155,22 @@ describe("pw-tools-core", () => {
   });
 
   it.each([
-    [undefined, 120_000],
-    [3_000, 3_000],
+    [undefined, undefined, undefined, 120_000],
+    [3_000, undefined, undefined, 3_000],
+    [1_000, 90_000, undefined, 90_000],
+    [1_000, 90_000, 10_000, 10_000],
   ] as const)(
-    "keeps a chooser armed for the upload limit %s despite a short download limit",
-    async (timeoutMs, expected) => {
+    "keeps a chooser armed for the upload limit %s with floor %s and maximum %s",
+    async (timeoutMs, minMs, maxMs, expected) => {
       vi.useFakeTimers();
-      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.download": 1_000 }));
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.browser.download": 1_000,
+          "plugin.browser.interaction.min": minMs,
+          "plugin.browser.wait.max": maxMs,
+        }),
+      );
       const { currentPage, waitForEvent, listenerCount } = fileChooserPage();
       harness.setPwToolsCoreCurrentPage(currentPage);
       await mod.armFileUploadViaPlaywright({ ...target, timeoutMs });

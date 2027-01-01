@@ -431,10 +431,13 @@ export default defineSingleProviderPluginEntry({
           const progress = ctx.prompter.progress(
             "Loading models available to your ClawRouter key…",
           );
+          const provider = ctx.config.models?.providers?.[PROVIDER_ID];
           const catalog = await buildClawRouterProviderConfig({
             apiKey,
             discoveryApiKey: apiKey,
-            baseUrl: configuredBaseUrl(ctx.config),
+            baseUrl: provider?.baseUrl,
+            timeoutMs:
+              provider?.timeoutSeconds === undefined ? undefined : provider.timeoutSeconds * 1_000,
             signal: ctx.signal,
           })
             .catch(() => undefined)

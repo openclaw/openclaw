@@ -72,7 +72,9 @@ browser node must also allow enough time for the download (`plugin.browser.downl
 The download setting applies only to downloads. Playwright uploads, file choosers
 and dialogs default to 120 seconds. Set `timeoutMs` (CLI `--timeout-ms`) for an individual
 operation. For example, a 90-second upload gets 95 seconds to return the result
-by default, including on a paired node.
+by default, including on a paired node. For Playwright downloads and uploads,
+`plugin.browser.wait.max` caps the operation even if `plugin.browser.interaction.min`
+is higher. The local request adds transport time after applying those limits.
 
 ## Choose where the browser runs
 

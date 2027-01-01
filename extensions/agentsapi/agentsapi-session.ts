@@ -307,9 +307,26 @@ export function createAgentsApiSession(options: {
         sessionId,
         AbortSignal.any([signal, streamController.signal]),
       );
+      let beforeSubmission: AgentsApiEvent | undefined;
       let nextEvent = events.next();
-      void nextEvent.catch(() => {});
-      const bufferedEvents: AgentsApiEvent[] = [];
+      void nextEvent.then(
+        (chunk) => {
+          if (!submitted && !chunk.done) {
+            beforeSubmission = chunk.value;
+          }
+        },
+        () => {},
+      );
+      let onFirstEvent = options.onFirstEvent;
+      const markFirstEvent = () => {
+        assertCurrent();
+        onFirstEvent?.();
+        onFirstEvent = undefined;
+      };
+      const bufferedEvents: Array<{
+        event: AgentsApiEvent;
+        admission?: ReturnType<typeof admitEvent>;
+      }> = [];
       let missedEvents = Boolean(options.initialInputSubmitted) || joinsRunningTurn;
       const reconnectEvents = async () => {
         reconciliationPending = true;
@@ -373,7 +390,24 @@ export function createAgentsApiSession(options: {
             await reconnectEvents();
             continue;
           }
-          bufferedEvents.push(chunk.value);
+          const event = chunk.value;
+          const admission =
+            submitted && event !== beforeSubmission && onFirstEvent
+              ? admitEvent(event, true)
+              : undefined;
+          bufferedEvents.push({ event, admission });
+          if (admission) {
+            const beforeReceipt = await Promise.race([
+              admittedSubmission.then(
+                () => false,
+                () => false,
+              ),
+              admission.then(Boolean, () => false),
+            ]);
+            if (beforeReceipt) {
+              markFirstEvent();
+            }
+          }
           nextEvent = events.next();
           void nextEvent.catch(() => {});
         }
@@ -414,7 +448,7 @@ export function createAgentsApiSession(options: {
           assertCurrent();
         }
       };
-      const admitEvent = async (event: AgentsApiEvent) => {
+      const admitEvent = async (event: AgentsApiEvent, pendingReceipt: boolean) => {
         if (event.item && event.item_id && event.item.id !== event.item_id) {
           throw new Error("Agents API event contains different item identities");
         }
@@ -439,7 +473,9 @@ export function createAgentsApiSession(options: {
             const snapshot = await history.readSavedState(client, signal);
             assertCurrent();
             if (!itemTurnIds.has(itemId)) {
-              excludedItemIds.add(itemId);
+              if (!pendingReceipt) {
+                excludedItemIds.add(itemId);
+              }
               return false;
             }
             return snapshot;
@@ -459,9 +495,11 @@ export function createAgentsApiSession(options: {
           await readAdmittedTurns(client, signal);
           assertCurrent();
           if (!coordinatorTurnIds.has(turnId)) {
-            excludedTurnIds.add(turnId);
-            if (itemId) {
-              excludedItemIds.add(itemId);
+            if (!pendingReceipt) {
+              excludedTurnIds.add(turnId);
+              if (itemId) {
+                excludedItemIds.add(itemId);
+              }
             }
             return false;
           }
@@ -475,21 +513,15 @@ export function createAgentsApiSession(options: {
         await persistInput();
         assertCurrent();
         signal.throwIfAborted();
-        const priorHistory = history.reconcilePriorHistory(
-          client,
-          AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
-        );
-        void priorHistory.catch(() => {});
-        if (!options.initialInputSubmitted) {
-          await awaitReceipt(submit(prompt));
-        }
-        onSubmitted();
-        pendingHistory = priorHistory.catch((error: unknown) => {
+        pendingHistory = history.reconcilePriorHistory(client, signal).catch((error: unknown) => {
           if (!signal.aborted) {
             options.onPriorHistoryError?.(error);
           }
         });
-        let onFirstEvent = options.onFirstEvent;
+        if (!options.initialInputSubmitted) {
+          await awaitReceipt(submit(prompt));
+        }
+        onSubmitted();
         assertCurrent();
         while (true) {
           if (settled) {
@@ -501,12 +533,10 @@ export function createAgentsApiSession(options: {
             continue;
           }
           let chunk: IteratorResult<AgentsApiEvent> | undefined;
-          let consumedBufferedEvent = false;
+          const buffered = bufferedEvents.shift();
           try {
-            const buffered = bufferedEvents.shift();
             if (buffered) {
-              consumedBufferedEvent = true;
-              chunk = { done: false, value: buffered };
+              chunk = { done: false, value: buffered.event };
             } else if (pendingHistory) {
               const next = await Promise.race([pendingHistory, nextEvent]);
               if (!next) {
@@ -533,25 +563,24 @@ export function createAgentsApiSession(options: {
             continue;
           }
           const event = chunk.value;
-          if (!consumedBufferedEvent) {
+          if (!buffered) {
             nextEvent = events.next();
             void nextEvent.catch(() => {});
           }
           assertCurrent();
-          const admission = await admitEvent(event);
+          const admission =
+            (buffered?.admission && (await buffered.admission)) || (await admitEvent(event, false));
           if (!admission) {
             continue;
           }
-          assertCurrent();
-          onFirstEvent?.();
-          onFirstEvent = undefined;
+          markFirstEvent();
           if (pendingHistory) {
             await pendingHistory;
             pendingHistory = undefined;
             signal.throwIfAborted();
             assertCurrent();
             if (missedEvents) {
-              bufferedEvents.unshift(event);
+              bufferedEvents.unshift({ event });
               continue;
             }
           }

@@ -7,7 +7,11 @@ const clientFetchMocks = vi.hoisted(() => ({
 
 vi.mock("./client-fetch.js", () => clientFetchMocks);
 
-import { browserArmDialog, browserArmFileChooser } from "./client-actions.js";
+import {
+  browserArmDialog,
+  browserArmFileChooser,
+  browserWaitForDownload,
+} from "./client-actions.js";
 
 describe("browser hook client actions", () => {
   beforeEach(() => vi.clearAllMocks());
@@ -33,6 +37,31 @@ describe("browser hook client actions", () => {
       timeoutMs: 30_000,
     });
   });
+
+  it.each([
+    [undefined, 1_000, 95_000, 95_000],
+    [10_000, 1_000, 15_000, 15_000],
+    [10_000, 45_000, 15_000, 50_000],
+  ] as const)(
+    "covers bounded downloads and either upload driver with wait max %s and request %i",
+    async (maxMs, timeoutMs, downloadRequestMs, uploadRequestMs) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.browser.interaction.min": 90_000,
+          "plugin.browser.wait.max": maxMs,
+        }),
+      );
+      await browserWaitForDownload(undefined, { timeoutMs });
+      expect(lastFetchCall(clientFetchMocks.fetchBrowserJson.mock.calls).options.timeoutMs).toBe(
+        downloadRequestMs,
+      );
+      await browserArmFileChooser(undefined, { paths: ["report.pdf"], ref: "e12", timeoutMs });
+      const { options } = lastFetchCall(clientFetchMocks.fetchBrowserJson.mock.calls);
+      expect(options.timeoutMs).toBe(uploadRequestMs);
+      expect(JSON.parse(options.body ?? "{}").timeoutMs).toBe(timeoutMs);
+    },
+  );
 
   it.each([{}, { inputRef: "e12" }, { element: "input[type=file]" }, { ref: "e12" }])(
     "keeps the advertised chooser allowance independent of downloads: %j",
