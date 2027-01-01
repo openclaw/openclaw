@@ -361,12 +361,16 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
           rateLimit,
           nodes: variables.ids.map((id) => {
             const body = [...state.values()].find((item) => item.pr.node_id === id);
-            const edits = body?.bodyEditedAt
-              ? [{ id: `edit-${id}`, editedAt: body.bodyEditedAt, editor: author }]
+            const review = [...state.values()]
+              .flatMap((item) => item.reviews)
+              .find((item) => item.id === id);
+            const lastEditedAt = body?.bodyEditedAt ?? review?.lastEditedAt ?? null;
+            const edits = lastEditedAt
+              ? [{ id: `edit-${id}`, editedAt: lastEditedAt, editor: author }]
               : [];
             return {
               id,
-              lastEditedAt: body?.bodyEditedAt ?? null,
+              lastEditedAt,
               userContentEdits: {
                 totalCount: edits.length,
                 nodes: edits,
@@ -902,7 +906,7 @@ describe("protected contributor capacity", () => {
   });
 
   it("reconciles edits to previously reviewed comment evidence but permits new discussion", async () => {
-    for (const comments of ["comments", "reviewComments"]) {
+    for (const comments of ["comments", "reviewComments", "reviews"]) {
       const h = harness(inventory(21, 1));
       const s = h.state.get(1);
       const comment = {
@@ -913,12 +917,27 @@ describe("protected contributor capacity", () => {
         created_at: "2026-12-21T00:00:00Z",
         updated_at: "2026-12-22T00:00:00Z",
       };
-      s[comments].push(comment);
+      const evidence =
+        comments === "reviews"
+          ? {
+              id: "proof-review",
+              databaseId: 901,
+              author: { __typename: "User", ...author },
+              state: "COMMENTED",
+              commit: { oid: s.pr.head.sha },
+              submittedAt: comment.created_at,
+              lastEditedAt: comment.updated_at,
+            }
+          : comment;
+      s[comments].push(evidence);
       assert.equal((await h.read()).status, "admit");
-      comment.created_at = "2026-12-19T00:00:00Z";
+      evidence[comments === "reviews" ? "submittedAt" : "created_at"] = "2026-12-19T00:00:00Z";
       assert.equal((await h.read()).status, "reconcile");
       await h.run();
       assert.deepEqual(closed(h), []);
+      s.comments[0].updated_at = "2026-12-23T00:00:00Z";
+      s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20", "2026-12-23");
+      assert.equal((await h.read()).status, "admit");
     }
   });
 
@@ -1618,6 +1637,42 @@ describe("protected contributor capacity", () => {
       assert.deepEqual(closed(h), []);
     });
   }
+  it("does not use unbound third-party checks to decide quota readiness", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
+    h.github.request = async () => ({
+      data: [
+        {
+          type: "required_status_checks",
+          parameters: {
+            strict_required_status_checks_policy: false,
+            required_status_checks: [{ context: "external", integration_id: 999 }],
+          },
+        },
+      ],
+    });
+    const check = {
+      ...structuredClone(s.runs[0]),
+      name: "external",
+      id: 900,
+      app: { slug: "external-checks", id: 999 },
+      check_suite: { id: 900 },
+      pull_requests: [],
+      started_at: "2026-12-20T00:00:00Z",
+    };
+    s.runs.push(check);
+    for (const conclusion of ["failure", "success"]) {
+      check.conclusion = conclusion;
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+    }
+    check.pull_requests = structuredClone(s.workflowRuns[0].pull_requests);
+    assert.equal((await h.read()).status, "admit");
+    check.conclusion = "failure";
+    assert.equal((await h.read()).status, "restrict");
+  });
+
   it("attributes empty fork-check associations through their verified workflow suite", async () => {
     const h = harness(inventory(21, 1));
     const s = h.state.get(1);

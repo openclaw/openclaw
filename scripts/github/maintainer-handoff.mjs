@@ -300,6 +300,13 @@ export function quotaReadiness(snapshot, now = Date.now()) {
         time(comment.created_at) <= marker.at &&
         time(comment.updated_at) > marker.at &&
         comment.created_at !== comment.updated_at,
+    ) ||
+    snapshot.reviews.some(
+      (review) =>
+        review.state !== "PENDING" &&
+        review.lastEditedAt != null &&
+        (!time(review.submittedAt) || time(review.submittedAt) <= marker.at) &&
+        (!time(review.lastEditedAt) || time(review.lastEditedAt) > marker.at),
     )
   ) {
     return { state: "unknown", reason: "proof-edited-after-review" };
@@ -510,7 +517,8 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
             candidate.app?.id === requirement.integration_id) &&
           (useMerge ||
             candidate.check_suite?.id === gate.check_suite.id ||
-            (Array.isArray(candidate.pull_requests) &&
+            (candidate.app?.slug === "github-actions" &&
+              Array.isArray(candidate.pull_requests) &&
               candidate.pull_requests.length === 0 &&
               currentActionsSuite(snapshot, candidate, gate, useMerge, baseChangedAt)) ||
             (time(candidate.started_at) >= Math.max(baseChangedAt, time(snapshot.pr.created_at)) &&
