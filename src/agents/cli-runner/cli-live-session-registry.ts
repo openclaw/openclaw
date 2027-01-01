@@ -379,15 +379,15 @@ export async function prepareCliLiveSessionStart(
     if (forceNewSession && context.preparedBackend.closeLiveSession) {
       await restartCliLiveSession(context, signal);
     }
-    if (waiters.length > 0) {
-      admitWaitingStarts();
-    }
     const earlier = waiters.some(
       (entry) => (entry.foreground || !foreground) && isEligibleWaiter(entry),
     );
     const deadline = slotDeadlines.get(context.params.admittedRunContext.operationalRunInstance);
     const canWait = deadline === undefined || deadline > performance.now();
     if (!earlier && tryReserveSlot(context, signal, foreground, canWait) === "reserved") {
+      if (waiters.length > 0) {
+        admitWaitingStarts();
+      }
       if (unconfirmedExits.size && !recheckTimer) {
         void recheckUnconfirmedExits().catch(logCleanupFailure);
       }

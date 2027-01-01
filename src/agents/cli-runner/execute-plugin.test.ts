@@ -440,6 +440,52 @@ describe("plugin-owned CLI execution host boundary", () => {
     await expect(pending).resolves.toBe("answer");
   });
 
+  it.each([
+    { trigger: "event", max: 2, first: "chat" },
+    { trigger: "user", max: 2, first: "waiting" },
+    { trigger: "event", max: 3, first: "both" },
+  ] as const)(
+    "ranks a new chat with a queued $trigger turn when the cap rises from one to $max",
+    async ({ trigger, max, first }) => {
+      vi.useFakeTimers();
+      const config = { agents: { defaults: { cliLiveSessionMax: 1 } } };
+      const { context: owner } = await createExecution({ config });
+      const [busy] = await fillLiveSessions(owner, 1);
+      assert(busy);
+      const { context: waiting } = await createExecution({ config });
+      waiting.params.trigger = trigger;
+      waiting.params.sessionId = "waiting";
+      const { context: chat } = await createExecution({ config });
+      chat.params.trigger = "user";
+      chat.params.sessionId = "chat";
+      const release = createDeferred();
+      const starts: string[] = [];
+      const start = (context: PreparedCliRunContext) =>
+        runTurn(
+          context,
+          async () => {
+            starts.push(context.params.sessionId);
+            await release.promise;
+          },
+          { liveSession: true },
+        );
+      const queued = start(waiting);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(starts).toEqual([]);
+      setRuntimeConfigSnapshot({ agents: { defaults: { cliLiveSessionMax: max } } });
+      const arriving = start(chat);
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(starts.toSorted()).toEqual(first === "both" ? ["chat", "waiting"] : [first]);
+      } finally {
+        release.resolve();
+        busy.handle.close("abort");
+        await Promise.all([queued, arriving]);
+      }
+      expect(starts.toSorted()).toEqual(["chat", "waiting"]);
+    },
+  );
+
   it("admits uncancelled user turns in FIFO order ahead of internal turns without tripping silence watchdog", async () => {
     vi.useFakeTimers();
     const { context: owner } = await createExecution();
