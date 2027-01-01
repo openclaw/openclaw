@@ -718,6 +718,9 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
       reserve(id);
     }
     if (component.id) {
+      if (targets) {
+        targets.set(component.id, tokens[tokens.indexOf(component.token) - 1]);
+      }
       const encoded = Buffer.from(component.id).toString("base64url");
       component.token.content += `:${encoded}`;
       component.token.children[0].content = component.token.content;
@@ -731,6 +734,8 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
     const html = `<span id="${escapeAttr(alias)}" class="anchor-alias" aria-hidden="true"></span>`;
     if (target.type === "html_block") {
       target.content = html + target.content;
+    } else if (target.type === "paragraph_open") {
+      tokens.splice(tokens.indexOf(target), 0, ...md.parseInline(html, {}));
     } else {
       target.children.unshift(...md.parseInline(html, {})[0].children);
     }
@@ -766,8 +771,9 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
         if (typeof fragment !== "string") {
           continue;
         }
-        const target = targets.get(id);
         const encoded = encodeURIComponent(fragment);
+        const target = targets.get(id) ?? targets.get(encoded);
+        addAlias(target, id);
         addAlias(target, encoded);
         if (group === history.headings) {
           addAlias(target, cleanPublishedId(publishedSlug(fragment)));

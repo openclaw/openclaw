@@ -83,6 +83,32 @@ describe("docs Markdown rendering", () => {
     ).toHaveLength(1);
   });
 
+  it("accepts new handoff links on older translations without an English outline", () => {
+    const md = createDocsMarkdown();
+    const document = parseDocsDocument(
+      [
+        "---",
+        "x-i18n: {}",
+        "---",
+        "## 一键部署",
+        "",
+        "<Steps>",
+        '<Step title="连接">',
+        "设置",
+        "</Step>",
+        "</Steps>",
+      ].join("\n"),
+      md,
+      { pageRoute: "/zh-CN/install/railway" },
+    );
+    const html = md.renderer.render(document.tokens, md.options, document.env);
+    expect(html).toMatch(/<h2 [^>]*>.*id="one-click-deploy".*一键部署<\/h2>/);
+    expect(html).toMatch(
+      /<span id="connect"[^>]*><\/span>\s*<p>OPENCLAW_DOCS_MARKER:stepOpen:[^<]+<\/p>/,
+    );
+    expect(document.collisions).toEqual([]);
+  });
+
   it("preserves nested fence indentation with CRLF", () => {
     const body = '{\n  "features": {\n    "example": "<Tab title=\\"literal\\">"\n  }\n}';
     const yaml = "app:\n  scopes:\n    - chat:write\n  description: |\n    Nested content";
