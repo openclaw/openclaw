@@ -21,11 +21,19 @@ export function getInternalToolRepeatArguments(tool: object): ToolRepeatArgument
   ];
 }
 
-/** Runtime adapters reconstruct tool objects; keep this slot off data-only projections. */
-export function copyInternalToolRepeatArguments(source: object, target: object): void {
-  const project = getInternalToolRepeatArguments(source);
-  if (project) {
-    Object.assign(target, { [internalToolRepeatArguments]: project });
+export const internalRunsAfterOtherCalls = Symbol("runsAfterOtherCalls");
+
+export function runsAfterOtherCalls(tool: object): boolean {
+  return Reflect.get(tool, internalRunsAfterOtherCalls) === true;
+}
+
+/** Runtime adapters reconstruct tool objects; keep these slots off data-only projections. */
+export function copyInternalToolSlots(source: object, target: object): void {
+  for (const slot of [internalToolRepeatArguments, internalRunsAfterOtherCalls]) {
+    const value: unknown = Reflect.get(source, slot);
+    if (value !== undefined) {
+      Object.assign(target, { [slot]: value });
+    }
   }
 }
 
