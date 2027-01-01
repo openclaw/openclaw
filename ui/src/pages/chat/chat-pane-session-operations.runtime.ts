@@ -188,15 +188,16 @@ export async function createCapturedChatSession({
     if (!parseSlashCommand(newCommandText) && !isChatStopCommand(newCommandText)) {
       const attachments = cloneChatAttachmentsForIndependentOwner(newCommandAttachments);
       const reference = attachments.find((attachment) => attachment.workContext)?.workContext;
-      const ambient =
-        reference && resetResult === "completed" ? state.getWorkContext?.() : undefined;
+      const ambient = state.getWorkContext?.();
       const capturedWorkContext = reference
         ? captureChatWorkContext({
             ...(ambient?.selection ? ambient : undefined),
             ...reference,
             title: reference.title,
           })
-        : undefined;
+        : ambient
+          ? captureChatWorkContext(ambient)
+          : undefined;
       const recovery = captureChatCommandComposerRecovery(
         state,
         resolveStoredUiConversationIdentity(state, previousSessionKey),

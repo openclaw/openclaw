@@ -8,6 +8,7 @@ import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { createCapturedChatSession } from "./chat-pane-session-operations.runtime.ts";
 import { consumePaneSessionHandoff } from "./chat-pane-shared.ts";
+import { retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
@@ -164,8 +165,10 @@ describe("createCapturedChatSession on a chat with a board", () => {
     expect(state.handleSendChat).not.toHaveBeenCalled();
   });
 
-  it("retains the uncertain first message without replacing newer input", async () => {
+  it("retains the uncertain first message and its context without replacing newer input", async () => {
+    const originalContext = { page: "workboard", title: "Moving house" };
     clearChatHistory.mockImplementationOnce(async (host: ChatPageHost) => {
+      host.getWorkContext = () => originalContext;
       host.handleChatDraftChange("Keep this newer draft", []);
       return "uncertain";
     });
@@ -177,6 +180,15 @@ describe("createCapturedChatSession on a chat with a board", () => {
       expect.objectContaining({ text: "Write a checklist for moving house", sendState: "failed" }),
     ]);
     expect(state.handleSendChat).not.toHaveBeenCalled();
+    state.getWorkContext = () => ({ page: "workboard", title: "Later work" });
+    await retryQueuedChatMessage(state, state.chatQueue[0]!.id, { source: "user" });
+    const sends = requestCalls(state.request, "chat.send");
+    expect(sends).toHaveLength(1);
+    expect(sends[0]?.[1]).toMatchObject({
+      message: "Write a checklist for moving house",
+      workContext: originalContext,
+    });
+    expect(state.chatMessage).toBe("Keep this newer draft");
   });
 
   it("resets the chat for plain /new while history it already loaded refreshes after a reply", async () => {
