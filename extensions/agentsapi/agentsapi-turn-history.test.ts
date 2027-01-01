@@ -105,9 +105,14 @@ function createService(
       send({ type: "agent.session.turn.item.done", item: saved });
     }
   };
-  const settle = (turnStatus: "completed" | "cancelled") => {
+  const settle = (turnStatus: "completed" | "cancelled", completedAt?: number) => {
     const id = turns.at(-1)!.id;
-    turns[turns.length - 1] = createTurn({ id, status: turnStatus, usage });
+    turns[turns.length - 1] = createTurn({
+      id,
+      status: turnStatus,
+      usage,
+      ...(completedAt === undefined ? {} : { completed_at: completedAt }),
+    });
     return { id, status: turnStatus, subagent_id: null };
   };
   const say = async (
@@ -125,7 +130,7 @@ function createService(
   if (missed?.closesLater) {
     setTimeout(() => {
       status = "idle";
-      settle("completed");
+      settle("completed", secondsFromNow(0));
     }, 1_500);
   }
   const client = AgentsApiClient.prototype;

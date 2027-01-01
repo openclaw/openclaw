@@ -11,10 +11,13 @@ const OMISSION =
   "[Older history omitted to fit the context budget; do not infer missing outcomes.]";
 const BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE = "openclaw.background-result-placement";
 type HistoryRecord = { role: string; text: string };
-export type AgentsApiHistoryCheckpoint = {
+type AgentsApiHistoryCheckpointSuffix = {
   key: string;
   after: readonly string[];
   afterEntryIds: readonly string[];
+};
+export type AgentsApiHistoryCheckpoint = AgentsApiHistoryCheckpointSuffix & {
+  previous?: AgentsApiHistoryCheckpointSuffix;
 };
 
 function savedKey(message: unknown): string {
@@ -155,37 +158,11 @@ function entryAliases(entry: Record<string, unknown>): string[] {
   return [];
 }
 
-export function findAgentsApiCompletedCheckpoint(
+function collectCheckpointSuffix(
   entries: readonly unknown[],
-  nativeSessionId: string | undefined,
-): AgentsApiHistoryCheckpoint | undefined {
-  if (!nativeSessionId) {
-    return undefined;
-  }
-  const prefix = `agentsapi:${nativeSessionId}:`;
-  let checkpointIndex = -1;
-  for (let index = 0; index < entries.length; index += 1) {
-    const entry = entries[index];
-    const record = isRecord(entry) ? entry : undefined;
-    if (record?.type !== "message") {
-      continue;
-    }
-    const message = isRecord(record.message) ? record.message : undefined;
-    if (message && isCompletedAssistantCheckpoint(message, prefix)) {
-      checkpointIndex = index;
-    }
-  }
-  if (checkpointIndex < 0) {
-    return undefined;
-  }
-  const checkpointEntryValue = entries[checkpointIndex];
-  const checkpointEntry = isRecord(checkpointEntryValue) ? checkpointEntryValue : undefined;
-  const checkpointMessage = isRecord(checkpointEntry?.message)
-    ? checkpointEntry.message
-    : undefined;
-  if (!checkpointMessage) {
-    return undefined;
-  }
+  checkpointIndex: number,
+  checkpointMessage: Record<string, unknown>,
+): AgentsApiHistoryCheckpointSuffix {
   const after: string[] = [];
   const afterEntryIds: string[] = [];
   const addedAfterEntryIds = new Set<string>();
@@ -238,6 +215,75 @@ export function findAgentsApiCompletedCheckpoint(
     }
   }
   return { key: savedKey(checkpointMessage), after, afterEntryIds };
+}
+
+function completedCheckpointTurn(key: string, prefix: string): string | undefined {
+  if (!key.startsWith(prefix)) {
+    return undefined;
+  }
+  return key.slice(prefix.length).split(":", 2)[0] || undefined;
+}
+
+export function findAgentsApiCompletedCheckpoint(
+  entries: readonly unknown[],
+  nativeSessionId: string | undefined,
+): AgentsApiHistoryCheckpoint | undefined {
+  if (!nativeSessionId) {
+    return undefined;
+  }
+  const prefix = `agentsapi:${nativeSessionId}:`;
+  let latest: { index: number; turnId: string; answer: boolean } | undefined;
+  let previous: { index: number; turnId: string; answer: boolean } | undefined;
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    const record = isRecord(entry) ? entry : undefined;
+    if (record?.type !== "message") {
+      continue;
+    }
+    const message = isRecord(record.message) ? record.message : undefined;
+    if (!message || !isCompletedAssistantCheckpoint(message, prefix)) {
+      continue;
+    }
+    const key = savedKey(message);
+    const turnId = completedCheckpointTurn(key, prefix);
+    if (!turnId) {
+      continue;
+    }
+    const answer = key.endsWith(":answer");
+    if (latest?.turnId === turnId) {
+      if (latest.answer && !answer) {
+        continue;
+      }
+      latest = { index, turnId, answer };
+      continue;
+    }
+    if (latest) {
+      previous = latest;
+    }
+    latest = { index, turnId, answer };
+  }
+  const checkpointMessage = latest && checkpointMessageAt(entries, latest.index);
+  if (!latest || !checkpointMessage) {
+    return undefined;
+  }
+  const suffix = collectCheckpointSuffix(entries, latest.index, checkpointMessage);
+  const previousMessage = previous && checkpointMessageAt(entries, previous.index);
+  if (!previous || !previousMessage) {
+    return suffix;
+  }
+  return {
+    ...suffix,
+    previous: collectCheckpointSuffix(entries, previous.index, previousMessage),
+  };
+}
+
+function checkpointMessageAt(
+  entries: readonly unknown[],
+  index: number,
+): Record<string, unknown> | undefined {
+  const entry = isRecord(entries[index]) ? entries[index] : undefined;
+  const message = isRecord(entry?.message) ? entry.message : undefined;
+  return message;
 }
 
 function resolveTranscriptSourceIds(
@@ -350,6 +396,15 @@ export function buildAgentsApiHistoryContext(
       ? completedCheckpointOrAfterRestart
       : afterRestart;
   const messages = projectTranscriptForModel(transcript, currentTurn);
+  const transcriptSourceIds =
+    modelEntries?.length &&
+    (completedCheckpoint?.afterEntryIds.length ||
+      completedCheckpoint?.previous?.afterEntryIds.length)
+      ? resolveTranscriptSourceIds(transcript, modelEntries)
+      : undefined;
+  const projectedSourceIds = transcriptSourceIds
+    ? resolveProjectedSourceIds(transcript, messages, transcriptSourceIds)
+    : undefined;
   const prefix = nativeSessionId && `agentsapi:${nativeSessionId}:`;
   const answeredTurns = messages.map((message) => {
     if (!prefix || !isCompletedAssistantCheckpoint(message, prefix)) {
@@ -369,24 +424,14 @@ export function buildAgentsApiHistoryContext(
   if (prefix && completedCheckpoint) {
     let sourceStart = -1;
     let filteredMessages: (typeof messages)[number][] | undefined;
-    if (completedCheckpoint.afterEntryIds.length && modelEntries?.length) {
-      const transcriptSourceIds = resolveTranscriptSourceIds(transcript, modelEntries);
-      if (transcriptSourceIds) {
-        const afterEntryIds = new Set(completedCheckpoint.afterEntryIds);
-        const projectedSourceIds = resolveProjectedSourceIds(
-          transcript,
-          messages,
-          transcriptSourceIds,
-        );
-        sourceStart = projectedSourceIds.findIndex(
-          (id) => id !== undefined && afterEntryIds.has(id),
-        );
-        if (sourceStart >= 0) {
-          filteredMessages = messages.filter((_, index) => {
-            const id = projectedSourceIds[index];
-            return id !== undefined ? afterEntryIds.has(id) : index >= sourceStart;
-          });
-        }
+    if (completedCheckpoint.afterEntryIds.length && projectedSourceIds) {
+      const afterEntryIds = new Set(completedCheckpoint.afterEntryIds);
+      sourceStart = projectedSourceIds.findIndex((id) => id !== undefined && afterEntryIds.has(id));
+      if (sourceStart >= 0) {
+        filteredMessages = messages.filter((_, index) => {
+          const id = projectedSourceIds[index];
+          return id !== undefined ? afterEntryIds.has(id) : index >= sourceStart;
+        });
       }
     }
     if (filteredMessages) {
@@ -444,15 +489,38 @@ export function buildAgentsApiHistoryContext(
   const restartTurn =
     durableTurn ?? (checkpointIndex >= 0 ? answeredTurns[checkpointIndex] : undefined);
   const boundary = restartBoundary ?? checkpointIndex + 1;
-  const findPreviousTurn = () =>
-    answeredTurns.findLastIndex(
-      (turnId, index) => turnId !== undefined && turnId !== restartTurn && index < boundary,
-    );
+  const previousCheckpoint = completedCheckpoint?.previous;
+  let unsentStart: number;
+  if (previousCheckpoint) {
+    let afterPrevious = -1;
+    if (previousCheckpoint.afterEntryIds.length && projectedSourceIds) {
+      const afterEntryIds = new Set(previousCheckpoint.afterEntryIds);
+      afterPrevious = projectedSourceIds.findIndex(
+        (id) => id !== undefined && afterEntryIds.has(id),
+      );
+    }
+    if (afterPrevious < 0 && previousCheckpoint.after.length) {
+      const after = new Set(previousCheckpoint.after);
+      afterPrevious = messages.findIndex((message) =>
+        messageAliases(message).some((alias) => after.has(alias)),
+      );
+    }
+    if (afterPrevious < 0) {
+      const exact = messages.findLastIndex(
+        (message) => savedKey(message) === previousCheckpoint.key,
+      );
+      afterPrevious = exact >= 0 ? exact + 1 : boundary;
+    }
+    unsentStart = afterPrevious;
+  } else {
+    unsentStart =
+      answeredTurns.findLastIndex(
+        (turnId, index) => turnId !== undefined && turnId !== restartTurn && index < boundary,
+      ) + 1;
+  }
   const possiblyUnsent =
     includePossiblyUnsent && restartTurn !== undefined
-      ? messages
-          .slice(findPreviousTurn() + 1, boundary)
-          .filter((message) => message.role === "user")
+      ? messages.slice(unsentStart, boundary).filter((message) => message.role === "user")
       : [];
   const records = [...possiblyUnsent, ...selectedMessages].flatMap(projectHistoryMessage);
   if (!records.length) {

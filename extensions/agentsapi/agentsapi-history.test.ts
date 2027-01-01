@@ -529,6 +529,11 @@ it("keeps unsent restart inputs before a hidden checkpoint", () => {
     key: "agentsapi:session-1:turn-1:item-1:answer",
     after: ["row:user:30"],
     afterEntryIds: ["continue"],
+    previous: {
+      key: "agentsapi:session-1:turn-0:answer",
+      after: ["row:user:10", "key:agentsapi:session-1:turn-1:item-1:answer", "row:user:30"],
+      afterEntryIds: ["queued", "private-answer", "continue"],
+    },
   });
   const transcript = [oldRequest, oldAnswer, queuedRequest, continuation];
   for (const projectedEntries of [undefined, entries]) {
@@ -546,4 +551,117 @@ it("keeps unsent restart inputs before a hidden checkpoint", () => {
     expect(history).not.toContain("OLD REQUEST");
     expect(history).not.toContain("Private answer");
   }
+});
+
+it("bounds restart recovery by the preceding durable private checkpoint", () => {
+  const firstRequest = { role: "user" as const, content: "FIRST PRIVATE REQUEST", timestamp: 10 };
+  const firstAnswer = {
+    role: "assistant" as const,
+    content: [{ type: "text" as const, text: "First private answer" }],
+    stopReason: "stop" as const,
+    timestamp: 20,
+    idempotencyKey: "agentsapi:session-1:turn-1:item-1:answer",
+  };
+  const secondRequest = { role: "user" as const, content: "SECOND PRIVATE REQUEST", timestamp: 30 };
+  const secondAnswer = {
+    role: "assistant" as const,
+    content: [{ type: "text" as const, text: "Second private answer" }],
+    stopReason: "stop" as const,
+    timestamp: 40,
+    idempotencyKey: "agentsapi:session-1:turn-2:item-1:answer",
+  };
+  const continuation = { role: "user" as const, content: "CONTINUE", timestamp: 50 };
+  const entries = [
+    { id: "first", type: "message", message: firstRequest },
+    { id: "first-answer", type: "message", message: firstAnswer },
+    { id: "second", type: "message", message: secondRequest },
+    { id: "second-answer", type: "message", message: secondAnswer },
+    { id: "continue", type: "message", message: continuation },
+  ];
+  const checkpoint = findAgentsApiCompletedCheckpoint(entries, "session-1");
+  expect(checkpoint).toEqual({
+    key: "agentsapi:session-1:turn-2:item-1:answer",
+    after: ["row:user:50"],
+    afterEntryIds: ["continue"],
+    previous: {
+      key: "agentsapi:session-1:turn-1:item-1:answer",
+      after: ["row:user:30", "key:agentsapi:session-1:turn-2:item-1:answer", "row:user:50"],
+      afterEntryIds: ["second", "second-answer", "continue"],
+    },
+  });
+  const transcript = [firstRequest, secondRequest, continuation];
+  for (const projectedEntries of [undefined, entries]) {
+    const history = buildAgentsApiHistoryContext(
+      transcript,
+      "session-1",
+      8192,
+      undefined,
+      checkpoint,
+      projectedEntries,
+      true,
+    );
+    expect(history).toContain("SECOND PRIVATE REQUEST");
+    expect(history).toContain("CONTINUE");
+    expect(history).not.toContain("FIRST PRIVATE REQUEST");
+    expect(history).not.toContain("First private answer");
+    expect(history).not.toContain("Second private answer");
+  }
+});
+
+it("keeps a scheduler notice between the streamed answer and duplicate terminal copy", () => {
+  const oldRequest = { role: "user" as const, content: "CONSUMED REQUEST", timestamp: 10 };
+  const answer = {
+    role: "assistant" as const,
+    content: [{ type: "text" as const, text: "Streamed answer" }],
+    stopReason: "stop" as const,
+    timestamp: 20,
+    idempotencyKey: "agentsapi:session-1:turn-1:item-1:answer",
+  };
+  const notice = {
+    role: "assistant" as const,
+    openclawDeliveryMirror: {
+      kind: "plugin-notice",
+      pluginId: "cron",
+      type: "system-notice",
+    },
+    content: [{ type: "text" as const, text: "Cron notice" }],
+    timestamp: 30,
+  };
+  const terminalCopy = {
+    role: "assistant" as const,
+    content: [{ type: "text" as const, text: "Streamed answer" }],
+    stopReason: "stop" as const,
+    excludeFromContext: true,
+    openclawDisplayContent: [],
+    timestamp: 40,
+    idempotencyKey: "agentsapi:session-1:turn-1",
+  };
+  const entries = [
+    { id: "old", type: "message", message: oldRequest },
+    { id: "answer", type: "message", message: answer },
+    { id: "notice", type: "message", message: notice },
+    { id: "terminal", type: "message", message: terminalCopy },
+  ];
+  const checkpoint = findAgentsApiCompletedCheckpoint(entries, "session-1");
+  expect(checkpoint).toEqual({
+    key: "agentsapi:session-1:turn-1:item-1:answer",
+    after: ["notice:30", "key:agentsapi:session-1:turn-1"],
+    afterEntryIds: ["notice", "terminal"],
+  });
+  const projectedNotice = {
+    role: "user" as const,
+    synthetic: true,
+    timestamp: 30,
+    content: [{ type: "text" as const, text: "Projected notice" }],
+  };
+  const history = buildAgentsApiHistoryContext(
+    [oldRequest, projectedNotice],
+    "session-1",
+    8192,
+    undefined,
+    checkpoint,
+  );
+  expect(history).toContain("Projected notice");
+  expect(history).not.toContain("CONSUMED REQUEST");
+  expect(history).not.toContain("Streamed answer");
 });
