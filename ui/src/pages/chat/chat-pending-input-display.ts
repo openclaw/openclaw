@@ -77,7 +77,7 @@ function describeSteer(
   const outcome = input.steerOutcome ?? note?.previousOutcome;
   const recorded = outcome && describeQueuedSteer(outcome.reason, t);
   if (!note) {
-    return input.steering ? undefined : recorded;
+    return input.steering || input.paused ? undefined : recorded;
   }
   const { label, text } = note;
   if (!recorded || note.kind === "queued") {

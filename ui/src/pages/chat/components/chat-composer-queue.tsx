@@ -473,7 +473,7 @@ function ChatQueueItem(rowProps: {
     item().sendState === "submitting" ||
     item().sendState === "sending";
   const editing = () => edit()?.editingId === item().id;
-  const reason = () => (editing() || paused() ? undefined : item().steerNote);
+  const reason = () => (editing() ? undefined : item().steerNote);
   const reasonText = createMemo(() => reason()?.text);
   const reasonDisclosure = createMemo(() => {
     reasonText();

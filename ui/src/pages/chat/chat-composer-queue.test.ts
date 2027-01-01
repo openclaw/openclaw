@@ -151,6 +151,16 @@ describe("chat composer steering queue", () => {
     expect(text(container, "reason-label")).toBe(note.label);
   });
 
+  it("shows a fresh refusal on a paused row", () => {
+    const note = { label: "Couldn’t steer", text: "The connection dropped." };
+    const { container } = renderQueue({
+      queue: [{ ...waiting("a", 1), serverQueued: true as const, paused: true, steerNote: note }],
+    });
+    const states = all(container, "state").filter((node) => !node.matches("button"));
+    expect(states.map((node) => node.textContent)).toEqual([t("chat.queue.states.paused")]);
+    expect(text(container, "reason-label")).toBe(note.label);
+  });
+
   it("highlights selected people and known skills without promoting plain tokens", async () => {
     const originalCommands = [...SLASH_COMMANDS];
     onTestFinished(() => replaceSlashCommands(originalCommands));
@@ -521,6 +531,23 @@ describe("chat composer steering queue", () => {
       expect(queuedNotes(view)).toEqual([t("chat.pendingInputs.steerTargetEnded")]);
     },
   );
+
+  it("shows a new refusal on a paused message but not why the stopped reply missed it", async () => {
+    const { host, view, queued } = pendingSteerFixture({
+      "chat.steerNow": () =>
+        Promise.reject(new GatewayRequestError({ code: "FORBIDDEN", message: "Denied" })),
+      "chat.history": () => Promise.reject(new Error("History unavailable")),
+    });
+    const paused = {
+      ...queued,
+      paused: true as const,
+      steerOutcome: { status: "queued" as const, reason: "target_ended" as const },
+    };
+    applyChatPendingInputs(host, { items: [paused], total: 1, queuedCount: 1 });
+    expect(queuedNotes(view)).toEqual([undefined]);
+    await host.steerQueuedChatMessage(`pending-input:${queued.id}`);
+    expect(queuedNotes(view)).toEqual([expect.stringContaining("Denied")]);
+  });
 
   it("keeps a fresh result while history still has the older one", async () => {
     const outcome = (reason: "busy" | "incompatible" | "target_ended") => ({
