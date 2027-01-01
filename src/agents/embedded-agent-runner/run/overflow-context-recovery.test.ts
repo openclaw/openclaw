@@ -189,6 +189,27 @@ describe("earlier-history rejection", () => {
     });
   const replaySafe = { replaySafe: true, hadPotentialSideEffects: false };
 
+  it.each([
+    { owner: "OpenClaw", ownsCompaction: false },
+    { owner: "the context engine", ownsCompaction: true },
+  ])("after a failed compaction by $owner", async ({ ownsCompaction }) => {
+    await withRecovery(SessionManager.inMemory("/tmp/workspace"), "run-owner", async (input) => {
+      Object.assign(input.contextEngine.info, { ownsCompaction });
+      input.contextEngine.compact = async () => ({
+        ok: false,
+        compacted: false,
+        reason: "summary service unavailable",
+      });
+      const result = await recoverEmbeddedRunOverflow({
+        ...input,
+        attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+        prepareCompactedTranscriptRetry: async () => {},
+      });
+      expect(input.state.rejectedPrompt !== undefined).toBe(!ownsCompaction);
+      expect(JSON.stringify(result).includes("Use /reset (or /new)")).toBe(ownsCompaction);
+    });
+  });
+
   it("compacts once to the minimum tail, tells the person, and retries; a second rejection stays terminal", async () => {
     await withRecovery(SessionManager.inMemory("/tmp/workspace"), "run-rejected", async (input) => {
       const recorders: unknown[] = [];

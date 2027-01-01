@@ -53,6 +53,15 @@ it.each([
     "route_unavailable",
   ],
   ["model policy", 403, "model_not_allowed", "Denied", false, "route_unavailable"],
+  [
+    "upstream OAuth policy",
+    403,
+    "oauth_not_allowed_for_organization",
+    "OAuth authentication is not allowed for this organization. ".repeat(12),
+    false,
+    "route_unavailable",
+  ],
+  ["revoked router key", 403, "proxy_key_revoked", "proxy key is revoked", true, "auth"],
   ["router budget", 402, "budget_exhausted", "proxy key budget is exhausted", true, "billing"],
   ["router authentication", 401, "invalid_api_key", "Invalid API key", true, "auth"],
 ] as const)(
@@ -89,13 +98,19 @@ it.each([
               authorizations.push(request.headers.authorization);
               const primary = request.url?.endsWith("/messages");
               if (reject && (disabled || primary)) {
-                const native = status === 402 || status === 403;
+                const upstreamOAuth = code === "oauth_not_allowed_for_organization";
+                const native = !upstreamOAuth && (status === 402 || status === 403);
                 const type = status === 402 ? "billing_error" : "permission_error";
                 reply.writeHead(status, {
                   "content-type": "application/json",
                   ...(native ? { "x-clawrouter-error-code": code } : {}),
+                  ...(upstreamOAuth ? { "retry-after": "7" } : {}),
                 });
-                const error = native ? { type, message } : { type: code, code, message };
+                const error = upstreamOAuth
+                  ? { type, message, details: { error_code: code } }
+                  : native
+                    ? { type, message }
+                    : { type: code, code, message };
                 reply.end(JSON.stringify({ type: "error", error }));
                 return;
               }

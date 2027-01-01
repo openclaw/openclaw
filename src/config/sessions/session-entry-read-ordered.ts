@@ -240,6 +240,16 @@ export function createAdmittedSessionEntryCohortReader(params: {
                 }
               },
               signal,
+              captured.runtimeTarget || captured.replyInitializationSessionKey
+                ? undefined
+                : [
+                    params.sessionKey,
+                    ...captured.sessionKeys,
+                    ...expected.sessions.map(({ sessionKey }) => sessionKey),
+                    ...(captured.lifecycleSessionKey ? [captured.lifecycleSessionKey] : []),
+                    ...(captured.transcript ? [captured.transcript.sessionKey] : []),
+                  ],
+              params.generation.postgresWriter,
             ),
         },
       );
@@ -432,6 +442,8 @@ export async function withOrderedSessionEntriesInWorker<T>(
         }
       },
       signal,
+      selected[0]?.input.sessionKeys,
+      "history",
     );
   };
   return enter(0);

@@ -106,4 +106,32 @@ describe("failure destination threads", () => {
       threadId: 42,
     });
   });
+
+  it.each([
+    [
+      "announce to webhook",
+      { mode: "announce", channel: "slack", to: "channel:C123", threadId: 42 },
+      { mode: "webhook" },
+      { mode: "webhook", channel: "slack" },
+    ],
+    [
+      "webhook to announce",
+      { mode: "webhook", to: "https://example.test/notify", threadId: 42 },
+      { mode: "announce" },
+      { mode: "announce" },
+    ],
+    [
+      "announce to the same mode",
+      { mode: "announce", ...route },
+      { mode: "announce" },
+      { mode: "announce", ...route },
+    ],
+  ] as const)(
+    "merges the failure recipient and topic when changing %s without a new target",
+    (_name, initial, patch, expected) => {
+      const delivery = mergeCronDelivery(primary, { failureDestination: initial }, "announce");
+      const switched = mergeCronDelivery(delivery, { failureDestination: patch }, "announce");
+      expect(switched?.failureDestination).toEqual(expected);
+    },
+  );
 });
