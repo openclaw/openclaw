@@ -3,7 +3,7 @@ import { once } from "node:events";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -885,7 +885,9 @@ describe("durable sandbox runtime generations", () => {
     using peer = disposeContext(await next);
     expect(peer.context?.backendId).toBe("ssh");
     expect(upload).toHaveBeenCalledTimes(2);
-    expect(dispose.mock.invocationCallOrder[0]).toBeLessThan(session.mock.invocationCallOrder[1]);
+    const peerStart = session.mock.invocationCallOrder[1];
+    assert.isDefined(peerStart, "the peer should open a new SSH session");
+    expect(dispose.mock.invocationCallOrder[0]).toBeLessThan(peerStart);
     expect((await readRegistry()).entries).toHaveLength(1);
   });
 
