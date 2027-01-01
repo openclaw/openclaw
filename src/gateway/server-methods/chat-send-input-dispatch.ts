@@ -69,6 +69,7 @@ import {
   prepareChatSendSteerDocumentContext,
 } from "./chat-send-message-injection.js";
 import type { ChatSendInternalOptions } from "./chat-send-options.js";
+import { holdReplacedQueuedInput } from "./chat-send-replace-queued.js";
 import { isChatSendTextCommand } from "./chat-send-request.js";
 import {
   readChatSendRetryComparison,
@@ -154,6 +155,22 @@ export async function handleChatSendWithStorage(
   const queuedInputAdmission = readQueuedChatInputAdmission(clientRunId);
   queuedInputAdmission?.onAdmitted?.();
   diagnostics.setRunIdentity(admittedSessionId, clientRunId);
+  const { replacesQueued } = request.p;
+  using replaced = replacesQueued
+    ? await holdReplacedQueuedInput(handlerOptions, replacesQueued, admission.sourceRef.input, {
+        agentId: session.agentId,
+        sessionKey,
+        sessionId: admittedSessionId,
+        storePath,
+      }).catch((error: unknown) => {
+        clearAgentRunContext(clientRunId, lifecycleGeneration);
+        throw error;
+      })
+    : undefined;
+  if (replacesQueued && !replaced) {
+    clearAgentRunContext(clientRunId, lifecycleGeneration);
+    return;
+  }
   const phase = diagnostics.scope("attachments");
   const preparedAttachments = await prepareChatSendAttachments({
     ...setup,
@@ -429,12 +446,21 @@ export async function handleChatSendWithStorage(
       !isInternalTextSlashCommandTurn &&
       !commitFreshInput,
     );
+    if (replaced && !stageInput) {
+      throw new Error("Only an ordinary follow-up message can replace a queued message.");
+    }
     if (stageInput) {
+      await replaced?.reservePlace(clientRunId, {
+        agentId: session.agentId,
+        sessionKey,
+        storePath,
+      });
       inputAdmissionAttempted = true;
       using stagePhase = diagnostics.scope("detail.persist.stage");
       const staged = await withDiagnosticsTimelineObserver(diagnostics.observeSpan, () =>
         userTurnRecorder.stageApproved?.({
           ...pendingAdmission,
+          replacesIdempotencyKey: replaced?.idempotencyKey,
           recoverySource: client?.internal?.agentToolCaller?.workerMessageOwner
             ? undefined
             : captureOrdinaryOperatorRecoverySource(admission.operatorAuthority),
@@ -454,6 +480,7 @@ export async function handleChatSendWithStorage(
       }
       assertAcceptedInputCurrent = pendingAdmission.assertAdmittedCurrent;
       admission.bindAcceptedInputAuthority(pendingAdmission.assertAdmittedCurrent);
+      replaced?.commit();
       approvedInput = userTurnRecorder.getPendingInputMessage?.();
       emitSessionsChanged(
         context,
