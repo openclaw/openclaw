@@ -45,7 +45,7 @@ describe("assertChromeMcpCdpTransportAllowed blocklist scoping", () => {
     ).not.toThrow();
   });
 
-  it.each([["172.29.128.1"], ["*.29.128.1"]])(
+  it.each([["172.29.128.1"], ["*.29.128.1"], ["*"], ["*."]])(
     "requires pinned transport when the blocklist denies the CDP host via %s",
     (pattern) => {
       expect(() =>

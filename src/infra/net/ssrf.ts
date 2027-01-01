@@ -72,7 +72,7 @@ function normalizeSsrFPolicyForComparison(policy?: SsrFPolicy) {
     allowedHostnames: normalizePolicyHostnames(policy.allowedHostnames).toSorted(),
     allowedOrigins: normalizeSsrFPolicyOrigins(policy.allowedOrigins),
     hostnameAllowlist: normalizeHostnameAllowlist(policy.hostnameAllowlist).toSorted(),
-    blockedHostnames: normalizeHostnameAllowlist(policy.blockedHostnames).toSorted(),
+    blockedHostnames: normalizeBlockedHostnames(policy.blockedHostnames).toSorted(),
   };
 }
 
@@ -181,6 +181,10 @@ const BLOCKED_HOSTNAMES = new Set(["localhost", "localhost.localdomain", METADAT
 
 function normalizeHostnameAllowlist(values?: string[]): string[] {
   return normalizePolicyHostnames(values).filter((value) => value !== "*" && value !== "*.");
+}
+
+function normalizeBlockedHostnames(values?: string[]): string[] {
+  return normalizePolicyHostnames(values);
 }
 
 export function isPrivateNetworkAllowedByPolicy(policy?: SsrFPolicy): boolean {
@@ -313,8 +317,13 @@ function resolveHostnamePolicyChecks(
     throw new Error("Invalid hostname");
   }
 
-  const blockedHostnames = normalizeHostnameAllowlist(policy?.blockedHostnames);
-  if (blockedHostnames.some((pattern) => isHostnameAllowedByPattern(normalized, pattern))) {
+  const blockedHostnames = normalizeBlockedHostnames(policy?.blockedHostnames);
+  if (
+    blockedHostnames.some(
+      (pattern) =>
+        pattern === "*" || pattern === "*." || isHostnameAllowedByPattern(normalized, pattern),
+    )
+  ) {
     throw new SsrFBlockedError(
       `Domain policy: Blocked hostname (configured blocklist): ${hostname}. Try a URL on a different domain or ask the operator to review blockedHostnames.`,
     );
