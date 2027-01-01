@@ -668,22 +668,23 @@ async function fetchNavigation(request, url, sessionEntry, waitUntil) {
   let waiting = true;
   let savedPageTimeout;
   if (!sessionEntry && route && !url.searchParams.has("offset") && !earlyOpenRetiring) {
-    savedPageTimeout = setTimeout(async () => {
-      const early = await readEarlyOpen();
-      if (
-        waiting &&
-        !earlyOpenRetiring &&
-        early &&
-        early.paths.includes(route) &&
-        early.waitMs < NAVIGATION_TIMEOUT_MS
-      ) {
-        const remaining = startedAt + early.waitMs - Date.now();
-        if (remaining <= 0) {
-          controller.abort();
-        } else {
-          savedPageTimeout = setTimeout(() => controller.abort(), remaining);
+    savedPageTimeout = setTimeout(() => {
+      void readEarlyOpen().then((early) => {
+        if (
+          waiting &&
+          !earlyOpenRetiring &&
+          early &&
+          early.paths.includes(route) &&
+          early.waitMs < NAVIGATION_TIMEOUT_MS
+        ) {
+          const remaining = startedAt + early.waitMs - Date.now();
+          if (remaining <= 0) {
+            controller.abort();
+          } else {
+            savedPageTimeout = setTimeout(() => controller.abort(), remaining);
+          }
         }
-      }
+      });
     }, 0);
   }
   try {
