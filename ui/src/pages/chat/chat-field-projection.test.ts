@@ -3,6 +3,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { displayedChatSessionBranches, loadChatBranches } from "./chat-history-branches.ts";
+import { isChatHistoryRetrying, setChatHistoryRetrying } from "./chat-history-state.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { createTestPageState } from "./chat-page-state.test-support.ts";
 
@@ -22,6 +23,16 @@ function published<T>(actual: T, expected: T) {
   flush();
   expect(actual).toEqual(expected);
 }
+
+it("publishes recovery retries to the pane without another state change", () => {
+  const state = root(() => createTestPageState(makeChatHost({ connected: true })));
+  const values = root(() => observe(() => isChatHistoryRetrying(state)));
+  published(values, [false]);
+  setChatHistoryRetrying(state, "history", true);
+  published(values, [false, true]);
+  setChatHistoryRetrying(state, "history", false);
+  published(values, [false, true, false]);
+});
 
 it("publishes equal branch rows after client replacement from the initial page projection", async () => {
   const state = root(() =>

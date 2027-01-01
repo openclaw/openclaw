@@ -178,17 +178,19 @@ export function setChatHistoryRetrying(
   retrying: boolean,
 ): void {
   const requests = chatHistoryRequests(state);
+  const retries = new Map(requests.syncRetries);
   if (retrying) {
-    requests.syncRetries.set(source, {
+    retries.set(source, {
       client: state.client,
       sessions: state.sessions,
       connectionEpoch: state.connectionEpoch,
       sessionKey: state.sessionKey,
       agentId: resolveUiSelectedSessionAgentId(state),
     });
-  } else if (!requests.syncRetries.delete(source)) {
+  } else if (!retries.delete(source)) {
     return;
   }
+  requests.syncRetries = retries;
   state.historyRecoveryChanged?.();
 }
 
@@ -310,8 +312,8 @@ export function getChatHistoryLoadState(state: ChatState): ChatHistoryLoadState 
     requests.historyLoad = { phase: "idle" };
     state.chatLoading = false;
   } else if (
-    load.phase === "in-flight" &&
-    (!state.connected || !matchesHistoryConnection(state, load))
+    (load.phase === "failed" && load.retryable && !state.connected) ||
+    (load.phase === "in-flight" && (!state.connected || !matchesHistoryConnection(state, load)))
   ) {
     requests.historyLoad = {
       phase: "pending-connection",

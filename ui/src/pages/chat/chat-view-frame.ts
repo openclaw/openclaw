@@ -22,7 +22,7 @@ import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { projectChatFailureRetirements } from "./chat-failure-retirement.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import { getChatHistoryLoadState, isChatHistoryRetrying } from "./chat-history-state.ts";
 import {
   buildPendingInputQueueItems,
   getChatPendingInputs,
@@ -254,6 +254,16 @@ export function createChatViewFrame(
   };
   const canCompose = props.canSend;
   const historyState = props.historyState;
+  const historyLoadState = historyState ? getChatHistoryLoadState(historyState) : undefined;
+  const failedHistory =
+    historyState !== undefined &&
+    historyLoadState?.phase === "failed" &&
+    historyLoadState.sessionKey === props.sessionKey;
+  const recoveringHistory =
+    failedHistory &&
+    (!historyState.connected ||
+      historyState.client?.recoveryScopeReady === false ||
+      isChatHistoryRetrying(historyState));
   const dismissPendingInput =
     props.connected && props.canDismissPendingInputs && historyState
       ? (inputId: string) => void mutateChatPendingInput(historyState, { kind: "dismiss", inputId })
@@ -323,7 +333,7 @@ export function createChatViewFrame(
       return threadMessages();
     },
     asyncQuestions,
-    loading: props.loading && !placementStartup,
+    loading: (props.loading || recoveringHistory) && !placementStartup,
     streamStartedAt: placementStartup?.startedAt ?? props.streamStartedAt,
     queue,
     initialTurnId: props.placementStartup?.initialTurn?.id,
@@ -433,11 +443,6 @@ export function createChatViewFrame(
     ),
     ...localQueueRows(inputDisplay.queue, unread),
   ];
-  const historyLoadState = props.historyState
-    ? getChatHistoryLoadState(props.historyState)
-    : undefined;
-  const historyFailed =
-    historyLoadState?.phase === "failed" && historyLoadState.sessionKey === props.sessionKey;
   const transcriptEmpty = () =>
     !runWorking &&
     !props.runError &&
@@ -463,7 +468,7 @@ export function createChatViewFrame(
     failureReceipt,
     displayQueue,
     historyLoadState,
-    historyFailed,
+    historyFailed: failedHistory && !recoveringHistory,
     get transcriptEmpty() {
       return transcriptEmpty();
     },
