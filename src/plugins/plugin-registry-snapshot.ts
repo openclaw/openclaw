@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { tryReadJsonSync } from "../infra/json-files.js";
 import { resolveBundledPluginsDir } from "./bundled-dir.js";
 import { buildLegacyBundledRootPath } from "./bundled-load-path-aliases.js";
@@ -47,6 +48,10 @@ import {
 import { getPackageManifestMetadata, type PackageManifest } from "./manifest.js";
 import { isPathInside, safeRealpathSync } from "./path-safety.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
+import {
+  readConfiguredLoadPaths,
+  resolvePluginInstallStateRoot,
+} from "./plugin-install-state-root.js";
 import {
   diffPluginRegistryRecords,
   isContainedPluginPath,
@@ -328,6 +333,47 @@ function hasRecoveredInstallRecordsMissingFromPersistedIndex(
   return Object.keys(installRecords).some((pluginId) => !index.installRecords?.[pluginId]);
 }
 
+function readConfigAfterRemovedLoadPath(
+  index: InstalledPluginIndex,
+  params: LoadPluginRegistryParams,
+): OpenClawConfig | undefined {
+  const saved = index.plugins.filter((plugin) => plugin.enabled && plugin.origin === "config");
+  const paths =
+    saved.length > 0 ? readConfiguredLoadPaths(resolvePluginInstallStateRoot(params)) : undefined;
+  if (!paths) {
+    return undefined;
+  }
+  const { candidates } = discoverConfiguredPluginLoadPaths({
+    loadPaths: paths,
+    workspaceDir: params.workspaceDir,
+    env: params.env,
+  });
+  const listed = new Set(candidates.map((candidate) => candidate.rootDir));
+  const plugins = params.config?.plugins;
+  return saved.every((plugin) => listed.has(plugin.rootDir))
+    ? undefined
+    : { ...params.config, plugins: { ...plugins, load: { ...plugins?.load, paths } } };
+}
+
+function retainSavedPolicy(
+  index: InstalledPluginIndex,
+  saved: InstalledPluginIndex,
+): InstalledPluginIndex {
+  const savedPlugins = new Map(saved.plugins.map((plugin) => [plugin.pluginId, plugin]));
+  return {
+    ...index,
+    policyHash: saved.policyHash,
+    plugins: index.plugins.map((plugin) => {
+      const previous = savedPlugins.get(plugin.pluginId);
+      const hasSamePolicy = previous?.origin === plugin.origin;
+      return {
+        ...plugin,
+        enabled: previous?.enabled === true && (hasSamePolicy || plugin.enabled),
+      };
+    }),
+  };
+}
+
 function requiresDerivedRegistryValidation(
   index: InstalledPluginIndex,
   params: LoadPluginRegistryParams,
@@ -465,6 +511,7 @@ function loadPluginRegistrySnapshotWithPreparedValidation(
 
   const diagnostics: PluginRegistrySnapshotDiagnostic[] = [];
   const { persistedIndex, hasStalePluginFiles, hasMismatchedBundledRoot } = readPrepared();
+  let currentConfig: OpenClawConfig | undefined;
   if (!persistedIndex) {
     diagnostics.push({
       level: "info",
@@ -495,7 +542,10 @@ function loadPluginRegistrySnapshotWithPreparedValidation(
       )
     ) {
       if (policyHash === persistedIndex.policyHash) {
-        return { snapshot: persistedIndex, source: "persisted", diagnostics };
+        currentConfig = readConfigAfterRemovedLoadPath(persistedIndex, params);
+        if (!currentConfig) {
+          return { snapshot: persistedIndex, source: "persisted", diagnostics };
+        }
       }
       const projected: InstalledPluginIndex = {
         ...persistedIndex,
@@ -513,13 +563,15 @@ function loadPluginRegistrySnapshotWithPreparedValidation(
           (plugin, index) => plugin.enabled && !persistedIndex.plugins[index]?.enabled,
         ),
       };
+      currentConfig ??= readConfigAfterRemovedLoadPath(projected, params);
       if (
-        activated.plugins.length === 0 ||
-        !(
-          hasStalePersistedPluginMetadataFiles(activated) ||
-          hasStaleDoctorContractFiles(activated, params) ||
-          hasMismatchedPersistedBundledRoot(activated, env)
-        )
+        !currentConfig &&
+        (activated.plugins.length === 0 ||
+          !(
+            hasStalePersistedPluginMetadataFiles(activated) ||
+            hasStaleDoctorContractFiles(activated, params) ||
+            hasMismatchedPersistedBundledRoot(activated, env)
+          ))
       ) {
         return { snapshot: projected, source: "derived", diagnostics };
       }
@@ -528,10 +580,14 @@ function loadPluginRegistrySnapshotWithPreparedValidation(
 
   const derived = loadInstalledPluginIndexWithDiscovery({
     ...params,
+    ...(currentConfig ? { config: currentConfig } : {}),
     ...(params.filePath && !params.pluginIndexFilePath
       ? { pluginIndexFilePath: params.filePath }
       : {}),
   });
+  if (persistedIndex && currentConfig && !params.config) {
+    derived.index = retainSavedPolicy(derived.index, persistedIndex);
+  }
   const comparePackageJsonPath =
     params.candidates !== undefined || params.discovery !== undefined || hasStalePluginFiles();
   const excludedMissingDisabledPlugins = new Map<string, string>();

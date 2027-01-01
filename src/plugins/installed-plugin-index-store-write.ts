@@ -2,7 +2,10 @@ import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
-import { serializePluginInstallRecordMap } from "../config/plugin-install-record-map.js";
+import {
+  serializePluginInstallRecordMap,
+  type PluginInstallRecordMapState,
+} from "../config/plugin-install-record-map.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import {
   compileSqliteQueryBindings,
@@ -16,7 +19,9 @@ import type { PluginCohortRecovery } from "../infra/update-plugin-cohort-schema.
 import {
   readPendingPluginCohortRecords,
   recordPluginCohortIndexPublicationInDatabase,
+  withPluginCohortRecoveryWrite,
 } from "../infra/update-run-recovery-store.js";
+import type { UpdateRecoveryFence } from "../infra/update-run-recovery-types.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db-contract.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
@@ -189,6 +194,7 @@ export function openInstalledPluginIndexForWrite(
   return {
     row,
     stored,
+    recorded,
     index:
       recorded && !replacedRecords ? resolveStateInstalledPluginIndex(recorded, root) : recorded,
     project: (
@@ -203,6 +209,19 @@ export function openInstalledPluginIndexForWrite(
           )
         : resolveStateInstalledPluginIndex(index, root),
   };
+}
+
+function readStateInstallRecords(
+  row: InstalledPluginIndexRow | null | undefined,
+  options: InstalledPluginIndexStoreOptions,
+): Record<string, PluginInstallRecord> {
+  const state = inspectPersistedInstalledPluginIndexInstallRecords({
+    state: row
+      ? { status: "present", value: safeParseJson(row.value_json) }
+      : { status: "missing" },
+    stateRoot: resolvePluginInstallStateRoot(options),
+  });
+  return state.status === "valid" ? state.records : {};
 }
 
 function assertWritableInstalledPluginIndexStoreOptions(
@@ -304,6 +323,40 @@ function writePersistedInstalledPluginIndexRow(
   };
 }
 
+/**
+ * Saves this state directory's own paths before an update journals its plugins, and returns the
+ * install records as saved. The journal, the index and its database backup then hold one form,
+ * whichever release finishes the update.
+ */
+export function prepareInstalledPluginIndexForCohort(
+  fence: UpdateRecoveryFence,
+  options: InstalledPluginIndexStoreOptions,
+): PluginInstallRecordMapState {
+  const { row, changed } = withPluginCohortRecoveryWrite(
+    fence,
+    resolveInstalledPluginIndexStateDatabaseOptions(options),
+    (db) => {
+      const current = openInstalledPluginIndexForWrite(db, options);
+      if (!current.stored || !current.index || isDeepStrictEqual(current.index, current.recorded)) {
+        return { row: current.row, changed: false };
+      }
+      const revision = resolveNextInstalledPluginIndexRevision(current.stored.revision);
+      return {
+        row: writePersistedInstalledPluginIndexRow(db, current.index, revision),
+        changed: true,
+      };
+    },
+  );
+  if (changed) {
+    clearPersistedInstalledPluginIndexCaches();
+  }
+  return inspectPersistedInstalledPluginIndexInstallRecords({
+    state: row
+      ? { status: "present", value: safeParseJson(row.value_json) }
+      : { status: "missing" },
+  });
+}
+
 export function writePersistedInstalledPluginIndexToSqlite(
   index: InstalledPluginIndex,
   options: InstalledPluginIndexStoreOptions & { database?: OpenClawStateDatabase },
@@ -366,6 +419,7 @@ export function writePersistedInstalledPluginIndexToSqlite(
           pluginCohort,
           previousInstallRecords ?? {},
           persisted.installRecords,
+          readStateInstallRecords(before, { ...options, filePath: databasePath }),
           diffPluginSourceSnapshotStates(previous, persisted),
         );
       }
@@ -507,7 +561,7 @@ export function restorePersistedInstalledPluginIndexInDatabase(
   pluginCohort?: PluginCohortIndexBinding,
 ): boolean {
   return runOpenClawStateWriteTransaction(
-    ({ db }) => {
+    ({ db, path: databasePath }) => {
       lease.assertOwnedInTransaction(db);
       const before = readInstalledPluginIndexRow(db) ?? null;
       const currentRow = parseInstalledPluginIndexRow(before ?? undefined);
@@ -530,6 +584,7 @@ export function restorePersistedInstalledPluginIndexInDatabase(
           pluginCohort,
           current.status === "valid" ? current.records : {},
           index?.installRecords ?? {},
+          readStateInstallRecords(before, { filePath: databasePath }),
         );
       }
       const current = currentRow ? parseInstalledPluginIndex(currentRow.index) : null;

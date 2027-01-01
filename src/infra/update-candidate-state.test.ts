@@ -544,6 +544,29 @@ it.each([
   },
 );
 
+it("rehearses a copied install from the folder the config lists", async () => {
+  const relative = path.join("npm", "projects", "demo", "node_modules", "demo");
+  const source = path.join(root, "source");
+  const original = path.join(root, "original");
+  const recordedDir = path.join(original, relative);
+  await writePackage(path.join(source, relative), 'console.log("copy");', { name: "demo" });
+  await writePackage(recordedDir, 'console.log("original");', { name: "demo" });
+  await createDatabase(path.join(original, "state", "openclaw.sqlite"));
+  await writePluginIndex(source, {
+    installRecords: { demo: { source: "npm", installPath: recordedDir } },
+  });
+  const rehearsal = await rehearse(pluginConfig([recordedDir]), source);
+  const entry = privateEntry(rehearsal);
+  expect(await readEntry(entry)).toBe("original");
+  using copied = openNodeSqliteDatabase(path.join(rehearsal.stateDir, "state", "openclaw.sqlite"));
+  const row = copied
+    .prepare(
+      "SELECT value_json FROM config_machine_state WHERE state_key = 'plugins.installedIndex'",
+    )
+    .get() as { value_json: string };
+  expect(JSON.parse(row.value_json).index.installRecords.demo.installPath).toBe(entry);
+});
+
 it.each([
   { extension: "ts", linked: false },
   { extension: "js", linked: true },

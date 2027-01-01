@@ -94,6 +94,7 @@ describe("Doctor same-version required dependency repair", () => {
             {
               npmDir,
               extensionsDir: state.statePath("extensions"),
+              configPath: state.configPath,
               gitDir: state.statePath("git"),
               stateDir: state.stateDir,
             },

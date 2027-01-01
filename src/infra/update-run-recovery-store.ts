@@ -1,9 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
-import {
-  resolvePluginInstallStateRoot,
-  resolveStateInstallRecord,
-} from "../plugins/plugin-install-state-root.js";
 import type { PluginSourceSnapshotIndexChange } from "../plugins/plugin-source-snapshot.types.js";
 import {
   readPluginCohortArtifactPreimage,
@@ -19,7 +15,6 @@ import { openDoctorStateSchemaReadAdmission } from "../state/openclaw-state-db-d
 import { runExistingOpenClawStateWriteTransaction } from "../state/openclaw-state-db-existing-write.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
-import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { getOpenClawStateFeatureSchemaSql } from "../state/openclaw-state-feature-schema.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
@@ -254,7 +249,7 @@ export function readPendingPluginCohortRecords(
   });
 }
 
-function withPluginCohortRecoveryWrite<T>(
+export function withPluginCohortRecoveryWrite<T>(
   fence: UpdateRecoveryFence,
   options: OpenClawStateDatabaseOptions,
   operation: (db: EngineConnection) => T,
@@ -357,11 +352,17 @@ export function deletePluginCohortRecovery(
   });
 }
 
+/**
+ * Journals the records an index write changes. `before` and `after` are the records as stored;
+ * `installed` holds the earlier ones with the paths this state directory really used, so a
+ * rollback can check the package files it goes back to.
+ */
 export function recordPluginCohortIndexPublicationInDatabase(
   db: EngineConnection,
   binding: Pick<PluginCohortRecovery, "runId" | "transactionId" | "installKey">,
   before: Record<string, PluginInstallRecord>,
   after: Record<string, PluginInstallRecord>,
+  installed: Record<string, PluginInstallRecord>,
   sourceSnapshots: readonly PluginSourceSnapshotIndexChange[] = [],
 ): void {
   const pair = decodePluginCohortPair(readPluginCohortPairRows(db, binding.runId), binding.runId);
@@ -385,13 +386,8 @@ export function recordPluginCohortIndexPublicationInDatabase(
     return;
   }
   const priorArtifacts = [...pair.cohort.priorArtifacts];
-  const stateRoot = resolvePluginInstallStateRoot({
-    filePath: resolveOpenClawStateSqlitePath({
-      OPENCLAW_STATE_DIR: pair.reservation.source!.stateDir,
-    }),
-  });
   for (const change of records) {
-    const record = change.before && resolveStateInstallRecord(change.before, stateRoot);
+    const record = installed[change.pluginId];
     if (
       record?.source !== "npm" ||
       !record.installPath ||

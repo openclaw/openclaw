@@ -45,7 +45,7 @@ export async function collectInstalledPluginSourceSnapshots(
         const unrecorded = unpublished.filter((entry) => !knownPaths.has(entry.artifact.path));
         if (unrecorded.length) {
           const recorded = await updateInstalledPluginSourceSnapshots({
-            env,
+            stateDir,
             lease,
             sourceSnapshotRetirements: unrecorded,
           });
@@ -99,7 +99,7 @@ export async function collectInstalledPluginSourceSnapshots(
       );
       if (removedStored.length) {
         await updateInstalledPluginSourceSnapshots({
-          env,
+          stateDir,
           lease,
           collectedSourceSnapshots: removedStored,
         });

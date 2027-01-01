@@ -33,11 +33,13 @@ import { readPersistedInstalledPluginIndex } from "./installed-plugin-index-stor
 import type { InstalledPluginIndex } from "./installed-plugin-index-types.js";
 import { RETAINED_MANAGED_NPM_KEEP_FILES_REASON } from "./managed-npm-retention-contract.js";
 import {
+  clearRetainedManagedNpmInstallMarker,
   markRetainedManagedNpmInstall,
   resolveRetainedManagedNpmInstallMarkerPath,
 } from "./managed-npm-retention.js";
 import { preparePluginSourceSnapshot } from "./plugin-generation-worker.js";
 import { withPluginLifecycleLeaseAsync } from "./plugin-lifecycle-lease.js";
+import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { acquirePluginSourceSnapshot } from "./plugin-source-snapshot-artifact.js";
 import { collectInstalledPluginSourceSnapshots } from "./plugin-source-snapshot-collection.js";
 import type { PluginSourceSnapshotDescriptor } from "./plugin-source-snapshot.types.js";
@@ -222,48 +224,114 @@ it.each([false, true])(
   },
 );
 
+async function copiedStateFixture(state: OpenClawTestState, listed = false) {
+  const previous = generation(state, "1.0.0");
+  const next = generation(state, "2.0.0");
+  const local: PluginInstallRecord = {
+    source: "marketplace",
+    version: "1.0.0",
+    installPath: state.statePath("extensions", "local"),
+  };
+  fs.mkdirSync(local.installPath!, { recursive: true });
+  const originalDir = path.join(state.root, "original");
+  fs.cpSync(state.stateDir, originalDir, { recursive: true });
+  const recordedInOriginal = (record: PluginInstallRecord) => ({
+    ...record,
+    installPath: path.join(originalDir, path.relative(state.stateDir, record.installPath!)),
+  });
+  const { digests, descriptor } = syntheticSnapshots(state, "fixture");
+  previous.record.sourceSnapshotDigests = { fixture: digests };
+  const stored = {
+    fixture: recordedInOriginal(previous.record),
+    local: recordedInOriginal(local),
+  };
+  const stateConfig = listed
+    ? { plugins: { ...config.plugins, load: { paths: [stored.fixture.installPath] } } }
+    : config;
+  await state.writeConfig(stateConfig);
+  await seedInstalledPluginIndex(stored, {
+    config: stateConfig,
+    env: state.env,
+    sourceSnapshots: [
+      {
+        pluginId: "fixture",
+        installOwner: "fixture",
+        rootDir: stored.fixture.installPath,
+        descriptor: descriptor({ ...previous, record: stored.fixture }),
+      },
+    ],
+  });
+  fs.mkdirSync(path.join(originalDir, "state"), { recursive: true });
+  fs.writeFileSync(path.join(originalDir, "state", "openclaw.sqlite"), "");
+  return {
+    previous,
+    next,
+    stored,
+    stateConfig,
+    current: { fixture: listed ? stored.fixture : previous.record, local },
+  };
+}
+
+function beginEarlierVersionRecovery(
+  state: OpenClawTestState,
+  record: PluginInstallRecord & { installPath: string },
+  artifacts: PluginCohortRecovery["artifacts"] = [],
+): string {
+  const { runId } = createUpdateRun({ trigger: "cli" }, { env: state.env });
+  const reservation = recoveryReservation(state, runId, updateVersions(state));
+  recoveryStore.beginPluginCohortRecovery(
+    reservation,
+    {
+      runId,
+      transactionId: reservation.transactionId,
+      revision: 0,
+      disposition: "pending",
+      installKey: state.root,
+      priorArtifacts: [
+        {
+          pluginId: "fixture",
+          packageDir: record.installPath,
+          record,
+          identity: readPluginCohortArtifactPreimage(record.installPath),
+          markerBefore: null,
+          markerAfter: null,
+        },
+      ],
+      artifacts,
+      publications: [],
+      settledPublications: 0,
+    },
+    fence,
+    { env: state.env },
+  );
+  return runId;
+}
+
+const earlierVersion = "an earlier version";
+const thisVersion = "this version";
 it.each([
-  { startedBy: "an earlier version", databaseRestored: false },
-  { startedBy: "this version", databaseRestored: true },
+  { startedBy: earlierVersion, installedBy: thisVersion, databaseRestored: false, listed: false },
+  { startedBy: earlierVersion, installedBy: thisVersion, databaseRestored: false, listed: true },
+  { startedBy: earlierVersion, installedBy: thisVersion, databaseRestored: true, listed: true },
+  {
+    startedBy: earlierVersion,
+    installedBy: earlierVersion,
+    databaseRestored: false,
+    listed: false,
+  },
+  { startedBy: earlierVersion, installedBy: earlierVersion, databaseRestored: true, listed: false },
+  { startedBy: thisVersion, installedBy: thisVersion, databaseRestored: true, listed: false },
+  { startedBy: thisVersion, installedBy: thisVersion, databaseRestored: false, listed: true },
 ])(
-  "rolls back a copied state after an update started by $startedBy (database restored=$databaseRestored)",
-  async ({ startedBy, databaseRestored }) => {
+  "rolls back a copied state (started by $startedBy, installed by $installedBy, database restored=$databaseRestored, listed=$listed)",
+  async ({ startedBy, installedBy, databaseRestored, listed }) => {
     await withOpenClawTestState(
       { label: "cohort-copied-state", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
       async (state) => {
-        await state.writeConfig(config);
-        const previous = generation(state, "1.0.0");
-        const next = generation(state, "2.0.0");
-        const local: PluginInstallRecord = {
-          source: "marketplace",
-          version: "1.0.0",
-          installPath: state.statePath("extensions", "local"),
-        };
-        fs.mkdirSync(local.installPath!, { recursive: true });
-        const originalDir = path.join(state.root, "original");
-        fs.cpSync(state.stateDir, originalDir, { recursive: true });
-        const recordedInOriginal = (record: PluginInstallRecord) => ({
-          ...record,
-          installPath: path.join(originalDir, path.relative(state.stateDir, record.installPath!)),
-        });
-        const { digests, descriptor } = syntheticSnapshots(state, "fixture");
-        previous.record.sourceSnapshotDigests = { fixture: digests };
-        const stored = {
-          fixture: recordedInOriginal(previous.record),
-          local: recordedInOriginal(local),
-        };
-        await seedInstalledPluginIndex(stored, {
-          config,
-          env: state.env,
-          sourceSnapshots: [
-            {
-              pluginId: "fixture",
-              installOwner: "fixture",
-              rootDir: stored.fixture.installPath,
-              descriptor: descriptor({ ...previous, record: stored.fixture }),
-            },
-          ],
-        });
+        const { previous, next, stored, current, stateConfig } = await copiedStateFixture(
+          state,
+          listed,
+        );
         const readRow = () =>
           readPersistedInstalledPluginIndexRowSync({ env: state.env })!.value_json;
         const installed = (row: string) => {
@@ -282,45 +350,34 @@ it.each([
         };
         const readRecords = () =>
           readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env });
+
+        const artifacts = [stagedArtifact("fixture", next)];
+        let runId: string;
+        if (startedBy === thisVersion) {
+          const started = await beginPayloadRecovery(state);
+          runId = started.runId;
+          expect(installed(readRow()).installRecords).toEqual(current);
+          expect(started.pair.cohort.priorArtifacts).toMatchObject([
+            { packageDir: current.fixture.installPath, record: current.fixture },
+          ]);
+          recoveryStore.writePluginCohortRecovery(
+            started.pair,
+            { ...started.pair.cohort, artifacts },
+            fence,
+            { env: state.env },
+          );
+        } else {
+          runId = beginEarlierVersionRecovery(state, stored.fixture, artifacts);
+        }
         const baseline = readRow();
+        const loadCohort = () => recoveryStore.loadPluginCohortRecovery(runId, { env: state.env })!;
+        const { priorArtifacts } = loadCohort().cohort;
 
-        const { runId } = createUpdateRun({ trigger: "cli" }, { env: state.env });
-        const reservation = recoveryReservation(state, runId, updateVersions(state));
-        const priorRecord = startedBy === "this version" ? previous.record : stored.fixture;
-        recoveryStore.beginPluginCohortRecovery(
-          reservation,
-          {
-            runId,
-            transactionId: reservation.transactionId,
-            revision: 0,
-            disposition: "pending",
-            installKey: state.root,
-            priorArtifacts: [
-              {
-                pluginId: "fixture",
-                packageDir: priorRecord.installPath!,
-                record: priorRecord,
-                identity: readPluginCohortArtifactPreimage(priorRecord.installPath!),
-                markerBefore: null,
-                markerAfter: null,
-              },
-            ],
-            artifacts: [stagedArtifact("fixture", next)],
-            publications: [],
-            settledPublications: 0,
-          },
-          fence,
-          { env: state.env },
-        );
-        fs.mkdirSync(path.join(originalDir, "state"), { recursive: true });
-        fs.writeFileSync(path.join(originalDir, "state", "openclaw.sqlite"), "");
-
-        const current = { fixture: previous.record, local };
         expect(await readRecords()).toEqual(current);
         await refreshPersistedInstalledPluginIndexWithReceipt({
-          reason: "manual",
+          reason: "source-changed",
           env: state.env,
-          config,
+          config: stateConfig,
         });
         await withPluginCohortConfigCapture(
           {
@@ -332,13 +389,18 @@ it.each([
           () =>
             recordCommit.commitPluginInstallRecordsOnly({
               nextInstallRecords: { ...current, fixture: next.record },
-              nextConfig: config,
+              nextConfig: stateConfig,
             }),
         );
         expect(await readRecords()).toEqual({ ...current, fixture: next.record });
-        const { publications } = recoveryStore.loadPluginCohortRecovery(runId, {
-          env: state.env,
-        })!.cohort;
+        if (installedBy === earlierVersion) {
+          const pair = loadCohort();
+          recoveryStore.writePluginCohortRecovery(pair, { ...pair.cohort, priorArtifacts }, fence, {
+            env: state.env,
+          });
+          await clearRetainedManagedNpmInstallMarker(previous.packageDir);
+        }
+        const { publications } = loadCohort().cohort;
         expect(() =>
           assertPluginCohortDatabaseRestoreRecords(publications, baseline, readRow()),
         ).not.toThrow();
@@ -347,6 +409,7 @@ it.each([
           writeConfigMachineState(INSTALLED_PLUGIN_INDEX_STATE_KEY, JSON.parse(baseline), {
             env: state.env,
           });
+          clearPluginMetadataLifecycleCaches();
         }
         const warnings: string[] = [];
         await settleUpdatePluginCohort({
@@ -359,12 +422,42 @@ it.each([
         expect(warnings).toEqual([]);
         expect(await readRecords()).toEqual(current);
         expect(installed(readRow())).toEqual(installed(baseline));
-        expect(
-          fs.existsSync(resolveRetainedManagedNpmInstallMarkerPath(stored.fixture.installPath)),
-        ).toBe(false);
+        for (const packageDir of [previous.packageDir, stored.fixture.installPath]) {
+          expect(fs.existsSync(resolveRetainedManagedNpmInstallMarkerPath(packageDir))).toBe(false);
+        }
 
-        await seedInstalledPluginIndex(current, { config, env: state.env });
+        await seedInstalledPluginIndex(current, { config: stateConfig, env: state.env });
         expect(installed(readRow()).installRecords).toEqual(current);
+      },
+    );
+  },
+);
+
+it.each(["its index cannot be parsed", "another update is pending"])(
+  "journals a copied state's records as saved when %s",
+  async (reason) => {
+    await withOpenClawTestState(
+      { label: "cohort-copied-metadata", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
+      async (state) => {
+        const { stored } = await copiedStateFixture(state);
+        if (reason === "another update is pending") {
+          beginEarlierVersionRecovery(state, stored.fixture);
+        } else {
+          writeConfigMachineState(
+            INSTALLED_PLUGIN_INDEX_STATE_KEY,
+            { revision: 1, index: { version: 999, installRecords: stored } },
+            { env: state.env },
+          );
+        }
+        const readRow = () =>
+          readPersistedInstalledPluginIndexRowSync({ env: state.env })!.value_json;
+        const saved = readRow();
+
+        const { pair } = await beginPayloadRecovery(state);
+        expect(pair.cohort.priorArtifacts).toMatchObject([
+          { packageDir: stored.fixture.installPath, record: stored.fixture, markerAfter: null },
+        ]);
+        expect(readRow()).toBe(saved);
       },
     );
   },
@@ -877,7 +970,9 @@ it("keeps a damaged npm payload without package.json as its rollback baseline", 
       const original = generation(state, "1.0.0");
       await seedInstalledPluginIndex({ fixture: original.record }, { config, env: state.env });
       fs.rmSync(path.join(original.packageDir, "package.json"));
+      const saved = readPersistedInstalledPluginIndexRowSync({ env: state.env });
       const { runId, pair } = await beginPayloadRecovery(state);
+      expect(readPersistedInstalledPluginIndexRowSync({ env: state.env })).toEqual(saved);
       const damaged = { ...original.identity, manifestSha256: null };
       expect(pair.cohort.priorArtifacts).toMatchObject([
         { pluginId: "fixture", packageDir: original.packageDir, identity: damaged },

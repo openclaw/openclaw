@@ -263,6 +263,7 @@ export async function prepareUpdateCandidatePlugins(
   const records = resolveStateInstallRecords(
     copied?.records ?? params.config.plugins?.installs ?? {},
     resolvePluginInstallStateRoot(params),
+    () => params.config.plugins?.load?.paths ?? [],
   );
   const resolve = (locator: string) => resolveUserPath(locator, params.env);
   const canonicalStateRoot = await fs
@@ -448,6 +449,7 @@ export async function copyUpdateCandidatePlugins(
     const records = resolveStateInstallRecords(
       copied.records,
       resolvePluginInstallStateRoot(params),
+      () => params.config.plugins?.load?.paths ?? [],
     );
     for (const record of Object.values(records)) {
       for (const key of ["installPath", "sourcePath"] as const) {

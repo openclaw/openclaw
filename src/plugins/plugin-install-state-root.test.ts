@@ -2,13 +2,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hermeticEnv } from "../commands/doctor-plugin-registry.test-support.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { runTemplatePluginBatch } from "../templates/plugin-runtime.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { resolvePluginNpmProjectDir } from "./install-paths.js";
 import { hashJson, hashStableJson } from "./installed-plugin-index-hash.js";
+import { recordInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
 import { loadInstalledPluginIndexInstallRecords } from "./installed-plugin-index-records.js";
+import { loadInstalledPluginIndex } from "./installed-plugin-index.js";
+import { createInstalledPluginOwnershipResolver } from "./installed-plugin-package-ownership.js";
+import { configReferencesNpmInstallPath, reconcileNpmPluginLoadPath } from "./installs.js";
 import { inspectPluginGenerationSources } from "./plugin-generation-source-inspection.js";
 import {
   resolvePluginInstallStateRoot,
@@ -16,7 +22,11 @@ import {
 } from "./plugin-install-state-root.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { refreshPluginRegistry } from "./plugin-registry-refresh.js";
-import { loadPluginRegistrySnapshotWithMetadata } from "./plugin-registry.js";
+import {
+  inspectPluginRegistry,
+  loadPluginRegistrySnapshotWithMetadata,
+} from "./plugin-registry.js";
+import { collectInstalledPluginSourceSnapshots } from "./plugin-source-snapshot-collection.js";
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
 import {
   createInstalledPluginIndex,
@@ -24,6 +34,7 @@ import {
   readPersistedInstalledPluginIndexRowSync,
   seedInstalledPluginIndex,
 } from "./test-helpers/installed-plugin-index.js";
+import { removePluginInstallOwnerFromConfig } from "./uninstall-package-config.js";
 
 const tempDirs: string[] = [];
 
@@ -87,17 +98,28 @@ const gitInstall: Install = {
   }),
 };
 
+const itsFolder = (installPath: string) => installPath;
+
 async function createStates(
   install: Install,
   recordedPath = (original: string) => install.resolvePath(original),
-  linkedExtensions = false,
+  {
+    linkedExtensions = false,
+    listed,
+    indexed = true,
+  }: {
+    linkedExtensions?: boolean;
+    listed?: (installPath: string) => string;
+    indexed?: boolean;
+  } = {},
 ) {
   const root = fs.realpathSync(makeTrackedTempDir("openclaw-plugin-state-root", tempDirs));
   const original = path.join(root, "original");
   const copy = path.join(root, "copy");
+  const recorded = install.record(recordedPath(original));
   const params = (stateDir: string) => ({
     stateDir,
-    config: {},
+    config: listed ? { plugins: { load: { paths: [listed(recorded.installPath!)] } } } : {},
     env: hermeticEnv({ OPENCLAW_STATE_DIR: stateDir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }),
   });
   if (linkedExtensions) {
@@ -105,9 +127,12 @@ async function createStates(
     fs.mkdirSync(original);
     fs.symlinkSync(path.join(root, "data"), path.join(original, "extensions"), "junction");
   }
-  const recorded = install.record(recordedPath(original));
   createPlugin(recorded.installPath!);
-  await seedInstalledPluginIndex({ demo: recorded }, params(original));
+  await seedInstalledPluginIndex(
+    { demo: recorded },
+    { ...params(original), ...(indexed ? {} : { config: {} }) },
+  );
+  fs.writeFileSync(path.join(original, "openclaw.json"), JSON.stringify(params(original).config));
   await closeOpenClawStateDatabaseAsync();
   clearPluginMetadataLifecycleCaches();
   fs.cpSync(original, copy, { recursive: true });
@@ -141,7 +166,7 @@ describe("plugin installs in a copied state directory", () => {
   ])(
     "uses the copy's $layout files (original exists: $originalExists)",
     async ({ install, originalExists, linkedExtensions }) => {
-      const states = await createStates(install, undefined, linkedExtensions);
+      const states = await createStates(install, undefined, { linkedExtensions });
       if (!originalExists) {
         fs.rmSync(states.original, { recursive: true });
       }
@@ -223,6 +248,50 @@ describe("plugin installs in a copied state directory", () => {
     );
   });
 
+  it("keeps plugin folders beside the config file when snapshots are collected", async () => {
+    const root = fs.realpathSync(makeTrackedTempDir("openclaw-plugin-config-snapshots", tempDirs));
+    const configDir = path.join(root, "config");
+    const stateDir = path.join(root, ".openclaw");
+    const env = hermeticEnv({
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+      OPENCLAW_HOME: root,
+      OPENCLAW_CONFIG_PATH: path.join(configDir, "openclaw.json"),
+      OPENCLAW_STATE_DIR: undefined,
+    });
+    const record = npmInstall.record(npmInstall.resolvePath(configDir));
+    createPlugin(record.installPath!);
+    createPlugin(npmInstall.resolvePath(stateDir));
+    fs.mkdirSync(path.join(configDir, "state"));
+    fs.writeFileSync(path.join(configDir, "state", "openclaw.sqlite"), "");
+    const digest = "a".repeat(64);
+
+    await withEnvAsync(env, async () => {
+      await seedInstalledPluginIndex({ demo: record }, { config: {} });
+      await collectInstalledPluginSourceSnapshots(stateDir, [
+        {
+          formatVersion: 1,
+          generation: "1",
+          installRecordHash: digest,
+          contentDigest: digest,
+          dependencyClosureDigest: digest,
+          buildResolutionDigest: digest,
+          platform: process.platform,
+          arch: process.arch,
+          abi: process.versions.modules,
+          artifact: {
+            path: path.join(stateDir, "snapshot", "demo"),
+            identity: "identity",
+            manifestIdentity: "manifest",
+            manifestDigest: digest,
+            tokenIdentity: "token-identity",
+          },
+        },
+      ]);
+      const { index } = JSON.parse(readPersistedInstalledPluginIndexRowSync({})!.value_json);
+      expect(index.installRecords.demo).toEqual(record);
+    });
+  });
+
   it("treats a linked state directory as itself when its database is read from a copy", () => {
     const root = fs.realpathSync(makeTrackedTempDir("openclaw-plugin-state-link", tempDirs));
     const stateDir = path.join(root, "real");
@@ -242,6 +311,148 @@ describe("plugin installs in a copied state directory", () => {
         resolvePluginInstallStateRoot({ env, filePath: path.join(root, "private.sqlite") }),
       ).plugins,
     ).toEqual(plugins);
+  });
+
+  it.each([
+    { originalExists: true, indexed: true },
+    { originalExists: true, indexed: false },
+    { originalExists: false, indexed: true },
+  ])(
+    "keeps a copied npm install on the folder the config lists (original exists: $originalExists, entry indexed: $indexed)",
+    async ({ originalExists, indexed }) => {
+      const states = await createStates(npmInstall, undefined, { listed: itsFolder, indexed });
+      const { recorded, ownPath, copyParams } = states;
+      if (!originalExists) {
+        fs.rmSync(states.original, { recursive: true });
+      }
+      const refresh = (config: OpenClawConfig) =>
+        refreshPluginRegistry({ ...copyParams, config, reason: "source-changed" });
+
+      await withEnvAsync(copyParams.env, async () => {
+        await expect(loadInstalledPluginIndexInstallRecords(copyParams)).resolves.toEqual({
+          demo: recorded,
+        });
+        await refresh(copyParams.config);
+        const installs = await loadInstalledPluginIndexInstallRecords(copyParams);
+        expect(installs).toEqual({ demo: recorded });
+
+        const config = { plugins: { ...copyParams.config.plugins, installs } };
+        const index = loadInstalledPluginIndex({ config, installRecords: installs });
+        expect(index.plugins).toMatchObject(
+          originalExists ? [{ origin: "config", rootDir: recorded.installPath }] : [],
+        );
+        expect(createInstalledPluginOwnershipResolver(index).resolveUpdate("demo")).toMatchObject({
+          ok: true,
+          value: { kind: originalExists ? "package" : "orphan" },
+        });
+        expect(configReferencesNpmInstallPath({ config, install: installs.demo })).toBe(true);
+        expect(
+          reconcileNpmPluginLoadPath({
+            config,
+            previousInstall: installs.demo,
+            nextInstall: { source: "npm", installPath: `${ownPath}-next` },
+          }).plugins?.load?.paths,
+        ).toEqual([`${ownPath}-next`]);
+        expect(
+          removePluginInstallOwnerFromConfig(config, "demo").config.plugins?.load?.paths ?? [],
+        ).toEqual([]);
+
+        fs.writeFileSync(path.join(copyParams.stateDir, "openclaw.json"), "{}");
+        await refresh({});
+        await expect(loadInstalledPluginIndexInstallRecords(copyParams)).resolves.toEqual({
+          demo: { ...recorded, installPath: ownPath },
+        });
+      });
+    },
+  );
+
+  it.each([
+    { entry: "its folder", listed: itsFolder, origin: "config" },
+    {
+      entry: "its file",
+      listed: (installPath: string) => path.join(installPath, "index.js"),
+      origin: "config",
+    },
+    { entry: "the folder around it", listed: path.dirname, origin: "config" },
+    {
+      entry: "a folder further up",
+      listed: (installPath: string) => path.join(installPath, "..", ".."),
+      origin: "global",
+    },
+  ])("follows discovery when the config lists $entry", async ({ listed, origin }) => {
+    const states = await createStates(npmInstall, undefined, { listed });
+    const row = readPersistedInstalledPluginIndexRowSync(states.copyParams);
+    expect(JSON.parse(row!.value_json).index.plugins).toMatchObject([
+      { origin, rootDir: states.recorded.installPath },
+    ]);
+    const { demo } = await loadInstalledPluginIndexInstallRecords(states.copyParams);
+    expect(demo!.installPath).toBe(
+      origin === "config" ? states.recorded.installPath : states.ownPath,
+    );
+  });
+
+  it.each([
+    { layout: "extensions", install: marketplaceInstall },
+    { layout: "npm", install: npmInstall },
+    { layout: "git", install: gitInstall },
+  ])("uses the copy's $layout files once the config no longer lists them", async ({ install }) => {
+    const { ownPath, copyParams } = await createStates(install, undefined, { listed: itsFolder });
+    const ownFiles = [{ origin: "global", rootDir: ownPath }];
+    const current = { ...copyParams, config: {} };
+    fs.writeFileSync(path.join(copyParams.stateDir, "openclaw.json"), "{}");
+    expect(loadPluginRegistrySnapshotWithMetadata(current).snapshot.plugins).toMatchObject(
+      ownFiles,
+    );
+
+    const gatewayWithEarlierConfig = { ...copyParams, reason: "source-changed" as const };
+    await withEnvAsync(copyParams.env, () => refreshPluginRegistry(gatewayWithEarlierConfig));
+    const inspection = await inspectPluginRegistry(current);
+    expect(inspection.persisted?.plugins).toMatchObject([{ origin: "config" }]);
+    expect(inspection.current.plugins).toMatchObject(ownFiles);
+  });
+
+  it("keeps every plugin of an npm package the config lists in one place", async () => {
+    const { recorded, copyParams } = await createStates(npmInstall, undefined, {
+      listed: itsFolder,
+    });
+    const [demo] = createInstalledPluginIndex().plugins;
+    const rootDir = recorded.installPath!;
+    const index = createInstalledPluginIndex({
+      installRecords: { demo: recorded },
+      plugins: [
+        recordInstalledPluginIndexInstallOwner({ ...demo!, origin: "config", rootDir }, "demo"),
+        recordInstalledPluginIndexInstallOwner({ ...demo!, pluginId: "second", rootDir }, "demo"),
+      ],
+    });
+    expect(
+      resolveStateInstalledPluginIndex(index, resolvePluginInstallStateRoot(copyParams)),
+    ).toEqual(index);
+  });
+
+  it("keeps a copied npm install as recorded while the config cannot be read", async () => {
+    const { recorded, copyParams } = await createStates(npmInstall);
+    fs.writeFileSync(path.join(copyParams.stateDir, "openclaw.json"), "{");
+    await expect(loadInstalledPluginIndexInstallRecords(copyParams)).resolves.toEqual({
+      demo: recorded,
+    });
+  });
+
+  it("leaves an extension folder the config lists to the user", async () => {
+    const { original, recorded, ownPath, copyParams } = await createStates(
+      marketplaceInstall,
+      undefined,
+      { listed: itsFolder },
+    );
+    const installs = await loadInstalledPluginIndexInstallRecords(copyParams);
+    expect(installs.demo).toEqual({ ...recorded, installPath: ownPath });
+
+    const index = loadInstalledPluginIndex({ ...copyParams, installRecords: installs });
+    expect(
+      createInstalledPluginOwnershipResolver(index, copyParams.env).resolveUpdate("demo"),
+    ).toMatchObject({
+      ok: true,
+      value: { kind: "operator-managed", rootDir: marketplaceInstall.resolvePath(original) },
+    });
   });
 
   it("leaves the original state on its own plugin files", async () => {

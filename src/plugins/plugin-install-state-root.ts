@@ -8,6 +8,7 @@ import {
   getPluginInstallRecordMapEntry,
   setPluginInstallRecordMapEntry,
 } from "../config/plugin-install-record-map.js";
+import { readPluginLoadPathsFromConfig } from "../config/plugin-load-path-source.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveUserPath } from "../infra/home-dir.js";
 import { canonicalizeContainmentRootSync } from "../infra/path-containment.js";
@@ -157,13 +158,52 @@ export function resolveStateInstallRecord(
   return installPath === recordedPath ? record : { ...record, installPath };
 }
 
+function isLoadedFromPath(installPath: string, loadPath: string, env: NodeJS.ProcessEnv): boolean {
+  const install = canonicalizeContainmentRootSync(resolveUserPath(installPath, env));
+  const loaded = canonicalizeContainmentRootSync(resolveUserPath(loadPath, env));
+  return isPathInside(install, loaded) || path.relative(install, loaded) === "..";
+}
+
+/**
+ * Lists the config file's `plugins.load.paths`, or nothing while that file cannot be read. Only the
+ * file tells which plugins are still listed: many callers pass a config without these paths.
+ */
+export function readConfiguredLoadPaths(root: PluginInstallStateRoot): string[] | undefined {
+  try {
+    return readPluginLoadPathsFromConfig(root.installRoots.configPath, root.env);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Points copied install records at this state directory's own files. An npm install that
+ * `plugins.load.paths` also loads, by its folder, a file in it or the folder around it, keeps its
+ * recorded folder: updating or uninstalling it changes that entry too, and finds the entry by the
+ * folder in the record. While the config cannot be read, any npm install may be listed there.
+ */
 export function resolveStateInstallRecords(
   records: Record<string, PluginInstallRecord>,
   root: PluginInstallStateRoot,
+  readLoadPaths = () => readConfiguredLoadPaths(root),
 ): Record<string, PluginInstallRecord> {
+  let configured: { loadPaths: string[] | undefined } | undefined;
+  const isLoadedByConfig = (installPath: string) => {
+    configured ??= { loadPaths: readLoadPaths() };
+    return (
+      !configured.loadPaths ||
+      configured.loadPaths.some((loadPath) => isLoadedFromPath(installPath, loadPath, root.env))
+    );
+  };
   const resolved = createPluginInstallRecordMap<PluginInstallRecord>();
   for (const [pluginId, record] of Object.entries(records)) {
-    setPluginInstallRecordMapEntry(resolved, pluginId, resolveStateInstallRecord(record, root));
+    const own = resolveStateInstallRecord(record, root);
+    const keepsRecordedPath =
+      own !== record &&
+      record.source === "npm" &&
+      record.installPath !== undefined &&
+      isLoadedByConfig(record.installPath);
+    setPluginInstallRecordMapEntry(resolved, pluginId, keepsRecordedPath ? record : own);
   }
   return resolved;
 }
@@ -208,9 +248,11 @@ export function resolveStateInstalledPluginIndex(
     const owner = resolveInstalledPluginIndexInstallOwner(plugin);
     const stored = owner ? getPluginInstallRecordMapEntry(index.installRecords, owner) : undefined;
     const record = owner ? getPluginInstallRecordMapEntry(installRecords, owner) : undefined;
-    if (stored?.installPath && record?.installPath && record !== stored) {
+    if (stored?.installPath && record?.installPath) {
       const recordedPath = resolveUserPath(stored.installPath, root.env);
-      return relocateInstalledPlugin(plugin, recordedPath, record.installPath, record);
+      return record === stored
+        ? plugin
+        : relocateInstalledPlugin(plugin, recordedPath, record.installPath, record);
     }
     if (record && isLinkedPathInstallRecord(record, root.env)) {
       return plugin;

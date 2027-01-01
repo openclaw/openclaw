@@ -6,6 +6,7 @@ import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import {
   copyPluginInstallRecordMap,
   setPluginInstallRecordMapEntry,
+  type PluginInstallRecordMapState,
 } from "../config/plugin-install-record-map.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { hasErrnoCode } from "../infra/errno.js";
@@ -37,6 +38,7 @@ import {
   foldPluginSourceSnapshotChanges,
   listLaterPluginSourceSnapshotChanges,
 } from "./installed-plugin-index-source-snapshots.js";
+import { prepareInstalledPluginIndexForCohort } from "./installed-plugin-index-store-write.js";
 import { readCurrentInstalledPluginIndex } from "./installed-plugin-index-store.js";
 import { RETAINED_MANAGED_NPM_KEEP_FILES_REASON } from "./managed-npm-retention-contract.js";
 import {
@@ -64,16 +66,23 @@ import { formatKeptChanges, recordKeptChanges } from "./update-cohort-kept-chang
 type ArtifactIdentity = NonNullable<PluginCohortRecovery["priorArtifacts"][number]["identity"]>;
 type CohortOptions = { env: NodeJS.ProcessEnv; fence: UpdateRecoveryFence };
 
+function requireCohortInstallRecords(
+  state: PluginInstallRecordMapState,
+): Record<string, PluginInstallRecord> {
+  if (state.status === "invalid") {
+    throw new Error("Plugin cohort recovery cannot compare invalid canonical install records.");
+  }
+  return state.status === "valid" ? state.records : {};
+}
+
 async function readCohortInstallRecords(
   env: NodeJS.ProcessEnv,
 ): Promise<Record<string, PluginInstallRecord>> {
   const prepared = await preparePersistedInstalledPluginIndexCacheEntry({ env });
   prepared.assertCurrent();
-  const state = inspectPersistedInstalledPluginIndexInstallRecords(prepared.entry);
-  if (state.status === "invalid") {
-    throw new Error("Plugin cohort recovery cannot compare invalid canonical install records.");
-  }
-  return state.status === "valid" ? state.records : {};
+  return requireCohortInstallRecords(
+    inspectPersistedInstalledPluginIndexInstallRecords(prepared.entry),
+  );
 }
 
 async function readMarker(packageDir: string): Promise<string | null> {
@@ -171,7 +180,9 @@ export async function beginUpdatePluginCohort(
         }
         return existing;
       }
-      const records = await readCohortInstallRecords(params.env);
+      const records = requireCohortInstallRecords(
+        prepareInstalledPluginIndexForCohort(fence, { env: params.env }),
+      );
       const priorArtifacts: PluginCohortRecovery["priorArtifacts"] = [];
       for (const [pluginId, record] of Object.entries(records)) {
         if (record.source !== "npm" || !record.installPath) {
@@ -504,11 +515,14 @@ export async function settleUpdatePluginCohort(
               (restoration) => restoration.pluginId !== later.pluginId,
             );
           }
+          const { priorArtifacts } = pair.cohort;
           const stateRoot = resolvePluginInstallStateRoot({ env: params.env });
           for (const change of recordChanges.values()) {
             const current = currentRecords[change.pluginId];
-            const before = change.before && resolveStateInstallRecord(change.before, stateRoot);
-            const alreadyRestored = isDeepStrictEqual(current, before);
+            const recorded = change.before;
+            const own = recorded && resolveStateInstallRecord(recorded, stateRoot);
+            const alreadyRestored =
+              isDeepStrictEqual(current, own) || isDeepStrictEqual(current, recorded);
             if (
               laterSnapshots.some((later) => snapshotBelongsToInstallation(later, change.pluginId))
             ) {
@@ -524,14 +538,17 @@ export async function settleUpdatePluginCohort(
               keepPlugin(change.pluginId, "install record");
               continue;
             }
-            if (before?.source === "npm" && before.installPath) {
-              const beforePath = before.installPath;
-              const priorArtifact = pair.cohort.priorArtifacts.find(
-                (artifact) =>
-                  artifact.pluginId === change.pluginId &&
-                  artifact.packageDir === beforePath &&
-                  isDeepStrictEqual(artifact.record, before),
-              );
+            let before = own;
+            if (own?.source === "npm" && own.installPath) {
+              const findPriorArtifact = (record: PluginInstallRecord | undefined) =>
+                priorArtifacts.find(
+                  (artifact) =>
+                    artifact.pluginId === change.pluginId &&
+                    artifact.packageDir === record?.installPath &&
+                    isDeepStrictEqual(artifact.record, record),
+                );
+              const priorArtifact = findPriorArtifact(own) ?? findPriorArtifact(recorded);
+              before = priorArtifact?.record;
               if (
                 !priorArtifact ||
                 !(await artifactUnchanged(priorArtifact.packageDir, priorArtifact.identity))

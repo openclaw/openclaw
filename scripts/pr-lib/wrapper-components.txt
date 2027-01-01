@@ -815,6 +815,7 @@ src/config/plugin-auto-enable.materialize.ts
 src/config/plugin-cohort-publication.ts
 src/config/plugin-cohort-recovery.ts
 src/config/plugin-install-record-map.ts
+src/config/plugin-load-path-source.ts
 src/config/plugins-allowlist.ts
 src/config/provider-policy.ts
 src/config/provider-settings.ts

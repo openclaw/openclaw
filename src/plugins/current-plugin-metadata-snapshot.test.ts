@@ -364,6 +364,7 @@ it("keeps ordinary metadata within its captured pinned install roots", () => {
   const config = {};
   const snapshot = createSnapshot({ config });
   const roots = {
+    configPath: "/plugins/openclaw.json",
     extensionsDir: "/plugins/extensions",
     gitDir: "/plugins/git",
     npmDir: "/plugins/npm",
