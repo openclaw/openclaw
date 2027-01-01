@@ -1983,7 +1983,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   });
 
   it("rejects an rsync shell request override before node dispatch", async () => {
-    const { runCommand, sendInvokeResult } = await runLocal({ env: { RSYNC_RSH: "/request/shell" } });
+    const { runCommand, sendInvokeResult } = await runLocal({
+      env: { RSYNC_RSH: "/request/shell" },
+    });
     expect(runCommand).not.toHaveBeenCalled();
     expectError(sendInvokeResult, "SYSTEM_RUN_DENIED: environment override rejected");
     expectError(sendInvokeResult, "RSYNC_RSH");
