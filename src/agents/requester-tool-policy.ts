@@ -452,19 +452,16 @@ function readPolicySessionEntry(
 }
 
 function readParentRoomKey(params: RequesterToolPolicyParams): string | undefined {
-  const origin = params.requesterOrigin;
+  const origin = params.requesterOrigin ?? params;
   if (
     !params.sessionKey ||
-    origin?.sessionKey !== params.sessionKey ||
+    origin.sessionKey !== params.sessionKey ||
     origin.messageProvider !== INTERNAL_MESSAGE_CHANNEL
   ) {
     return undefined;
   }
   const entry = readPolicySessionEntry(params, params.sessionKey);
-  const parentKey =
-    entry?.inheritedToolPolicyVersion === undefined
-      ? resolveSessionLimitSource(entry).sessionKey
-      : undefined;
+  const parentKey = resolveSessionLimitSource(entry).sessionKey;
   return resolveSessionKeyConversationScope(parentKey) ? parentKey : undefined;
 }
 
