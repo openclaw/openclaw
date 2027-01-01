@@ -145,6 +145,8 @@ const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
 const AGY_GENERATION_FAILURE_PREFIX =
   "⚠ agent executor error: generating and executing: A response attempt was discarded due to a generation error\nOutput retries exhausted after ";
 const AGY_GENERATION_FAILURE_SUFFIX = " attempts";
+const AGY_UNRESOLVED_MODEL =
+  /^⚠ agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M\d+: model not found$/u;
 const AGY_COMPLETION_MARKER = "<!-- GOAL_COMPLETE -->";
 
 function findAgyGenerationFailure(text: string, streaming = false) {
@@ -153,6 +155,7 @@ function findAgyGenerationFailure(text: string, streaming = false) {
     return undefined;
   }
   const notice = text.slice(start).replaceAll("\r\n", "\n").trimEnd();
+  const modelUnavailable = AGY_UNRESOLVED_MODEL.test(notice);
   const [, attempts, suffix] =
     (notice.startsWith(AGY_GENERATION_FAILURE_PREFIX)
       ? /^(\d+)(.*)$/.exec(notice.slice(AGY_GENERATION_FAILURE_PREFIX.length))
@@ -162,10 +165,10 @@ function findAgyGenerationFailure(text: string, streaming = false) {
     streaming &&
     (AGY_GENERATION_FAILURE_PREFIX.startsWith(notice) ||
       (suffix !== undefined && AGY_GENERATION_FAILURE_SUFFIX.startsWith(suffix)));
-  if ((!complete && !partial) || isInsideCode(start, findCodeRegions(text))) {
+  if ((!complete && !partial && !modelUnavailable) || isInsideCode(start, findCodeRegions(text))) {
     return undefined;
   }
-  return { start, attempts: complete ? attempts : undefined };
+  return { start, modelUnavailable, attempts: complete ? attempts : undefined };
 }
 
 function stripAgyCompletionMarker(text: string, streaming = false): string {
@@ -590,6 +593,7 @@ export async function runAcpHarnessAttempt(params: {
   agent: string;
   harnessId: string;
   bindings?: NativeSessionBindings;
+  passRefreshLaunchId?: boolean;
   assertRefreshLaunchCurrent?: () => void;
   label: string;
   command: string[];
@@ -700,6 +704,7 @@ export async function runAcpHarnessAttempt(params: {
     ...transcript,
     config: input.config,
     runId: input.runId,
+    signal,
     source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
       .assertLegacyCurrent,
   });
@@ -845,14 +850,15 @@ export async function runAcpHarnessAttempt(params: {
   const steerGateDecided = new Promise<void>((resolve) => {
     resolveSteerGate = resolve;
   });
+  const closeSteerGate = () => decideSteerGate("closed");
   const decideSteerGate = (next: "ready" | "closed") => {
     if (steerGate === "closed" || steerGate === next) {
       return;
     }
     steerGate = next;
+    signal.removeEventListener("abort", closeSteerGate);
     resolveSteerGate();
   };
-  signal.addEventListener("abort", () => decideSteerGate("closed"), { once: true });
   const waitForSteerGate = async (
     options: Parameters<ActiveRunInjection["queueMessage"]>[1],
     deadline: AbortSignal | undefined,
@@ -1055,6 +1061,11 @@ export async function runAcpHarnessAttempt(params: {
     if (toolsAtCreation) {
       await attachTools();
     }
+    const refreshLaunchId =
+      params.passRefreshLaunchId && !publicationStarted ? refresh?.candidateRevision : undefined;
+    if (refreshLaunchId) {
+      params.assertRefreshLaunchCurrent?.();
+    }
     const target = () => ({
       onPreflightRelease(release: () => Promise<void>) {
         releasePreflight = release;
@@ -1063,6 +1074,7 @@ export async function runAcpHarnessAttempt(params: {
       sessionKey: contained ? `${bindingResource}:contained` : bindingResource,
       agent: params.agent,
       agentCommand: contained?.command ?? params.command,
+      ...(refreshLaunchId ? { refreshLaunchId } : {}),
       mode: "persistent" as const,
       bridgeSession: {
         agentId,
@@ -1222,6 +1234,7 @@ export async function runAcpHarnessAttempt(params: {
   }
   try {
     assertActive();
+    signal.addEventListener("abort", closeSteerGate, { once: true });
     const binding = await params.bindings?.read(bindingKey);
     assertActive();
     refresh = binding?.pending;
@@ -2286,11 +2299,24 @@ export async function runAcpHarnessAttempt(params: {
     if (partialDeliveryFailure) {
       throw partialDeliveryFailure.error;
     }
-    const readGenerationAttempts = () =>
-      antigravity && outcome.stopReason === "end_turn"
-        ? readGenerationFailure(stripAgyCompletionMarker(joinedText()))?.attempts
-        : undefined;
-    let generationAttempts = readGenerationAttempts();
+    const readGenerationError = () => {
+      if (!antigravity || outcome.stopReason !== "end_turn") {
+        return undefined;
+      }
+      const notice = readGenerationFailure(stripAgyCompletionMarker(joinedText()));
+      if (notice?.modelUnavailable) {
+        return new Error(
+          `${params.label} could not resolve the selected model. Check the model selection before continuing.`,
+        );
+      }
+      if (notice?.attempts) {
+        return new Error(
+          `${params.label} could not finish generating a response after ${notice.attempts} attempts.`,
+        );
+      }
+      return undefined;
+    };
+    let generationError = readGenerationError();
     finishSegment();
     let backendError = takeBackendError(true);
     let retried = false;
@@ -2312,7 +2338,7 @@ export async function runAcpHarnessAttempt(params: {
       delete turn.attachments;
       outcome = await consumeAcpTurnStream(stream);
       assertActive();
-      generationAttempts = readGenerationAttempts();
+      generationError = readGenerationError();
       finishSegment();
       backendError = takeBackendError(false);
     }
@@ -2322,13 +2348,7 @@ export async function runAcpHarnessAttempt(params: {
       backendFailed = true;
       throw approvalFailure ?? backendError.error;
     }
-    const generationFailure =
-      backendError?.error ??
-      (!cancelled && generationAttempts
-        ? new Error(
-            `${params.label} could not finish generating a response after ${generationAttempts} attempts.`,
-          )
-        : undefined);
+    const generationFailure = backendError?.error ?? (cancelled ? undefined : generationError);
     if (generationFailure) {
       text = "";
       reasoning = "";
@@ -2372,7 +2392,7 @@ export async function runAcpHarnessAttempt(params: {
     }
     if (
       !generationFailure &&
-      (emptyReply ||
+      ((emptyReply && !cancelled) ||
         (text === SILENT_REPLY_TOKEN &&
           (input.trigger === "cron" || cancelled) &&
           toolFacts?.didSendViaMessagingTool)) &&
@@ -2508,7 +2528,10 @@ export async function runAcpHarnessAttempt(params: {
     const saved = {
       ...assistant,
       ...(text && !unsaved
-        ? { openclawDisplayContent: assistant.content.filter((block) => block.type !== "text") }
+        ? {
+            openclawDisplayContent: assistant.content.filter((block) => block.type !== "text"),
+            excludeFromContext: true,
+          }
         : {
             content: assistant.content.map((block) =>
               block.type === "text" ? { ...block, text: unsaved } : block,

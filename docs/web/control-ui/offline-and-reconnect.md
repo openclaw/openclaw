@@ -43,18 +43,36 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 | First automatic retry                                        | About 1 second                                        |
 | Later retries                                                | Up to 15 seconds apart, or longer if the Gateway asks |
 | Retries while the Gateway starts                             | Up to 8 seconds apart, or longer if the Gateway asks  |
-| Silent connection, nothing pending                           | Checked after about 60 seconds                        |
+| Visible browser tab, silent connection, nothing pending      | Check at about 18 seconds; retry at about 33 seconds  |
 | Silent connection, request pending                           | Checked after about 5 seconds                         |
 | Return to the tab, or wake from sleep of more than 3 seconds | Checked at once                                       |
 | Request with no reply or acceptance                          | Connection treated as failed after 60 seconds         |
 
 A missing reply to a presence or viewer update does not disconnect an otherwise
-responsive tab. If a chat history request stalls, the browser checks the
+responsive tab. If a session status check times out, a later successful ping
+keeps that missed reply from disconnecting the tab.
+
+If a chat history request stalls, the browser checks the
 connection before the deadline. A successful check keeps live replies flowing
 while history recovers.
 
 Hidden tabs do not check the connection. They recover when you return to them or
 when the network comes back.
+
+To change the browser waits below, set these keys in the Gateway's
+[`timeouts` map](/gateway/configuration-reference#operation-timeouts) and reload
+its dashboard. Use whole milliseconds. Remove a key to restore its default.
+
+| Key                          | Type    | Default   | What it changes                                                     |
+| ---------------------------- | ------- | --------- | ------------------------------------------------------------------- |
+| `control-ui.idle-socket`     | Integer | 33,000 ms | How long a visible, idle tab tolerates silence before reconnecting. |
+| `control-ui.opening-history` | Integer | 30,000 ms | Wait for history bundled with a subscription, not separate reads.   |
+
+The browser checks idle connections about once a second. A slow connection or
+an actively arriving history response can extend the opening wait, up to eight
+times the history budget or the browser timer limit, whichever comes first.
+A per-request timeout takes precedence. These settings don't change native app
+timeouts or the sign-in deadline.
 
 If a one-time approval command sent during another turn times out, check the
 conversation before you try again. The browser does not resend it.
@@ -133,6 +151,21 @@ Personal sidebar pins work offline.
 During the first connection, your draft stays in the composer. After that, text and
 attachment messages queue in the tab and send automatically after reconnect.
 
+If you close the tab or browser first, reopen the chat in the same browser. The
+queued messages return to their conversations and send once the Gateway is back.
+This needs HTTPS or localhost. Closing the tab discards them over plain HTTP, in an
+OpenClaw incognito chat, when the browser's storage is full, or after you switch
+accounts or choose **Forget this browser**.
+
+If the Gateway rejects your sign-in, the queued messages wait until you sign in to
+the same account again.
+
+If you close a tab while sending a microphone recording, reopen the same chat in
+the same browser. **Saved on this device** lets you play or delete the recording.
+Choose **Send** to send it yourself. If the conversation has moved on, the clip
+stays on your device and **Send** is unavailable. If browser storage is full,
+download the recording before leaving the tab.
+
 | State                     | Meaning                                                                                    |
 | ------------------------- | ------------------------------------------------------------------------------------------ |
 | **Waiting for reconnect** | Not yet acknowledged; resends automatically                                                |
@@ -154,9 +187,9 @@ attachment messages queue in the tab and send automatically after reconnect.
 The browser queues up to 25 MiB of attachments per message and 250 MiB in total.
 Gateway limits still apply. Incognito chats have a smaller limit.
 
-After a graceful Gateway restart, running conversations resume and accepted
-queued messages follow in order. After a crash, queued input becomes a cancelled
-send with its text intact so you can resend it.
+After a Gateway restart, running conversations resume and accepted queued messages
+follow in order. Accepted queued messages also run after a crash. See
+[Input durability](/concepts/queue#input-durability) for the exceptions.
 
 ### Saved input from older versions
 
@@ -204,7 +237,16 @@ If the app cannot start, it retries up to three times, then offers **Try again**
 
 After your first visit, reloading a built-in page can open it from the browser cache
 when the Gateway is unreachable. The browser tries the network first and falls back
-after 10 seconds.
+after 3 seconds for a visited page when the whole current version is saved, or after
+10 seconds otherwise. It always allows 10 seconds when this browser is signed out
+(including immediately after forgetting this browser), behind a proxy that asks you to
+sign in, for a chat behind [trusted proxy sign-in](/gateway/trusted-proxy-auth), and
+for older messages in a published chat.
+
+To change the 3-second wait, set `control-ui.saved-page` in the Gateway's
+[`timeouts` map](/gateway/configuration-reference#operation-timeouts), in whole
+milliseconds. The browser picks it up on a later visit while the Gateway is reachable.
+Values above 10,000 have no effect. Remove the key to restore the default.
 
 While the browser is idle, it also caches the rest of the built-in interface. It
 skips this on Save-Data and 2G connections. It does not cache language files other than

@@ -41,6 +41,7 @@ async function runPreparedReplyWithOwner(
   const readAdmissionConfig = createRuntimeConfigReader(params.cfg);
   try {
     retargetReplySourceForExecution({
+      cfg: params.cfg,
       ctx: params.ctx,
       options: params.opts,
       sessionKey: params.sessionKey,

@@ -15,6 +15,7 @@ export function bindQueuedMessageRefresh(
     MediaUnderstanding: media,
     LinkUnderstanding: links,
   }: Pick<MsgContext, "MediaUnderstanding" | "LinkUnderstanding">,
+  selectPreparedLinks?: (edited: string) => string,
 ) {
   const lifecycle = source.turnAdoptionLifecycle;
   const message = lifecycle?.queuedMessage;
@@ -68,13 +69,16 @@ export function bindQueuedMessageRefresh(
     if (latest !== undefined && latest !== message.original) {
       const replacement = render(latest);
       const page = links?.length ? "\n\n" + normalizeInboundTextNewlines(links.join("\n")) : "";
+      const retainedPage = normalizeInboundTextNewlines(selectPreparedLinks?.(latest) ?? "");
       const update = (text: string, start: number) => {
         const tail = text.slice(start + original.length);
         const suffix = page && tail.endsWith(page) ? tail.slice(0, -page.length) : tail;
         const head = text.slice(0, start);
         const before = !body && head && !head.endsWith("\n") ? "\n" : "";
         const after = !original && replacement && suffix && !suffix.startsWith("\n") ? "\n\n" : "";
-        return head + before + replacement + after + suffix;
+        return (
+          head + before + replacement + after + suffix + (retainedPage ? "\n\n" + retainedPage : "")
+        );
       };
       edited = {
         summaryLine: update(body, 0),

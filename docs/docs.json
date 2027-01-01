@@ -2180,13 +2180,8 @@
                     "pages": [
                       "install/boat",
                       "install/cloudflare",
-                      "install/daytona",
-                      "install/exe-dev",
                       "install/fly",
-                      "install/northflank",
-                      "install/railway",
-                      "install/render",
-                      "install/upstash"
+                      "install/render"
                     ]
                   },
                   {
@@ -3964,6 +3959,8 @@
                 "group": "Release notes",
                 "pages": [
                   "releases/index",
+                  "releases/2026.12.26",
+                  "releases/2026.12.25",
                   "releases/2026.12.24",
                   "releases/2026.12.23",
                   "releases/2026.12.22",

@@ -1,96 +1,113 @@
 ---
-summary: "Host OpenClaw on Hostinger"
+summary: "Run OpenClaw with Docker on a self-managed Hostinger VPS"
 read_when:
-  - Setting up OpenClaw on Hostinger
-  - Looking for a managed VPS for OpenClaw
-  - Using Hostinger 1-Click OpenClaw
-title: "Hostinger"
+  - Installing OpenClaw on a Hostinger VPS
+  - Managing an existing Gateway in hPanel
+title: "Hostinger VPS"
 ---
 
-Run a persistent OpenClaw Gateway on [Hostinger](https://www.hostinger.com/openclaw). Choose a **1-Click** managed deployment, or a **VPS** install you administer yourself.
+Run OpenClaw in Docker on a Hostinger VPS you administer yourself.
+
+<a id="option-a%3A-1-click-openclaw" />
+<a id="option-a-1-click-openclaw" />
+<a id="purchase-and-launch" />
+<a id="select-a-messaging-channel" />
+<a id="complete-installation" />
+
+If Hostinger manages the app for you, open it under **Managed apps** or
+**AI agents** in your Hostinger dashboard instead. Existing installations may
+show the dashboard under **OpenClaw Overview** in hPanel. The steps below are for a VPS.
+
+<a id="purchase-a-vps" />
 
 ## Prerequisites
 
-- Hostinger account ([signup](https://www.hostinger.com/openclaw))
-- About 5-10 minutes
+In hPanel, check **Docker Manager** for an existing OpenClaw project before you
+install another copy. For a new installation, you need SSH access and Debian or
+Ubuntu with Git, [Docker Engine and the Compose plugin](https://docs.docker.com/engine/install/)
+(Compose v2). Before starting the container, allow SSH in the VPS firewall and
+block public access to the Gateway port.
 
-## Option A: 1-Click OpenClaw
+<a id="option-b%3A-openclaw-on-vps" />
+<a id="option-b-openclaw-on-vps" />
+<a id="configure-openclaw" />
+<a id="start-openclaw" />
 
-Hostinger manages the server, Docker, and updates.
+## Run OpenClaw on the VPS
 
-<Steps>
-  <Step title="Purchase and launch">
-    1. From the [Hostinger OpenClaw page](https://www.hostinger.com/openclaw), choose a Managed OpenClaw plan and complete checkout.
+- **New installation:** Follow the [Docker VM guide](/install/docker-vm-runtime) to
+  prepare persistent storage, run onboarding, and start the Gateway over SSH.
+- **Existing hPanel deployment:** Open the project in **Docker Manager** to read
+  logs, restart the container, and find the port mapped on the VPS.
 
-    <Note>
-    With **Ready-to-Use AI** credits, you need no API keys. Otherwise, enter your own key from Anthropic, OpenAI, Google Gemini, or xAI during setup.
-    </Note>
+For an existing project with a verified HTTPS proxy, hPanel's **Docker Manager →
+Docker projects → Open** link opens the dashboard. Verify the URL is the
+expected HTTPS hostname before entering your token; without the proxy, this link
+may point to plain HTTP. See [reverse proxy security](/gateway/security/network-exposure#reverse-proxy-configuration).
 
-  </Step>
+## Open the dashboard privately
 
-  <Step title="Select a messaging channel">
-    Choose one or more channels to connect:
+For SSH-only access, you need SSH access to the VPS. For an existing deployment,
+keep your current dashboard connection open until these steps confirm that the
+tunnel reaches the right Gateway.
 
-    - **WhatsApp** -- scan the QR code shown in the setup wizard.
-    - **Telegram** -- paste the bot token from [BotFather](https://t.me/BotFather).
+1. From your computer, start an [SSH tunnel](/gateway/remote#ssh-tunnel-cli-+-tools).
+   Replace both occurrences of `18789` with the port mapped on the VPS and use
+   your SSH username and hostname:
 
-  </Step>
+   ```bash
+   ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18789:127.0.0.1:18789 user@vps.example.test
+   ```
 
-  <Step title="Complete installation">
-    Click **Finish** to deploy the instance. Once ready, access the OpenClaw dashboard from **OpenClaw Overview** in hPanel.
-  </Step>
+   If the local port is in use, choose a free port and use it in both the first
+   port of the tunnel and the browser URL. By default, Docker accepts loopback
+   browser origins on the published port. If your tunnel uses a different port,
+   or `gateway.controlUi.allowedOrigins` is set, add the exact tunnel origin
+   (for example, `http://127.0.0.1:28789`) to that list in the Gateway config.
+   Preserve every other origin still needed: an explicit list replaces the
+   defaults. See [Docker Control UI access](/install/docker#open-the-control-ui).
+   If the Gateway uses trusted-proxy authentication, use its configured HTTPS
+   proxy instead of bypassing it with a tunnel.
 
-</Steps>
-
-## Option B: OpenClaw on VPS
-
-Hostinger deploys OpenClaw with Docker on your VPS. You manage it in **Docker Manager** in hPanel.
-
-<Steps>
-  <Step title="Purchase a VPS">
-    1. From the [Hostinger OpenClaw page](https://www.hostinger.com/openclaw), choose an OpenClaw on VPS plan and complete checkout.
-
-    With **Ready-to-Use AI** credits, you need no API keys.
-
-  </Step>
-
-  <Step title="Configure OpenClaw">
-    Once the VPS is provisioned, fill in the configuration fields:
-
-    - **Gateway token** -- auto-generated. Save it for later use.
-    - **WhatsApp number** -- your number with country code (optional).
-    - **Telegram bot token** -- from [BotFather](https://t.me/BotFather) (optional).
-    - **API keys** -- only needed if you did not select Ready-to-Use AI credits during checkout.
-
-  </Step>
-
-  <Step title="Start OpenClaw">
-    Click **Deploy**. Once running, open the OpenClaw dashboard from the hPanel by clicking on **Open**.
-  </Step>
-
-</Steps>
-
-Logs, restarts, and updates run from the Docker Manager interface in hPanel. To update, press **Update** in Docker Manager to pull the latest image.
+2. Leave SSH running. Open `http://127.0.0.1:18789/`, replacing `18789` with
+   your chosen local port, [sign in and pair the browser](/web/control-ui#open-it), and
+   confirm you see the VPS Gateway's agents and sessions. For a Docker Catalog
+   deployment, find `OPENCLAW_GATEWAY_TOKEN` under **Docker Manager → Projects → Manage → Environment**.
+   Never enter it on a plain HTTP page at the server's public address.
+3. For SSH-only access, keep SSH allowed and block public access to the mapped
+   port in the VPS firewall, or publish it only on `127.0.0.1`. Docker can
+   [bypass ordinary UFW rules](/gateway/security/network-exposure#docker-port-publishing-with-ufw).
+   Before disabling a public Traefik or other reverse proxy route for the dashboard,
+   check whether it also carries inbound webhooks. If it does, first retain a
+   narrowly scoped HTTPS route for each webhook you still use and verify delivery;
+   do not disable the shared route until its required traffic has been moved.
+   Then disable public access to the dashboard route.
+4. Recheck the dashboard through the tunnel. From outside the VPS, confirm that
+   neither the public IP and mapped port nor the public HTTPS hostname opens it.
 
 ## Verify your setup
 
-Send "Hi" to your assistant on the channel you connected. OpenClaw replies and walks you through initial preferences.
+For a new installation, run the [Docker VM checks](/install/docker-vm-runtime#verify-and-administer-the-gateway).
+For an existing hPanel project, check that the container is running in **Docker Manager**.
+Then [connect a channel](/channels) and send a test message. If you receive a pairing
+code, [approve the request](/channels/pairing).
 
 ## Troubleshooting
 
-**Dashboard not loading** -- Wait a few minutes for the container to finish provisioning. Then read the Docker Manager logs in hPanel.
-
-**Docker container keeps restarting** -- Open Docker Manager logs and look for configuration errors (missing tokens, invalid API keys).
-
-**Telegram bot not responding** -- With DM pairing required, an unknown sender gets a short pairing code, not a reply. Approve it from the OpenClaw dashboard chat. You can also run `openclaw pairing approve telegram <CODE>` if you have shell access to the container. See [Pairing](/channels/pairing).
+- **Dashboard not loading:** Check that the container has started and the SSH tunnel forwards to the correct port.
+- **Container keeps restarting:** Check the container logs for configuration errors, such as a missing Gateway token.
+- **Telegram bot not responding:** If the bot sent a pairing code, run `openclaw pairing approve telegram <CODE>` in the container shell.
 
 ## Next steps
 
-- [Channels](/channels) -- connect Telegram, WhatsApp, Discord, and more
-- [Gateway configuration](/gateway/configuration) -- all config options
+[Back up your data and Docker settings](/vps#backups-and-migration) before updating.
+For a project deployed through hPanel, select **Update** in **Docker Manager**
+to pull the latest image.
+If you used the Docker VM guide, follow its [update steps](/install/docker-vm-runtime#update-openclaw).
 
 ## Related
 
+- [Gateway configuration](/gateway/configuration)
 - [Install overview](/install)
 - [VPS hosting](/vps)
 - [DigitalOcean](/install/digitalocean)

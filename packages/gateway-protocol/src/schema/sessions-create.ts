@@ -89,6 +89,12 @@ export const SessionsCreateParamsSchema = closedObject({
         "Place the new session at the sidebar top level while keeping its parent link for inherited settings and hooks. Refused for a hidden subagent run; ignored when adopting an existing session.",
     }),
   ),
+  nestUnderParent: Type.Optional(
+    Type.Literal(true, {
+      description:
+        "Record that the new session belongs under parentSessionKey, not only inherits from it. Saved when both are persistent chats of the same agent and the new one has no category; otherwise the session is created without a placement. Requires parentSessionKey and excludes sidebarRoot: true. Ignored when adopting an existing session.",
+    }),
+  ),
   timeoutMs: Type.Optional(Type.Integer({ minimum: 0 })),
   task: Type.Optional(Type.String()),
   message: Type.Optional(Type.String()),

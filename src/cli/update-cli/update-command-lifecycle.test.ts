@@ -37,8 +37,11 @@ const mocks = vi.hoisted(() => ({
   verifyGateway: vi.fn<typeof import("./update-command-verification.js").verifyUpdatedGateway>(),
   events: [] as string[],
   leaseActive: false,
-  databasePath: "",
-  readConfig: vi.fn(),
+  root: "",
+  readConfig: vi.fn(async () => {
+    record("read-config");
+    return validConfigSnapshot;
+  }),
   doctorWarnings: [] as string[],
   triage: vi.fn(),
   maintenance:
@@ -118,8 +121,8 @@ vi.mock("../../state/openclaw-state-ownership-preflight.js", async (importOrigin
 
 vi.mock("./shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./shared.js")>()),
-  readPackageVersion: vi.fn(async () => "2026.8.27"),
-  resolveUpdateRoot: vi.fn(async () => "/tmp/openclaw"),
+  readPackageVersion: vi.fn(async () => VERSION),
+  resolveUpdateRoot: async () => mocks.root,
   tryWriteCompletionCache: vi.fn(async () => "completed"),
 }));
 
@@ -177,7 +180,10 @@ vi.mock("./update-command-runtime.js", async (importOriginal) => ({
 
 vi.mock("./update-command-post-core.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-command-post-core.js")>()),
-  continuePostCoreUpdateInFreshProcess: vi.fn(),
+  continuePostCoreUpdateInFreshProcess: vi.fn(async () => {
+    record("target-convergence");
+    return { resumed: true, pluginUpdate: { ...successfulPluginUpdate, changed: false } };
+  }),
   readPostCorePluginInstallRecordsFile: vi.fn(async () => {
     record("handoff-records");
     return {};
@@ -187,7 +193,7 @@ vi.mock("./update-command-post-core.js", async (importOriginal) => ({
 }));
 
 import { writeFixtureJson } from "../cli-fixtures.test-support.js";
-import { readPackageVersion, resolveUpdateRoot, tryWriteCompletionCache } from "./shared.js";
+import { readPackageVersion, tryWriteCompletionCache } from "./shared.js";
 import { registerConvergenceCompletionTests } from "./update-command-convergence-completion.test-support.js";
 import { convergeUpdatePlugins } from "./update-command-convergence.js";
 import { updateFinalizeCommand } from "./update-command-finalize.js";
@@ -274,15 +280,18 @@ function createRetainedCleanupFixture() {
 describe("update plugin lifecycle lease boundaries", () => {
   afterEach(cleanupUpdateCommandTest);
 
-  beforeEach(async () => {
-    mocks.databasePath = path.join(dirs.make("update-lease-order-"), "state", "openclaw.sqlite");
+  function writePackage(version?: string) {
+    return writeFixtureJson(path.join(mocks.root, "package.json"), { name: "openclaw", version });
+  }
+
+  beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(updatePluginsAfterCoreUpdate).mockReset();
     vi.mocked(completePostCorePluginUpdate).mockReset();
     vi.mocked(continuePostCoreUpdateInFreshProcess).mockReset();
     mocks.verifyGateway.mockReset().mockResolvedValue({ ok: false, summary: "stopped-free" });
     vi.unstubAllEnvs();
-    vi.stubEnv("OPENCLAW_STATE_DIR", path.dirname(path.dirname(mocks.databasePath)));
+    vi.stubEnv("OPENCLAW_STATE_DIR", dirs.make("update-lease-order-"));
     vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", undefined);
     vi.stubEnv("OPENCLAW_UPDATE_POST_CORE", undefined);
     mocks.events = [];
@@ -291,20 +300,10 @@ describe("update plugin lifecycle lease boundaries", () => {
     mocks.interactive = false;
     mocks.triage.mockReset().mockResolvedValue({ status: "completed", hint: "fixture" });
     mocks.maintenance.mockReset().mockResolvedValue(undefined);
-    vi.mocked(writePostCorePluginUpdateResultFile).mockReset().mockResolvedValue(undefined);
-    vi.mocked(writePostCoreUpdateFailureFile).mockReset().mockResolvedValue(undefined);
-    const root = dirs.make("update-lease-package-");
-    await writeFixtureJson(path.join(root, "package.json"), { name: "openclaw" });
-    vi.mocked(resolveUpdateRoot).mockResolvedValue(root);
-    vi.mocked(readPackageVersion).mockResolvedValue(VERSION);
-    vi.mocked(continuePostCoreUpdateInFreshProcess).mockImplementation(async () => {
-      record("target-convergence");
-      return { resumed: true, pluginUpdate: { ...successfulPluginUpdate, changed: false } };
-    });
-    mocks.readConfig.mockImplementation(async () => {
-      record("read-config");
-      return validConfigSnapshot;
-    });
+    vi.mocked(writePostCorePluginUpdateResultFile).mockReset();
+    vi.mocked(writePostCoreUpdateFailureFile).mockReset();
+    mocks.root = dirs.make("update-lease-package-");
+    vi.mocked(readPackageVersion).mockReset();
     vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
     vi.spyOn(defaultRuntime, "exit").mockImplementation(() => undefined as never);
     vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
@@ -316,7 +315,7 @@ describe("update plugin lifecycle lease boundaries", () => {
   it.each(["returned", "plugins", "targetConfigConvergence"] as const)(
     "settles finalizer recovery before reporting a %s failure",
     async (phase) => {
-      await prepareFinalizationPackage(await resolveUpdateRoot());
+      await prepareFinalizationPackage(mocks.root);
       mocks.verifyGateway.mockResolvedValue({ ok: true, summary: "healthy" });
       const returned = phase === "returned";
       const failure = new Error(`finalize:${phase} failed`);
@@ -347,7 +346,7 @@ describe("update plugin lifecycle lease boundaries", () => {
   it.each(["read", "write", "write-provisional", "read-write"] as const)(
     "preserves the phase failure when recovery history cannot %s",
     async (operation) => {
-      await prepareFinalizationPackage(await resolveUpdateRoot());
+      await prepareFinalizationPackage(mocks.root);
       mocks.verifyGateway.mockResolvedValue({ ok: true, summary: "healthy" });
       const failure =
         operation === "write-provisional"
@@ -418,10 +417,7 @@ describe("update plugin lifecycle lease boundaries", () => {
     async (interactive) => {
       mocks.interactive = interactive;
       vi.mocked(readPackageVersion).mockResolvedValue("2026.9.4");
-      await writeFixtureJson(path.join(await resolveUpdateRoot(), "package.json"), {
-        name: "openclaw",
-        version: "2026.9.4",
-      });
+      await writePackage("2026.9.4");
       const maintenance = createDoctorMaintenanceFixture();
       mocks.maintenance.mockResolvedValueOnce(maintenance);
       const verification = await vi.importActual<typeof gatewayVerification>(
@@ -510,6 +506,7 @@ describe("update plugin lifecycle lease boundaries", () => {
   it.each([false, true])(
     "leaves rollback with the post-core driver (run ID=%s)",
     async (inherited) => {
+      await writePackage();
       vi.stubEnv("OPENCLAW_UPDATE_POST_CORE", "1");
       if (inherited) {
         vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", createUpdateRun({ trigger: "cli" }).runId);
@@ -681,6 +678,7 @@ describe("update plugin lifecycle lease boundaries", () => {
   );
 
   it.each([undefined, "5"])("forwards the finalizer Doctor timeout %s", async (timeout) => {
+    await writePackage();
     await finalize({
       channel: "stable",
       deferCompletionCache: true,
@@ -698,11 +696,8 @@ describe("update plugin lifecycle lease boundaries", () => {
     async ({ phase, cleanup, failed }) => {
       const custody = createRetainedCleanupFixture();
       const originalError = new Error("Finalization was cancelled");
+      await writePackage(phase === "recovery" ? VERSION : undefined);
       if (phase === "recovery") {
-        await writeFixtureJson(path.join(await resolveUpdateRoot(), "package.json"), {
-          name: "openclaw",
-          version: VERSION,
-        });
         mocks.verifyGateway.mockImplementationOnce(async () => {
           custody.retain();
           return { ok: true, summary: "healthy" };
@@ -763,6 +758,7 @@ describe("update plugin lifecycle lease boundaries", () => {
     "settles repair custody before restoration and publication ($phase, $cleanup)",
     async ({ phase, cleanup }) => {
       const custody = createRetainedCleanupFixture();
+      await writePackage();
       const originalError = new Error("Repair Doctor failed");
       const maintenance = createDoctorMaintenanceFixture();
       const { finish, release, releaseState } = maintenance;
@@ -840,6 +836,7 @@ describe("update plugin lifecycle lease boundaries", () => {
   it.each(["restoration", "doctor"] as const)(
     "keeps nonfatal %s warnings in terminal JSON without failing finalization",
     async (source) => {
+      await writePackage();
       const warning =
         source === "restoration"
           ? "Gateway was already stopped before repair; run openclaw gateway start."

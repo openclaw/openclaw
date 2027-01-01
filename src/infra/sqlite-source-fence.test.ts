@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
-import { readProcessClockNs } from "./process-clock.js";
+import { readLocalElapsedNs } from "./process-clock.js";
 import {
   createSqliteSourceFenceAdmission,
   type SqliteSourceFenceOwner,
@@ -180,7 +180,7 @@ function persist(
     destination: destination.value,
     sources: [source.value, ...(command.alias ? [source.value] : [])],
     signal: controller.signal,
-    deadlineNs: options.deadlineNs ?? readProcessClockNs() + 30_000_000_000n,
+    deadlineNs: options.deadlineNs ?? readLocalElapsedNs() + 30_000_000_000n,
   });
   const result = fixture.broker.runOperation(
     fixture.store,

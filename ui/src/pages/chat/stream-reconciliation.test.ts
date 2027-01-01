@@ -437,3 +437,22 @@ it("sequentially consumes incremental tool fallbacks before one terminal", () =>
   const next = appendTerminal(materialized, terminal);
   expectTexts(next, "latest ask", "A B Final");
 });
+
+it("replaces only the saved occurrence of a CLI note after reconnect", () => {
+  const notes = ["Loading.", "Checking."].map((text, i) => {
+    const itemId = `cli-assistant:run:interim:${i}`;
+    const meta = { runId: "run", idempotencyKey: itemId };
+    const openclawStreamFallback = { itemId, source: "segment" };
+    return nativeMessage("assistant", text, i, meta, { openclawStreamFallback });
+  });
+  const messages = [...notes, assistant("Done.")];
+  const saved = (prefix: string, text: string) => {
+    const chatStream = `${prefix}\n\n${text}`;
+    const chatStreamSegments = [streamSegment(prefix, 1, { persisted: true })];
+    return reconcileHistory(messages, idle({ chatRunId: "run", chatStream, chatStreamSegments }));
+  };
+  expect(saved("Loading.", "Check")).toBe(true);
+  expect(saved("Loading.", "Load")).toBe(false);
+  expect(saved("Opening.\n\nLoading.\n\nChecking.", "Loading.\n\nCheck")).toBe(false);
+  expect(saved('I wrote "Done." in the log.', "Do")).toBe(true);
+});
