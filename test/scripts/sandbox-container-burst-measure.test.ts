@@ -15,6 +15,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { requirePinnedBun } from "../../scripts/lib/pinned-bun.mts";
+import { hasErrnoCode } from "../../src/infra/errno.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -30,6 +31,18 @@ const bun = linuxUser
       },
     )
   : undefined;
+
+function commandExited(pid: string) {
+  try {
+    const stat = readFileSync("/proc/" + pid + "/stat", "utf8");
+    return stat.charAt(stat.lastIndexOf(")") + 2) === "Z";
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ESRCH")) {
+      return true;
+    }
+    throw error;
+  }
+}
 
 const podman = `#!/bin/sh
 set -eu
@@ -429,7 +442,7 @@ describe.runIf(Boolean(bun))("rootless Podman burst", () => {
           expect(command).toMatch(/^[1-9][0-9]*$/);
           await expect.poll(() => child.exitCode, { timeout: 5500 }).toBe(1);
           expect(existsSync(path.join(f.root, "terminated"))).toBe(true);
-          await expect.poll(() => existsSync("/proc/" + command)).toBe(false);
+          await expect.poll(() => commandExited(command)).toBe(true);
           expect(existsSync(path.join(f.root, "late"))).toBe(false);
         }
       } finally {
