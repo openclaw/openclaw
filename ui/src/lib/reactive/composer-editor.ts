@@ -155,7 +155,12 @@ export function createReferenceComposerBinding(
       const hasUrl = webScheme.test(node.value);
       if (!skillProbe?.hasReferences()) {
         entryHistory = snapshot();
-        if (previousInput && pasteOrigin && event.inputType === "historyUndo") {
+        if (
+          previousInput &&
+          event.inputType === "historyUndo" &&
+          (pasteOrigin || (prior && hasUrl))
+        ) {
+          pasteOrigin ??= { applied: [], redo: [], hasUrl };
           recordUndo(pasteOrigin, {
             inputType: prior?.inputType ?? event.inputType,
             before: entryHistory,

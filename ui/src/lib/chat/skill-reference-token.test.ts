@@ -59,6 +59,13 @@ it("only admits skills synchronously when they remain outside the loaded URL spa
     `[docs]\n\n[docs]: \t\n ${issue}$cla`,
     `${issue}https://example.net/?q=$cla`,
   ];
+  for (const separator of ["｜", "<", ">", "，", "—", "…"]) {
+    separate.push(`https://example.org/path${separator}$cla`);
+    literal.push(
+      `https://example.org/path(a${separator}$cla)`,
+      `[docs](https://example.org/path${separator}$cla)`,
+    );
+  }
   for (const prefix of adjacent) {
     literal.push(
       `${prefix}[b](<https://example.net/a $cla>)`,

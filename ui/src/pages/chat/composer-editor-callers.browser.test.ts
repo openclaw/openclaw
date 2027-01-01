@@ -119,6 +119,7 @@ describe.each(["chat", "new-session"] as const)(
     const separateSkillPrefixes = [
       "(https://example.org)",
       "'https://example.org'",
+      "https://example.org/path｜",
       "https://example.org/\u00a0",
       "Review <https://example.org/guide ",
       "[docs](https://example.org/guide)",
@@ -533,24 +534,31 @@ describe.each(["chat", "new-session"] as const)(
       },
     );
 
-    it("keeps redo-only history for a restored draft with a URL", async () => {
-      const initial = "Review https://example.org/notes ";
-      const f = composerFixture(kind, initial, []);
-      vi.useRealTimers();
-      const input = f.query("textarea") as HTMLTextAreaElement;
-      focusComposerInput(input);
-      f.edit(`${initial}today`, { inputType: "insertFromPaste", data: "today" });
-      f.edit(initial, { inputType: "historyUndo" });
-      expect(readComposerEditor(input)).toBeUndefined();
-      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
-      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
-      f.expectValue(initial);
-      await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
-      f.expectValue(`${initial}today`);
-      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
-      f.expectValue(initial);
-      expect(input.selectionStart).toBe(initial.length);
-    });
+    it.each(["insertText", "insertFromPaste"])(
+      "keeps redo-only history for a restored draft with a URL after %s",
+      async (inputType) => {
+        const initial = "Review https://example.org/notes ";
+        const f = composerFixture(kind, initial, []);
+        vi.useRealTimers();
+        const input = f.query("textarea") as HTMLTextAreaElement;
+        focusComposerInput(input);
+        let draft = initial;
+        for (const data of inputType === "insertText" ? "today" : ["today"]) {
+          draft += data;
+          f.edit(draft, { inputType, data });
+        }
+        f.edit(initial, { inputType: "historyUndo" });
+        expect(readComposerEditor(input)).toBeUndefined();
+        await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(initial);
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+        f.expectValue(`${initial}today`);
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(initial);
+        expect(input.selectionStart).toBe(initial.length);
+      },
+    );
 
     it("keeps Redo across an editor mount after a native Undo", async () => {
       const f = composerFixture(kind, "", []);

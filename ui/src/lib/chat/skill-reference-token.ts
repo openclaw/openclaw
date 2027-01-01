@@ -26,7 +26,7 @@ function bareAddressEnd(value: string, bodyStart: number) {
   let open = "";
   let close = "";
   let depth = 0;
-  const delimiters = /[\s"()[\]{}']/gu;
+  const delimiters = /[\s"()[\]{}'<>｜]|(?!\p{ASCII})\p{P}/gu;
   delimiters.lastIndex = bodyStart;
   for (const { 0: delimiter, index } of value.matchAll(delimiters)) {
     if (/[\s"]/u.test(delimiter)) {
@@ -38,7 +38,7 @@ function bareAddressEnd(value: string, bodyStart: number) {
       } else if (delimiter === open) {
         depth++;
       }
-    } else if (")]}".includes(delimiter)) {
+    } else if (!"([{'".includes(delimiter)) {
       return index;
     } else {
       open = delimiter;
