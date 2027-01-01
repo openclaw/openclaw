@@ -1,6 +1,5 @@
 {
  "shared": [
-  "__vite-browser-external",
   "node-version.mjs",
   "node_modules/@noble/ed25519/index.js",
   "node_modules/@noble/hashes/_md.js",
@@ -146,7 +145,7 @@
   "packages/gateway-protocol/src/theme.ts",
   "packages/markdown-core/src/markdown-code-regions.ts",
   "packages/media-core/src/constants.ts",
-  "packages/media-core/src/mime.ts",
+  "packages/media-core/src/mime-hints.ts",
   "packages/model-catalog-core/src/model-catalog-refs.ts",
   "packages/model-catalog-core/src/provider-id.ts",
   "packages/model-catalog-core/src/provider-model-id-normalize.ts",
@@ -1283,8 +1282,8 @@
   "src/config/required-worker-profile.ts",
   "src/gateway/managed-outgoing-artifact-id.ts",
   "src/media/inbound-media-uri.ts",
-  "src/media/media-facts.ts",
   "src/media/parse-output.ts",
+  "src/media/persisted-media-facts.ts",
   "src/plugin-sdk/message-tool-delivery-hints.ts",
   "src/sessions/classify-session-kind.ts",
   "src/shared/automation-creation.ts",

@@ -1,16 +1,17 @@
 import path from "node:path";
-import { type MediaKind, mediaKindFromMime } from "./constants.js";
+import { mediaKindFromMime } from "./constants.js";
 import { extnameFromAnyPath } from "./file-name.js";
+import { NATIVE_AUDIO_EXT_BY_MIME, normalizeMimeType } from "./mime-hints.js";
+
+export { kindFromMime } from "./constants.js";
+export {
+  HEADERLESS_CSV_MIME_TYPE,
+  isHeaderlessCsvMime,
+  isNativeAudioFileHint,
+  normalizeMimeType,
+} from "./mime-hints.js";
 
 export const FILE_TYPE_SNIFF_MAX_BYTES = 1024 * 1024;
-
-const NATIVE_AUDIO_EXT_BY_MIME = {
-  "audio/mpeg": ".mp3",
-  "audio/mp3": ".mp3",
-  "audio/wav": ".wav",
-  "audio/wave": ".wav",
-  "audio/x-wav": ".wav",
-};
 
 const EXT_BY_MIME: Record<string, string> = {
   "image/avif": ".avif",
@@ -156,28 +157,6 @@ export function isZipContainerMime(mime: string): boolean {
   return mime.endsWith("+zip") || ZIP_CONTAINER_MIMES.has(mime);
 }
 
-const MIME_SYNONYMS: Record<string, string> = {
-  "image/apng": "image/png",
-  "text/yaml": "application/yaml",
-  "application/x-yaml": "application/yaml",
-  "application/xml": "text/xml",
-  "video/vnd.avi": "video/x-msvideo",
-  "video/matroska": "video/x-matroska",
-};
-
-export function normalizeMimeType(mime?: string | null): string | undefined {
-  if (!mime) {
-    return undefined;
-  }
-  const cleaned = mime.split(";")[0]?.trim().toLowerCase();
-  if (!cleaned) {
-    return undefined;
-  }
-  return Object.hasOwn(MIME_SYNONYMS, cleaned) ? MIME_SYNONYMS[cleaned] : cleaned;
-}
-
-export const HEADERLESS_CSV_MIME_TYPE = "text/csv; header=absent";
-
 const TEXT_APPLICATION_MIME = /^application\/(?:json|javascript|xml|yaml|x-yaml)$/;
 
 export function isTextMime(normalized: string): boolean {
@@ -186,12 +165,6 @@ export function isTextMime(normalized: string): boolean {
     TEXT_APPLICATION_MIME.test(normalized) ||
     normalized.endsWith("+json") ||
     normalized.endsWith("+xml")
-  );
-}
-
-export function isHeaderlessCsvMime(mime: string): boolean {
-  return /^\s*text\/csv\s*(?:;(?!\s*header\s*=)(?:[^";]|"(?:[^"\\]|\\.)*")*)*;\s*header\s*=\s*(?:absent|"\\?a\\?b\\?s\\?e\\?n\\?t")\s*(?:;|$)/i.test(
-    mime,
   );
 }
 
@@ -304,14 +277,6 @@ export async function detectMimeWithSniff(
   return { mime: audioContainerHint || inferred || headerMime, sniffed };
 }
 
-export function isNativeAudioFileHint(mime: string, fileName?: string): boolean {
-  const type = normalizeMimeType(mime);
-  return (
-    (type !== undefined && Object.hasOwn(NATIVE_AUDIO_EXT_BY_MIME, type)) ||
-    /\.(?:wav|mp3)$/i.test(fileName ?? "")
-  );
-}
-
 export function extensionForMime(mime?: string | null): string | undefined {
   const normalized = normalizeMimeType(mime);
   if (!normalized) {
@@ -337,8 +302,4 @@ export function imageMimeFromFormat(format?: string | null): string | undefined 
   }
   const normalized = format.toLowerCase();
   return IMAGE_FORMATS.has(normalized) ? MIME_BY_EXT[`.${normalized}`] : undefined;
-}
-
-export function kindFromMime(mime?: string | null): MediaKind | undefined {
-  return mediaKindFromMime(normalizeMimeType(mime));
 }
