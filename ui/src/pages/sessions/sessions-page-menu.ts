@@ -201,7 +201,7 @@ export function createSessionsPageMenu(host: {
             }).catch((error: unknown) => host.publishError(scope, error));
           }
           case "fork":
-            return mutations.forkSession(row.key, row.hasActiveRun === true);
+            return mutations.forkSession(row.key, row.hasActiveRun === true, row.agentId);
           case "plugin":
             return mutations.runPluginAction(action.id, menu);
           case "move-to-top-level":

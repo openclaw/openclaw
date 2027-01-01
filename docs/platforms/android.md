@@ -14,7 +14,7 @@ The official Android app is available on [Google Play](https://play.google.com/s
 
 ## Support snapshot
 
-The app is a companion node. It needs a running Gateway on macOS, Linux, or Windows (WSL2). Start with [Getting Started](/start/getting-started) for the Gateway, then connect the phone below.
+The app requires a Gateway on macOS, Linux, or Windows (WSL2). Follow [Getting Started](/start/getting-started), then connect below.
 
 ## Install outside Google Play
 
@@ -111,17 +111,17 @@ openclaw gateway discover --json
 
 ### 3. Connect from Android
 
-Create a setup code in the [Control UI](/web/control-ui) (**Devices → Connect a device**) or with `openclaw qr`. Android **Scan QR or setup code** / **Enter setup code** rejects a join URL from [`openclaw devices join-code`](/cli/devices#openclaw-devices-join-code); that is for headless node hosts via [`openclaw connect`](/cli/connect).
+Create a setup code in the [Control UI](/web/control-ui) (**Devices → Connect a device**) or with `openclaw qr`. Android **Scan QR code** / **Enter setup code** rejects a join URL from [`openclaw devices join-code`](/cli/devices#openclaw-devices-join-code); that is for headless node hosts via [`openclaw connect`](/cli/connect).
 
 See [QR URL selection](/cli/qr#gateway-url-resolution) for `--url`, `--remote` and Tailscale. Creating a code does not test reachability.
 
-- Choose **Scan QR or setup code** or **Set up manually**. In **Settings → Gateway → Manual Gateway**, enter the full URL (including custom port and path), then **Save & Connect**. Use HTTPS for Tailscale and public hosts.
-- Check the address. For [HTTP Basic](/gateway/config-gateway#http-authentication-behind-a-proxy), choose **Proxy authentication → HTTP Basic → Configure**. For browser-session proxies like Authelia, choose **Browser sign-in → Sign in with browser**. Browser sign-in requires WebView profiles and a certificate Android trusts, even with a pin. The app returns after native verification or a pairing request. Proxy login does not replace Gateway authentication.
-- After pairing, choose phone permissions. Tap **Approve access and continue**, or run the displayed commands and tap **I have approved**. **Continue to chat** leaves optional node access pending.
+- Choose **Scan QR code**, **Choose an image**, **Enter setup code**, or **Set up manually**. Under **Settings → Gateway → Set up manually**, enter the full URL, including any custom port and path, then tap **Save & connect**. Use HTTPS for Tailscale and public hosts.
+- Check the address. Under **Proxy login**, choose [**HTTP Basic**](/gateway/config-gateway#http-authentication-behind-a-proxy) → **Configure** or **Browser sign-in → Sign in**. Browser sign-in requires WebView profiles and an Android-trusted certificate, even with a pin. The app reopens after verification or a pairing request. Proxy login does not replace Gateway authentication.
+- After pairing, tap **Open chat** or choose what to share under **Permissions**. For pending node access, tap **Allow node access** or run the displayed commands and tap **Check again**. **Continue to chat** leaves access pending.
 
 `wss://` setup defaults to full operator access; non-loopback `ws://` is limited. Check **Settings → Gateway**. Use **Limited access** or `openclaw qr --limited` to restrict access. To upgrade, scan a full-access `wss://` code.
 
-The app shows a persistent notification and reconnects on launch. **Settings → Gateway → Reconnect** retries; **Disconnect** preserves pairing. Authentication and pairing failures pause retries.
+The app reconnects on launch with a persistent notification. Visible chat retries wait up to eight seconds; background and other Gateways wait longer. Slow attempts can take longer. **Settings → Gateway → Reconnect** retries; **Disconnect** preserves pairing. Authentication and pairing failures pause retries.
 
 ### 4. Approve pairing (CLI)
 
@@ -158,13 +158,12 @@ openclaw gateway call node.list --params "{}"
 **Home** opens the selected agent's main chat. **Overview → Chat** resumes your current chat. The sidebar defaults to **Home → Threads → Skills → Overview**; use the pencil beside **Pages** to open or pin Agents, Automations, Usage, Skills, Skill Workshop, Terminal, or Desktop.
 
 - **Send**: `chat.send`. While the agent is working you can send more text; the Gateway applies the [queue mode](/concepts/queue). An active run with no draft shows Stop.
-- **Offline queue**: every send is saved to a per-Gateway outbox first and delivered in order on reconnect. The queue holds 50 messages and 48 MB of attachments per Gateway; unsent rows expire after 48 hours. Uncertain outcomes show **Retry** and **Delete** instead of resending automatically. **Delete** does not undo a message the Gateway already accepted.
-- **Long replies**: tap **View all** to load the full reply (up to 1,000,000 characters per field). Larger replies show **The full message is too large to display.**
+- **Offline queue**: sends go through a per-Gateway outbox in order. It holds 50 messages and 48 MB of attachments; unsent rows expire after 48 hours. If delivery is unclear, the app resends a message missing from the chat. Slash commands and older Gateways show **Retry** and **Delete** instead. **Delete** can't undo an accepted message.
+- **Long replies**: tap **Show full message** on older previews (limit: 1,000,000 characters per field). Larger replies show **The full message is too large to display.**
 - **Model picker**: tap the model name to search and select a model for the session. **Default model** follows the Gateway default.
 - **Chat actions** (⋮): **Context** usage, **Dashboard** (the session [dashboard](/web/dashboards)), **Refresh chat**, and **Agent browser**. **Chat not ready** means chat health is unconfirmed; **Refresh chat** checks again.
 - **New chat** creates an independent chat for the selected agent without stopping the current response.
 - To delete a chat, archive it, open **Threads → Archived**, long-press it, and choose **Delete…**.
-- Completed answers show up to eight source cards for cited web pages. Favicons honor `gateway.controlUi.automaticallyFetchFavicons`.
 - Mermaid code blocks render as zoomable diagrams, offline.
 - **Listen**: long-press an assistant message to play it through Gateway `tts.speak`, falling back to on-device TTS.
 
@@ -184,7 +183,7 @@ The offline queue budget does not raise these limits. A file within the limit mu
 
 ### Reactions
 
-Tap a reaction chip to toggle yours, or long-press a message and choose **Add reaction**. Controls follow operator and session-sharing permissions. See [Reactions](/concepts/multi-user#reactions).
+Long-press a message → **React**. Another emoji replaces yours. Tap reactions to see who reacted or remove yours. [Operator and session-sharing permissions](/concepts/multi-user#reactions) apply.
 
 ### Agent browser in chat
 
@@ -205,8 +204,8 @@ Camera commands (foreground only; permission-gated): `camera.snap` (jpg), `camer
 ## Voice and device commands
 
 - With an empty draft and no active run, the last composer button starts **Talk**. For Talk modes, camera sharing, and audio behavior, see [Talk client UI](/nodes/talk/client-ui#android-ui).
-- **Settings → Voice → Status chimes** controls individual sounds.
-- **Settings → Voice → Listen for wake words** enables on-device Voice Wake, including in the background. Say a wake word and your request together. OpenClaw shows **Voice command heard** and opens the reply chat after sending. If the app is in the background, the chat opens when you return.
+- **Settings → Voice & Talk → Status chimes** controls individual sounds.
+- **Settings → Voice & Talk → Listen for wake words** enables on-device Voice Wake, including in the background. Say a wake word and your request together. OpenClaw shows **Voice command heard** and opens the reply chat after sending. If the app is in the background, the chat opens when you return.
 - Additional Android command families (availability depends on device, permissions, and user settings):
   - `device.status`, `device.info`, `device.permissions`, `device.health`
   - `device.apps` only when **Settings → Phone Capabilities → Installed Apps** is enabled; it lists launcher-visible apps by default (pass `includeNonLaunchable` for the full list).
@@ -226,14 +225,14 @@ Open **Overview** from the sidebar's **Pages** menu to find the **Files** card. 
 
 ## Settings
 
-- **Settings → Providers & Models** shows the selected agent's credential status. Use **Refresh** to recheck model availability.
-- **Settings → OpenClaw** opens a Gateway settings assistant when the operator connection has `operator.admin` and the Gateway supports `openclaw.chat`. Secret replies use masked input and are redacted locally.
+- **Settings → Providers & models** shows the selected agent's credential status. Use **Refresh** to recheck model availability.
+- **Settings → Setup assistant** opens a Gateway settings assistant when the operator connection has `operator.admin` and the Gateway supports `openclaw.chat`. Secret replies use masked input and are redacted locally.
 - **Settings → Gateway** shows connection details. Tap **Instance ID** to copy this phone's identifier.
-- On **Health**, **Chat: Not ready** means chat health is unconfirmed; the Gateway can still be **Online**.
+- On **Health & logs**, **Chat: Not ready** means chat health is unconfirmed; the Gateway can still be **Online**.
 
 ## Review command approvals
 
-Choose **Deny** or **Allow once** in chat. Tap the command for details and **Always allow** when available. **Settings → Approvals** lists requests. You need `operator.admin` or a paired `operator.approvals` connection targeted by the Gateway. The first decision wins.
+Choose **Deny** or **Allow once** in chat. Tap the command for details and **Always allow** when available. **Settings → Security → Command approvals** lists requests. You need `operator.admin` or a paired `operator.approvals` connection targeted by the Gateway. The first decision wins.
 
 ## Answer agent questions
 

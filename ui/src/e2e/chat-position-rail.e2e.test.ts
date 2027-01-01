@@ -265,36 +265,38 @@ async function trackReader(page: Page) {
   await expect.poll(currentIsVisible).toBe(true);
 
   await waitForChatScrollIdle(page);
-  const crossingOffset = () =>
-    transcript.evaluate((element) => {
+  const messageFromCenter = (moveTo?: number) =>
+    transcript.evaluate((element, target) => {
       const row = element
         .querySelector('[data-entry-id="position-rail-121"]')!
         .closest(".chat-virtual-row")!;
-      return (
-        element.scrollTop +
+      const fromCenter = () =>
         row.getBoundingClientRect().top -
         element.getBoundingClientRect().top -
-        element.clientHeight / 2
-      );
-    });
+        element.clientHeight / 2;
+      if (target !== undefined) {
+        element.scrollTop += fromCenter() - target;
+      }
+      return fromCenter();
+    }, moveTo);
   const visibleMarkerIds = () =>
     markers.evaluateAll((items) =>
       items
         .filter((item) => item.hasAttribute("data-visible"))
         .map((item) => item.getAttribute("data-position-marker-id")),
     );
-  await setScrollTop(transcript, (await crossingOffset()) - 2);
+  await messageFromCenter(2);
   await expect.poll(currentMarkerIndex).toBe(120);
   await expect.poll(visibilityMatchesViewport).toBe(true);
   const cohort = await visibleMarkerIds();
-  await setScrollTop(transcript, (await crossingOffset()) + 2);
+  await messageFromCenter(-2);
   await expect.poll(currentMarkerIndex).toBe(121);
   expect(await visibleMarkerIds()).toEqual(cohort);
-  await setScrollTop(transcript, (await crossingOffset()) - 2);
+  await messageFromCenter(2);
   await expect.poll(currentMarkerIndex).toBe(120);
   expect(await visibleMarkerIds()).toEqual(cohort);
 
-  const readerOffset = await scrollTop(transcript);
+  const readingPosition = await messageFromCenter();
   await scroller.hover();
   await page.mouse.wheel(0, -6000);
   await expect.poll(() => scrollTop(scroller)).toBe(0);
@@ -322,7 +324,7 @@ async function trackReader(page: Page) {
     "code",
     "emphasis",
   ]);
-  expect(await scrollTop(transcript)).toBe(readerOffset);
+  expect(await messageFromCenter()).toBe(readingPosition);
   expect(await scrollTop(scroller)).toBe(0);
   await showMarker(60);
   const edgeBounds = (await markerForIndex(60).boundingBox())!;

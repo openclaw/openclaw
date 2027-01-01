@@ -38,6 +38,7 @@ export async function searchProjectedSessionTranscripts(params: {
   personalPins?: ReadonlyMap<string, number> | null;
   context: GatewayRequestContext;
   client: GatewayClient | null;
+  superseded?: AbortSignal;
   onPhase?: (
     phase: "prepareSelection" | "select" | "transcripts" | "titles" | "rows" | "response",
   ) => void;
@@ -124,6 +125,9 @@ export async function searchProjectedSessionTranscripts(params: {
             limit,
           },
           { agentId: target.agentId, path: target.storePath },
+          undefined,
+          undefined,
+          params.superseded,
         ),
       })),
     );

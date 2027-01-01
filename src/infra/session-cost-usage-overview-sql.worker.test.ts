@@ -341,6 +341,7 @@ it("parses entries only for the requested page of a deep single-agent read", asy
           sort: "recent",
           ascending: false,
           selected: [],
+          creatorModel: { provider: "fixture", model: "usage-model" },
           hydrate: { offset: 8, limit: 2 },
         },
         sessionFileOf: (sessionId) => `sqlite:${sessionId}`,
@@ -350,6 +351,7 @@ it("parses entries only for the requested page of a deep single-agent read", asy
         throw new Error("expected an overview report");
       }
       expect(result.report.page).toHaveLength(10);
+      expect(result.report.creatorModelTokens).toMatchObject([{ tokens: 1_200 }]);
       expect(parse.mock.calls.length).toBeLessThanOrEqual(2);
       const expected = rankUsageOverviewPageRows(
         new Map(result.report.page.map((row) => [row.sessionKey, row])),

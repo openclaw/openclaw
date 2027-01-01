@@ -33,6 +33,7 @@ import { assertTranscriptV2Coverage } from "./transcript-v2-read.js";
 type TranscriptExportOptions = {
   projection?: "reset-boundary";
   projectEvent?: (event: TranscriptEvent) => TranscriptEvent;
+  allowAppends?: boolean;
   previous?: {
     events: TranscriptEvent[];
     generation: string | null;

@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   gatewayWorkAdmissionActual,
   runLoopFixture as mocks,
@@ -49,12 +49,18 @@ export function registerExternalRestartSignalTests(waitForLoopTurn: () => Promis
   });
 
   it.each([
-    { allowed: false, publicationFails: false },
-    { allowed: true, publicationFails: false },
-    { allowed: true, publicationFails: true },
+    { allowed: false, publicationFails: false, profile: undefined },
+    { allowed: false, publicationFails: false, profile: "work" },
+    { allowed: true, publicationFails: false, profile: undefined },
+    { allowed: true, publicationFails: true, profile: undefined },
   ])(
-    "acknowledges external SIGUSR2 only after scheduling (allowed: $allowed, publication fails: $publicationFails)",
-    async ({ allowed, publicationFails }) => {
+    "acknowledges external SIGUSR2 only after scheduling (allowed: $allowed, publication fails: $publicationFails, profile: $profile)",
+    async ({ allowed, publicationFails, profile }) => {
+      vi.stubEnv("OPENCLAW_PROFILE", profile);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", "");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
       const publishExternalRestartReceipt = vi.fn(async () => {
         if (publicationFails) {
           throw new Error("receipt unavailable");
@@ -96,7 +102,7 @@ export function registerExternalRestartSignalTests(waitForLoopTurn: () => Promis
             ["SIGUSR2 restart ignored (not authorized; commands.restart=false)."],
             [
               "An unauthorized SIGUSR2 restart signal was received and ignored. " +
-                "If a pending gateway restart needs to be applied, run `openclaw gateway restart` " +
+                `If a pending gateway restart needs to be applied, run \`${profile ? `openclaw --profile ${profile} gateway restart` : "openclaw gateway restart"}\` ` +
                 "or restart the gateway through your service manager.",
             ],
           ]);

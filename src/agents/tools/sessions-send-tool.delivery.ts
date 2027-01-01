@@ -1,4 +1,4 @@
-import crypto from "node:crypto";
+import { setTimeout } from "node:timers/promises";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
@@ -14,15 +14,22 @@ import {
   shouldWaitForAutomation,
 } from "../../auto-reply/reply/steering-delivery-preparation.js";
 import { bindRequesterProfile } from "../../auto-reply/requester-profile.js";
-import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
+import {
+  appendSessionTranscriptReport,
+  loadExactSessionEntry,
+} from "../../config/sessions/session-accessor.js";
+import { readSessionSubmittedInput } from "../../config/sessions/session-pending-input-source.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { captureOwnedTranscriptSenderAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readAgentSelfHeldRefusal } from "../../gateway/agent-turn/agent-admission-refusal.js";
 import type { McpCurrentConversationOrigin } from "../../gateway/mcp-grant-store.js";
+import { captureOrdinaryOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
 import { runWithInProcessGatewaySessionMutation } from "../../gateway/server-plugin-in-process-dispatch.js";
 import type { GatewaySessionStoreTarget } from "../../gateway/session-utils-store.types.js";
+import { isGatewayTransportError } from "../../gateway/transport-error.js";
+import { waitForAbortSignal } from "../../infra/abort-signal.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { createExecRequestOwner, holdExecRequestOwners } from "../../infra/exec-request-context.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
@@ -509,6 +516,46 @@ export async function trySessionsSendActiveRunDelivery(
             })
           : undefined;
       const releaseAccess = access && holdExecRequestOwners([access], async () => {});
+      const recorder = createUserTurnTranscriptRecorder({
+        assertOriginalInputCommit: assertInputCurrent,
+        onMessagePersisted: () => {
+          recorder.relinquishPendingInput?.();
+        },
+        input: {
+          text: messageText,
+          provenance: inputProvenance,
+          ...(params.workerMessageOwner
+            ? {
+                sender: {
+                  id: params.workerMessageOwner,
+                  identity: { type: "profile", id: params.workerMessageOwner },
+                },
+              }
+            : {}),
+          ...(requesterOrigin ? { requesterOrigin } : {}),
+          ...(inputProvenance.sourceRole === "subagent" ? { display: false as const } : {}),
+          idempotencyKey: buildRunUserTurnIdempotencyKey(params.runId),
+        },
+        target: {
+          sessionId: activeRunSessionId,
+          expectedSessionId: activeRunSessionId,
+          sessionKey: params.sessionStoreTarget.canonicalKey,
+          sessionEntry: undefined,
+          agentId: params.sessionStoreTarget.agentId,
+          storePath: params.sessionStoreTarget.storePath,
+          config: params.cfg,
+        },
+      });
+      const recoverySource = access
+        ? undefined
+        : captureOrdinaryOperatorRecoverySource(selection.operatorAuthority);
+      const stored = createDeferredCore<boolean>();
+      if (!childReport) {
+        recorder.prepareQueuedMessage = async (signal) => {
+          await waitForAbortSignal(signal, stored.promise);
+          return undefined;
+        };
+      }
       const steerTarget = () =>
         steerSessionControllerOperation({
           operation: activeOperation,
@@ -539,37 +586,43 @@ export async function trySessionsSendActiveRunDelivery(
                 !context ||
                 childReport ||
                 !accepted ||
-                (!unconfirmed && !(error instanceof MessageInjectionWithdrawnError)) ||
-                (!access && !restarted)
+                (!unconfirmed && !(error instanceof MessageInjectionWithdrawnError))
               ) {
                 return;
               }
               const release = activeOperation.retainExecution();
               void import("../../gateway/queued-chat-inputs.js")
-                .then(({ noticeUndeliveredSend }) =>
-                  noticeUndeliveredSend(
-                    context,
-                    {
-                      sessionKey: params.sessionStoreTarget.canonicalKey,
-                      agentId: params.sessionStoreTarget.agentId,
-                    },
-                    {
-                      provenance: access
+                .then(async ({ deliverUnreadSend, noticeUndeliveredSend }) => {
+                  const { canonicalKey: sessionKey, ...store } = params.sessionStoreTarget;
+                  const receiver = { ...store, sessionKey, sessionId: activeRunSessionId };
+                  if (await stored.promise) {
+                    if (!restarted) {
+                      release();
+                      await activeOperation.ownerSettlement;
+                    }
+                    recorder.relinquishPendingInput?.();
+                    await recorder.waitForPendingInputSettlement?.();
+                    if (restarted || (await deliverUnreadSend(context, receiver, params.runId))) {
+                      return;
+                    }
+                  }
+                  await noticeUndeliveredSend(context, receiver, {
+                    provenance:
+                      access || inputProvenance.kind === "external_user"
                         ? {
                             kind: "inter_session",
                             sourceSessionKey: caller?.sessionKey,
                             sourceTool: "sessions_send",
                           }
                         : inputProvenance,
-                      turnStopped: !restarted,
-                      unconfirmed,
-                      sourceAgentId: caller?.agentId,
-                      inputId: buildRunUserTurnIdempotencyKey(params.runId),
-                      runId: params.runId,
-                      acceptedAt,
-                    },
-                  ),
-                )
+                    turnStopped: !restarted,
+                    unconfirmed,
+                    sourceAgentId: caller?.agentId,
+                    inputId: buildRunUserTurnIdempotencyKey(params.runId),
+                    runId: params.runId,
+                    acceptedAt,
+                  });
+                })
                 .catch((cause: unknown) =>
                   context.logGateway.warn(`Could not record a steering notice: ${String(cause)}`),
                 )
@@ -577,39 +630,14 @@ export async function trySessionsSendActiveRunDelivery(
             },
             ...(guarded ? { assertCurrent: assertInputCurrent } : {}),
             waitForTranscriptCommit: false,
-            userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
-              assertOriginalInputCommit: assertInputCurrent,
-              input: {
-                text: messageText,
-                provenance: inputProvenance,
-                ...(params.workerMessageOwner
-                  ? {
-                      sender: {
-                        id: params.workerMessageOwner,
-                        identity: { type: "profile", id: params.workerMessageOwner },
-                      },
-                    }
-                  : {}),
-                ...(requesterOrigin ? { requesterOrigin } : {}),
-                ...(inputProvenance.sourceRole === "subagent" ? { display: false as const } : {}),
-                idempotencyKey: buildRunUserTurnIdempotencyKey(params.runId),
-              },
-              target: {
-                sessionId: activeRunSessionId,
-                expectedSessionId: activeRunSessionId,
-                sessionKey: params.sessionStoreTarget.canonicalKey,
-                sessionEntry: undefined,
-                agentId: params.sessionStoreTarget.agentId,
-                storePath: params.sessionStoreTarget.storePath,
-                config: params.cfg,
-              },
-            }),
+            userTurnTranscriptRecorder: recorder,
           },
         });
       const queue = () =>
         assertSenderWrite ? runWithoutOwnedSessionTranscriptWrites(steerTarget) : steerTarget();
-      const steer = await (
-        selection.operatorAuthority
+      let steer: Awaited<ReturnType<typeof steerTarget>> | undefined;
+      try {
+        steer = await (selection.operatorAuthority
           ? runWithInProcessGatewaySessionMutation(
               {
                 sessionKey: params.sessionKey,
@@ -622,14 +650,28 @@ export async function trySessionsSendActiveRunDelivery(
                 return queue();
               },
             )
-          : queue()
-      ).finally(() => {
+          : queue());
+      } finally {
+        if (steer?.status !== "accepted") {
+          stored.resolve(false);
+        }
         ownerSteer?.release();
         if (!accepted) {
           releaseAccess?.();
         }
-      });
+      }
       if (steer.status === "accepted") {
+        const staged =
+          !childReport &&
+          (await recorder
+            .stageApproved?.({ runId: params.runId, recoverySource, assertCurrent: () => {} })
+            .catch((error: unknown) =>
+              context?.logGateway.warn(`Could not store an unread message: ${String(error)}`),
+            ));
+        if (recorder.hasPersisted()) {
+          recorder.relinquishPendingInput?.();
+        }
+        stored.resolve(staged === true);
         return {
           ok: true,
           runId: params.runId,
@@ -638,6 +680,9 @@ export async function trySessionsSendActiveRunDelivery(
         };
       }
       if (steer.status === "indeterminate") {
+        if (await hasReceivedMessage(params)) {
+          return { ok: true, runId: params.runId, targetDisposition: "steered" };
+        }
         throw new Error(steer.errorMessage);
       }
       if (
@@ -733,11 +778,26 @@ function resolveSendMutationGuards(
   };
 }
 
+async function hasReceivedMessage(params: SessionsSendDeliveryParams, fallbackKey?: string) {
+  const { agentId, canonicalKey, storePath } = params.sessionStoreTarget;
+  const sessionKey = fallbackKey ?? canonicalKey;
+  const sessionId = loadExactSessionEntry({ agentId, sessionKey, storePath })?.entry.sessionId;
+  const received =
+    sessionId &&
+    (await readSessionSubmittedInput(
+      { agentId, sessionKey, sessionId, storePath },
+      buildRunUserTurnIdempotencyKey(params.runId),
+      { includeSource: true },
+    ));
+  return Boolean(received && received.state !== "cancelled");
+}
+
 export async function startSessionsSendAgentRun(
   params: SessionsSendDeliveryParams & { fallbackSessionKey?: string },
 ): Promise<SessionsSendStart> {
   const { fallbackSessionKey } = params;
   const caller = getGatewayToolCallerIdentity();
+  let unchecked = false;
   let fallback:
     | Awaited<ReturnType<NonNullable<SessionsSendDeliveryParams["prepareFallback"]>>>
     | undefined;
@@ -761,10 +821,7 @@ export async function startSessionsSendAgentRun(
       : undefined;
     const assertSendCurrent = fallback?.assertCurrent ?? params.assertSendCurrent;
     assertSendCurrent?.();
-    const responsePromise = (fallback?.callGateway ?? params.callGateway)<{
-      runId: string;
-      admissionPending?: boolean;
-    }>({
+    const request: Parameters<AgentToolGatewayRequestCaller>[0] = {
       method: "agent",
       ...(caller && (selection.requesterOrigin || params.workerMessageOwner)
         ? {
@@ -784,10 +841,9 @@ export async function startSessionsSendAgentRun(
         ? {
             ...sendParams,
             sessionKey: fallbackSessionKey,
-            idempotencyKey: crypto.randomUUID(),
           }
         : sendParams,
-      timeoutMs: 10_000,
+      timeoutMs: null,
       ...resolveSendMutationGuards({ ...params, assertSendCurrent }),
       ...(accepted
         ? {
@@ -804,24 +860,39 @@ export async function startSessionsSendAgentRun(
             },
           }
         : {}),
+    };
+    const send = async () => {
+      const pending = (fallback?.callGateway ?? params.callGateway)<{
+        runId: string;
+        admissionPending?: boolean;
+      }>(request);
+      try {
+        return await (accepted ? Promise.race([accepted.promise, pending]) : pending);
+      } catch (error) {
+        const received = await hasReceivedMessage(params, fallbackSessionKey).catch(
+          () => undefined,
+        );
+        unchecked = received === undefined;
+        if (received) {
+          return { runId: params.runId, admissionPending: false };
+        }
+        throw error;
+      }
+    };
+    let response = await send().catch((error: unknown) => {
+      if (!isGatewayTransportError(error)) {
+        throw error;
+      }
+      assertSendCurrent?.();
+      return send();
     });
-    const response = await (accepted
-      ? Promise.race([accepted.promise, responsePromise])
-      : responsePromise);
+    while (response?.admissionPending === true) {
+      await setTimeout(250);
+      assertSendCurrent?.();
+      response = await send();
+    }
     const responseRunId =
       typeof response?.runId === "string" && response.runId ? response.runId : params.runId;
-    if (response?.admissionPending === true) {
-      return {
-        ok: false,
-        result: jsonResult({
-          runId: responseRunId,
-          status: "error",
-          error: "Gateway admission is still pending; inspect this run before retrying.",
-          sentBeforeError: true,
-          sessionKey: fallbackSessionKey ?? params.requestedSessionKey ?? params.sessionKey,
-        }),
-      };
-    }
     return {
       ok: true,
       runId: responseRunId,
@@ -829,14 +900,18 @@ export async function startSessionsSendAgentRun(
       ...(fallbackSessionKey ? { a2aSessionKey: fallbackSessionKey } : {}),
     };
   } catch (err) {
-    const failure = deliveryFailure(params, err);
+    const failure = deliveryFailure(
+      params,
+      err,
+      !fallbackSessionKey && !unchecked && !isGatewayTransportError(err),
+    );
     return fallbackSessionKey ? { ok: false, result: failure.result } : failure;
   } finally {
     fallback?.close();
   }
 }
 
-function deliveryFailure(params: SessionsSendDeliveryParams, error: unknown) {
+function deliveryFailure(params: SessionsSendDeliveryParams, error: unknown, notSent = false) {
   const sessionKey = params.requestedSessionKey ?? params.sessionKey;
   const message =
     error instanceof Error ? error.message : typeof error === "string" ? error : "error";
@@ -851,6 +926,7 @@ function deliveryFailure(params: SessionsSendDeliveryParams, error: unknown) {
           ? message
           : message.replaceAll(params.sessionKey, () => sessionKey),
       sessionKey,
+      ...(notSent ? { notSent } : {}),
     }),
   };
 }

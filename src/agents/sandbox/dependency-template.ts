@@ -237,7 +237,7 @@ export async function retireSandboxDependencyBuilder(
         assertCurrent();
       }
     },
-    context,
+    { context },
   );
 }
 
