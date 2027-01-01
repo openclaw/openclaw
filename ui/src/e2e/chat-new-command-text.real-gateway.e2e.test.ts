@@ -1,4 +1,3 @@
-import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import type { Locator, Page } from "playwright";
@@ -326,18 +325,10 @@ suite.define(() => {
             const pasteCards = pane.locator(".chat-attachments-preview openclaw-chat-pasted-text");
             await pasteCards.waitFor();
             expect(await composer.inputValue()).toBe(newerDraft);
-            const captureRace = async (name: string) => {
-              if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
-                const frame = await takeControlUiScreenshotFrame(page, pane, [composer], {
-                  animations: "disabled",
-                });
-                await writeFile(path.join(suite.artifactDir, `${name}.png`), frame.png);
-              }
-            };
-            await captureRace("board-race-1-reset-pending-newer-draft");
+            await shot("board-race-1-reset-pending-newer-draft");
             releaseReset();
             await bubbles("Checklist ready.").last().waitFor({ timeout: 30_000 });
-            await captureRace("board-race-2-reset-finished-newer-draft");
+            await shot("board-race-2-reset-finished-newer-draft");
             const result = {
               composer: await composer.inputValue(),
               pasteCards: await pasteCards.count(),
@@ -346,14 +337,7 @@ suite.define(() => {
               initialImageArrived: imageInputs
                 .slice(imageInputCount)
                 .some((input) => input.includes(firstMessage)),
-              expected: { composer: newerDraft, pasteCards: 1, message: firstMessage },
             };
-            if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
-              await writeFile(
-                path.join(suite.artifactDir, "board-race-observation.json"),
-                JSON.stringify(result, null, 2),
-              );
-            }
             expect(result.composer).toBe(newerDraft);
             expect(result.pasteCards).toBe(1);
             expect(result.gatewaySends).toHaveLength(1);

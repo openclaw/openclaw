@@ -28,7 +28,6 @@ import {
 } from "./chat-send-composer.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { canCreateChatSession, selectedChatSessionRow } from "./chat-state-route.ts";
-import { foldPastedTextAttachments } from "./pasted-text-card.ts";
 
 type SessionOperation = {
   state: ChatPageHost;
@@ -206,14 +205,10 @@ export async function createCapturedChatSession({
       const forwardsInlineHelp =
         command?.command.key === "help" &&
         (parseSlashCommand(newCommandText.trim().split(/\r?\n/u, 1)[0] ?? "")?.args ?? "") !== "";
-      const modelArgs =
-        command?.command.key === "model" && command.args
-          ? foldPastedTextAttachments(command.args, attachments).text
-          : (command?.args ?? "");
       const queuesLocalCommand =
         command?.command.executeLocal &&
         !forwardsInlineHelp &&
-        !(command.command.key === "model" && shouldForwardModelCommandToServer(modelArgs)) &&
+        !(command.command.key === "model" && shouldForwardModelCommandToServer(command.args)) &&
         (shouldQueueLocalSlashCommand(command.command.key) ||
           command.command.key === "btw" ||
           command.command.key === "export-session");

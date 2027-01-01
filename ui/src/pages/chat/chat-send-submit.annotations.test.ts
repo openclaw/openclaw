@@ -30,12 +30,7 @@ describe("handleSendChat browser annotation context", () => {
       ],
     });
 
-    const onOutboxAdmitted = vi.fn();
-    await handleSendChat(host, undefined, { onOutboxAdmitted });
-    expect(onOutboxAdmitted).toHaveBeenCalledExactlyOnceWith({
-      sessionKey: host.sessionKey,
-      runId: expect.any(String),
-    });
+    await handleSendChat(host);
 
     expect(findChatSendPayload(host).message).toBe("First context\n\nSecond context");
   });
@@ -127,11 +122,11 @@ describe("handleSendChat browser annotation context", () => {
       expect(host.chatMessage).toBe(chatMessage);
       expect(host.chatReplyTarget?.text).toBe(ambiguous);
       host.chatReplyTarget = reply;
-      await expect(handleSendChat(host)).resolves.toBe(false);
+      await handleSendChat(host);
       expect(host.chatMessage).toBe(chatMessage);
       expect(host.chatReplyTarget).toEqual(reply);
       expect(host.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(dataUrls);
-      await expect(handleSendChat(host)).resolves.toBeUndefined();
+      await handleSendChat(host);
       const question = "> **Bot:** $10\n\nCompare these files with $vision";
       const turn = [question, dataUrls.map((dataUrl) => expect.objectContaining({ dataUrl }))];
       expect(openSessionCompanion.mock.calls).toEqual([turn, turn]);

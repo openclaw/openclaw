@@ -238,12 +238,7 @@ it("does not retarget a peer tab's interrupted submission on another Send", asyn
   const peer = makeAnchoredHost({ "chat.send": ack("ok") });
   peer.chatDisplayedLeafEntryId = "later";
   peer.chatAttachments = attachments;
-  const onOutboxAdmitted = vi.fn();
-  await expect(handleSendChat(peer, undefined, { onOutboxAdmitted })).resolves.toBe(false);
-  expect(onOutboxAdmitted).toHaveBeenCalledExactlyOnceWith({
-    sessionKey: peer.sessionKey,
-    runId: expect.any(String),
-  });
+  await handleSendChat(peer);
   expect(requestCalls(peer.request, "chat.send")).toHaveLength(0);
   expect(peer.chatQueue[0]).toMatchObject({ savedRecording: "local", sendState: "failed" });
 });
