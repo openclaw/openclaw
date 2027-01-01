@@ -13,7 +13,24 @@ import type { ReadToolOptions } from "./sessions/tools/read.js";
 
 type Clip = Parameters<NonNullable<ReadToolOptions["onReadAudio"]>>[0];
 type StoredClip = Omit<Clip, "data"> & { data: Buffer | string };
-type Allowance = { limit: number; used: number };
+type Allowance = { limit: number; used: number; video: number };
+
+function release(marker: Marker) {
+  marker.reservation.used -= marker.bytes;
+  if (marker.video) {
+    marker.reservation.video -= marker.bytes;
+  }
+  marker.bytes = 0;
+}
+
+export function markVideoSound(block: TextContent) {
+  const marker = markers.get(block);
+  if (marker && !marker.video) {
+    marker.video = true;
+    marker.reservation.video += marker.bytes;
+  }
+  return block;
+}
 
 function remainingBytes(allowance: Allowance) {
   return Math.max(0, allowance.limit - allowance.used);
@@ -22,6 +39,7 @@ function remainingBytes(allowance: Allowance) {
 type Marker = {
   text: string;
   projected?: boolean;
+  video?: boolean;
   reservation: Allowance;
   bytes: number;
 };
@@ -40,7 +58,9 @@ export function fitsReadAudioTurn(owner: AbortSignal, media: readonly MediaFact[
   if (!attempt?.reservation.used) {
     return true;
   }
-  let available = remainingBytes(attempt.reservation);
+  // Admission must not mutate the current turn if steering is later rejected.
+  const { limit, used, video } = attempt.reservation;
+  let available = Math.max(0, limit - (used - video));
   for (const fact of media) {
     if (fact.nativeAudio) {
       if (fact.sizeBytes === undefined || fact.sizeBytes > available) {
@@ -65,7 +85,7 @@ export function settleReadAudioMarker(source: TextContent, target?: TextContent)
   if (source.text === marker.text && target?.text === marker.text) {
     markers.set(target, marker);
   } else {
-    marker.reservation.used -= marker.bytes;
+    release(marker);
   }
 }
 
@@ -79,7 +99,7 @@ export function createReadAudioReceiver(
   }
   const attempt = attempts.get(owner) ?? {
     clips: new WeakMap<Marker, StoredClip | null>(),
-    reservation: { limit: MAX_AUDIO_BYTES, used: 0 },
+    reservation: { limit: MAX_AUDIO_BYTES, used: 0, video: 0 },
     active: supportsAudio === true,
   };
   attempts.set(owner, attempt);
@@ -118,6 +138,21 @@ export function projectReadAudio(
   if (!attempt || owner.aborted) {
     return undefined;
   }
+  const activeUserIndex = context.messages.findLastIndex(isMediaUserMessage);
+  if (attempt.reservation.video) {
+    for (let i = 0; i < activeUserIndex; i++) {
+      const result = context.messages[i];
+      if (result?.role !== "toolResult" || result.toolName !== "video_view") {
+        continue;
+      }
+      for (const block of result.content) {
+        const marker = block.type === "text" ? markers.get(block) : undefined;
+        if (marker?.video && attempt.clips.delete(marker)) {
+          release(marker);
+        }
+      }
+    }
+  }
   attempt.active = true;
   if (preserveHistory && attempt.reservation.used > budget.remaining) {
     throw new Error("The recordings exceed the audio input limit. Send fewer recordings together.");
@@ -125,12 +160,8 @@ export function projectReadAudio(
   attempt.reservation.limit = budget.remaining;
   let insertions: Map<number, ProviderMessage> | undefined;
   let content: (TextContent | AudioContent)[] = [];
-  const activeUserIndex = context.messages.findLastIndex(isMediaUserMessage);
   for (const [index, message] of context.messages.entries()) {
     if (message.role !== "toolResult") {
-      continue;
-    }
-    if (message.toolName === "video_view" && index < activeUserIndex) {
       continue;
     }
     if (Array.isArray(message.content)) {
@@ -156,7 +187,7 @@ export function projectReadAudio(
         }
         if (!clip || marker.bytes > budget.remaining) {
           if (clip && !marker.projected) {
-            attempt.reservation.used -= marker.bytes;
+            release(marker);
           }
           attempt.clips.set(marker, null);
           content.push({
@@ -181,7 +212,7 @@ export function projectReadAudio(
           if (attempt.clips.get(marker)) {
             attempt.clips.set(marker, null);
             if (first) {
-              attempt.reservation.used -= bytes;
+              release(marker);
             }
           }
         });

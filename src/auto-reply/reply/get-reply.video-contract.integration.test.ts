@@ -621,3 +621,108 @@ it.skipIf(!ffmpeg || !ffprobe)(
   },
   60000,
 );
+it.skipIf(!ffmpeg || !ffprobe).each(["batch", "allowance"] as const)(
+  "steered video accounting %s",
+  async (mode) => {
+    const { createReadAudioReceiver, projectReadAudio, fitsReadAudioTurn } =
+      await import("../../agents/read-audio.js");
+    const { MAX_AUDIO_BYTES } = await import("@openclaw/media-core/constants");
+    const owner = new AbortController().signal;
+    const read = createReadAudioReceiver(owner, true, true)!;
+    const tool = createVideoViewTool({
+      owner,
+      onAudio: createReadAudioReceiver(owner, true, true),
+    });
+    const ref = prepareVideoView(owner)!("synthetic", shortAudioVideo).text.match(
+      /source_ref=([0-9a-f]+)/,
+    )![1];
+    const wav = Buffer.from("ordinary-read");
+    const normal = read({ data: wav, mimeType: "audio/wav" });
+    const video = await tool.execute("video", { source_ref: ref, show: "sound", start: 0, end: 5 });
+    const receipt = (toolName: string, content: typeof video.content) => ({
+      role: "toolResult" as const,
+      toolName,
+      toolCallId: toolName,
+      timestamp: 1,
+      isError: false,
+      content,
+    });
+    const messages = [
+      { role: "user" as const, content: "inspect", timestamp: 0 },
+      receipt("read", [normal]),
+      receipt("video_view", video.content),
+      { role: "user" as const, content: "continue", timestamp: 2 },
+    ];
+    const limit = MAX_AUDIO_BYTES - wav.length;
+    const admitted = fitsReadAudioTurn(owner, [
+      {
+        nativeAudio: true,
+        sizeBytes: limit,
+        path: "/workspace/clip.wav",
+        contentType: "audio/wav",
+      },
+    ]);
+    const result = projectReadAudio(
+      { messages },
+      owner,
+      { remaining: MAX_AUDIO_BYTES },
+      undefined,
+      true,
+    );
+    const serialized = JSON.stringify(Array.from(result?.values() ?? []));
+
+    if (mode === "batch") {
+      expect(serialized).toContain(wav.toString("base64"));
+      expect(serialized.match(/"type":"audio"/g)).toHaveLength(1);
+    } else {
+      expect(admitted).toBe(true);
+      expect(read.remainingBytes!()).toBe(limit);
+    }
+  },
+  60000,
+);
+it.skipIf(!ffmpeg || !ffprobe)(
+  "capped sound window preserves request",
+  async () => {
+    const { stdout } = await promisify(execFile)(
+      ffmpeg!,
+      [
+        "-nostdin",
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=blue:s=96x64:d=90:r=5",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=90",
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-c:v",
+        "mpeg4",
+        "-c:a",
+        "aac",
+        "-movflags",
+        "frag_keyframe+empty_moov",
+        "-f",
+        "mp4",
+        "pipe:1",
+      ],
+      { encoding: "buffer", maxBuffer: 4000000 },
+    );
+    const part = await readVideoPart(
+      stdout,
+      { show: "sound", start: 0, end: 60, fps: 1 },
+      new AbortController().signal,
+    );
+    expect((part.sound!.length - 44) / 32000).toBeCloseTo(30, 1);
+    expect(part.summary).toContain("through 60s");
+    expect(part.summary).toContain("Inspected 0s through 30s");
+    expect(part.summary).toContain("start=30");
+  },
+  60000,
+);

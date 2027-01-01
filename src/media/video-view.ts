@@ -132,8 +132,10 @@ async function decodePart(
       if (sound) {
         // Mono 16 kHz signed 16-bit PCM gives duration, not the source track's start.
         const seconds = (sound.length - WAV_HEADER_BYTES) / 32000;
+        const requested = request.end === undefined ? "the end" : `${request.end}s`;
+        const next = end < stop ? ` For more, call again with start=${end}.` : "";
         return {
-          summary: `${length} video. Requested from ${start}s through ${end}s. Decoded to ${seconds.toFixed(1)}s of audio.`,
+          summary: `${length} video. Requested from ${start}s through ${requested}. Inspected ${start}s through ${end}s. Decoded to ${seconds.toFixed(1)}s of audio.${next}`,
           frames,
           sound,
         };

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { Type, type Static } from "typebox";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ImageContent, TextContent } from "../../llm/types.js";
+import { markVideoSound } from "../read-audio.js";
 import type { ReadToolOptions } from "../sessions/tools/read.js";
 import type { AnyAgentTool } from "./common.js";
 
@@ -105,7 +106,7 @@ export function createVideoViewTool({
         content.push(receipt);
       }
       if (part.sound && onAudio) {
-        content.push(onAudio({ data: part.sound, mimeType: "audio/wav" }));
+        content.push(markVideoSound(onAudio({ data: part.sound, mimeType: "audio/wav" })));
       }
       return { content, details: undefined };
     },
