@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -481,9 +482,34 @@ describe("subscribeEmbeddedAgentSession", () => {
     ["sends it after a partial send", { partial: true }, [[undefined, ["report.txt"]]]],
     ["sends it after a send to another chat", { to: "9999" }, [[undefined, ["report.txt"]]]],
     ["sends it when asked again", { askedAgain: true }, [[undefined, ["report.txt"]]]],
+    ["sends it after the sent copy is gone", { remove: true }, [[undefined, ["report.txt"]]]],
+    ...(process.platform === "win32"
+      ? []
+      : ([
+          ["does not wait on a named pipe", { pipe: true }, [[undefined, ["report.txt"]]]],
+        ] as const)),
+    [
+      "sends a file from a web address",
+      { media: "https://example.com/report.txt", files: ["https://example.com/report.txt"] },
+      [[undefined, ["report.txt"]]],
+    ],
+    [
+      "sends it in reply to another message",
+      { text: "[[reply_to:77]]" },
+      [[undefined, ["report.txt"]]],
+    ],
+    [
+      "sends both files when they have details",
+      { files: ["report.txt", "other.txt"], details: true },
+      [[undefined, ["report.txt", "other.txt"]]],
+    ],
   ] as const)("after a progress file: %s", async (_label, options, expected) => {
     const scenario: {
       rewrite?: boolean;
+      remove?: boolean;
+      pipe?: boolean;
+      media?: string;
+      details?: boolean;
       files?: readonly string[];
       text?: string;
       blockStreaming?: boolean;
@@ -511,17 +537,21 @@ describe("subscribeEmbeddedAgentSession", () => {
       const blockReplyPipeline = scenario.blockStreaming
         ? createBlockReplyPipeline({ onBlockReply: send, timeoutMs: 5000 })
         : null;
-      onBlockReply.mockImplementation(
-        createBlockReplyDeliveryHandler({
-          onBlockReply: send,
-          normalizeStreamingText: (payload) => ({ text: payload.text, skip: false }),
-          applyReplyToMode: (payload) => payload,
-          typingSignals: createQuietTypingSignaler(),
-          blockStreamingEnabled: scenario.blockStreaming ?? false,
-          blockReplyPipeline,
-          directBlockDeliveries: [],
-        }),
-      );
+      const deliver = createBlockReplyDeliveryHandler({
+        onBlockReply: send,
+        normalizeStreamingText: (payload) => ({ text: payload.text, skip: false }),
+        applyReplyToMode: (payload) => payload,
+        typingSignals: createQuietTypingSignaler(),
+        blockStreamingEnabled: scenario.blockStreaming ?? false,
+        blockReplyPipeline,
+        directBlockDeliveries: [],
+      });
+      onBlockReply.mockImplementation((payload: ReplyPayload) => {
+        if (scenario.details) {
+          payload.attachments = [{ name: "Report" }, { name: "Other" }];
+        }
+        return deliver(payload);
+      });
       emitAssistantMessageEnd(emit, "", {
         stopReason: "toolUse",
         content: [{ type: "toolCall", id: "progress", name: "message", arguments: {} }],
@@ -529,7 +559,7 @@ describe("subscribeEmbeddedAgentSession", () => {
       startTool(emit, "message", "progress", {
         action: "send",
         final: false,
-        media: report,
+        media: scenario.media ?? report,
         to: scenario.to ?? "1234",
       });
       await Promise.resolve();
@@ -549,6 +579,12 @@ describe("subscribeEmbeddedAgentSession", () => {
       if (scenario.rewrite) {
         await fs.writeFile(report, "final version");
       }
+      if (scenario.remove || scenario.pipe) {
+        await fs.rm(report);
+      }
+      if (scenario.pipe) {
+        expect(spawnSync("mkfifo", [report]).status).toBe(0);
+      }
       if (scenario.askedAgain) {
         emit({ type: "message_end", message: { role: "user", content: "Again", timestamp: 2 } });
       }
@@ -556,7 +592,9 @@ describe("subscribeEmbeddedAgentSession", () => {
         emit,
         [
           ...(scenario.text ? [scenario.text] : []),
-          ...(scenario.files ?? ["report.txt"]).map((name) => `MEDIA:${path.join(dir, name)}`),
+          ...(scenario.files ?? ["report.txt"]).map((name) =>
+            name.startsWith("https:") ? `MEDIA:${name}` : `MEDIA:${path.join(dir, name)}`,
+          ),
         ].join("\n"),
       );
       await subscription.waitForPendingEvents();
