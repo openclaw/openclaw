@@ -32,7 +32,12 @@ import { resetDiagnosticEventsForTest } from "../infra/diagnostic-events.js";
 import { readExecApprovalsSnapshot, updateExecApprovals } from "../infra/exec-approvals-store.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import { getActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
+import {
+  getActivePluginRegistry,
+  setActivePluginRegistry,
+  waitForPluginRegistryRetirement,
+} from "../plugins/runtime.js";
+import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -393,6 +398,7 @@ it("checks restrictions before consuming a matching standing grant", async () =>
       policy: { target: "process.exec", id: "hold", description: "schedule", evaluate },
     },
   ];
+  registry.plugins.push(createPluginRecord({ id: "guard", source: "runtime" }));
   setActivePluginRegistry(registry);
   try {
     const result = await runCron(grantCommand, [
@@ -408,6 +414,7 @@ it("checks restrictions before consuming a matching standing grant", async () =>
     await expectNoNativeEffects(0);
   } finally {
     setActivePluginRegistry(previous ?? createEmptyPluginRegistry());
+    await waitForPluginRegistryRetirement(registry);
   }
 });
 

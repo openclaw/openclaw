@@ -16,9 +16,13 @@ import {
   dispatchProcessExecAudit,
   evaluateProcessExecRestrictPolicies,
 } from "./process-exec-policy.js";
+import { projectPluginContributions } from "./registry-contributions.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
+import { markPluginRegistryRetired, revokePluginRecord } from "./registry-lifecycle.js";
 import { registrationFixture } from "./registry-registration.test-support.js";
+import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "./runtime.js";
+import { createPluginRecord } from "./status.test-helpers.js";
 import {
   getTrustedToolPolicyMatcherScope,
   hasTrustedToolPolicies,
@@ -366,6 +370,10 @@ describe("evaluateProcessExecRestrictPolicies & dispatchProcessExecAudit", () =>
       },
     ];
 
+    registry.plugins = registry.trustedToolPolicies.map(({ pluginId: id, source }) =>
+      createPluginRecord({ id, source }),
+    );
+    setActivePluginRegistry(registry);
     const mergedAsk = await evaluateProcessExecRestrictPolicies({
       policies: [
         { plugin: "deploy-policy", policy: "prod-freeze", role: "restrict" },
@@ -464,6 +472,8 @@ describe("evaluateProcessExecRestrictPolicies & dispatchProcessExecAudit", () =>
           },
         },
       ];
+      registry.plugins.push(createPluginRecord({ id: "guard", source: "runtime" }));
+      setActivePluginRegistry(registry);
       const result = await evaluateProcessExecRestrictPolicies({
         policies: [
           { plugin: "guard", policy: "first", role: "restrict" },
@@ -515,6 +525,8 @@ describe("evaluateProcessExecRestrictPolicies & dispatchProcessExecAudit", () =>
       },
     ];
 
+    registry.plugins.push(createPluginRecord({ id: "slow-policy", source: "runtime" }));
+    setActivePluginRegistry(registry);
     try {
       const ok = await evaluateProcessExecRestrictPolicies({
         policies: [
@@ -551,7 +563,7 @@ describe("evaluateProcessExecRestrictPolicies & dispatchProcessExecAudit", () =>
     }
   });
 
-  it("aborts uncooperative policies immediately and fails closed on mid-evaluation reload", async () => {
+  it("aborts uncooperative policies immediately", async () => {
     const runId = "run-policy-abort-test";
     const approvalWait = observeAgentRunApprovalWait({ runId });
     const controller = new AbortController();
@@ -569,6 +581,10 @@ describe("evaluateProcessExecRestrictPolicies & dispatchProcessExecAudit", () =>
       },
     ];
 
+    uncooperativeRegistry.plugins.push(
+      createPluginRecord({ id: "hanging-policy", source: "runtime" }),
+    );
+    setActivePluginRegistry(uncooperativeRegistry);
     try {
       const pending = evaluateProcessExecRestrictPolicies({
         policies: [
@@ -593,34 +609,158 @@ describe("evaluateProcessExecRestrictPolicies & dispatchProcessExecAudit", () =>
     } finally {
       approvalWait.dispose();
     }
+  });
 
-    const activeRegistry = createEmptyPluginRegistry();
-    activeRegistry.trustedToolPolicies = [
-      {
-        pluginId: "reload-policy",
-        source: "runtime",
-        policy: {
-          id: "check",
-          description: "reloaded mid-eval",
-          target: "process.exec",
-          evaluate: async () => {
-            setActivePluginRegistry(createEmptyPluginRegistry());
-            return { kind: "abstain" };
-          },
-        },
-      },
-    ];
-    setActivePluginRegistry(activeRegistry);
-
-    const reloaded = await evaluateProcessExecRestrictPolicies({
-      policies: [{ plugin: "reload-policy", policy: "check", role: "restrict" }],
+  function evaluateAcrossReload(
+    change: (registry: PluginRegistry, owner: PluginRecord) => void,
+    kind: "ask" | "abstain" = "abstain",
+  ) {
+    const registry = createEmptyPluginRegistry();
+    const owner = createPluginRecord({ id: "reload-policy" });
+    registry.plugins.push(owner, createPluginRecord({ id: "sibling" }));
+    const evaluate = vi.fn(() => {
+      change(registry, owner);
+      return { kind };
+    });
+    registry.trustedToolPolicies.push({
+      pluginId: owner.id,
+      source: owner.source,
+      policy: { target: "process.exec", id: "check", description: "check", evaluate },
+    });
+    setActivePluginRegistry(registry);
+    const pending = evaluateProcessExecRestrictPolicies({
+      policies: [{ plugin: owner.id, policy: "check", role: "restrict" }],
       subject: makeSubject(),
       proposedOutcome: "allow",
     });
-    expect(reloaded.decision).toBe("deny");
-    if (reloaded.decision === "deny") {
-      expect(reloaded.reason).toContain("unloaded or reloaded");
+    return { pending, evaluate };
+  }
+
+  it.each(["abstain", "ask"] as const)("keeps %s when only a sibling is replaced", async (kind) => {
+    const { pending, evaluate } = evaluateAcrossReload((registry, owner) => {
+      const next = createEmptyPluginRegistry();
+      next.plugins.push(owner, createPluginRecord({ id: "sibling" }));
+      projectPluginContributions(registry, owner, next);
+      setActivePluginRegistry(next);
+    }, kind);
+    await expect(pending).resolves.toMatchObject({
+      decision: kind,
+      policyIds: ["reload-policy/check"],
+    });
+    expect(evaluate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["unload", "replace owner", "replace registration", "revoke", "retire", "disable"])(
+    "blocks a restriction that loses its binding during evaluation: %s",
+    async (change) => {
+      const { pending, evaluate } = evaluateAcrossReload((registry, owner) => {
+        switch (change) {
+          case "unload":
+            setActivePluginRegistry(createEmptyPluginRegistry());
+            break;
+          case "replace owner":
+            registry.plugins[0] = createPluginRecord({ id: owner.id });
+            break;
+          case "replace registration":
+            registry.trustedToolPolicies = registry.trustedToolPolicies.map((entry) => ({
+              ...entry,
+            }));
+            break;
+          case "revoke":
+            revokePluginRecord(registry, owner);
+            break;
+          case "retire":
+            markPluginRegistryRetired(registry);
+            break;
+          case "disable":
+            owner.enabled = false;
+        }
+      });
+      await expect(pending).resolves.toMatchObject({
+        decision: "deny",
+        reason: expect.stringContaining("unloaded or reloaded"),
+      });
+      expect(evaluate).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    "missing",
+    "ambiguous",
+    "disabled",
+    "revoked",
+    "wrong source",
+    "duplicate policy",
+    "null registry",
+  ])("does not invoke an unbound restriction in an explicit registry: %s", async (state) => {
+    const registry = createEmptyPluginRegistry();
+    const owner = createPluginRecord({ id: "guard", enabled: state !== "disabled" });
+    if (state !== "missing") {
+      registry.plugins.push(owner);
     }
+    if (state === "ambiguous") {
+      registry.plugins.push(createPluginRecord({ id: owner.id }));
+    }
+    const evaluate = vi.fn(() => ({ kind: "abstain" as const }));
+    registry.trustedToolPolicies.push({
+      pluginId: owner.id,
+      source: state === "wrong source" ? `${owner.source}-other` : owner.source,
+      policy: { target: "process.exec", id: "check", description: "check", evaluate },
+    });
+    setActivePluginRegistry(registry);
+    if (state === "revoked") {
+      revokePluginRecord(registry, owner);
+    }
+    if (state === "duplicate policy") {
+      registry.trustedToolPolicies.push(...registry.trustedToolPolicies);
+    }
+    const result = await evaluateProcessExecRestrictPolicies({
+      policies: [{ plugin: owner.id, policy: "check", role: "restrict" }],
+      subject: makeSubject(),
+      proposedOutcome: "allow",
+      registry: state === "null registry" ? null : registry,
+    });
+    expect(result.decision).toBe("deny");
+    expect(evaluate).not.toHaveBeenCalled();
+  });
+
+  it.each(["earlier", "later"] as const)("pins the %s policy in a stack", async (which) => {
+    const registry = createEmptyPluginRegistry();
+    const owner = createPluginRecord({ id: "guard" });
+    registry.plugins.push(owner);
+    const original = vi.fn(() => ({ kind: "abstain" as const }));
+    const replacement = vi.fn(() => ({ kind: "abstain" as const }));
+    const selected = {
+      pluginId: owner.id,
+      source: owner.source,
+      policy: {
+        target: "process.exec" as const,
+        id: "pin",
+        description: "pin",
+        evaluate: original,
+      },
+    };
+    const change = vi.fn(() => {
+      selected.policy = { ...selected.policy, evaluate: replacement };
+      return { kind: "abstain" as const };
+    });
+    registry.trustedToolPolicies.push(selected, {
+      pluginId: owner.id,
+      source: owner.source,
+      policy: { target: "process.exec", id: "change", description: "change", evaluate: change },
+    });
+    setActivePluginRegistry(registry);
+    const order = which === "earlier" ? ["pin", "change"] : ["change", "pin"];
+    const result = await evaluateProcessExecRestrictPolicies({
+      policies: order.map((policy) => ({ plugin: owner.id, policy, role: "restrict" })),
+      subject: makeSubject(),
+      proposedOutcome: "allow",
+      registry,
+    });
+    expect(result.decision).toBe("deny");
+    expect(change).toHaveBeenCalledOnce();
+    expect(original).toHaveBeenCalledTimes(which === "earlier" ? 1 : 0);
+    expect(replacement).not.toHaveBeenCalled();
   });
 
   it("delivers only structured audit data asynchronously despite observer failure", async () => {

@@ -17,6 +17,7 @@ import {
 } from "../infra/process-exec-policy-types.js";
 import { isPlainObject } from "../utils.js";
 import type { PluginTrustedProcessExecPolicyRegistration } from "./host-hooks.js";
+import { capturePluginLifecycleAuthority, getPluginRecordRegistry } from "./registry-lifecycle.js";
 import type {
   PluginRegistry,
   PluginTrustedToolPolicyRegistryRegistration,
@@ -94,6 +95,64 @@ function findRegisteredProcessExecPolicy(
     }
   }
   return undefined;
+}
+
+function findRestriction(registry: PluginRegistry, plugin: string, id: string) {
+  try {
+    const owners = registry.plugins.filter((record) => record.id === plugin);
+    const registrations = registry.trustedToolPolicies.filter(
+      (candidate) => candidate.pluginId === plugin && candidate.policy.id === id,
+    );
+    const owner = owners[0];
+    const registration = registrations[0];
+    if (
+      !owner ||
+      !registration ||
+      owners.length !== 1 ||
+      registrations.length !== 1 ||
+      owner.source !== registration.source
+    ) {
+      return undefined;
+    }
+    const policy = registration.policy;
+    if (policy.target === "process.exec" && typeof policy.evaluate === "function") {
+      return { owner, registration, policy, evaluate: policy.evaluate };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function captureRestriction(registry: PluginRegistry | null, entry: ToolExecPolicyConfigEntry) {
+  const { plugin, policy: id } = entry;
+  if (!registry) {
+    return undefined;
+  }
+  const selected = findRestriction(registry, plugin, id);
+  if (!selected) {
+    return undefined;
+  }
+  const { owner, registration, policy, evaluate } = selected;
+  const live = capturePluginLifecycleAuthority(registry, owner);
+  if (!live) {
+    return undefined;
+  }
+  return {
+    evaluate: evaluate.bind(policy),
+    isCurrent() {
+      if (!live()) {
+        return false;
+      }
+      const current = findRestriction(getPluginRecordRegistry(registry, owner), plugin, id);
+      return (
+        current?.owner === owner &&
+        current.registration === registration &&
+        current.policy === policy &&
+        current.evaluate === evaluate
+      );
+    },
+  };
 }
 
 function sanitizePolicyReason(raw: unknown): string | undefined {
@@ -214,7 +273,7 @@ export async function evaluateProcessExecRestrictPolicies(params: {
   sessionId?: string;
   sessionKey?: string;
   abortSignal?: AbortSignal;
-  registry?: ProcessExecPolicyRegistry;
+  registry?: PluginRegistry | null;
   combinedTimeoutMs?: number;
 }): Promise<ProcessExecRestrictEvaluationResult> {
   const restrictEntries = params.policies.filter((entry) => entry.role === "restrict");
@@ -222,8 +281,11 @@ export async function evaluateProcessExecRestrictPolicies(params: {
     return { decision: "abstain", reasons: [], policyIds: [] };
   }
 
-  const useActiveRegistry = params.registry === undefined;
-  const registry = params.registry ?? getActivePluginRegistry();
+  const registry = params.registry === undefined ? getActivePluginRegistry() : params.registry;
+  const restrictions = restrictEntries.map((entry) => ({
+    entry,
+    binding: captureRestriction(registry, entry),
+  }));
   const combinedBudgetMs = Math.min(
     Math.max(1, params.combinedTimeoutMs ?? PROCESS_EXEC_POLICY_MAX_COMBINED_TIMEOUT_MS),
     PROCESS_EXEC_POLICY_MAX_COMBINED_TIMEOUT_MS,
@@ -246,16 +308,20 @@ export async function evaluateProcessExecRestrictPolicies(params: {
   const askReasons: string[] = [];
   const askPolicyIds: string[] = [];
   const evaluatedPolicyIds: string[] = [];
+  const unloaded = (label: string): ProcessExecRestrictEvaluationResult => ({
+    decision: "deny",
+    reason: `blocked by ${label}: process.exec policy was unloaded or reloaded during evaluation`,
+    policyIds: evaluatedPolicyIds,
+  });
 
   emitPolicyWaitPhase("waiting-policy");
   try {
-    for (const entry of restrictEntries) {
+    for (const { entry, binding } of restrictions) {
       params.abortSignal?.throwIfAborted();
       const label = `${entry.plugin}/${entry.policy}`;
       evaluatedPolicyIds.push(label);
 
-      const registration = findRegisteredProcessExecPolicy(registry, entry.plugin, entry.policy);
-      if (!registration || typeof registration.evaluate !== "function") {
+      if (!binding) {
         return {
           decision: "deny",
           reason: `blocked by ${label}: process.exec policy is not loaded`,
@@ -295,7 +361,10 @@ export async function evaluateProcessExecRestrictPolicies(params: {
             requireExactBinding: entry.requireExactBinding === true,
             abortSignal: signal,
           };
-          return registration.evaluate!(frozenSubject, policyCtx);
+          if (!binding.isCurrent()) {
+            throw new Error("process.exec policy is no longer loaded");
+          }
+          return binding.evaluate(frozenSubject, policyCtx);
         },
         perPolicyTimeoutMs,
         params.abortSignal,
@@ -321,19 +390,8 @@ export async function evaluateProcessExecRestrictPolicies(params: {
         };
       }
 
-      if (useActiveRegistry) {
-        const currentRegistration = findRegisteredProcessExecPolicy(
-          getActivePluginRegistry(),
-          entry.plugin,
-          entry.policy,
-        );
-        if (getActivePluginRegistry() !== registry || currentRegistration !== registration) {
-          return {
-            decision: "deny",
-            reason: `blocked by ${label}: process.exec policy was unloaded or reloaded during evaluation`,
-            policyIds: evaluatedPolicyIds,
-          };
-        }
+      if (!binding.isCurrent()) {
+        return unloaded(label);
       }
 
       const parsed = parseRestrictEvaluation(outcome.value);
@@ -366,6 +424,11 @@ export async function evaluateProcessExecRestrictPolicies(params: {
     emitPolicyWaitPhase("policy-resolved");
   }
   params.abortSignal?.throwIfAborted();
+
+  const lost = restrictions.find(({ binding }) => !binding?.isCurrent());
+  if (lost) {
+    return unloaded(`${lost.entry.plugin}/${lost.entry.policy}`);
+  }
 
   if (askReasons.length > 0) {
     return {

@@ -7,7 +7,9 @@ import { createTestApprovalManager } from "../gateway/exec-approval-manager.test
 import { commitExecAuthorizationLocked } from "../infra/exec-approvals.js";
 import type { ProcessExecAuditEvent } from "../infra/process-exec-policy-types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import type { PluginRegistry } from "../plugins/registry-types.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
+import { createPluginRecord } from "../plugins/status.test-helpers.js";
 
 vi.mock("../infra/exec-approvals.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/exec-approvals.js")>()),
@@ -39,6 +41,12 @@ import { createExecTool } from "./bash-tools.exec-run.js";
 
 const tempDirs: string[] = [];
 const originalRegistry = getActivePluginRegistry();
+
+function activatePolicies(registry: PluginRegistry) {
+  const ids = new Set(registry.trustedToolPolicies.map((entry) => entry.pluginId));
+  registry.plugins = Array.from(ids, (id) => createPluginRecord({ id, source: "runtime" }));
+  setActivePluginRegistry(registry);
+}
 
 async function createTempDir(): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "openclaw-gateway-policy-"));
@@ -98,7 +106,7 @@ describe("Gateway local shared process.exec policy gate", () => {
         },
       },
     ];
-    setActivePluginRegistry(registry);
+    activatePolicies(registry);
 
     const result = await processGatewayAllowlist(
       makeParams(workdir, {
@@ -145,7 +153,7 @@ describe("Gateway local shared process.exec policy gate", () => {
         },
       },
     ];
-    setActivePluginRegistry(registry);
+    activatePolicies(registry);
 
     const result = await processGatewayAllowlist(
       makeParams(workdir, {
@@ -201,7 +209,7 @@ describe("Gateway local shared process.exec policy gate", () => {
         },
       },
     ];
-    setActivePluginRegistry(registry);
+    activatePolicies(registry);
 
     await expect(
       processGatewayAllowlist(
@@ -233,7 +241,7 @@ describe("Gateway local shared process.exec policy gate", () => {
         policy: { target: "process.exec", id: "hold", description: "review", evaluate },
       },
     ];
-    setActivePluginRegistry(registry);
+    activatePolicies(registry);
     const autoReviewer = vi.fn<NonNullable<ProcessGatewayAllowlistParams["autoReviewer"]>>(
       async () => ({
         decision: "allow-once",
@@ -294,7 +302,7 @@ describe("Gateway local shared process.exec policy gate", () => {
         },
       },
     ];
-    setActivePluginRegistry(registry);
+    activatePolicies(registry);
 
     const approvalTransport = {
       observeToolAttempts: false,
@@ -370,7 +378,7 @@ describe("Gateway local shared process.exec policy gate", () => {
         },
       },
     ];
-    setActivePluginRegistry(registry);
+    activatePolicies(registry);
 
     const approvalTransport = {
       observeToolAttempts: false,
@@ -417,7 +425,7 @@ describe("Gateway local shared process.exec policy gate", () => {
         },
       },
     ];
-    setActivePluginRegistry(registry);
+    activatePolicies(registry);
 
     const observeOnlyResult = await processGatewayAllowlist(
       makeParams(workdir, {
@@ -474,7 +482,7 @@ describe("Gateway local shared process.exec policy gate", () => {
         policy: { target: "process.exec", id: "review", description: "review", evaluate },
       },
     ];
-    setActivePluginRegistry(registry);
+    activatePolicies(registry);
     const tool = createExecTool({
       config: config.config,
       host: "gateway",
@@ -516,7 +524,7 @@ describe("Gateway local shared process.exec policy gate", () => {
           },
         },
       ];
-      setActivePluginRegistry(registry);
+      activatePolicies(registry);
       const workdir = await createTempDir();
       const command = "printf ready";
       let approvalId = "";
@@ -614,7 +622,7 @@ describe("Gateway local shared process.exec policy gate", () => {
         },
       },
     ];
-    setActivePluginRegistry(registry);
+    activatePolicies(registry);
 
     const request = vi.fn();
     const result = await processGatewayAllowlist(

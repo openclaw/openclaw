@@ -20,6 +20,7 @@ import type { ProcessExecutionSubjectV1 } from "../infra/process-exec-policy-typ
 import type { PluginTrustedProcessExecPolicyRegistration } from "../plugins/host-hooks.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
+import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { registerBundledLinuxProcessOwnerFixture } from "../test-utils/sealed-runtime-process-fixture.js";
 import * as hostShared from "./bash-tools.exec-host-shared.js";
@@ -78,6 +79,7 @@ describe.skipIf(process.platform === "win32")("Gateway prepared launch", () => {
         policy: { target: "process.exec", id: "audit", description: "audit", observe },
       });
     }
+    registry.plugins.push(createPluginRecord({ id: "guard", source: "runtime" }));
     setActivePluginRegistry(registry);
   }
   it("binds the actual shell, executable and script before dispatch and rejects changed inputs", async () => {
