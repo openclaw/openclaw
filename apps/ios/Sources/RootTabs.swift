@@ -95,6 +95,7 @@ struct RootTabs: View {
     @State private var initialSidebarVisibilityOverride: Bool?
     @State private var splitSidebarVisibility: Bool?
     @State private var artifactStage = OpenClawChatArtifactStage()
+    @State private var panelStage = OpenClawChatPanelStage()
     @State private var fitsSidebarAndArtifact = false
     @State private var isSidebarDrawerLayout = UIDevice.current.userInterfaceIdiom == .phone
     @State private var didResolveSidebarLayout: Bool = false
@@ -284,11 +285,14 @@ struct RootTabs: View {
                 openingRegion: self.sidebarOpeningRegion,
                 reduceMotion: self.reduceMotion,
                 animation: self.sidebarAnimation,
+                slidesPage: !isDrawerLayout && self.selectedSidebarDestination == .chat &&
+                    self.isPageRootUncovered && !self.artifactStage.isPresented && !self.reduceMotion,
                 onShow: self.showSidebar,
                 onHide: self.hideSidebar,
                 sidebar: self.sidebarColumn(drawerSafeAreaInsets: isDrawerLayout ? proxy.safeAreaInsets : nil),
                 detail: self.sidebarDetailNavigationShell
                     .environment(\.openClawChatArtifactStage, self.artifactStage)
+                    .environment(\.openClawChatPanelStage, self.panelStage)
                     .modifier(RootArtifactPane(
                         stage: self.artifactStage,
                         presentation: self.sidebarPresentation,
@@ -297,6 +301,7 @@ struct RootTabs: View {
                         reduceMotion: self.reduceMotion,
                         onOpen: { self.yieldSidebar(to: artifactLayout) },
                         onClose: self.restoreSidebar))
+                    .environment(\.openClawChatPane, self.sidebarPresentation.chatPane)
                     .padding(.trailing, -chatTrailingInset)
                     .environment(\.openClawChatStatusBarInset, isDrawerLayout ? proxy.safeAreaInsets.top : 0)
                     .environment(\.openClawChatDrawerTrailingInset, isDrawerLayout ? chatTrailingInset : nil)
@@ -306,6 +311,7 @@ struct RootTabs: View {
                         isRootCovered: self.presentedSheet != nil || self.showGatewayProblemDetails ||
                             self.showOnboarding || self.isSearchPresented)),
                 contentSafeAreaInsets: proxy.safeAreaInsets)
+                .openClawChatPanelStage(self.panelStage)
                 .onGeometryChange(for: CGFloat.self) { geometry in
                     geometry.frame(in: .global).maxY
                 } action: { self.sidebarPresentation.contentBottom = $0 }
@@ -1112,8 +1118,7 @@ extension RootTabs {
         var transaction = Transaction()
         transaction.disablesAnimations = layoutMode == .drawer && self.hasVerticalToolbar
         withTransaction(transaction) {
-            self.sidebarPresentation.isPresented = isVisible
-            self.sidebarPresentation.isSettledPresented = isVisible
+            self.sidebarPresentation.place(isPresented: isVisible)
         }
     }
 

@@ -182,7 +182,7 @@ export async function executeUsageCostWorker(
   });
   const refreshInputs =
     operation.kind === "refresh" ? usageRefreshInputs(location.databasePath) : undefined;
-  const { access, readFacts, readFreshness, readLiveForks } = createUsageCostCollectionAccess({
+  const collectionAccess = createUsageCostCollectionAccess({
     input,
     target,
     readStore,
@@ -247,6 +247,7 @@ export async function executeUsageCostWorker(
       return checkpoints;
     },
   });
+  const { access, readFacts, readFreshness, readLiveForks } = collectionAccess;
   if (operation.kind === "logs" || operation.kind === "timeseries") {
     const { readUsageDetailInWorker } = await import("./session-cost-usage-details.worker.js");
     let sessionFile = operation.sessionFile;
@@ -863,7 +864,7 @@ export async function executeUsageCostWorker(
       Number(forkRecount?.has(b.filePath) ?? false) -
         Number(forkRecount?.has(a.filePath) ?? false) ||
       Number(lagging.has(b.filePath)) - Number(lagging.has(a.filePath)) ||
-      a.size - b.size ||
+      (a.size ?? Infinity) - (b.size ?? Infinity) ||
       a.filePath.localeCompare(b.filePath),
   );
   const sqliteCheckpoints =
@@ -883,7 +884,9 @@ export async function executeUsageCostWorker(
         : undefined);
   const batchDeadline = maxFiles ? performance.now() + 10_000 : Infinity;
   let attemptedFiles = 0;
-  let replayBytes = 0;
+  const replayBudget = operation.background
+    ? { remainingBytes: USAGE_REPLAY_BYTES, allowOversize: true }
+    : undefined;
   let pending: UsageCostWorkerHostEffects["write"]["input"] = [];
   let pendingRollups: Array<Parameters<ReturnType<typeof usageRefreshInputs>["retainRollup"]>[1]> =
     [];
@@ -1003,14 +1006,21 @@ export async function executeUsageCostWorker(
       (remaining.length > 0 ||
         attemptedFiles === maxFiles ||
         performance.now() >= batchDeadline ||
-        (operation.background && replayBytes + file.size > USAGE_REPLAY_BYTES))
+        (replayBudget &&
+          (file.size === undefined
+            ? replayBudget.remainingBytes <= 0
+            : file.size > replayBudget.remainingBytes)))
     ) {
       remaining.push(file);
       continue;
     }
-    const replayBytesBeforeFile = replayBytes;
     attemptedFiles++;
-    replayBytes += file.size;
+    if (replayBudget) {
+      replayBudget.allowOversize = attemptedFiles === 1;
+      if (file.kind === "jsonl") {
+        replayBudget.remainingBytes -= file.size;
+      }
+    }
     if (backfill && row && envelope) {
       const loaded = await loadRollupEntry(row, envelope);
       const derived =
@@ -1171,9 +1181,11 @@ export async function executeUsageCostWorker(
       resolveCosts,
       readGeneration,
       readRows,
-      ...(operation.background && attemptedFiles > 1
-        ? { maxReplayBytes: Math.max(0, USAGE_REPLAY_BYTES - replayBytesBeforeFile) }
-        : {}),
+      replayBudget,
+      verifyReplay: (...args: Parameters<typeof collectionAccess.verifyReplay>) =>
+        collectionAccess.verifyReplay(...args),
+      refreshReplay: (...args: Parameters<typeof collectionAccess.refreshReplay>) =>
+        collectionAccess.refreshReplay(...args),
       checkProgress,
     };
     const scan = (from: UsageCostRollupEntry | undefined) =>
@@ -1204,12 +1216,8 @@ export async function executeUsageCostWorker(
       ) {
         entry = await scan(undefined);
       }
-      if (entry.checkpoint.kind === "sqlite" && entry.checkpoint.size > file.size) {
-        replayBytes += entry.checkpoint.size - file.size;
-      }
     } catch (error) {
       if (error instanceof UsageReplayBudgetDeferredError) {
-        replayBytes = USAGE_REPLAY_BYTES;
         remaining.push(file);
         continue;
       }

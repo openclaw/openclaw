@@ -201,11 +201,10 @@ extension OpenClawChatSQLiteTranscriptCache {
         guard !Task.isCancelled, !self.isRetired, history.sessionKey == page.key, history.sessionId == page.sessionID,
               history.kind != "delta", history.kind != "reset", history.inFlightRun == nil,
               let rows = history.messages else { return }
-        guard !rows.isEmpty || history.hasMore != true else { return }
         let messages = await OpenClawChatViewModel.decodeMessages(rows, activity: history.activity).filter {
             $0.role == "user" || $0.role == "assistant"
         }
-        guard !messages.isEmpty || rows.isEmpty else { return }
+        guard !messages.isEmpty || history.hasMore != true else { return }
         await self.storeHistoryPage(
             messages,
             sessionKey: page.key,

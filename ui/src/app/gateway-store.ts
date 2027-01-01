@@ -6,6 +6,7 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { registerListener } from "../../../src/shared/listeners.js";
 import { roleScopesAllow } from "../../../src/shared/operator-scope-compat.js";
 import type { EventLogEntry } from "../api/event-log.ts";
@@ -65,6 +66,7 @@ import type {
 } from "./gateway.ts";
 import { readHelloPluginCapabilities } from "./plugin-capabilities.ts";
 import {
+  deriveDefaultGatewayUrl,
   loadGatewaySessionSelection,
   loadSettings,
   patchSettings,
@@ -81,6 +83,7 @@ export function createApplicationGateway(
   options: ApplicationGatewayOptions & {
     earlyGateway?: EarlyApplicationGateway;
     connectionBootstrap?: ConnectionBootstrapCoordinator;
+    chatTimeouts?: GatewayBrowserClientOptions["chatTimeouts"];
   } = {},
 ): ApplicationGateway {
   let settings = initialSettings;
@@ -253,6 +256,13 @@ export function createApplicationGateway(
     persistConnectionSettings = true;
     settings = patchSettings(patch, { selectGateway });
   };
+  const reloadSelfProfile = () => {
+    selfProfile.invalidate();
+    if (snapshot.selfUser?.ownerChannelSenders) {
+      setSnapshot({ selfUser: { ...snapshot.selfUser, ownerChannelSenders: undefined } });
+    }
+    refreshSelfProfile();
+  };
   const recordGatewayEvent = (event: Parameters<GatewayEventListener>[0]) => {
     const eventClient = client;
     if (
@@ -263,8 +273,13 @@ export function createApplicationGateway(
       const readCurrent = () => (isCurrentHello(eventClient, eventHello) ? snapshot : null);
       void import("./plugin-capabilities.runtime.ts")
         .then(({ refreshPluginCapabilities }) =>
-          refreshPluginCapabilities(event, eventClient, readCurrent, setSnapshot, (url) =>
-            canvasSurface.start(eventClient, canvasSurface.generation, url),
+          refreshPluginCapabilities(
+            event,
+            eventClient,
+            readCurrent,
+            setSnapshot,
+            (url) => canvasSurface.start(eventClient, canvasSurface.generation, url),
+            reloadSelfProfile,
           ),
         )
         .catch((error: unknown) => {
@@ -309,11 +324,11 @@ export function createApplicationGateway(
     } else if (event.event === "presence") {
       selfProfile.applyPresence(event.payload);
     } else if (
-      event.event === "sessions.changed" &&
-      asOptionalRecord(event.payload)?.reason === "profile-identity"
+      (event.event === "sessions.changed" &&
+        asOptionalRecord(event.payload)?.reason === "profile-identity") ||
+      (event.event === "config.changed" && snapshot.selfUser?.id === GATEWAY_OWNER_PROFILE_ID)
     ) {
-      selfProfile.invalidate();
-      refreshSelfProfile();
+      reloadSelfProfile();
     }
     if (!isCurrentClient(eventClient) || eventLogListeners.size === 0) {
       return;
@@ -449,6 +464,9 @@ export function createApplicationGateway(
       options.connectionBootstrap?.waitingForReply(nextClient) === true;
     const clientOptions: GatewayBrowserClientOptions = {
       ...credentials.prepare(nextConnection, credentialsChanged, client),
+      get chatTimeouts() {
+        return options.chatTimeouts;
+      },
       clientName: options.clientOptions?.clientName ?? "openclaw-control-ui",
       clientVersion: CONTROL_UI_BUILD_INFO.version ?? "dev",
       clientBuildId: CONTROL_UI_BUILD_INFO.buildId,
@@ -565,7 +583,10 @@ export function createApplicationGateway(
             ) ?? undefined,
         });
         void deferredIntents.flush();
-        if (isCurrentClient(nextClient) && !snapshot.selfUser) {
+        if (
+          isCurrentClient(nextClient) &&
+          (!snapshot.selfUser || snapshot.selfUser.id === GATEWAY_OWNER_PROFILE_ID)
+        ) {
           refreshSelfProfile();
         }
         canvasSurface.start(nextClient, canvasLeaseGeneration, canvasPluginSurfaceUrl ?? undefined);
@@ -594,6 +615,9 @@ export function createApplicationGateway(
           credentials.retire(false);
         }
         const lastErrorCode = resolveGatewayErrorDetailCode(error) ?? error?.code ?? null;
+        if (error?.code === "PAIRING_REQUIRED" || lastErrorCode?.startsWith("AUTH_")) {
+          credentials.releaseOutbox();
+        }
         const mismatchId = readControlUiBuildMismatchId(error?.details);
         const buildMismatch = mismatchId !== null && error?.code !== "INVALID_REQUEST";
         if (mismatchId || lastErrorCode === ConnectErrorDetailCodes.PROTOCOL_MISMATCH) {
@@ -809,6 +833,14 @@ export function createApplicationGateway(
         forgetSessionPlacementRecoveries(connection.gatewayUrl, client?.offlineRecoveryScope);
         credentials.retire(true);
         client?.retireOfflineRecoveryScope?.();
+        const sw = typeof navigator !== "undefined" ? navigator.serviceWorker?.controller : null;
+        if (
+          sw &&
+          gatewayCredentialScope(connection.gatewayUrl) ===
+            gatewayCredentialScope(deriveDefaultGatewayUrl().pageUrl)
+        ) {
+          sw.postMessage({ type: "openclaw-retire-early-open" }, []);
+        }
         deferredIntents.discard();
         everConnected = false;
         connectionRevision += 1;

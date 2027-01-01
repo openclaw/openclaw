@@ -1750,16 +1750,6 @@
   background: var(--card);
 }
 
-@container (max-width: 900px) {
-  .usage-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .session-summary-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 @container (max-width: 768px) {
   .usage-summary-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1803,10 +1793,6 @@
 }
 
 @media (max-width: 900px) {
-  .usage-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .session-summary-grid,
   .context-breakdown-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

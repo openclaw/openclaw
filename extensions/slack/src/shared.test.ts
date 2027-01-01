@@ -16,15 +16,53 @@ it("owns Slack native command name overrides", () => {
   ]);
 });
 
-it("writes canonical enabled entries for setup-generated channel allowlists", () => {
-  const result = setSlackChannelAllowlist(
-    { channels: { slack: { accounts: { work: {} } } } },
-    "work",
-    ["C123", "C456"],
+it("keeps saved channel rules and hidden disables when adding a channel", () => {
+  const channels = {
+    "#main": {
+      requireMention: false,
+      users: ["TEST_USER"],
+      systemPrompt: "CHANNEL-RULE: answer in one sentence.",
+    },
+    "#staff": { users: ["SOMEONE_ELSE"] },
+    "#quiet": { enabled: false, systemPrompt: "Keep these instructions." },
+  };
+  const cfg = config({ channels });
+  const added = setSlackChannelAllowlist(
+    cfg,
+    "default",
+    ["#main", "#staff", "CNEW00001"],
+    channels,
   );
-  expect(result.channels?.slack?.accounts?.work?.channels).toEqual({
-    C123: { enabled: true },
-    C456: { enabled: true },
+  expect(added.channels?.slack?.channels).toEqual({
+    "#main": {
+      requireMention: false,
+      users: ["TEST_USER"],
+      systemPrompt: "CHANNEL-RULE: answer in one sentence.",
+    },
+    "#staff": { users: ["SOMEONE_ELSE"] },
+    "#quiet": { enabled: false, systemPrompt: "Keep these instructions." },
+    CNEW00001: { enabled: true },
+  });
+  expect(Object.keys(added.channels?.slack?.channels ?? {})).toEqual([
+    "#main",
+    "#staff",
+    "#quiet",
+    "CNEW00001",
+  ]);
+  const reenabled = setSlackChannelAllowlist(
+    added,
+    "default",
+    ["#main", "#staff", "#quiet"],
+    added.channels?.slack?.channels,
+  );
+  expect(Object.keys(reenabled.channels?.slack?.channels ?? {})).toEqual([
+    "#main",
+    "#staff",
+    "#quiet",
+  ]);
+  expect(reenabled.channels?.slack?.channels?.["#quiet"]).toEqual({
+    enabled: true,
+    systemPrompt: "Keep these instructions.",
   });
 });
 
