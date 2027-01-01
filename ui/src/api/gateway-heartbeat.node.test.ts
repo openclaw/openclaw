@@ -1963,6 +1963,43 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
+  it("recovers an unanswered recording while another conversation streams on the same socket", async () => {
+    const client = createClient(webchat);
+    const ws = await connect(client);
+    const send = client
+      .request(
+        "chat.send",
+        {
+          sessionKey: "agent:main:voice",
+          idempotencyKey: "recording",
+          message: "",
+          attachments: [{ type: "native-audio", mimeType: "audio/wav", content: "UklGRg==" }],
+        },
+        { timeoutMs: null, retainSentResultOnAbort: true },
+      )
+      .catch(asError);
+    for (let seq = 1; seq <= 19; seq++) {
+      await vi.advanceTimersByTimeAsync(3_000);
+      ws.emitMessage({
+        type: "event",
+        event: "chat",
+        payload: {
+          sessionKey: "agent:main:other",
+          runId: "reply",
+          state: "delta",
+          seq,
+          deltaText: "x",
+          replace: seq === 1,
+        },
+      });
+    }
+    await vi.advanceTimersByTimeAsync(2_999);
+    await expectReplacement(ws, "gateway first reply timeout");
+    expect(await send).toMatchObject({
+      message: "gateway closed (4000): gateway first reply timeout",
+    });
+  });
+
   it.each([12_000, 120_000])(
     "bounds an unanswered send after session progress independently of the %i ms idle timeout",
     async (idleMs) => {

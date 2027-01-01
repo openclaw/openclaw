@@ -185,6 +185,8 @@ type Deadline = (phase?: "start" | "first" | "part" | "config", gapMs?: number) 
 type Pending = WatchTime & {
   chat?: WatchTime;
   kind?: "send" | "read" | null;
+  send?: { sessionKey: unknown; agentId: unknown; runId: unknown };
+  textAt?: WatchTime;
   window?: Deadline;
   historyMs?: number;
   waitMs?: number;
@@ -213,15 +215,37 @@ export class GatewayBrowserClient {
   readonly #chatEvents = new GatewayChatEvents(
     (reason) => this.forceReconnect(reason),
     () => {
-      this.#lastProgress = this.#lastInboundActivityAt;
+      this.#lastInboundActivityAt.textAdvanced = true;
     },
   );
+  readonly #deliverEvent: GatewayEventListener = (event) => {
+    const at = this.#lastInboundActivityAt;
+    if (this.#replyParts && at.textAdvanced && isRecord(event.payload)) {
+      const { sessionKey, agentId, runId } = event.payload;
+      for (const request of this.#awaitingReply.values()) {
+        const send = request.send;
+        if (
+          !send ||
+          (send.sessionKey === sessionKey &&
+            send.runId === runId &&
+            (send.agentId === undefined || send.agentId === agentId))
+        ) {
+          request.textAt = at;
+        }
+      }
+    }
+    this.#opts.onEvent?.(event);
+  };
   #scopeUpgradeRuntime: Promise<GatewayScopeUpgrade> | null = null;
   #helloFeatureCatalog?: GatewayHelloFeatureCatalog | false;
   #pendingFeatures?: GatewayHelloOk["features"];
   #connectionHello: GatewayHelloOk | null = null;
   #replyParts?: SessionReplyParts;
-  #lastInboundActivityAt: WatchTime & { pipeline?: Pending; lag?: boolean } = watchTime();
+  #lastInboundActivityAt: WatchTime & {
+    pipeline?: Pending;
+    lag?: boolean;
+    textAdvanced?: boolean;
+  } = watchTime();
   #shownAt: WatchTime | undefined = this.#lastInboundActivityAt;
   #lastPart = this.#lastInboundActivityAt;
   #silenceCheckedAt = watchTime();
@@ -458,7 +482,7 @@ export class GatewayBrowserClient {
           this.#handlePairingResolution(event);
           return;
         }
-        this.#chatEvents.dispatch(event, this.#opts.onEvent);
+        this.#chatEvents.dispatch(event, this.#deliverEvent);
       },
       onGap: (info) => this.#opts.onGap?.(info),
       onActivity: (responseId, ok) => {
@@ -889,6 +913,7 @@ export class GatewayBrowserClient {
     if (!this.#firstReplyTimer && (!progress || elapsedMs(progress, now) >= CHAT_WAIT_MS)) {
       for (const [id, sent] of this.#awaitingReply) {
         if (
+          (!sent.textAt || elapsedMs(sent.textAt, now) >= CHAT_WAIT_MS) &&
           (id !== this.#replyParts?.receivingId() ||
             (elapsedMs(this.#lastPart, now) >= 5_000 && !sent.window)) &&
           elapsedMs(sent, now) >= Math.max(FIRST_REPLY_TIMEOUT_MS, (sent.historyMs ?? 0) * 2)
@@ -1368,6 +1393,13 @@ export class GatewayBrowserClient {
           void (this.#inboundSilenceProbe?.idle && this.#clearInboundSilenceProbe());
           const probe = this.#inboundSilenceProbe;
           if (this.#replyParts && chat) {
+            if (method === "chat.send") {
+              now.send = {
+                sessionKey: body?.sessionKey,
+                agentId: body?.agentId,
+                runId: body?.idempotencyKey,
+              };
+            }
             const kind = arm || page || !this.hello ? "read" : body?.sessionKey ? "send" : null;
             const granted = (this.#slow || kind) && (first === true ? now : first);
             const last = this.#lastInboundActivityAt;
