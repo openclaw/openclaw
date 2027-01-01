@@ -219,8 +219,28 @@ suite.define(() => {
         await gateway.deferNext(setup.setupRpc.detect);
         await catalog.getByRole("button", { name: "Retry", exact: true }).click();
         await gateway.waitForRequest(setup.setupRpc.detect, { after: 1 });
-        await gateway.resolveDeferred(setup.setupRpc.detect);
+        const prerequisite = "stored credentials found; runtime installation required";
+        await gateway.resolveDeferred(
+          setup.setupRpc.detect,
+          setup.makeDetection({
+            setupComplete: true,
+            candidates: [
+              setup.candidate("codex-cli", "Codex", "openai/example", { detail: prerequisite }),
+            ],
+          }),
+        );
         await expect.poll(() => catalog.getByRole("alert").count()).toBe(0);
+        await catalog.getByRole("searchbox").fill("codex");
+        const runtime = catalog.locator(
+          '[data-models-catalog-provider="candidate:codex-cli:openai/example"]',
+        );
+        await runtime
+          .getByRole("button", { name: "Test & use for this agent: openai/example" })
+          .waitFor();
+        await capture("catalog-runtime");
+        expect(await runtime.getByText(prerequisite).isVisible()).toBe(true);
+        expect(await runtime.getByText("Account ready", { exact: true }).isVisible()).toBe(true);
+        expect(await gateway.getRequests(setup.setupRpc.activate)).toHaveLength(0);
         await catalog.getByRole("searchbox").fill("synthetic-no-match-9000");
         await catalog.getByText("No providers match your search.", { exact: true }).waitFor();
         await capture("catalog-empty");

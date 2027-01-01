@@ -1317,6 +1317,14 @@ it.each([
   const button = () =>
     page.querySelector<HTMLButtonElement>('button[data-candidate-kind="provider-auto:ollama"]');
   await waitForSolid(() => expect(button()?.disabled).toBe(false));
+  const row = button()!.closest("[data-models-catalog-provider]");
+  expect(row?.querySelector(".model-setup__chip")?.textContent).toBe(
+    utility ? "Setup & utility" : "Account ready",
+  );
+  expect(row?.textContent).toContain("Installed");
+  if (utility) {
+    expect(row?.textContent).toContain("Other sessions need a primary model.");
+  }
   expect(button()!.textContent?.trim()).toBe(label);
   expect(button()!.getAttribute("aria-label")).toContain(label);
   expect(button()!.getAttribute("aria-label")).toContain(localModel.modelRef);
