@@ -12,6 +12,7 @@ import {
   readSessionConversationScope,
   resolveSessionKeyConversationScope,
 } from "../sessions/session-conversation-scope.js";
+import { sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import {
@@ -398,8 +399,8 @@ function resolveConversationToolPolicy(
     params.requesterOrigin.sessionKey === params.sessionKey;
   const senderPolicyMode = params.senderPolicyMode ?? "always";
   const channel = normalizeMessageChannel(requester.messageProvider);
-  const roomKey = params.requesterIsOwner ? undefined : readRoomKey(params);
-  const direct = normalizeChatType(requester.chatType) === "direct" && !roomKey;
+  const room = params.requesterIsOwner ? undefined : readRoom(params);
+  const direct = normalizeChatType(requester.chatType) === "direct" && !room;
   const configuredDirectPolicy =
     direct && channel && params.config && requester.conversationId
       ? getLoadedChannelPlugin(channel)?.security?.resolveDirectToolPolicy?.({
@@ -424,14 +425,14 @@ function resolveConversationToolPolicy(
           sessionKey:
             params.requesterOrigin?.sessionKey ?? params.groupPolicySessionKey ?? params.sessionKey,
           spawnedBy:
-            roomKey ??
+            room?.sessionKey ??
             (params.requesterOrigin && !operatorInSameSession ? undefined : params.spawnedBy),
           messageProvider: requester.messageProvider ?? undefined,
           groupId: params.requesterOrigin?.groupId,
           groupParentId: params.requesterOrigin?.groupParentId,
           groupChannel: requester.groupChannel,
           groupSpace: requester.groupSpace,
-          accountId: requester.accountId,
+          accountId: room?.accountId ?? requester.accountId,
           requireConfiguredAccount: params.requireConfiguredGroupAccount,
           senderId: requester.senderId,
           senderAliases: requester.senderAliases,
@@ -465,7 +466,7 @@ function readPolicySessionEntry(
   }
 }
 
-function readRoomKey(params: RequesterToolPolicyParams): string | undefined {
+function readRoom(params: RequesterToolPolicyParams) {
   const origin = params.requesterOrigin ?? params;
   if (
     !params.sessionKey ||
@@ -477,7 +478,20 @@ function readRoomKey(params: RequesterToolPolicyParams): string | undefined {
   const entry = readPolicySessionEntry(params, params.sessionKey);
   const parentKey = resolveSessionLimitSource(entry).sessionKey;
   const ownKey = params.requesterOrigin && !params.skipOwnRoom ? params.sessionKey : undefined;
-  return [parentKey, ownKey].find((key) => resolveSessionKeyConversationScope(key));
+  const sessionKey = [parentKey, ownKey].find((key) => resolveSessionKeyConversationScope(key));
+  if (!sessionKey) {
+    return undefined;
+  }
+  const room =
+    sessionKey === params.sessionKey ? entry : readPolicySessionEntry(params, sessionKey);
+  const roomOrigin = sessionDeliveryOrigin(room);
+  if (normalizeChatType(roomOrigin?.chatType) === "direct") {
+    return undefined;
+  }
+  return {
+    sessionKey,
+    accountId: roomOrigin?.accountId,
+  };
 }
 
 /**

@@ -430,6 +430,76 @@ describe("resolveRequesterToolPolicies", () => {
     },
   );
 
+  it.each([
+    { chat: "the group", key: parentRoom, saved: "work", denied: true },
+    { chat: "a helper chat", key: "agent:main:subagent:older", saved: "work", denied: true },
+    { chat: "the group", key: parentRoom, saved: "work", named: "other", denied: true },
+    { chat: "the group", key: parentRoom, saved: "other", named: "work", denied: false },
+    { chat: "the group", key: parentRoom, saved: undefined, named: "work", denied: true },
+    { chat: "the group", key: parentRoom, saved: undefined, denied: false },
+  ])(
+    "uses the account saved on the group for web chat in $chat (saved=$saved, named=$named)",
+    async ({ key, saved, named, denied }) => {
+      const groups = { "-100123": { tools: { deny: ["web_search"] } } };
+      const room: Partial<SessionEntry> = saved
+        ? {
+            delivery: {
+              kind: "external",
+              route: { channel: "telegram", accountId: saved, target: { to: "-100123" } },
+              context: { channel: "telegram", to: "-100123", accountId: saved },
+              origin: { provider: "telegram", accountId: saved },
+            },
+          }
+        : {};
+      await writeSession(parentRoom, room);
+      if (key !== parentRoom) {
+        await writeSession(key, { spawnedBy: parentRoom });
+      }
+      const policies = await resolvePolicy({
+        config: config({
+          channels: { telegram: { accounts: { work: { groups }, other: { groups: {} } } } },
+        }),
+        sessionKey: key,
+        requesterOrigin: {
+          sessionKey: key,
+          messageProvider: "webchat",
+          chatType: "direct",
+          accountId: named,
+          senderId: "bob",
+        },
+      });
+      expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!denied);
+    },
+  );
+
+  it.each([
+    { chatType: "direct" as const, denied: false },
+    { chatType: "channel" as const, denied: true },
+  ])("follows the saved conversation kind in a room-shaped chat ($chatType)", async (row) => {
+    const sessionKey = "agent:main:matrix:channel:!room:example.org";
+    await writeSession(sessionKey, {
+      delivery: {
+        kind: "external",
+        route: { channel: "matrix", target: { to: "room:!room:example.org" } },
+        context: { channel: "matrix", to: "room:!room:example.org" },
+        origin: { provider: "matrix", chatType: row.chatType },
+      },
+    });
+    const policies = await resolvePolicy({
+      config: config({
+        channels: { matrix: { groups: { "*": { tools: { deny: ["web_search"] } } } } },
+      }),
+      sessionKey,
+      requesterOrigin: {
+        sessionKey,
+        messageProvider: "webchat",
+        chatType: "direct",
+        senderId: "bob",
+      },
+    });
+    expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!row.denied);
+  });
+
   it("doesn't apply the room's tool rules when no requester was captured", async () => {
     const policies = await resolvePolicy({
       config: config({
