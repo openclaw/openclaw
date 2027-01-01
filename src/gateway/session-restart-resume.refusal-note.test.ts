@@ -62,6 +62,7 @@ async function withRefusedResume(
     entry?: Partial<InternalSessionEntry>;
     marker?: Marker;
     shell?: boolean;
+    ownerRemoved?: boolean;
     signal: AbortSignal;
   },
   run: (fixture: {
@@ -76,7 +77,9 @@ async function withRefusedResume(
     const target = { agentId: "main", sessionKey };
     const cfg: OpenClawConfig = {
       agents: { entries: { main: {} } },
-      commands: { ownerAllowFrom: ["discord:111"] },
+      commands: {
+        ownerAllowFrom: params.ownerRemoved ? ["discord:111"] : ["discord:111", "discord:999"],
+      },
       channels: { discord: { defaultAccount: params.defaultAccount } },
     };
     setRuntimeConfigSnapshot(cfg);
@@ -306,6 +309,52 @@ it.for([
     source: none,
     notices: [],
   },
+  {
+    name: "an owner who was removed",
+    sessionKey: MAIN,
+    source: owner,
+    ownerRemoved: true,
+    notices: [],
+  },
+  {
+    name: "a requester who lost their sign-in to repeated crashes",
+    sessionKey: MAIN,
+    source: none,
+    saved: { admittedSource: owner, route: chat },
+    entry: { lifecycleRunId: "interrupted" },
+    notices: [NOTE],
+  },
+  {
+    name: "a removed owner after repeated crashes",
+    sessionKey: MAIN,
+    source: none,
+    saved: { admittedSource: owner, route: chat },
+    entry: { lifecycleRunId: "interrupted" },
+    ownerRemoved: true,
+    notices: [],
+  },
+  {
+    name: "a turn whose chat differs from the session's last one",
+    sessionKey: MAIN,
+    source: owner,
+    route: { to: "user:111" },
+    saved: { route: chat },
+    notices: [NOTE],
+  },
+  {
+    name: "a turn that came from web chat",
+    sessionKey: MAIN,
+    source: owner,
+    saved: { route: { channel: "webchat" } },
+    notices: [],
+  },
+  {
+    name: "a turn whose saved chat has no recipient",
+    sessionKey: MAIN,
+    source: owner,
+    saved: { route: { channel: "discord", accountId: "default" } },
+    notices: [],
+  },
   { name: "no outside chat", sessionKey: MAIN, source: owner, external: false, notices: [] },
   {
     name: "a chat with sending turned off",
@@ -321,22 +370,24 @@ it.for([
     shell: true,
     notices: ["shell command"],
   },
-])("sends the right restart notices for $name", ({ notices: expected, ...params }, { signal }) =>
-  withRefusedResume(
-    {
-      ...params,
-      entry: { activeWriterRunId: "interrupted", ...params.entry },
-      marker: { sourceRunId: "interrupted" },
-      signal,
-    },
-    async ({ restart, notices, transcript }) => {
-      await restart();
-      expect(await transcript()).toContain("Before retrying, check whether earlier actions");
-      expect(notices).toEqual(
-        expected.map((text) => expect.objectContaining({ text: expect.stringContaining(text) })),
-      );
-    },
-  ),
+])(
+  "sends the right restart notices for $name",
+  ({ notices: expected, saved, ...params }, { signal }) =>
+    withRefusedResume(
+      {
+        ...params,
+        entry: { activeWriterRunId: "interrupted", ...params.entry },
+        marker: { sourceRunId: "interrupted", ...saved },
+        signal,
+      },
+      async ({ restart, notices, transcript }) => {
+        await restart();
+        expect(await transcript()).toContain("Before retrying, check whether earlier actions");
+        expect(notices).toEqual(
+          expected.map((text) => expect.objectContaining({ text: expect.stringContaining(text) })),
+        );
+      },
+    ),
 );
 
 it("sends one note per refused turn when shutdown saved no run id", ({ signal }) =>

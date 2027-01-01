@@ -1074,6 +1074,7 @@ async function resumeRestartStore(
               await recordRestartResumeFailure({
                 target: { ...target, agentId, sessionKey },
                 entry,
+                savedMarker: snapshotEntry.resumeAfterRestart,
                 runId:
                   snapshotEntry.activeWriterRunId ??
                   snapshotEntry.lifecycleRunId ??
