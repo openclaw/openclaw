@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Command } from "commander";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { danger } from "../globals.js";
@@ -7,6 +8,7 @@ import { defaultRuntime } from "../runtime.js";
 import type { SecretsApplyPlan } from "../secrets/plan.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { formatCliCommand } from "./command-format.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { rethrowExpectedCliError } from "./failure-output.js";
 import { addGatewayClientOptions, callGatewayFromCli, type GatewayRpcOpts } from "./gateway-rpc.js";
 import { formatDocsHelp } from "./help-format.js";
@@ -113,6 +115,14 @@ export function registerSecretsCli(program: Command): void {
       () =>
         callGatewayFromCli("secrets.reload", opts, undefined, {
           expectFinal: false,
+        }).then((reply: unknown) => {
+          const warnings = isRecord(reply) && reply.ok === true ? reply.warningCount : null;
+          return warnings === undefined ||
+            (typeof warnings === "number" && Number.isSafeInteger(warnings) && warnings >= 0)
+            ? reply
+            : throwExpectedCliError(
+                "OpenClaw couldn't verify the secrets reload result. Check the affected integration on the target Gateway or ask its administrator to confirm the rotation before retrying.",
+              );
         }),
       (err) => {
         rethrowExpectedCliError(err);
