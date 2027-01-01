@@ -251,17 +251,39 @@ describe("provider failures in rooms and direct chats", () => {
     );
   });
 
+  it.each(["billing", "rate_limit"] as const)(
+    "only offers model recovery to authorized direct-chat members after %s",
+    async (reason) => {
+      const payload = await replyTo(
+        new FailoverError(reason === "billing" ? "402 insufficient credits" : "429 rate limit", {
+          provider: "openai",
+          model: "gpt-5.5",
+          reason,
+          status: reason === "billing" ? 402 : 429,
+        }),
+        dmMember,
+      );
+      const preview = prepareProviderFailurePayload(payload, { preview: true });
+      expectMemberNotice(preview.text);
+      expect(preview.text).toMatch(reason === "billing" ? billing : /rate limit/iu);
+      expect(prepareProviderFailurePayload(preview).text).not.toContain("/model");
+      const allowed = prepareProviderFailurePayload(preview, { allowedRecovery: ["switch_model"] });
+      expect(allowed.text).toBe(`${preview.text} Send /model to choose another model.`);
+    },
+  );
+
   it.each([
-    ["member outage", member, "server_error"],
-    ["direct-chat non-owner outage", dmMember, "server_error"],
-    ["owner outage", owner, "server_error"],
-    ["member overload", member, "overloaded"],
-    ["owner overload", owner, "overloaded"],
-    ["unidentified room sender", room, "server_error"],
-    ["owner direct chat", dmOwner, "server_error"],
+    ["member outage", member, "server_error", undefined],
+    ["direct-chat non-owner outage", dmMember, "server_error", undefined],
+    ["direct-chat non-owner outage without details", dmMember, "server_error", false],
+    ["owner outage", owner, "server_error", undefined],
+    ["member overload", member, "overloaded", undefined],
+    ["owner overload", owner, "overloaded", undefined],
+    ["unidentified room sender", room, "server_error", undefined],
+    ["owner direct chat", dmOwner, "server_error", undefined],
   ] as const)(
     "preserves a replay-unsafe returned failure and its siblings: %s",
-    async (_label, ctx, reason) => {
+    async (_label, ctx, reason, directDetails) => {
       const overloaded = reason === "overloaded";
       const rawError = overloaded
         ? "503 Service Unavailable"
@@ -288,6 +310,12 @@ describe("provider failures in rooms and direct chats", () => {
       );
       const siblings = overloaded ? [warning] : [{ text: "Earlier answer" }, warning];
       const followupRun = await admit(ctx);
+      if (directDetails !== undefined) {
+        followupRun.run.config = {
+          ...followupRun.run.config,
+          messages: { providerErrorDetails: { direct: directDetails } },
+        };
+      }
       state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
         params.onExecutionPhase?.({ phase: "tool_execution_started", tool: "read" });
         return {
@@ -326,7 +354,11 @@ describe("provider failures in rooms and direct chats", () => {
       expect(notice?.text).toMatch(/check the conversation for completed work/iu);
       const [copy, detail] = notice?.text?.split("\n\nError details: ") ?? [];
       expect(copy).not.toMatch(privateLabels);
-      expect(detail).toBeUndefined();
+      if (ctx === dmMember && directDetails !== false) {
+        expect(detail).toBe("private-account upstream failure");
+      } else {
+        expect(detail).toBeUndefined();
+      }
       if (ctx === owner) {
         expect(notice?.text).toMatch(/Gateway owner.*Models/u);
       } else {

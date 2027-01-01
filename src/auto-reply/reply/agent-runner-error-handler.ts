@@ -431,6 +431,14 @@ export async function handleAgentExecutionError(params: {
   const cliTimeout = findCliTimeoutError(err)?.cliTimeout;
   const deferPendingExec =
     !cliTimeout && !isBilling && (failoverReason === "timeout" || failoverReason === "unknown");
+  const providerFailure = () =>
+    resolveProviderFailure({
+      provider: failoverFacts.provider,
+      model: failoverFacts.model,
+      failoverReason,
+      rateLimitResetAt:
+        failoverReason === "rate_limit" ? failoverFacts.rateLimitResetAt : undefined,
+    });
   const sharedText = resolveSharedProviderFailureText({
     error: err,
     facts: failoverFacts,
@@ -442,7 +450,19 @@ export async function handleAgentExecutionError(params: {
   });
   if (sharedText) {
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
-    return await settleFailure({ text: sharedText }, undefined, deferPendingExec);
+    const result = await settleFailure({ text: sharedText }, undefined, deferPendingExec);
+    if (
+      result.payload.text &&
+      !isNonDirectConversationContext(turn.sessionCtx) &&
+      (failoverReason === "billing" || failoverReason === "rate_limit")
+    ) {
+      const failure = providerFailure();
+      if (failure) {
+        result.payload.failure = failure;
+        setReplyPayloadMetadata(result.payload, { providerNoticeSentence: sharedText });
+      }
+    }
+    return result;
   }
   const selectedLoginCopy =
     failoverFacts.code === "selected_auth_profile_unavailable"
@@ -504,14 +524,7 @@ export async function handleAgentExecutionError(params: {
     failoverFacts.specificProviderAccessFailure ||
     (isAuth && failoverFacts.authMode === "api-key")
       ? undefined
-      : resolveProviderFailure({
-          // These facts already belong to the latest attempt of the requested route.
-          provider: failoverFacts.provider,
-          model: failoverFacts.model,
-          failoverReason,
-          rateLimitResetAt:
-            failoverReason === "rate_limit" ? failoverFacts.rateLimitResetAt : undefined,
-        });
+      : providerFailure();
   return await settleFailure(
     failure ? { ...reply, failure } : reply,
     terminalMetadata,
