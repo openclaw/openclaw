@@ -19,7 +19,10 @@ import {
 } from "../model-selection-profile-classes.js";
 import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
-import { PLUGIN_MODEL_PROFILE_BINDINGS } from "./plugin-bindings.generated.js";
+import {
+  PLUGIN_MODEL_PROFILE_ANCESTORS,
+  PLUGIN_MODEL_PROFILE_BINDINGS,
+} from "./plugin-bindings.generated.js";
 import { SMALL_MODEL_PROFILE } from "./small.generated.js";
 
 type HostBinding = readonly [
@@ -41,18 +44,8 @@ function profileId({ metadata }: AgentProfileV2Resource) {
 const baseProfile = parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML);
 const baseProfileId = profileId(baseProfile);
 const packIdentity = `${baseProfile.metadata.namespace}/built-in`;
-const profiles = [...new Set([baseProfile, ...hostBindings.map(([profile]) => profile)])];
-const profilesWithReasoningDefault = profiles.filter(
-  (profile) => profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
-);
-
-export function hasBuiltInReasoningDefault(provider: string, runtime: string): boolean {
-  return profilesWithReasoningDefault.some(
-    (profile) =>
-      (profile.appliesTo?.providers?.includes(provider) ?? true) &&
-      (profile.appliesTo?.runtimes?.includes(runtime) ?? true),
-  );
-}
+const boundProfiles = [...new Set(hostBindings.map(([profile]) => profile))];
+const profiles = [baseProfile, ...PLUGIN_MODEL_PROFILE_ANCESTORS, ...boundProfiles];
 
 const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
   {
@@ -71,6 +64,34 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
     ),
   },
 );
+
+const profilesById = new Map(profiles.map((profile) => [profileId(profile), profile]));
+const profilesWithReasoningDefault = boundProfiles.flatMap((profile) => {
+  const ancestry = [profile];
+  for (let parent = profile.extends; parent;) {
+    const ancestor = profilesById.get(parent);
+    if (!ancestor) {
+      break;
+    }
+    ancestry.push(ancestor);
+    parent = ancestor.extends;
+  }
+  return ancestry.some(
+    (ancestor) => ancestor.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
+  )
+    ? [ancestry]
+    : [];
+});
+
+export function hasBuiltInReasoningDefault(provider: string, runtime: string): boolean {
+  return profilesWithReasoningDefault.some((ancestry) =>
+    ancestry.every(
+      ({ appliesTo }) =>
+        (appliesTo?.providers?.includes(provider) ?? true) &&
+        (appliesTo?.runtimes?.includes(runtime) ?? true),
+    ),
+  );
+}
 
 type BuiltInContext = ModelProfileContext<"chat"> & {
   catalogCanonicalModelId?: string;
