@@ -3,6 +3,7 @@ import * as handoff from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { assignSessionOwner } from "../config/sessions/session-accessor.sqlite-owner.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { owe } from "../sessions/owed.js";
@@ -14,6 +15,7 @@ import { setOpenClawIdMemberAccountLookup } from "./openclaw-id/tunnel-principal
 import { gatewayWithRole } from "./operator-role.test-support.js";
 import { recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
+import { recordSessionOperatorSource } from "./session-operator-sources.js";
 import { prepareSessionPrincipalRunAuthority } from "./session-sharing-authorization-async.js";
 
 const automationRun = "agent:main:cron:daily:run:first";
@@ -34,6 +36,8 @@ function role(
 type Case = {
   name: string;
   creator?: string;
+  startedByAutomation?: true;
+  scopeLimit?: string[];
   assignedBy?: "agent" | "person";
   assignedAt?: number;
   config?: OpenClawConfig;
@@ -95,6 +99,8 @@ async function startedChat(stateDir: string, chat: Omit<Case, "name">) {
       sessionId: "creator",
       requesterSenderIsOwner: true,
       spawnDepth: 1,
+      ...(chat.startedByAutomation && { startedByAutomation: true }),
+      ...(chat.scopeLimit && { scopeLimit: chat.scopeLimit }),
     },
   });
   assignSessionOwner(target, {
@@ -160,6 +166,43 @@ it.each<Case>([
   { name: "handed to someone else later", assignedAt: createdAt + 1 },
   { name: "assigned by a person", assignedBy: "person" },
   {
+    name: "started by an automation that runs in another chat",
+    creator: "agent:main:dashboard:other",
+    startedByAutomation: true,
+    continuesWith: ["operator.write"],
+  },
+  {
+    name: "started by an automation of a member that runs in another chat",
+    creator: "agent:main:dashboard:other",
+    startedByAutomation: true,
+    config: role([]),
+    stopsWith: { refusal: "role-denies" },
+  },
+  {
+    name: "started by an automation that runs in another chat and handed over later",
+    creator: "agent:main:dashboard:other",
+    startedByAutomation: true,
+    assignedAt: createdAt + 1,
+  },
+  {
+    name: "started by an automation saved with fewer scopes",
+    scopeLimit: ["operator.cron", "operator.sessions.write"],
+    continuesWith: ["operator.cron", "operator.sessions.write"],
+  },
+  {
+    name: "started by an automation saved with fewer scopes that runs in another chat",
+    creator: "agent:main:dashboard:other",
+    startedByAutomation: true,
+    scopeLimit: ["operator.cron", "operator.sessions.write"],
+    continuesWith: ["operator.cron", "operator.sessions.write"],
+  },
+  {
+    name: "started by an administrator's automation saved with fewer scopes",
+    config: role(["operator.admin"]),
+    scopeLimit: ["operator.write"],
+    continuesWith: ["operator.write"],
+  },
+  {
     name: "started from another chat",
     creator: "agent:main:dashboard:other",
     stopsWith: { refusal: "role-denies" },
@@ -224,9 +267,16 @@ it.each<{
   startedBy: string;
   creator?: string;
   source?: typeof noSource;
+  ownerWrote?: true;
   hidden: boolean;
 }>([
   { startedBy: "an automation", source: noSource, hidden: false },
+  {
+    startedBy: "an automation after its owner wrote there",
+    source: noSource,
+    ownerWrote: true,
+    hidden: false,
+  },
   { startedBy: "an automation before the requester was recorded", hidden: true },
   {
     startedBy: "another chat",
@@ -236,9 +286,20 @@ it.each<{
   },
 ])(
   "shows a command result from before a restart without a turn in a chat started by $startedBy",
-  async ({ creator, source, hidden }) => {
+  async ({ creator, source, ownerWrote, hidden }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-      const { fixture, target } = await startedChat(stateDir, { creator });
+      const { fixture, profile, target } = await startedChat(stateDir, { creator });
+      if (ownerWrote) {
+        await recordSessionOperatorSource({
+          ...target,
+          authority: fixture.sourceAuthority,
+          keepExisting: true,
+          log: { warn() {} },
+        });
+        expect(
+          (await readSessionEntryReadOnlyInWorker(target))?.operatorSources?.[profile.id],
+        ).toBeDefined();
+      }
       await owe({
         id: "exec:finished",
         to: chatRef(target),

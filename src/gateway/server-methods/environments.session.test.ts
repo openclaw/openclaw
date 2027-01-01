@@ -1,4 +1,3 @@
-import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   GATEWAY_CLIENT_CAPS,
@@ -9,6 +8,7 @@ import {
   createPersonalToolParticipant as participant,
   withPersonalToolTurn,
 } from "../../auto-reply/reply/personal-tool-turn.test-support.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { ensureSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import { closeOpenClawAgentDatabases } from "../../state/openclaw-agent-db-lifecycle.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
@@ -25,12 +25,13 @@ const identity = {
   sessionId: "personal-tools",
 };
 
-support.setupWorkerEnvironmentServiceSuite((config, root) => {
-  config.session = { store: path.join(root, "sessions.json") };
-});
+support.setupWorkerEnvironmentServiceSuite();
 beforeEach(() => {
   ensureSessionEntrySync(
-    { ...identity, storePath: support.testState.config.session!.store },
+    {
+      ...identity,
+      storePath: resolveSessionStorePathCore(undefined, { agentId: identity.agentId }),
+    },
     { sessionId: identity.sessionId, updatedAt: 1 },
   );
 });

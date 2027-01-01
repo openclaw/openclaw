@@ -1,7 +1,15 @@
 import "../styles/exec-approval-card.css";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { For, Show, createMemo, createSignal, createUniqueId, onSettled } from "solid-js";
+import {
+  For,
+  Show,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onSettled,
+  useContext,
+} from "solid-js";
 import type { GatewaySessionRow } from "../api/types.ts";
 import {
   approvalReviewPath,
@@ -40,7 +48,10 @@ import {
 } from "./exec-approval-content.tsx";
 import { PluginApprovalArguments } from "./plugin-approval-arguments.tsx";
 import { inboxDecisionLabel, inboxDecisionOrder } from "./sidebar-approval-decisions.ts";
-import { sidebarAttentionFocusRef } from "./sidebar-attention-focus.ts";
+import {
+  SidebarAttentionFocusContext,
+  sidebarAttentionFocusRef,
+} from "./sidebar-attention-focus.ts";
 import { Icon } from "./solid/icon.tsx";
 import { KeyboardShortcut } from "./solid/kbd.tsx";
 
@@ -185,11 +196,20 @@ function DecisionError(
   props: Pick<ExecApprovalCardProps, "approval" | "connected" | "error"> & { class: string },
 ) {
   const application = useOptionalApplication();
+  const focus = useContext(SidebarAttentionFocusContext);
+  const checking = () => props.error === t("execApproval.decisionChecking");
+  const check = (event: Event) => {
+    const work = !checking() && application?.overlays.checkDecision(props.approval.id);
+    if (work && event.currentTarget instanceof HTMLElement) {
+      void focus?.keepRow(event.currentTarget, work);
+    }
+  };
   return (
     <div class={props.class} role="alert">
       {props.error}{" "}
-      <Show when={props.error === t("execApproval.decisionUnconfirmed")}>
+      <Show when={isDecisionUnknown(props.error)}>
         <button
+          ref={focus?.ref()}
           type="button"
           class="btn btn--xs"
           aria-label={t("execApproval.decisionRequest", {
@@ -197,7 +217,8 @@ function DecisionError(
             command: compactApprovalCommand(props.approval.request.command),
           })}
           disabled={!props.connected}
-          onClick={() => void application?.overlays.checkDecision(props.approval.id)}
+          aria-disabled={checking() ? "true" : undefined}
+          onClick={check}
         >
           {t("execApproval.checkAgain")}
         </button>

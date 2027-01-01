@@ -176,7 +176,36 @@ describe("ClawRouter plugin", () => {
     );
     expect(classify({ code: "model_not_allowed" })).toBe("route_unavailable");
     expect(classify({ code: "403", errorMessage: `403: ${denied}` })).toBe("route_unavailable");
+    const oauthCode = "oauth_not_allowed_for_organization";
+    const oauthDetails = { error_code: oauthCode };
+    expect(classify({ code: oauthCode })).toBe("route_unavailable");
+    for (const error of [{ code: oauthCode }, { details: oauthDetails }]) {
+      for (const [prefix, suffix] of [
+        ["", ""],
+        ["403 ", ""],
+        ["403: ", ""],
+        ["403 ", "; Retry-After: 7 seconds"],
+        ["403 ", "; Retry-After: 5e-7 seconds"],
+      ]) {
+        expect(
+          classify({ code: "403", errorMessage: prefix + JSON.stringify({ error }) + suffix }),
+        ).toBe("route_unavailable");
+      }
+    }
     for (const overrides of [
+      { code: oauthCode, status: 401 },
+      { code: oauthCode, provider: "anthropic" },
+      { code: "403", errorMessage: oauthCode },
+      {
+        code: "proxy_key_revoked",
+        errorMessage: JSON.stringify({ error: { details: oauthDetails } }),
+      },
+      {
+        code: "403",
+        errorMessage: JSON.stringify({
+          error: { code: "proxy_key_revoked", details: oauthDetails },
+        }),
+      },
       spend("schema_compilation_rate_limit_exceeded"),
       { status: 429, code: "rate_limit_exceeded", errorMessage: "credits_required" },
       { status: 429, code: "insufficient_quota", provider: "openai" },

@@ -53,6 +53,7 @@ export async function reportArchivedAutomations(
   result: SessionsPatchResult["automationPause"],
   presentation = gatewayPresentationScope(scope.gateway),
   chosen?: ReadonlySet<string>,
+  chosenNames: readonly string[] = [],
 ): Promise<void> {
   const linked = targets.some((target) => target.hasAutomation);
   if (result?.status === "completed" || (!result && !linked)) {
@@ -60,13 +61,14 @@ export async function reportArchivedAutomations(
   }
   const warn = (
     message: string,
-    retry?: { ids?: ReadonlySet<string> },
+    retry?: { ids?: ReadonlySet<string>; names: readonly string[] },
     actionLabel = t("sessionsView.automationsTryAgain"),
-  ) =>
+  ) => {
+    const chat = targets.length === 1 ? targets[0]?.label : undefined;
     showToast({
       severity: "warning",
       message,
-      description: targets.length === 1 ? targets[0]?.label : undefined,
+      description: chat,
       durationMs: null,
       dedupeKey: JSON.stringify([
         message,
@@ -76,11 +78,24 @@ export async function reportArchivedAutomations(
       ...(retry
         ? {
             actionLabel,
+            actionTargets: [...retry.names, ...(chat ? [chat] : [])],
             onAction: () =>
-              void reportArchivedAutomations(scope, targets, result, presentation, retry.ids),
+              void reportArchivedAutomations(
+                scope,
+                targets,
+                result,
+                presentation,
+                retry.ids,
+                retry.names,
+              ),
           }
         : {}),
     });
+  };
+  const describe = (group: readonly CronJob[]) => ({
+    names: group.map((job) => `“${job.displayName ?? job.name}”`),
+    ids: new Set(group.map(({ id }) => id)),
+  });
   const client = liveClient(scope, presentation);
   const current = () => client !== null && liveClient(scope, presentation) === client;
   const read = async () => {
@@ -107,11 +122,11 @@ export async function reportArchivedAutomations(
   const jobs = await read().catch(() => null);
   const reviewed = (jobs ?? []).filter((job) => !chosen || chosen.has(job.id));
   const left: CronJob[] = [];
-  const unknown = new Set<string>();
+  const unknown: CronJob[] = [];
   for (const job of reviewed.filter(({ enabled }) => enabled)) {
     const paused = chosen && client ? await pauseAutomation(client, job, current) : false;
     if (paused === undefined) {
-      unknown.add(job.id);
+      unknown.push(job);
     } else if (!paused) {
       left.push(job);
     }
@@ -121,29 +136,30 @@ export async function reportArchivedAutomations(
   }
   if (!jobs) {
     if (chosen || result?.reason !== "requires-admin") {
-      warn(t("sessionsView.automationsUnchecked"), { ids: chosen });
+      warn(t("sessionsView.automationsUnchecked"), { ids: chosen, names: chosenNames });
     } else if (linked) {
       warn(t("sessionsView.archiveAutomationSkipped"));
     }
     return;
   }
-  if (unknown.size) {
-    warn(t("sessionsView.automationsUnchecked"), { ids: unknown });
+  if (unknown.length) {
+    const { names, ids } = describe(unknown);
+    warn(t("sessionsView.automationsPauseUnknown", { names: names.join(", ") }), { ids, names });
   }
   for (const own of [false, true]) {
     const group = left.filter((job) => canManageCronJob(scope.gateway, job) === own);
-    const names = group.map((job) => `“${job.displayName ?? job.name}”`).join(", ");
-    if (names && own) {
+    const { names, ids } = describe(group);
+    if (names.length && own) {
       warn(
-        t("sessionsView.automationsStillOn", { names }),
-        { ids: new Set(group.map(({ id }) => id)) },
+        t("sessionsView.automationsStillOn", { names: names.join(", ") }),
+        { ids, names },
         t("sessionsView.automationsPause"),
       );
-    } else if (names) {
-      warn(t("sessionsView.automationsAdminOnly", { names }));
+    } else if (names.length) {
+      warn(t("sessionsView.automationsAdminOnly", { names: names.join(", ") }));
     }
   }
-  if (chosen && reviewed.length && !left.length && !unknown.size) {
+  if (chosen && reviewed.length && !left.length && !unknown.length) {
     showToast({ severity: "success", message: t("sessionsView.automationsPaused") });
   } else if (linked && !jobs.length && result?.reason === "requires-admin") {
     warn(t("sessionsView.archiveAutomationSkipped"));

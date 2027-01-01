@@ -831,7 +831,7 @@
   outline-color: var(--text-strong);
 }
 
-.chat-composer-editor .chat-composer-link,
+.chat-composer-link,
 :is(.chat-text, .sidebar-markdown, .chat-reply-attribution, .chat-question-panel__source)
   a.markdown-session-link {
   position: relative;
@@ -897,15 +897,10 @@
   text-overflow: ellipsis;
 }
 
-.chat-composer-editor :is(span, button).chat-composer-link,
 .chat-text a.markdown-session-link,
 .chat-text a.markdown-template-link {
   background: color-mix(in srgb, var(--github-item-bg) 60%, var(--bg));
   font-weight: 400;
-}
-
-.chat-composer-editor span.markdown-session-link {
-  cursor: text;
 }
 
 .chat-text a.markdown-template-link {

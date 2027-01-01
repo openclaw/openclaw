@@ -200,7 +200,7 @@ class SetupQrSelectionTest {
     // requiring camera hardware. Native image conversion and ML Kit are external boundaries.
     val analyze =
       Class
-        .forName("ai.openclaw.app.ui.OnboardingFlowKt")
+        .forName("ai.openclaw.app.ui.SetupScanScreenKt")
         .getDeclaredMethod(
           "analyzeSetupQrFrame",
           ImageProxy::class.java,
@@ -532,10 +532,11 @@ class SetupQrSelectionTest {
         activity = requireNotNull(LocalActivity.current) as ComponentActivity
         if (mounted.value) ClawDesignTheme { SettingsDetailScreen(model, SettingsRoute.Gateway, onBack = {}) }
       }
-      composeRule.onNodeWithText("gateway.example.test:8443").performScrollTo().assertIsDisplayed()
+      composeRule.onNodeWithText("gateway.example.test:8443").performScrollTo().performClick()
+      composeRule.onNodeWithText("Proxy login").performClick()
       composeRule.onNodeWithText("Sign in with browser").performScrollTo().performClick()
       nearby.value = listOf(saved)
-      composeRule.onNodeWithText("old.example.test:443").performScrollTo().assertIsDisplayed()
+      composeRule.onNodeWithText("old.example.test").performScrollTo().assertIsDisplayed()
       composeRule.onNodeWithText("Sign in").assertDoesNotExist()
       assertNoBrowserLaunch()
       nearby.value = listOf(moved)

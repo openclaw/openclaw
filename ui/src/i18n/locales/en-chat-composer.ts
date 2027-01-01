@@ -216,6 +216,12 @@ const catalog = {
       discardPendingMessage:
         "Discard this local copy. This does not cancel a message already received by the Gateway.",
       steer: "Steer",
+      steerQueuedMessage: "Steer queued message",
+      resume: "Resume",
+      resumePaused: "Resume paused",
+      clearPaused: "Clear paused",
+      clearPausedQueue: "Clear paused messages",
+      notPaused: "Stopped. The waiting messages couldn’t be paused and will still run.",
       states: {
         waitingToSend: "Waiting to send",
         waitingForReconnect: "Waiting for reconnect",

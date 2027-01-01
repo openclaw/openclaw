@@ -21,9 +21,11 @@ const enCron = {
     changedOnGatewayLoadFailed:
       "This automation changed, but the latest version couldn’t load. Your edits are still here. Try again.",
     saveConflict:
-      "The owner or an administrator changed this automation while you were editing. Your text is still here. Saving again replaces their change.",
+      "The owner or an administrator changed this automation while you were editing. Your edits are still here. Saving again keeps the other changes, except where they clash with yours.",
+    saveRefusedNewOwner:
+      "{name} took over this automation while you were editing, so your changes weren’t saved. Your text is still here.",
     saveConflictOwner:
-      "{name} took over this automation while you were editing. Your text is still here. Saving again can undo changes {name} made.",
+      "{name} took over this automation while you were editing. Your edits are still here. Saving again keeps the other changes, except where they clash with yours.",
     runQueued: "Run queued. Run ID: {runId}",
     adminRequired: "Only this automation’s owner or an administrator can change it.",
     adminRequiredCreate: "Only an administrator can create automations here.",
