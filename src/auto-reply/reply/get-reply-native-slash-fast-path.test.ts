@@ -419,10 +419,14 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
     expect(getReplyPayloadMetadata(result.reply)?.deliverDespiteSourceReplySuppression).toBe(true);
   });
 
-  it.each(["/context json"])("resolves the selected model context for %s", async (body) => {
+  it.each([
+    ["/context json", "/context json"],
+    ["/btw what changed?", "/btw what changed?"],
+    ["/side What does /status show?", "/btw What does /status show?"],
+  ])("resolves the target model once for %s", async (body, normalized) => {
     handleCommandsMock.mockResolvedValueOnce({
       shouldContinue: false,
-      reply: { text: "⚙️ Compacted" },
+      reply: { text: "Done" },
     });
 
     const storePath = path.join(tempDirs.make("openclaw-native-override-"), "sessions.json");
@@ -441,6 +445,7 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
     );
 
     const typing = createTypingController();
+    const onBlockReply = vi.fn();
     const result = await runTestNativeSlashFastReply({
       ctx: buildNativeCommandCtx(body, {
         SessionKey: "telegram:slash:123",
@@ -452,17 +457,24 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
         } as OpenClawConfig,
         { runtimeMode: "full" },
       ),
+      opts: { onBlockReply },
       typing,
     });
 
     expect(result.handled).toBe(true);
     expect(handleCommandsMock).toHaveBeenCalledOnce();
     const call = handleCommandsMock.mock.calls[0]?.[0] as
-      | { provider?: string; model?: string; contextTokens?: number }
+      | { model?: string; command?: { commandBodyNormalized?: string } }
       | undefined;
-    expect(call?.provider).toBe("anthropic");
-    expect(call?.model).toMatch(/claude-fable-5/);
-    expect(call?.contextTokens).toBe(1_000_000);
+    expect(call?.model).toBe("claude-fable-5");
+    expect(call?.command?.commandBodyNormalized).toBe(normalized);
+    expect(call).toMatchObject({
+      provider: "anthropic",
+      contextTokens: 1_000_000,
+      sessionKey: "agent:main:main",
+    });
+    expect(buildStatusReplyMock).not.toHaveBeenCalled();
+    expect(onBlockReply).not.toHaveBeenCalled();
     expect(typing.cleanup).toHaveBeenCalledTimes(1);
   });
 

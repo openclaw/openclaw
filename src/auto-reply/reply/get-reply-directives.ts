@@ -173,7 +173,8 @@ export async function resolveReplyDirectives(params: {
     allowTextCommands &&
     command.isAuthorizedSender &&
     ctx.CommandInterpretationSuppressed !== true &&
-    matchSlashCommandToken(command.commandBodyNormalized, "/followup") === null;
+    matchSlashCommandToken(command.commandBodyNormalized, "/followup") === null &&
+    matchSlashCommandToken(command.commandBodyNormalized, "/btw") === null;
   const aliases = listCommandModelAliases(cfg, agentId, commandText);
   const reservedCommands = aliases.length ? listReservedChatSlashCommandNames() : new Set<string>();
   const isAvailableAlias = (alias: string) =>
