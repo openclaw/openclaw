@@ -12,6 +12,7 @@ import {
   PLUGIN_MODEL_PROFILE_ANCESTORS,
   PLUGIN_MODEL_PROFILE_BINDINGS,
 } from "./plugin-bindings.generated.js";
+import { BUILT_IN_MODEL_PROFILE_IDS } from "./public-ids.generated.js";
 import { SMALL_MODEL_PROFILE } from "./small.generated.js";
 
 type HostBinding = readonly [
@@ -48,6 +49,7 @@ export const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
   {
     fallbackProfileId: baseProfileId,
     baseProfileIds: [baseProfileId],
+    explicitProfileIds: BUILT_IN_MODEL_PROFILE_IDS,
     packIdentities: Object.fromEntries(
       profiles.map((profile) => [profileId(profile), packIdentity]),
     ),

@@ -3,9 +3,10 @@ import { generateModelProfileModules } from "../../scripts/generate-model-profil
 import { resolvePreparedBuiltInProfile } from "../../src/agents/model-profiles/built-in-registry.js";
 import { BUILT_IN_MODEL_PROFILE_IDS } from "../../src/agents/model-profiles/public-ids.generated.js";
 
-it("publishes every registered built-in profile exactly once", () => {
+it("publishes the base and each selectable built-in profile exactly once", () => {
+  const bindings = resolvePreparedBuiltInProfile.prepared.data.registry.bindings;
   expect(BUILT_IN_MODEL_PROFILE_IDS.toSorted()).toEqual(
-    Object.keys(resolvePreparedBuiltInProfile.prepared.data.profiles).toSorted(),
+    [...new Set(["openclaw/base", ...bindings.map(({ profileId }) => profileId)])].toSorted(),
   );
 });
 
