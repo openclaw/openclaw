@@ -54,6 +54,7 @@ import { MediaReferenceError, resolveInboundMediaReference } from "./media-refer
 import {
   createImageProcessor,
   isAnimatedWebpBuffer,
+  isGifBuffer,
   readImageProbeFromHeader,
   type ImageMetadata,
 } from "./media-services.js";
@@ -439,8 +440,14 @@ export async function optimizeImageBufferForWebMedia(params: {
   const baseCap = params.maxBytes ?? maxBytesForKind("image");
   const cap = effectiveImageBytesCap(baseCap, params.imageCompression) ?? baseCap;
   const isAnimatedWebp = isAnimatedWebpBuffer(params.buffer);
-  let originalContentType = isAnimatedWebp ? "image/webp" : (params.contentType ?? null);
-  if (originalContentType === "image/gif" || isAnimatedWebp) {
+  const isGif =
+    !isAnimatedWebp && (params.contentType === "image/gif" || isGifBuffer(params.buffer));
+  let originalContentType = isAnimatedWebp
+    ? "image/webp"
+    : isGif
+      ? "image/gif"
+      : (params.contentType ?? null);
+  if (isGif || isAnimatedWebp) {
     if (params.buffer.length > cap) {
       const format = isAnimatedWebp ? "Animated WebP" : "GIF";
       throw new ImageOptimizationLimitError(formatCapLimit(format, cap, params.buffer.length), cap);

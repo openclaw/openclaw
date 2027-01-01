@@ -51,3 +51,54 @@ describe("animated WebP delivery", () => {
     },
   );
 });
+
+const ANIMATED_GIF_BUFFER = Buffer.from(
+  "47494638396102000100800000000000ffffff21f904000a0000002c0000000002000100000202440a0021f904000a0000002c00000000020001000002020c0a003b",
+  "hex",
+);
+type OptimizerLimits = Omit<Parameters<typeof optimizeImageBufferForWebMedia>[0], "buffer">;
+
+describe("animated GIF delivery", () => {
+  it.each([undefined, "IMAGE/GIF; charset=binary", "image/png", "application/octet-stream"])(
+    "preserves GIF frames declared as %s",
+    async (contentType) => {
+      const result = await optimizeImageBufferForWebMedia({
+        buffer: ANIMATED_GIF_BUFFER,
+        contentType,
+        fileName: "dance.png",
+        imageCompression: { models: [{ preferredSidePx: 1 }] },
+      });
+      expect(result).toMatchObject({ contentType: "image/gif", fileName: "dance.gif" });
+      expect(result.buffer.equals(ANIMATED_GIF_BUFFER)).toBe(true);
+    },
+  );
+
+  it.each<[OptimizerLimits, RegExp]>([
+    [{ maxBytes: ANIMATED_GIF_BUFFER.length - 1 }, /^GIF exceeds /],
+    [{ imageCompression: { models: [{ maxPixels: 1 }] } }, /dimensions exceed model image limits/i],
+  ])("applies GIF limits to a GIF declared as PNG", async (limits, error) => {
+    await expect(
+      optimizeImageBufferForWebMedia({
+        buffer: ANIMATED_GIF_BUFFER,
+        contentType: "image/png",
+        ...limits,
+      }),
+    ).rejects.toThrow(error);
+  });
+
+  it.each([0, 5])(
+    "does not treat a high-bit byte at signature offset %i as GIF",
+    async (offset) => {
+      const corrupt = Buffer.from(ANIMATED_GIF_BUFFER);
+      corrupt[offset] = (corrupt[offset] ?? 0) | 0x80;
+      const contentType = await optimizeImageBufferForWebMedia({
+        buffer: corrupt,
+        contentType: "image/png",
+      }).then(
+        (result) => result.contentType,
+        () => "rejected",
+      );
+      expect(contentType).not.toBe("image/gif");
+    },
+  );
+});
