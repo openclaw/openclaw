@@ -160,10 +160,10 @@ it.each(hostPathLayouts)("restores chat files with %s sandbox paths", async (lay
       await fs.writeFile(path.join(shared, "sandboxes", "notes.md"), "nested shared file");
       await mockStoppedWorkspaceContainer(shared, workdir);
       const mockEngine = vi.mocked(containerEngine.execContainer);
-      const inspect = mockEngine.getMockImplementation()!;
+      const inspectContainer = mockEngine.getMockImplementation()!;
       mockEngine.mockImplementation((engine, args, options) =>
         args[0] === "inspect"
-          ? inspect(engine, args, options)
+          ? inspectContainer(engine, args, options)
           : execEmptySandboxContainerInventory(engine, args),
       );
     }
