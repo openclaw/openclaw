@@ -40,6 +40,8 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.core.graphics.Insets
@@ -172,9 +174,11 @@ class WorkspaceBottomInsetsTest {
     verifyViewport("files", bottomDp, "Load more", margin = 0f)
     composeRule.runOnIdle { providers = true }
     composeRule.waitForIdle()
+    composeRule.waitUntil(10_000) { composeRule.onAllNodes(hasText("Configured models") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+    composeRule.onNode(hasText("Configured models") and hasClickAction()).performScrollTo().performClick()
     composeRule.waitUntil(10_000) { composeRule.onAllNodes(hasText("Example model 01")).fetchSemanticsNodes().isNotEmpty() }
     list.performScrollToNode(hasText("Example model 12"))
-    verifyViewport("providers", bottomDp, "Example model 12")
+    verifyViewport("providers", bottomDp, "Example model 12", margin = 0f)
   }
 
   private fun verifyViewport(

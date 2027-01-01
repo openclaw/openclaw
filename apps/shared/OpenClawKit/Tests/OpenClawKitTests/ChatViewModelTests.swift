@@ -919,7 +919,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
     private let thinkingPatchResults: [OpenClawChatModelPatchResult?]
     private let commandResponses: [[OpenClawChatCommandChoice]]
     private let requestHistoryHook: (@Sendable (String) async throws -> Void)?
-    private let liveConnection: Bool?
+    let liveConnection: Mutex<Bool?>
     private let historyCursorHook: (@Sendable (String, String?) async throws -> OpenClawChatHistoryPayload)?
     private let fetchProgressCardHook: (@Sendable (String, String?) async throws -> ProgressCard?)?
     private let advertisedMethodHook: (@Sendable (String) async -> Bool?)?
@@ -1011,7 +1011,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         self.thinkingPatchResults = thinkingPatchResults
         self.commandResponses = commandResponses
         self.requestHistoryHook = requestHistoryHook
-        self.liveConnection = liveConnection
+        self.liveConnection = Mutex(liveConnection)
         self.fetchProgressCardHook = fetchProgressCardHook
         self.advertisedMethodHook = advertisedMethodHook
         self.historyResponseHook = historyResponseHook
@@ -1085,7 +1085,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
     }
 
     func hasLiveConnection() async -> Bool? {
-        self.liveConnection
+        self.liveConnection.withLock { $0 }
     }
 
     func requestHistory(sessionKey: String, cursor: String?, inputRunIDs: [String]) async throws
@@ -3962,6 +3962,7 @@ struct ChatViewModelTests {
                 historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-active", text: $0))
             },
             requestHistoryHook: { _ in if await gaps.current() == 1 { await gapHistory.wait() } })
+        vm.pendingRunRefreshDelaysMs = []
         vm.load()
         await vm.bootstrapTask?.value
         func emitLiveUpdates() async {
@@ -4001,6 +4002,7 @@ struct ChatViewModelTests {
                 await gapHistory.wait()
                 if historyFails { throw URLError(.badServerResponse) }
             })
+        vm.pendingRunRefreshDelaysMs = []
         vm.load()
         await vm.bootstrapTask?.value
         #expect(vm.pendingRuns == ["run-a"])
@@ -4153,6 +4155,133 @@ struct ChatViewModelTests {
         await waitForObservedState { vm.chatLoadFailure == nil }
         #expect(await reads.current() == 3)
         #expect(vm.errorText == nil)
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `an open chat catches up by itself after a failed load`(hasMessages: Bool) async {
+        let reads = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [
+                hasMessages ? textHistory(assistantText("Saved reply", at: 1)) : historyPayload(),
+                textHistory(assistantText("Newer reply", at: 2)),
+            ],
+            requestHistoryHook: { _ in
+                if await (2...3).contains(reads.increment()) { throw URLError(.timedOut) }
+            })
+        vm.chatLoadRecoveryDelay = .milliseconds(20)
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.chatLoadFailure != nil)
+        vm.errorText = nil
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await reads.current() == 2)
+
+        transport.liveConnection.withLock { $0 = false }
+        vm.setComposerPresentationActive(true)
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(await reads.current() == 2)
+
+        transport.liveConnection.withLock { $0 = true }
+        for _ in 0..<200 where vm.chatLoadFailure != nil {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(vm.chatLoadFailure == nil)
+        #expect(await reads.current() == 4)
+        #expect(vm.errorText == nil)
+        #expect(vm.messages.last?.content.first?.text == "Newer reply")
+    }
+
+    @Test @MainActor func `catching up goes on when only live updates came back`() async {
+        let phase = AsyncCounter()
+        let lateReads = AsyncCounter()
+        let saved = textHistory(assistantText("Saved reply", at: 1))
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [saved, saved, textHistory(assistantText("Newer reply", at: 2))],
+            requestHistoryHook: { _ in
+                if await phase.current() == 2, await lateReads.increment() == 1 { throw URLError(.timedOut) }
+            },
+            setActiveSessionHook: { _ in if await phase.current() == 1 { throw URLError(.timedOut) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        transport.subscriptionPage.withLock { $0 = historyPayload() }
+        _ = await phase.increment()
+        vm.chatLoadRecoveryDelay = .milliseconds(20)
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.chatLoadFailure != nil)
+        #expect(vm.liveUpdatesError != nil)
+
+        _ = await phase.increment()
+        vm.setComposerPresentationActive(true)
+        for _ in 0..<200 where vm.chatLoadRecovery != nil {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await lateReads.current() == 2)
+        #expect(vm.messages.last?.content.first?.text == "Newer reply")
+    }
+
+    @Test @MainActor func `an empty chat says why it was refused after live updates came back`() async {
+        let phase = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            requestHistoryHook: { _ in
+                guard await phase.current() == 2 else { return }
+                throw GatewayResponseError(method: "chat.history", code: "FORBIDDEN", message: "No", details: [:])
+            },
+            setActiveSessionHook: { _ in if await phase.current() == 1 { throw URLError(.timedOut) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        transport.subscriptionPage.withLock { $0 = historyPayload() }
+        _ = await phase.increment()
+        vm.chatLoadRecoveryDelay = .milliseconds(20)
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.liveUpdatesError != nil)
+
+        _ = await phase.increment()
+        vm.setComposerPresentationActive(true)
+        for _ in 0..<200 where vm.chatLoadRecovery != nil {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(vm.chatLoadRecovery == nil)
+        #expect(vm.liveUpdatesError == nil)
+        #expect(vm.chatLoadFailure?.reason == .unrecognized)
+        #expect(vm.errorText == "Couldn’t load this chat.")
+    }
+
+    @Test(arguments: [("FORBIDDEN", false), ("UNAVAILABLE", false), ("FORBIDDEN", true)])
+    @MainActor func `a refused chat is not asked for again`(code: String, afterTimeout: Bool) async throws {
+        let reads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            requestHistoryHook: { _ in
+                let read = await reads.increment()
+                if read == 2, afterTimeout { throw URLError(.timedOut) }
+                guard read > 1 else { return }
+                throw GatewayResponseError(
+                    method: "chat.history",
+                    code: code,
+                    message: "No",
+                    details: code == "UNAVAILABLE" ? ["retryable": AnyCodable(false)] : [:])
+            })
+        vm.chatLoadRecoveryDelay = .milliseconds(200)
+        vm.setComposerPresentationActive(true)
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        if afterTimeout {
+            let failure = vm.chatLoadFailure
+            let retry = try #require(vm.catchUpRetry(for: vm.errorText))
+            retry()
+            for _ in 0..<100 where vm.chatLoadFailure == failure {
+                try? await Task.sleep(for: .milliseconds(1))
+            }
+        }
+        let asked = await reads.current()
+        #expect(asked == (afterTimeout ? 3 : 2))
+        #expect(vm.chatLoadFailure != nil)
+        #expect(vm.chatLoadRecovery == nil)
+        try? await Task.sleep(for: .milliseconds(400))
+        #expect(await reads.current() == asked)
     }
 
     @Test @MainActor func `trying again keeps a reply that started after the failure`() async throws {
@@ -8110,6 +8239,7 @@ struct ChatViewModelTests {
                 if await gaps.current() == 1 { await gapHistory.wait() }
             },
             sendMessageStatus: "pending"))
+        await MainActor.run { vm.pendingRunRefreshDelaysMs = [] }
 
         let send = try #require(await sendUserMessage(vm, text: "hello"))
         await send.value

@@ -2,7 +2,9 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.chat.copyChatText
 import ai.openclaw.app.ui.design.ClawFooter
+import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawReaderSheet
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
@@ -20,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -35,9 +38,20 @@ internal fun WorkspaceTextReader(
   shareFailure: (@Composable () -> Unit)?,
   content: @Composable () -> Unit,
 ) {
+  val context = LocalContext.current
   ClawReaderSheet(
     title = name,
     onDismissRequest = onDismiss,
+    actions = {
+      if (!text.isNullOrEmpty()) {
+        ClawPlainIconButton(
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_content_copy),
+          contentDescription = nativeString("Copy code"),
+          onClick = { copyChatText(context, text) },
+          iconSize = 20.dp,
+        )
+      }
+    },
     footer = shareFailure ?: text?.let { { ClawFooter { ClawTextButton(nativeString("Share file"), onShare, icon = ImageVector.vectorResource(R.drawable.ic_symbol_share)) } } },
   ) {
     Box(modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp), contentAlignment = Alignment.TopCenter) {

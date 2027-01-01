@@ -12,6 +12,7 @@ import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -208,6 +209,9 @@ class WorkspaceFilesShareLayoutTest {
     composeRule.onNodeWithText(SECOND_BODY.trimEnd()).assertDoesNotExist()
     composeRule.onNode(shareAction).assertIsEnabled()
     assertEquals(requestsBeforeDisconnect, gateway.fileRequests.get())
+    composeRule.onNodeWithContentDescription("Copy code").performClick()
+    val copied = app.getSystemService(ClipboardManager::class.java).primaryClip
+    assertEquals(FIRST_BODY, copied?.getItemAt(0)?.text)
   }
 
   private fun setGatewayConnected(connected: Boolean) {

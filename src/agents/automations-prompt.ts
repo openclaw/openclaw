@@ -7,7 +7,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { truncateUtf16WithEllipsis } from "../shared/text-truncate.js";
 import { listCanonicalUserChannelIdentities } from "../state/user-channel-identity-operations.js";
-import { readUserProfileIdentity } from "../state/user-profile-list.js";
+import { readUserProfileId } from "../state/user-profile-list.js";
 import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
 import { sanitizeForPromptLiteral, wrapPromptDataBlock } from "./sanitize-for-prompt.js";
 import { AUTOMATION_END_GUIDANCE } from "./tools/cron-tool-description.js";
@@ -19,7 +19,7 @@ const log = createSubsystemLogger("agents/automations-prompt");
 
 const preview = (text: string, maxChars: number) =>
   truncateUtf16WithEllipsis(sanitizeForPromptLiteral(text.replace(/\s+/gu, " ")).trim(), maxChars);
-const canonicalProfileId = (id: string) => readUserProfileIdentity(id)?.profileId ?? id;
+const canonicalProfileId = (id: string) => readUserProfileId(id) ?? id;
 
 async function participantLinks(profileId: string) {
   try {

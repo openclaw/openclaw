@@ -30,7 +30,7 @@ import kotlin.math.roundToInt
 
 private const val CHAT_ATTACHMENT_MAX_WIDTH = 1600
 private const val CHAT_ATTACHMENT_START_QUALITY = 85
-private const val CHAT_DECODE_MAX_DIMENSION = 1600
+internal const val CHAT_DECODE_MAX_DIMENSION = 1600
 private const val CHAT_IMAGE_CACHE_BYTES = 16 * 1024 * 1024
 private const val VIDEO_THUMBNAIL_MAX_DIMENSION = 192
 private const val VIDEO_THUMBNAIL_QUALITY = 72
@@ -47,6 +47,34 @@ internal fun loadPickedMediaOrDocumentAttachment(
   resolver: ContentResolver,
   uri: Uri,
 ): PendingAttachment = loadProviderAttachment(resolver, uri, shared = null)
+
+internal fun pickedAttachmentSource(
+  resolver: ContentResolver,
+  uri: Uri,
+  release: () -> Unit = {},
+): ChatAttachmentSource =
+  ChatAttachmentSource(
+    describe = { describePickedAttachment(resolver, uri) },
+    release = release,
+    read = { loadPickedMediaOrDocumentAttachment(resolver, uri) },
+  )
+
+/** Names a picked file without opening it. Unsupported types are refused here, before anything is staged. */
+internal fun describePickedAttachment(
+  resolver: ContentResolver,
+  uri: Uri,
+): ChatAttachmentLabel {
+  val mimeType =
+    sharedAttachmentMimeTypeForAdmission(resolver.getType(uri), null) { sharedAttachmentDisplayName(resolver, uri) }
+      ?: throw UnsupportedSharedAttachmentException()
+  val kind = sharedAttachmentKindForMimeType(mimeType) ?: throw UnsupportedSharedAttachmentException()
+  return ChatAttachmentLabel(
+    fileName = sharedAttachmentFileName(resolver, uri),
+    mimeType = mimeType,
+    bytes = declaredAttachmentBytes(resolver, uri),
+    previewUri = if (kind == SharedAttachmentKind.Image) uri.toString() else null,
+  )
+}
 
 /** Revalidates provider MIME metadata while the sender grant is live, then loads bounded bytes. */
 internal fun loadSharedAttachment(
@@ -111,19 +139,24 @@ private fun loadVideoThumbnailBase64(
     }
   }.getOrNull()
 
+private fun declaredAttachmentBytes(
+  resolver: ContentResolver,
+  uri: Uri,
+): Long? =
+  runCatchingCancellable {
+    resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+      val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+      if (index >= 0 && cursor.moveToFirst() && !cursor.isNull(index)) cursor.getLong(index) else null
+    }
+  }.getOrNull()
+
 private fun readBoundedAttachmentBytes(
   resolver: ContentResolver,
   uri: Uri,
   maxBytes: Long,
 ): ByteArray {
-  val declaredSize =
-    runCatchingCancellable {
-      resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-        val index = cursor.getColumnIndex(OpenableColumns.SIZE)
-        if (index >= 0 && cursor.moveToFirst() && !cursor.isNull(index)) cursor.getLong(index) else null
-      }
-    }.getOrNull()
-  if (declaredSize != null && declaredSize > maxBytes) throw IllegalStateException("attachment too large")
+  val declaredSize = declaredAttachmentBytes(resolver, uri)
+  if (declaredSize != null && declaredSize > maxBytes) throw AttachmentTooLargeException()
   val output = ByteArrayOutputStream()
   resolver.openInputStream(uri).use { input ->
     requireNotNull(input) { "attachment unavailable" }
@@ -133,7 +166,7 @@ private fun readBoundedAttachmentBytes(
       val count = input.read(buffer)
       if (count < 0) break
       total += count
-      if (total > maxBytes) throw IllegalStateException("attachment too large")
+      if (total > maxBytes) throw AttachmentTooLargeException()
       output.write(buffer, 0, count)
     }
   }
