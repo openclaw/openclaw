@@ -837,6 +837,66 @@ it("keeps publication metadata off the remote-mode initialization path", async (
   expect(publicationStore.deleteAttempts).toBe(0);
 });
 
+it.each(["creator", "another handle"])(
+  "seeds a new prepopulated remote sandbox once when the %s executes first",
+  async (first) => {
+    const workspaceDir = await createWorkspace("image-workspace");
+    await writeFiles(workspaceDir, { "seed.txt": "seed" });
+    const skillsWorkspaceDir = await createWorkspace("image-skills");
+    const make = () =>
+      createBackend("agent:image-" + first, workspaceDir, { mode: "remote", skillsWorkspaceDir });
+    const creator = await make();
+    const other = await make();
+    cliMocks.runOpenShellCli.mockResolvedValueOnce(cliResult("", "sandbox not found", 1));
+    sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) =>
+      sshResult(String(remoteCommand).includes("ls -A") ? "1\n" : ""),
+    );
+    await creator.skillRuntimeTransport!.prepare();
+    expect(seedUploadCalls()).toHaveLength(0);
+    const seeds = () =>
+      seedUploadCalls().filter(([{ args }]) => args.at(-2)?.endsWith("/seed.txt"));
+    await withExec(first === "creator" ? creator : other);
+    expect(seeds()).toHaveLength(1);
+    await withExec(first === "creator" ? other : creator);
+    expect(seeds()).toHaveLength(1);
+  },
+);
+
+it("cancels admission while the existing sandbox operation keeps its workspace lease", async () => {
+  const dir = await createWorkspace("cancel-runtime");
+  const skillsWorkspaceDir = await createWorkspace("cancel-skills");
+  const make = async () =>
+    (await createBackend("agent:cancel-runtime", dir, { mode: "remote", skillsWorkspaceDir }))
+      .skillRuntimeTransport!;
+  const active = await make();
+  const waiting = await make();
+  const started = createDeferred<void>();
+  const finish = createDeferred<void>();
+  cliMocks.runOpenShellCli.mockImplementationOnce(async () => {
+    started.resolve();
+    await finish.promise;
+    return cliResult();
+  });
+  const controller = new AbortController();
+  const cancellation = new Error("admission cancelled");
+  const settled = active.prepare(controller.signal).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  await started.promise;
+  const next = waiting.prepare();
+  try {
+    controller.abort(cancellation);
+    expect(await Promise.race([settled, setImmediate()])).toBe(cancellation);
+    expect(cliCalls("get")).toHaveLength(1);
+  } finally {
+    finish.resolve();
+    await Promise.all([settled, next]);
+  }
+  expect(cliCalls("get")).toHaveLength(2);
+  expect(seedUploadCalls()).toHaveLength(0);
+});
+
 it("rechecks the remote workspace when another handle seeds it after a runtime probe", async () => {
   const skillsWorkspaceDir = await createWorkspace("concurrent-skills");
   const probing = await createAdoptedRemoteBackend("0\n", skillsWorkspaceDir);

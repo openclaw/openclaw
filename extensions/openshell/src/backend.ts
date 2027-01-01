@@ -34,6 +34,7 @@ import {
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type {
   OpenShellFsBridgeContext,
   OpenShellMirrorSyncContext,
@@ -93,6 +94,7 @@ type OpenShellWorkspaceLease = {
 type StagedWorkspaceUpload = { publish: () => Promise<void> };
 
 const openShellWorkspaceOperations = new Map<string, Promise<void>>();
+const pendingWorkspaceSeeds = new Set<string>();
 const openShellSkillsPublicationStates = new Map<string, OpenShellSkillsWorkspacePublication>();
 const openShellSkillsPublicationAvailableEntries = new Map<string, ReadonlySet<string>>();
 const pendingPublishedSkillsWrites = new Set<string>();
@@ -441,6 +443,7 @@ export function createOpenShellSandboxBackendManager(params: {
       if (result.code !== 0) {
         throw new Error(result.stderr.trim() || "openshell sandbox delete failed");
       }
+      pendingWorkspaceSeeds.delete(openShellRuntimeIdentityKey(execContext));
       if (execContext.config.mode === "mirror") {
         try {
           const publicationStore = params.getPublicationStore?.();
@@ -457,7 +460,6 @@ class OpenShellSandboxBackendImpl {
   private handle: OpenShellSandboxBackend | null = null;
   private creationPromise: Promise<void> | null = null;
   private remoteWorkspaceReady = false;
-  private remoteSeedPending = false;
 
   private getSkillsWorkspacePublication(): OpenShellSkillsWorkspacePublication | undefined {
     return openShellSkillsPublicationStates.get(
@@ -749,9 +751,10 @@ class OpenShellSandboxBackendImpl {
     const { cfg, skillsWorkspaceDir } = this.params.createParams;
     if (cfg.workspaceAccess === "rw" && skillsWorkspaceDir) {
       handle.skillRuntimeTransport = {
-        prepare: (signal) => this.runWorkspaceOperation(() => this.ensureSandboxCreated(), signal),
+        prepare: (signal) =>
+          this.runRuntimeProbeOperation(() => this.ensureSandboxCreated(), signal),
         runCommand: (command) =>
-          this.runWorkspaceOperation(
+          this.runRuntimeProbeOperation(
             () =>
               this.runRemoteShellScriptInternal({
                 ...command,
@@ -835,6 +838,17 @@ class OpenShellSandboxBackendImpl {
     };
   }
 
+  private runRuntimeProbeOperation<T>(
+    operation: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    return racePromiseWithAbortSignal(
+      () => this.runWorkspaceOperation(operation, signal),
+      signal,
+      (aborted) => aborted.reason,
+    );
+  }
+
   private async runWorkspaceOperation<T>(
     operation: () => Promise<T>,
     signal?: AbortSignal,
@@ -884,7 +898,6 @@ class OpenShellSandboxBackendImpl {
       const baseline = workspaceLease ? new Map<string, string>() : undefined;
       if (baseline) {
         await this.syncWorkspaceToRemote(baseline);
-        this.remoteSeedPending = false;
       }
       const sshSession = await createOpenShellSshSession({
         context: this.params.execContext,
@@ -1224,10 +1237,10 @@ class OpenShellSandboxBackendImpl {
       if (this.remoteWorkspaceReady) {
         return;
       }
-      const preparedEarlier = this.creationPromise !== null;
       await this.ensureSandboxCreated();
-      if (preparedEarlier || !this.remoteSeedPending) {
-        this.remoteSeedPending = await this.remoteManagedRootsEmpty();
+      const key = openShellRuntimeIdentityKey(this.params.execContext);
+      if (!pendingWorkspaceSeeds.has(key) && (await this.remoteManagedRootsEmpty())) {
+        pendingWorkspaceSeeds.add(key);
       }
       if (!(await this.maybeSeedRemoteWorkspace())) {
         await this.syncSkillsWorkspaceToRemote();
@@ -1309,7 +1322,7 @@ class OpenShellSandboxBackendImpl {
         }
       },
     });
-    this.remoteSeedPending = true;
+    pendingWorkspaceSeeds.add(openShellRuntimeIdentityKey(this.params.execContext));
   }
 
   private async supportsDetachedSandboxCreation(): Promise<boolean> {
@@ -1373,10 +1386,7 @@ class OpenShellSandboxBackendImpl {
     return this.publicationPlan().workspaces;
   }
 
-  private async syncWorkspaceToRemote(
-    baseline?: Map<string, string>,
-    published?: () => void,
-  ): Promise<void> {
+  private async syncWorkspaceToRemote(baseline?: Map<string, string>): Promise<void> {
     const roots = this.workspaceUploadRoots();
     const stage = async (index: number, plans: StagedWorkspaceUpload[]): Promise<void> => {
       const root = roots[index];
@@ -1387,7 +1397,7 @@ class OpenShellSandboxBackendImpl {
             for (const plan of all) {
               await plan.publish();
             }
-            published?.();
+            pendingWorkspaceSeeds.delete(openShellRuntimeIdentityKey(this.params.execContext));
           },
           roots.map((uploadRoot) => uploadRoot.remote),
         );
@@ -1573,20 +1583,11 @@ class OpenShellSandboxBackendImpl {
   }
 
   private async maybeSeedRemoteWorkspace(): Promise<boolean> {
-    if (!this.remoteSeedPending) {
+    if (!pendingWorkspaceSeeds.has(openShellRuntimeIdentityKey(this.params.execContext))) {
       return false;
     }
-    this.remoteSeedPending = false;
-    let published = false;
-    try {
-      await this.syncWorkspaceToRemote(undefined, () => {
-        published = true;
-      });
-      return true;
-    } catch (error) {
-      this.remoteSeedPending = !published;
-      throw error;
-    }
+    await this.syncWorkspaceToRemote();
+    return true;
   }
 }
 
