@@ -526,7 +526,7 @@ export function resolveFailureReportSnapshotPlan(
     !destination ||
     (!previous && next.delivery?.mode !== "announce") ||
     destination.to ||
-    (destination.channel && destination.channel !== "last") ||
+    next.delivery?.target === "owner" ||
     (next.failureAlert &&
       (next.failureAlert.mode === "announce" ||
         next.failureAlert.channel ||
@@ -553,7 +553,9 @@ export function resolveFailureReportSnapshotPlan(
     return undefined;
   }
   const report = resolveCronDeliveryPlan(next, defaults);
-  const onlyIfEmbedded = !keepsWebhook && !staleSelectors;
+  const onlyIfEmbedded =
+    (Boolean(destination.channel) && destination.channel !== "last") ||
+    (!keepsWebhook && !staleSelectors);
   if (
     onlyIfEmbedded &&
     (!previous ||
@@ -698,6 +700,11 @@ export function retargetFailureDelivery(
     }
   }
   const jobSwitch = selectsJobChat && before === "webhook";
+  const selectsOwner =
+    nested?.mode === "announce" &&
+    next.delivery?.target === "owner" &&
+    !destination?.to &&
+    (before === "webhook" || requested.delivery?.target === "owner");
   const nestedSwitch =
     nested?.mode === "announce" &&
     (nestedBefore === "webhook" || before === "webhook") &&
@@ -706,7 +713,7 @@ export function retargetFailureDelivery(
       (nested.channel && nested.channel !== "last") ||
       (next.failureAlert && next.failureAlert.mode === "announce") ||
       before === "announce");
-  if ((jobSwitch || nestedSwitch) && next.delivery && nested !== null) {
+  if ((jobSwitch || nestedSwitch || selectsOwner) && next.delivery && nested !== null) {
     const defaults = resolveCronDeliveryDefaultsScope(
       state.deps.cronConfig,
       next,

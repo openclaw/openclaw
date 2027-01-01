@@ -259,7 +259,8 @@ export async function add(
       deliveryChannel: opts?.deliveryChannel,
       deliveryRead:
         declared &&
-        (hasAlertAccount || normalizedInput.delivery?.failureDestination?.mode === "announce")
+        (hasAlertAccount || normalizedInput.delivery?.failureDestination?.mode === "announce") &&
+        !isDeepStrictEqual(declared.delivery, normalizedInput.delivery)
           ? prepareFailureReportRead(
               state,
               declared,

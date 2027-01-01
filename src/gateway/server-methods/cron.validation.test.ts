@@ -14,6 +14,7 @@ import {
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { updateCronJobFromAgentTool } from "../../agents/tools/cron-tool-write.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import {
   applyLegacyCronStoreRepair,
   loadLegacyCronRepairState,
@@ -30,6 +31,7 @@ import { cronRunLogEntryToDetail } from "../../cron/run-history-detail.js";
 import { CronService } from "../../cron/service.js";
 import { createCronStoreHarness, createNoopLogger } from "../../cron/service.test-harness.js";
 import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
+import type { CronServiceDeps } from "../../cron/service/state.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { cronStoreKey } from "../../cron/store/key.js";
 import { loadCronRows } from "../../cron/store/row-codec.js";
@@ -43,9 +45,11 @@ import {
   areDiagnosticsEnabledForProcess,
   setDiagnosticsEnabledForProcess,
 } from "../../infra/diagnostic-events.js";
-import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { recordAgentDatabaseAdmissions } from "../../state/agent-database-admission.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import {
   createCronCreatorAuthorityRunScope,
@@ -2147,6 +2151,7 @@ describe("cron method validation", () => {
 
   async function storedCronGateway() {
     const cfg = getRuntimeConfig();
+    const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async () => undefined);
     const { storePath } = await makeStorePath();
     const open = () =>
       new CronService({
@@ -2160,7 +2165,8 @@ describe("cron method validation", () => {
         log: cronLogger,
         listConfiguredChannels: () => ["telegram", "slack"],
         enqueueSystemEvent: vi.fn(),
-        runIsolatedAgentJob: vi.fn(),
+        runIsolatedAgentJob: async () => ({ status: "error", error: "synthetic failure" }),
+        sendCronFailureAlert: send,
       });
     const cron = open();
     const context = createDirectChatContext({ cron, cronStorePath: storePath, getRuntimeConfig });
@@ -2180,8 +2186,112 @@ describe("cron method validation", () => {
       return respond;
     };
 
-    return { cron, storePath, invoke, open };
+    return { cron, storePath, invoke, open, send };
   }
+
+  it("keeps the configured webhook on the first identical keyed announcement replay", async () => {
+    const webhook = { mode: "webhook", to: "https://example.test/global" } as const;
+    setRuntimeConfig({
+      ...telegramSlackConfig(),
+      cron: { delivery: { channel: "telegram", to: "-1001111111111" }, failureAlert: webhook },
+    });
+    const { cron, storePath, invoke, open, send } = await storedCronGateway();
+    const delivery = { mode: "announce", failureDestination: nestedAnnouncement } as const;
+    const params = agentTurnCronParams({ agentId: "main", declarationKey: "same-alert", delivery });
+    let resumed: CronService | undefined;
+    try {
+      expectCronReply(await invoke("cron.add", params), expect.objectContaining({ created: true }));
+      const original = expectDefined((await loadCronStore(storePath)).jobs[0], "original job");
+      expect(original.delivery).toStrictEqual(delivery);
+      expectCronReply(
+        await invoke("cron.add", params),
+        expect.objectContaining({ created: false, updated: false }),
+      );
+      expect((await loadCronStore(storePath)).jobs).toStrictEqual([original]);
+      cron.stop();
+      resumed = open();
+      await resumed.start();
+      await resumed.run(original.id, "force");
+      expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(webhook));
+    } finally {
+      (resumed ?? cron).stop();
+    }
+  });
+
+  it("resolves the current owner at dispatch after switching off the only webhook URL", async () => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
+    );
+    const cfg = {
+      ...telegramConfig(),
+      commands: { ownerAllowFrom: ["telegram:111111111"] },
+      cron: { failureAlert: { mode: "webhook", channel: "slack", threadId: 41 } },
+    } satisfies OpenClawConfig;
+    setRuntimeConfig(cfg);
+    const { cron, storePath, invoke, open, send } = await storedCronGateway();
+    const report = {
+      mode: "announce",
+      channel: "telegram",
+      target: "owner",
+      directPolicy: "allow",
+    } as const;
+    let resumed: CronService | undefined;
+    try {
+      const declare = (failureDestination: CronDelivery["failureDestination"]) =>
+        invoke(
+          "cron.add",
+          agentTurnCronParams({
+            agentId: "main",
+            declarationKey: "owner-alert",
+            delivery: { ...report, failureDestination },
+          }),
+        );
+      expectCronReply(
+        await declare({ mode: "webhook", to: "https://example.test/old" }),
+        expect.objectContaining({ created: true }),
+      );
+      const original = expectDefined((await loadCronStore(storePath)).jobs[0], "owner job");
+      expectCronReply(
+        await invoke("cron.update", {
+          id: original.id,
+          patch: { delivery: { failureDestination: nestedAnnouncement } },
+        }),
+        expect.objectContaining({ id: original.id }),
+      );
+      const stored = expectDefined((await loadCronStore(storePath)).jobs[0], "saved owner job");
+      expect(stored.delivery).toStrictEqual({
+        ...report,
+        failureDestination: { mode: "announce", channel: undefined, threadId: undefined },
+      });
+      expectCronReply(
+        await declare(nestedAnnouncement),
+        expect.objectContaining({ created: false, updated: false }),
+      );
+      cron.stop();
+      resumed = open();
+      await resumed.start();
+      await resumed.run(original.id, "force");
+      expect(send).toHaveBeenCalledOnce();
+      const route = expectDefined(send.mock.calls[0]?.[0], "owner alert");
+      expect(route).toMatchObject({ ...report, to: undefined, threadId: undefined });
+      const resolve = (ownerAllowFrom: string[]) =>
+        resolveDeliveryTarget({ ...cfg, commands: { ownerAllowFrom } }, "main", route, {
+          dryRun: true,
+        });
+      expect(await resolve(["telegram:222222222"])).toMatchObject({
+        ok: true,
+        channel: "telegram",
+        to: "222222222",
+      });
+      expect(await resolve([])).toMatchObject({ ok: false, channel: "none" });
+    } finally {
+      (resumed ?? cron).stop();
+    }
+  });
 
   it("validates a redeclared report against its retained job alert instead of a bare global recipient", async () => {
     setRuntimeConfig({ ...telegramSlackConfig(), cron: { failureAlert: { to: "456" } } });
@@ -2265,6 +2375,7 @@ describe("cron method validation", () => {
     [false, true, "default"],
     [true, true, "default"],
     [true, true, "embedded"],
+    [false, true, "matching-channel"],
     [true, true, "plain"],
     [false, true, "inherited"],
     [true, true, "alert-account"],
@@ -2316,7 +2427,7 @@ describe("cron method validation", () => {
             delivery: {
               failureDestination: {
                 mode: "announce",
-                to: null,
+                ...(report === "matching-channel" ? { channel: "telegram" } : { to: null }),
                 ...(clearTopic ? { threadId: null } : {}),
               },
             },
