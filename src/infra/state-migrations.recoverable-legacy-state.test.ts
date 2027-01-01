@@ -180,7 +180,7 @@ it.each([false, true])(
 it.each([
   ["device-pair", "device-pair-notify.json"],
   ["imessage", "imessage/reply-cache.jsonl"],
-])("starts the Gateway with retired %s files while Doctor still refuses", (pluginId, file) =>
+])("keeps retired %s files aside at Gateway start and in Doctor", (pluginId, file) =>
   withOpenClawTestState({ label: "retired-start" }, async ({ stateDir, env }) => {
     const source = path.join(stateDir, file);
     await fs.mkdir(path.dirname(source), { recursive: true });
@@ -197,19 +197,21 @@ it.each([
         })
       ).map(({ id, result }) => migrationReceipt(id, result));
 
+    const directory = path.join(path.dirname(source), "retired-before-july-2026");
     const startup = await receipts("startup");
-    expect(startup).toContainEqual(
-      expect.objectContaining({
-        outcome: "warning",
-        warnings: [expect.stringContaining(source)],
-      }),
+    expect(startup.flatMap((receipt) => receipt.changes)).toContainEqual(
+      expect.stringContaining(path.join(directory, path.basename(source))),
     );
     expect(() => throwIfDoctorStateMigrationRefused(startup)).not.toThrow();
+    await expectMissing(source);
+    await expectFile(path.join(directory, path.basename(source)), "{}");
+
+    await fs.writeFile(source, "second");
     const doctor = await receipts("doctor");
-    expect(() => throwIfDoctorStateMigrationRefused(doctor)).toThrow(
-      "Doctor stopped because a state migration refused",
-    );
-    await expectFile(source, "{}");
+    expect(() => throwIfDoctorStateMigrationRefused(doctor)).not.toThrow();
+    await expectMissing(source);
+    await expectFile(path.join(directory, path.basename(source)), "{}");
+    await expectFile(path.join(directory, `${path.basename(source)}.2`), "second");
   }),
 );
 

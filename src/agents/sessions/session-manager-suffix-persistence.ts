@@ -64,7 +64,7 @@ export type TrimOptions = {
 };
 
 export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
-  /** @deprecated Await removeTrailingEntriesAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await removeTrailingEntriesAsync. Removal is pending until published plugins have migrated. */
   removeTrailingEntries(
     predicate: (entry: SessionEntry) => boolean,
     options?: { preserveTrailing?: (entry: SessionEntry) => boolean },

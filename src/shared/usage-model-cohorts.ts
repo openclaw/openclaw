@@ -134,6 +134,7 @@ export function selectUsageModelCohorts(
   options: UsageOverviewOptions,
 ): (UsageModelCohortQuery & { indices: number[] }) | undefined {
   if (
+    options.creatorModel ||
     options.selectedDays?.length ||
     options.selectedHours?.length ||
     options.selectedSessions?.length ||

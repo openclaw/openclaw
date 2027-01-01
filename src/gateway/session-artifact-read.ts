@@ -21,6 +21,7 @@ import { resolveSessionTranscriptReadFence } from "../config/sessions/session-tr
 import { LruCache } from "../infra/lru-cache.js";
 import { hasUncommittedSqliteWrites } from "../infra/sqlite-schema-facts.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
+import { sessionChanges, type SessionRowChange } from "../sessions/session-row-changes.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
 import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
@@ -49,6 +50,7 @@ import type {
 } from "./session-transcript-read.types.js";
 import {
   buildVisiblePrefixScopeToken,
+  followVisiblePrefixRewrite,
   matchesVisiblePrefixCursor,
 } from "./session-visible-prefix-cursor.js";
 import {
@@ -447,6 +449,8 @@ export type ArtifactSummarySyncPayload =
     };
 
 type ArtifactSummaryCacheEntry = {
+  sessionId: string;
+  sessionKey: string;
   cursor: ArtifactSummaryExternalSeed;
   resultBytes: number;
   assistantMask?: Uint8Array;
@@ -459,6 +463,18 @@ const mainProcessSummaryLists = new LruCache<ArtifactSummaryCacheEntry>(512, {
   sizeOf: (entry) => entry.resultBytes,
 });
 const oversizedFilesKeys = new LruCache<true>(512);
+
+function followSummaryRewrites(change: SessionRowChange): void {
+  if (!("sessionKey" in change) || change.scope !== "transcript") {
+    return;
+  }
+  for (const key of mainProcessSummaryLists.keys()) {
+    const entry = mainProcessSummaryLists.peek(key);
+    if (entry?.sessionKey === change.sessionKey) {
+      entry.cursor = followVisiblePrefixRewrite(entry.cursor, entry.sessionId, change);
+    }
+  }
+}
 
 export function isCacheableArtifactSummaryListQuery(
   query: SessionArtifactReadQuery,
@@ -575,6 +591,7 @@ function deriveAssistantSummaryResult(entry: ArtifactSummaryCacheEntry): Artifac
 }
 
 function storeMainProcessSummaryEntry(
+  session: Pick<ArtifactSummaryCacheEntry, "sessionId" | "sessionKey">,
   cacheKey: string,
   cursor: ArtifactSummaryExternalSeed,
   result: ArtifactSummaryListResult,
@@ -587,12 +604,14 @@ function storeMainProcessSummaryEntry(
     return undefined;
   }
   const entry: ArtifactSummaryCacheEntry = {
+    ...session,
     cursor: { ...cursor, baseBytes: resultBytes },
     resultBytes,
     assistantMask,
     result,
   };
   mainProcessSummaryLists.set(cacheKey, entry);
+  sessionChanges.subscribeFacts(followSummaryRewrites);
   return entry;
 }
 
@@ -616,6 +635,7 @@ export function applyArtifactSummaryWorkerSync(
   sync: ArtifactSummarySyncPayload,
   prepared?: PreparedArtifactSummaryWorkerSeed,
 ): ArtifactSummaryListResult {
+  const session = { sessionId: scope.sessionId, sessionKey: query.sessionKey };
   const exactKey = mainSummaryCacheKey(scope, query);
   const derived = Boolean(prepared?.derivedFromFiles);
   const filesKey = mainSummaryCacheKey(scope, {
@@ -648,6 +668,7 @@ export function applyArtifactSummaryWorkerSync(
         });
       }
       storeMainProcessSummaryEntry(
+        session,
         exactKey,
         { ...sync.cursor, metadataBytes: 0, attachmentsTruncated: false },
         workerResult,
@@ -700,7 +721,7 @@ export function applyArtifactSummaryWorkerSync(
       !current ||
       current.cursor.revision === sync.baseRevision ||
       sync.cursor.indexedSeq > current.cursor.indexedSeq
-        ? storeMainProcessSummaryEntry(cacheKey, sync.cursor, merged, payloadBytes, mask)
+        ? storeMainProcessSummaryEntry(session, cacheKey, sync.cursor, merged, payloadBytes, mask)
         : undefined;
     return structuredClone(
       derived && mask
@@ -711,6 +732,7 @@ export function applyArtifactSummaryWorkerSync(
     );
   }
   const stored = storeMainProcessSummaryEntry(
+    session,
     cacheKey,
     sync.cursor,
     workerResult,

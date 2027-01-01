@@ -22,19 +22,53 @@ export function expectCronToolHistory(
       : [],
   );
   const results = history.messages.filter((message) => message.role === "toolResult");
-  expect(assistants.length, JSON.stringify(history)).toBeGreaterThan(0);
   if (cap === "") {
     const inertProbes = new Set(runtime === "codex" ? ["exec", "wait"] : []);
-    expect(calls.filter((call) => !inertProbes.has(call.name))).toEqual([]);
-    expect(results.filter((result) => !inertProbes.has(result.toolName))).toEqual([]);
-    expect(JSON.stringify(results)).not.toContain(marker);
-    expect(JSON.stringify(assistants)).not.toContain(marker);
+    const unexpectedCalls = calls.filter((call) => !inertProbes.has(call.name));
+    const unexpectedResults = results.filter((result) => !inertProbes.has(result.toolName));
+    const resultMarker = JSON.stringify(results).includes(marker);
+    const assistantMarker = JSON.stringify(assistants).includes(marker);
+    if (unexpectedCalls.length || unexpectedResults.length) {
+      const paired = unexpectedResults.filter((result) =>
+        unexpectedCalls.some(
+          (call) =>
+            typeof call.id === "string" &&
+            call.id.length > 0 &&
+            call.id === result.toolCallId &&
+            typeof call.name === "string" &&
+            call.name.length > 0 &&
+            call.name === result.toolName,
+        ),
+      );
+      const successes = paired.filter((result) => Object.is(result.isError, false)).length;
+      const errors = paired.filter((result) => Object.is(result.isError, true)).length;
+      const evidence = {
+        unexpectedCalls: unexpectedCalls.length,
+        nestedCalls: unexpectedCalls.filter(
+          (call) => "parentToolCallId" in call && Boolean(call.parentToolCallId),
+        ).length,
+        unexpectedResults: unexpectedResults.length,
+        pairedResults: paired.length,
+        successes,
+        errors,
+        unknownStatus: paired.length - successes - errors,
+        pairedContentMarker: paired.some((result) =>
+          JSON.stringify(result.content)?.includes(marker),
+        ),
+        resultMarker,
+        assistantMarker,
+      };
+      throw new Error(`Unexpected empty-cap tool history: ${JSON.stringify(evidence)}`);
+    }
+    expect(resultMarker, "marker in tool results").toBe(false);
+    expect(assistantMarker, "marker in assistant history").toBe(false);
     const answers = assistants
       .filter((message) => message.openclawStreamFallback?.source !== "segment")
       .map((message) => extractAssistantPhaseText(message)?.trim())
       .filter(Boolean);
-    expect(answers).toHaveLength(1);
+    expect(answers.length, "completed answers").toBe(1);
   } else {
+    expect(assistants.length).toBeGreaterThan(0);
     const toolName = cap === "bash" ? "exec" : "read";
     const call = calls.find((entry) => entry.name === toolName);
     expect(call, `${runtime} cap ${cap}: expected ${toolName} call`).toBeDefined();

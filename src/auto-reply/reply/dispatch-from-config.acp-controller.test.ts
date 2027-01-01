@@ -699,6 +699,52 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
     }
   });
 
+  it("holds a paused ACP message until it is resumed and lets a newer one pass", async () => {
+    mockAcpSession(acpKey);
+    const gated = createGatedRuntime();
+    acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime: gated.runtime });
+    const inputs = new Map<string, SessionControllerInput>();
+    const send = (text: string) =>
+      dispatchTo(acpKey, text, (input) => {
+        inputs.set(text, input);
+      });
+    const waiting = (text: string) =>
+      vi.waitFor(() => expect(inputs.get(text)?.phase).toBe("waiting"), { timeout: 10_000 });
+    const turns = [send("running")];
+    try {
+      await gated.entered("running", turns[0]!);
+      turns.push(send("paused"));
+      await waiting("paused");
+      const paused = expectDefined(inputs.get("paused"), "paused ACP input");
+      paused.paused = true;
+      turns.push(send("newer"));
+      await waiting("newer");
+      gated.release("running");
+      await turns[0];
+      await vi.waitFor(() => expect(gated.started).toEqual(["running", "newer"]), {
+        timeout: 10_000,
+      });
+      gated.release("newer");
+      await turns[2];
+      await nextEventLoopTurn();
+      expect(gated.started).toEqual(["running", "newer"]);
+      paused.paused = undefined;
+      paused.mailbox.wake();
+      await gated.entered("paused", turns[1]!);
+      expect(gated.started).toEqual(["running", "newer", "paused"]);
+    } finally {
+      for (const text of ["running", "paused", "newer"]) {
+        gated.release(text);
+      }
+      const paused = inputs.get("paused");
+      if (paused) {
+        paused.paused = undefined;
+        paused.mailbox.wake();
+      }
+      await Promise.allSettled(turns);
+    }
+  });
+
   it.each(["agent", "bound"] as const)(
     "serializes channel dispatch behind a %s ACP turn",
     async (first) => {

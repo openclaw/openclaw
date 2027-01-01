@@ -19,7 +19,6 @@ import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.ui.design.ClawPill
 import ai.openclaw.app.ui.design.ClawPlainIconButton
-import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ClawTopBarNavigation
@@ -123,7 +122,9 @@ private fun ProvidersPages(
   val openAccounts = { id: String -> open(ProvidersLocation(ProvidersPage.Accounts, id)) }
   val removeAccount: ((GatewayProviderAccount) -> Unit)? =
     if (isAdmin) {
-      { removed -> open(ProvidersLocation(ProvidersPage.Remove, location.provider, removed.id)) }
+      { removed ->
+        if (viewModel.openProviderSettingsAuth() != null) open(ProvidersLocation(ProvidersPage.Remove, location.provider, removed.id))
+      }
     } else {
       null
     }
@@ -277,7 +278,15 @@ private fun ProviderActionPage(
         gatewayName = gatewayName,
         state = state,
         onCancel = leave,
-        onRemove = { account.profileId?.let { viewModel.openProviderSettingsAuth()?.removeSignIn(opened.id, it) } },
+        onRemove = {
+          val auth = controller
+          val profileId = account.profileId
+          if (auth != null && auth.usable && profileId != null && current?.accounts?.any { it.id == account.id && it.removable } == true) {
+            auth.removeSignIn(opened.id, profileId)
+          } else {
+            leave()
+          }
+        },
         onRetryRead = { viewModel.refreshProviderModels(refresh = true) },
         onDone = {
           viewModel.closeProviderSettingsAuth()
@@ -339,11 +348,9 @@ private fun ProvidersList(
     val method = methods.firstOrNull { it.provider.equals(row.id, ignoreCase = true) }
     val signInAction = canSignIn && row.readiness == ProviderReadiness.SignIn && method != null
     val access = providerAccessText(row, method.takeIf { signInAction })
-    ClawRow(
+    CatalogRow(
       title = row.name,
       detail = if (signInAction) access else nativeString("\$access · \$state", access, row.readiness.label.resolveNativeText()),
-      emphasized = true,
-      detailSpacing = 2.dp,
       leading = { ProviderBrandIcon(row.id, size = 24.dp) },
       trailing =
         if (signInAction) {
@@ -355,18 +362,15 @@ private fun ProvidersList(
     )
   }
   CatalogDivider()
-  ClawRow(
+  CatalogRow(
     title = nativeString("Configured models"),
     detail = if (modelCount == 1) nativeString("1 model on \$gateway", gatewayName) else nativeString("\$count models on \$gateway", modelCount, gatewayName),
     icon = ImageVector.vectorResource(R.drawable.ic_symbol_view_list),
-    emphasized = true,
-    detailSpacing = 2.dp,
     onClick = onOpenModels,
   )
-  ClawRow(
+  CatalogRow(
     title = nativeString("Provider accounts"),
     icon = ImageVector.vectorResource(R.drawable.ic_symbol_login),
-    emphasized = true,
     onClick = onOpenMethods,
   )
 }

@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 import OSLog
 
 private let chatSessionActionsLogger = Logger(
@@ -21,6 +22,7 @@ extension OpenClawChatViewModel {
         let errorDescription = error.localizedDescription
         chatUILogger.error("chat load failed: \(errorDescription, privacy: .public)")
         self.chatLoadFailure = nil
+        self.chatLoadRecovery = nil
         // The Gateway preserves the native domain and code when a pending read loses its socket.
         let native = error as NSError
         if (native.domain == NSPOSIXErrorDomain && native.code == Int(POSIXErrorCode.ECONNRESET.rawValue)) ||
@@ -38,6 +40,39 @@ extension OpenClawChatViewModel {
             : String(localized: "Couldn’t load this chat.")
         self.errorText = text
         self.chatLoadFailure = ChatLoadFailure(errorText: text, error: error, catchingUp: catchingUp)
+        self.recoverChatLoad(after: error)
+    }
+
+    private func recoverChatLoad(after error: any Error) {
+        guard Self.canRecoverChatLoad(after: error) else { return }
+        let session = self.currentSessionSnapshot()
+        let id = UUID()
+        self.chatLoadRecovery = id
+        Task { [weak self, firstDelay = self.chatLoadRecoveryDelay] in
+            var delay = firstDelay
+            while true {
+                try? await Task.sleep(for: delay)
+                guard let self else { return }
+                let connected = await self.transport.hasLiveConnection() != false
+                guard self.chatLoadRecovery == id else { return }
+                guard !self.isTransportDetached, self.isCurrentSession(session) else { break }
+                guard connected, self.outboxRestoreEvidence.isComposerPresentationActive, !self.isLoading,
+                      self.pendingTransportRecoveryID == nil else { continue }
+                if let error = await self.catchUp(session: session), !Self.canRecoverChatLoad(after: error) {
+                    guard self.chatLoadRecovery == id, self.isCurrentSession(session) else { return }
+                    self.reportChatLoadFailure(error, catchingUp: self.hasTranscriptContent)
+                    return
+                }
+                delay = min(delay * 2, firstDelay * 6)
+            }
+            if self?.chatLoadRecovery == id { self?.chatLoadRecovery = nil }
+        }
+    }
+
+    private static func canRecoverChatLoad(after error: any Error) -> Bool {
+        guard let response = error as? GatewayResponseError else { return true }
+        return response.retryable != false && response.details["retryable"]?.boolValue != false &&
+            !["FORBIDDEN", "NOT_FOUND", "INVALID_REQUEST"].contains(response.code)
     }
 
     var hasTranscriptContent: Bool {
@@ -54,22 +89,25 @@ extension OpenClawChatViewModel {
         }
     }
 
-    private func retryCatchUp(session: SessionSnapshot) async {
-        var failure: (any Error)?
+    private func catchUp(session: SessionSnapshot) async -> (any Error)? {
         do {
             _ = try await self.attachActiveSession(startingWith: session.key, requestingOpeningPage: false)
-            guard self.isCurrentSession(session) else { return }
+            guard self.isCurrentSession(session) else { return nil }
             let history = await self.refreshRunStateAfterForeground()
-            failure = history.cancelled ? nil : history.error
+            return history.cancelled ? nil : history.error
         } catch {
-            failure = error is CancellationError ? nil : error
+            return error is CancellationError ? nil : error
         }
-        guard let failure, await self.transport.hasLiveConnection() != false,
+    }
+
+    private func retryCatchUp(session: SessionSnapshot) async {
+        guard let failure = await self.catchUp(session: session), await self.transport.hasLiveConnection() != false,
               self.isCurrentSession(session) else { return }
         self.reportChatLoadFailure(failure, catchingUp: self.hasTranscriptContent)
     }
 
     func settleChatLoadFailure() {
+        if self.liveUpdatesError == nil { self.chatLoadRecovery = nil }
         guard let failure = self.chatLoadFailure else { return }
         guard let error = self.liveUpdatesError else {
             self.dismissChatLoadFailure()
@@ -83,7 +121,7 @@ extension OpenClawChatViewModel {
     func recordLiveUpdates(error: (any Error)?) {
         let wasMissing = self.liveUpdatesError != nil
         self.liveUpdatesError = error
-        if wasMissing, error == nil { self.dismissChatLoadFailure() }
+        if wasMissing, error == nil, self.chatLoadRecovery == nil { self.dismissChatLoadFailure() }
     }
 
     private func dismissChatLoadFailure() {
@@ -1236,7 +1274,7 @@ extension OpenClawChatViewModel {
               let entry = self.currentSessionEntry() ?? fallbackEntry,
               let revision = self.unreadPatchGuard.shouldPatch(
                   key: self.sessionMutationIdentity(for: entry.key, listedKey: entry.key, agentID: entry.agentId),
-                  unread: entry.unread,
+                  unread: entry.isNeverRead ? true : entry.unread,
                   markedUnreadAt: entry.markedUnreadAt)
         else { return }
         let identityKey = self.sessionMutationIdentity(for: entry.key, listedKey: entry.key, agentID: entry.agentId)
