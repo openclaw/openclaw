@@ -592,7 +592,7 @@ type PromptMediaOptions = {
   provider?: boolean;
   supportsNativeAudio?: boolean;
   sendOggVoiceNotes?: boolean;
-  readableNotes?: Set<string>;
+  readableNotes?: Map<string, string>;
   admittedInputs?: readonly UserTranscriptContext[];
   preserveAudioHistory?: boolean;
   supportsNativeVideo?: boolean;
@@ -671,18 +671,25 @@ async function materializeAudioFact(
   return { type: "audio", data: loaded.buffer.toString("base64"), mimeType };
 }
 
-async function voiceNoteUri(fact: MediaFact, options: PromptMediaOptions) {
-  if (options.sandbox || normalizeMimeType(fact.contentType) !== "audio/ogg") {
+function managedVoiceNoteUri(fact: MediaFact, options: PromptMediaOptions) {
+  if (
+    options.sandbox ||
+    fact.unresolvedThisTurn ||
+    normalizeMimeType(fact.contentType) !== "audio/ogg"
+  ) {
     return undefined;
   }
   const uri = [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
+  const id = uri && managedInboundMediaId(uri);
+  return id && uri === `media://inbound/${id}` ? uri : undefined;
+}
+
+async function voiceNoteUri(fact: MediaFact, options: PromptMediaOptions) {
+  const uri = managedVoiceNoteUri(fact, options);
   if (!uri || !fact.path || fact.path === uri || buildInboundMediaUriFromPath(fact.path) === uri) {
     return uri;
   }
-  // Only a verified Gateway staging copy can retain access to the original.
-  if (!fact.workspaceDir || path.dirname(fact.workspaceDir) !== getMediaDir()) {
-    return undefined;
-  }
+  // Verify both workspace and host staging copies against the managed original.
   const { identifyInboundMedia } = await import("../../../media/inbound-media-identity.js");
   const verified = await identifyInboundMedia([fact], options.workspaceDir);
   return verified?.locations[0] ? uri : undefined;
@@ -791,14 +798,23 @@ async function materializePromptMediaMessages(
       }
       const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message) ?? [];
       for (const fact of media) {
-        if (fact.unresolvedThisTurn) {
-          continue;
-        }
-        const uri = await voiceNoteUri(fact, options);
+        // Historical references outlive the per-turn copy. The read tool checks current access.
+        const uri = managedVoiceNoteUri(fact, options);
         if (!uri) {
           continue;
         }
-        options.readableNotes.add(uri);
+        let target = uri;
+        if (options.workspaceOnly) {
+          if (
+            !fact.path ||
+            fact.workspaceDir !== options.workspaceDir ||
+            !(await voiceNoteUri(fact, options))
+          ) {
+            continue;
+          }
+          target = fact.path;
+        }
+        options.readableNotes.set(uri, target);
         const refs = historyNotes.get(index) ?? [];
         refs.push(uri);
         historyNotes.set(index, refs);
@@ -1015,7 +1031,7 @@ export async function materializeProviderContext(
     params.readAudioOwner &&
     params.sendOggVoiceNotes &&
     params.context.tools?.some((tool) => tool.name === "read")
-      ? new Set<string>()
+      ? new Map<string, string>()
       : undefined;
   const messages = await materializePromptMediaMessages(
     params.context.messages as AgentMessage[],

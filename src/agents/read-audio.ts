@@ -30,7 +30,7 @@ const attempts = new WeakMap<
     clips: WeakMap<Marker, StoredClip | null>;
     reservation: Allowance;
     active: boolean;
-    ogg?: ReadonlySet<string>;
+    ogg?: ReadonlyMap<string, string>;
   }
 >();
 const markers = new WeakMap<TextContent, Marker>();
@@ -99,11 +99,17 @@ export function createReadAudioReceiver(
     };
     const marker = { text: block.text, reservation: attempt.reservation, bytes: clip.data.length };
     markers.set(block, marker);
-    attempt.clips.set(marker, { ...clip });
+    const source =
+      clip.mimeType === "audio/ogg"
+        ? Array.from(attempt.ogg ?? []).find(([, target]) => target === clip.path)?.[0]
+        : clip.path;
+    attempt.clips.set(marker, { ...clip, path: source });
     return block;
   };
   return Object.assign(capture, {
-    allowsOgg: (uri: string) => !owner.aborted && attempt.ogg?.has(uri) === true,
+    resolveOgg: (uri: string) => (owner.aborted ? undefined : attempt.ogg?.get(uri)),
+    allowsOgg: (path: string) =>
+      !owner.aborted && Boolean(attempt.ogg && Array.from(attempt.ogg.values()).includes(path)),
     available: () => attempt.active,
     remainingBytes: () => remainingBytes(attempt.reservation),
   });
@@ -115,7 +121,7 @@ export function projectReadAudio(
   budget: { remaining: number },
   inputTransforms?: Parameters<typeof applyPluginTextReplacements>[1],
   preserveHistory?: boolean,
-  ogg?: ReadonlySet<string>,
+  ogg?: ReadonlyMap<string, string>,
 ) {
   const attempt = attempts.get(owner);
   if (!attempt || owner.aborted) {

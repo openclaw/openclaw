@@ -360,6 +360,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
               }
             : {
                 additionalRoots: hostReadRoots,
+                resolveOgg: options.onReadAudio?.resolveOgg,
                 containmentSource: options.applyPatchContainmentSource,
                 allowLinkedWorktrees: !options.strictWorkspaceRoot,
                 resolutionCwd: options.codingRoot,

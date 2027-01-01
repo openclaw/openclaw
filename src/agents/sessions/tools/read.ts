@@ -238,6 +238,7 @@ export interface ReadToolOptions {
     mimeType: "audio/wav" | "audio/mpeg" | "audio/ogg";
     path?: string;
   }) => TextContent) & {
+    resolveOgg?: (uri: string) => string | undefined;
     allowsOgg?: (uri: string) => boolean;
     available?: () => boolean;
     remainingBytes?: () => number;

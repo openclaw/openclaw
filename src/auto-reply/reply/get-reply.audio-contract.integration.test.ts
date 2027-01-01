@@ -53,6 +53,8 @@ beforeAll(() => {
 });
 
 type Options = {
+  replaceCopy?: boolean;
+  stageCase?: "workspace" | "expired" | "control";
   knownAddress?: boolean;
   disableRead?: boolean;
   relisten?: boolean;
@@ -179,6 +181,7 @@ async function requestsFor(options: Options): Promise<string[]> {
             },
           },
           tools: {
+            fs: { workspaceOnly: options.stageCase === "workspace" },
             ...(options.relisten
               ? { profile: "minimal" as const, alsoAllow: ["read"] }
               : { deny: ["*"] }),
@@ -252,12 +255,67 @@ async function requestsFor(options: Options): Promise<string[]> {
           await send(text, String(index), early[index] ?? []);
           await vi.waitFor(() => expect(requests.length).toBeGreaterThan(index), 30_000);
           expect(await waitForSessionRunIdle("agent:main:telegram:123", 30_000)).toBe(true);
+          if (index === 0 && options.stageCase) {
+            const root =
+              options.stageCase === "workspace" ? state.workspaceDir : path.dirname(inbound);
+            const dirs = async (dir: string, prefix: string) =>
+              (await fs.readdir(dir, { withFileTypes: true }))
+                .filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix))
+                .map((entry) => entry.name);
+            const roots =
+              options.stageCase === "workspace" ? [""] : await dirs(root, "turn-input-");
+            const copies: string[] = [];
+            for (const name of roots) {
+              const inboundDir = path.join(name, "media", "inbound");
+              for (const stage of await dirs(path.join(root, inboundDir), "openclaw-staged-")) {
+                const rel = path.join(inboundDir, stage);
+                for (const entry of await fs.readdir(path.join(root, rel), {
+                  withFileTypes: true,
+                })) {
+                  if (entry.isFile() && entry.name.endsWith(".ogg")) {
+                    copies.push(path.join(rel, entry.name));
+                  }
+                }
+              }
+            }
+            expect(copies).toHaveLength(1);
+            const copy = path.join(root, copies[0]!);
+            expect(await fs.readFile(copy)).toEqual(voiceNote);
+            if (options.replaceCopy) {
+              await fs.writeFile(copy, Buffer.concat([voiceNote, Buffer.from("changed")]));
+            }
+            if (options.stageCase === "expired") {
+              await fs.rename(copy, copy + ".expired");
+            }
+            expect(await fs.readFile(file)).toEqual(voiceNote);
+          }
         }
         if (
           options.relisten &&
           (options.knownAddress || requests[2]?.includes("media://inbound/note.ogg"))
         ) {
           await vi.waitFor(() => expect(requests.length).toBeGreaterThanOrEqual(4), 30_000);
+        }
+        if (options.stageCase === "workspace" && !options.replaceCopy) {
+          const systemPaths = (request: string) => {
+            const body = JSON.parse(request.split("\n").slice(1).join("\n"));
+            const paths: string[] = [];
+            body.input = body.input.filter((item: { role?: string }) => {
+              if (item.role !== "system") {
+                return true;
+              }
+              for (const suffix of JSON.stringify(item).split(state.workspaceDir).slice(1)) {
+                paths.push(suffix.split(/[\s"'`\\]/u, 1)[0] ?? "");
+              }
+              return false;
+            });
+            expect(JSON.stringify(body)).not.toContain(state.workspaceDir);
+            expect(request).not.toContain("openclaw-staged-");
+            return paths.toSorted();
+          };
+          expect(systemPaths(requests[3]!)).toEqual(systemPaths(requests[2]!));
+          expect(requests[3]).toContain("Recording from tool result");
+          expect(requests[3]).toContain("media://inbound/note.ogg");
         }
         return requests;
       } finally {
@@ -469,6 +527,36 @@ it
     if (mode === "no-transcript") {
       expect(read(last)).toBe(0);
     }
+  },
+  120000,
+);
+it.skipIf(!ffmpeg).each(["workspace", "expired", "control"] as const)(
+  "staging contract %s",
+  async (stageCase) => {
+    const requests = await requestsFor({
+      ogg: true,
+      stageCase,
+      relisten: true,
+      turns: ["Listen to this.", "Repeat the conclusion.", "Listen again for background noise."],
+    });
+
+    expect(requests.map(heard)).toEqual([1, 0, 0, 1]);
+  },
+  120000,
+);
+it.skipIf(!ffmpeg)(
+  "refuses replaced workspace recording",
+  async () => {
+    const requests = await requestsFor({
+      ogg: true,
+      stageCase: "workspace",
+      replaceCopy: true,
+      knownAddress: true,
+      relisten: true,
+      turns: ["Listen to this.", "Repeat the conclusion.", "Listen again."],
+    });
+    expect(requests[3]).toContain("function_call_output");
+    expect(requests[3]).not.toContain("data:audio/ogg;base64,");
   },
   120000,
 );
