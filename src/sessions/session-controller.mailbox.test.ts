@@ -53,6 +53,7 @@ import {
   claimSessionControllerTask,
   tryClaimSessionControllerTask,
   wakeSessionControllerMailboxes,
+  reorderSessionControllerInputs,
 } from "./session-controller.mailbox.js";
 import { createReplyOperation } from "./session-controller.operation.js";
 import {
@@ -160,6 +161,45 @@ function revocableAuthority(message: string, beforeThrow?: () => void) {
 }
 
 describe("controller mailbox scheduling", () => {
+  it("publishes changed waiting order for observing clients", () => {
+    const target = captureSessionTarget({
+      storeScope: "store",
+      sessionKey: key,
+      agentId: "mailbox",
+      incarnation: "queue-order",
+    });
+    const first = reserveSource({ target, protocolRunId: "first" });
+    reserveSource({ target, protocolRunId: "second" });
+    const changes: unknown[] = [];
+    const stop = onSessionLifecycleEvent((event) => {
+      if (event.sessionKey === key && event.reason === "agent.input.queue-status") {
+        changes.push(event);
+      }
+    });
+    try {
+      reorderSessionControllerInputs(target, ["first", "second"]);
+      expect(changes).toEqual([]);
+      reorderSessionControllerInputs(target, ["second", "first"]);
+      expect(first.mailbox.entries.map((input) => input.protocolRunId)).toEqual([
+        "second",
+        "first",
+      ]);
+      expect(changes).toEqual([
+        {
+          sessionKey: key,
+          agentId: "mailbox",
+          reason: "agent.input.queue-status",
+          scope: "runtime",
+        },
+      ]);
+      reorderSessionControllerInputs(target, ["second", "first"]);
+      reorderSessionControllerInputs(target, []);
+      expect(changes).toHaveLength(1);
+    } finally {
+      stop();
+    }
+  });
+
   it("publishes runnable turns through settlement, not unbound injections", async () => {
     const run = source("steer");
     const target = captureSessionTarget({

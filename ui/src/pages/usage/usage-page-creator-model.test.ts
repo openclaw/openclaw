@@ -794,6 +794,82 @@ it("shows the selected empty message outside hidden analytics", async () => {
   expect(page.querySelector(selector)?.textContent).toContain("Atlas · cloud");
 });
 
+it("shows only the selected model’s provider shares from the comparison, not whole sessions", async () => {
+  const { page, actions, reads } = await fixture([
+    session("Avery", [
+      ["cloud", 90, "Atlas"],
+      ["local", 10, "Nova"],
+    ]),
+    session("Jordan", [
+      ["cloud", 60, "Nova"],
+      ["local", 5, "Nova"],
+    ]),
+  ]);
+  const shares = () => texts(page.element, ".usage-creators li");
+  expect(shares()).toEqual([]);
+  await pick(page.element, "Nova, All providers");
+  actions.success();
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["65", "10"]));
+  expect(shares()).toEqual(["cloud 60 · 80%", "local 15 · 20%"]);
+  expect(reads).toHaveLength(2);
+  await pick(page.element, "Nova, cloud");
+  actions.success();
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["60"]));
+  expect(shares()).toEqual([]);
+});
+
+it("keeps small provider contributions visible at both rounding boundaries", async () => {
+  const { page, actions } = await fixture([
+    session("Avery", [
+      ["cloud", 999_900, "Atlas"],
+      ["local", 100, "Atlas"],
+    ]),
+  ]);
+  await pick(page.element, "Atlas, All providers");
+  actions.success();
+  await waitForSolid(() => expect(cells(page.element)).toHaveLength(1));
+  expect(texts(page.element, ".usage-creators li b")).toEqual([
+    expect.stringMatching(/ · >99[.]9%$/),
+    expect.stringMatching(/ · <0[.]1%$/),
+  ]);
+});
+
+it("scopes provider shares to selected days and hides a split with missing attribution", async () => {
+  const row = session("Avery", [
+    ["cloud", 90, "Atlas"],
+    ["local", 10, "Atlas"],
+  ]);
+  row.usage!.dailyModelUsage = [
+    { date: "2026-05-01", model: "Atlas", provider: "cloud", tokens: 10, count: 1, cost: 0 },
+    { date: "2026-05-01", model: "Atlas", provider: "local", tokens: 10, count: 1, cost: 0 },
+    { date: "2026-05-02", model: "Atlas", provider: "cloud", tokens: 80, count: 1, cost: 0 },
+  ];
+  row.usage!.activityDates = ["2026-05-01", "2026-05-02"];
+  const { page, actions } = await fixture([row]);
+  await pick(page.element, "Atlas, All providers");
+  actions.success();
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["100"]));
+  actions.day();
+  actions.accepted();
+  await waitForSolid(() => expect(page.usageLoading).toBe(false));
+  actions.success();
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["20"]));
+  expect(texts(page.element, ".usage-creators li")).toEqual(["cloud 10 · 50%", "local 10 · 50%"]);
+  row.usage!.dailyModelUsage.push({
+    date: "2026-05-01",
+    model: "Atlas",
+    tokens: 5,
+    count: 1,
+    cost: 0,
+  });
+  actions.refresh();
+  actions.accepted();
+  await waitForSolid(() => expect(page.usageLoading).toBe(false));
+  actions.success();
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["25"]));
+  expect(texts(page.element, ".usage-creators li")).toEqual([]);
+});
+
 it("keeps a healthy solo picker without a duplicate ranking or error", async () => {
   const { page, actions, comparisons } = await fixture([one]);
   expect(visible(page.querySelector(selector))).toBe(true);

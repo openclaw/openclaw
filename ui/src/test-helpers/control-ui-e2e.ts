@@ -1101,7 +1101,13 @@ function installControlUiMockGateway(
     if (!isRecord(params) || params.pauseQueued !== true || typeof params.key !== "string") {
       return;
     }
-    const { key } = sessions.read(params.key);
+    const { key, activeRunIds } = sessions.read(params.key);
+    if (
+      typeof params.runId === "string" &&
+      !(Array.isArray(activeRunIds) && activeRunIds.includes(params.runId))
+    ) {
+      return;
+    }
     for (const waiting of waitingChatInputs) {
       if (waiting.sessionKey === key) {
         waiting.paused = true;
@@ -1134,7 +1140,10 @@ function installControlUiMockGateway(
       return { ok: true, aborted: true, runIds: [] };
     }
     const key = typeof params.key === "string" ? sessions.read(params.key).key : undefined;
-    if (method === "sessions.abort" && params.pauseQueued === true && isRecord(response)) {
+    if (method === "sessions.abort" && key && params.pauseQueued === true && isRecord(response)) {
+      if (waitingChatInputs.some((waiting) => waiting.runId === params.runId)) {
+        return { ...response, status: "no-active-run", abortedRunId: null, queuePaused: false };
+      }
       return {
         ...response,
         queuePaused: waitingChatInputs.some(

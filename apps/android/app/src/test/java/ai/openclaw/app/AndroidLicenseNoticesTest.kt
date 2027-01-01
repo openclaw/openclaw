@@ -63,6 +63,7 @@ class AndroidLicenseNoticesTest {
         "Lucide",
         "Manrope",
         "Markdown",
+        "Material Symbols",
         "nibor autolink",
         "OkHttp and Okio",
         "Pele",
