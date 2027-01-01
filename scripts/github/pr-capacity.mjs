@@ -246,12 +246,29 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
       status = "reconcile";
     }
   }
+  const assignmentChanged =
+    status === "restrict" &&
+    candidate.timeline.some((event) => {
+      if (!["assigned", "unassigned"].includes(event.event)) {
+        return false;
+      }
+      const at = time(event.created_at);
+      return (
+        !at ||
+        at > episode.at ||
+        (at === episode.at && (!Number.isSafeInteger(event.id) || event.id >= episode.eventId))
+      );
+    });
+  if (assignmentChanged) {
+    status = "reconcile";
+  }
   return {
     status,
     ...(status === "reconcile"
       ? {
-          reason:
-            "Original opening capacity could not be proven over the limit; the PR stays open and counted for reconciliation. No admission or exemption was granted.",
+          reason: assignmentChanged
+            ? "Assignment history may have protected this opening; the PR stays open and counted for reconciliation."
+            : "Original opening capacity could not be proven over the limit; the PR stays open and counted for reconciliation. No admission or exemption was granted.",
         }
       : {}),
     open: snapshots.length,

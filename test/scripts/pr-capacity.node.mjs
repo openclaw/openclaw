@@ -1624,6 +1624,53 @@ describe("protected contributor capacity", () => {
       assert.ok(!target.pr.labels.some((item) => item.name === label));
     });
   }
+  it("preserves a reopened maintainer-assignment hold after unassignment without exempting a new episode", async () => {
+    const h = harness(inventory(21), 21, "reopened");
+    const target = h.state.get(21);
+    const maintainer = { id: 456, login: "area-maintainer", type: "User" };
+    const permissions = h.github.rest.repos.getCollaboratorPermissionLevel;
+    h.github.rest.repos.getCollaboratorPermissionLevel = async (params) =>
+      params.username === maintainer.login
+        ? { data: { permission: "write", user: maintainer } }
+        : permissions(params);
+    target.pr.assignees = [maintainer];
+    target.pr.updated_at = "2026-12-21T00:00:00Z";
+    target.timeline.push(
+      {
+        id: 900,
+        event: "assigned",
+        created_at: "2026-12-20T00:00:00Z",
+        actor: maintainer,
+        assignee: maintainer,
+      },
+      { id: 901, event: "reopened", created_at: target.pr.updated_at, actor: author },
+    );
+    h.context.payload.pull_request = structuredClone(target.pr);
+    await h.run();
+    assert.equal(h.writes.length, 0);
+    target.pr.assignees = [];
+    target.timeline.push({
+      id: 902,
+      event: "unassigned",
+      created_at: "2026-12-22T00:00:00Z",
+      actor: maintainer,
+      assignee: maintainer,
+    });
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    assert.equal(h.writes.length, 0);
+    assert.ok(h.messages.some((message) => /assignment/i.test(message)));
+    target.pr.updated_at = "2026-12-23T00:00:00Z";
+    target.timeline.push({
+      id: 903,
+      event: "reopened",
+      created_at: target.pr.updated_at,
+      actor: author,
+    });
+    h.context.payload.pull_request = structuredClone(target.pr);
+    await h.run();
+    assert.deepEqual(closed(h), [21]);
+  });
   it("ignores an old opened event after a reopen and evaluates the actual reopening", async () => {
     const h = harness(inventory(21), 1);
     h.state.get(1).timeline.push({
@@ -2274,6 +2321,24 @@ describe("protected contributor capacity", () => {
     });
   }
 
+  it("uses selected merge results instead of obsolete head status on a non-default base", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
+    s.pr.base.ref = "release";
+    s.workflowRuns[0].pull_requests[0].base.ref = "release";
+    s.issueEvents.push({ id: 900, event: "base_ref_changed", created_at: "2026-12-19T00:00:00Z" });
+    s.statuses[0].created_at = "2026-12-18T00:00:00Z";
+    s.mergeResults.runs.push(workflowCheck(s, { name: "openclaw/ci-gate", merge: true }));
+    assert.equal((await h.read()).status, "admit");
+    s.mergeResults.runs[0].conclusion = "failure";
+    assert.equal((await h.read()).protected, 0);
+    s.mergeResults.runs[0].conclusion = "success";
+    s.pr.base.ref = "main";
+    s.workflowRuns.forEach((run) => {
+      run.pull_requests[0].base.ref = "main";
+    });
+    assert.equal((await h.read()).status, "reconcile");
+  });
   it("requires merge statuses as well as checks, and ignores unrelated merge failures", async () => {
     const h = harness(inventory(21, 1));
     const s = h.state.get(1);
@@ -2287,6 +2352,16 @@ describe("protected contributor capacity", () => {
     s.mergeResults.statuses.push({ ...structuredClone(s.statuses[0]), id: 902, state: "pending" });
     assert.equal((await h.read()).status, "restrict");
     s.mergeResults.statuses[0].state = "success";
+    assert.equal((await h.read()).status, "admit");
+    const newer = {
+      ...s.mergeResults.statuses[0],
+      id: 903,
+      context: "OpenClaw/CI-Gate",
+      state: "failure",
+    };
+    s.mergeResults.statuses.push(newer);
+    assert.equal((await h.read()).protected, 0);
+    newer.state = "success";
     assert.equal((await h.read()).status, "admit");
     s.mergeResults.runs.splice(0, 1);
     assert.equal((await h.read()).status, "admit");
@@ -3057,6 +3132,12 @@ describe("protected contributor capacity", () => {
     status.state = "pending";
     assert.equal((await h.read()).status, "restrict");
     status.state = "success";
+    const newer = { ...status, id: status.id + 1, context: "OPENCLAW/CI-GATE", state: "pending" };
+    h.state.get(1).statuses.push(newer);
+    assert.equal((await h.read()).protected, 0);
+    newer.state = "success";
+    assert.equal((await h.read()).status, "admit");
+    h.state.get(1).statuses = [status];
     status.description = "PR #999: passed";
     assert.equal((await h.read()).status, "reconcile");
     h.state.get(1).statuses = [];
