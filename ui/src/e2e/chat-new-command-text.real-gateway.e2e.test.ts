@@ -173,7 +173,7 @@ async function holdOutboxPayloads(page: Page) {
     const database = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open("openclaw-control-ui");
       request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
+      request.onerror = () => reject(request.error ?? new Error("IndexedDB open failed"));
     });
     let held = true;
     const transaction = database.transaction("outboxPayloads", "readwrite");
@@ -452,12 +452,13 @@ suite.define(() => {
               await composer.fill(creationLaterDraft);
               if (scenario === "storage") {
                 await page.evaluate(() => {
-                  const native = Storage.prototype.setItem;
+                  const writeLocal = localStorage.setItem.bind(localStorage);
+                  const writeSession = sessionStorage.setItem.bind(sessionStorage);
                   Storage.prototype.setItem = function (key: string, value: string) {
                     if (key.startsWith("openclaw.control.chatComposer.v4:")) {
                       throw new DOMException("Synthetic queue quota", "QuotaExceededError");
                     }
-                    return native.call(this, key, value);
+                    return (this === localStorage ? writeLocal : writeSession)(key, value);
                   };
                 });
               }
