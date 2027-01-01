@@ -105,7 +105,7 @@ extensions/codex/src/session-catalog-adoption.ts	2
 extensions/codex/src/session-catalog-control.ts	1
 extensions/codex/src/session-catalog-node-adoption.ts	2
 extensions/copilot/harness.ts	17
-extensions/copilot/src/attempt-transcript-journal.ts	2
+extensions/copilot/src/attempt-transcript-journal.ts	1
 extensions/crabbox/src/crabbox-worker-desktop-windows.ts	4
 extensions/crabbox/src/crabbox-worker-lifetime.ts	1
 extensions/crabbox/src/crabbox-worker-node-process.ts	4
@@ -276,7 +276,7 @@ src/agents/cli-runner.ts	1
 src/agents/cli-runner/cli-live-session-registry.ts	2
 src/agents/cli-runner/cli-run-recovery.ts	2
 src/agents/cli-runner/cli-run-settlement.ts	4
-src/agents/cli-runner/cli-run-transcript.ts	29
+src/agents/cli-runner/cli-run-transcript.ts	2
 src/agents/cli-runner/execute-plugin.ts	3
 src/agents/cli-runner/execute.ts	3
 src/agents/cli-runner/history-boundary.ts	6
@@ -764,7 +764,7 @@ src/gateway/github-publication-shared-read.kernel.ts	10
 src/gateway/github-publication-shared-read.ts	10
 src/gateway/github-publication-store.worker.ts	4
 src/gateway/github-publication-task-workspace.ts	1
-src/gateway/github-publication-transcript.ts	6
+src/gateway/github-publication-transcript.ts	4
 src/gateway/github-publication-worktree-owner.ts	3
 src/gateway/github-publication.ts	2
 src/gateway/github-repository-publication-workspace.ts	1

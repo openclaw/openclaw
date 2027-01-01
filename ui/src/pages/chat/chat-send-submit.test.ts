@@ -225,7 +225,9 @@ describe("structured Goal admission", () => {
         "chat.send": { status: "started", runId: "queued-run" },
       },
     });
+    host.connected = false;
     await handleSendChat(host, "older queued input", { followUpMode: "queue" });
+    host.connected = true;
     host.chatRunId = null;
 
     await handleSendChat(host, undefined, { intent });
@@ -290,8 +292,14 @@ describe("structured Goal admission", () => {
 
     await handleSendChat(host, undefined, { intent, followUpMode: "queue" }, new Event("click"));
 
-    expectRequestCounts(host.request, { "chat.send": 1, "chat.abort": 0 });
-    const request = findChatSendPayload(host);
+    expectRequestCounts(host.request, { "chat.send": 2, "chat.abort": 0 });
+    const [followUp, request] = host.request.mock.calls
+      .filter(([method]) => method === "chat.send")
+      .map(([, params]) => params);
+    expect(followUp).toMatchObject({
+      message: "Keep this follow-up queued",
+      queueMode: "followup",
+    });
     expect(request).toMatchObject({
       message: "Verify the release checklist",
       sessionId: "incarnation-a",
@@ -299,9 +307,6 @@ describe("structured Goal admission", () => {
     });
     expect(request).not.toHaveProperty("queueMode");
     expect(host.chatMessage).toBe("");
-    expect(host.chatQueue).toContainEqual(
-      expect.objectContaining({ text: "Keep this follow-up queued", sendAttempts: 0 }),
-    );
   });
 
   it("sends a Goal when a reply starts during attachment preparation", async () => {

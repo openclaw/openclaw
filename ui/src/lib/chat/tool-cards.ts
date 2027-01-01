@@ -219,6 +219,9 @@ export function resolveSessionSendState(card: ToolCard, outcome: ToolCardOutcome
   ) {
     return result.status === "timeout" ? "replyTimedOut" : "queued";
   }
+  if (outcome === "failed" && result.notSent === true) {
+    return "failed";
+  }
   if (outcome !== "succeeded" && outcome !== "unknown") {
     return outcome === "running" ? "sending" : "send";
   }
@@ -255,6 +258,7 @@ export function readSentSessionMessage(card: ToolCard) {
         text,
         state,
         runId: readNonBlankString(result.runId),
+        error: state === "failed" ? readNonBlankString(result.error) : undefined,
         recipient: { sessionKey, ...(label ? { label } : {}) },
         hasReply: Boolean(readNonBlankString(result.reply)),
       }

@@ -415,7 +415,7 @@ public final class OpenClawChatViewModel {
     /// True while the visible transcript came from the offline cache and no
     /// live history response has replaced it yet (possibly stale).
     public internal(set) var isShowingCachedTranscript = false
-    @ObservationIgnored var displayedRecentPage: OpenClawChatRecentPage?
+    @ObservationIgnored var displayedRecentPage: (page: OpenClawChatRecentPage, messageIDs: Set<UUID>)?
     @ObservationIgnored var recentPageDenied = false
     @ObservationIgnored public var recentPageForSelection: (@MainActor (String) -> OpenClawChatRecentPage?)?
     @ObservationIgnored public var confirmedRecentPage: (@MainActor (String) async -> OpenClawChatRecentPage?)?
@@ -894,10 +894,9 @@ public final class OpenClawChatViewModel {
         self.diagnosticsLog = diagnosticsLog
         self.attachmentOwnerIsActive = attachmentOwnerIsActive
 
-        let transport = self.transport
-        self.eventTask = Task { [weak self, transport] in
-            let stream = transport.events()
-            for await evt in stream {
+        let events = self.transport.events()
+        self.eventTask = Task { [weak self] in
+            for await evt in events {
                 guard !Task.isCancelled else { return }
                 self?.handleTransportEvent(evt)
             }
@@ -1589,7 +1588,7 @@ extension OpenClawChatViewModel {
         newChat: (draft: NewChatDraft, composer: NewChatComposer?)? = nil,
         agentID: String? = nil,
         cachedMessages: [OpenClawChatMessage]? = nil,
-        recentPage: OpenClawChatRecentPage? = nil)
+        recentPage: (page: OpenClawChatRecentPage, messageIDs: Set<UUID>)? = nil)
     {
         let next = sessionKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !next.isEmpty else { return }
@@ -1645,12 +1644,13 @@ extension OpenClawChatViewModel {
                     sessionKey: next, agentID: cacheAgentID, recentPage: candidate)
                 await MainActor.run { [weak self] in
                     guard !Task.isCancelled, let self, self.isCurrentSession(source) else { return }
-                    let current = selection.page == nil || self.recentPageForSelection?(next) == selection.page
+                    let recent = selection.page == nil || self.recentPageForSelection?(next) != selection.page
+                        ? [] : selection.recent
                     self.applySessionSwitch(
                         to: next,
                         intent: .externalSync,
-                        cachedMessages: current ? selection.messages : [],
-                        recentPage: current ? selection.page : nil)
+                        cachedMessages: selection.saved + recent,
+                        recentPage: selection.page.map { ($0, Set(recent.map(\.id))) })
                 }
             }
             self.pendingCachedSelection = (next, task)

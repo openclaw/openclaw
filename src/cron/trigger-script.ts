@@ -47,6 +47,7 @@ import { readRuntimeConfig, selectLiveRuntimeConfig } from "../config/runtime-sn
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
+import { getCronExecutionTrace } from "../infra/diagnostic-trace-propagation.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { logWarn } from "../logger.js";
@@ -627,7 +628,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         registerHeadlessToolSearchCatalog({
           catalogRef,
           tools,
-          hookContext: { ...runtime.context, runId },
+          hookContext: { ...runtime.context, runId, trace: getCronExecutionTrace(job.id) },
         });
         const remainingWallClockMs = Math.ceil(evaluationScope.deadline - performance.now());
         if (remainingWallClockMs <= 0) {
