@@ -242,6 +242,24 @@ it("validates selector-only chat routes against their complete ancestry scope", 
   }
 });
 
+const astraHostSources = [
+  [
+    "OPENAI",
+    "extensions/openai/model-profiles/openai.yml",
+    { selector: { classId: "openclaw:openai" } },
+  ],
+  [
+    "OPENAI_GPT6_ASTRA",
+    "extensions/openai/model-profiles/gpt-6-astra.yml",
+    { selector: { classId: "openclaw:openai-gpt-6-astra" } },
+  ],
+  [
+    "OPENAI_GPT6_SOL",
+    "extensions/openai/model-profiles/gpt-6-sol.yml",
+    { selector: { classId: "openclaw:openai-gpt-6-sol" } },
+  ],
+] as const satisfies readonly ProfileSource[];
+
 const anthropicConfigProfile = [
   "ANTHROPIC_API_KEY",
   "extensions/anthropic/model-profiles/api-key-cache.yml",
@@ -253,7 +271,10 @@ const anthropicCatalogProfile = [
   { consumer: "anthropic-modern-catalog" },
 ] as const satisfies ProfileSource;
 
-it("projects inherited Anthropic request and catalog defaults for pre-selection consumers", async () => {
+it("projects inherited Anthropic request and catalog defaults in the full host compiler", async () => {
+  files.delete(new URL(baseSource, root).href);
+  const options = { compileHostRegistry: true };
+  const baseline = await generateModelProfileModules(astraHostSources, options);
   const parentPath = "extensions/anthropic/model-profiles/shared-fixture.yml";
   const sharedDefaults = {
     cache: { retention: "none" },
@@ -297,14 +318,23 @@ it("projects inherited Anthropic request and catalog defaults for pre-selection 
     },
   });
 
-  const outputs = await generateModelProfileModules([
+  const sources = [
+    ...astraHostSources,
     ["ANTHROPIC_SHARED", parentPath],
     anthropicConfigProfile,
     anthropicCatalogProfile,
+  ] as const satisfies readonly ProfileSource[];
+  const outputs = await generateModelProfileModules(sources, options);
+  expect([...outputs.keys()].filter((path) => !baseline.has(path)).toSorted()).toEqual([
+    "extensions/anthropic/model-profiles/api-key-cache.generated.ts",
+    "extensions/anthropic/model-profiles/modern-output-limit.generated.ts",
   ]);
-  for (const [recipe, profileName, maxOutputTokens] of [
-    [anthropicConfigProfile, "anthropic-config", 32_000],
-    [anthropicCatalogProfile, "anthropic-catalog", 48_000],
+  for (const [path, content] of baseline) {
+    expect(outputs.get(path), path).toBe(content);
+  }
+  for (const [recipe, maxOutputTokens] of [
+    [anthropicConfigProfile, 32_000],
+    [anthropicCatalogProfile, 48_000],
   ] as const) {
     const target = recipe[1].replace(/\.yml$/u, ".generated.ts");
     const { code } = await transform(expectDefined(outputs.get(target), target), {
@@ -319,10 +349,98 @@ it("projects inherited Anthropic request and catalog defaults for pre-selection 
         generation: { maxOutputTokens },
       },
     });
-    expect(outputs.has("src/agents/model-profiles/" + profileName + ".generated.ts")).toBe(false);
   }
-  expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
-    "export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [] as const;",
+
+  const selectablePath = "extensions/anthropic/model-profiles/selectable-fixture.yml";
+  const selectableClass = "openclaw:anthropic-selectable-fixture";
+  put(selectablePath, {
+    ...leaf("anthropic-selectable", selectableClass, { reasoning: { level: "medium" } }),
+    extends: "openclaw/anthropic-shared",
+    appliesTo: { providers: ["anthropic"], tasks: ["chat"], classes: [selectableClass] },
+  });
+  await expect(
+    generateModelProfileModules(
+      [
+        ...sources,
+        ["ANTHROPIC_SELECTABLE", selectablePath, { selector: { classId: selectableClass } }],
+      ],
+      options,
+    ),
+  ).rejects.toThrow("Anthropic pre-selection ancestry is private to bootstrap consumers");
+
+  const foreignParent = "extensions/synthetic/model-profiles/shared-fixture.yml";
+  put(
+    foreignParent,
+    JSON.parse(expectDefined(files.get(new URL(parentPath, root).href), parentPath)),
+  );
+  await expect(
+    generateModelProfileModules(
+      [
+        ...astraHostSources,
+        ["ANTHROPIC_SHARED", foreignParent],
+        anthropicConfigProfile,
+        anthropicCatalogProfile,
+      ],
+      options,
+    ),
+  ).rejects.toThrow("Anthropic pre-selection ancestor must belong to the Anthropic plugin");
+});
+
+it("checks Anthropic ownership before retaining a bound parent in the host registry", async () => {
+  files.delete(new URL(baseSource, root).href);
+  put(manifestSource, { id: "synthetic", providers: ["anthropic"] });
+  const classId = "openclaw:anthropic-api-key-config";
+  const parent = leaf("anthropic-bound", classId, { cache: { retention: "none" } });
+  parent.appliesTo.providers = ["anthropic"];
+  const ownedParent = "extensions/anthropic/model-profiles/bound-fixture.yml";
+  put(ownedParent, parent);
+  put(cacheSource, parent);
+  put(anthropicConfigProfile[1], {
+    ...parent,
+    metadata: { ...parent.metadata, name: "anthropic-config" },
+    extends: "openclaw/anthropic-bound",
+    spec: {},
+  });
+  const generate = (source: string) =>
+    generateModelProfileModules(
+      [
+        ...astraHostSources,
+        ["ANTHROPIC_BOUND", source, { provider: "anthropic", classId, fallback: "cacheRetention" }],
+        anthropicConfigProfile,
+      ],
+      { compileHostRegistry: true },
+    );
+
+  const outputs = await generate(ownedParent);
+  expect(outputs.get("extensions/anthropic/model-profiles/api-key-cache.generated.ts")).toContain(
+    'retention: "none"',
+  );
+  expect(outputs.get("src/agents/model-profiles/public-ids.generated.ts")).toContain(
+    "openclaw/anthropic-bound",
+  );
+  await expect(generate(cacheSource)).rejects.toThrow(
+    "Anthropic pre-selection ancestor must belong to the Anthropic plugin: openclaw/anthropic-bound",
+  );
+});
+
+it("checks Anthropic ownership before skipping standalone host ancestors", async () => {
+  files.delete(new URL(baseSource, root).href);
+  const config = leaf("anthropic-config", "openclaw:anthropic-api-key-config", {
+    cache: { retention: "short" },
+  });
+  config.appliesTo.providers = ["anthropic"];
+  put(anthropicConfigProfile[1], { ...config, extends: "openclaw/gpt-5" });
+  await expect(
+    generateModelProfileModules(
+      [
+        ...astraHostSources,
+        ["GPT5", "src/agents/model-profiles/gpt-5.yml"],
+        anthropicConfigProfile,
+      ],
+      { compileHostRegistry: true },
+    ),
+  ).rejects.toThrow(
+    "Anthropic pre-selection ancestor must belong to the Anthropic plugin: openclaw/gpt-5",
   );
 });
 
@@ -784,21 +902,9 @@ it.each([
 });
 
 describe("the emitted Astra binding", () => {
-  const astraClass = "openclaw:openai-gpt-6-astra";
-  const family = "extensions/openai/model-profiles/openai.yml";
-  const inventory = [
-    ["OPENAI", family, { selector: { classId: "openclaw:openai" } }],
-    [
-      "OPENAI_GPT6_ASTRA",
-      "extensions/openai/model-profiles/gpt-6-astra.yml",
-      { selector: { classId: astraClass } },
-    ],
-    [
-      "OPENAI_GPT6_SOL",
-      "extensions/openai/model-profiles/gpt-6-sol.yml",
-      { selector: { classId: "openclaw:openai-gpt-6-sol" } },
-    ],
-  ] as const satisfies readonly ProfileSource[];
+  const inventory = astraHostSources;
+  const family = inventory[0][1];
+  const astraClass = inventory[1][2].selector.classId;
   const host = { compileHostRegistry: true };
   const sharedFamily = parseAgentProfileV2Yaml(readFileSync(new URL(family, root), "utf8"));
 
