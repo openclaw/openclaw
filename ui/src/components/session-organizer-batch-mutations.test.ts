@@ -254,8 +254,11 @@ describe("patchSessionRows", () => {
       unread: true,
       sharingRole: "member" as const,
     });
-    const parent = withHiddenRun(mine);
-    parent.subagentSummary!.unreadHiddenRuns = [mine, theirs];
+    const withMine = withHiddenRun(mine);
+    const parent = {
+      ...withMine,
+      subagentSummary: { ...withMine.subagentSummary!, unreadHiddenRuns: [mine, theirs] },
+    };
     const h = createHarness({ scopes: ["operator.sessions.write"] });
     await h.action({ kind: "toggle-unread" }, [parent], true);
     expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
