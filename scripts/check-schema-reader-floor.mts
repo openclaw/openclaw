@@ -24,6 +24,7 @@ import {
   SCHEMA_READER_FLOOR_VERSION_FILE,
 } from "./lib/schema-reader-floor-files.mjs";
 import {
+  LANDING,
   evaluateSchemaReaderFloor,
   type CompatibilityExports,
   type FloorSide,
@@ -368,7 +369,7 @@ export async function checkAgentPortFloorOwners(
       descriptor.writeSqliteMinReader !== writeAgentSqliteMinReader
     ) {
       messages.push(
-        `schema-reader-floor: the agent port descriptor for schema ${version} does not use \`readAgentPortMinReader\` and \`writeAgentSqliteMinReader\` from \`src/infra/database-engine/agent-port-floor.ts\`, so a port could publish the descriptor version as the floor. Reference those two functions. If the change is intended, a maintainer lands this PR by hand.`,
+        `schema-reader-floor: the agent port descriptor for schema ${version} does not use \`readAgentPortMinReader\` and \`writeAgentSqliteMinReader\` from \`src/infra/database-engine/agent-port-floor.ts\`, so a port could publish the descriptor version as the floor. Reference those two functions. ${LANDING}`,
       );
     }
   }

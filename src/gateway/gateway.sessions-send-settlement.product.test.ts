@@ -10,6 +10,7 @@ import {
   resolveToolCardOutcome,
 } from "../../ui/src/lib/chat/tool-cards.js";
 import * as inProcessGateway from "../agents/tools/in-process-gateway.js";
+import { sessionControllerMailboxes } from "../sessions/session-controller.mailbox.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as userTurn from "./agent-turn/agent-run-user-turn.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
@@ -32,6 +33,9 @@ type Scenario =
   | "run-fails"
   | "steer-turn-fails"
   | "steer-turn-yields"
+  | "steer-paused"
+  | "followup-paused"
+  | "restart-paused"
   | "steer-without-sign-in";
 
 it.for<Scenario>([
@@ -42,6 +46,9 @@ it.for<Scenario>([
   "run-fails",
   "steer-turn-fails",
   "steer-turn-yields",
+  "steer-paused",
+  "followup-paused",
+  "restart-paused",
   "steer-without-sign-in",
 ])(
   "shows what happened to a message between two chats: %s",
@@ -50,7 +57,9 @@ it.for<Scenario>([
     withOpenClawTestState(kernelGatewayTestStateOptions(`send-${scenario}`), async () => {
       const withoutSignIn = scenario === "steer-without-sign-in";
       const yields = scenario === "steer-turn-yields";
-      const steer = scenario === "steer-turn-fails" || yields || withoutSignIn;
+      const paused = scenario.endsWith("-paused");
+      const steer = scenario.startsWith("steer-");
+      const receiverBusy = steer || paused;
       const stored = createDeferred();
       const release = createDeferred();
       const busy = createDeferred();
@@ -62,6 +71,7 @@ it.for<Scenario>([
       let sent = false;
       let busyFailed = false;
       let waiting = false;
+      let busyTurns = 0;
       let turnsWithText = 0;
       const fixture = createChatFixture(`send-${scenario}`, {
         configure: (cfg) => ({
@@ -110,6 +120,7 @@ it.for<Scenario>([
             return undefined;
           }
           if (users.includes(busyTask) && !busyFailed) {
+            busyTurns++;
             busy.resolve();
             await failBusy.promise;
             busyFailed = true;
@@ -251,7 +262,7 @@ it.for<Scenario>([
               deliver: false,
               idempotencyKey: randomUUID(),
             });
-          if (steer) {
+          if (receiverBusy) {
             await send(receiver, busyTask);
             await withinTest(busy.promise, signal);
           }
@@ -262,17 +273,60 @@ it.for<Scenario>([
             setTimeout(() => release.resolve(), 2_000);
             await restarting;
           }
-          if (steer) {
-            await vi.waitFor(async () => expect((await card())?.state).toBe("queued"), {
-              timeout: 30_000,
-            });
+          if (receiverBusy) {
+            await vi.waitFor(
+              async () => expect((await card())?.state).toBe(steer ? "queued" : "sent"),
+              { timeout: 30_000 },
+            );
             expect(await copies()).toBe(0);
             if (withoutSignIn) {
               expect(signIn).toHaveBeenCalled();
             }
+            if (scenario === "restart-paused") {
+              await fixture.restart();
+              await vi.waitFor(
+                () => {
+                  expect(busyTurns).toBe(2);
+                  expect(
+                    [...sessionControllerMailboxes()].flatMap(({ entries }) =>
+                      entries.filter((input) => input.phase === "waiting"),
+                    ),
+                  ).toHaveLength(1);
+                },
+                { timeout: 60_000, interval: 250 },
+              );
+            }
+            if (paused) {
+              const stopped = await fixture.client.request("sessions.abort", {
+                key: receiver,
+                pauseQueued: true,
+              });
+              failBusy.resolve();
+              const held = async (when: string) => {
+                await new Promise((resolve) => {
+                  setTimeout(resolve, 10_000);
+                });
+                expect({ when, turnsWithText, copies: await copies() }).toEqual({
+                  when,
+                  turnsWithText: 0,
+                  copies: 0,
+                });
+              };
+              await held("after Stop");
+              expect(stopped).toMatchObject({ status: "aborted", queuePaused: true });
+              await fixture.restart();
+              await held("after a restart");
+              await fixture.client.request("sessions.patch", {
+                key: receiver,
+                queuePausedAt: null,
+              });
+            }
             failBusy.resolve();
           }
           await settled("live");
+          if (paused) {
+            await vi.waitFor(() => expect(turnsWithText).toBe(1), { timeout: 20_000 });
+          }
           if (yields) {
             await new Promise((resolve) => {
               setTimeout(resolve, 30_000);
@@ -281,6 +335,9 @@ it.for<Scenario>([
           }
           await fixture.restart();
           await settled("after a reload");
+          if (paused) {
+            expect(turnsWithText).toBe(1);
+          }
           if (!steer) {
             expect(preparation).toHaveBeenCalled();
             expect(binding).toHaveBeenCalled();
