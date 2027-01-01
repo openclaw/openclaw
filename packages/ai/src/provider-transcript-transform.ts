@@ -51,9 +51,10 @@ export function supportsResponsesAudioInput(
   return transportMedia(api)?.audio === "responses" && input?.includes("audio") === true;
 }
 
-export function invalidAudioReason(block: AudioContent): string | undefined {
+export function invalidAudioReason(block: AudioContent, ogg = false): string | undefined {
   return block.data.trim() &&
-    (block.mimeType === "audio/wav" ||
+    ((ogg && block.mimeType === "audio/ogg") ||
+      block.mimeType === "audio/wav" ||
       block.mimeType === "audio/mpeg" ||
       block.mimeType === "audio/mp3")
     ? undefined
@@ -76,7 +77,10 @@ export function projectProviderMessages(
     const result: ModelInputContent[] = [];
     for (const block of content) {
       if (supportsAudio && block.type === "audio") {
-        const reason = invalidAudioReason(block);
+        const reason = invalidAudioReason(
+          block,
+          model.api === "openai-responses" && model.mediaInput?.audio?.ogg === true,
+        );
         result.push(reason ? { type: "text", text: reason } : block);
         continue;
       }

@@ -55,14 +55,20 @@ function hasWaveData(buffer: Buffer) {
   return false;
 }
 
-export async function hasAudioSamples(buffer: Buffer, mimeType: "audio/wav" | "audio/mpeg") {
+export async function hasAudioSamples(
+  buffer: Buffer,
+  mimeType: "audio/wav" | "audio/mpeg" | "audio/ogg",
+) {
   const { parseBuffer } = await import("music-metadata");
   try {
     const { format } = await parseBuffer(
       buffer,
       { mimeType, size: buffer.length },
-      { skipCovers: true, duration: mimeType === "audio/mpeg" },
+      { skipCovers: true, duration: mimeType !== "audio/wav" },
     );
+    if (mimeType === "audio/ogg") {
+      return format.container === "Ogg" && format.codec === "Opus" && (format.duration ?? 0) > 0;
+    }
     if (mimeType === "audio/mpeg") {
       return format.codec?.endsWith("Layer 3") === true;
     }

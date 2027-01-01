@@ -30,6 +30,7 @@ const attempts = new WeakMap<
     clips: WeakMap<Marker, StoredClip | null>;
     reservation: Allowance;
     active: boolean;
+    ogg?: ReadonlySet<string>;
   }
 >();
 const markers = new WeakMap<TextContent, Marker>();
@@ -80,6 +81,7 @@ export function createReadAudioReceiver(
     clips: new WeakMap<Marker, StoredClip | null>(),
     reservation: { limit: MAX_AUDIO_BYTES, used: 0 },
     active: supportsAudio === true,
+    ogg: undefined,
   };
   attempts.set(owner, attempt);
   const capture = (clip: Clip): TextContent => {
@@ -101,6 +103,7 @@ export function createReadAudioReceiver(
     return block;
   };
   return Object.assign(capture, {
+    allowsOgg: (uri: string) => !owner.aborted && attempt.ogg?.has(uri) === true,
     available: () => attempt.active,
     remainingBytes: () => remainingBytes(attempt.reservation),
   });
@@ -112,12 +115,14 @@ export function projectReadAudio(
   budget: { remaining: number },
   inputTransforms?: Parameters<typeof applyPluginTextReplacements>[1],
   preserveHistory?: boolean,
+  ogg?: ReadonlySet<string>,
 ) {
   const attempt = attempts.get(owner);
   if (!attempt || owner.aborted) {
     return undefined;
   }
   attempt.active = true;
+  attempt.ogg = ogg;
   if (preserveHistory && attempt.reservation.used > budget.remaining) {
     throw new Error("The recordings exceed the audio input limit. Send fewer recordings together.");
   }
@@ -147,6 +152,9 @@ export function projectReadAudio(
             attempt.clips.delete(marker);
             settleReadAudioMarker(block);
           }
+          continue;
+        }
+        if (clip?.mimeType === "audio/ogg" && (!clip.path || !ogg?.has(clip.path))) {
           continue;
         }
         if (!clip || marker.bytes > budget.remaining) {

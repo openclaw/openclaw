@@ -43,7 +43,11 @@ import {
   readFirstUserText,
   resolveUserTranscriptContexts,
 } from "./attempt-history.js";
-import type { LlmBoundaryOptions, UserTranscriptContext } from "./attempt-llm-boundary.types.js";
+import {
+  admittedInput,
+  type LlmBoundaryOptions,
+  type UserTranscriptContext,
+} from "./attempt-llm-boundary.types.js";
 import {
   materializeSteeringRuntimeContext,
   projectSystemUpdateMessage,
@@ -236,6 +240,9 @@ export function createLlmBoundaryMessageNormalizer(policy: UserProjectionPolicy)
         shown !== original
           ? shown
           : undefined;
+      // Object copies retain the turn binding, but serialized history does not.
+      context.projectionId ??= Symbol("userInput");
+      return Object.assign({}, result, { [admittedInput]: context.projectionId });
     }
     return result;
   };

@@ -15,6 +15,12 @@ When audio understanding is on, OpenClaw transcribes the first audio attachment.
 
 For plugin callers, file transcription returns `decision.attachmentProcessing`, keyed by attachment index. The value is `"completed"`, even when the transcript is empty, or `"omitted"`.
 
+## Send the original Ogg voice note
+
+For an `openai-responses` model that accepts Ogg data URLs, include `audio` in its `input` and set `mediaInput.audio.ogg` to `true` on that model. This lets the reply provider hear tone and background sounds in recordings attached to the current message, including quoted and forwarded recordings. Only enable it for a provider you trust with those recordings.
+
+Transcription stays separate. Later replies do not automatically resend the original recording. To let the model listen again, allow `read` and enable Settings → Labs → Audio recordings. The recording must still be available in the conversation and the Gateway media store. If the provider cannot hear the note, the setting is off, or the recording is unavailable, the usual transcription path still applies. An audio scope with a deny rule prevents sending originals.
+
 ## Auto-detection (default)
 
 If you have not configured models and `tools.media.audio.enabled` is not `false`, OpenClaw uses the first option that works:

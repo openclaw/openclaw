@@ -1,8 +1,11 @@
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 
+export const admittedInput = Symbol("admittedInput");
+
 export type UserTranscriptContext = {
   runtimeMessage: AgentMessage;
+  projectionId?: symbol;
   transcriptMessage: AgentMessage;
   recorder?: UserTurnTranscriptRecorder;
   timestampedExcerpt?: string;

@@ -35,7 +35,11 @@ import { resolveSelectedModelCredential } from "../../model-auth-selected-creden
 import { applyAccountModelServiceTiers } from "../../model-catalog-service-tiers.js";
 import { recordModelFallbackStop } from "../../model-fallback-stop.js";
 import { resolveUltrafastFallback } from "../../model-fast-mode.js";
-import { recordingMatchesAttempt, resolveAttemptProviderInput } from "../../model-input.js";
+import {
+  recordingMatchesAttempt,
+  resolveAttemptProviderInput,
+  mayReceiveOggVoiceNotes,
+} from "../../model-input.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
@@ -84,6 +88,7 @@ import {
   findLatestUncompactedAttemptUsageSnapshot,
   resolvePromptCacheTouchTimestamp,
 } from "./attempt-context-engine-helpers.js";
+import type { UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import type { AttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import { appendAttemptCacheTtlIfNeeded } from "./attempt-thread-helpers.js";
 import { normalizeCompactionRecoveryTranscriptTail } from "./attempt-transcript-helpers.js";
@@ -371,6 +376,7 @@ export async function settleEmbeddedAttemptStream(input: {
 }
 
 export async function prepareEmbeddedAttemptTransport(input: {
+  getAdmittedInputs?: () => readonly UserTranscriptContext[] | undefined;
   assertCronRootCurrent?: () => void;
   attempt: EmbeddedRunAttemptParams;
   session: AgentSession;
@@ -617,6 +623,17 @@ export async function prepareEmbeddedAttemptTransport(input: {
         context,
         inputTransforms: providerTextTransforms?.input,
         preserveAudioHistory: attempt.thinkLevel === "persistent",
+        admittedInputs: supportsNativeAudio ? input.getAdmittedInputs?.() : undefined,
+        sendOggVoiceNotes:
+          supportsNativeAudio &&
+          mayReceiveOggVoiceNotes({
+            cfg: attempt.config,
+            baseUrl: attempt.model.baseUrl,
+            transportConfig: attempt.transportConfig,
+            provider: attempt.provider,
+            modelId: attempt.modelId,
+            api: attempt.model.api,
+          }),
         readAudioOwner:
           attempt.config?.gateway?.controlUi?.experimental?.audioRecordings === true
             ? input.abortSignal

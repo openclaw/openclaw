@@ -47,6 +47,7 @@ export type ModelDataImageInputConfig = {
 };
 
 export type ModelDataMediaInputConfig = {
+  audio?: { ogg?: boolean };
   image?: ModelDataImageInputConfig;
 };
 

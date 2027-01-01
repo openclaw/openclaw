@@ -1,0 +1,474 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs/promises";
+import { createServer } from "node:http";
+import path from "node:path";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { installPrivateUpdateHandoffStore } from "../../../test/helpers/private-update-handoff-store.js";
+import { disposeAllSessionMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-api.js";
+import { bindSessionMcpRuntimeTestScheduler } from "../../agents/agent-bundle-mcp-manager.test-support.js";
+import { providerResponse } from "../../agents/embedded-agent-runner.wire.test-support.js";
+import { materializeProviderContext } from "../../agents/embedded-agent-runner/run/images.js";
+import { resetPreparedModelRuntimeSnapshotsForTest } from "../../agents/prepared-model-runtime.test-support.js";
+import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveSystemBin } from "../../infra/resolve-system-bin.js";
+import { waitForSessionRunIdle } from "../../sessions/session-controller.wait.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { reserveTestPortListener } from "../../test-utils/port-claims.js";
+import { getReplyFromConfig } from "./get-reply.js";
+
+beforeEach(bindSessionMcpRuntimeTestScheduler);
+afterEach(async () => {
+  await disposeAllSessionMcpRuntimes();
+  await resetPreparedModelRuntimeSnapshotsForTest();
+});
+
+const ffmpeg = resolveSystemBin("ffmpeg", { trust: "standard" });
+let voiceNote: Buffer;
+function tone(format: "ogg" | "wav") {
+  return execFileSync(ffmpeg!, [
+    "-nostdin",
+    "-v",
+    "error",
+    "-f",
+    "lavfi",
+    "-i",
+    "sine=frequency=540:duration=1",
+    "-ar",
+    "48000",
+    "-ac",
+    "1",
+    "-c:a",
+    format === "ogg" ? "libopus" : "pcm_s16le",
+    "-f",
+    format,
+    "pipe:1",
+  ]);
+}
+beforeAll(() => {
+  if (ffmpeg) {
+    voiceNote = tone("ogg");
+  }
+});
+
+type Options = {
+  knownAddress?: boolean;
+  disableRead?: boolean;
+  relisten?: boolean;
+  hidden?: boolean;
+  forwarded?: boolean;
+
+  ogg?: boolean;
+  /** The chat's default model; a different one is then chosen with /model. */
+  start?: "other";
+  turns?: string[];
+  /** The first model rejects the request, so the turn falls back to this input. */
+  fallbackInput?: ("text" | "audio")[];
+  bytes?: Buffer;
+  source?: "quote";
+
+  audio?: {
+    enabled?: boolean;
+    scope?: {
+      default?: "deny";
+      rules?: Array<{ action: "deny"; match: { channel: string } }>;
+    };
+  };
+  clip?: Buffer;
+  clipFirst?: boolean;
+};
+
+async function requestsFor(options: Options): Promise<string[]> {
+  return await withOpenClawTestState(
+    {
+      label: "ogg-audio",
+      env: { OPENCLAW_ALLOW_SLOW_REPLY_TESTS: "1", OPENCLAW_TEST_FAST: undefined },
+    },
+    async (state) => {
+      installPrivateUpdateHandoffStore(state.root);
+      const requests: string[] = [];
+      const server = await reserveTestPortListener({
+        offsets: [0],
+        createListener: () =>
+          createServer((request, reply) => {
+            const chunks: Buffer[] = [];
+            request.on("data", (chunk: Buffer) => chunks.push(chunk));
+            request.on("end", () => {
+              requests.push(`${request.url}\n${Buffer.concat(chunks).toString("utf8")}`);
+              if (options.fallbackInput && request.url?.startsWith("/hears/")) {
+                reply.writeHead(401, { "content-type": "application/json" });
+                reply.end(JSON.stringify({ error: { message: "invalid api key" } }));
+                return;
+              }
+              const bodyText = Buffer.concat(chunks).toString("utf8");
+              const envelope = JSON.parse(bodyText);
+              const visible = JSON.stringify(envelope.input);
+              const observed = visible.match(/media:\/\/inbound\/[a-zA-Z0-9._%-]+\.ogg/i)?.[0];
+              const ref = options.hidden
+                ? "media://inbound/hidden.ogg"
+                : (observed ?? (options.knownAddress ? "media://inbound/note.ogg" : undefined));
+              const call =
+                options.relisten &&
+                requests.length === 3 &&
+                ref &&
+                JSON.parse(bodyText).tools?.some((tool: { name?: string }) => tool.name === "read");
+              const { response } = providerResponse({
+                api: "openai-responses",
+                model: "voice",
+                id: `resp_${requests.length}`,
+                messageId: `msg_${requests.length}`,
+                text: call ? "" : "ok",
+                calls: call ? [{ id: "call_relisten", name: "read" }] : [],
+              });
+              reply.writeHead(200, { "content-type": "text/event-stream" });
+              const args = JSON.stringify(JSON.stringify({ path: ref }));
+              void response
+                .text()
+                .then((body) => reply.end(call ? body.replaceAll('"{}"', args) : body));
+            });
+          }),
+      });
+      try {
+        const address = server.listener.address();
+        if (!address || typeof address === "string") {
+          throw new Error("Expected a TCP listener");
+        }
+        const provider = (id: string, input: ("text" | "audio" | "image")[], ogg?: boolean) => ({
+          baseUrl: `http://${address.address}:${address.port}/${id}/v1`,
+          apiKey: "synthetic-key",
+          agentRuntime: { id: "openclaw" },
+          api: "openai-responses" as const,
+          models: [
+            {
+              id: "voice",
+              name: id,
+              api: "openai-responses" as const,
+              reasoning: false,
+              input,
+              contextWindow: 128_000,
+              maxTokens: 1024,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              ...(ogg ? { mediaInput: { audio: { ogg } } } : {}),
+            },
+          ],
+        });
+        const cfg: OpenClawConfig = {
+          agents: {
+            entries: { main: { agentDir: state.agentDir(), workspace: state.workspaceDir } },
+            defaults: {
+              skipBootstrap: true,
+              model: {
+                primary: `${options.start ?? "hears"}/voice`,
+                ...(options.fallbackInput ? { fallbacks: ["other/voice"] } : {}),
+              },
+              models: { "hears/voice": {}, "other/voice": {} },
+            },
+          },
+          models: {
+            providers: {
+              hears: provider("hears", ["text", "audio"], options.ogg),
+              other: provider("other", options.fallbackInput ?? ["text", "audio"]),
+            },
+          },
+          plugins: { enabled: false, slots: { memory: "none" } },
+          skills: { load: { watch: false } },
+          gateway: {
+            controlUi: {
+              experimental: { audioRecordings: Boolean(options.relisten && !options.disableRead) },
+            },
+          },
+          tools: {
+            ...(options.relisten
+              ? { profile: "minimal" as const, alsoAllow: ["read"] }
+              : { deny: ["*"] }),
+            media: {
+              ...(options.audio ? { audio: options.audio } : {}),
+              models: [
+                {
+                  type: "cli",
+                  command: "sh",
+                  args: ["-c", 'printf "spoken words"'],
+                  capabilities: ["audio"],
+                },
+              ],
+            },
+          },
+        };
+        await state.writeConfig(cfg);
+        setRuntimeConfigSnapshot(cfg);
+        const inbound = path.join(state.stateDir, "media", "inbound");
+        await fs.mkdir(inbound, { recursive: true });
+        const file = path.join(inbound, "note.ogg");
+        await fs.writeFile(file, options.bytes ?? voiceNote);
+        if (options.hidden) {
+          await fs.writeFile(path.join(inbound, "hidden.ogg"), voiceNote);
+        }
+        const send = async (text: string, id: string, media: object[] = []) =>
+          await getReplyFromConfig(
+            {
+              Body: text,
+              RawBody: text,
+              CommandBody: text,
+              From: "telegram:123",
+              To: "telegram:123",
+              ...(options.forwarded
+                ? { ForwardedFrom: "Fixture sender", ForwardedFromId: "456" }
+                : {}),
+              Provider: "telegram",
+              Surface: "telegram",
+              OriginatingChannel: "telegram",
+              OriginatingTo: "telegram:123",
+              SenderId: "123",
+              ChatType: "direct",
+              CommandAuthorized: true,
+              MessageSid: id,
+              SessionKey: "agent:main:telegram:123",
+              media,
+            },
+            {},
+            cfg,
+          );
+        if (options.start) {
+          await send("/model hears/voice", "model");
+        }
+        const note = {
+          path: file,
+          contentType: "audio/ogg",
+          kind: "audio",
+          source: options.source,
+
+          // The Gateway marks stored uploads like this for image handling.
+          hydrationSuppressed: true,
+        };
+        const clips: object[] = [];
+        if (options.clip) {
+          const clip = path.join(inbound, "clip.wav");
+          await fs.writeFile(clip, options.clip);
+          clips.push({ path: clip, contentType: "audio/wav", kind: "audio", nativeAudio: true });
+        }
+        for (const [index, text] of (options.turns ?? ["listen to this"]).entries()) {
+          const early = options.clipFirst ? [clips, [note]] : [[note, ...clips]];
+          await send(text, String(index), early[index] ?? []);
+          await vi.waitFor(() => expect(requests.length).toBeGreaterThan(index), 30_000);
+          expect(await waitForSessionRunIdle("agent:main:telegram:123", 30_000)).toBe(true);
+        }
+        if (
+          options.relisten &&
+          (options.knownAddress || requests[2]?.includes("media://inbound/note.ogg"))
+        ) {
+          await vi.waitFor(() => expect(requests.length).toBeGreaterThanOrEqual(4), 30_000);
+        }
+        return requests;
+      } finally {
+        server.listener.closeAllConnections();
+        await server.releaseListener();
+        await server.claim.release();
+      }
+    },
+  );
+}
+
+const heard = (request: string) =>
+  request.split(`data:audio/ogg;base64,${voiceNote.toString("base64")}`).length - 1;
+const read = (request: string) => request.split("spoken words").length - 1;
+
+it.skipIf(!ffmpeg).each([true, false])(
+  "media contract: quoted Ogg allowed=%s",
+  async (ogg) => {
+    const requests = await requestsFor({
+      ogg,
+      source: "quote",
+      turns: ["listen to that note", "thanks"],
+    });
+    const copies = requests.map(heard);
+
+    expect(copies).toEqual([ogg ? 1 : 0, 0]);
+  },
+  120000,
+);
+it.skipIf(!ffmpeg)(
+  "media contract: direct Ogg control",
+  async () => {
+    const requests = await requestsFor({ ogg: true, turns: ["listen to this", "thanks"] });
+    expect(requests.map(heard)).toEqual([1, 0]);
+  },
+  120000,
+);
+
+it.skipIf(!ffmpeg)(
+  "media contract: direct setting absent preserves transcription",
+  async () => {
+    const [request] = await requestsFor({});
+    expect([heard(request!), read(request!)]).toEqual([0, 1]);
+  },
+  120000,
+);
+it.skipIf(!ffmpeg).each([["text"], ["text", "audio"]] as const)(
+  "sends only the words when the turn falls back to a model without the setting (case %#)",
+  async (...input) => {
+    const requests = await requestsFor({ ogg: true, fallbackInput: [...input] });
+    const fallback = requests.findLast((request) => request.startsWith("/other/"))!;
+    expect(fallback).not.toContain("audio/ogg;base64");
+    expect(read(fallback)).toBe(1);
+  },
+);
+
+it.skipIf(!ffmpeg).each([
+  { reason: "the file is not Ogg", bytes: Buffer.alloc(4096, 0x7f) },
+
+  { reason: "audio is denied for the chat", audio: { scope: { default: "deny" as const } } },
+  {
+    reason: "audio is denied for another channel",
+    audio: { scope: { rules: [{ action: "deny" as const, match: { channel: "webchat" } }] } },
+  },
+])("does not send the recording when $reason", async ({ reason: _reason, ...options }) => {
+  const [request] = await requestsFor({ ogg: true, ...options });
+  expect(request).not.toContain("audio/ogg;base64");
+});
+
+it.skipIf(!ffmpeg).each([false, true])(
+  "leaves the size limit to recordings the model already accepts (earlier turn: %s)",
+  async (clipFirst) => {
+    const megabytes = (count: number, header: Buffer) =>
+      Buffer.concat([header, Buffer.alloc(count * 1024 * 1024 - header.length)]);
+    const wavHeader = Buffer.from("RIFF\0\0\0\0WAVEfmt ", "latin1");
+    const requests = await requestsFor({
+      ogg: true,
+      bytes: megabytes(8, voiceNote),
+      clip: megabytes(9, wavHeader),
+      clipFirst,
+      ...(clipFirst ? { turns: ["keep this", "and this"] } : {}),
+    });
+    const request = requests.at(-1);
+    expect(request).toContain(wavHeader.toString("base64").slice(0, 20));
+    expect(request).not.toContain("audio/ogg;base64");
+  },
+);
+it.skipIf(!ffmpeg).each([true, false])(
+  "scope refuses original audio, quoted=%s",
+  async (quoted) => {
+    const [request] = await requestsFor({
+      ogg: true,
+      source: quoted ? "quote" : undefined,
+      audio: { scope: { default: "deny" } },
+    });
+    expect(request).not.toContain("audio/ogg;base64");
+  },
+);
+it.skipIf(!ffmpeg)("rejects WAV disguised as Ogg", async () => {
+  const [request] = await requestsFor({ ogg: true, bytes: tone("wav") });
+  expect(request).not.toContain("audio/ogg;base64");
+});
+it.skipIf(!ffmpeg).each([false, true])(
+  "keeps a note with its message when another message reaches the model with it (shared URI: %s)",
+  async (shared) => {
+    await withOpenClawTestState({ label: "ogg-batch" }, async (state) => {
+      const inbound = path.join(state.stateDir, "media", "inbound");
+      await fs.mkdir(inbound, { recursive: true });
+      await fs.writeFile(path.join(inbound, "note.ogg"), voiceNote);
+      const note = (text: string) => ({
+        role: "user" as const,
+        content: text,
+        timestamp: 1,
+        __openclaw: {
+          media: [{ url: "media://inbound/note.ogg", contentType: "audio/ogg", kind: "audio" }],
+        },
+      });
+      const current = note("new");
+      const correction = shared
+        ? note("another input sharing this URI")
+        : { role: "user" as const, content: "and a correction", timestamp: 2 };
+      const admitted = { runtimeMessage: current, transcriptMessage: current };
+      const { messages } = await materializeProviderContext({
+        context: {
+          messages: [
+            note("answered"),
+            makeAssistantMessageFixture({ content: [{ type: "text", text: "Done." }] }),
+            current,
+            correction,
+          ],
+        },
+        workspaceDir: state.stateDir,
+        supportsNativeAudio: true,
+        sendOggVoiceNotes: true,
+        admittedInputs: [admitted],
+      });
+      const audio = messages.map(
+        ({ content }) =>
+          Array.isArray(content) &&
+          content.some((block: { type: string }) => block.type === "audio"),
+      );
+      expect(audio).toEqual([false, false, true, false]);
+    });
+  },
+);
+
+it.skipIf(!ffmpeg).each(["visible", "known", "off", "read-disabled", "hidden"] as const)(
+  "reads only an authorized recording on demand: %s",
+  async (mode) => {
+    const requests = await requestsFor({
+      relisten: true,
+      ogg: mode !== "off",
+      knownAddress: mode !== "visible",
+      disableRead: mode === "read-disabled",
+      hidden: mode === "hidden",
+      turns: ["Listen to this.", "Repeat the conclusion.", "Listen again for background noise."],
+    });
+    const body = JSON.parse(requests[2]!.split("\n").slice(1).join("\n"));
+    expect(body.tools.some((tool: { name: string }) => tool.name === "read")).toBe(true);
+    expect(JSON.stringify(body.input).includes("media://inbound/note.ogg")).toBe(
+      mode !== "off" && mode !== "read-disabled",
+    );
+    expect(requests[3]).toContain("function_call_output");
+    expect(requests.map(heard)).toEqual([
+      mode === "off" ? 0 : 1,
+      0,
+      0,
+      mode === "visible" || mode === "known" ? 1 : 0,
+    ]);
+  },
+  120000,
+);
+it
+  .skipIf(!ffmpeg)
+  .each(["opus", "header", "vorbis", "forwarded", "no-transcript", "switch", "budget"] as const)(
+  "Ogg voice note: %s",
+  async (mode) => {
+    const invalid = mode === "header" || mode === "vorbis";
+    const bytes =
+      mode === "header"
+        ? voiceNote.subarray(0, voiceNote.indexOf("OpusTags"))
+        : mode === "vorbis"
+          ? execFileSync(ffmpeg!, [
+              "-v",
+              "error",
+              "-f",
+              "lavfi",
+              "-i",
+              "sine=duration=1",
+              "-c:a",
+              "libvorbis",
+              "-f",
+              "ogg",
+              "pipe:1",
+            ])
+          : mode === "budget"
+            ? Buffer.concat([voiceNote, Buffer.alloc(8 * 1024 * 1024 - voiceNote.length)])
+            : voiceNote;
+    const requests = await requestsFor({
+      ogg: true,
+      bytes,
+      forwarded: mode === "forwarded",
+      ...(mode === "no-transcript" ? { audio: { enabled: false } } : {}),
+      ...(mode === "switch" ? { start: "other" as const } : {}),
+    });
+    const last = requests.at(-1)!;
+    const sent = last.includes("data:audio/ogg;base64," + bytes.toString("base64"));
+    expect(sent).toBe(!invalid);
+    if (mode === "no-transcript") {
+      expect(read(last)).toBe(0);
+    }
+  },
+  120000,
+);

@@ -66,6 +66,7 @@ function providerInputResolver(cfg: OpenClawConfig | undefined, provider: string
       api,
       baseUrl: normalized?.baseUrl ?? baseUrl,
       modalities: model?.input,
+      ogg: model?.mediaInput?.audio?.ogg,
       authoredInput: model?.input !== undefined && !hasDefaultedInput(model),
     };
   };
@@ -107,6 +108,32 @@ export function hasAuthoredInputWithoutAudio(params: {
     endpoint.authoredInput &&
     modelTransportRoutesPhysicallyMatch(params.route, endpoint) &&
     endpoint.modalities?.includes("audio") !== true
+  );
+}
+
+export function mayReceiveOggVoiceNotes(
+  params: ConfiguredModelRef & { baseUrl: string; transportConfig?: OpenClawConfig },
+): boolean {
+  if (params.api !== "openai-responses" || !params.baseUrl) {
+    return false;
+  }
+  const allows = (cfg: OpenClawConfig | undefined) => {
+    const configured = configuredInput({ ...params, cfg });
+    const scope = cfg?.tools?.media?.audio?.scope;
+    return (
+      configured.ogg === true &&
+      Boolean(configured.baseUrl) &&
+      modelTransportRoutesPhysicallyMatch(params, configured) &&
+      scope?.default !== "deny" &&
+      !scope?.rules?.some((rule) => rule.action === "deny")
+    );
+  };
+  // Recovery can replace the endpoint without replacing the admitted model metadata.
+  return (
+    allows(params.cfg) &&
+    (!params.transportConfig ||
+      params.transportConfig === params.cfg ||
+      allows(params.transportConfig))
   );
 }
 

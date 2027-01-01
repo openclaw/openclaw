@@ -15,6 +15,7 @@ import {
 } from "../../../../packages/ai/src/provider-types.js";
 import type { Context, ImageContent, TextContent } from "../../../llm/types.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
+import { buildInboundMediaUriFromPath } from "../../../media/inbound-media-path.js";
 import { parseInboundMediaUri } from "../../../media/inbound-media-uri.js";
 import {
   applyRunHydrationSuppression,
@@ -57,6 +58,7 @@ import {
 } from "../../tool-images.js";
 import { getAgentWorkspaceAccess } from "../../workspace-access.js";
 import { log } from "../logger.js";
+import { admittedInput, type UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import {
   audioUploadText,
   mediaFactToImageRef,
@@ -589,6 +591,9 @@ type PromptMediaOptions = {
   sandbox?: { root: string; bridge: SandboxFsBridge };
   provider?: boolean;
   supportsNativeAudio?: boolean;
+  sendOggVoiceNotes?: boolean;
+  readableNotes?: Set<string>;
+  admittedInputs?: readonly UserTranscriptContext[];
   preserveAudioHistory?: boolean;
   supportsNativeVideo?: boolean;
   signal?: AbortSignal;
@@ -666,6 +671,50 @@ async function materializeAudioFact(
   return { type: "audio", data: loaded.buffer.toString("base64"), mimeType };
 }
 
+async function voiceNoteUri(fact: MediaFact, options: PromptMediaOptions) {
+  if (options.sandbox || normalizeMimeType(fact.contentType) !== "audio/ogg") {
+    return undefined;
+  }
+  const uri = [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
+  if (!uri || !fact.path || fact.path === uri || buildInboundMediaUriFromPath(fact.path) === uri) {
+    return uri;
+  }
+  // Only a verified Gateway staging copy can retain access to the original.
+  if (!fact.workspaceDir || path.dirname(fact.workspaceDir) !== getMediaDir()) {
+    return undefined;
+  }
+  const { identifyInboundMedia } = await import("../../../media/inbound-media-identity.js");
+  const verified = await identifyInboundMedia([fact], options.workspaceDir);
+  return verified?.locations[0] ? uri : undefined;
+}
+
+async function loadOggVoiceNote(
+  fact: MediaFact,
+  options: PromptMediaOptions,
+  budget: { remaining: number },
+): Promise<ModelInputContent[]> {
+  const uri = await voiceNoteUri(fact, options);
+  if (!uri) {
+    return [];
+  }
+  const loaded = await loadMediaFromRef(
+    { raw: uri, type: "media-uri", resolved: uri },
+    { ...options, maxBytes: budget.remaining },
+    "Voice note",
+    true,
+  );
+  options.signal?.throwIfAborted();
+  if (!loaded || loaded.buffer.length > budget.remaining) {
+    return [];
+  }
+  const { hasAudioSamples } = await import("../../sessions/tools/read-audio.js");
+  if (!(await hasAudioSamples(loaded.buffer, "audio/ogg"))) {
+    return [];
+  }
+  budget.remaining -= loaded.buffer.length;
+  return [{ type: "audio", data: loaded.buffer.toString("base64"), mimeType: "audio/ogg" }];
+}
+
 export async function materializeCurrentInputAudio(
   media: readonly MediaFact[],
   options: Omit<PromptMediaOptions, "model" | "provider" | "supportsNativeAudio">,
@@ -733,6 +782,29 @@ async function materializePromptMediaMessages(
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const audioBudget = { remaining: MAX_AUDIO_BYTES };
   const activeUserIndex = messages.findLastIndex(isMediaUserMessage);
+  const historyNotes = new Map<number, string[]>();
+  if (options.readableNotes) {
+    for (let index = 0; index < activeUserIndex; index++) {
+      const message = messages[index];
+      if (!message || !isMediaUserMessage(message)) {
+        continue;
+      }
+      const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message) ?? [];
+      for (const fact of media) {
+        if (fact.unresolvedThisTurn) {
+          continue;
+        }
+        const uri = await voiceNoteUri(fact, options);
+        if (!uri) {
+          continue;
+        }
+        options.readableNotes.add(uri);
+        const refs = historyNotes.get(index) ?? [];
+        refs.push(uri);
+        historyNotes.set(index, refs);
+      }
+    }
+  }
   const newestFirst = options.provider && options.supportsNativeAudio;
   for (let offset = 0; offset < messages.length; offset++) {
     const index = newestFirst ? messages.length - 1 - offset : offset;
@@ -793,6 +865,15 @@ async function materializePromptMediaMessages(
         resolvedMedia.some(isRecordedAudioFact)
       ) {
         projected.push(unsupportedAudio);
+      }
+      const references = historyNotes.get(index);
+      if (references) {
+        for (const uri of references) {
+          projected.push({
+            type: "text",
+            text: `Voice note: use read only if you need to listen again. ${uri}`,
+          });
+        }
       }
       if (!nativeAudio && !resolvedMedia.some(isVideoMediaFact)) {
         return [...projected, ...images];
@@ -884,6 +965,33 @@ async function materializePromptMediaMessages(
     hydrated[index] = hydratedMessage;
   }
   beforeHistory?.(audioBudget);
+  if (options.sendOggVoiceNotes && options.admittedInputs?.length) {
+    // Reuse the input binding established before sender and timestamp projection.
+    const admitted = new Map<unknown, AgentMessage>(
+      options.admittedInputs.map(
+        (input) => [input.projectionId ?? input.runtimeMessage, input.transcriptMessage] as const,
+      ),
+    );
+    for (const [index, source] of messages.entries()) {
+      const transcript = admitted.get(Reflect.get(source, admittedInput) ?? source);
+      const current = hydrated?.[index];
+      if (
+        !transcript ||
+        !isMediaUserMessage(source) ||
+        current?.role !== "user" ||
+        !Array.isArray(current.content)
+      ) {
+        continue;
+      }
+      const notes: ModelInputContent[] = [];
+      for (const fact of readPersistedMediaFacts(transcript) ?? []) {
+        notes.push(...(await loadOggVoiceNote(fact, options, audioBudget)));
+      }
+      if (notes.length) {
+        current.content = [...current.content, ...notes] as typeof current.content;
+      }
+    }
+  }
   return hydrated ?? messages;
 }
 
@@ -903,12 +1011,19 @@ export async function materializeProviderContext(
 ): Promise<ProviderContext> {
   const owner = params.supportsNativeAudio && params.readAudioOwner;
   let insertions: ReturnType<typeof projectReadAudio>;
+  const readableNotes =
+    params.readAudioOwner &&
+    params.sendOggVoiceNotes &&
+    params.context.tools?.some((tool) => tool.name === "read")
+      ? new Set<string>()
+      : undefined;
   const messages = await materializePromptMediaMessages(
     params.context.messages as AgentMessage[],
     {
       ...params,
       model: { input: ["text", "image"] },
       provider: true,
+      readableNotes,
     },
     owner
       ? (budget) => {
@@ -918,6 +1033,7 @@ export async function materializeProviderContext(
             budget,
             params.inputTransforms,
             params.preserveAudioHistory,
+            readableNotes,
           );
         }
       : undefined,
