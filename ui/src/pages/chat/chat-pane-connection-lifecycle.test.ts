@@ -309,6 +309,42 @@ describe("chat pane connection lifecycle", () => {
     },
   );
 
+  it.each([false, true])(
+    "binds a hidden approval upgrade to its opening history (replaced: %s)",
+    async (replaced) => {
+      const h = openingPane(true);
+      h.dispatchConnect();
+      await h.requested;
+      h.subscription.resolve({
+        key: h.state.sessionKey,
+        initialHistory: { ok: true, payload: h.history },
+      });
+      h.pane.applyGatewaySnapshot(h.connected);
+      await h.approvalRequested;
+      const requests = chatHistoryRequests(h.state);
+      await waitForSolid(() =>
+        expect(requests.acceptedHistory?.sessionId).toBe(h.history.sessionId),
+      );
+      expect(h.state.chatMessages).toEqual(h.history.messages);
+      if (replaced) {
+        h.state.currentSessionId = "replacement";
+        h.state.chatMessages = [{ role: "assistant", content: "Replacement transcript" }];
+      }
+      h.approval.reject(
+        new GatewayRequestError({
+          code: "INVALID_REQUEST",
+          message: `Session "${h.state.sessionKey}" was not found.`,
+        }),
+      );
+      await waitForSolid(() => expect(requests.pendingApprovalReplay).toBeUndefined());
+      expect(Boolean(requests.accessDenied)).toBe(!replaced);
+      expect(h.state.chatMessages).toMatchObject(
+        replaced ? [{ content: "Replacement transcript" }] : [],
+      );
+      expect(h.state.chatMessage).toBe("Unsent draft");
+    },
+  );
+
   it.each([
     ["foreground", "timeout"],
     ["retry", "timeout"],

@@ -1,7 +1,12 @@
 import { webkit, type Browser, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
-import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiSessionUrl,
+  createControlUiMockBootstrapConfig,
+  installControlUiMockBootstrapDocument,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { getInitialHistoryRequests } from "./chat-initial-history.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
@@ -11,8 +16,6 @@ import {
   holdModuleResponse,
 } from "./control-ui-e2e-suite.test-support.ts";
 
-// Opening a chat from its stored snapshot must not blank, replace or move what is on screen
-// before the Gateway history commits, even when the stored cursor's generation has been rotated.
 const HISTORY_LATENCY_MS = 400;
 const OBSERVE_MS = HISTORY_LATENCY_MS * 8;
 const home = "agent:main:dashboard:stale-open-home";
@@ -31,12 +34,16 @@ function message(index: number) {
 const savedMessages = Array.from({ length: 40 }, (_, index) => message(index));
 const currentMessages = Array.from({ length: 52 }, (_, index) => message(index));
 const cachedSessionId = "stale-open-cached-session";
+const cachedRow = createControlUiSessionRow(cached, "Deployment notes", now - 60_000, {
+  sessionId: cachedSessionId,
+});
 
 function historyPage(messages: typeof currentMessages, deltaCursor: string, limit?: number) {
   const window = limit ? messages.slice(-limit) : messages;
   return {
     messages: window,
     sessionId: cachedSessionId,
+    sessionInfo: cachedRow,
     deltaCursor,
     hasMore: window.length < messages.length,
     ...(window.length < messages.length ? { olderCursor: `older:${deltaCursor}` } : {}),
@@ -50,6 +57,7 @@ type OpenObservation = {
   firstPaintRows: number;
   firstPaintLastLine: number;
   framesBeforeCommit: number;
+  exposedFrames: number;
   remounted: string[];
   removed: string[];
   moved: string[];
@@ -64,6 +72,7 @@ async function observeOpen(page: Page, sessionKey: string, durationMs: number) {
           firstPaintRows: 0,
           firstPaintLastLine: 0,
           framesBeforeCommit: 0,
+          exposedFrames: 0,
           remounted: [],
           removed: [],
           moved: [],
@@ -119,8 +128,11 @@ async function observeOpen(page: Page, sessionKey: string, durationMs: number) {
           );
           if (clicked && !committed) {
             result.framesBeforeCommit += 1;
+            if (rows?.length) {
+              result.exposedFrames += 1;
+            }
           }
-          if (clicked) {
+          if (clicked && (first || rows?.length)) {
             if (!rows?.length) {
               result.blankFrames += 1;
             } else if (!first) {
@@ -133,22 +145,15 @@ async function observeOpen(page: Page, sessionKey: string, durationMs: number) {
               result.firstPaintRows = first.size;
               result.firstPaintLastLine = Math.max(...rows.map((row) => lineOf(row.textContent)));
             } else {
-              // After the history commit the view follows the new tail, so painted rows may
-              // scroll out and unmount; only removal or movement before it breaks the rule.
               for (const [key, seen] of first) {
                 const current = document.querySelector(
                   `.chat-pane-cache__pane--visible [data-virtual-row-key="${CSS.escape(key)}"]`,
                 );
                 if (!current) {
-                  if (!committed) {
-                    result.removed.push(key);
-                  }
+                  result.removed.push(key);
                 } else if (current !== seen.element) {
                   result.remounted.push(key);
-                } else if (
-                  !committed &&
-                  Math.abs(current.getBoundingClientRect().top - seen.top) > 1
-                ) {
+                } else if (Math.abs(current.getBoundingClientRect().top - seen.top) > 1) {
                   result.moved.push(key);
                 }
               }
@@ -196,12 +201,7 @@ const suite = createControlUiE2eSuite({
 async function openStaleCachedChat(page: Page) {
   const gateway = await installMockGateway(page, {
     sessionKey: home,
-    sessions: [
-      createControlUiSessionRow(home, "Home thread", now),
-      createControlUiSessionRow(cached, "Deployment notes", now - 60_000, {
-        sessionId: cachedSessionId,
-      }),
-    ],
+    sessions: [createControlUiSessionRow(home, "Home thread", now), cachedRow],
     historyMessages: [{ role: "assistant", content: "Home thread is ready." }],
     methodResponses: {
       "chat.startup": {
@@ -262,21 +262,14 @@ async function openStaleCachedChat(page: Page) {
   const result = await observation;
   console.log("STALE_CACHED_OPEN", JSON.stringify(result));
 
-  // The first frame shows the stored tail, well before the rotated history commits.
-  expect(result.firstPaintRows).toBeGreaterThan(0);
-  expect(result.firstPaintLastLine).toBe(40);
   expect(result.framesBeforeCommit).toBeGreaterThan(1);
-  // The stored cursor rides on the subscription; its reset forces a cursorless reread.
-  const opening = await gateway.getRequests("sessions.messages.subscribe", { key: cached });
-  expect(
-    opening
-      .map((request) => request.params as { initialHistory?: { cursor?: string } })
-      .map((params) => params.initialHistory?.cursor),
-  ).toContain("generation-a");
-  const rereads = await gateway.getRequests("chat.startup", { sessionKey: cached });
-  expect(rereads.map((request) => (request.params as { cursor?: string }).cursor)).toContain(
-    undefined,
-  );
+  expect(result.exposedFrames).toBe(0);
+  expect(result.firstPaintRows).toBeGreaterThan(0);
+  expect(result.firstPaintLastLine).toBe(52);
+  const opening = await getInitialHistoryRequests(gateway, cached);
+  expect(opening).toHaveLength(1);
+  expect(opening[0]?.params).not.toHaveProperty("initialHistory.cursor");
+  expect(opening[0]?.params).not.toHaveProperty("cursor");
   expect(result.blankFrames).toBe(0);
   expect(result.removed).toEqual([]);
   expect(result.remounted).toEqual([]);
@@ -316,7 +309,9 @@ suite.define(() => {
     const first = await context.newPage();
     await installMockGateway(first, {
       ...chat,
-      methodResponses: { "chat.startup": historyPage([saved], cursor) },
+      methodResponses: {
+        "chat.startup": { ...historyPage([saved], cursor), sessionInfo: chat.sessions[0] },
+      },
     });
     const url = controlUiSessionUrl(suite.server.baseUrl, sessionKey);
     await first.goto(url);
@@ -334,8 +329,16 @@ suite.define(() => {
     const page = await context.newPage();
     await page.clock.install();
     const live = [message(2), message(3)];
+    const profileId = "account-a";
+    if (!switched) {
+      await installControlUiMockBootstrapDocument(
+        page,
+        createControlUiMockBootstrapConfig({ bootstrapPreferences: { profileId, entries: {} } }),
+      );
+    }
     const gateway = await installMockGateway(page, {
       ...chat,
+      ...(!switched && { presenceUsers: [{ id: profileId, self: true }] }),
       connectCapabilities: ["chat-cursor-subscribe-pipeline-v1"],
       heldMethods: ["connect", "sessions.messages.subscribe"],
       historyMessages: switched ? live : [saved, ...live],
@@ -378,19 +381,26 @@ suite.define(() => {
       ".gateway-connection-view:visible, .connect-splash__status:visible, .agent-chat__composer-status-text:visible",
     );
     const composer = pane.locator(".agent-chat__composer-combobox textarea");
-    const expectDraft = async (value: string) => {
-      expect(
-        await composer.evaluate((field, options) => field.checkVisibility(options), visibility),
-      ).toBe(true);
-      expect(await composer.isEditable()).toBe(true);
-      expect(await composer.inputValue()).toBe(value);
+    const boot = page.locator("#openclaw-boot-composer");
+    const expectWithheld = async () => {
+      await pane.locator(".chat-thread .lazy-view-state--loading").waitFor();
+      expect(await messages.count()).toBe(0);
+      expect(await rows()).toEqual([]);
+    };
+    const expectDraft = async (value: string, field = composer) => {
+      await field.waitFor();
+      expect(await field.evaluate((el, options) => el.checkVisibility(options), visibility)).toBe(
+        true,
+      );
+      expect(await field.isEditable()).toBe(true);
+      await expect.poll(() => field.inputValue()).toBe(value);
       expect(await blockers.count()).toBe(0);
     };
-    await expect.poll(rows).toEqual([saved.content]);
-    await expectDraft(draft);
+    await expectWithheld();
+    await expectDraft(draft, boot);
     const edited = "Draft edited with the cached chat open";
-    await composer.fill(edited);
-    await expectDraft(edited);
+    await boot.fill(edited);
+    await expectDraft(edited, boot);
     expect(await gateway.getRequests("chat.send")).toEqual([]);
     expect(await getInitialHistoryRequests(gateway)).toEqual([]);
     if (switched) {
@@ -413,25 +423,23 @@ suite.define(() => {
       });
       await gateway.resolveDeferred("connect");
       await page.waitForFunction(() => Reflect.has(window, "resumeDeviceTokenDigest"));
-      expect(await rows()).toEqual([saved.content]);
-      await expectDraft(edited);
+      await expectWithheld();
+      await expectDraft("");
       expect(await pane.locator(".chat-send-btn--send").isDisabled()).toBe(true);
       expect(await gateway.getRequests("chat.send")).toEqual([]);
     }
     const opening = await gateway.waitForRequest("sessions.messages.subscribe", {
       match: { key: sessionKey },
     });
-    if (switched) {
-      expect(opening.params).toHaveProperty("initialHistory.limit", 8);
-      expect(opening.params).toHaveProperty("initialHistory.toolResultMaxChars", 512);
-      expect(opening.params).not.toHaveProperty("initialHistory.cursor");
-    } else {
-      expect(opening.params).toHaveProperty("initialHistory.cursor", cursor);
+    expect(opening.params).toHaveProperty("initialHistory.limit", 8);
+    expect(opening.params).toHaveProperty("initialHistory.toolResultMaxChars", 512);
+    expect(opening.params).not.toHaveProperty("initialHistory.cursor");
+    if (!switched) {
       await page.evaluate(() => Reflect.get(window, "resumeDeviceTokenDigest")());
     }
     expect(await getInitialHistoryRequests(gateway, sessionKey)).toHaveLength(1);
     const retained = switched ? [] : [saved.content];
-    expect(await rows()).toEqual(retained);
+    await expectWithheld();
     await expectDraft(switched ? "" : edited);
     await gateway.resolveDeferred("sessions.messages.subscribe");
     await expect.poll(rows).toEqual([...retained, ...live.map((row) => row.content)]);
@@ -441,13 +449,13 @@ suite.define(() => {
     expect(await gateway.getRequests("chat.send")).toEqual([]);
   });
 
-  it("paints the stored thread once and keeps it in place while rotated history catches up", async () => {
+  it("withholds the stored thread and paints the current tail once after a history rotation", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       await openStaleCachedChat(page);
     });
   });
 
-  it("paints the stored thread once and keeps it in place in WebKit", async () => {
+  it("withholds the stored thread and keeps the current tail in place in WebKit", async () => {
     const context = await webkitBrowser.newContext(createControlUiE2eContextOptions());
     try {
       await openStaleCachedChat(await context.newPage());

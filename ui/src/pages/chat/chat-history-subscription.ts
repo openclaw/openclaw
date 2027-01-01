@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import { sleepWithAbort } from "@openclaw/retry";
 import {
@@ -29,8 +30,10 @@ import {
   formatChatHistoryLoadError,
   isChatHistoryDenied,
   isChatSubscriptionTargetChanged,
+  isHiddenChatSession,
   isRetryableChatReadError,
 } from "./chat-history-retry.ts";
+import { historySessionId } from "./chat-history-snapshot.ts";
 import {
   chatHistoryRequests,
   shouldRequestCompactOpening,
@@ -245,7 +248,20 @@ async function synchronizeSelectedSessionMessageSubscription(
       setChatHistoryLoad(state, { phase: "idle" });
     }
   };
+  let requestedSessionId: ChatState["currentSessionId"];
+  let initialHistoryReceipt: InitialChatHistoryReceipt | undefined;
   const publishError = (error: unknown) => {
+    if (isHiddenChatSession(error) && state.currentSessionId !== requestedSessionId) {
+      const initial = initialHistoryReceipt?.result;
+      const opening = initial?.ok && asOptionalRecord(initial.payload);
+      if (
+        !state.currentSessionId ||
+        !opening ||
+        historySessionId(opening) !== state.currentSessionId
+      ) {
+        return;
+      }
+    }
     const message = isChatSubscriptionTargetChanged(error)
       ? t("chat.historySessionChanged")
       : formatChatHistoryLoadError(error);
@@ -269,7 +285,6 @@ async function synchronizeSelectedSessionMessageSubscription(
       retryable: isRetryableChatReadError(error, "sessions.messages.subscribe"),
     });
   };
-  let initialHistoryReceipt: InitialChatHistoryReceipt | undefined;
   const subscribe = async () => {
     let attempt = 0;
     while (isCurrent()) {
@@ -317,6 +332,7 @@ async function synchronizeSelectedSessionMessageSubscription(
           agentId: _agentId,
           ...initialHistory
         } = params ?? { sessionKey: nextKey, agentId: requestAgentId };
+        requestedSessionId = state.currentSessionId;
         const subscribed = await sessions.subscribeMessages(
           nextKey,
           {
@@ -443,6 +459,7 @@ async function synchronizeSelectedSessionMessageSubscription(
       canSubscribeSessionApprovals(state.hello, state.client?.instanceId, state.selfUser)
     ) {
       upgradingApprovals = true;
+      requestedSessionId = state.currentSessionId;
       void sessions
         .subscribeMessages(nextKey, {
           agentId: nextSubscriptionAgentId ?? undefined,

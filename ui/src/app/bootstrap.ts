@@ -444,9 +444,8 @@ export function bootstrapApplication(
   const stopPostConnect = gateway.subscribe((snapshot) => {
     if (snapshot.phase === "connected") {
       confirmBootComposer(
-        snapshot.client?.recoveryScopeReady && snapshot.selfUser !== undefined
-          ? (snapshot.selfUser?.id ?? null)
-          : undefined,
+        snapshot.selfUser?.id ??
+          (snapshot.client?.recoveryScopeReady && snapshot.selfUser === null ? null : undefined),
         gateway.connection.gatewayUrl,
         snapshot.client?.recoveryScope,
         snapshot.selfUser === undefined && snapshot.selfProfileFailed,

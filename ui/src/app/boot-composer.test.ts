@@ -146,6 +146,35 @@ describe("boot composer", () => {
     expect(canReloadControlUiDocument()).toBe(true);
   });
 
+  it.each(["account-a", null])("never attributes later edits to a cached writer: %s", (profile) => {
+    cacheWriter(profile);
+    const textarea = bootDocument();
+    adoptBootComposer(prepareApplicationStartup());
+    Object.assign(textarea, { bootInput: true, value: "New page-local edit" });
+    textarea.dispatchEvent(new InputEvent("input", { inputType: "insertText" }));
+    expect(takeBootComposer(profile, loadSettings().gatewayUrl, "account-a-scope")).toBeNull();
+    expect(canReloadControlUiDocument()).toBe(true);
+  });
+
+  it("lets the writer wait or discard a hidden draft without disclosing it on reload", () => {
+    const discard = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    vi.stubGlobal("confirm", discard);
+    const textarea = adoptStartupDraft();
+    confirmBootComposer(undefined, loadSettings().gatewayUrl);
+    textarea.remove();
+    expect(canReloadControlUiDocument()).toBe(false);
+    expect(discard).not.toHaveBeenCalled();
+    expect(canReloadControlUiDocument(true)).toBe(false);
+    expect(discard).toHaveBeenCalledOnce();
+    expect(discard.mock.calls[0][0]).not.toContain(textarea.value);
+    expect(bootComposerElement()).toBe(textarea);
+    expect(textarea.hidden).toBe(true);
+    canReloadControlUiDocument(true);
+    expect(bootComposerElement()).toBeNull();
+    expect(canReloadControlUiDocument()).toBe(true);
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
+  });
+
   it("keeps an unresolved writer private and releases the guard on terminal lookup failure", () => {
     const textarea = adoptStartupDraft();
     const { gatewayUrl } = loadSettings();

@@ -1563,12 +1563,11 @@
           input.toggleAttribute("data-submit-queued", input.value.trim() !== "");
         });
         var hint = input.nextElementSibling;
-        input.onbeforeinput = (event) => {
-          input.bootInput ??=
-            event.isTrusted && !input.value && !event.inputType.startsWith("history");
-        };
         input.oninput = (event) => {
-          hint.hidden = !event.isTrusted || !input.bootInput || !input.value;
+          input.bootInput ||=
+            event.isTrusted &&
+            (event.inputType === "insertLineBreak" ? "\n" : event.data) === input.value;
+          hint.hidden = !input.bootInput || !input.value;
           input.removeAttribute("data-submit-queued");
         };
         var guard = (event) => {

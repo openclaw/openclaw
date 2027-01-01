@@ -131,32 +131,57 @@ it.each<[string, boolean]>([
   }
 });
 
-it("withdraws accepted history when the current subscription is denied", async () => {
-  const key = "agent:main:selected";
-  const state = makeChatHost({
-    sessionKey: key,
-    requestHandlers: {
-      "chat.history": () => ({
-        sessionInfo: { key, sessionId: "accepted" },
-        messages: [{ role: "assistant", content: "Earlier reply" }],
-      }),
-      "sessions.messages.subscribe": () => {
-        throw new GatewayRequestError({ code: "FORBIDDEN", message: "History denied" });
+it.each(["denied", "hidden", "replaced"])(
+  "applies a subscription refusal only to its session (%s)",
+  async (reason) => {
+    const key = "agent:main:selected";
+    const requested = createDeferred();
+    const pending = createDeferred<never>();
+    const state = makeChatHost({
+      sessionKey: key,
+      requestHandlers: {
+        "chat.history": () => ({
+          sessionInfo: { key, sessionId: "accepted" },
+          messages: [{ role: "assistant", content: "Earlier reply" }],
+        }),
+        "sessions.messages.subscribe": () => {
+          requested.resolve();
+          return pending.promise;
+        },
       },
-    },
-  });
-  onTestFinished(() => state.sessions.dispose());
-  await loadChatHistory(state, { deferBranches: true });
-  const requests = chatHistoryRequests(state);
-  const before = requests.acceptedHistory?.sessionId;
-  await syncSelectedSessionMessageSubscription(state);
-  expect([before, requests.acceptedHistory, requests.accessDenied, state.chatMessages]).toEqual([
-    "accepted",
-    undefined,
-    true,
-    [],
-  ]);
-});
+    });
+    onTestFinished(() => state.sessions.dispose());
+    await loadChatHistory(state, { deferBranches: true });
+    const requests = chatHistoryRequests(state);
+    const before = requests.acceptedHistory?.sessionId;
+    const sync = syncSelectedSessionMessageSubscription(state);
+    await requested.promise;
+    if (reason === "replaced") {
+      state.currentSessionId = "new-session";
+      state.chatMessages = [{ role: "assistant", content: "Replacement transcript" }];
+    }
+    pending.reject(
+      new GatewayRequestError(
+        reason === "denied"
+          ? { code: "FORBIDDEN", message: "History denied" }
+          : { code: "INVALID_REQUEST", message: `Session "${key}" was not found.` },
+      ),
+    );
+    await sync;
+    if (reason === "replaced") {
+      expect(requests.subscriptionError).toBeUndefined();
+      expect(requests.accessDenied).not.toBe(true);
+      expect(state.chatMessages).toMatchObject([{ content: "Replacement transcript" }]);
+      return;
+    }
+    expect([before, requests.acceptedHistory, requests.accessDenied, state.chatMessages]).toEqual([
+      "accepted",
+      undefined,
+      true,
+      [],
+    ]);
+  },
+);
 
 it.each([false, true])(
   "keeps the timeout outcome of a failed subscription (history waiting: %s)",

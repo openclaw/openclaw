@@ -19,8 +19,7 @@ let ownerProfileId: string | null = null;
 let ownerRecoveryScope: string | undefined;
 let identifiedWriter = false;
 let scroll: readonly [left: number, top: number] = [0, 0];
-let stopHistory: (() => void) | undefined;
-let stopReloadGuard: (() => void) | undefined;
+let stopGuards: (() => void) | undefined;
 const committedBootRegions = new Set<"sidebar" | "transcript">();
 
 export function finishBootFrame(region?: "sidebar" | "transcript"): void {
@@ -44,7 +43,7 @@ export function adoptBootComposer(initial: ReturnType<typeof prepareApplicationS
     candidate.remove();
     return;
   }
-  const bootRecord = "bootInput" in candidate ? null : initial.bootRecord;
+  const { bootRecord } = initial;
   ownerScope = gatewayCredentialScope(initial.settings.gatewayUrl);
   const profileId =
     ownerScope === initial.documentGatewayScope ? initial.embedded?.preferences?.profileId : null;
@@ -52,7 +51,7 @@ export function adoptBootComposer(initial: ReturnType<typeof prepareApplicationS
   ownerProfileId = profileId ?? bootRecord?.profileId ?? null;
   ownerRecoveryScope = bootRecord?.recoveryScope;
   element = candidate;
-  scroll = [candidate.scrollLeft, candidate.scrollTop];
+  snapshotBootComposerScroll();
   const trackFocus = () =>
     candidate.toggleAttribute("data-focused", document.activeElement === candidate);
   if (document.activeElement === candidate) {
@@ -62,7 +61,11 @@ export function adoptBootComposer(initial: ReturnType<typeof prepareApplicationS
   listen(candidate, "blur", () => setTimeout(() => candidate.isConnected && trackFocus(), 0));
   const canReload = () => candidate.value.length === 0;
   const releaseGuard = registerControlUiReloadGuard(canReload, () => {
-    if (candidate.isConnected && !candidate.hidden) {
+    if (candidate.hidden || !candidate.isConnected) {
+      if (window.confirm("Discard the startup draft?")) {
+        retireBootComposer();
+      }
+    } else {
       candidate.focus({ preventScroll: true });
     }
   });
@@ -72,11 +75,12 @@ export function adoptBootComposer(initial: ReturnType<typeof prepareApplicationS
       event.returnValue = "";
     }
   });
-  stopReloadGuard = () => {
+  const stopHistory = listen(globalThis, "popstate", retireBootComposer);
+  stopGuards = () => {
     releaseGuard();
     stopBeforeUnload();
+    stopHistory();
   };
-  stopHistory = listen(globalThis, "popstate", retireBootComposer);
 }
 
 export function bootComposerElement(): HTMLTextAreaElement | null {
@@ -123,10 +127,11 @@ export function confirmBootComposer(
   element.hidden = profileId === undefined;
   if (
     ownerScope !== gatewayCredentialScope(gatewayUrl) ||
-    (profileId === undefined && profileFailed) ||
-    (profileId !== undefined &&
-      (ownerProfileId !== profileId ||
-        (!profileId && (!ownerRecoveryScope || ownerRecoveryScope !== recoveryScope))))
+    (element.hidden
+      ? profileFailed
+      : (!identifiedWriter && "bootInput" in element) ||
+        ownerProfileId !== profileId ||
+        (!profileId && (!ownerRecoveryScope || ownerRecoveryScope !== recoveryScope)))
   ) {
     retireBootComposer();
   }
@@ -155,10 +160,8 @@ export function takeBootComposer(
 
 export function retireBootComposer(): void {
   bootCopyHint()?.remove();
-  stopReloadGuard?.();
-  stopReloadGuard = undefined;
-  stopHistory?.();
-  stopHistory = undefined;
+  stopGuards?.();
+  stopGuards = undefined;
   element?.remove();
   element = null;
   scroll = [0, 0];

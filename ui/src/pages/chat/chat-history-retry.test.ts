@@ -3346,6 +3346,49 @@ describe("shared chat history transient recovery", () => {
     },
   );
 
+  it.each(["withdrawn", "temporary", "other error", "obsolete", "new session"])(
+    "retires a mounted transcript only for a current hidden session (%s)",
+    async (kind) => {
+      const { client, socket, reads } = await connectHistoryClient();
+      const state = makeChatHost({ client, sessionKey: "main" });
+      const history = () => reads().findLast((frame) => frame.method === "chat.history")!;
+      const load = () => loadChatHistory(state, { deferBranches: true });
+      const first = load();
+      const messages = [{ role: "assistant", content: "Earlier reply" }];
+      socket.emitMessage(
+        gatewaySuccessFrame(history().id, {
+          messages,
+          sessionId: "s",
+          sessionInfo: { key: "main", sessionId: "s" },
+        }),
+      );
+      await first;
+      const requests = chatHistoryRequests(state);
+      expect(requests.acceptedHistory?.sessionId).toBe("s");
+      expect(state.chatMessages).toMatchObject(messages);
+      const refresh = load();
+      if (kind === "obsolete") {
+        state.connectionEpoch++;
+      } else if (kind === "new session") {
+        state.currentSessionId = "replacement";
+      }
+      socket.emitMessage({
+        type: "res",
+        id: history().id,
+        ok: false,
+        error: {
+          code: kind === "temporary" ? "UNAVAILABLE" : "INVALID_REQUEST",
+          message: kind === "other error" ? "Invalid cursor" : 'Session "main" was not found.',
+        },
+      });
+      await refresh;
+      const withdrawn = kind === "withdrawn";
+      expect(Boolean(requests.accessDenied)).toBe(withdrawn);
+      expect(requests.acceptedHistory?.sessionId).toBe(withdrawn ? undefined : "s");
+      expect(state.chatMessages).toMatchObject(withdrawn ? [] : messages);
+    },
+  );
+
   const retainedDenials = [
     "current",
     "new turn",
@@ -3353,6 +3396,7 @@ describe("shared chat history transient recovery", () => {
     "scope loss",
     "new turn with scope loss",
     "late scope loss",
+    "late hidden session",
   ] as const;
   it.each(retainedDenials)(
     "owns a retained denial before publishing it for the current session (%s)",
@@ -3397,7 +3441,8 @@ describe("shared chat history transient recovery", () => {
           });
         }
       }
-      if (kind === "late scope loss") {
+      const hidden = kind === "late hidden session";
+      if (kind === "late scope loss" || hidden) {
         await vi.advanceTimersByTimeAsync(29_125);
       }
       socket.emitMessage({
@@ -3409,7 +3454,9 @@ describe("shared chat history transient recovery", () => {
               missingScope: "operator.read",
               requiredScopes: ["operator.read"],
             })
-          : { code: "FORBIDDEN", message: "History denied" },
+          : hidden
+            ? { code: "INVALID_REQUEST", message: 'Session "main" was not found.' }
+            : { code: "FORBIDDEN", message: "History denied" },
       });
       await vi.advanceTimersByTimeAsync(0);
       await vi.dynamicImportSettled();
@@ -3425,7 +3472,9 @@ describe("shared chat history transient recovery", () => {
           retryable: false,
           message: lost
             ? formatMissingOperatorReadScopeMessage("session history")
-            : "History denied",
+            : hidden
+              ? 'Session "main" was not found.'
+              : "History denied",
         });
         expect(lookup).toHaveLength(1);
         socket.emitMessage(

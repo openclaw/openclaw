@@ -2,6 +2,8 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import {
   controlUiSessionUrl,
+  createControlUiMockBootstrapConfig,
+  installControlUiMockBootstrapDocument,
   installMockGateway,
   type MockGatewayWindow,
 } from "../test-helpers/control-ui-e2e.ts";
@@ -20,8 +22,16 @@ const phoneOptions = {
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
 };
 
-function bootGateway(page: Parameters<typeof installMockGateway>[0], heldMethods: string[]) {
+async function bootGateway(page: Page, heldMethods: string[]) {
+  const profileId = "account-a";
+  const bootstrapPreferences = { profileId, entries: {} };
+  await installControlUiMockBootstrapDocument(
+    page,
+    createControlUiMockBootstrapConfig({ bootstrapPreferences }),
+  );
   return installMockGateway(page, {
+    bootstrapPreferences,
+    presenceUsers: [{ id: profileId, self: true }],
     sessionKey,
     sessions: [{ key: sessionKey, kind: "direct", sessionId: "boot-composer-session" }],
     historyMessages: [{ role: "assistant", content: "Earlier reply", timestamp: 1 }],
@@ -434,11 +444,7 @@ suite.define(() => {
 
   it("never sends early input to a session the route cannot open", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
-      const gateway = await installMockGateway(page, {
-        mainSessionKey: "agent:main:main",
-        heldMethods: ["connect"],
-        awaitInitialRoster: false,
-      });
+      const gateway = await bootGateway(page, ["connect"]);
       await page.goto(`${suite.server.baseUrl}chat/main/deadbeef`, {
         waitUntil: "domcontentloaded",
       });

@@ -126,8 +126,8 @@ async function mountFirstChat(page: Page) {
 }
 
 suite.define(() => {
-  it.each(["different", "same", "newly cached"] as const)(
-    "keeps an unidentified startup submission unsent for the %s account",
+  it.each(["different", "same", "newly cached", "line break"] as const)(
+    "keeps unidentified startup edits out of a signed-in account (%s)",
     async (account) => {
       await suite.withPage(
         { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
@@ -169,7 +169,21 @@ suite.define(() => {
             if (!entry) {
               await page.locator(".lazy-view-state--route #openclaw-boot-composer").waitFor();
             }
+            if (account === "different" || account === "line break") {
+              await boot.fill("Browser-restored note");
+              await page.goto(`${suite.server.baseUrl}favicon.svg`);
+              await page.goBack({ waitUntil: "domcontentloaded" });
+              await page.locator(".lazy-view-state--route #openclaw-boot-composer").waitFor();
+              expect(await boot.inputValue()).toBe("Browser-restored note");
+            }
             expect(await hint.isVisible()).toBe(false);
+            if (account === "line break") {
+              await boot.press("ControlOrMeta+a");
+              await boot.press("Shift+Enter");
+              await boot.pressSequentially("New line");
+              expect(await boot.inputValue()).toBe("\nNew line");
+              expect(await hint.isVisible()).toBe(true);
+            }
             await boot.fill(draft);
             expect(await hint.isVisible()).toBe(true);
             if (account === "newly cached") {
@@ -233,13 +247,15 @@ suite.define(() => {
           if (!hello || !isRecord(client)) {
             throw new Error("Missing synthetic handshake");
           }
+          const viewer = account === "same" ? "account-a" : "account-b";
           const switchedHello = {
             ...hello,
-            auth: { ...hello.auth, recoveryScope: "account-b-scope" },
+            auth:
+              account === "same" ? hello.auth : { ...hello.auth, recoveryScope: "account-b-scope" },
             snapshot: {
               ...hello.snapshot,
               presence: [
-                { instanceId: client.instanceId, reason: "connect", user: { id: "account-b" } },
+                { instanceId: client.instanceId, reason: "connect", user: { id: viewer } },
               ],
             },
           };
@@ -252,12 +268,10 @@ suite.define(() => {
           await gateway.waitForRequest("sessions.resolve");
           await expect
             .poll(() => evaluateControlUiContext(page, (ctx) => ctx.gateway.snapshot.selfUser?.id))
-            .toBe(account === "same" ? "account-a" : "account-b");
+            .toBe(viewer);
           expect(await gateway.getRequests("chat.send")).toEqual([]);
-          if (account !== "same") {
-            expect(await hint.isVisible()).toBe(false);
-            expect(await page.locator("#openclaw-boot-composer").count()).toBe(0);
-          }
+          expect(await hint.isVisible()).toBe(false);
+          expect(await page.locator("#openclaw-boot-composer").count()).toBe(0);
           await gateway.resolveDeferred("sessions.resolve");
           await page.getByText(firstBody, { exact: true }).waitFor();
           const composer = page.locator(
@@ -266,12 +280,6 @@ suite.define(() => {
           await expect.poll(() => composer.isEditable()).toBe(true);
           await twoFrames(page);
           expect(await gateway.getRequests("chat.send")).toEqual([]);
-          if (account === "same") {
-            expect(await composer.inputValue()).toBe(draft);
-            await composer.fill(`${draft} edited`);
-            expect(await gateway.getRequests("chat.send")).toEqual([]);
-            return;
-          }
           expect(await composer.inputValue()).toBe("");
           expect(await seen(page)).not.toContain("draft");
           const storage = JSON.stringify(await context.storageState({ indexedDB: true }));
@@ -300,14 +308,14 @@ suite.define(() => {
                 {
                   instanceId: reconnectClient.instanceId,
                   reason: "connect",
-                  user: { id: "account-b" },
+                  user: { id: viewer },
                 },
               ],
             },
           });
           await expect
             .poll(() => evaluateControlUiContext(page, (ctx) => ctx.gateway.snapshot.selfUser?.id))
-            .toBe("account-b");
+            .toBe(viewer);
           await page.getByText(firstBody, { exact: true }).waitFor();
           await expect.poll(() => composer.inputValue()).toBe("");
           await twoFrames(page);

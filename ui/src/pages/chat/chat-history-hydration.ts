@@ -30,6 +30,7 @@ import {
 import {
   formatChatHistoryLoadError,
   isChatHistoryDenied,
+  isHiddenChatSession,
   isRetryableChatReadError,
 } from "./chat-history-retry.ts";
 import {
@@ -315,6 +316,7 @@ export async function hydrateChatHistory(
   if (watching) {
     observeOwnCancellationRuns(watching);
   }
+  const requestedSessionId = state.currentSessionId;
   const ownsTarget = () =>
     (!recoveryScope ||
       (!client.offlineRecoveryRetired && client.recoveryScope === recoveryScope)) &&
@@ -986,9 +988,12 @@ export async function hydrateChatHistory(
     }
     const missingReadScope = isMissingOperatorReadScopeError(err);
     if (isChatHistoryDenied(err)) {
+      const hidden = isHiddenChatSession(err);
       if (
-        retainedHistory &&
-        (state.currentSessionId !== turn?.sessionId || (!missingReadScope && !ownsTurn()))
+        (hidden && state.currentSessionId !== requestedSessionId) ||
+        (retainedHistory &&
+          (state.currentSessionId !== turn?.sessionId ||
+            (!missingReadScope && !hidden && !ownsTurn())))
       ) {
         return;
       }
@@ -1143,7 +1148,8 @@ export async function hydrateChatHistory(
           });
         },
         (error: unknown) =>
-          isChatHistoryDenied(error) && (ownsResult() || isMissingOperatorReadScopeError(error))
+          isChatHistoryDenied(error) &&
+          (ownsResult() || isMissingOperatorReadScopeError(error) || isHiddenChatSession(error))
             ? fail(error)
             : undefined,
       );

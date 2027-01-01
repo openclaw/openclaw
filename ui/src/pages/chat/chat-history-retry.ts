@@ -81,9 +81,19 @@ export async function retryChatHistoryRead<T>(options: {
   }
 }
 
+export function isHiddenChatSession(error: unknown): boolean {
+  return (
+    error instanceof GatewayRequestError &&
+    error.gatewayCode === "INVALID_REQUEST" &&
+    !error.retryable &&
+    /^(?:Session|Incognito session) ".+" was not found\.$/u.test(error.message)
+  );
+}
+
 export function isChatHistoryDenied(error: unknown): boolean {
   return (
     isGatewayAccessDeniedError(error) ||
+    isHiddenChatSession(error) ||
     (error instanceof GatewayRequestError && error.gatewayCode === "PERMISSION_DENIED")
   );
 }
