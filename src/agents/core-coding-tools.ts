@@ -477,11 +477,18 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
 
   base.forEach((tool) => {
     bindAgentToolActionDescriptor(tool, filesystemAction);
-    if (tool.name === "read" && sandboxRoot && options.workspaceOnly) {
-      bindSandboxReadScope(
-        tool,
-        (filePath) => resolveSandboxPathMapping(sandboxReadMounts, filePath) !== null,
-      );
+    if (tool.name === "read" && sandboxRoot && sandboxFsBridge) {
+      bindSandboxReadScope(tool, (filePath) => {
+        try {
+          const { containerPath } = sandboxFsBridge.resolvePath({ filePath, cwd: sandboxRoot });
+          return (
+            !options.workspaceOnly ||
+            resolveSandboxPathMapping(sandboxReadMounts, containerPath) !== null
+          );
+        } catch {
+          return false;
+        }
+      });
     }
   });
   shell.forEach((tool) => bindAgentToolActionDescriptor(tool, processAction));

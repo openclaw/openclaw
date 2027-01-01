@@ -109,10 +109,7 @@ export function createInstalledSkillTools(
       const binding = readTool && getAgentToolAvailabilityBinding(readTool);
       readScope = binding && sandboxReadScopes.get(binding);
       capabilities.hasFileReadableCompanions = skills.some(
-        (skill) =>
-          !skill.resourceRoot &&
-          hasFileReadableSkillCompanions(skill) &&
-          canReadFile(skill.location),
+        (skill) => !skill.resourceRoot && hasFileReadableSkillCompanions(skill, canReadFile),
       );
     },
   };

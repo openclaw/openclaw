@@ -15,6 +15,7 @@ export type InstalledSkill = CodeModeSkill & {
   catalogRevision?: string;
   promptListed?: boolean;
   companionFileReadable?: boolean;
+  deliveredCompanions?: readonly string[];
   assertCurrent?: () => void;
   resourceRoot?: Promise<{
     read(relativePath: string, maxBytes: number): Promise<{ buffer: Buffer }>;
@@ -338,7 +339,7 @@ export async function searchInstalledSkills(
   };
 }
 
-export function hasFileReadableSkillCompanions(skill: InstalledSkill): boolean {
+function isMountedSkill(skill: InstalledSkill): boolean {
   return (
     skill.companionFileReadable === true &&
     !skill.locationNote &&
@@ -346,16 +347,39 @@ export function hasFileReadableSkillCompanions(skill: InstalledSkill): boolean {
   );
 }
 
+function joinCompanionPath(skill: InstalledSkill, relativePath: string): string {
+  const syntax = skill.location.startsWith("/") ? path.posix : path.win32;
+  return syntax.join(syntax.dirname(skill.location), relativePath);
+}
+
+export function hasFileReadableSkillCompanions(
+  skill: InstalledSkill,
+  canReadFile: (filePath: string) => boolean,
+): boolean {
+  return (
+    isMountedSkill(skill) &&
+    (skill.deliveredCompanions
+      ? skill.deliveredCompanions.some((name) => canReadFile(joinCompanionPath(skill, name)))
+      : canReadFile(skill.location))
+  );
+}
+
 function resolveSkillCompanionReadPath(
   skill: InstalledSkill,
   relativePath: string,
 ): string | undefined {
-  const segments = relativePath.split("/").filter((part) => part && part !== ".");
-  if (!hasFileReadableSkillCompanions(skill) || segments.length === 0) {
+  const name = relativePath
+    .split("/")
+    .filter((part) => part && part !== ".")
+    .join("/");
+  if (
+    !isMountedSkill(skill) ||
+    !name ||
+    (skill.deliveredCompanions && !skill.deliveredCompanions.includes(name))
+  ) {
     return undefined;
   }
-  const syntax = skill.location.startsWith("/") ? path.posix : path.win32;
-  return syntax.join(syntax.dirname(skill.location), ...segments);
+  return joinCompanionPath(skill, name);
 }
 
 export async function readInstalledSkill(

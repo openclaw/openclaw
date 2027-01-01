@@ -37,6 +37,7 @@ import { prepareInstalledSkillCatalog } from "./installed-skill-runtime.js";
 import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
 import { buildSandboxFsMounts, resolveSandboxFsPathWithMounts } from "./sandbox/fs-paths.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
+import { withSessionSkillResources } from "./session-placement-skill-resources.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { createSandboxFsBridgeFromResolver } from "./test-helpers/host-sandbox-fs-bridge.js";
@@ -661,18 +662,23 @@ it("scopes companion-read prompt guidance and refusals to supported placements a
         defaultWorkspaceRoot: dir,
         defaultContainerRoot: sandbox.containerWorkdir,
         mounts,
+        containerOnlyMounts: ["/openclaw/skills/demo/cache"],
       }),
     mounts,
   );
   const mounted = makeSkill("demo", "/openclaw/skills/demo/SKILL.md");
   const request = 'return await skills.read("demo", "notes.md");';
   const recovery = 'read({"path":"/openclaw/skills/demo/notes.md"})';
-  for (const participant of [false, true]) {
+  for (const [workspaceOnly, participant] of [
+    [false, false],
+    [true, false],
+    [true, true],
+  ] as const) {
     const reader = createOpenClawCodingToolsInternal({
-      config: {},
+      config: { tools: { fs: { workspaceOnly } } },
       sandbox,
       workspaceDir: dir,
-      requireWorkspaceOnly: true,
+      requireWorkspaceOnly: workspaceOnly || undefined,
       ...(participant &&
         prepareParticipationTestRun({
           kind: "send",
@@ -701,6 +707,45 @@ it("scopes companion-read prompt guidance and refusals to supported placements a
         status: "completed",
         value: { kind: "text", content: "Mounted notes" },
       });
+      expect(
+        await guarded.complete('return await read({path:"/openclaw/skills/demo/cache/notes.md"});'),
+      ).toMatchObject({
+        status: "failed",
+        error: expect.stringContaining("container-only"),
+      });
+      expect(
+        await guarded.complete('return await skills.read("demo", "cache/notes.md");'),
+      ).toMatchObject({
+        status: "failed",
+        error: expect.stringMatching(neutralRefusal),
+      });
+      if (workspaceOnly) {
+        const snapshot = { prompt: "", skills: [{ name: "demo" }], discoverySkills: [mounted] };
+        const resourceMounts = [
+          { hostPath: path.join(dir, "skills/demo"), containerPath: "/openclaw/skills/demo" },
+        ];
+        for (const companions of [[], ["cache/notes.md"], ["notes.md"]]) {
+          const transferred = await withSessionSkillResources(
+            {
+              source: snapshot,
+              snapshot,
+              mounts: resourceMounts,
+              companionsByPath: new Map([[mounted.filePath, companions]]),
+              assertCurrent() {},
+            },
+            async () =>
+              setup([mounted], { ...sandbox, readOnlyResourceMounts: resourceMounts }, reader),
+          );
+          const available = companions.includes("notes.md");
+          expect(transferred.render().includes("use `read`")).toBe(available);
+          expect(await transferred.complete(request)).toMatchObject({
+            status: "failed",
+            error: available
+              ? expect.stringContaining(recovery)
+              : expect.stringMatching(neutralRefusal),
+          });
+        }
+      }
     }
   }
 

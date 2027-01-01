@@ -213,6 +213,7 @@ export async function transferSkillResources(params: {
       (skill) => !skippedSkillNames.has(skill.name) || retainedSkillNames.has(skill.name),
     );
     const deliveredSkills: NonNullable<SkillSnapshot["resolvedSkills"]> = [];
+    const companionsByPath = new Map<string, string[]>();
     const mounts: Array<{ hostPath: string; containerPath: string }> = [];
     for (const [index, skill] of delivery.skills.entries()) {
       const bundle = prepareSkillBundle(skill.files);
@@ -260,6 +261,10 @@ export async function transferSkillResources(params: {
       const remoteBase = `${params.remoteWorkspaceDir.replaceAll("\\", "/")}/${directory}/${index}`;
       mounts.push({ hostPath: sourceBase, containerPath: remoteBase });
       const filePath = `${remoteBase}/SKILL.md`;
+      companionsByPath.set(
+        filePath,
+        bundle.files.map((file) => file.path).filter((name) => name !== "SKILL.md"),
+      );
       const sourceSkill =
         selected ??
         params.snapshot.discoverySkills?.find((candidate) => candidate.name === skill.name);
@@ -306,6 +311,7 @@ export async function transferSkillResources(params: {
       source: params.snapshot,
       snapshot,
       mounts,
+      companionsByPath,
       assertCurrent: check,
       cleanup,
     };
