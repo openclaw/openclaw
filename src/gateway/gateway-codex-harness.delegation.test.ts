@@ -76,7 +76,7 @@ it.each(["bridge-46aff56", undefined])(
   "checks the accepted child's delivery when the model chooses label %s",
   async (label) => {
     const client = new GatewayClient({});
-    vi.spyOn(client, "request").mockImplementation(async (method, params) => {
+    const request = vi.spyOn(client, "request").mockImplementation(async (method, params) => {
       if (method === "sessions.resolve") {
         throw new Error("No session found with label");
       }
@@ -100,5 +100,11 @@ it.each(["bridge-46aff56", undefined])(
         };
       },
     });
+    for (const key of [sessionKey, childSessionKey]) {
+      expect(request).toHaveBeenCalledWith(
+        "chat.history",
+        expect.objectContaining({ sessionKey: key }),
+      );
+    }
   },
 );
