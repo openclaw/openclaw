@@ -186,6 +186,45 @@ describe("Crabbox worker doctor", () => {
   });
 });
 
+it("names only Crabbox profiles that keep a paid spare by default", async () => {
+  const settings = {
+    provider: "aws",
+    target: "linux",
+    class: "standard",
+    ttl: "4h",
+    idleTimeout: "45m",
+    warmImage: true,
+  };
+  const cloud = { provider: "crabbox", settings };
+  const check = captureCrabboxDoctorCheck("crabbox/paid-spare");
+  const detect = (maxTotal?: number) =>
+    check.detect({
+      ...context(),
+      cfg: {
+        cloudWorkers: {
+          ...(maxTotal === undefined ? {} : { preparedPool: { maxTotal } }),
+          profiles: {
+            cloud,
+            none: { ...cloud, readyWorkers: 0 },
+            chosen: { ...cloud, readyWorkers: 1 },
+            windows: { ...cloud, settings: { ...settings, target: "windows" } },
+            cold: { ...cloud, settings: { ...settings, warmImage: false } },
+            other: { ...cloud, provider: "another" },
+          },
+        },
+      },
+    });
+  expect(await detect(0)).toEqual([]);
+  expect(await detect()).toEqual([
+    expect.objectContaining({
+      severity: "warning",
+      path: "cloudWorkers.profiles.cloud.readyWorkers",
+      message: expect.stringContaining("paid spare machine"),
+      fixHint: expect.stringContaining("to 0 to keep none"),
+    }),
+  ]);
+});
+
 describe("Crabbox warm-image doctor", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
   afterEach(async () => {
