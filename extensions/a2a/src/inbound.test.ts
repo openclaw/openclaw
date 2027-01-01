@@ -303,19 +303,6 @@ describe("A2A channel inbound dispatch", () => {
       await fixture.run({ taskId: steered.id, messageId: "steered" });
       expect(steered.status.state).toBe("TASK_STATE_WORKING");
       await hostTurn.delivery.deliver({ text: "TWO" }, { kind: "final" });
-      const steeredTurn = fixture.dispatch.mock.calls[1]![0];
-      await steeredTurn.replyOptions?.onQueuedFollowupReplyBatch?.({
-        kind: "queued-followup",
-        runId: "consuming-run",
-        originatingChannel: "a2a",
-        payloads: [{ text: "TWO" }],
-        completion:
-          outcome === "completed"
-            ? { kind: "completed" }
-            : outcome === "failed"
-              ? { kind: "failed", error: "Agent run failed" }
-              : { kind: "aborted" },
-      });
       run.resolve();
       await host;
       expect(steered.status.state).toBe(state);
@@ -338,6 +325,10 @@ describe("A2A channel inbound dispatch", () => {
       .mockImplementationOnce(async (turn) => dispatched(turn, "steer"));
     await fixture.run();
     const queuedTurn = fixture.dispatch.mock.calls[0]![0];
+    queuedTurn.replyOptions?.onPreparedAgentRunStart?.({
+      runId: "queued-run",
+      transcriptStart: null,
+    });
     await fixture.run({ taskId: steered.id, messageId: "steered" });
     expect(steered.status.state).toBe("TASK_STATE_WORKING");
     await queuedTurn.replyOptions?.onQueuedFollowupReplyBatch?.({
@@ -348,14 +339,6 @@ describe("A2A channel inbound dispatch", () => {
       completion: { kind: "completed" },
     });
     expect(fixture.task.status.state).toBe("TASK_STATE_COMPLETED");
-    expect(steered.status.state).toBe("TASK_STATE_WORKING");
-    await fixture.dispatch.mock.calls[1]![0].replyOptions?.onQueuedFollowupReplyBatch?.({
-      kind: "queued-followup",
-      runId: "queued-run",
-      originatingChannel: "a2a",
-      payloads: [{ text: "ONE" }, { text: "TWO" }],
-      completion: { kind: "completed" },
-    });
     expect(steered.status.state).toBe("TASK_STATE_COMPLETED");
     expect(steered.artifacts).toEqual([
       { artifactId: expect.any(String), parts: [{ text: "ONE\n\nTWO" }] },

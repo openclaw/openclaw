@@ -352,7 +352,7 @@ test(
 test(
   "A2A settles messages steered into A2A and command-exit turns",
   { timeout: 120_000 },
-  async ({ signal, onTestFinished, onTestFailed }) => {
+  async ({ signal, onTestFinished }) => {
     let mode: "a2a" | "command-exit" = "a2a";
     let phase: "start" | "yield" | "wake" | "answer" | "collect" = "start";
     let backgroundRelease = createDeferred();
@@ -362,7 +362,6 @@ test(
     let steeringAccepted = createDeferred();
     let activeKey = "";
     const events: Array<{ event: string; payload?: unknown }> = [];
-    const evidence: object[] = [];
     let sequence = 0;
     let baseUrl = "";
     const command = (gate: string) =>
@@ -437,9 +436,6 @@ test(
         () => provider.close(),
       ),
     );
-    onTestFailed(() => {
-      process.stderr.write(`${JSON.stringify({ mode, phase, evidence })}\n`);
-    });
     baseUrl = await provider.listen();
     const { gateway, request } = await createA2aGateway(
       baseUrl,
@@ -565,22 +561,10 @@ test(
       expect(finals).toHaveLength(1);
       expect(JSON.stringify(history.messages)).toContain("A2A_FOREGROUND_DONE");
       expect(provider.errors).toEqual([]);
-      const proof = {
-        mode,
-        firstRun,
-        consumingRun,
-        terminal,
-        visibleFinals: finals.length,
-        first: await get(first.id),
-        second: await get(second.id),
-      };
-      evidence.push(proof);
       if (mode === "a2a") {
-        expect(proof.first).toMatchObject(completed);
+        expect(await get(first.id)).toMatchObject(completed);
       }
-      await expect
-        .poll(async () => (proof.second = await get(second.id)), { timeout: 3000 })
-        .toMatchObject(completed);
+      await expect.poll(() => get(second.id), { timeout: 3000 }).toMatchObject(completed);
       expect(gateway.logs()).not.toContain("no url configured for outbound A2A");
     }
   },

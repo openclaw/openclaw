@@ -133,6 +133,7 @@ import {
   settleSessionEventAttempt,
   type SessionEventReadmission,
 } from "./session-event-terminal.js";
+import { recordSteeredReplyCompletion } from "./steered-reply-completion.js";
 
 export { assertSessionEventTargetCurrent, captureSessionEventTargetForHost };
 export { combineSessionEventTargetsForHost } from "./session-event-target.js";
@@ -1118,6 +1119,12 @@ export function enqueueSessionEventForHost(
                 : undefined;
           },
           onTerminal: async (runId, outcome, deliveryEvidence) => {
+            recordSteeredReplyCompletion(
+              operation,
+              outcome === "failed"
+                ? { kind: "failed", error: "Agent run failed" }
+                : { kind: outcome },
+            );
             if (options.source === "exec" && options.resumesRunId) {
               recordResumedAgentRunReply(runId, deliveryEvidence?.payloads ?? []);
             }

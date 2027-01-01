@@ -18,6 +18,7 @@ import { composeReplyDispatchBeforeDeliver } from "./reply-dispatch-before-deliv
 
 type Completion = Exclude<QueuedFollowupReplyBatch["completion"], { kind: "progress" }>;
 type Source = {
+  delivery: Extract<InternalFollowupRun["queuedFollowupReplyDisposition"], { kind: "deliver" }>;
   run: InternalFollowupRun;
   context: TemplateContext;
   release?: () => void;
@@ -27,7 +28,6 @@ const steeredReplyCompletion = Symbol.for("openclaw.steeredReplyCompletion");
 type Owner = ReplyOperation & {
   [steeredReplyCompletion]?: {
     runId: string;
-    event: boolean;
     route: DeliveryContext;
     sources: Source[];
     completion?: Completion;
@@ -56,20 +56,18 @@ export function bindSteeredReplyCompletion(
   run: InternalFollowupRun,
   retainContinuation: () => void,
 ): void {
-  if (!operation) {
+  if (!operation || !run.run.internalEventExecution) {
     return;
   }
   const owner: Owner = operation;
   const state = (owner[steeredReplyCompletion] ??= {
     runId,
-    event: Boolean(run.run.internalEventExecution),
     route: sourceRoute(run),
     sources: [],
     retained: false,
     retainContinuation,
   });
   state.runId = runId;
-  state.event = Boolean(run.run.internalEventExecution);
   state.route = sourceRoute(run);
   state.retainContinuation = retainContinuation;
   void operation.ownerSettlement
@@ -99,7 +97,7 @@ export function adoptSteeredReplyCompletion(
     return;
   }
   const release = run[replyCallbackCustody]?.retain();
-  state.sources.push({ run, context, release, payloads: [] });
+  state.sources.push({ delivery: source, run, context, release, payloads: [] });
   state.retainContinuation?.();
 }
 
@@ -117,13 +115,12 @@ export function retainSteeredReplyCompletion(operation: ReplyOperation | undefin
   const state = read(operation);
   if (state) {
     state.retained = true;
-    for (const { run } of state.sources) {
-      const source = run.queuedFollowupReplyDisposition;
-      if (source?.kind === "deliver") {
-        void (async () => source.deliver.onYielded?.(state.runId))().catch((error: unknown) =>
+    for (const { delivery } of state.sources) {
+      void Promise.resolve()
+        .then(() => delivery.deliver.onYielded?.(state.runId))
+        .catch((error: unknown) =>
           defaultRuntime.error?.(`steered yield notification: ${formatErrorMessage(error)}`),
         );
-      }
     }
   }
 }
@@ -148,51 +145,41 @@ export function captureSteeredReplyPayloads(
   const sources =
     state?.sources.filter(
       ({ run }) =>
-        (route || !state.event || state.retained) &&
         channelRouteDedupeKey(sourceRoute(run)) === channelRouteDedupeKey(route ?? state.route),
     ) ?? [];
-  return async (
-    payloads: ReplyPayload[],
-    preparation: "prepared" | "reply-hooked" | "raw",
-  ): Promise<void> => {
+  return async (payloads: ReplyPayload[], preparation: "reply-hooked" | "raw"): Promise<void> => {
     if (sources.length === 0) {
       return;
     }
-    let prepared = payloads.filter(
-      (payload) => !getReplyPayloadMetadata(payload)?.precedingInputAnswer,
+    const { run, context } = sources[0]!;
+    const pipeline = createChannelReplyPipeline({
+      cfg: run.run.config,
+      agentId: run.run.agentId,
+      channel: run.originatingChannel,
+      accountId: run.originatingAccountId,
+    });
+    const beforeDeliver = composeReplyDispatchBeforeDeliver(
+      preparation === "raw"
+        ? buildInboundReplyPayloadSendingBeforeDeliver(context, { runId: state?.runId })
+        : undefined,
+      buildProjectedInboundMessageSendingBeforeDeliver(context),
     );
-    if (preparation !== "prepared") {
-      const { run, context } = sources[0]!;
-      const pipeline = createChannelReplyPipeline({
-        cfg: run.run.config,
-        agentId: run.run.agentId,
-        channel: run.originatingChannel,
-        accountId: run.originatingAccountId,
+    for (const payload of payloads) {
+      if (getReplyPayloadMetadata(payload)?.precedingInputAnswer) {
+        continue;
+      }
+      const normalized = normalizeReplyPayload(payload, {
+        ...pipeline,
+        responsePrefixContext: pipeline.responsePrefixContextProvider?.(),
       });
-      const beforeDeliver = composeReplyDispatchBeforeDeliver(
-        preparation === "raw"
-          ? buildInboundReplyPayloadSendingBeforeDeliver(context, { runId: state?.runId })
-          : undefined,
-        buildProjectedInboundMessageSendingBeforeDeliver(context),
-      );
-      prepared = prepared.flatMap(
-        (payload) =>
-          normalizeReplyPayload(payload, {
-            ...pipeline,
-            responsePrefixContext: pipeline.responsePrefixContextProvider?.(),
-          }) ?? [],
-      );
-      const hooked: ReplyPayload[] = [];
-      for (const payload of prepared) {
-        const next = beforeDeliver ? await beforeDeliver(payload, { kind: "final" }) : payload;
-        if (next) {
-          hooked.push(next);
+      const prepared =
+        normalized &&
+        (beforeDeliver ? await beforeDeliver(normalized, { kind: "final" }) : normalized);
+      if (prepared) {
+        for (const source of sources) {
+          source.payloads.push(prepared);
         }
       }
-      prepared = hooked;
-    }
-    for (const source of sources) {
-      source.payloads.push(...prepared);
     }
   };
 }
@@ -214,29 +201,22 @@ export async function finishSteeredReplyCompletion(
       : result?.kind === "failed"
         ? { kind: "failed" as const, error: "Agent run failed" }
         : (state.completion ?? { kind: "aborted" as const }));
-  const sources = source
-    ? state.sources.filter((entry) => entry.run === source)
-    : state.sources.splice(0);
-  if (source) {
-    state.sources = state.sources.filter((entry) => entry.run !== source);
-  }
+  const sources = state.sources.filter((entry) => !source || entry.run === source);
+  state.sources = state.sources.filter((entry) => source && entry.run !== source);
   await Promise.all(
-    sources.map(async ({ run, payloads, release }) => {
-      try {
-        const disposition = run.queuedFollowupReplyDisposition;
-        if (disposition?.kind === "deliver") {
-          await disposition.deliver({
+    sources.map(({ delivery, run, payloads, release }) =>
+      Promise.resolve()
+        .then(() =>
+          delivery.deliver({
             kind: "queued-followup",
             runId: state.runId,
             originatingChannel: run.originatingChannel,
             payloads:
-              terminal.kind === "completed" && disposition.sendPolicy !== "deny" ? payloads : [],
+              terminal.kind === "completed" && delivery.sendPolicy !== "deny" ? payloads : [],
             completion: terminal,
-          });
-        }
-      } finally {
-        release?.();
-      }
-    }),
+          }),
+        )
+        .finally(release),
+    ),
   );
 }

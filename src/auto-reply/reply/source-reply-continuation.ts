@@ -37,6 +37,9 @@ export function prepareSourceReplyContinuation(
     source.deliver.ownsCompletion?.(channel)
       ? source
       : undefined;
+  if (!ownedSource && !followupRun.run.internalEventExecution) {
+    return undefined;
+  }
   const suppressReply =
     (ownedSource !== undefined && ownedSource.sendPolicy !== "allow") ||
     (followupRun.currentInboundEventKind === "room_event" && !isInternalMessageChannel(channel));
@@ -46,13 +49,15 @@ export function prepareSourceReplyContinuation(
     params.opts?.abortSignal ??
     new AbortController().signal;
   let completion: SessionFollowupCompletion<FollowupCompletionRequest> | undefined;
-  let reply: ReturnType<typeof SessionFollowupCompletion.observeSourceReply>;
+  let reply: ReturnType<SessionFollowupCompletion<FollowupCompletionRequest>["take"]> | undefined;
   let retained = false;
   const retainContinuation = () => {
     if (reply) {
       return;
     }
-    reply = SessionFollowupCompletion.observeSourceReply(runId, sessionKey);
+    reply = followupRun.run.internalEventExecution
+      ? SessionFollowupCompletion.observeSourceReply(runId, sessionKey)
+      : undefined;
     if (!reply) {
       completion = SessionFollowupCompletion.bind({
         runId,
@@ -65,7 +70,7 @@ export function prepareSourceReplyContinuation(
         getSourceReplyDeliveryMode: () => followupRun.run.sourceReplyDeliveryMode ?? "automatic",
       });
       completion.markAccepted(runId);
-      reply = SessionFollowupCompletion.observeSourceReply(runId, sessionKey);
+      reply = completion.take();
     }
     void reply?.catch(() => {});
   };
