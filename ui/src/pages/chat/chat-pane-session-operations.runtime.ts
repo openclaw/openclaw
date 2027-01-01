@@ -17,7 +17,6 @@ import {
   cloneChatAttachmentsForIndependentOwner,
   releaseChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
-import { shouldQueueLocalSlashCommand } from "./chat-commands.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { preparePaneSessionHandoff } from "./chat-pane-shared.ts";
@@ -206,13 +205,10 @@ export async function createCapturedChatSession({
       const forwardsInlineHelp =
         command?.command.key === "help" &&
         (parseSlashCommand(newCommandText.trim().split(/\r?\n/u, 1)[0] ?? "")?.args ?? "") !== "";
-      const queuesLocalCommand =
+      const localCommand =
         command?.command.executeLocal &&
         !forwardsInlineHelp &&
-        !(command.command.key === "model" && shouldForwardModelCommandToServer(command.args)) &&
-        (shouldQueueLocalSlashCommand(command.command.key) ||
-          command.command.key === "btw" ||
-          command.command.key === "export-session");
+        !(command.command.key === "model" && shouldForwardModelCommandToServer(command.args));
       const admission = captureChatOutboxAdmission(state, previousSessionKey);
       const owner = chatOutboxOwner(state);
       const queued = owner.stage(state, admission.scope, {
@@ -228,7 +224,7 @@ export async function createCapturedChatSession({
           previousSessionKey,
           admission.scope.agentId,
         ).sessionKey,
-        ...(command && queuesLocalCommand
+        ...(command && localCommand
           ? { localCommandName: command.command.key, localCommandArgs: command.args }
           : {}),
       });

@@ -18,6 +18,7 @@ import {
   resolveUiDefaultAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
+import { releaseDisplacedChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import type { executeSlashCommand } from "./chat-command-executor.ts";
 import {
   captureChatCommandTarget,
@@ -45,6 +46,11 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatOutboxConversationKey, readChatOutboxLane } from "./chat-outbox-scopes.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
+import {
+  localCommandAttachmentRetention,
+  restoreRejectedChatDelivery,
+  retainsAttachment,
+} from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import {
   chatSendHoldReason,
@@ -512,6 +518,37 @@ export async function executeQueuedChatCommand(
         );
         return "stop";
       }
+    }
+    const retention =
+      dispatchResult === "completed" ? localCommandAttachmentRetention(commandName) : "all";
+    const retainedAttachments = claimed.attachments?.filter((attachment) =>
+      retainsAttachment(retention, attachment),
+    );
+    if (retainedAttachments?.length) {
+      const retained = updateQueuedMessage(host, item.id, (entry) => ({
+        ...entry,
+        text: "",
+        localCommandName: undefined,
+        localCommandArgs: undefined,
+        attachments: retainedAttachments,
+        sendState: "failed",
+        sendError: undefined,
+      }));
+      if (!retained) {
+        return "stop";
+      }
+      releaseDisplacedChatAttachmentPayloads(claimed.attachments ?? [], [
+        retainedAttachments,
+        host.chatAttachments,
+      ]);
+      const restored = restoreRejectedChatDelivery(host, retained, {
+        previousDraft: "",
+        previousAttachments: retainedAttachments,
+      });
+      if (commandScopeIsCurrent()) {
+        setChatError(host, null);
+      }
+      return restored && dispatchResult !== "uncertain" ? "continue" : "blocked";
     }
     if (removeQueuedMessage(host, item.id) !== "removed") {
       surfaceChatDeliveryFailure(

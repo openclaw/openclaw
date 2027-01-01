@@ -64,6 +64,7 @@ import {
   chatSubmitKey,
   clearSubmittedComposerState,
   type ChatComposerRetention,
+  localCommandAttachmentRetention,
   retainsAttachment,
   settleChatCommandComposer,
   snapshotChatAttachments,
@@ -443,7 +444,10 @@ async function submitChat(
         if (waitForOpen && (!(await open()) || !submitGuardOptions.isCurrent())) {
           return;
         }
-        const composer = clearComposer("annotations", Boolean(reply && !keepReply));
+        const composer = clearComposer(
+          localCommandAttachmentRetention(parsed.command.key),
+          Boolean(reply && !keepReply),
+        );
         if (keepReply && composer.previousReplyTarget) {
           host.chatReplyTarget = composer.previousReplyTarget;
           host.composerDraftChanged?.();
@@ -566,7 +570,7 @@ async function submitChat(
             inlineFailures,
           );
           recordHistory();
-          clearComposer("all");
+          clearComposer(localCommandAttachmentRetention(key));
           const queued = enqueueChatMessage(
             host,
             message,
@@ -639,10 +643,7 @@ async function submitChat(
         recordHistory();
         const recoveryComposer = exportsSession
           ? undefined
-          : clearComposer(
-              forksConversation ? "all" : isRunCommand ? "annotations" : "references",
-              Boolean(newChatReply),
-            );
+          : clearComposer(localCommandAttachmentRetention(key), Boolean(newChatReply));
         const recovery = captureChatCommandComposerRecovery(host, recoveryScope, recoveryComposer);
         if (isRunCommand) {
           scheduleChatScroll(host, true, false, { source: "manual" });
