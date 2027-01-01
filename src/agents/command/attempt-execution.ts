@@ -196,6 +196,9 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
       : { kind: "embedded" as const }
     : (params.route ?? { kind: "embedded" as const });
   const isCliExecutionProvider = route.kind === "cli";
+  if (isCliExecutionProvider && params.opts.bootstrapContextMode === "none") {
+    throw new Error("Standalone CLI execution cannot guarantee workspace isolation.");
+  }
   const cliExecutionProvider = route.kind === "cli" ? route.backend : params.providerOverride;
   assertSandboxedDelegatedChildNotCli({
     useCliExecution: isCliExecutionProvider,

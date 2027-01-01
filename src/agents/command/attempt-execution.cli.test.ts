@@ -2060,6 +2060,23 @@ describe("CLI attempt execution", () => {
     });
   });
 
+  it.each([false, true])(
+    "blocks no-bootstrap CLI dispatch (fallback: %s)",
+    async (isFallbackRetry) => {
+      const { runCli } = await createCliSession("agent:main:direct:no-bootstrap");
+      await expect(
+        runCli({
+          providerOverride: "anthropic",
+          modelOverride: "claude-opus-4-7",
+          cfg: cliRuntimeConfig("anthropic/claude-opus-4-7", "claude-cli"),
+          isFallbackRetry,
+          opts: { bootstrapContextMode: "none" },
+        }),
+      ).rejects.toThrow("cannot guarantee workspace isolation");
+      expect(runCliAgentMock).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([undefined, "lightweight"] as const)(
     "routes canonical Anthropic models through CLI with %s bootstrap context",
     async (bootstrapContextMode) => {
