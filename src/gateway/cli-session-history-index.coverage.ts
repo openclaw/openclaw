@@ -152,7 +152,11 @@ export function readCliHistoryCoverageUsers(database: DatabaseSync): LocalCovera
   return toLocalCoverageUsers(rows);
 }
 
-type CliAggregateCoverage = { dropped: Set<number>; uncovered: Map<number, string> };
+type CliAggregateCoverage = {
+  dropped: Set<number>;
+  uncovered: Map<number, string>;
+  omittedSegments: Set<number>;
+};
 
 export type CliCoverageUserTurn = {
   id: number;
@@ -243,8 +247,9 @@ export function selectCliAggregateCoverage(params: {
   const userIds = userTurns.map((turn) => turn.id);
   const dropped = new Set<number>();
   const uncovered = new Map<number, string>();
+  const omittedSegments = new Set<number>();
   if (aggregateIds.length === 0 || segmentRows.length === 0) {
-    return { dropped, uncovered };
+    return { dropped, uncovered, omittedSegments };
   }
   const segmentsByTurn = new Map<number, number[]>();
   for (const row of segmentRows) {
@@ -276,29 +281,8 @@ export function selectCliAggregateCoverage(params: {
         return turns;
       }
     }
-    let index = userIndexAtMost(userIds, aggregateId);
-    const nearest = userIds[index];
-    if (nearest === undefined) {
-      return [];
-    }
-    const turns = [nearest];
-    while (index > 0) {
-      const steerTarget = userTurns[index]?.steerTargetRunId;
-      const previous = userTurns[index - 1];
-      if (
-        !steerTarget ||
-        !previous ||
-        (previous.runId !== undefined && previous.runId !== steerTarget) ||
-        (previous.steerTargetRunId !== undefined &&
-          previous.steerTargetRunId !== steerTarget &&
-          previous.runId === undefined)
-      ) {
-        break;
-      }
-      turns.unshift(previous.id);
-      index -= 1;
-    }
-    return turns;
+    const nearest = userIds[userIndexAtMost(userIds, aggregateId)];
+    return nearest === undefined ? [] : [nearest];
   };
   const aggregatesByTurn = new Map<string, { turns: number[]; aggregateIds: number[] }>();
   for (const aggregateId of aggregateIds) {
@@ -329,14 +313,20 @@ export function selectCliAggregateCoverage(params: {
         .flatMap((turn) => segmentsByTurn.get(turn) ?? [])
         .flatMap((id) => {
           const text = segmentTexts.get(id);
-          return text ? [{ text }] : [];
+          return text ? [{ id, text }] : [];
         });
       const aggregates = group.aggregateIds.flatMap((id) => {
         const stoppedText = stoppedTexts.get(id);
         if (stoppedText !== undefined) {
-          const rest = uncoveredStoppedText(stoppedText, segments);
-          if (rest !== undefined) {
-            uncovered.set(id, rest);
+          const coverage = uncoveredStoppedText(stoppedText, segments);
+          if (coverage !== undefined) {
+            const last = coverage.lastMatched;
+            if (coverage.rest === "" && last && !omittedSegments.has(last.id)) {
+              omittedSegments.add(last.id);
+              uncovered.set(id, last.text);
+            } else {
+              uncovered.set(id, coverage.rest);
+            }
           }
           return [];
         }
@@ -348,5 +338,5 @@ export function selectCliAggregateCoverage(params: {
       }
     }
   }
-  return { dropped, uncovered };
+  return { dropped, uncovered, omittedSegments };
 }

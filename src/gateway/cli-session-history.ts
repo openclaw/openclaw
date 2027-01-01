@@ -693,7 +693,13 @@ async function readBoundedIncognitoStoppedMessage(
   }));
   const rows = locals.map(({ message, seq }) => createCliHistoryRow(message, seq, seq));
   const prompts = rows.filter((row) => row.role === "user" && row.id <= missing.seq!);
-  const prompt = prompts.find((row) => toCliCoverageUserTurn(row).runId === runId);
+  const promptByRun = new Map(
+    prompts.flatMap((row) => {
+      const turnRun = toCliCoverageUserTurn(row).runId;
+      return turnRun ? [[turnRun, row] as const] : [];
+    }),
+  );
+  const prompt = promptByRun.get(runId);
   const isPast = (row: HistoryRow, direction: 1 | -1) =>
     typeof prompt?.timestamp === "number" &&
     row.timestamp !== null &&
@@ -708,8 +714,9 @@ async function readBoundedIncognitoStoppedMessage(
   ) {
     return undefined;
   }
-  const turnTexts = new Set(prompts.filter(({ id }) => id >= prompt.id).map(({ text }) => text));
-  const nativeTexts: string[] = [];
+  const turnPrompts = prompts.filter(({ id }) => id >= prompt.id);
+  const turnTexts = new Set(turnPrompts.map(({ text }) => text));
+  const nativePrompts: Array<{ text: string; timestamp: number | null }> = [];
   const nativeStartOffset = Math.max(0, source[2] - BOUNDED_STOPPED_NATIVE_TAIL_BYTES);
   let readWholeWindow = nativeStartOffset === 0;
   const coverage = nativeAnswerCoverage();
@@ -722,7 +729,7 @@ async function readBoundedIncognitoStoppedMessage(
         const row = createCliHistoryRow(message, index.importedCount);
         const text = [row.text, row.drift_text].find((value) => turnTexts.has(value));
         if (row.role === "user" && text) {
-          nativeTexts.push(text);
+          nativePrompts.push({ text, timestamp: row.timestamp });
         }
         readWholeWindow ||= isPast(row, -1);
         coverage.observe(message, responseId, index.importedCount);
@@ -731,8 +738,33 @@ async function readBoundedIncognitoStoppedMessage(
       source[2],
       nativeStartOffset,
     );
-    const repeated = new Set(nativeTexts).size < nativeTexts.length;
-    if (!complete || !readWholeWindow || repeated || !nativeTexts.includes(prompt.text)) {
+    const couldMatchTurn = (nativePrompt: { text: string; timestamp: number | null }) =>
+      nativePrompt.timestamp !== null &&
+      turnPrompts.some(
+        (turnPrompt) =>
+          turnPrompt.text === nativePrompt.text &&
+          [turnPrompt.timestamp, turnPrompt.record_timestamp].some(
+            (at) =>
+              at !== null && Math.abs(nativePrompt.timestamp! - at) <= DEDUPE_TIMESTAMP_WINDOW_MS,
+          ),
+      );
+    const competingByText = new Map<string, number>();
+    for (const nativePrompt of nativePrompts) {
+      if (couldMatchTurn(nativePrompt)) {
+        competingByText.set(nativePrompt.text, (competingByText.get(nativePrompt.text) ?? 0) + 1);
+      }
+    }
+    const localByText = new Map<string, number>();
+    for (const turnPrompt of turnPrompts) {
+      if (turnPrompt.text) {
+        localByText.set(turnPrompt.text, (localByText.get(turnPrompt.text) ?? 0) + 1);
+      }
+    }
+    const ambiguous =
+      nativePrompts.some((nativePrompt) => nativePrompt.timestamp === null) ||
+      [...competingByText].some(([text, count]) => count > (localByText.get(text) ?? 0)) ||
+      (competingByText.get(prompt.text) ?? 0) === 0;
+    if (!complete || !readWholeWindow || ambiguous) {
       return undefined;
     }
     coverage.flush(index.importedCount - 1);

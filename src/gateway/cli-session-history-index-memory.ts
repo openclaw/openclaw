@@ -225,7 +225,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
               return text ? [[id, text] as const] : [];
             }),
           );
-      this.uncoveredTexts = selectCliAggregateCoverage({
+      const coverageResult = selectCliAggregateCoverage({
         userTurns: localUsers.map(toCliCoverageUserTurn),
         aggregateIds: [...this.stoppedTexts.keys()],
         aggregateRunIds: this.stoppedRunIds,
@@ -239,7 +239,13 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
           ),
         readAggregateTexts: readTexts((id) => this.messages.get(id)),
         readSegmentTexts: readTexts((id) => this.imports[id]),
-      }).uncovered;
+      });
+      this.uncoveredTexts = coverageResult.uncovered;
+      if (coverageResult.omittedSegments.size > 0) {
+        this.order = this.order.filter(
+          (row) => row.import_ref === null || !coverageResult.omittedSegments.has(row.import_ref),
+        );
+      }
       for (const id of this.stoppedTexts.keys()) {
         const row = this.messages.get(id);
         if (row) {

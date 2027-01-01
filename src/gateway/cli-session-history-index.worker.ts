@@ -514,10 +514,13 @@ export class CliSessionHistoryIndex {
     this.coverage.release();
     let selected = executeSqliteQuerySync(
       this.database,
-      this.db.selectFrom("messages").select(["id", "local_seq", "timestamp"]).orderBy("id"),
+      this.db
+        .selectFrom("messages")
+        .select(["id", "local_seq", "timestamp", "import_ref"])
+        .orderBy("id"),
     ).rows;
     if (this.hasAggregates) {
-      const { dropped, uncovered } = readCliAggregateCoverage(this.database);
+      const { dropped, uncovered, omittedSegments } = readCliAggregateCoverage(this.database);
       this.uncoveredTexts = uncovered;
       executeSqliteQuerySync(
         this.database,
@@ -540,8 +543,12 @@ export class CliSessionHistoryIndex {
           .set({ stopped_text: null })
           .where("stopped_text", "is not", null),
       );
-      if (dropped.size > 0) {
-        selected = selected.filter((row) => !dropped.has(row.id));
+      if (dropped.size > 0 || omittedSegments.size > 0) {
+        selected = selected.filter(
+          (row) =>
+            !dropped.has(row.id) &&
+            (row.import_ref === null || !omittedSegments.has(row.import_ref)),
+        );
       }
     }
     const order = this.expanded ? orderCliHistoryRows(selected) : selected;
