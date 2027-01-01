@@ -149,6 +149,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
   }
   let transientRetryBudget: number | undefined;
   let transientRetryWindowMs = DEFAULT_TRANSIENT_RETRY_WINDOW_MS;
+  let retryLimitsConfigured = false;
   let providerRequestTimeoutExplicit = false;
   let rateLimitRetriesExhausted: number | undefined;
   let connectionFailureFallback = false;
@@ -388,6 +389,8 @@ export function createEmbeddedRunFailoverRetryController(input: {
       const { pluginHarnessOwnsTransport } = preparedRuntime.snapshot();
       attemptedAuth = pluginHarnessOwnsTransport ? null : preparedRuntime.getApiKeyInfo();
       transientRetryBudget = attempt.providerRetryMaxRetries;
+      retryLimitsConfigured =
+        transientRetryBudget !== undefined || attempt.providerRetryMaxWindowMs !== undefined;
       transientRetryWindowMs = pluginHarnessOwnsTransport
         ? DEFAULT_TRANSIENT_RETRY_WINDOW_MS
         : (attempt.providerRetryMaxWindowMs ?? DEFAULT_TRANSIENT_RETRY_WINDOW_MS);
@@ -406,6 +409,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       if (attempt.hasSuccessfulModelResponse) {
         retries.transientRetryCount = 0;
         retries.idleRetryCount = 0;
+        retries.silentSinceMs = null;
         retries.rateLimitSeen = false;
         retries.sharedTpmFallback = false;
         retries.transientRetryWindowStartMs = null;
@@ -575,16 +579,17 @@ export function createEmbeddedRunFailoverRetryController(input: {
       if (
         retry.idleTimedOut &&
         noFallbackAvailable &&
-        transientRetryBudget === undefined &&
+        !retryLimitsConfigured &&
         !params.oneShotCliRun
       ) {
         const now = monotonicNow();
+        retries.silentSinceMs ??= now;
         const delayMs = resolveTransientRetryDelayMs({
           retryNumber: retries.idleRetryCount + 1,
           maxDelayMs: SILENT_MODEL_MAX_DELAY_MS,
           remainingMs:
             params.timeoutMs > 0
-              ? runInput.startedAtMs + params.timeoutMs - Date.now()
+              ? retries.silentSinceMs + params.timeoutMs - now
               : Number.POSITIVE_INFINITY,
         });
         if (delayMs === undefined) {

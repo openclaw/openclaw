@@ -177,6 +177,7 @@ it.each([
 
 it("keeps asking a silent model with growing pauses and says so once", async () => {
   const advance = clock();
+  controller = createRetryController({ runParams: { timeoutMs: 3_600_000 } });
   sleep.mockImplementation(async (ms) => advance(ms));
   vi.spyOn(Math, "random").mockReturnValue(0.5);
   const onWait = vi.fn();
@@ -191,10 +192,16 @@ it("keeps asking a silent model with growing pauses and says so once", async () 
   expect(onRetry).not.toHaveBeenCalled();
 });
 
-it("stops asking a silent model at the run's time limit", async () => {
+it("keeps the configured retry window for a silent model", async () => {
+  controller.observeAttempt({ providerRetryMaxWindowMs: 1 });
+  await checkRetry(idleRetry, false);
+});
+
+it("stops asking once the model has been silent for the run's time limit", async () => {
   const advance = clock();
   sleep.mockImplementation(async (ms) => advance(ms));
   controller = createRetryController({ runParams: { timeoutMs: 10_000 } });
+  advance(70_000);
   await checkRetry(idleRetry);
   advance(9_500);
   await checkRetry(idleRetry, false);

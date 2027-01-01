@@ -51,6 +51,7 @@ export type ProviderRetryState = RunModelWorkState & {
   transientRetryCount: number;
   outputLimitRetryCount: number;
   idleRetryCount: number;
+  silentSinceMs: number | null;
   rateLimitSeen: boolean;
   rateLimitProfileRotations: number;
   rateLimitRotation?: PrepareAgentRuntimeAuthPlanParams["rateLimitRotation"];
@@ -65,6 +66,7 @@ export function createProviderRetryState(): ProviderRetryState {
     transientRetryCount: 0,
     outputLimitRetryCount: 0,
     idleRetryCount: 0,
+    silentSinceMs: null,
     rateLimitSeen: false,
     rateLimitProfileRotations: 0,
     sharedTpmFallback: false,
