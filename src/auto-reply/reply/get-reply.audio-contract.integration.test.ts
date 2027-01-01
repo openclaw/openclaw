@@ -960,3 +960,96 @@ it.skipIf(!ffmpeg).each([false, true])(
     });
   },
 );
+
+it.skipIf(!ffmpeg).each([0, 1])("persistent WAV steering budget excess=%i", async (excess) => {
+  const allow = true;
+  const { MAX_AUDIO_BYTES } = await import("@openclaw/media-core/constants");
+  const { fitsReadAudioTurn } = await import("../../agents/read-audio.js");
+  const { createReadAudioReceiver } = await import("../../agents/read-audio.js");
+  await withOpenClawTestState({ label: "ogg-persistent" }, async (state) => {
+    const inbound = path.join(state.stateDir, "media", "inbound");
+    await fs.mkdir(inbound, { recursive: true });
+    await fs.writeFile(path.join(inbound, "note.ogg"), voiceNote);
+    const current = {
+      role: "user" as const,
+      content: "note",
+      timestamp: 1,
+      __openclaw: {
+        media: [{ url: "media://inbound/note.ogg", contentType: "audio/ogg", kind: "audio" }],
+      },
+    };
+    const owner = new AbortController().signal;
+    createReadAudioReceiver(owner, true, true);
+    const params = {
+      workspaceDir: state.stateDir,
+      supportsNativeAudio: true,
+      sendOggVoiceNotes: true,
+      preserveAudioHistory: true,
+      readAudioOwner: owner,
+      admittedInputs: [{ runtimeMessage: current, transcriptMessage: current }],
+    };
+
+    const tools = allow
+      ? [
+          {
+            name: "read",
+            description: "read",
+            parameters: { type: "object" as const, properties: {} },
+          },
+        ]
+      : [];
+    const first = await materializeProviderContext({
+      ...params,
+      context: { messages: [current], tools },
+    });
+    const original = JSON.stringify(first.messages[0]);
+    expect(original.includes(voiceNote.toString("base64"))).toBe(true);
+
+    const bytes = MAX_AUDIO_BYTES - voiceNote.length + excess;
+    const wav = Buffer.alloc(bytes);
+    wav.write("RIFF");
+    wav.writeUInt32LE(bytes - 8, 4);
+    wav.write("WAVEfmt ", 8);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(16000, 24);
+    wav.writeUInt32LE(16000, 28);
+    wav.writeUInt16LE(1, 32);
+    wav.writeUInt16LE(8, 34);
+    wav.write("data", 36);
+    wav.writeUInt32LE(bytes - 44, 40);
+    await fs.writeFile(path.join(inbound, "later.wav"), wav);
+    const media = [
+      {
+        url: "media://inbound/later.wav",
+        kind: "audio" as const,
+        contentType: "audio/wav",
+        sizeBytes: bytes,
+        nativeAudio: true as const,
+      },
+    ];
+    const fits = fitsReadAudioTurn(owner, media);
+    if (fits) {
+      const follow = {
+        role: "user" as const,
+        content: "continue",
+        timestamp: 2,
+        __openclaw: { media },
+      };
+      const next = await materializeProviderContext({
+        ...params,
+        admittedInputs: [
+          ...params.admittedInputs,
+          { runtimeMessage: follow, transcriptMessage: follow },
+        ],
+        context: { messages: [current, follow], tools },
+      });
+      const kept = JSON.stringify(next.messages[0]) === original;
+      const hasWav = JSON.stringify(next.messages[1]).includes("audio/wav");
+      expect(hasWav).toBe(true);
+      expect(kept).toBe(true);
+    }
+    expect(fits).toBe(excess === 0);
+  });
+});

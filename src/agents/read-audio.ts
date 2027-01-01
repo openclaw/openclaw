@@ -38,7 +38,11 @@ const markers = new WeakMap<TextContent, Marker>();
 
 export function fitsReadAudioTurn(owner: AbortSignal, media: readonly MediaFact[]) {
   const attempt = attempts.get(owner);
-  if (!attempt?.reservation.used) {
+  // The original audio can reduce the limit before the first tool read.
+  if (
+    !attempt ||
+    (attempt.reservation.used === 0 && attempt.reservation.limit === MAX_AUDIO_BYTES)
+  ) {
     return true;
   }
   let available = remainingBytes(attempt.reservation);
