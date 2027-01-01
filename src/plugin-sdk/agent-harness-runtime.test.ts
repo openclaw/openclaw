@@ -260,6 +260,12 @@ describe("agent harness runtime SDK facade", () => {
     >().toEqualTypeOf<() => void>();
   });
 
+  it("keeps the deprecated turn callback optional for V2 and V3 harnesses", () => {
+    type LegacyCallback = { isTurnTainted?: () => boolean };
+    expectTypeOf<Pick<EmbeddedAttemptV2, "isTurnTainted">>().toEqualTypeOf<LegacyCallback>();
+    expectTypeOf<Pick<EmbeddedAttemptV3, "isTurnTainted">>().toEqualTypeOf<LegacyCallback>();
+  });
+
   it("exposes optional compaction progress without requiring it from legacy engines", () => {
     type CompactParams = Parameters<HarnessContextEngine["compact"]>[0];
     expectTypeOf<CompactParams["onProgress"]>().toEqualTypeOf<(() => void) | undefined>();
