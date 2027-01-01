@@ -32,7 +32,7 @@ const CAPACITY_LABEL = "r: too-many-prs";
 const CAPACITY_OVERRIDE = "r: too-many-prs-override";
 
 export async function canClearCapacityRestriction(options) {
-  const decision = await readContributorCapacity(options);
+  const decision = await readContributorCapacity({ ...options, cleanupOnly: true });
   return (
     decision.status === "admit" &&
     (decision.open <= ACTIVE_PR_LIMIT || decision.active <= ACTIVE_PR_LIMIT)
@@ -1096,10 +1096,11 @@ export async function readContributorCapacity({
   context,
   candidate,
   now = Date.now(),
+  cleanupOnly = false,
 }) {
   try {
     const io = reader(github, checksGithub, context, 4500);
-    if (await capacityExemption(github, context, candidate)) {
+    if (!cleanupOnly && (await capacityExemption(github, context, candidate))) {
       if (!labelsOf(candidate).includes(CAPACITY_OVERRIDE)) {
         return { status: "exempt" };
       }

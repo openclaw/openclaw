@@ -1023,7 +1023,6 @@ export async function runBarnacleAutoResponse({
             return;
           }
           await removeLabels(github, context, current.number, [activePrLimitLabel], labels);
-          return;
         }
       }
     }

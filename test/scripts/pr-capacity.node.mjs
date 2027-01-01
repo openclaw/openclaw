@@ -1982,59 +1982,130 @@ describe("protected contributor capacity", () => {
     [21, 1],
     [21, 0],
   ]) {
-    it(`cleans only the legacy quota label on synchronize with ${count} open and ${ready} ready`, async () => {
-      const h = harness(inventory(count, ready), count, "synchronize");
-      const target = h.state.get(count);
-      target.pr.labels.push({ name: "r: too-many-prs" }, { name: "bug" });
-      h.context.payload.pull_request = structuredClone(target.pr);
-      await h.run();
-      assert.deepEqual(closed(h), []);
-      assert.equal(target.comments.length, 0);
-      assert.deepEqual(
-        h.writes.map((write) => write.method),
-        count - ready <= 20 ? ["unlabel"] : [],
-      );
-      assert.equal(
-        target.pr.labels.some((label) => label.name === "r: too-many-prs"),
-        count - ready > 20,
-      );
-      assert.ok(target.pr.labels.some((label) => label.name === "bug"));
-    });
+    for (const held of [false, true]) {
+      it(`cleans only the legacy quota label on synchronize with ${count} open, ${ready} ready and held=${held}`, async () => {
+        const h = harness(inventory(count, ready), count, "synchronize");
+        const target = h.state.get(count);
+        target.pr.labels.push({ name: "r: too-many-prs" }, { name: "bug" });
+        if (held) {
+          target.pr.labels.push({ name: "hold" });
+        }
+        h.context.payload.pull_request = structuredClone(target.pr);
+        await h.run();
+        assert.deepEqual(closed(h), []);
+        assert.equal(target.comments.length, 0);
+        assert.deepEqual(
+          h.writes.map((write) => write.method),
+          count - ready <= 20 ? ["unlabel"] : [],
+        );
+        assert.equal(
+          target.pr.labels.some((label) => label.name === "r: too-many-prs"),
+          count - ready > 20,
+        );
+        assert.ok(target.pr.labels.some((label) => label.name === "bug"));
+        assert.equal(
+          target.pr.labels.some((label) => label.name === "hold"),
+          held,
+        );
+      });
+    }
   }
 
   for (const fault of ["incomplete", "unavailable", "changed"]) {
-    it(`leaves legacy quota cleanup pending on ${fault} inventory and recovers`, async () => {
+    for (const held of [false, true]) {
+      it(`leaves legacy quota cleanup pending on ${fault} inventory with held=${held} and recovers`, async () => {
+        const h = harness(inventory(20), 20, "synchronize");
+        const target = h.state.get(20);
+        target.pr.labels.push({ name: "r: too-many-prs" });
+        if (held) {
+          target.pr.labels.push({ name: "hold" });
+        }
+        h.context.payload.pull_request = structuredClone(target.pr);
+        const read = h.github.graphql;
+        h.github.graphql = async (query, variables) => {
+          const response = await read(query, variables);
+          if (variables.login) {
+            if (fault === "unavailable") {
+              throw new Error("Inventory unavailable");
+            }
+            if (fault === "changed") {
+              target.pr.head.sha =
+                target.pr.head.sha === "c".repeat(40) ? "d".repeat(40) : "c".repeat(40);
+            } else {
+              response.user.pullRequests.totalCount++;
+            }
+          }
+          return response;
+        };
+        await h.run();
+        assert.deepEqual(h.writes, []);
+        h.github.graphql = read;
+        h.context.payload.pull_request = structuredClone(target.pr);
+        await h.run();
+        assert.deepEqual(
+          h.writes.map((write) => write.method),
+          ["unlabel"],
+        );
+        assert.equal(target.comments.length, 0);
+        assert.deepEqual(closed(h), []);
+        assert.equal(
+          target.pr.labels.some((label) => label.name === "hold"),
+          held,
+        );
+      });
+    }
+  }
+
+  for (const event of ["human", "app", "new-hold"]) {
+    it(`preserves the original ${event} moderation event after legacy quota cleanup`, async () => {
       const h = harness(inventory(20), 20, "synchronize");
       const target = h.state.get(20);
-      target.pr.labels.push({ name: "r: too-many-prs" });
+      target.pr.title = "Add test coverage";
+      target.pr.body = "";
+      target.pr.labels.push({ name: "r: too-many-prs" }, { name: "trigger-response" });
       h.context.payload.pull_request = structuredClone(target.pr);
-      const read = h.github.graphql;
-      h.github.graphql = async (query, variables) => {
-        const response = await read(query, variables);
-        if (variables.login) {
-          if (fault === "unavailable") {
-            throw new Error("Inventory unavailable");
-          }
-          if (fault === "changed") {
-            target.pr.head.sha =
-              target.pr.head.sha === "c".repeat(40) ? "d".repeat(40) : "c".repeat(40);
-          } else {
-            response.user.pullRequests.totalCount++;
-          }
+      h.context.payload.sender = event === "app" ? barnacle : author;
+      h.github.rest.pulls.listFiles = async () => ({
+        data: [
+          {
+            filename: "src/gateway/example.test.ts",
+            status: "modified",
+            additions: 1,
+            deletions: 0,
+          },
+        ],
+      });
+      const remove = h.github.rest.issues.removeLabel;
+      h.github.rest.issues.removeLabel = async (params) => {
+        const result = await remove(params);
+        if (event === "new-hold" && params.name === "r: too-many-prs") {
+          target.pr.labels.push({ name: "hold" });
         }
-        return response;
+        return result;
       };
       await h.run();
-      assert.deepEqual(h.writes, []);
-      h.github.graphql = read;
-      h.context.payload.pull_request = structuredClone(target.pr);
-      await h.run();
+      assert.ok(!target.pr.labels.some((label) => label.name === "r: too-many-prs"));
       assert.deepEqual(
-        h.writes.map((write) => write.method),
-        ["unlabel"],
+        closed(h),
+        event === "human" ? [20] : [],
+        JSON.stringify({ writes: h.writes, messages: h.messages }),
       );
-      assert.equal(target.comments.length, 0);
-      assert.deepEqual(closed(h), []);
+      assert.equal(target.comments.length, event === "human" ? 1 : 0);
+      if (event === "human") {
+        assert.match(target.comments[0].body, /only changes tests without a linked bug/);
+      }
+      assert.ok(!target.comments.some((comment) => comment.body.includes(" admitted -->")));
+      assert.equal(
+        target.pr.labels.some((label) => label.name === "trigger-response"),
+        event === "new-hold",
+      );
+      assert.equal(
+        target.pr.labels.some((label) => label.name === "hold"),
+        event === "new-hold",
+      );
+      const writes = h.writes.length;
+      await h.run();
+      assert.equal(h.writes.length, writes);
     });
   }
 
