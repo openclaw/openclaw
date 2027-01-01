@@ -304,12 +304,16 @@ changes to tracked files.
 If a hook needs to be set up, the checker looks for prek 0.6.2 on PATH. On
 Windows this includes a global npm installation of `@j178/prek`. Both the
 plain Cargo version and the official release build with its Git revision
-are accepted. The checker uses the package's Node entry point and ignores
-`PREK_BINARY` so it can verify and run the same version. If no matching installation is available,
-pnpm runs the pinned package on platforms where it supplies a binary.
-Workflow names go to prek over standard input so names with spaces and
-characters such as `&` work through Windows command shims. A lint failure
-stops the command.
+are accepted. The checker ignores `PREK_BINARY` and `PREK_SKIP` so changing
+the runner preserves the pinned version and the hooks selected with `SKIP`.
+If no matching installation is available, pnpm runs the pinned package on
+platforms where it supplies a binary.
+
+Workflow names go to prek over standard input so spaces and characters such
+as `&` reach the hook intact. If the path to `pnpm.cmd` itself contains
+`&` or `%`, install `@j178/prek@0.6.2` globally with npm. The checker
+can then use the package's Node entry point directly. A lint failure stops
+the command.
 
 For zizmor, the command uses version 1.31.1 from PATH or a completed hook
 environment. On macOS Intel and Apple silicon, Linux x64/ARM64/ARMv7 with a

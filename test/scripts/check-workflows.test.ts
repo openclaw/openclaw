@@ -135,13 +135,19 @@ describe("check-workflows", () => {
         `exit ${scenario.go === "lint-fail" ? 7 : 0}`,
       ]);
     }
+    const checkEnv = 'test -z "$PREK_SKIP$PREK_BINARY" || exit 24';
     writeCommand(bin, "prek", [
+      checkEnv,
       `if [ "$1" = --version ]; then echo "prek ${scenario.wrongPrek ? "0.6.1" : "0.6.2"}"; exit 0; fi`,
       'echo "prek $*" >> "$MARKER"',
       '/bin/cat > "$MARKER.files"',
       `exit ${scenario.prekStatus ?? 0}`,
     ]);
-    writeCommand(bin, "pnpm", ['echo "pnpm $*" >> "$MARKER"', '/bin/cat > "$MARKER.files"']);
+    writeCommand(bin, "pnpm", [
+      checkEnv,
+      'echo "pnpm $*" >> "$MARKER"',
+      '/bin/cat > "$MARKER.files"',
+    ]);
     writeCommand(bin, "zizmor", [
       'if [ "$1" = --version ]; then echo "zizmor 1.31.1"; exit 0; fi',
       'printf "zizmor arg: %s\\n" "$@" >> "$MARKER"',
@@ -154,7 +160,7 @@ describe("check-workflows", () => {
           "data:text/javascript,Object.defineProperties(process,{platform:{value:'darwin'},arch:{value:'arm64'}})",
         ]
       : [];
-    const run = () =>
+    const run = (skip = "") =>
       spawnSync(testNodeExecPath, [...target, scriptPath], {
         cwd: temp,
         encoding: "utf8",
@@ -162,6 +168,9 @@ describe("check-workflows", () => {
           HOME: temp,
           XDG_CACHE_HOME: temp,
           PRE_COMMIT_HOME: path.join(temp, "hooks"),
+          SKIP: skip,
+          PREK_SKIP: "actionlint",
+          PREK_BINARY: "ignored",
           PATH: bin,
           TEST_BIN: bin,
           MARKER: marker,
@@ -212,6 +221,12 @@ describe("check-workflows", () => {
             "node scripts/check-no-conflict-markers.mjs",
           ],
     );
+    if (scenario.wrongPrek) {
+      writeFileSync(marker, "");
+      const skipped = run("actionlint");
+      expect(skipped.status, skipped.stderr).toBe(0);
+      expect(readFileSync(marker, "utf8")).toMatch(/^zizmor arg:/u);
+    }
     if (scenario.go === "pass") {
       const cached = readFileSync(`${marker}.binary`, "utf8").trimEnd();
       expect(statSync(cached).mode & 0o777).toBe(0o700);

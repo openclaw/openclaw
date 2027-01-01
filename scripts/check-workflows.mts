@@ -139,7 +139,12 @@ function runActionlintHook(files: string[]) {
   }
   const args = ["run", "--config", configPath, "actionlint", "--files0-from", "-"];
   const env = { ...process.env };
-  delete env.PREK_BINARY;
+  for (const key of Object.keys(env)) {
+    const name = process.platform === "win32" ? key.toUpperCase() : key;
+    if (name === "PREK_BINARY" || name === "PREK_SKIP") {
+      delete env[key];
+    }
+  }
   let local = installedPrek(env);
   if (!local && !hasPrekPackage()) {
     local = { command: cargoLintTool("prek", PREK_VERSION), args: [] };
