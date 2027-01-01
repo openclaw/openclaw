@@ -222,6 +222,7 @@ export type MemoryPluginRuntime = {
     };
     error?: string;
   }>;
+  prewarmSearch?(params: { cfg: OpenClawConfig; agentId: string }): Promise<void>;
   resolveMemoryBackendConfig(params: {
     cfg: OpenClawConfig;
     agentId: string;

@@ -226,6 +226,24 @@ it("does not grow a budgeted pool speculatively", () => {
   expect(workers.length).toBeLessThanOrEqual(1);
 });
 
+it.each([
+  ["without a budget", undefined],
+  ["within a budget's floor", createBudget(() => true)],
+])("serves the first reads from one worker that is still loading %s", async (_name, budget) => {
+  const { pool, workers } = createPool(budget, 2, { sharedCompute: true });
+  pool.prewarm();
+  pool.prewarm();
+  expect(workers).toHaveLength(1);
+  const first = pool.run("first", {});
+  pool.prewarm();
+  workers[0]!.reply();
+  await expect(first).resolves.toBe("first");
+  const second = pool.run("second", {});
+  workers[0]!.reply();
+  await expect(second).resolves.toBe("second");
+  expect(workers).toHaveLength(1);
+});
+
 it("queues refused growth on the floor worker instead of starting or dropping it", async () => {
   const budget = createBudget(() => false);
   const { pool, workers } = createPool(budget);

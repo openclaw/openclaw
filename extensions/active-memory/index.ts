@@ -213,6 +213,46 @@ export default definePluginEntry({
     const logRecallSkipped = (reason: string) => {
       api.logger.info?.(`active-memory: recall skipped reason=${reason}`);
     };
+    const prewarmTriggerRecall = async (ctx: {
+      sessionKey?: string;
+      channelId?: string;
+      conversationId?: string;
+    }) => {
+      const liveConfig = readCurrentConfig();
+      const registration = getMemoryCapabilityRegistration();
+      const runtime =
+        registration?.pluginId === normalizePluginsConfig(liveConfig.plugins).slots.memory
+          ? registration?.capability.runtime
+          : undefined;
+      if (!runtime?.prewarmSearch) {
+        return;
+      }
+      refreshLiveConfigFromRuntime();
+      const agentId = resolveStatusUpdateAgentId(ctx);
+      const destination = {
+        sessionKey: ctx.sessionKey,
+        messageProvider: ctx.channelId,
+        channelId: ctx.conversationId ?? ctx.channelId,
+        mainKey: liveConfig.session?.mainKey,
+      };
+      const chatType = resolveChatType(destination);
+      if (
+        !isEnabledForAgent(config, agentId) ||
+        (chatType !== "direct" && chatType !== "explicit") ||
+        !isAllowedChatId(config, destination) ||
+        (await isSessionActiveMemoryDisabled({ api, sessionKey: ctx.sessionKey }))
+      ) {
+        return;
+      }
+      await runtime.prewarmSearch({ cfg: liveConfig, agentId });
+    };
+    api.on("before_dispatch", (_event, ctx) => {
+      void prewarmTriggerRecall(ctx).catch((error: unknown) => {
+        api.logger.debug?.(
+          `active-memory: search worker prewarm failed: ${toSingleLineErrorMessage(error)}`,
+        );
+      });
+    });
     api.on(
       "before_prompt_build",
       async (event, ctx) => {

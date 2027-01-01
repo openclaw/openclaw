@@ -326,6 +326,8 @@ const result = await api.runtime.system.postSessionNotice({
 
 Memory runtimes can expose `prepareReload({ retireRuntime, retiringEmbeddingProviders })` returning `drain()` (optionally `{ errors }`) and `resume()`. Do not create managers or fill caches from the retiring embedding adapters. Without this hook OpenClaw calls `closeAllMemorySearchManagers` if available.
 
+`prewarmSearch({ cfg, agentId })` is optional. Active Memory calls it when a direct chat turn starts, before recall is allowed, so it must not read or write memory.
+
 ## Storage helpers
 
 | Helper                                                                                                               | Subpath                          | Use                                                                                                                   |

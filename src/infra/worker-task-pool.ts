@@ -29,6 +29,10 @@ export class WorkerTaskPool<Input, Output> {
     return this.core.run(input, options);
   }
 
+  prewarm(): void {
+    this.core.prewarm();
+  }
+
   get isClosed(): boolean {
     return this.core.isClosed;
   }

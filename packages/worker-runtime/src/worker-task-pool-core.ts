@@ -368,7 +368,7 @@ export class WorkerTaskPoolCore<Input, Output> {
     );
   }
 
-  prewarm(affinityKey: string): void {
+  prewarm(affinityKey?: string): void {
     if (
       !this.computeCapacity ||
       this.closedError ||
@@ -382,12 +382,17 @@ export class WorkerTaskPoolCore<Input, Output> {
       return;
     }
     for (const slot of this.slots) {
-      if (slot.affinityKey === affinityKey && !slot.retiring && !slot.retirementFailed) {
+      if (
+        (affinityKey === undefined || slot.affinityKey === affinityKey) &&
+        !slot.retiring &&
+        !slot.retirementFailed
+      ) {
         return;
       }
     }
     this.memory.sync(this.slots.size, false);
-    if (this.memory.budget) {
+    const budget = this.memory.budget;
+    if (budget && (affinityKey !== undefined || this.slots.size >= budget.floor)) {
       return;
     }
     const slot: Slot<Input, Output> = {

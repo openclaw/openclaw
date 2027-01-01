@@ -78,6 +78,7 @@ const hoisted = vi.hoisted(() => {
       deterministicRecallToolName: "memory_search" as string | undefined,
       recallToolNames: undefined as readonly string[] | undefined,
       providerRuntime: undefined as { open: () => unknown } | undefined,
+      runtime: { prewarmSearch: vi.fn(async (_params: { agentId: string }) => {}) },
       supportsPrivateTranscriptRecall: true,
     },
     updateSessionStore: vi.fn(
@@ -739,6 +740,43 @@ describe("active-memory plugin", () => {
     expect(hoisted.getActiveMemorySearchManager).not.toHaveBeenCalled();
     expect(runEmbeddedAgent).not.toHaveBeenCalled();
     expect(hasInfoLine("active-memory: recall skipped reason=policy-disabled")).toBe(true);
+  });
+
+  it.each([
+    ["a direct chat", "agent:main:telegram:direct:owner", {}, 1],
+    ["a main session", "agent:main:main", {}, 1],
+    ["a group chat", "agent:main:telegram:group:team", {}, 0],
+    ["another agent", "agent:other:main", {}, 0],
+    ["a denied chat", "agent:main:telegram:direct:owner", { deniedChatIds: ["owner"] }, 0],
+    ["a disabled plugin", "agent:main:main", { enabled: false }, 0],
+  ])(
+    "prepares the search worker before the run without reading memory for %s",
+    async (_name, sessionKey, overrides, calls) => {
+      registerPluginConfig(overrides);
+      await requireHook("before_dispatch")(
+        { content: "Help when booking a flight" },
+        { channelId: "telegram", conversationId: "owner", sessionKey },
+      );
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(hoisted.memoryCapability.runtime.prewarmSearch).toHaveBeenCalledTimes(calls);
+      expect(hoisted.getActiveMemorySearchManager).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not prepare the search worker while the session has recall off", async () => {
+    const sessionKey = "agent:main:main";
+    registerPluginConfig({});
+    await runActiveMemoryCommand({ sessionKey, args: "off" });
+    await requireHook("before_dispatch")(
+      { content: "Help when booking a flight" },
+      { channelId: "telegram", conversationId: "owner", sessionKey },
+    );
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(hoisted.memoryCapability.runtime.prewarmSearch).not.toHaveBeenCalled();
   });
 
   it("skips recall for subagent_settle deliveries that reuse the user trigger", async () => {
