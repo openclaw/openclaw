@@ -219,6 +219,18 @@ describe("sanitizeAssistantVisibleText", () => {
 
 it.each([
   ["Tool call: read {\nThe total is 42.", "The total is 42."],
+  ['Tool call: read {\n"Result": the total is 42.', '"Result": the total is 42.'],
+  [
+    'Tool call: read {\n"Result": true, but only after closing.',
+    '"Result": true, but only after closing.',
+  ],
+  ['Tool call: read {\n"Result": 42 is the total.', '"Result": 42 is the total.'],
+  [
+    'Tool call: read {\n"Result": [Guide](https://example.test/)',
+    '"Result": [Guide](https://example.test/)',
+  ],
+  ['Tool call: read {\n"Result": {not a JSON object}.', '"Result": {not a JSON object}.'],
+  ['Tool call: read {\n"Result": "42" is the answer.', '"Result": "42" is the answer.'],
   [
     "Tool call: read {\nThe total is 42.\nUse `}` to close the example.",
     "The total is 42.\nUse `}` to close the example.",
@@ -239,7 +251,9 @@ it.each([
 ])("preserves answer lines outside tool traces: %j", (source, expected) => {
   expect(stripAssistantInternalScaffolding(source)).toBe(expected);
   expect(sanitizeAssistantVisibleTextWithProfile(source, "final-answer-delivery")).toBe(expected);
-  expectChunkedProjection(source, 4, expected);
+  for (const size of [1, 4, 17]) {
+    expectChunkedProjection(source, size, expected);
+  }
 });
 
 describe("assistantTraceTextFilter streamed projection", () => {
@@ -248,20 +262,24 @@ describe("assistantTraceTextFilter streamed projection", () => {
 
   it.each([
     ["a real trace head", "", prose, "", true],
+    ["an unfinished trace", "", prose, "", true, "Tool call: read {\n"],
     ["a citation paragraph", "See [1] and use `foo`.\n\n", prose, "", true],
     ["an image paragraph", "See ![photo][id] and use `foo`.\n\n", prose, "", true],
     ["fenced payload markers", "```ts\n", code, "```\n", false],
     ["indented fenced payload markers", "   ~~~ts\n", code, "   ~~~\n", false],
     ["a reference before fenced markers", "[id]: /url\n\n```ts\n", code, "```\n", false],
-  ] as const)("bounds canonical work after %s", (_name, prefix, line, closing, trace) => {
-    const expected = prefix + line.repeat(256) + closing + "Done.";
-    expectBoundedWork(
-      trace ? assistantTraceTextFilter : plainToolCallTextFilter,
-      (trace ? "tool call: x\n" : "") + expected,
-      expected,
-      128,
-    );
-  });
+  ] as const)(
+    "bounds canonical work after %s",
+    (_name, prefix, line, closing, trace, header: string = "tool call: x\n") => {
+      const expected = prefix + line.repeat(256) + closing + "Done.";
+      expectBoundedWork(
+        trace ? assistantTraceTextFilter : plainToolCallTextFilter,
+        (trace ? header : "") + expected,
+        expected,
+        128,
+      );
+    },
+  );
 
   it.each([" ", "\n"])("bounds trace work for prose separated by %j", (separator) => {
     const source = Array(256)

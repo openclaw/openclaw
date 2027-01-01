@@ -6,17 +6,16 @@ import {
 } from "../../packages/agent-core/src/agent.js";
 import type { CompactionSettings } from "../../packages/agent-core/src/index.js";
 import type { AgentCoreRuntimeDeps } from "../../packages/agent-core/src/runtime-deps.js";
-import type { AgentEvent, AgentMessage } from "../../packages/agent-core/src/types.js";
 import type {
   CompleteSimpleFn,
   StreamFn,
-  ImageContent,
+  AssistantHistoryMessage,
 } from "../../packages/llm-core/src/index.js";
 import { isSqliteTranscriptMutationConflict } from "../config/sessions/session-mutation-conflict-error.js";
 import { isLocalStorageOutcomeError } from "../infra/sqlite-error-diagnostics.js";
 import { runPluginStreamConsumer } from "../plugins/plugin-instance-scope.js";
 import { PluginCapabilityRemovedError } from "../plugins/removed-capability-error.js";
-import { createSdkCompletionStream, replaceAssistantFragments } from "./agent-core-completions.js";
+import { createSdkCompletionStream } from "./agent-core-completions.js";
 import { completeSimple, streamSimple } from "./llm.js";
 
 export const openClawAgentCoreRuntime = {
@@ -38,80 +37,46 @@ export const openClawAgentCoreRuntime = {
 } satisfies AgentCoreRuntimeDeps;
 
 export class Agent extends CoreAgent {
-  private readonly finishCompletion: () => Promise<void>;
-  private readonly completionListeners = new Set<
-    (event: AgentEvent, signal: AbortSignal) => Promise<void> | void
-  >();
-
   constructor(options: CoreAgentOptions = {}) {
     super({ runtime: openClawAgentCoreRuntime, ...options });
+  }
+  subscribeResponses(
+    listener: (message: AssistantHistoryMessage, signal: AbortSignal) => Promise<void> | void,
+  ): () => void {
     let activeSignal: AbortSignal;
-    const stream = createSdkCompletionStream(
-      async (event) => {
-        for (const listener of this.completionListeners) {
-          await listener(event, activeSignal);
-        }
-      },
-      (parts, message) => {
-        this.state.messages = replaceAssistantFragments(this.state.messages, parts, message);
-      },
-    );
-    this.finishCompletion = async () => {
-      await stream.flush();
-    };
-    super.subscribe(async (event, signal) => {
+    const stream = createSdkCompletionStream((message) => listener(message, activeSignal));
+    return super.subscribe(async (event, signal) => {
       activeSignal = signal;
       await stream.accept(event);
     });
   }
-
-  override async prompt(message: AgentMessage | AgentMessage[]): Promise<void>;
-  override async prompt(input: string, images?: ImageContent[]): Promise<void>;
-  override async prompt(
-    input: string | AgentMessage | AgentMessage[],
-    images?: ImageContent[],
-  ): Promise<void> {
-    try {
-      if (typeof input === "string") {
-        await super.prompt(input, images);
-      } else {
-        await super.prompt(input);
-      }
-    } finally {
-      if (!this.state.isStreaming) {
-        await this.finishCompletion();
-      }
-    }
-  }
-  override async continue(): Promise<void> {
-    try {
-      await super.continue();
-    } finally {
-      if (!this.state.isStreaming) {
-        await this.finishCompletion();
-      }
-    }
-  }
-
-  override subscribe(
-    listener: (event: AgentEvent, signal: AbortSignal) => Promise<void> | void,
-  ): () => void {
-    this.completionListeners.add(listener);
-    return () => {
-      this.completionListeners.delete(listener);
-    };
-  }
 }
 
-export async function runAgentLoop(...args: Parameters<typeof runCoreAgentLoop>) {
-  const [prompts, context, config, emit, signal, streamFn, runtime] = args;
-  const stream = createSdkCompletionStream(emit);
+type LoopArguments = Parameters<typeof runCoreAgentLoop>;
+export async function runAgentLoop(
+  prompts: LoopArguments[0],
+  context: LoopArguments[1],
+  config: LoopArguments[2] & {
+    onResponseCompleted?: (message: AssistantHistoryMessage) => Promise<void> | void;
+  },
+  emit: LoopArguments[3],
+  signal?: LoopArguments[4],
+  streamFn?: LoopArguments[5],
+  runtime?: LoopArguments[6],
+) {
+  if (!config.onResponseCompleted) {
+    return runCoreAgentLoop(prompts, context, config, emit, signal, streamFn, runtime);
+  }
+  const stream = createSdkCompletionStream(config.onResponseCompleted);
   try {
-    await runCoreAgentLoop(
+    return await runCoreAgentLoop(
       prompts,
       context,
       config,
-      (event) => stream.accept(event),
+      async (event) => {
+        await emit(event);
+        await stream.accept(event);
+      },
       signal,
       streamFn,
       runtime,
@@ -119,7 +84,6 @@ export async function runAgentLoop(...args: Parameters<typeof runCoreAgentLoop>)
   } finally {
     await stream.flush();
   }
-  return stream.messages;
 }
 export { streamProxy } from "../agents/runtime/proxy.js";
 export type { ProxyAssistantMessageEvent, ProxyStreamOptions } from "../agents/runtime/proxy.js";

@@ -1997,6 +1997,12 @@ it.each(
     "The total is 42.\n```js\nif (ready) {\n  finish();\n}\n```",
     "The total is 42.\n```text\n}\n```",
     "The total is 42.\nUse `{` and `}` as a pair.",
+    '"Result": the total is 42.',
+    '"Result": true, but only after closing.',
+    '"Result": 42 is the total.',
+    '"Result": [Guide](https://example.test/)',
+    '"Result": {not a JSON object}.',
+    '"Result": "42" is the answer.',
   ].flatMap((expected, index) =>
     [0, 1].flatMap((attempts) =>
       [false, true].map((enforce) => ({ expected, index, attempts, enforce })),
@@ -2037,7 +2043,9 @@ it.each(
     });
     await agent.prompt("Calculate.");
     expect(requests).toHaveLength(1);
-    expect(sent).toEqual([enforce ? expected : source]);
+    expect(sent).toEqual([
+      enforce || expected === '"Result": [Guide](https://example.test/)' ? expected : source,
+    ]);
     expect(extractText(structuredClone(agent.state.messages.at(-1)))).toBe(
       enforce ? expected + "\n" : expected,
     );

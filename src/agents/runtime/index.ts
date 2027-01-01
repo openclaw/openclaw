@@ -1,13 +1,5 @@
-import { Agent as CoreAgent, type AgentOptions } from "../../../packages/agent-core/src/agent.js";
-import { openClawAgentCoreRuntime } from "../../plugin-sdk/agent-core.js";
-
-export class Agent extends CoreAgent {
-  constructor(options: AgentOptions = {}) {
-    super({ runtime: openClawAgentCoreRuntime, ...options });
-  }
-}
-
 export {
+  Agent,
   bashExecutionToText,
   calculateContextTokens,
   estimateContextTokens,

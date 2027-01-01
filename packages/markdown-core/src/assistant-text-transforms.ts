@@ -420,8 +420,25 @@ function unfinishedTraceEnd(text: string, start: number): number {
     const line = text.slice(next, lineEnd === -1 ? text.length : lineEnd).trim();
     if (line.startsWith('"')) {
       const keyEnd = consumeJsonish(line, 0);
-      if (keyEnd !== null && !/^\s*[:,]/.test(line.slice(keyEnd))) {
+      if (keyEnd === null) {
+        return lineEnd === -1 ? text.length : end;
+      }
+      if (!/^\s*:/.test(line.slice(keyEnd))) {
         return end;
+      }
+      const value = line
+        .slice(keyEnd)
+        .replace(/^\s*:\s*/, "")
+        .replace(/,\s*$/, "");
+      if (value && value !== "{" && value !== "[") {
+        if (lineEnd === -1 && value.startsWith('"') && consumeJsonish(value, 0) === null) {
+          return text.length;
+        }
+        try {
+          JSON.parse(value);
+        } catch {
+          return end;
+        }
       }
     } else if (line && !/^(?:[{}[\],]+|(?:true|false|null|-?\d+(?:\.\d+)?)\s*,)$/.test(line)) {
       return end;
@@ -433,7 +450,7 @@ function unfinishedTraceEnd(text: string, start: number): number {
 
 function stripStructuredTracePayloads(
   text: string,
-  skipped?: (line: number, start: number, end: number) => void,
+  skipped?: (line: number, start: number, end: number, pending: boolean) => void,
   itemBoundary = false,
 ): string {
   if (!itemBoundary && !text.includes("{") && !text.includes("[")) {
@@ -466,10 +483,16 @@ function stripStructuredTracePayloads(
     ) {
       continue;
     }
-    const end = structuredResultEnd(text, start);
-    skipped?.(match.index, from, end ?? text.length);
+    const complete = structuredResultEnd(text, start);
+    const end = complete ?? unfinishedTraceEnd(text, start);
+    skipped?.(
+      match.index,
+      from,
+      end,
+      complete === null && /^\r?\n[ \t]*"[^\r\n]*$/.test(text.slice(end)),
+    );
     result += text.slice(cursor, from);
-    cursor = end ?? unfinishedTraceEnd(text, start);
+    cursor = end;
   }
   return cursor ? result + text.slice(cursor) : text;
 }
@@ -477,7 +500,10 @@ function stripStructuredTracePayloads(
 export function projectAssistantTraceLines(text: string, boundary: number) {
   let retainStart = boundary && text.slice(boundary).trim() ? boundary : 0;
   let removed = 0;
-  const source = stripStructuredTracePayloads(text, (line, from, end) => {
+  const source = stripStructuredTracePayloads(text, (line, from, end, pending) => {
+    if (pending) {
+      retainStart = 0;
+    }
     if (line < retainStart) {
       if (end > retainStart) {
         retainStart = 0;

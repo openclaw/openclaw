@@ -1,4 +1,4 @@
-import { convertToLlm, runAgentLoop } from "openclaw/plugin-sdk/agent-core";
+import { convertToLlm, runAgentLoop, type AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { Type } from "typebox";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
@@ -90,17 +90,25 @@ describe("Google continuation through managed HTTP", () => {
             details: {},
           }),
         };
+        const completed: AgentMessage[] = [];
         const messages = await runAgentLoop(
           [{ role: "user", content: "Check the counter.", timestamp: 0 }],
           { systemPrompt: "", messages: [], tools: [tool] },
-          { model, convertToLlm, toolRepeatRecoveryAttempts: 1, getApiKey: () => "test-key" },
+          {
+            model,
+            convertToLlm,
+            toolRepeatRecoveryAttempts: 1,
+            getApiKey: () => "test-key",
+            onResponseCompleted: (message) => {
+              completed.push(structuredClone(message));
+            },
+          },
           () => {},
           undefined,
           stream,
         );
         expect(messages).toMatchObject([
           { role: "user" },
-          { role: "toolResult", toolCallId: "call_1", isError: false },
           {
             role: "assistant",
             provider: model.provider,
@@ -109,11 +117,23 @@ describe("Google continuation through managed HTTP", () => {
             content: [
               { type: "text", ...lead },
               { type: "toolCall", id: "call_1", thoughtSignature },
+            ],
+          },
+          { role: "toolResult", toolCallId: "call_1", isError: false },
+          { role: "assistant", content: [{ type: "text", ...draft }], endTurn: false },
+          { role: "assistant", content: [{ type: "text", ...answer }], stopReason: "stop" },
+        ]);
+        expect(completed).toMatchObject([
+          {
+            role: "assistant",
+            content: [
+              { type: "text", ...lead },
+              { type: "toolCall", id: "call_1", thoughtSignature },
               { type: "text", ...draft },
             ],
             endTurn: false,
           },
-          { role: "assistant", content: [{ type: "text", ...answer }], stopReason: "stop" },
+          { role: "assistant", content: [{ type: "text", ...answer }] },
         ]);
         const history = convertToLlm([
           ...messages,

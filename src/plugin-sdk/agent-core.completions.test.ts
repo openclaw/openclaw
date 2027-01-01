@@ -38,6 +38,7 @@ it.each(
     };
     const requests: AgentMessage[][] = [];
     const saved: AgentMessage[] = [];
+    const native: AgentMessage[] = [];
     const executed: string[] = [];
     const tools = [makeTool("read", executed)];
     const streamFn: NonNullable<ConstructorParameters<typeof Agent>[0]>["streamFn"] = (
@@ -64,15 +65,22 @@ it.each(
     };
     const record = (event: Parameters<Parameters<typeof runAgentLoop>[3]>[0]) => {
       if (event.type === "message_end") {
-        saved.push(structuredClone(event.message));
+        native.push(structuredClone(event.message));
+        if (event.message.role !== "assistant") {
+          saved.push(structuredClone(event.message));
+        }
       }
+    };
+    const complete = (message: Extract<AgentMessage, { role: "assistant" }>) => {
+      saved.push(structuredClone(message));
     };
     if (entry === "agent") {
       const agent = new Agent({ initialState: { model, tools }, streamFn });
       setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: attempts });
       agent.subscribe(record);
+      agent.subscribeResponses(complete);
       await agent.prompt("Read.");
-      expect(agent.state.messages.filter((row) => row.role === "assistant")).toHaveLength(2);
+      expect(agent.state.messages).toEqual(native);
     } else {
       const result = await runAgentLoop(
         [{ role: "user", content: "Read.", timestamp: 1 }],
@@ -81,13 +89,14 @@ it.each(
           model,
           toolRepeatGuard: true,
           toolRepeatRecoveryAttempts: attempts,
+          onResponseCompleted: complete,
           convertToLlm,
         },
         record,
         undefined,
         streamFn,
       );
-      expect(result.filter((row) => row.role === "assistant")).toHaveLength(2);
+      expect(result).toEqual(native);
     }
     const assistants = saved.filter((row) => row.role === "assistant");
     expect(assistants).toHaveLength(2);
@@ -146,15 +155,13 @@ it("does not resume a settled SDK response after a terminal async tool", async (
     },
   });
   setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
-  agent.subscribe((event) => {
-    if (event.type === "message_end") {
-      saved.push(structuredClone(event.message));
-    }
+  agent.subscribeResponses((message) => {
+    saved.push(structuredClone(message));
   });
   await agent.prompt("Read.");
   expect(requests).toBe(1);
   expect(saved.filter((row) => row.role === "assistant")).toHaveLength(1);
-  expect(agent.state.messages.at(-1)).toMatchObject({
+  expect(saved.at(-1)).toMatchObject({
     role: "assistant",
     content: response.content,
     endTurn: true,
@@ -211,9 +218,12 @@ it("continues a paused SDK response once with its own results even when IDs are 
   setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
   const saved: AgentMessage[] = [];
   agent.subscribe((event) => {
-    if (event.type === "message_end") {
+    if (event.type === "message_end" && event.message.role !== "assistant") {
       saved.push(structuredClone(event.message));
     }
+  });
+  agent.subscribeResponses((message) => {
+    saved.push(structuredClone(message));
   });
   await agent.prompt("Check.");
   expect(requests).toHaveLength(1);

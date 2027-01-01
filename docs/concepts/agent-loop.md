@@ -108,9 +108,16 @@ block replies. See [Streaming](/concepts/streaming).
 
 When you use `runAgentLoop` or subscribe to `Agent` from
 `openclaw/plugin-sdk/agent-core`, use `message_start` and `message_update` for
-previews. The SDK emits one assistant `message_end` per model response, with
-its tool calls and text intact. Save each completion once. Tool results can
-arrive first while tools execute; the SDK reorders calls and results for replay.
+previews. `message_end` remains incremental: an async tool-call fragment reaches
+subscribers before the tool starts, and the loop awaits their callbacks.
+`Agent.state.messages`, returned messages and `agent_end` keep that order.
+
+For one complete assistant record per provider response, use
+`Agent.subscribeResponses(listener)` or `runAgentLoop`’s `onResponseCompleted`
+config callback. These separate completion callbacks retain the tool calls and
+text without changing incremental delivery. They run after tool settlement, not
+at the pre-execution stop point. Keep tool-result records too; the SDK puts
+completed calls before their results for replay.
 
 - With [tool-loop recovery](/tools/loop-detection#automatic-recovery), an
   unfinished completion has `endTurn: false`; it is not the final answer.
