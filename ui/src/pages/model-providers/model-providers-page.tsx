@@ -1,13 +1,17 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, lazy, Loading, Show } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { ApplicationProvider, useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { ModelDialogHost } from "../model-setup/model-dialog.tsx";
-import type { ModelSetupFirstRunState } from "../model-setup/model-setup-owner.ts";
+import {
+  createModelSetup,
+  type ModelSetupFirstRunState,
+} from "../model-setup/model-setup-owner.ts";
 import type { ModelSetupViewProps } from "../model-setup/view-types.ts";
+import { FirstRunSummary, ModelSetupView } from "../model-setup/view.tsx";
 import { modelCatalogRef } from "./data.ts";
 import type { HowToStartAnswer } from "./how-to-start.tsx";
 import { buildLoginProviders, findFreeStart } from "./login-providers.ts";
@@ -21,10 +25,6 @@ import {
   ModelProviders,
   renderModelProvidersPageShell as ModelProvidersPageShell,
 } from "./view.tsx";
-
-const FirstRunModelSetup = lazy(() => import("../model-setup/model-setup-page.tsx"), {
-  export: "FirstRunModelSetup",
-});
 
 export function ModelProvidersContent(props: {
   controller: ModelProvidersOwner;
@@ -247,27 +247,63 @@ export function ModelProvidersContent(props: {
       }
     />
   );
-  return (
-    <Show when={props.firstRun} fallback={<Content />}>
-      <Loading>
-        <FirstRunModelSetup
-          discoveryOpen={props.controller.discovery.busy}
-          agentLabel={discoveryData().agentLabel}
-          credentialChoices={discoveryData().credentialChoices}
-          onFirstRunState={setFirstRunState}
-          resultsBelow={resultsBelow() === true}
-          onClose={() => {
-            if (props.controller.discovery.busy) {
-              props.controller.discovery.close();
-            } else {
-              current().props.onRefresh();
-            }
-          }}
-          renderContent={(setup, Summary, Dialogs) => (
-            <Content setup={setup} summary={<Summary />} dialogs={Dialogs} />
+  const FirstRunContent = () => {
+    let host!: HTMLElement;
+    const owner = createModelSetup(
+      {
+        routeData: { firstRun: true },
+        get host() {
+          return host;
+        },
+        get discoveryOpen() {
+          return props.controller.discovery.busy;
+        },
+        get agentLabel() {
+          return discoveryData().agentLabel;
+        },
+        get credentialChoices() {
+          return discoveryData().credentialChoices;
+        },
+        get resultsBelow() {
+          return resultsBelow() === true;
+        },
+        onFirstRunState: setFirstRunState,
+        onClose: () => {
+          if (props.controller.discovery.busy) {
+            props.controller.discovery.close();
+          } else {
+            current().props.onRefresh();
+          }
+        },
+      },
+      useApplication(),
+    );
+    const setup = createMemo(owner.view);
+    return (
+      <openclaw-model-setup-page
+        ref={(element) => {
+          host = element;
+        }}
+      >
+        <Content
+          setup={setup}
+          summary={<FirstRunSummary {...setup()} />}
+          dialogs={() => (
+            <ModelSetupView
+              {...setup()}
+              discoveryOpen={false}
+              showSummary={false}
+              wizardBusy={owner.wizardSaving()}
+              revision={owner.revision}
+            />
           )}
         />
-      </Loading>
+      </openclaw-model-setup-page>
+    );
+  };
+  return (
+    <Show when={props.firstRun} fallback={<Content />}>
+      <FirstRunContent />
     </Show>
   );
 }

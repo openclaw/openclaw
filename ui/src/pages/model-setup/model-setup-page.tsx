@@ -1,22 +1,12 @@
-import { createMemo, Show } from "solid-js";
+import { createMemo } from "solid-js";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { createModelSetup, type ModelSetupPageProps } from "./model-setup-owner.ts";
-import { FirstRunSummary, ModelSetupView } from "./view.tsx";
+import { ModelSetupView } from "./view.tsx";
 
 export function ModelSetupPageBody(props: ModelSetupPageProps & { host: HTMLElement }) {
   const setup = createModelSetup(props, useApplication());
   const current = createMemo(setup.view);
-  const Summary = () => <FirstRunSummary {...current()} />;
-  const Dialogs = () => (
-    <ModelSetupView
-      {...current()}
-      discoveryOpen={false}
-      showSummary={false}
-      wizardBusy={setup.wizardSaving()}
-      revision={setup.revision}
-    />
-  );
-  const DefaultView = () => (
+  return (
     <>
       {props.renderCatalog?.(current)}
       <ModelSetupView
@@ -28,11 +18,6 @@ export function ModelSetupPageBody(props: ModelSetupPageProps & { host: HTMLElem
       />
     </>
   );
-  return (
-    <Show when={props.renderContent} fallback={<DefaultView />}>
-      {(render) => <>{render()(current, Summary, Dialogs)}</>}
-    </Show>
-  );
 }
 
 export function ModelSetupPage(props: ModelSetupPageProps) {
@@ -42,8 +27,4 @@ export function ModelSetupPage(props: ModelSetupPageProps) {
       <ModelSetupPageBody {...props} host={host} />
     </openclaw-model-setup-page>
   );
-}
-
-export function FirstRunModelSetup(props: Omit<ModelSetupPageProps, "routeData">) {
-  return <ModelSetupPage {...props} routeData={{ firstRun: true }} />;
 }

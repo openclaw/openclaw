@@ -316,13 +316,18 @@ export function ModelProviders(props: ModelProvidersViewProps) {
           {defaults()}
         </Show>
         <Show
-          when={first() !== undefined && !findingAi()}
+          when={first() !== undefined}
           fallback={
             <div class="model-providers__loading">
               <SettingsLoadingSkeleton rows={2} />
             </div>
           }
         >
+          <Show when={findingAi()}>
+            <div class="model-providers__loading">
+              <SettingsLoadingSkeleton rows={2} />
+            </div>
+          </Show>
           <Show when={canAskHowToStart()}>{howToStart()}</Show>
           {providerDetails()}
           {props.providerUsageStalled ? (

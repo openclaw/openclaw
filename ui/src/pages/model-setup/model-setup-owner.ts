@@ -42,11 +42,6 @@ export type ModelSetupFirstRunState = {
 };
 
 export type ModelSetupPageProps = {
-  renderContent?: (
-    view: () => import("./view-types.ts").ModelSetupViewProps,
-    Summary: () => import("@solidjs/web").JSX.Element,
-    Dialogs: () => import("@solidjs/web").JSX.Element,
-  ) => import("@solidjs/web").JSX.Element;
   renderCatalog?: (
     view: () => import("./view-types.ts").ModelSetupViewProps,
   ) => import("@solidjs/web").JSX.Element;

@@ -1,0 +1,80 @@
+/* @vitest-environment jsdom */
+import { expect, it, vi } from "vitest";
+import { capability, loginOption } from "../../test-helpers/model-providers.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { loginHarness } from "./model-providers-page.login.test-support.ts";
+import { createEmptyModelProvidersRouteData } from "./model-providers-page.test-support.tsx";
+import { ModelProvidersPage } from "./model-providers-page.tsx";
+
+vi.mock("../model-setup/model-setup-page.tsx", async () => {
+  throw new Error("Setup chunk unavailable");
+});
+
+it.each(["account", "key"])(
+  "starts a first-run %s without the setup page or a completed local scan",
+  async (method) => {
+    const { context, request, snapshot } = loginHarness({
+      capabilities: [
+        capability("hosted", {
+          freeStart: loginOption("hosted/free", "hosted", "Free", "oauth", { free: true }),
+          loginOptions: [loginOption("hosted/browser", "hosted", "Hosted account", "oauth")],
+        }),
+        capability("key", { apiKeySupported: true, quickApiKeySetup: true }),
+      ],
+    });
+    snapshot.hello!.features!.methods!.push("openclaw.setup.detect");
+    const scan = Promise.withResolvers<void>();
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (name, ...args) => {
+      if (name === "openclaw.setup.detect") {
+        await scan.promise;
+        return {
+          candidates: [],
+          manualProviders: [],
+          workspace: "/synthetic",
+          setupComplete: false,
+        };
+      }
+      if (name === "openclaw.setup.options") {
+        throw new Error("No early local options");
+      }
+      return original(name, ...args);
+    });
+    const view = mountSolid(
+      () => (
+        <ModelProvidersPage
+          routeData={{ ...createEmptyModelProvidersRouteData(context), firstRun: true }}
+        />
+      ),
+      { wrapper: createSolidApplicationContextProvider(context).wrapper },
+    );
+    try {
+      const trigger = () =>
+        view.container.querySelector<HTMLButtonElement>("[data-models-add-provider]");
+      await waitForSolid(() => expect(trigger()?.disabled).toBe(false));
+      expect(request.mock.calls.some(([name]) => name === "openclaw.setup.detect")).toBe(true);
+      trigger()!.click();
+      const id = method === "account" ? "hosted" : "key";
+      const select = () =>
+        view.container.querySelector<HTMLButtonElement>(
+          `[data-models-catalog-provider="account:${id}"] button`,
+        );
+      await waitForSolid(() => expect(select()?.disabled).toBe(false));
+      select()!.click();
+      if (method === "account") {
+        await waitForSolid(() =>
+          expect(request.mock.calls.some(([name]) => name === "models.authLogin")).toBe(true),
+        );
+      } else {
+        await waitForSolid(() =>
+          expect(view.container.querySelector("[data-models-key-dialog] input")).not.toBeNull(),
+        );
+      }
+    } finally {
+      view.unmount();
+      scan.resolve();
+    }
+  },
+);
