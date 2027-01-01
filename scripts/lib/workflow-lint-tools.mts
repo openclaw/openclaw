@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { types } from "node:util";
 import type { OwnerAndDaclResult } from "@openclaw/fs-safe/permissions";
@@ -743,6 +743,7 @@ type HookCache = {
   revision: string;
   tool: "actionlint" | "zizmor";
   languageVersion?: string;
+  dependencies?: readonly string[];
   home?: string;
 };
 
@@ -776,57 +777,139 @@ function privateZizmorFromPinnedBytes(file: string) {
   return sha256(bytes) === wheels[platform].binary ? privateZizmor(file, bytes) : undefined;
 }
 
-function usePrivateFile(
-  tool: "prek" | "zizmor",
-  name: string,
-  bytes: Buffer,
-  use: (file: string) => void,
-) {
-  const toolCache = () => ownCacheDirectory(workflowToolCache());
-  for (const parent of [tmpdir, toolCache]) {
-    let stage: string | undefined;
-    try {
-      const file = tryToolInstall(() => {
-        stage = toolStage(parent(), tool);
-        if (!stage || !cachePathAllowed(stage, stage)) {
-          return undefined;
-        }
-        const target = join(stage, name);
-        writeFileSync(target, bytes, { flag: "wx", mode: tool === "prek" ? 0o600 : 0o700 });
-        if (!cachePathAllowed(target, stage)) {
-          return undefined;
-        }
-        if (tool === "zizmor") {
+function privateZizmor(file: string, bytes: Buffer) {
+  return (lint: (command: string) => void) => {
+    const toolCache = () => ownCacheDirectory(workflowToolCache());
+    for (const parent of [tmpdir, toolCache]) {
+      let stage: string | undefined;
+      try {
+        const command = tryToolInstall(() => {
+          stage = toolStage(parent(), "zizmor");
+          if (!stage || !cachePathAllowed(stage, stage)) {
+            return undefined;
+          }
+          const target = join(stage, basename(file));
+          writeFileSync(target, bytes, { flag: "wx", mode: 0o700 });
+          if (!cachePathAllowed(target, stage)) {
+            return undefined;
+          }
           accessSync(target, constants.X_OK);
           if (!matchesVersion(target, `zizmor ${ZIZMOR_VERSION}`)) {
             return undefined;
           }
+          return target;
+        });
+        if (command) {
+          lint(command);
+          return true;
         }
-        return target;
-      });
-      if (file) {
-        use(file);
-        return true;
+      } finally {
+        if (stage) {
+          rmSync(stage, { recursive: true, force: true });
+        }
       }
-    } finally {
-      if (stage) {
-        rmSync(stage, { recursive: true, force: true });
+    }
+    return false;
+  };
+}
+
+function protectedPrekHome(dir: string) {
+  let parent = dir;
+  while (!lstatSync(parent, { throwIfNoEntry: false }) && dirname(parent) !== parent) {
+    parent = dirname(parent);
+  }
+  if (parent !== dir) {
+    if (!cacheParentsAllowed(join(realpathSync(parent), basename(dir)))) {
+      return undefined;
+    }
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  const home = realpathSync(dir);
+  const stat = lstatSync(home);
+  if (
+    !stat.isDirectory() ||
+    (process.getuid && stat.uid !== process.getuid()) ||
+    !cachePathAllowed(home, home)
+  ) {
+    return undefined;
+  }
+  const safe = (file: string) => {
+    const entry = lstatSync(file, { throwIfNoEntry: false });
+    return !entry || cacheEntryAllowed(file, entry, "execute");
+  };
+  const hooks = join(home, "hooks");
+  if (![hooks, join(home, "repos"), join(home, "tools"), join(home, "cache")].every(safe)) {
+    return undefined;
+  }
+  if (existsSync(hooks)) {
+    const binary = process.platform === "win32" ? "actionlint.exe" : "actionlint";
+    for (const entry of readdirSync(hooks, { withFileTypes: true })) {
+      const env = join(hooks, entry.name);
+      if (!safe(env)) {
+        return undefined;
+      }
+      if (entry.isDirectory()) {
+        const bin = join(env, "bin");
+        if (!safe(join(env, ".prek-hook.json")) || !safe(bin) || !safe(join(bin, binary))) {
+          return undefined;
+        }
       }
     }
   }
-  return false;
+  accessSync(home, constants.W_OK);
+  return home;
 }
 
-function privateZizmor(file: string, bytes: Buffer) {
-  return (lint: (command: string) => void) => usePrivateFile("zizmor", basename(file), bytes, lint);
-}
-
-export function withPrekConfig(contents: string, run: (file: string) => void) {
-  if (!usePrivateFile("prek", ".pre-commit-config.yaml", Buffer.from(contents), run)) {
-    throw new Error(
-      "Cannot prepare the pinned Go hook. Use a private, writable temporary directory.",
-    );
+function writePrekConfig(home: string, bytes: Buffer) {
+  const dir = join(home, "openclaw-" + sha256(bytes));
+  const name = ".pre-commit-config.yaml";
+  const file = join(dir, name);
+  if (!lstatSync(dir, { throwIfNoEntry: false })) {
+    const stage = mkdtempSync(join(home, "openclaw-"));
+    try {
+      writeFileSync(join(stage, name), bytes, { mode: 0o600, flag: "wx" });
+      renameSync(stage, dir);
+    } catch (error) {
+      if (!existsSync(file)) {
+        throw error;
+      }
+    } finally {
+      rmSync(stage, { recursive: true, force: true });
+    }
   }
+  if (
+    cachePathAllowed(file, home) &&
+    lstatSync(file).isFile() &&
+    readFileSync(file).equals(bytes)
+  ) {
+    return file;
+  }
+}
+
+/** Keep the normalized hook config registered so prek GC preserves its offline environment. */
+export function preparePrekConfig(contents: string) {
+  const cache =
+    process.platform === "win32"
+      ? process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local")
+      : cacheHome();
+  const configured = process.env.PREK_HOME || join(cache, "prek");
+  const requested = /^~(?:[\\/]|$)/u.test(configured)
+    ? join(homedir(), configured.slice(1))
+    : configured;
+  for (const dir of new Set([
+    resolve(requested),
+    resolve(workflowToolCache(), "prek"),
+    join(homedir(), ".cache", "openclaw", "check-workflows", "prek"),
+  ])) {
+    const home = tryToolInstall(() => protectedPrekHome(dir));
+    const file = home && tryToolInstall(() => writePrekConfig(home, Buffer.from(contents)));
+    if (home && file) {
+      return { home, file };
+    }
+  }
+  throw new Error(
+    "Cannot prepare the pinned Go hook. Set PREK_HOME to a private writable directory.",
+  );
 }
 
 function unreadableCacheEntry(error: unknown) {
@@ -855,7 +938,12 @@ export function resolveCachedHook(hook: HookCache, usable?: CheckHook): HookSele
   }
 }
 
-function completedHook(dir: string, root: string, mode: CacheUse) {
+function completedHook(
+  dir: string,
+  root: string,
+  mode: CacheUse,
+  dependencies: readonly string[] = [],
+) {
   if (cachePathAllowed(join(dir, ".install_state_v2"), root, mode)) {
     return true;
   }
@@ -865,7 +953,8 @@ function completedHook(dir: string, root: string, mode: CacheUse) {
   }
   try {
     return (
-      JSON.stringify(JSON.parse(readFileSync(state, "utf8"))) === '{"additional_dependencies":[]}'
+      JSON.stringify(JSON.parse(readFileSync(state, "utf8"))) ===
+      JSON.stringify({ additional_dependencies: dependencies })
     );
   } catch (error) {
     if (error instanceof SyntaxError) {
@@ -893,7 +982,8 @@ function hookEnvironments(checkout: string, { tool, languageVersion }: HookCache
 }
 
 function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
-  const { repo, revision, tool } = hook;
+  const { repo, revision, tool, dependencies } = hook;
+  const repoKey = dependencies?.length ? repo + ":" + dependencies.join(",") : repo;
   const index = join(root, "db.db");
   const mode = tool === "zizmor" ? "pinned-input" : "execute";
   if (!cachePathAllowed(index, root, mode) || !lstatSync(index).isFile()) {
@@ -902,7 +992,9 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
   const db = new DatabaseSync(index, { readOnly: true, timeout: 250 });
   let checkout: string;
   try {
-    const row = db.prepare("SELECT path FROM repos WHERE repo = ? AND ref = ?").get(repo, revision);
+    const row = db
+      .prepare("SELECT path FROM repos WHERE repo = ? AND ref = ?")
+      .get(repoKey, revision);
     if (typeof row?.path !== "string") {
       return undefined;
     }
@@ -943,7 +1035,7 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
     const exe = join(dir, bin, process.platform === "win32" ? tool + ".exe" : tool);
     try {
       if (
-        !completedHook(dir, root, mode) ||
+        !completedHook(dir, root, mode, dependencies) ||
         !cachePathAllowed(exe, root, mode) ||
         !lstatSync(exe).isFile()
       ) {
@@ -953,7 +1045,11 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
       if (!usable) {
         return { hookPath };
       }
-      if (trusted && cachePathAllowed(exe, root) && completedHook(dir, root, "execute")) {
+      if (
+        trusted &&
+        cachePathAllowed(exe, root) &&
+        completedHook(dir, root, "execute", dependencies)
+      ) {
         if (usable(exe, checkout)) {
           return { command: exe, hookPath, runPinnedZizmor };
         }

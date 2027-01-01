@@ -20,7 +20,7 @@ import {
   pinnedActionlintBuild,
   PREK_VERSION,
   stageZizmor,
-  withPrekConfig,
+  preparePrekConfig,
   ZIZMOR_VERSION,
   zizmorWheel,
 } from "./lib/workflow-lint-tools.mts";
@@ -124,6 +124,7 @@ const workflowConfig = filters.extend({
           types_or: typeTags.default([]),
           exclude_types: typeTags.default([]),
           language_version: z.string().optional(),
+          additional_dependencies: z.array(z.string()).optional(),
         }),
       ),
     }),
@@ -145,6 +146,7 @@ function hookPattern(source: string) {
   const verbose = mode.includes("x");
   let compact = "";
   let inClass = false;
+  const names = new Set<string>();
   for (let i = 0; i < pattern.length; i++) {
     const char = pattern[i]!;
     if (char === "\\" && i + 1 < pattern.length) {
@@ -168,6 +170,28 @@ function hookPattern(source: string) {
       } else {
         compact += /[ \t\v\f\r\n#]/u.test(next) ? next : char + next;
       }
+    } else if (!inClass && pattern.startsWith("(?P", i)) {
+      const group =
+        /^\(\?P(?:<([_\p{XID_Start}]\p{XID_Continue}*)>|=([_\p{XID_Start}]\p{XID_Continue}*)\))/u.exec(
+          pattern.slice(i),
+        );
+      if (!group) {
+        throw new Error("Invalid Python group name");
+      }
+      const name = group[1] ?? group[2]!;
+      if (group[1]) {
+        if (names.has(name)) {
+          throw new Error("Duplicate Python group name");
+        }
+        names.add(name);
+        compact += "(?<" + name + ">";
+      } else {
+        if (!names.has(name)) {
+          throw new Error("Unknown Python group name");
+        }
+        compact += "\\k<" + name + ">";
+      }
+      i += group[0].length - 1;
     } else if (verbose && !inClass && char === "#") {
       const end = pattern.indexOf("\n", i);
       if (end < 0) {
@@ -254,7 +278,13 @@ function selectPinnedHook(
     passFilenames: hook.pass_filenames,
     selected,
     filenames: hook.pass_filenames ? selected : [],
-    cache: { repo, revision, tool: id, languageVersion },
+    cache: {
+      repo,
+      revision,
+      tool: id,
+      languageVersion,
+      dependencies: hook.additional_dependencies,
+    },
   };
 }
 
@@ -374,23 +404,26 @@ function runActionlint(hook: SelectedHook) {
             pass_filenames: hook.passFilenames,
             args: hookArgs,
             language_version: cache.languageVersion,
+            additional_dependencies: cache.dependencies,
           },
         ],
       },
     ],
   };
-  withPrekConfig(JSON.stringify(config), (file) => runPrek(file, selected));
+  runPrek(JSON.stringify(config), selected);
 }
 
-function runPrek(file: string, selected: string[]) {
+function runPrek(config: string, selected: string[]) {
+  const { home, file } = preparePrekConfig(config);
   const args = ["run", "--config", file, "actionlint", "--files0-from", "-"];
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     const name = process.platform === "win32" ? key.toUpperCase() : key;
-    if (name === "PREK_BINARY" || name === "PREK_SKIP" || name === "SKIP") {
+    if (["PREK_BINARY", "PREK_HOME", "PREK_SKIP", "SKIP"].includes(name)) {
       delete env[key];
     }
   }
+  env.PREK_HOME = home;
   let local = installedPrek(env);
   if (!local && !hasPrekPackage()) {
     local = { command: cargoLintTool("prek", PREK_VERSION), args: [] };

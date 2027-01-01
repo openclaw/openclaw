@@ -353,9 +353,16 @@ reinterpret project selectors or change the pinned executable.
 If no matching installation is available, pnpm runs the pinned package on
 platforms where it supplies a binary.
 
-The checker applies file filters once. It gives prek a temporary config with
-the pinned Go hook, its arguments, language version and filename setting. This
-keeps a second regular expression engine from dropping selected workflows.
+The checker applies file filters once, including Python named groups and
+backreferences. It gives prek a config with the pinned Go hook, its arguments,
+dependencies, language version and filename setting. This keeps a second
+regular expression engine from dropping selected workflows.
+
+The checker uses the configured `PREK_HOME` or the platform default when the
+store and its cached actionlint are protected against writes by other users.
+Otherwise it tries a private store under the workflow cache. It keeps one
+config per distinct hook configuration in the selected store. Running
+`prek cache gc` can then preserve the warmed hook for offline checks.
 Workflow names go to prek over standard input so spaces and characters such
 as `&` reach the hook intact. If the path to `pnpm.cmd` itself contains
 `&` or `%`, install `@j178/prek@0.6.2` globally with npm. The checker
@@ -389,6 +396,8 @@ For an offline checkout, supply a matching actionlint executable, a previous
 build or a primed Go hook. For zizmor, supply a matching executable, a completed
 hook, a previous build or a pinned upstream wheel in the cache directory. The command
 also recognizes completed pre-commit environments under `PRE_COMMIT_HOME`.
+A hook with `additional_dependencies` needs a cache entry for the same list
+in the same order.
 On POSIX, the checker can run hooks directly from a read-only cache owned by
 you or the administrator. The index, checkout, Git metadata and hook must be
 protected from group and other writes. If one environment is unreadable, the

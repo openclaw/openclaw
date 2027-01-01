@@ -24,6 +24,7 @@ import {
   goActionlint,
   hasPrekPackage,
   installedPrek,
+  preparePrekConfig,
   pinnedActionlintBuild,
   stageZizmor,
   workflowCacheAclAllowed,
@@ -157,9 +158,14 @@ describe("check-workflows", () => {
         `exit ${scenario.go === "lint-fail" || scenario.go === "cache-file" ? 7 : 0}`,
       ]);
     }
+    const shared = path.join(temp, "shared-prek");
+    mkdirSync(shared);
+    chmodSync(shared, 0o770);
     const checkEnv = 'test -z "$SKIP$PREK_SKIP$PREK_BINARY" || exit 24';
+    const recordStore = 'echo "$PREK_HOME" > "$MARKER.home"';
     writeCommand(bin, "prek", [
       checkEnv,
+      recordStore,
       `if [ "$1" = --version ]; then echo "prek ${scenario.wrongPrek ? "0.6.1" : "0.6.2"}"; exit 0; fi`,
       'echo "prek $*" >> "$MARKER"',
       '/bin/cat "$3" > "$MARKER.config"',
@@ -169,6 +175,7 @@ describe("check-workflows", () => {
     ]);
     writeCommand(bin, "pnpm", [
       checkEnv,
+      recordStore,
       'echo "pnpm $*" >> "$MARKER"',
       '/bin/cat "$5" > "$MARKER.config"',
       'echo "$5" > "$MARKER.stage"',
@@ -191,6 +198,7 @@ describe("check-workflows", () => {
           SKIP: skip,
           PREK_SKIP: "actionlint",
           PREK_BINARY: "ignored",
+          PREK_HOME: shared,
           PATH: bin,
           TEST_BIN: bin,
           MARKER: marker,
@@ -209,7 +217,11 @@ describe("check-workflows", () => {
       const runner = scenario.expected === "pnpm" ? "pnpm dlx @j178/prek@0.6.2" : "prek";
       const file = readFileSync(`${marker}.stage`, "utf8").trimEnd();
       expect(path.basename(file)).toBe(".pre-commit-config.yaml");
-      expect(existsSync(path.dirname(file))).toBe(false);
+      const home = readFileSync(`${marker}.home`, "utf8").trimEnd();
+      expect(home).toBe(path.join(realpathSync(temp), "openclaw", "check-workflows", "prek"));
+      expect(readdirSync(shared)).toEqual([]);
+      expect(path.dirname(path.dirname(file))).toBe(home);
+      expect(readFileSync(file, "utf8")).toBe(readFileSync(`${marker}.config`, "utf8"));
       expect(readFileSync(configPath, "utf8")).toBe(config);
       expect(commands.filter((line) => /^(?:prek|pnpm) /u.test(line))).toEqual([
         `${runner} run --config ${file} actionlint --files0-from -`,
@@ -306,6 +318,7 @@ describe("check-workflows", () => {
           "        args: ['-verbose']",
           "        pass_filenames: false",
           "        language_version: system",
+          "        additional_dependencies: [extra, another]",
           "",
         ].join("\n"),
       );
@@ -328,6 +341,7 @@ describe("check-workflows", () => {
                 always_run: true,
                 pass_filenames: false,
                 language_version: "system",
+                additional_dependencies: ["extra", "another"],
                 args: ["-verbose"],
               },
             ],
@@ -371,6 +385,9 @@ describe("check-workflows", () => {
     ["- id: zizmor\n        files: 123", "files"],
     ["- id: actionlint\n        exclude: '['", "exclude"],
     ["- id: actionlint\n        args: [false]", "args"],
+    ["- id: actionlint\n        files: '(?P=unknown)'", "files"],
+    ["- id: zizmor\n        files: '(?P<bad-name>test)'", "files"],
+    ["- id: zizmor\n        additional_dependencies: [false]", "additional_dependencies"],
   ])("rejects invalid %s even when the hook is skipped", (value, field) => {
     const { temp, config, configPath } = workflowFixture();
     const invalid = value.startsWith("-")
@@ -559,6 +576,10 @@ describe("check-workflows", () => {
             workflowNames(index < 3 ? whitespace : nonWhitespace),
           ] as const,
       ),
+      ["files: '/(?P<stem>\\w+)-(?P=stem)\\.yml$'", ["東京-東京.yml"]],
+      ["files: '(?x)/(?P<release>run)\\.yml$ # (?P=ignored)'", ["run.yml"]],
+      ["files: '/\\(\\?P<raw>\\)\\.yml$'", ["(?P<raw>).yml"]],
+      ["files: '/[(?P<name>)]+\\.yml$'", ["(?)?.yml"]],
       [
         "types: [file, text, yaml]",
         [
@@ -584,7 +605,13 @@ describe("check-workflows", () => {
     ] as const)("honors workflow hook filters %s", (filter, expected) => {
     const { temp, workflowDir, config, configPath } = workflowFixture();
     if (filter.startsWith("files:")) {
-      for (const name of workflowNames([...whitespace, ...nonWhitespace])) {
+      for (const name of [
+        ...workflowNames([...whitespace, ...nonWhitespace]),
+        "東京-東京.yml",
+        "東京-別.yml",
+        "(?P<raw>).yml",
+        "(?)?.yml",
+      ]) {
         writeFileSync(path.join(workflowDir, name), "");
       }
     }
@@ -1052,6 +1079,41 @@ describe("check-workflows", () => {
     expect(result.stdout.trim()).toBe(file);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps a stable config under a protected prek store",
+    () => {
+      const base = realpathSync(tempDirs.make("workflow-prek-"));
+      const requested = path.join(base, "private", "hooks-store");
+      try {
+        vi.stubEnv("HOME", base);
+        vi.stubEnv("XDG_CACHE_HOME", path.join(base, "cache"));
+        vi.stubEnv("PREK_HOME", "~/private/hooks-store");
+        const first = preparePrekConfig("one");
+        expect(first.home).toBe(requested);
+        expect(preparePrekConfig("one")).toEqual(first);
+        const second = preparePrekConfig("two");
+        expect(second.file).not.toBe(first.file);
+        expect(readFileSync(first.file, "utf8")).toBe("one");
+        expect(readFileSync(second.file, "utf8")).toBe("two");
+        expect(statSync(first.file).mode & 0o077).toBe(0);
+        const bin = path.join(requested, "hooks", "fixture", "bin");
+        mkdirSync(bin, { recursive: true });
+        const scanner = path.join(bin, "actionlint");
+        writeFileSync(scanner, "shared");
+        chmodSync(scanner, 0o775);
+        const other = preparePrekConfig("one");
+        expect(other.home).not.toBe(first.home);
+        expect(readFileSync(scanner, "utf8")).toBe("shared");
+        chmodSync(scanner, 0o755);
+        writeFileSync(first.file, "unexpected");
+        expect(preparePrekConfig("one")).toEqual(other);
+        expect(readFileSync(first.file, "utf8")).toBe("unexpected");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it.each(["actionlint", "zizmor"] as const)(
     "reads only a completed %s hook for the indexed checkout and revision",
     (tool) => {
@@ -1119,7 +1181,24 @@ describe("check-workflows", () => {
       expect(resolveCachedHook(hook, () => true)).toEqual(expected);
       writeFileSync(state, '{"additional_dependencies":["other"]}');
       expect(resolveCachedHook(hook, () => true)).toBeUndefined();
-      writeFileSync(path.join(hookDir, ".install_state_v2"), "");
+      const dependencies = ["second", "first", "first"];
+      const dependent = { ...hook, dependencies };
+      const update = new DatabaseSync(path.join(home, "db.db"));
+      try {
+        update.prepare("UPDATE repos SET repo = ?").run(repo + ":second,first,first");
+        expect(resolveCachedHook(hook, () => true)).toBeUndefined();
+        expect(resolveCachedHook(dependent, () => true)).toBeUndefined();
+        writeFileSync(state, JSON.stringify({ additional_dependencies: dependencies }));
+        expect(resolveCachedHook(dependent, () => true)).toEqual(expected);
+        writeFileSync(path.join(hookDir, ".install_state_v2"), "");
+        expect(resolveCachedHook(dependent, () => true)).toEqual(expected);
+        expect(
+          resolveCachedHook({ ...hook, dependencies: ["first", "second"] }, () => true),
+        ).toBeUndefined();
+        update.prepare("UPDATE repos SET repo = ?").run(repo);
+      } finally {
+        update.close();
+      }
       expect(resolveCachedHook(hook, () => true)).toEqual(expected);
       expect(resolveCachedHook(hook, () => false)).toEqual({ hookPath: expected.hookPath });
       expect(
