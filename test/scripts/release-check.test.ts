@@ -257,6 +257,8 @@ console.log(JSON.stringify({
         ...packedFiles,
         "package.json": packageJson,
         "dist/index.js": "export {};",
+        "skills/skill-creator/SKILL.md": "# Skill Creator\n",
+        "skills/skill-creator/scripts/skill-creator.mjs": "// Prepared standalone CLI\n",
         "dist/control-ui/index.html": "<html></html>",
         "dist/control-ui/assets/app.js.br": "prepared Brotli fixture",
         "pnpm-workspace.yaml": "nodeLinker: isolated\nverifyDepsBeforeRun: false\n",

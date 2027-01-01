@@ -278,17 +278,23 @@ async function resolveSandboxContextWithAuthority(
               })()
             : undefined;
           phases.mark("attempt.setup.sandbox.layout");
-          const {
-            agentWorkspaceDir,
-            ensureSkillMounts,
-            scopeKey,
-            skillsEligibility,
-            skillUsagePaths,
-            skillsWorkspaceDir,
-            workspaceDir,
-          } = await timeWorktreePreparationPhase("workspaceLayout", () =>
-            ensureSandboxWorkspaceLayout(ownedParams, selected, guard, lifetime),
+          const layout = await timeWorktreePreparationPhase("workspaceLayout", () =>
+            ensureSandboxWorkspaceLayout(
+              {
+                ...ownedParams,
+                deferRuntimeAdmission: true,
+                abortSignal:
+                  ownedParams.abortSignal && operatorAuthority?.signal
+                    ? AbortSignal.any([ownedParams.abortSignal, operatorAuthority.signal])
+                    : (ownedParams.abortSignal ?? operatorAuthority?.signal),
+              },
+              selected,
+              guard,
+              lifetime,
+            ),
           );
+          const { agentWorkspaceDir, scopeKey, skillsWorkspaceDir, workspaceDir } = layout;
+          let { skillsEligibility, skillUsagePaths, skillsSelectionBound, skillsPending } = layout;
           localWorkspace?.assertCurrent();
           if (cfg.backend === "docker" || cfg.backend === "podman") {
             lifetime.defer(retainSandboxContainerUsage(scopeKey));
@@ -410,6 +416,8 @@ async function resolveSandboxContextWithAuthority(
               skillsWorkspaceDir,
               ...(skillsEligibility ? { skillsEligibility } : {}),
               ...(skillUsagePaths ? { skillUsagePaths } : {}),
+              ...(skillsSelectionBound ? { skillsSelectionBound } : {}),
+              ...(skillsPending ? { skillsPending } : {}),
               ...(readOnlyResourceMounts ? { readOnlyResourceMounts } : {}),
               workspaceAccess: resolvedCfg.workspaceAccess,
               runtimeId: backend.runtimeId,
@@ -439,13 +447,19 @@ async function resolveSandboxContextWithAuthority(
           const start = async (preparation?: SandboxContext["fsPreparation"]) => {
             const rechecked = await localWorkspace?.reuseChecked();
             if (rechecked) {
-              await ensureSkillMounts();
+              await layout.ensureSkillMounts();
             }
             using startPhases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend");
             const backend = await timeWorktreePreparationPhase("containerStart", () =>
               localWorkspace ? localWorkspace.provision(provisionBackend) : provisionBackend(),
             );
             ownedParams.assertCurrent?.();
+
+            if (layout.completeSkillRuntime) {
+              ({ skillsEligibility, skillUsagePaths, skillsSelectionBound, skillsPending } =
+                await layout.completeSkillRuntime(backend));
+              ownedParams.assertCurrent?.();
+            }
 
             startPhases.mark("attempt.setup.sandbox.browser");
             const resolvedBrowserConfig = resolvedCfg.browser.enabled
@@ -523,6 +537,7 @@ async function resolveSandboxContextWithAuthority(
           if (
             !startInBackground ||
             localWorkspace?.unsaved ||
+            layout.completeSkillRuntime ||
             resolvedCfg.browser.enabled ||
             // A setup command may outlast a short reply, whose end would discard the new container.
             executionCfg.docker.setupCommand?.trim() ||
@@ -630,7 +645,7 @@ export async function prepareSandboxWorkspaceForSession(
       const { rawSessionKey, cfg } = selected;
 
       const { agentWorkspaceDir, scopeKey, workspaceDir, ...workspace } =
-        await ensureSandboxWorkspaceLayout(ownedParams, selected);
+        await ensureSandboxWorkspaceLayout(ownedParams, selected, undefined, resources);
       assertCurrent();
       const containerWorkdir = getSandboxBackendWorkdirResolver(cfg.backend)?.({
         cfg,

@@ -204,6 +204,9 @@ describe("CI changed Node test plan", () => {
       "test/scripts/check-deadcode-exports.test.ts",
     ],
     ["scripts/e2e/lib/new-helper.sh", "test/scripts/build-and-run-mac.test.ts"],
+    ["skills/model-usage/scripts/model_usage.mjs", "test/scripts/model-usage.test.ts"],
+    ["scripts/skill-creator.mjs", "test/scripts/skill-creator.test.ts"],
+    ["scripts/prepare-skill-creator.mjs", "test/scripts/skill-creator.test.ts"],
     ...[
       ".github/actions/prepare-posix-git-owner/action.yml",
       ".github/actions/prepare-posix-git-owner/owner.mts",

@@ -76,6 +76,43 @@ and [recreate the sandboxes](/cli/sandbox#openclaw-sandbox-recreate).
   </Step>
 </Steps>
 
+### Bundled JavaScript helpers in existing sandboxes
+
+When a selected bundled skill declares a JavaScript runtime requirement, Docker and Podman
+sandboxes first use their existing Node or Bun (1.3.3 or later). Bun runs helpers with
+`--no-env-file --no-install` so they use the caller's environment. When the effective image is
+`openclaw-sandbox:trixie-slim`, including an explicitly saved global or agent setting, OpenClaw
+can also qualify its packaged Linux x64 or ARM64 Node runtime through the read-only skills mount.
+The selected skill instructions show that executable's path. This does not change the
+container's PATH, install packages, enable network access, or restart an active session.
+
+A stopped sandbox keeps a previously qualified, still-authorized skill selection until its next
+sandboxed turn can qualify an update. Reading a prompt alone never starts the container.
+If no qualified selection exists, OpenClaw reports that the runtime is pending instead of
+advertising a helper it cannot execute. Other ready skills remain available, with a recovery
+notice for each pending helper. Resume a sandboxed turn to qualify it.
+
+A narrower session selection hides a helper for that turn without deleting files still used by
+another authorized session. Removing it from the global bundled allowlist or disabling its
+skill configuration revokes its sandbox copies. A missing source can retain an older selection
+only when the current package identity, selection policy, and recorded runtime still qualify.
+
+Custom image settings remain operator-owned. Supply Node or a supported Bun in that image. If the packaged
+runtime cannot run in an older default sandbox, preserve data you need, build the current default
+image, stop the Gateway, and [recreate the affected sandbox](/cli/sandbox#openclaw-sandbox-recreate).
+Copying this metadata into user, workspace, or plugin skills does not authorize runtime delivery
+or change their instructions.
+
+The runtime occupies about 123–127 MB per physical skills directory and guest architecture.
+Scopes sharing that directory share the executable. It remains available for stopped sandboxes
+and retained skill selections; removing a container does not remove its skills backing directory.
+Reclaim that storage only when the backing directory and its consumers are no longer needed.
+
+If a pending helper reports an incomplete or changed Node runtime, stop the Gateway and all
+sandboxes sharing its skills directory. Move only the named subdirectory of `.openclaw-runtime`
+outside the skills directory and keep it for inspection. Restart the Gateway and resume a
+sandboxed turn. OpenClaw stages a fresh copy from the installed package and verifies it before use.
+
 ### Packages, network, and certificates
 
 Sandboxes have **no network** by default. Change this with

@@ -1,9 +1,16 @@
+import { chmodSync, existsSync, readdirSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sha256File } from "@openclaw/fs-safe/durability";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as nodeFiles from "../../shared/sandbox-node-runtime-files.js";
+import {
+  SANDBOX_NODE_DIRECTORY,
+  sandboxNodeExecutable,
+} from "../../shared/sandbox-node-runtime.js";
+import { prepareSkillBundle } from "../library/bundle.js";
 import { runSkillsSyncFilesystem } from "./workspace-skill-sync-files.js";
 
 vi.mock("@openclaw/fs-safe/durability", async (importOriginal) => ({
@@ -11,6 +18,13 @@ vi.mock("@openclaw/fs-safe/durability", async (importOriginal) => ({
   sha256File: vi.fn(),
 }));
 const temporary = useAutoCleanupTempDirTracker(afterEach);
+
+function stagingContains(directory: string, file: string) {
+  return readdirSync(directory).some(
+    (name) =>
+      name.startsWith(".skill-stage-") && existsSync(path.join(directory, name, "payload", file)),
+  );
+}
 
 it("hashes one file at a time and leaves no hash running after a failure", async () => {
   const directory = temporary.make("skills-hash-settlement-");
@@ -42,3 +56,165 @@ it("hashes one file at a time and leaves no hash running after a failure", async
   expect(await operation).toBe(failure);
   expect(sha256File).toHaveBeenCalledTimes(1);
 });
+
+it.for(["permission", "mismatch", "authority"])(
+  "settles helper staging while preserving the owning refusal (%s)",
+  async (failure, context) => {
+    if (failure === "permission" && (process.platform === "win32" || process.getuid?.() === 0)) {
+      context.skip("Directory mode denial requires a non-root POSIX process.");
+      return;
+    }
+    const directory = temporary.make("skills-generation-refusal-");
+    const prepared = await runSkillsSyncFilesystem(
+      { operation: "prepare", directory },
+      () => {},
+      () => {},
+    );
+    const files = [
+      {
+        path: "SKILL.md",
+        content: "---\nname: demo\ndescription: Qualified helper\n---\n",
+        encoding: "utf8" as const,
+      },
+      { path: "helper.mjs", content: "qualified", encoding: "utf8" as const },
+    ];
+    const revision = prepareSkillBundle(files).revision;
+    const destination = path.join(directory, "generation");
+    const refused = Object.assign(new Error("Generation authority refused"), { code: "ENOSPC" });
+    let guarded = false;
+    const operation = runSkillsSyncFilesystem(
+      {
+        operation: "generation",
+        target: prepared.target,
+        destination,
+        files,
+        revision: failure === "mismatch" ? "0".repeat(64) : revision,
+      },
+      () => {
+        if (failure === "authority") {
+          guarded ||= stagingContains(directory, "SKILL.md");
+          if (guarded) {
+            throw refused;
+          }
+          return;
+        }
+        if (guarded || failure === "mismatch") {
+          return;
+        }
+        const staging = readdirSync(directory).find((name) => name.startsWith(".skill-stage-"));
+        if (staging) {
+          guarded = true;
+          chmodSync(path.join(directory, staging), 0o555);
+        }
+      },
+      () => {},
+    );
+    if (failure === "authority") {
+      await expect(operation).rejects.toBe(refused);
+    } else {
+      await expect(operation).resolves.toEqual({
+        generation: {
+          ok: false,
+          error: failure === "permission" ? "write-failed" : "content-mismatch",
+        },
+      });
+    }
+    expect(
+      (await fs.readdir(directory)).filter((name) => name.startsWith(".skill-stage-")),
+    ).toEqual([]);
+    await expect(fs.access(destination)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(
+      runSkillsSyncFilesystem(
+        { operation: "generation", target: prepared.target, destination, files, revision },
+        () => {},
+        () => {},
+      ),
+    ).resolves.toEqual({ generation: { ok: true, value: undefined } });
+    expect(await fs.readFile(path.join(destination, "helper.mjs"), "utf8")).toBe("qualified");
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "rejects a retained Node without execute bits before reuse or staging",
+  async () => {
+    const directory = temporary.make("skills-node-permissions-");
+    const { target } = await runSkillsSyncFilesystem(
+      { operation: "prepare", directory },
+      () => {},
+      () => {},
+    );
+    const file = path.join(directory, sandboxNodeExecutable("x64"));
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, "unchanged", { mode: 0o555 });
+    await fs.writeFile(path.join(path.dirname(file), "..", "LICENSE"), "notice");
+    const digest = vi.spyOn(nodeFiles, "verifySandboxNodePayload").mockImplementation(() => {});
+    const verify = (cachedStamp?: string) =>
+      runSkillsSyncFilesystem(
+        { operation: "verify-node", target, arch: "x64", cachedStamp },
+        () => {},
+        () => {},
+      );
+    try {
+      const ready = await verify();
+      if (!ready || !("executable" in ready)) {
+        throw new Error("Expected the initial runtime to verify");
+      }
+      expect(await verify(ready.stamp)).toEqual(ready);
+      expect(digest).toHaveBeenCalledTimes(1);
+      await fs.chmod(file, 0o444);
+      await expect(verify(ready.stamp)).rejects.toThrow("not executable");
+      await expect(verify()).rejects.toThrow("not executable");
+      await expect(
+        runSkillsSyncFilesystem(
+          { operation: "stage-node", target, packageRoot: directory, arch: "x64" },
+          () => {},
+          () => {},
+        ),
+      ).rejects.toThrow("not executable");
+      await fs.chmod(file, 0o555);
+      expect(await verify()).toMatchObject({ executable: ready.executable });
+    } finally {
+      digest.mockRestore();
+    }
+  },
+);
+
+it.each(["bin", "bin/node"])(
+  "retires private Node staging after permanent cancellation at %s",
+  async (step) => {
+    const directory = temporary.make("skills-node-cancel-");
+    const { target } = await runSkillsSyncFilesystem(
+      { operation: "prepare", directory },
+      () => {},
+      () => {},
+    );
+    const payload = vi.spyOn(nodeFiles, "readSandboxNodePayload").mockResolvedValue({
+      executable: Buffer.from("staged executable"),
+      license: Buffer.from("staged license"),
+    });
+    const refused = new Error("Publication cancelled");
+    let cancelled = false;
+    try {
+      await expect(
+        runSkillsSyncFilesystem(
+          { operation: "stage-node", target, packageRoot: directory, arch: "x64" },
+          () => {
+            cancelled ||= stagingContains(directory, step);
+            if (cancelled) {
+              throw refused;
+            }
+          },
+          () => {},
+        ),
+      ).rejects.toBe(refused);
+      expect(payload).toHaveBeenCalledTimes(1);
+      expect((await fs.readdir(directory)).toSorted()).toEqual([
+        ".gitignore",
+        SANDBOX_NODE_DIRECTORY,
+      ]);
+      expect(await fs.readdir(path.join(directory, SANDBOX_NODE_DIRECTORY))).toEqual([]);
+    } finally {
+      payload.mockRestore();
+    }
+  },
+);

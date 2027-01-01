@@ -141,6 +141,20 @@ it.each([
   },
 );
 
+it.each(["skills/model-usage/scripts/model_usage.mjs", "scripts/skill-creator.mjs"])(
+  "routes %s to Node without provisioning Python on a migrated target",
+  (helper) => {
+    const { outputs } = runBundledManifest({
+      changedPaths: [helper],
+      eventName: "pull_request",
+      scopeEnv: { OPENCLAW_CI_HAS_SKILLS_PYTHON_TESTS: "false" },
+    });
+    expect(outputs.run_node).toBe("true");
+    expect(outputs.run_skills_python_job).toBe("false");
+    expect(readJsonOutput(outputs, "skills_python_targets_json")).toEqual([]);
+  },
+);
+
 describe("PostgreSQL conformance selection", () => {
   it.each([
     "src/gateway/server.plugin-reload-product-fixture.test-support.ts",

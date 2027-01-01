@@ -143,6 +143,7 @@ USER.md
 .agents/skills/**/*.orig
 .agents/skills/**/__pycache__/
 .agents/skills/**/*.py[cod]
+/skills/skill-creator/scripts/skill-creator.mjs
 
 # Agent credentials and memory (NEVER COMMIT)
 /memory/

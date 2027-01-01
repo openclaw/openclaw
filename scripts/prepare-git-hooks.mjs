@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -49,6 +49,15 @@ export function configurePrepareGitHooks(params = {}) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  if (
+    process.env.OPENCLAW_PREPACK_PREPARED?.trim() !== "1" &&
+    existsSync(join(DEFAULT_PACKAGE_ROOT, "scripts/skill-creator.mjs")) &&
+    existsSync(join(DEFAULT_PACKAGE_ROOT, "skills/skill-creator/SKILL.md"))
+  ) {
+    execFileSync(process.execPath, [join(scriptDir, "prepare-skill-creator.mjs")], {
+      stdio: "inherit",
+    });
+  }
   if (existsSync(join(DEFAULT_PACKAGE_ROOT, "src/state/openclaw-state-schema.sql"))) {
     const generated = spawnSync(
       process.execPath,

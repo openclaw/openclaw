@@ -100,6 +100,8 @@ export async function resolveCommandsSystemPromptBundle(params: HandleCommandsPa
             skillsEligibility: sandboxWorkspace.skillsEligibility,
             skillsWorkspaceDir: sandboxWorkspace.skillsWorkspaceDir || undefined,
             skillUsagePaths: sandboxWorkspace.skillUsagePaths,
+            skillsSelectionBound: sandboxWorkspace.skillsSelectionBound,
+            skillsPending: sandboxWorkspace.skillsPending,
             workspaceAccess: sandboxWorkspace.workspaceAccess,
           },
           skillsAnchorWorkspace: sandboxWorkspace.workspaceDir,

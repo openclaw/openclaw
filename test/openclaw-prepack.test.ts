@@ -6,6 +6,7 @@ import {
   readlinkSync,
   readFileSync,
   readdirSync,
+  rmSync,
   realpathSync,
   symlinkSync,
   writeFileSync,
@@ -53,8 +54,11 @@ function run(
 ) {
   return spawnSync(command, args, { encoding: "utf8", stdio: piped, cwd, ...options });
 }
-const rootPackageManager = (JSON.parse(read(".", "package.json")) as { packageManager: string })
-  .packageManager;
+const rootPackageManifest = JSON.parse(read(".", "package.json")) as {
+  packageManager: string;
+  scripts: { prepare: string };
+};
+const rootPackageManager = rootPackageManifest.packageManager;
 const rootPnpmEnvironment = pnpmLockfileDocuments(read(".", "pnpm-lock.yaml")).environment;
 if (!rootPnpmEnvironment) {
   throw new Error("pnpm-lock.yaml is missing its environment document");
@@ -140,10 +144,13 @@ function createPreparedPrepackFixture(entrySource: string) {
     WORKER_BUNDLE_ARTIFACT_PATHS.map((artifact) => [`dist/worker/${artifact}`, "export {};\n"]),
   ) as Record<string, string>;
   const sourceFiles = {
-    "package.json": '{"name":"openclaw","version":"2026.8.1","type":"module","files":["dist"]}\n',
+    "package.json":
+      '{"name":"openclaw","version":"2026.8.1","type":"module","files":["dist","skills"]}\n',
     "CHANGELOG.md": "# Changelog\n\n## 2026.8.1\n- Current release notes with enough detail.\n",
     "docs/page.md": "# Package docs\n",
     "dist/index.js": "export {};\n",
+    "skills/skill-creator/SKILL.md": "# Skill Creator\n",
+    "skills/skill-creator/scripts/skill-creator.mjs": "// Prepared standalone CLI\n",
     "dist/control-ui/index.html": "<!doctype html>\n",
     "dist/control-ui/assets/gzip.list": "assets/fixture.js",
     "dist/control-ui/assets/fixture.js.br": "prepared asset fixture\n",
@@ -154,7 +161,7 @@ function createPreparedPrepackFixture(entrySource: string) {
   return { rootDir, sourceFiles };
 }
 
-function runPreparedPrepack() {
+function runPreparedPrepack(omitSkillCli = false) {
   const { rootDir, sourceFiles } = createPreparedPrepackFixture(validChannelEntry);
   const packageJson = JSON.parse(sourceFiles["package.json"]);
   Object.assign(packageJson, {
@@ -164,6 +171,7 @@ function runPreparedPrepack() {
       "build:package": "node rebuild.mjs",
       "update:compat:check": "node check-update-compat.mjs",
       prepack: "node lifecycle.mjs prepack",
+      prepare: `${rootPackageManifest.scripts.prepare} && node prepare-receipt.mjs`,
       postpack: "node lifecycle.mjs postpack",
     },
   });
@@ -180,6 +188,13 @@ function runPreparedPrepack() {
     "check-update-compat.mjs":
       'import { writeFileSync } from "node:fs";\n' +
       'writeFileSync("compat-check-invoked", "update:compat:check\\n");\n',
+    "prepare-receipt.mjs":
+      'import { writeFileSync } from "node:fs"; writeFileSync("prepare-completed", "prepare\\n");\n',
+    "scripts/skill-creator.mjs": "// Source entry present in a prepared source checkout.\n",
+    "scripts/prepare-skill-creator.mjs":
+      'import { writeFileSync } from "node:fs";\n' +
+      'writeFileSync("creator-build-invoked", "unexpected regeneration\\n");\n' +
+      'throw new Error("Prepared packing must not require compiler dependencies");\n',
     "lifecycle.mjs": `import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 const ownerArgs = process.argv[2] === "prepack"
@@ -192,6 +207,12 @@ process.stderr.write(result.stderr ?? "");
 process.exit(result.status ?? 1);
 `,
   });
+  for (const file of ["scripts/prepare-git-hooks.mjs", "runtime-process-bootstrap.generated.mjs"]) {
+    copyFileSync(path.resolve(file), path.join(rootDir, file));
+  }
+  if (omitSkillCli) {
+    rmSync(path.join(rootDir, "skills/skill-creator/scripts/skill-creator.mjs"));
+  }
   const packDir = path.join(rootDir, "pack");
   mkdirSync(packDir);
   const result = run("pnpm", ["pack", "--silent", "--pack-destination", packDir], rootDir, {
@@ -202,11 +223,16 @@ process.exit(result.status ?? 1);
     },
     timeout: 30_000,
   });
+  expect(result.error, result.stderr).toBeUndefined();
+  expect(existsSync(path.join(rootDir, "prepack-result.json")), result.stdout + result.stderr).toBe(
+    true,
+  );
   const lifecycle = JSON.parse(read(rootDir, "prepack-result.json")) as {
     status: number | null;
     signal: NodeJS.Signals | null;
+    stderr: string;
   };
-  return { rootDir, result, lifecycle };
+  return { rootDir, packDir, result, lifecycle };
 }
 
 function runStandaloneBundledChannelSmoke(entrySource: string) {
@@ -321,10 +347,36 @@ it.each([false, true])(
 );
 
 it("packs prepared packages without rebuilding or consulting live npm updater coverage", () => {
-  const { rootDir, result, lifecycle } = runPreparedPrepack();
-  expect(result.error).toBeUndefined();
+  const { rootDir, packDir, result, lifecycle } = runPreparedPrepack();
+  expect([result.signal, result.status], result.stdout + result.stderr).toEqual([null, 0]);
   expect(lifecycle).toMatchObject({ status: 0, signal: null });
-  expectAbsent(rootDir, "compat-check-invoked", "build-invoked");
+  expect(read(rootDir, "prepare-completed")).toBe("prepare\n");
+  const archives = readdirSync(packDir).filter((name) => name.endsWith(".tgz"));
+  expect(archives).toHaveLength(1);
+  const extractDir = path.join(rootDir, "extracted");
+  mkdirSync(extractDir);
+  tar.extractSync({ cwd: extractDir, file: path.join(packDir, archives[0] ?? "") });
+  expect(read(extractDir, "package/skills/skill-creator/scripts/skill-creator.mjs")).toBe(
+    "// Prepared standalone CLI\n",
+  );
+  expectAbsent(rootDir, "compat-check-invoked", "build-invoked", "creator-build-invoked");
+});
+
+it("rejects a prepared package missing its detached skill CLI without rebuilding", () => {
+  const { rootDir, result, lifecycle } = runPreparedPrepack(true);
+  expect(result.status).not.toBe(0);
+  expect(lifecycle.status).toBe(1);
+  expect(lifecycle.stderr).toContain(
+    "missing required prepared artifact: skills/skill-creator/scripts/skill-creator.mjs",
+  );
+  expectAbsent(
+    rootDir,
+    "compat-check-invoked",
+    "build-invoked",
+    "creator-build-invoked",
+    "prepare-completed",
+    ".openclaw-lifecycle-pending",
+  );
 });
 
 it("rejects the plain source pack that pnpm rewrites without bundling @openclaw/ai", () => {

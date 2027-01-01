@@ -1,0 +1,1889 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { configureFsSafeNative, getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  remapExplicitSkillSelectionPath,
+  resolveSandboxSkillRuntimeInputs,
+} from "../../agents/embedded-agent-runner/sandbox-skills.js";
+import { prepareEmbeddedSkills } from "../../agents/embedded-agent-runner/skill-runtime.js";
+import { resolveRuntimeSkillsPrompt } from "../../agents/embedded-agent-runner/skills-prompt.js";
+import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
+import * as runtimeAdmission from "../../agents/sandbox/skill-runtime.js";
+import { createAgentToolsSandboxContext } from "../../agents/test-helpers/agent-tools-sandbox-context.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { hasErrnoCode } from "../../infra/errno.js";
+import * as packageRoots from "../../infra/openclaw-root.js";
+import { SANDBOX_NODE_ASSETS, sandboxNodeExecutable } from "../../shared/sandbox-node-runtime.js";
+import { recordExplicitSkillSelectionFileHost } from "../discovery/skill-command-provenance.js";
+import { prepareSkillBundle, readSkillBundleTree } from "../library/bundle.js";
+import { bumpSkillsSnapshotVersion, getSkillsSnapshotVersion } from "../runtime/refresh-state.js";
+import * as refresh from "../runtime/refresh.js";
+import {
+  recordRemoteSkillNodeInfo,
+  removeRemoteNodeSkills,
+  replaceRemoteNodeSkills,
+} from "../runtime/remote-skills.js";
+import type { SkillEligibilityContext } from "../types.js";
+import {
+  collectBundledSandboxSkills,
+  prepareBundledSandboxSkillSources,
+  SANDBOX_SKILL_MANIFEST,
+} from "./bundled-sandbox-runtime.js";
+import { useLoadingFixture, writeSkillFixture } from "./loading.test-support.js";
+import { prepareWorkspaceSkills } from "./workspace-skill-loader.js";
+import { buildSkillSnapshot } from "./workspace-skill-prompt.js";
+import {
+  retireWorkspaceSkillGenerations,
+  syncWorkspaceSkills,
+} from "./workspace-skill-sync.runtime.js";
+
+const fixture = useLoadingFixture("sandbox-skill-runtime-", "state");
+afterEach(() => vi.restoreAllMocks());
+
+async function createFixture(skillDirectory = "demo") {
+  const packageRoot = await fixture.createDir("package");
+  const workspace = await fixture.createDir("workspace");
+  const target = await fixture.createDir("target");
+  const skill = path.join(packageRoot, "skills", skillDirectory);
+  await fs.mkdir(skill, { recursive: true });
+  await fs.writeFile(
+    path.join(skill, "SKILL.md"),
+    '---\nname: demo\ndescription: Packaged helper\nmetadata: {"openclaw":{"sandboxRuntime":"node"}}\n---\nRun node helper.mjs.\n',
+  );
+  await fs.writeFile(path.join(skill, "helper.mjs"), 'console.log("original");\n');
+  const publish = async () => {
+    await fs.mkdir(path.join(packageRoot, SANDBOX_NODE_ASSETS), { recursive: true });
+    const manifest = await collectBundledSandboxSkills(packageRoot);
+    await fs.writeFile(
+      path.join(packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST),
+      JSON.stringify(manifest),
+    );
+    bumpSkillsSnapshotVersion({ workspaceDir: workspace });
+    return manifest.skills[`skills/${skillDirectory}`]!.revision;
+  };
+  const revision = await publish();
+  vi.spyOn(packageRoots, "resolveOpenClawPackageRoot").mockResolvedValue(packageRoot);
+  const admission = vi
+    .spyOn(runtimeAdmission, "admitSandboxSkillRuntime")
+    .mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
+  const pending = vi.fn();
+  const bound = vi.fn();
+  const selection: {
+    contextKey: string;
+    backend?: SandboxBackendHandle;
+    usesDefaultImage?: boolean;
+  } = {
+    contextKey: "a".repeat(64),
+  };
+  const config: OpenClawConfig = {
+    plugins: { enabled: false },
+    skills: { load: { watch: false } },
+  };
+  const syncOptions = () => ({
+    sourceWorkspaceDir: workspace,
+    targetWorkspaceDir: target,
+    bundledSkillsDir: path.join(packageRoot, "skills"),
+    managedSkillsDir: path.join(workspace, ".managed"),
+    config,
+    readOnlyTarget: true,
+    sandboxRuntime: {
+      usesDefaultImage: selection.usesDefaultImage ?? true,
+      guestSkillsDir: "/workspace/skills",
+      contextKey: selection.contextKey,
+      backend: selection.backend,
+      onPending: pending,
+      onSelection: bound,
+    },
+  });
+  const sync = (skillFilter?: string[], eligibility?: SkillEligibilityContext) =>
+    syncWorkspaceSkills({ ...syncOptions(), skillFilter, eligibility });
+  return {
+    config,
+    packageRoot,
+    workspace,
+    target,
+    skill,
+    revision,
+    publish,
+    admission,
+    pending,
+    bound,
+    selection,
+    syncOptions,
+    sync,
+  };
+}
+
+it("reuses an ordinary copy while admitting and rechecking a packaged sibling", async () => {
+  const f = await createFixture();
+  await writeSkillFixture(path.join(f.workspace, "skills", "ordinary"), "ordinary", "Plain helper");
+  const { sandboxRuntime, ...ordinary } = f.syncOptions();
+  const skillsSnapshot = await buildSkillSnapshot(f.workspace, {
+    ...ordinary,
+    snapshotVersion: getSkillsSnapshotVersion(f.workspace),
+  });
+  const params = { ...ordinary, skillsSnapshot };
+  const initial = await syncWorkspaceSkills(params);
+  expect(initial.map((entry) => entry.skillName).toSorted()).toEqual(["demo", "ordinary"]);
+  const operations = vi.spyOn(refresh, "syncSkillsFilesystem");
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const admitted = await syncWorkspaceSkills({ ...params, sandboxRuntime });
+  expect(admitted.find((entry) => entry.skillName === "demo")?.sourceRevision).toBe(f.revision);
+  expect(admitted.find((entry) => entry.skillName === "ordinary")).toEqual(
+    initial.find((entry) => entry.skillName === "ordinary"),
+  );
+  expect(await syncWorkspaceSkills({ ...params, sandboxRuntime })).toEqual(admitted);
+  expect(f.admission).toHaveBeenCalledTimes(2);
+  const writes = operations.mock.calls.map(([request]) => request.operation);
+  expect(writes.filter((operation) => operation === "generation")).toHaveLength(1);
+  expect(writes).not.toContain("copy");
+  expect(writes).not.toContain("copy-batch");
+});
+
+it.skipIf(process.platform === "win32")(
+  "keeps ordinary skills available when staging refuses a writable ancestor",
+  async () => {
+    const f = await createFixture();
+    await writeSkillFixture(
+      path.join(f.workspace, "skills", "ordinary"),
+      "ordinary",
+      "Plain helper",
+    );
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const originalMode = (await fs.stat(f.target)).mode & 0o777;
+    try {
+      await fs.chmod(f.target, 0o775);
+      const first = await f.sync();
+      expect(first.map((entry) => entry.skillName)).toEqual(["ordinary"]);
+      expect(f.pending).toHaveBeenCalledWith(expect.stringContaining("file access"), "demo");
+      expect(await fs.readFile(first[0]!.readPath, "utf8")).toContain("Plain helper");
+    } finally {
+      await fs.chmod(f.target, originalMode);
+    }
+    f.pending.mockClear();
+    const restored = await f.sync();
+    expect(restored.find((entry) => entry.skillName === "demo")?.sourceRevision).toBe(f.revision);
+    expect(f.pending).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps ordinary copies and previously published generations usable without native moves", async () => {
+  const f = await createFixture();
+  await writeSkillFixture(path.join(f.workspace, "skills", "ordinary"), "ordinary", "Plain helper");
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const native = getFsSafeNativeConfig();
+  try {
+    configureFsSafeNative({ mode: "off" });
+    const first = await f.sync();
+    expect(first.map((entry) => entry.skillName)).toEqual(["ordinary"]);
+    expect(f.pending).toHaveBeenCalledWith(expect.stringContaining("native fs-safe"), "demo");
+    expect(await fs.readFile(first[0]!.readPath, "utf8")).toContain("Plain helper");
+    configureFsSafeNative(native);
+    const available = await f.sync();
+    expect(available.find((entry) => entry.skillName === "demo")?.sourceRevision).toBe(f.revision);
+    f.pending.mockClear();
+    configureFsSafeNative({ mode: "off" });
+    expect(await f.sync()).toEqual(available);
+    await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("new version");\n');
+    const next = await f.publish();
+    expect(next).not.toBe(f.revision);
+    expect(await f.sync()).toEqual(available);
+    expect(f.pending).not.toHaveBeenCalled();
+    configureFsSafeNative(native);
+    const upgraded = await f.sync();
+    expect(upgraded.find((entry) => entry.skillName === "demo")?.sourceRevision).toBe(next);
+  } finally {
+    configureFsSafeNative(native);
+  }
+});
+
+it.each([true, false])(
+  "keeps selected node-hosted skills in both bound prompts when eligible: %s",
+  async (canExec) => {
+    const f = await createFixture();
+    const local = path.join(f.workspace, "skills", "unselected-local");
+    await fs.mkdir(local, { recursive: true });
+    await fs.writeFile(
+      path.join(local, "SKILL.md"),
+      "---\nname: unselected-local\ndescription: Unselected local helper\n---\n",
+    );
+    const nodeId = "bound-selection-node";
+    const remotePath = `node://${nodeId}/skills/remote-report/SKILL.md`;
+    recordRemoteSkillNodeInfo({ nodeId, connId: "bound-connection", commands: ["system.run"] });
+    replaceRemoteNodeSkills({
+      nodeId,
+      skills: ["remote-report", "unselected-remote"].map((name) => ({
+        name,
+        description: `Node helper ${name}`,
+        content: `---\nname: ${name}\ndescription: Node helper ${name}\n---\nNode instructions\n`,
+      })),
+    });
+    try {
+      f.admission.mockResolvedValue({
+        kind: "installed",
+        image: "image",
+        container: "container",
+        family: "node",
+        executable: "/usr/bin/node",
+      });
+      const eligibility = { nodeSkills: { canExec } };
+      const usage = await f.sync(["demo", "remote-report"], eligibility);
+      expect(usage.map((entry) => entry.skillName).toSorted()).toEqual(
+        canExec ? ["demo", "remote-report"] : ["demo"],
+      );
+      expect(usage.find((entry) => entry.skillName === "remote-report")?.readPath).toBe(
+        canExec ? remotePath : undefined,
+      );
+      await fs.cp(local, path.join(f.target, "skills", "unselected-local"), { recursive: true });
+      const sandbox = {
+        ...createAgentToolsSandboxContext({
+          workspaceDir: f.workspace,
+          skillsWorkspaceDir: f.target,
+        }),
+        skillsSelectionBound: true,
+        skillsEligibility: eligibility,
+        skillUsagePaths: usage,
+      };
+      const prompt = await resolveRuntimeSkillsPrompt({
+        sandbox,
+        skillsAnchorWorkspace: f.workspace,
+        config: f.config,
+        agentId: "main",
+      });
+      const embedded = await prepareEmbeddedSkills({
+        attempt: { config: f.config },
+        effectiveWorkspace: f.workspace,
+        sandbox,
+        sessionAgentId: "main",
+        includeCodeModeSkills: false,
+        resolveSkillEnvironment: false,
+      });
+      for (const text of [prompt.prompt, embedded.skillsPrompt]) {
+        expect(text).toContain("Packaged helper");
+        expect(text.includes(remotePath)).toBe(canExec);
+        expect(text).not.toContain("unselected-local");
+        expect(text).not.toContain("unselected-remote");
+      }
+      await expect(fs.access(path.join(f.target, "skills", "remote-report"))).rejects.toMatchObject(
+        {
+          code: "ENOENT",
+        },
+      );
+    } finally {
+      removeRemoteNodeSkills(nodeId);
+    }
+  },
+);
+
+it.each(["runtime", "embedded"] as const)(
+  "preserves collision-resolved node names in the %s bound prompt",
+  async (builder) => {
+    const f = await createFixture();
+    const nodes = ["node-a", "node-b"];
+    const selectedNames = ["demo", ...nodes.map((node) => `${node}-report`)];
+    f.config.agents = { defaults: { skills: selectedNames } };
+    for (const nodeId of nodes) {
+      recordRemoteSkillNodeInfo({ nodeId, connId: "bound-connection", commands: ["system.run"] });
+      replaceRemoteNodeSkills({
+        nodeId,
+        skills: [
+          {
+            name: "report",
+            description: `Report from ${nodeId}`,
+            content: `---\nname: report\ndescription: Report from ${nodeId}\n---\n# Report`,
+          },
+        ],
+      });
+    }
+    try {
+      f.admission.mockResolvedValue({
+        kind: "installed",
+        image: "image",
+        container: "container",
+        family: "node",
+        executable: "/usr/bin/node",
+      });
+      const eligibility = { nodeSkills: { canExec: true } };
+      const usage = await f.sync(selectedNames, eligibility);
+      expect(usage.map((entry) => entry.skillName).toSorted()).toEqual(selectedNames);
+      const sandbox = {
+        ...createAgentToolsSandboxContext({
+          workspaceDir: f.workspace,
+          skillsWorkspaceDir: f.target,
+        }),
+        skillsSelectionBound: true,
+        skillsEligibility: eligibility,
+        skillUsagePaths: usage,
+      };
+      const prompt =
+        builder === "runtime"
+          ? (
+              await resolveRuntimeSkillsPrompt({
+                sandbox,
+                skillsAnchorWorkspace: f.workspace,
+                config: f.config,
+                agentId: "main",
+              })
+            ).prompt
+          : (
+              await prepareEmbeddedSkills({
+                attempt: { config: f.config },
+                effectiveWorkspace: f.workspace,
+                sandbox,
+                sessionAgentId: "main",
+                includeCodeModeSkills: false,
+                resolveSkillEnvironment: false,
+              })
+            ).skillsPrompt;
+      expect(prompt).toContain("Packaged helper");
+      for (const node of nodes) {
+        expect(prompt).toContain(`${node}-report`);
+        expect(prompt).toContain(`node://${node}/skills/report/SKILL.md`);
+      }
+    } finally {
+      for (const node of nodes) {
+        removeRemoteNodeSkills(node);
+      }
+    }
+  },
+);
+
+it("keeps an unbound legacy helper untouched and publishes only after guest admission", async () => {
+  const f = await createFixture();
+  const legacy = path.join(f.target, "skills", "demo");
+  await fs.mkdir(legacy, { recursive: true });
+  await fs.writeFile(path.join(legacy, "helper.py"), 'print("working legacy")\n');
+  await fs.writeFile(
+    path.join(f.target, "skills", ".openclaw-sync.json"),
+    JSON.stringify({
+      destinations: { '["demo","demo"]': "demo" },
+      skillRootsFingerprint: "old",
+      skillsVersion: 0,
+      sourceVersion: 0,
+    }),
+  );
+  expect(await f.sync()).toEqual([]);
+  expect(f.pending).toHaveBeenCalledWith("Guest is stopped.", "demo");
+  expect(await fs.readFile(path.join(legacy, "helper.py"), "utf8")).toContain("working legacy");
+  f.admission.mockResolvedValue({
+    kind: "bundled",
+    image: "image",
+    container: "container",
+    arch: "arm64",
+    version: "24.24.0",
+    executable: "/workspace/skills/.openclaw-runtime/qualified/bin/node",
+  });
+  const [usage] = await f.sync();
+  expect(usage).toMatchObject({
+    skillName: "demo",
+    sourceRevision: f.revision,
+    sourceArtifact: "skills/demo",
+  });
+  expect(await fs.readFile(usage!.readPath, "utf8")).toContain(
+    "/workspace/skills/.openclaw-runtime/qualified/bin/node",
+  );
+  expect(
+    await fs.readFile(path.join(path.dirname(usage!.readPath), "helper.mjs"), "utf8"),
+  ).toContain('"original"');
+  expect(await fs.readFile(path.join(legacy, "helper.py"), "utf8")).toContain("working legacy");
+  await retireWorkspaceSkillGenerations({
+    targetWorkspaceDir: f.target,
+    assertCurrent: () => {},
+    retire: async (run) => run(() => {}),
+  });
+  await expect(fs.access(legacy)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.each(["node", "bun"] as const)(
+  "projects the winning %s invocation over host instructions",
+  async (family) => {
+    const f = await createFixture();
+    const document = path.join(f.skill, "SKILL.md");
+    await fs.writeFile(
+      document,
+      (await fs.readFile(document, "utf8")).replace("Run node", "Run bun --no-install"),
+    );
+    const sourceRevision = await f.publish();
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family,
+      executable: `/opt/custom runtime/bin/${family}`,
+    });
+    const [usage] = await f.sync();
+    expect(await fs.readFile(usage!.readPath, "utf8")).toContain(
+      `run JavaScript helpers with \`'/opt/custom runtime/bin/${family}'${family === "bun" ? " --no-env-file --no-install" : ""}\``,
+    );
+    expect(usage!.sourceRevision).toBe(sourceRevision);
+  },
+);
+
+it("defers an older Bun projection until it can publish the corrected invocation", async () => {
+  const f = await createFixture();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "bun",
+    executable: "/usr/bin/bun",
+  });
+  const [published] = await f.sync();
+  const directory = path.dirname(published!.readPath);
+  const oldInstructions = (await fs.readFile(published!.readPath, "utf8")).replace(
+    "'/usr/bin/bun' --no-env-file --no-install",
+    "'/usr/bin/bun' --no-install",
+  );
+  const mode = (await fs.stat(published!.readPath)).mode & 0o777;
+  await fs.rm(published!.readPath);
+  await fs.writeFile(published!.readPath, oldInstructions, { flag: "wx", mode });
+  const oldRevision = prepareSkillBundle(await readSkillBundleTree(directory)).revision;
+  const skills = path.dirname(directory);
+  const manifestPath = path.join(skills, ".openclaw-sync.json");
+  const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+  const generation = manifest.runtime.generations[0];
+  generation.destination = generation.destination.replace(generation.revision, oldRevision);
+  generation.revision = oldRevision;
+  manifest.destinations[generation.identity] = generation.destination;
+  const oldDirectory = path.join(skills, generation.destination);
+  await fs.rename(directory, oldDirectory);
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+  await fs.rm(path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST));
+  expect(await f.sync()).toEqual([]);
+  expect(f.pending).toHaveBeenCalled();
+  f.selection.backend = {
+    id: "docker",
+    runtimeId: "resumed",
+    runtimeLabel: "fixture",
+    workdir: "/workspace",
+    buildExecSpec: vi.fn(),
+    runShellCommand: vi.fn(),
+  };
+  f.admission.mockClear();
+  expect(await f.sync()).toEqual([]);
+  expect(f.admission).not.toHaveBeenCalled();
+  await f.publish();
+  const [corrected] = await f.sync();
+  expect(await fs.readFile(corrected!.readPath, "utf8")).toContain(" --no-env-file --no-install");
+  expect(await fs.readFile(path.join(oldDirectory, "SKILL.md"), "utf8")).toBe(oldInstructions);
+});
+
+it.each(["missing", "changed"] as const)(
+  "does not admit a runtime for an unverified %s source",
+  async (kind) => {
+    const f = await createFixture();
+    if (kind === "missing") {
+      await fs.rm(path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST));
+    } else {
+      await fs.writeFile(path.join(f.skill, "helper.mjs"), "unpublished source");
+    }
+    expect(await f.sync()).toEqual([]);
+    expect(f.admission).not.toHaveBeenCalled();
+    expect(f.pending).toHaveBeenCalled();
+  },
+);
+
+it.each(["node", "bun", "bundled"] as const)(
+  "qualifies the retained %s invocation when publication is unavailable",
+  async (kind) => {
+    const f = await createFixture();
+    const family = kind === "bun" ? "bun" : "node";
+    const executable =
+      kind === "bundled"
+        ? "/workspace/skills/.openclaw-runtime/qualified/bin/node"
+        : `/opt/prior runtime/bin/${family}`;
+    const admitted: runtimeAdmission.SandboxSkillRuntimeAdmission =
+      kind === "bundled"
+        ? {
+            kind: "bundled" as const,
+            image: "image",
+            container: "container",
+            arch: "arm64" as const,
+            version: "24.24.0",
+            executable,
+          }
+        : {
+            kind: "installed" as const,
+            image: "image",
+            container: "container",
+            family,
+            executable,
+          };
+    f.admission.mockResolvedValue(admitted);
+    const [original] = await f.sync();
+    f.selection.backend = {
+      id: "docker",
+      runtimeId: "new-container",
+      runtimeLabel: "fixture",
+      workdir: "/workspace",
+      buildExecSpec: vi.fn(),
+      runShellCommand: vi.fn(),
+    };
+    await fs.rm(path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST));
+    f.admission
+      .mockClear()
+      .mockResolvedValue({ kind: "pending", reason: "Prior invocation unavailable." });
+    expect(await f.sync()).toEqual([]);
+    expect(f.admission).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        requiredRuntime: { kind: admitted.kind, family, executable },
+        stage: undefined,
+      }),
+    );
+    expect(await fs.readFile(original!.readPath, "utf8")).toContain(executable);
+    f.admission.mockClear().mockResolvedValue(admitted);
+    expect(await f.sync()).toEqual([original]);
+    expect(f.admission).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        requiredRuntime: { kind: admitted.kind, family, executable },
+        stage: undefined,
+      }),
+    );
+  },
+);
+
+it("retains the committed generation across interrupted publication and prunes it on revocation", async () => {
+  const f = await createFixture();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const [original] = await f.sync();
+  await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("updated");\n');
+  const updatedRevision = await f.publish();
+  expect(updatedRevision).not.toBe(f.revision);
+  const dispatch = refresh.syncSkillsFilesystem;
+  const stop = new Error("Interrupted before new skill publication.");
+  const interruption = vi
+    .spyOn(refresh, "syncSkillsFilesystem")
+    .mockImplementation((request, ...args) => {
+      if (request.operation === "generation") {
+        return Promise.reject(stop);
+      }
+      return dispatch(request, ...args);
+    });
+  await expect(f.sync()).rejects.toBe(stop);
+  interruption.mockRestore();
+  f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
+  const [retained] = await f.sync();
+  expect(retained).toEqual(original);
+  expect(retained!.sourceRevision).toBe(f.revision);
+  expect(
+    await fs.readFile(path.join(path.dirname(retained!.readPath), "helper.mjs"), "utf8"),
+  ).toContain('"original"');
+  expect(f.pending).not.toHaveBeenCalled();
+  expect(await f.sync([])).toEqual([]);
+  expect(await fs.readFile(original!.readPath, "utf8")).toContain("Packaged helper");
+  expect(await f.sync()).toEqual([original]);
+  f.config.skills!.allowBundled = [];
+  expect(await f.sync()).toEqual([]);
+  await expect(fs.access(original!.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("accepts packaged hardlinks but never grants runtime authority to a copied override", async () => {
+  const f = await createFixture();
+  const helper = path.join(f.skill, "helper.mjs");
+  const storeFile = path.join(f.packageRoot, "store-file");
+  await fs.rename(helper, storeFile);
+  await fs.link(storeFile, helper);
+  await f.publish();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  expect(await f.sync()).toHaveLength(1);
+  const override = path.join(f.workspace, "skills", "demo");
+  await fs.mkdir(path.dirname(override), { recursive: true });
+  await fs.cp(f.skill, override, { recursive: true });
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  f.admission.mockClear();
+  const [usage] = await f.sync();
+  expect(usage!.sourceRevision).toBeUndefined();
+  expect(usage!.skillFile).toBe(path.join(override, "SKILL.md"));
+  expect(f.admission).not.toHaveBeenCalled();
+});
+
+it("keeps the last committed selection of each stopped context through idle retirement", async () => {
+  const f = await createFixture();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const [contextA] = await f.sync();
+  await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("context B");\n');
+  await f.publish();
+  f.selection.contextKey = "b".repeat(64);
+  const [contextB] = await f.sync();
+  await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("context B update");\n');
+  await f.publish();
+  const [latestB] = await f.sync();
+  const retire = () =>
+    retireWorkspaceSkillGenerations({
+      targetWorkspaceDir: f.target,
+      assertCurrent: () => {},
+      retire: async (run) => run(() => {}),
+    });
+  const helper = path.join(path.dirname(latestB!.readPath), "helper.mjs");
+  const content = await fs.readFile(helper);
+  await fs.rm(helper);
+  await retire();
+  expect(await fs.readFile(contextB!.readPath, "utf8")).toContain("Packaged helper");
+  await fs.writeFile(helper, content);
+  await retire();
+  await expect(fs.access(contextB!.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await fs.readFile(latestB!.readPath, "utf8")).toContain("Packaged helper");
+  f.selection.contextKey = "a".repeat(64);
+  f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
+  expect(await f.sync()).toEqual([contextA]);
+  expect(
+    await fs.readFile(path.join(path.dirname(contextA!.readPath), "helper.mjs"), "utf8"),
+  ).toContain('"original"');
+});
+
+it.each(["remove", "manifest"] as const)(
+  "preserves committed bindings when interrupted during %s",
+  async (operation) => {
+    const f = await createFixture();
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const [original] = await f.sync();
+    await fs.mkdir(path.join(f.target, "skills", "stale"));
+    await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("updated");\n');
+    await f.publish();
+    const dispatch = refresh.syncSkillsFilesystem;
+    const stop = new Error("Publication interrupted");
+    const interruption = vi
+      .spyOn(refresh, "syncSkillsFilesystem")
+      .mockImplementation((request, ...args) => {
+        if (request.operation === operation) {
+          return Promise.reject(stop);
+        }
+        return dispatch(request, ...args);
+      });
+    await expect(f.sync()).rejects.toBe(stop);
+    interruption.mockRestore();
+    f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
+    expect(await f.sync()).toEqual([original]);
+  },
+);
+
+it("does not bind a fresh copied declaration to packaged selection", async () => {
+  const f = await createFixture();
+  const override = path.join(f.workspace, "skills", "demo");
+  await fs.mkdir(path.dirname(override), { recursive: true });
+  await fs.cp(f.skill, override, { recursive: true });
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  const [usage] = await f.sync();
+  expect(usage!.sourceRevision).toBeUndefined();
+  expect(usage!.skillFile).toBe(path.join(override, "SKILL.md"));
+  expect(f.bound).not.toHaveBeenCalled();
+  expect(f.admission).not.toHaveBeenCalled();
+});
+
+it.each(["document", "directory"] as const)(
+  "retains an authorized vanished %s while syncing siblings and removing deselected bytes",
+  async (missing) => {
+    const f = await createFixture();
+    for (const name of ["sibling", "removed"]) {
+      const directory = path.join(f.packageRoot, "skills", name);
+      await fs.mkdir(directory);
+      await fs.writeFile(
+        path.join(directory, "SKILL.md"),
+        `---\nname: ${name}\ndescription: ${name} helper\nmetadata: {"openclaw":{"sandboxRuntime":"node"}}\n---\nRun node helper.mjs.\n`,
+      );
+      await fs.writeFile(path.join(directory, "helper.mjs"), 'console.log("sibling");');
+    }
+    await f.publish();
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const original = await f.sync();
+    const demo = original.find((usage) => usage.skillName === "demo")!;
+    const removed = original.find((usage) => usage.skillName === "removed")!;
+    await removePackagedSource(f, missing);
+    f.config.skills!.allowBundled = ["demo", "sibling"];
+    const result = await f.sync(["demo", "sibling"]);
+    expect(result.map((usage) => usage.skillName).toSorted()).toEqual(["demo", "sibling"]);
+    expect(result.find((usage) => usage.skillName === "demo")).toEqual(demo);
+    expect(await fs.readFile(demo.readPath, "utf8")).toContain("Packaged helper");
+    await expect(fs.access(removed.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(f.pending).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps a committed delivery bound when its package lookup fails", async () => {
+  const f = await createFixture();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  await f.sync();
+  f.bound.mockClear();
+  const failure = new Error("Package disappeared");
+  vi.mocked(packageRoots.resolveOpenClawPackageRoot).mockRejectedValueOnce(failure);
+  await expect(f.sync()).rejects.toBe(failure);
+  expect(f.bound).toHaveBeenCalledExactlyOnceWith();
+});
+
+it.each(["document", "directory"] as const)(
+  "does not attribute an unresolved present %s to the packaged manifest",
+  async (kind) => {
+    const f = await createFixture();
+    const entries = await prepareWorkspaceSkills(f.workspace, {
+      bundledSkillsDir: path.join(f.packageRoot, "skills"),
+      managedSkillsDir: path.join(f.workspace, ".managed"),
+      config: { plugins: { enabled: false } },
+    });
+    const target = kind === "directory" ? f.skill : path.join(f.skill, "SKILL.md");
+    await fs.rm(target, { recursive: kind === "directory" });
+    await fs.symlink(path.join(f.packageRoot, "absent"), target);
+    expect(await prepareBundledSandboxSkillSources(entries)).toEqual(new Map());
+  },
+);
+
+it("does not attribute a vanished directory without its exact prepared manifest entry", async () => {
+  const f = await createFixture();
+  const entries = await prepareWorkspaceSkills(f.workspace, {
+    bundledSkillsDir: path.join(f.packageRoot, "skills"),
+    managedSkillsDir: path.join(f.workspace, ".managed"),
+    config: { plugins: { enabled: false } },
+  });
+  await fs.rm(f.skill, { recursive: true });
+  await fs.rm(path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST));
+  expect(await prepareBundledSandboxSkillSources(entries)).toEqual(new Map());
+});
+
+it.each(["document", "directory"] as const)(
+  "requalifies a missing packaged %s after cold discovery without changing attribution",
+  async (missing) => {
+    const f = await createFixture();
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const [original] = await f.sync();
+    await fs.rm(missing === "document" ? path.join(f.skill, "SKILL.md") : f.skill, {
+      recursive: missing === "directory",
+    });
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    f.admission.mockClear();
+    expect(await f.sync()).toEqual([original]);
+    expect(f.admission).not.toHaveBeenCalled();
+    expect(original!.sourceRevision).toBe(f.revision);
+    expect(original!.sourceArtifact).toBe("skills/demo");
+    f.config.skills!.allowBundled = [];
+    expect(await f.sync()).toEqual([]);
+    await expect(fs.access(original!.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
+it("never selects missing-source bytes over an unselected higher-priority claimant", async () => {
+  const f = await createFixture();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const [original] = await f.sync();
+  await fs.rm(path.join(f.skill, "SKILL.md"));
+  const override = path.join(f.workspace, "skills", "demo");
+  await fs.mkdir(override, { recursive: true });
+  await fs.writeFile(
+    path.join(override, "SKILL.md"),
+    '---\nname: demo\ndescription: Override\nmetadata: {"openclaw":{"requires":{"bins":["missing-selection-test-binary"]}}}\n---\nOverride\n',
+  );
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  expect(await f.sync(["demo"])).toEqual([]);
+  expect(await fs.readFile(original!.readPath, "utf8")).toContain("Packaged helper");
+});
+
+it("requires the current manifest slot and original key for missing-source admission", async () => {
+  const f = await createFixture();
+  const document = path.join(f.skill, "SKILL.md");
+  await fs.writeFile(
+    document,
+    (await fs.readFile(document, "utf8")).replace(
+      '"sandboxRuntime":"node"',
+      '"sandboxRuntime":"node","skillKey":"qualified-demo"',
+    ),
+  );
+  await f.publish();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const [original] = await f.sync();
+  await fs.rm(document);
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  f.config.skills!.allowBundled = ["qualified-demo"];
+  expect(await f.sync()).toEqual([original]);
+  const manifestPath = path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST);
+  const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+  delete manifest.skills["skills/demo"];
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+  expect(await f.sync()).toEqual([]);
+  expect(await fs.readFile(original!.readPath, "utf8")).toContain("Packaged helper");
+  f.config.skills!.entries = { "qualified-demo": { enabled: false } };
+  expect(await f.sync()).toEqual([]);
+  await expect(fs.access(original!.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("keeps a ready sibling selected when another packaged helper is pending", async () => {
+  const f = await createFixture();
+  const sibling = path.join(f.packageRoot, "skills", "sibling");
+  await fs.mkdir(sibling);
+  await fs.writeFile(
+    path.join(sibling, "SKILL.md"),
+    '---\nname: sibling\ndescription: Ready helper\nmetadata: {"openclaw":{"sandboxRuntime":"node"}}\n---\nRun node helper.mjs.\n',
+  );
+  await fs.writeFile(path.join(sibling, "helper.mjs"), 'console.log("ready");');
+  await f.publish();
+  await fs.writeFile(path.join(f.skill, "helper.mjs"), "unpublished replacement");
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  expect((await f.sync()).map((entry) => entry.skillName)).toEqual(["sibling"]);
+  expect(f.pending).toHaveBeenCalledWith(
+    expect.stringContaining("Repair this OpenClaw installation"),
+    "demo",
+  );
+});
+
+it("does not substitute the prior origin for a same-name pending renamed slot", async () => {
+  const f = await createFixture();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const [original] = await f.sync();
+  const moved = path.join(f.packageRoot, "skills", "renamed");
+  await fs.rename(f.skill, moved);
+  await fs.writeFile(
+    path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST),
+    JSON.stringify(await collectBundledSandboxSkills(f.packageRoot)),
+  );
+  await fs.writeFile(path.join(moved, "helper.mjs"), "unpublished replacement");
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  expect(await f.sync()).toEqual([]);
+  expect(f.pending).toHaveBeenCalled();
+  expect(await fs.readFile(original!.readPath, "utf8")).toContain("Packaged helper");
+});
+
+async function removePackagedSource(
+  f: Awaited<ReturnType<typeof createFixture>>,
+  timing: "cold" | "document" | "directory",
+) {
+  const remove = () =>
+    fs.rm(timing === "directory" ? f.skill : path.join(f.skill, "SKILL.md"), {
+      recursive: timing === "directory",
+    });
+  if (timing === "cold") {
+    await remove();
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    return;
+  }
+  vi.mocked(packageRoots.resolveOpenClawPackageRoot).mockImplementationOnce(async () => {
+    await remove();
+    return f.packageRoot;
+  });
+}
+
+it.each(["cold", "document", "directory"] as const)(
+  "retains the exact generation matched by a restored manifest (%s)",
+  async (timing) => {
+    const f = await createFixture();
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const manifestPath = path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST);
+    const firstManifest = await fs.readFile(manifestPath);
+    const [first] = await f.sync();
+    await fs.writeFile(path.join(f.skill, "helper.mjs"), "updated generation");
+    await f.publish();
+    const [second] = await f.sync();
+    expect(second!.readPath).not.toBe(first!.readPath);
+    await fs.writeFile(manifestPath, firstManifest);
+    await removePackagedSource(f, timing);
+    expect(await f.sync()).toEqual([first]);
+    expect(await fs.readFile(second!.readPath, "utf8")).toContain("Packaged helper");
+    await retireWorkspaceSkillGenerations({
+      targetWorkspaceDir: f.target,
+      assertCurrent: () => {},
+      retire: async (run) => run(() => {}),
+    });
+    expect(await fs.readFile(first!.readPath, "utf8")).toContain("Packaged helper");
+    await expect(fs.access(second!.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await f.sync()).toEqual([first]);
+  },
+);
+
+it.each([false, true])(
+  "commits ready runtime generations after an ordinary copy fails (commit failure=%s)",
+  async (commitFails) => {
+    const f = await createFixture();
+    const ordinary = path.join(f.workspace, "skills", "ordinary");
+    await fs.mkdir(ordinary, { recursive: true });
+    await fs.writeFile(
+      path.join(ordinary, "SKILL.md"),
+      "---\nname: ordinary\ndescription: Ordinary helper\n---\n",
+    );
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const dispatch = refresh.syncSkillsFilesystem;
+    const commitFailure = new Error("Runtime custody commit failed");
+    const failure = vi
+      .spyOn(refresh, "syncSkillsFilesystem")
+      .mockImplementation((request, ...args) => {
+        if (request.operation === "copy" && request.source === ordinary) {
+          return Promise.reject(new Error("Ordinary source unreadable"));
+        }
+        if (request.operation === "manifest" && commitFails) {
+          const manifest = request.manifest as { runtime?: { generations: unknown[] } };
+          if (manifest.runtime?.generations.length) {
+            return Promise.reject(commitFailure);
+          }
+        }
+        return dispatch(request, ...args);
+      });
+    if (commitFails) {
+      await expect(f.sync()).rejects.toBe(commitFailure);
+      return;
+    }
+    const [ready] = await f.sync();
+    expect(ready?.skillName).toBe("demo");
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+    );
+    expect(manifest.runtime.generations).toHaveLength(1);
+    expect(manifest.runtime.generations[0].destination).toBe(
+      path.basename(path.dirname(ready!.readPath)),
+    );
+    expect(manifest.destinations['["ordinary","ordinary"]']).toBeUndefined();
+    expect(manifest.skillsVersion).toBe(-1);
+    expect(manifest.sourceVersion).toBe(-1);
+    failure.mockRestore();
+    await fs.rm(path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST));
+    expect(await f.sync([])).toEqual([]);
+    expect(await fs.readFile(ready!.readPath, "utf8")).toContain("Packaged helper");
+    expect((await f.sync()).find((entry) => entry.skillName === "demo")).toEqual(ready);
+  },
+);
+
+it("does not restore a missing packaged slot when the selected bundled root changed", async () => {
+  const f = await createFixture();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  await f.sync();
+  const manifest = JSON.parse(
+    await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+  );
+  await fs.rm(path.join(f.skill, "SKILL.md"));
+  expect(
+    await prepareBundledSandboxSkillSources([], {
+      directory: path.join(f.target, "skills"),
+      generations: manifest.runtime.generations,
+      bundledRoot: f.workspace,
+      custodianAllowed: false,
+      claimedNames: [],
+    }),
+  ).toEqual(new Map());
+});
+
+it.each(["cold", "document", "directory"] as const)(
+  "reports a current missing slot without admitting a different retained revision (%s)",
+  async (timing) => {
+    const f = await createFixture();
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const [original] = await f.sync();
+    await fs.writeFile(
+      path.join(f.skill, "helper.mjs"),
+      "new source without publication to this scope",
+    );
+    await f.publish();
+    await removePackagedSource(f, timing);
+    f.admission.mockClear();
+    expect(await f.sync()).toEqual([]);
+    expect(f.pending).toHaveBeenCalledWith(
+      expect.stringContaining("Repair this OpenClaw installation"),
+      "demo",
+    );
+    expect(f.admission).not.toHaveBeenCalled();
+    expect(await fs.readFile(original!.readPath, "utf8")).toContain("Packaged helper");
+    f.pending.mockClear();
+    expect(await f.sync([])).toEqual([]);
+    expect(f.pending).not.toHaveBeenCalled();
+  },
+);
+
+it("commits global revocation before a still-selected sibling lookup can fail", async () => {
+  const f = await createFixture();
+  const sibling = path.join(f.packageRoot, "skills", "sibling");
+  await fs.mkdir(sibling);
+  await fs.writeFile(
+    path.join(sibling, "SKILL.md"),
+    '---\nname: sibling\ndescription: Selected sibling\nmetadata: {"openclaw":{"sandboxRuntime":"node"}}\n---\nRun node helper.mjs.\n',
+  );
+  await fs.writeFile(path.join(sibling, "helper.mjs"), 'console.log("sibling");');
+  await f.publish();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const original = await f.sync();
+  const revoked = original.find((row) => row.skillName === "demo")!;
+  const retained = original.find((row) => row.skillName === "sibling")!;
+  f.config.skills!.allowBundled = ["sibling"];
+  const failure = new Error("Selected sibling package lookup failed");
+  vi.mocked(packageRoots.resolveOpenClawPackageRoot).mockRejectedValueOnce(failure);
+  await expect(f.sync()).rejects.toBe(failure);
+  await expect(fs.access(revoked.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+  await fs.access(retained.readPath);
+  const manifest = JSON.parse(
+    await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+  );
+  expect(manifest.runtime.generations.map((row: { skillName: string }) => row.skillName)).toEqual([
+    "sibling",
+  ]);
+  expect(Object.keys(manifest.destinations)).toEqual(['["sibling","sibling"]']);
+});
+
+it("does not read an unselected package merely because it declares a runtime", async () => {
+  const f = await createFixture();
+  vi.mocked(packageRoots.resolveOpenClawPackageRoot).mockClear();
+  expect(await f.sync([])).toEqual([]);
+  expect(packageRoots.resolveOpenClawPackageRoot).not.toHaveBeenCalled();
+  expect(f.bound).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  "keeps ordinary copy retries outside runtime ownership (prior generation=%s)",
+  async (priorGeneration) => {
+    const f = await createFixture();
+    if (priorGeneration) {
+      f.admission.mockResolvedValue({
+        kind: "installed",
+        image: "image",
+        container: "container",
+        family: "node",
+        executable: "/usr/bin/node",
+      });
+      await f.sync();
+    }
+    f.config.skills!.allowBundled = [];
+    const ordinary = path.join(f.workspace, "skills", "ordinary");
+    await fs.mkdir(ordinary, { recursive: true });
+    await fs.writeFile(
+      path.join(ordinary, "SKILL.md"),
+      "---\nname: ordinary\ndescription: Ordinary helper\n---\n",
+    );
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    const dispatch = refresh.syncSkillsFilesystem;
+    let attempts = 0;
+    vi.spyOn(refresh, "syncSkillsFilesystem").mockImplementation((request, ...args) => {
+      if (request.operation === "manifest") {
+        const value = request.manifest as { runtime?: { generations: unknown[] } };
+        expect(value.runtime?.generations).not.toEqual([]);
+      }
+      if (request.operation === "copy" && request.source === ordinary) {
+        attempts += 1;
+        return Promise.reject(new Error("Ordinary source unreadable"));
+      }
+      return dispatch(request, ...args);
+    });
+    expect(await f.sync()).toEqual([]);
+    f.bound.mockClear();
+    expect(await f.sync()).toEqual([]);
+    expect(f.bound).not.toHaveBeenCalled();
+    expect(attempts).toBe(2);
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+    );
+    expect(manifest.runtime).toBeUndefined();
+    expect(manifest.skillsVersion).toBe(-1);
+    expect(manifest.sourceVersion).toBe(-1);
+  },
+);
+
+it.each([false, true])(
+  "preserves an interrupted first runtime publication until replacement or revocation (revoke=%s)",
+  async (revoke) => {
+    const f = await createFixture();
+    const declaration = await fs.readFile(path.join(f.skill, "SKILL.md"), "utf8");
+    await fs.writeFile(
+      path.join(f.skill, "SKILL.md"),
+      "---\nname: demo\ndescription: Historical Python helper\n---\nRun python3 helper.py.\n",
+    );
+    await fs.writeFile(path.join(f.skill, "helper.py"), "print('legacy')\n");
+    bumpSkillsSnapshotVersion({ workspaceDir: f.workspace });
+    const [legacy] = await f.sync();
+    expect(legacy?.sourceRevision).toBeUndefined();
+    const legacyHelper = path.join(path.dirname(legacy!.readPath), "helper.py");
+    expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+    await fs.writeFile(path.join(f.skill, "SKILL.md"), declaration);
+    await fs.rm(path.join(f.skill, "helper.py"));
+    await f.publish();
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const dispatch = refresh.syncSkillsFilesystem;
+    const stop = new Error("First runtime publication interrupted.");
+    const interruption = vi
+      .spyOn(refresh, "syncSkillsFilesystem")
+      .mockImplementation((request, ...args) =>
+        request.operation === "generation" ? Promise.reject(stop) : dispatch(request, ...args),
+      );
+    await expect(f.sync()).rejects.toBe(stop);
+    interruption.mockRestore();
+    let retained = true;
+    try {
+      await fs.access(legacyHelper);
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT")) {
+        throw error;
+      }
+      retained = false;
+    }
+    expect(retained).toBe(true);
+    const manifestPath = path.join(f.target, "skills", ".openclaw-sync.json");
+    const checkpoint = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+    expect(checkpoint.runtime.generations).toEqual([]);
+    expect(checkpoint.runtime.legacyRetirements).toHaveLength(1);
+    f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
+    expect(await f.sync()).toEqual([]);
+    await retireWorkspaceSkillGenerations({
+      targetWorkspaceDir: f.target,
+      assertCurrent: () => {},
+      retire: async (run) => run(() => {}),
+    });
+    expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+    if (revoke) {
+      f.config.skills!.allowBundled = [];
+      expect(await f.sync()).toEqual([]);
+      await expect(fs.access(legacyHelper)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(JSON.parse(await fs.readFile(manifestPath, "utf8")).runtime).toBeUndefined();
+      return;
+    }
+    await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("replacement retry");\n');
+    const retriedRevision = await f.publish();
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const [current] = await f.sync();
+    expect(current?.sourceRevision).toBe(retriedRevision);
+    expect(current!.readPath).not.toBe(legacy!.readPath);
+    expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+    await retireWorkspaceSkillGenerations({
+      targetWorkspaceDir: f.target,
+      assertCurrent: () => {},
+      retire: async (run) => run(() => {}),
+    });
+    await expect(fs.access(legacyHelper)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(current!.readPath, "utf8")).toContain("Packaged helper");
+    expect(
+      JSON.parse(await fs.readFile(manifestPath, "utf8")).runtime.legacyRetirements,
+    ).toBeUndefined();
+  },
+);
+
+it.each([
+  { revoke: false, collision: false },
+  { revoke: true, collision: false },
+  { revoke: false, collision: true },
+])(
+  "preserves an omitted legacy helper through a narrower upgrade ($revoke, collision=$collision)",
+  async ({ revoke, collision }) => {
+    const f = await createFixture();
+    const document = path.join(f.skill, "SKILL.md");
+    const declaration = await fs.readFile(document, "utf8");
+    await fs.writeFile(
+      document,
+      "---\nname: demo\ndescription: Historical helper\n---\nRun python3 helper.py.\n",
+    );
+    await fs.writeFile(path.join(f.skill, "helper.py"), "print('legacy')\n");
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    const [legacy] = await f.sync();
+    const legacyHelper = path.join(path.dirname(legacy!.readPath), "helper.py");
+    expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+
+    await fs.writeFile(document, declaration);
+    await fs.rm(path.join(f.skill, "helper.py"));
+    const sibling = path.join(f.packageRoot, "skills", "sibling");
+    await fs.cp(f.skill, sibling, { recursive: true });
+    await fs.writeFile(
+      path.join(sibling, "SKILL.md"),
+      declaration.replace("name: demo", "name: sibling"),
+    );
+    if (collision) {
+      const ordinary = path.join(f.workspace, "skills", "demo");
+      await fs.mkdir(ordinary, { recursive: true });
+      await fs.writeFile(
+        path.join(ordinary, "SKILL.md"),
+        "---\nname: workspace-inspector\ndescription: Ordinary workspace helper\n---\n",
+      );
+    }
+    await f.publish();
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const narrow = collision ? ["sibling", "workspace-inspector"] : ["sibling"];
+    const narrowed = await f.sync(narrow);
+    expect(narrowed.map((row) => row.skillName).toSorted()).toEqual(narrow);
+    if (collision) {
+      expect(narrowed.find((row) => row.skillName === "workspace-inspector")!.readPath).not.toBe(
+        legacy!.readPath,
+      );
+    }
+    expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+    await retireWorkspaceSkillGenerations({
+      targetWorkspaceDir: f.target,
+      assertCurrent: () => {},
+      retire: async (run) => run(() => {}),
+    });
+    expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+
+    expect((await f.sync(narrow)).map((row) => row.skillName).toSorted()).toEqual(narrow);
+    const checkpoint = JSON.parse(
+      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+    );
+    expect(checkpoint.destinations[JSON.stringify(["demo", "demo"])]).toBe("demo");
+    if (revoke) {
+      f.config.skills!.allowBundled = ["sibling"];
+      expect((await f.sync(["sibling"])).map((row) => row.skillName)).toEqual(["sibling"]);
+      await expect(fs.access(legacyHelper)).rejects.toMatchObject({ code: "ENOENT" });
+      return;
+    }
+    const current = (await f.sync()).find((row) => row.skillName === "demo")!;
+    expect(current.readPath).not.toBe(legacy!.readPath);
+    expect(current.sourceRevision).toBe(f.revision);
+    expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+    if (collision) {
+      const manifestPath = path.join(f.target, "skills", ".openclaw-sync.json");
+      const committed = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+      const dispatch = refresh.syncSkillsFilesystem;
+      const publication = vi
+        .spyOn(refresh, "syncSkillsFilesystem")
+        .mockImplementation(async (request, ...args) =>
+          request.operation === "generation"
+            ? { generation: { ok: false, error: "write-failed" } }
+            : dispatch(request, ...args),
+        );
+      f.pending.mockClear();
+      expect((await f.sync()).find((row) => row.skillName === "demo")).toEqual(current);
+      expect(
+        publication.mock.calls.filter(([request]) => request.operation === "generation"),
+      ).toEqual([]);
+      expect(f.pending).not.toHaveBeenCalled();
+      expect(JSON.parse(await fs.readFile(manifestPath, "utf8")).runtime.legacyRetirements).toEqual(
+        committed.runtime.legacyRetirements,
+      );
+      expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+      publication.mockRestore();
+    }
+    await retireWorkspaceSkillGenerations({
+      targetWorkspaceDir: f.target,
+      assertCurrent: () => {},
+      retire: async (run) => run(() => {}),
+    });
+    await expect(fs.access(legacyHelper)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(current.readPath, "utf8")).toContain("Packaged helper");
+  },
+);
+
+it.each([
+  { ordinaryName: "archive-tools", ordinaryExists: false },
+  { ordinaryName: "archive-tools", ordinaryExists: true },
+  { ordinaryName: "z-tools", ordinaryExists: false },
+  { ordinaryName: "z-tools", ordinaryExists: true },
+])(
+  "keeps selected legacy and ordinary paths through cutover ($ordinaryName, existing=$ordinaryExists)",
+  async ({ ordinaryName, ordinaryExists }) => {
+    const f = await createFixture();
+    const document = path.join(f.skill, "SKILL.md");
+    const declaration = await fs.readFile(document, "utf8");
+    await fs.writeFile(
+      document,
+      "---\nname: demo\ndescription: Historical helper\n---\nRun python3 helper.py.\n",
+    );
+    await fs.writeFile(path.join(f.skill, "helper.py"), "print('legacy')\n");
+    const ordinary = path.join(f.workspace, "skills", "demo");
+    const ordinaryDocument = `---\nname: ${ordinaryName}\ndescription: Ordinary workspace helper\n---\n`;
+    const createOrdinary = async () => {
+      await fs.mkdir(ordinary, { recursive: true });
+      await fs.writeFile(path.join(ordinary, "SKILL.md"), ordinaryDocument);
+    };
+    if (ordinaryExists) {
+      await createOrdinary();
+    }
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    const initial = await f.sync();
+    const legacy = initial.find((row) => row.skillName === "demo")!;
+    const previousOrdinary = initial.find((row) => row.skillName === ordinaryName);
+    expect(Boolean(previousOrdinary)).toBe(ordinaryExists);
+    const legacyHelper = path.join(path.dirname(legacy.readPath), "helper.py");
+
+    await fs.writeFile(document, declaration);
+    await fs.rm(path.join(f.skill, "helper.py"));
+    if (!ordinaryExists) {
+      await createOrdinary();
+    }
+    await f.publish();
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    const selected = [ordinaryName, "demo"].toSorted();
+
+    const preflight = await f.sync(selected);
+    expect(preflight.map((row) => row.skillName)).toEqual([ordinaryName]);
+    const ordinaryPath = preflight[0]!.readPath;
+    expect(ordinaryPath).not.toBe(legacy.readPath);
+    if (previousOrdinary) {
+      expect(ordinaryPath).toBe(previousOrdinary.readPath);
+    }
+    expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+    expect(await fs.readFile(ordinaryPath, "utf8")).toBe(ordinaryDocument);
+    await retireWorkspaceSkillGenerations({
+      targetWorkspaceDir: f.target,
+      assertCurrent: () => {},
+      retire: async (run) => run(() => {}),
+    });
+    expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const current = await f.sync(selected);
+    expect(current.map((row) => row.skillName).toSorted()).toEqual(selected);
+    const replacement = current.find((row) => row.skillName === "demo")!;
+    expect(replacement.readPath).not.toBe(legacy.readPath);
+    expect(current.find((row) => row.skillName === ordinaryName)!.readPath).toBe(ordinaryPath);
+    expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+    await retireWorkspaceSkillGenerations({
+      targetWorkspaceDir: f.target,
+      assertCurrent: () => {},
+      retire: async (run) => run(() => {}),
+    });
+    await expect(fs.access(legacyHelper)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(replacement.readPath, "utf8")).toContain("Packaged helper");
+    const settled = await f.sync(selected);
+    expect(settled.find((row) => row.skillName === "demo")!.readPath).toBe(replacement.readPath);
+    expect(settled.find((row) => row.skillName === ordinaryName)!.readPath).toBe(ordinaryPath);
+    expect(await fs.readdir(path.dirname(ordinaryPath))).toEqual(["SKILL.md"]);
+    expect(await fs.readFile(ordinaryPath, "utf8")).toBe(ordinaryDocument);
+
+    const dispatch = refresh.syncSkillsFilesystem;
+    const cancelled = new Error("Cancelled after the durable in-progress checkpoint.");
+    const interruption = vi
+      .spyOn(refresh, "syncSkillsFilesystem")
+      .mockImplementation(async (request, ...args) => {
+        const result = await dispatch(request, ...args);
+        if (request.operation === "manifest") {
+          throw cancelled;
+        }
+        return result;
+      });
+    await expect(f.sync(selected)).rejects.toBe(cancelled);
+    interruption.mockRestore();
+    const checkpoint = JSON.parse(
+      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+    );
+    expect(checkpoint.skillsVersion).toBe(-1);
+    expect(checkpoint.sourceVersion).toBe(-1);
+    const resumed = await f.sync(selected);
+    expect(resumed.find((row) => row.skillName === ordinaryName)!.readPath).toBe(ordinaryPath);
+    expect(await fs.readFile(ordinaryPath, "utf8")).toBe(ordinaryDocument);
+  },
+);
+
+it("does not assign a fresh pending runtime helper an ordinary destination", async () => {
+  const f = await createFixture();
+  const ordinary = path.join(f.workspace, "skills", "demo");
+  await fs.mkdir(ordinary, { recursive: true });
+  const document = "---\nname: z-tools\ndescription: Ordinary workspace helper\n---\n";
+  await fs.writeFile(path.join(ordinary, "SKILL.md"), document);
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  const pending = await f.sync();
+  expect(pending.map((row) => row.skillName)).toEqual(["z-tools"]);
+  expect(path.basename(path.dirname(pending[0]!.readPath))).toBe("demo");
+  const readManifest = async () =>
+    JSON.parse(await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"));
+  expect((await readManifest()).destinations['["demo","demo"]']).not.toEqual(expect.any(String));
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const admitted = await f.sync();
+  expect(admitted.map((row) => row.skillName).toSorted()).toEqual(["demo", "z-tools"]);
+  expect(admitted.find((row) => row.skillName === "z-tools")!.readPath).toBe(pending[0]!.readPath);
+  expect(await fs.readFile(pending[0]!.readPath, "utf8")).toBe(document);
+  expect((await readManifest()).runtime.legacyRetirements).toBeUndefined();
+});
+
+it("keeps verified siblings usable when a published helper generation is incomplete", async () => {
+  const f = await createFixture();
+  const sibling = path.join(f.packageRoot, "skills", "sibling");
+  await fs.cp(f.skill, sibling, { recursive: true });
+  await fs.writeFile(
+    path.join(sibling, "SKILL.md"),
+    (await fs.readFile(path.join(f.skill, "SKILL.md"), "utf8")).replace(
+      "name: demo",
+      "name: sibling",
+    ),
+  );
+  await f.publish();
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const initial = await f.sync();
+  const damaged = initial.find((row) => row.skillName === "demo")!;
+  const healthy = initial.find((row) => row.skillName === "sibling")!;
+  const script = path.join(path.dirname(damaged.readPath), "helper.mjs");
+  const bytes = await fs.readFile(script);
+  await fs.rm(script);
+  f.pending.mockClear();
+  expect(await f.sync()).toEqual([healthy]);
+  expect(f.pending).toHaveBeenCalledWith(expect.stringMatching(/incomplete|changed/u), "demo");
+  await expect(fs.access(script)).rejects.toMatchObject({ code: "ENOENT" });
+  await fs.access(damaged.readPath);
+  expect(await f.sync(["sibling"])).toEqual([healthy]);
+  expect(await f.sync([])).toEqual([]);
+  await fs.writeFile(script, bytes);
+  expect(await f.sync()).toEqual(initial);
+});
+
+it.each(["post-publication", "stage-mismatch"])(
+  "does not commit a refused generation or discard its sibling (%s)",
+  async (failure) => {
+    const f = await createFixture();
+    const sibling = path.join(f.packageRoot, "skills", "sibling");
+    await fs.cp(f.skill, sibling, { recursive: true });
+    await fs.writeFile(
+      path.join(sibling, "SKILL.md"),
+      (await fs.readFile(path.join(f.skill, "SKILL.md"), "utf8")).replace(
+        "name: demo",
+        "name: sibling",
+      ),
+    );
+    await f.publish();
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const dispatch = refresh.syncSkillsFilesystem;
+    vi.spyOn(refresh, "syncSkillsFilesystem").mockImplementation(async (request, ...args) => {
+      if (
+        failure === "stage-mismatch" &&
+        request.operation === "generation" &&
+        path.basename(request.destination).startsWith("demo-")
+      ) {
+        return dispatch({ ...request, revision: "0".repeat(64) }, ...args);
+      }
+      const result = await dispatch(request, ...args);
+      if (
+        request.operation === "generation" &&
+        path.basename(request.destination).startsWith("demo-")
+      ) {
+        await fs.rm(path.join(request.destination, "helper.mjs"));
+      }
+      return result;
+    });
+    const usage = await f.sync();
+    expect(usage.map((row) => row.skillName)).toEqual(["sibling"]);
+    expect(f.pending).toHaveBeenCalledWith(expect.stringMatching(/did not match/u), "demo");
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+    );
+    expect(manifest.runtime.generations.map((row: { skillName: string }) => row.skillName)).toEqual(
+      ["sibling"],
+    );
+    expect(manifest.destinations[JSON.stringify(["demo", "demo"])]).toBeUndefined();
+  },
+);
+
+it("reports cold damage without selecting its path or hiding a ready sibling", async () => {
+  const f = await createFixture();
+  const document = path.join(f.skill, "SKILL.md");
+  const originalDocument = await fs.readFile(document);
+  const sibling = path.join(f.packageRoot, "skills", "sibling");
+  await fs.cp(f.skill, sibling, { recursive: true });
+  await fs.writeFile(
+    path.join(sibling, "SKILL.md"),
+    originalDocument.toString().replace("name: demo", "name: sibling"),
+  );
+  await f.publish();
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const initial = await f.sync();
+  const damaged = initial.find((row) => row.skillName === "demo")!;
+  const healthy = initial.find((row) => row.skillName === "sibling")!;
+  const script = path.join(path.dirname(damaged.readPath), "helper.mjs");
+  const originalScript = await fs.readFile(script);
+  await fs.rm(document);
+  await fs.rm(script);
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  f.pending.mockClear();
+  expect(await f.sync(["demo", "sibling"])).toEqual([healthy]);
+  expect(f.pending).toHaveBeenCalledWith(expect.stringMatching(/unavailable/u), "demo");
+  await expect(fs.access(script)).rejects.toMatchObject({ code: "ENOENT" });
+  f.pending.mockClear();
+  expect(await f.sync(["sibling"])).toEqual([healthy]);
+  expect(f.pending).not.toHaveBeenCalled();
+  await fs.writeFile(document, originalDocument);
+  await fs.writeFile(script, originalScript);
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  expect(await f.sync()).toEqual(initial);
+});
+
+it("maps explicit bundled selections through ready and retained source identities", async () => {
+  const f = await createFixture();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const explicit = recordExplicitSkillSelectionFileHost(
+    { name: "demo-alias", path: path.join(f.skill, "SKILL.md") },
+    "gateway",
+  );
+  for (const state of ["ready", "retained"]) {
+    if (state === "retained") {
+      await fs.rm(path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST));
+      f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
+    }
+    const usage = await f.sync();
+    expect(usage).toHaveLength(1);
+    const mapped = resolveSandboxSkillRuntimeInputs({
+      sandbox: {
+        ...createAgentToolsSandboxContext({
+          workspaceDir: f.workspace,
+          skillsWorkspaceDir: f.target,
+        }),
+        skillsSelectionBound: true,
+        skillUsagePaths: usage,
+      },
+      skillsAnchorWorkspace: f.workspace,
+    });
+    const selected = remapExplicitSkillSelectionPath(explicit, mapped.skillUsagePaths);
+    expect(selected).toBe(mapped.skillUsagePaths![0]!.readPath);
+    expect(selected).not.toBe(explicit.path);
+    expect(selected).toContain(path.basename(path.dirname(usage[0]!.readPath)));
+  }
+});
+
+it.each(["bin/node", "LICENSE"])(
+  "identifies a partial runtime containing only %s and leaves it intact",
+  async (remaining) => {
+    const f = await createFixture();
+    const relative = path.posix.dirname(path.posix.dirname(sandboxNodeExecutable("x64")));
+    const directory = path.join(f.target, "skills", relative);
+    const retained = path.join(directory, remaining);
+    await fs.mkdir(path.dirname(retained), { recursive: true });
+    await fs.writeFile(retained, "retained", { mode: 0o555 });
+    f.admission.mockImplementation(async ({ stage }) => {
+      if (!stage) {
+        throw new Error("Expected a runtime staging request");
+      }
+      await stage("x64");
+      throw new Error("Unexpected replacement of the retained runtime");
+    });
+    expect(await f.sync()).toEqual([]);
+    expect(f.pending).toHaveBeenCalledWith(
+      expect.stringContaining(`move ${relative} outside it`),
+      "demo",
+    );
+    expect(await fs.readFile(retained, "utf8")).toBe("retained");
+  },
+);
+
+it("does not advertise missing packaged Node during a prompt-only sync", async () => {
+  const f = await createFixture();
+  const executable = path.posix.join("/workspace/skills", sandboxNodeExecutable("arm64"));
+  f.admission.mockResolvedValueOnce({
+    kind: "bundled",
+    image: "image",
+    container: "container",
+    arch: "arm64",
+    version: "24.24.0",
+    executable,
+  });
+  const [original] = await f.sync();
+  expect(original?.sourceRevision).toBe(f.revision);
+  const operations = vi.spyOn(refresh, "syncSkillsFilesystem");
+  expect(await f.sync()).toEqual([]);
+  expect(f.pending).toHaveBeenCalledWith("Guest is stopped.", "demo");
+  expect(operations.mock.calls.map(([request]) => request.operation)).toContain("verify-node");
+  expect(operations.mock.calls.map(([request]) => request.operation)).not.toContain("stage-node");
+  expect(await fs.readFile(original!.readPath, "utf8")).toContain(executable);
+});
+
+it.each(["bundled", "installed"] as const)(
+  "applies explicit image policy to prompt-only retained %s runtime selection",
+  async (kind) => {
+    const f = await createFixture();
+    f.admission.mockResolvedValue(
+      kind === "bundled"
+        ? {
+            kind,
+            image: "image",
+            container: "container",
+            arch: "arm64",
+            version: "24.24.0",
+            executable: "/workspace/skills/.openclaw-runtime/qualified/bin/node",
+          }
+        : {
+            kind,
+            image: "image",
+            container: "container",
+            family: "node",
+            executable: "/usr/bin/node",
+          },
+    );
+    const [original] = await f.sync();
+    f.selection.usesDefaultImage = false;
+    f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
+    f.pending.mockClear();
+    const selected = await f.sync();
+    expect(selected).toEqual(kind === "bundled" ? [] : [original]);
+    if (kind === "bundled") {
+      expect(f.pending).toHaveBeenCalledWith("Guest is stopped.", "demo");
+    } else {
+      expect(f.pending).not.toHaveBeenCalled();
+    }
+    expect(await fs.readFile(original!.readPath, "utf8")).toContain("Packaged helper");
+  },
+);
+
+it.each([
+  ["demo", "Demo"],
+  ["sample", "ſample"],
+])(
+  "keeps an admitted legacy helper separate from an aliased ordinary destination: %s / %s",
+  async (legacyName, ordinaryName) => {
+    const f = await createFixture(legacyName);
+    const document = path.join(f.skill, "SKILL.md");
+    const declaration = await fs.readFile(document, "utf8");
+    await fs.writeFile(
+      document,
+      "---\nname: demo\ndescription: Historical helper\n---\nRun python3 helper.py.\n",
+    );
+    await fs.writeFile(path.join(f.skill, "helper.py"), 'print("legacy");\n');
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    const [legacy] = await f.sync();
+    const legacyDirectory = path.dirname(legacy!.readPath);
+    const legacyHelper = path.join(legacyDirectory, "helper.py");
+    const held = await fs.open(legacyHelper, "r");
+    try {
+      const alias = await fs
+        .stat(path.join(f.target, "skills", ordinaryName))
+        .catch((error: unknown) => {
+          if (!hasErrnoCode(error, "ENOENT")) {
+            throw error;
+          }
+          return undefined;
+        });
+      const caseInsensitive = alias?.ino === (await fs.stat(legacyDirectory)).ino;
+      await fs.writeFile(document, declaration);
+      await fs.rm(path.join(f.skill, "helper.py"));
+      const ordinary = path.join(f.workspace, "skills", ordinaryName);
+      const ordinaryDocument =
+        "---\nname: archive-tools\ndescription: Ordinary case alias\n---\nRead the ordinary helper.\n";
+      await fs.mkdir(ordinary, { recursive: true });
+      await fs.writeFile(path.join(ordinary, "SKILL.md"), ordinaryDocument);
+      await f.publish();
+      await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+      const pending = await f.sync(["demo", "archive-tools"]);
+      expect(await held.readFile("utf8")).toBe('print("legacy");\n');
+      expect(pending.map((row) => row.skillName)).toEqual(["archive-tools"]);
+      const current = pending[0]!;
+      expect(path.basename(path.dirname(current.readPath))).toBe(
+        caseInsensitive ? `${ordinaryName}-2` : ordinaryName,
+      );
+      expect((await fs.stat(path.dirname(current.readPath))).ino).not.toBe(
+        (await fs.stat(legacyDirectory)).ino,
+      );
+      expect(await fs.readFile(current.readPath, "utf8")).toBe(ordinaryDocument);
+      expect(await fs.readdir(path.dirname(current.readPath))).toEqual(["SKILL.md"]);
+      f.admission.mockResolvedValue({
+        kind: "installed",
+        image: "image",
+        container: "container",
+        family: "node",
+        executable: "/usr/bin/node",
+      });
+      const ready = await f.sync(["demo", "archive-tools"]);
+      expect(ready.map((row) => row.skillName).toSorted()).toEqual(["archive-tools", "demo"]);
+      expect(ready.find((row) => row.skillName === "archive-tools")).toEqual(current);
+      expect(await fs.readFile(legacyHelper, "utf8")).toBe('print("legacy");\n');
+    } finally {
+      await held.close();
+    }
+  },
+);
+
+it.each([254, 255])(
+  "keeps an overlong ordinary collision local to its copy: %s bytes",
+  async (length) => {
+    const f = await createFixture();
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    for (const [directory, name] of [
+      [path.join(f.workspace, "skills"), "archive-a"],
+      [path.join(f.workspace, ".managed"), "archive-b"],
+    ]) {
+      const source = path.join(directory!, "x".repeat(length));
+      await fs.mkdir(source, { recursive: true });
+      await fs.writeFile(
+        path.join(source, "SKILL.md"),
+        `---\nname: ${name}\ndescription: Ordinary collision helper.\n---\n${name}\n`,
+      );
+    }
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    const selected = await f.sync(["demo", "archive-a", "archive-b"]);
+    expect(selected).toHaveLength(2);
+    expect(selected.some((row) => row.skillName === "demo")).toBe(true);
+    const ordinary = selected.find((row) => row.skillName !== "demo")!;
+    expect(await fs.readFile(ordinary.readPath, "utf8")).toContain(ordinary.skillName);
+    expect(path.basename(path.dirname(ordinary.readPath))).toBe("x".repeat(length));
+  },
+);
+
+it("ignores a saved ordinary destination outside its existing basename contract", async () => {
+  const f = await createFixture();
+  const directory = path.join(f.workspace, "skills", "ordinary");
+  await fs.mkdir(directory, { recursive: true });
+  await fs.writeFile(
+    path.join(directory, "SKILL.md"),
+    "---\nname: archive-tools\ndescription: Ordinary helper.\n---\nRead the archive.\n",
+  );
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  const original = await f.sync(["archive-tools"]);
+  expect(original).toHaveLength(1);
+  const manifestPath = path.join(f.target, "skills", ".openclaw-sync.json");
+  const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+  const identity = Object.keys(manifest.destinations).find(
+    (key) => manifest.destinations[key] === "ordinary",
+  );
+  expect(identity).toBeDefined();
+  manifest.destinations[identity!] = ".gitignore/old";
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+  expect(await f.sync(["archive-tools"])).toEqual(original);
+});

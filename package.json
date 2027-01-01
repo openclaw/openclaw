@@ -1924,6 +1924,8 @@
     "check:runtime-process-lifecycle": "node --import ./scripts/tsx.mjs scripts/check-runtime-process-lifecycle.mts",
     "check:runtime-sidecar-loaders": "node --import ./scripts/tsx.mjs scripts/check-runtime-sidecar-loaders.mts",
     "runtime:scripts:gen": "node --import ./scripts/tsx.mjs scripts/generate-runtime-script-assets.mjs",
+    "skills:creator:gen": "node scripts/prepare-skill-creator.mjs",
+    "skills:creator:check": "node scripts/prepare-skill-creator.mjs --check",
     "runtime:scripts:check": "node --import ./scripts/tsx.mjs scripts/generate-runtime-script-assets.mjs --check",
     "check:script-erasability": "node --disable-warning=ExperimentalWarning scripts/check-script-erasability.mjs",
     "check:schema-reader-floor": "node --import ./scripts/tsx.mjs scripts/check-schema-reader-floor.mts",

@@ -1,6 +1,7 @@
 ---
 name: skill-creator
 description: "Author or review AgentSkills: create, repair, validate, or restructure SKILL.md files and bundled resources."
+metadata: { "openclaw": { "sandboxRuntime": "node" } }
 ---
 
 # Skill Creator
@@ -31,14 +32,20 @@ For review or validation only, inspect the existing contract and resources, run 
    - Repository-owned skill source: use the repository's normal edit and review workflow.
    - **Done when:** the proposal or source diff implements every branch from step 1 and contains every resource from step 3.
 
-5. Validate with Python 3. Substitute `py -3` on Windows or `python` if it runs Python 3.
-   - Run `python3 "{baseDir}/scripts/quick_validate.py" <skill-directory>` and execute every touched helper's focused test.
+5. Validate with an available runtime.
+   - Run `node "{baseDir}/scripts/skill-creator.mjs" validate <skill-directory>` and execute every touched helper's focused test.
+   - For a Bun-only installation, run `bun "{baseDir}/scripts/skill-creator.mjs" validate <skill-directory>`; use `bun` for packaging too.
+   - With the normal compiled OpenClaw executable on Linux or macOS, run `BUN_BE_BUN=1 openclaw --no-install "{baseDir}/scripts/skill-creator.mjs" validate <skill-directory>`; replace `validate` with `package` for packaging. A trimmed AOT build requires a separate full Node or Bun runtime.
    - **Done when:** frontmatter passes, resource pointers resolve, and every touched helper passes its focused test.
 
-For a requested distributable archive, run `python3 "{baseDir}/scripts/package_skill.py" <skill-directory> [output-directory]` and check the resulting `.skill` file.
+For a requested distributable archive, run `node "{baseDir}/scripts/skill-creator.mjs" package <skill-directory> [output-directory]` and check the resulting `.skill` file.
 
 ## Frontmatter
 
-Required: `name`, `description`.
+Required: `name`, `description`. Both must be YAML strings. Quote values such as `yes`, `on` or `123` when they are text.
+
+If an older validator accepted an unquoted description containing `: `, quote the whole value (for example, `description: "Summarize reports: include key changes"`) or use a `|` block scalar. Validation now uses the same typed YAML rules on every machine, without the old dependency-dependent fallback.
+
+If `!!binary` metadata fails validation, encode the original bytes again with standard Base64. Older Python validators could stop decoding at the first padding and ignore trailing data.
 
 OpenClaw also supports `metadata`, `homepage`, `license`, `allowed-tools`, `user-invocable`, `disable-model-invocation`, `command-dispatch`, `command-tool`, and `command-arg-mode`. Add optional fields only when they change runtime behavior or discovery.
