@@ -9,7 +9,9 @@ import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
@@ -62,8 +64,27 @@ class ChatPluginResultTest {
     assertEquals(emptyList<ChatPluginResult>(), chatPluginResults(messages, first))
     assertEquals(emptyList<ChatPluginResult>(), chatPluginResults(messages, nextAnswer))
 
-    composeRule.setContent { ClawDesignTheme { Column { ChatPluginResults(results) } } }
+    val hidden = mutableStateOf(emptySet<String>())
+    composeRule.setContent {
+      ClawDesignTheme {
+        val access =
+          ChatPluginAccess(
+            connected = false,
+            adminAccess = false,
+            gatewayName = "Studio",
+            plugins = GatewayPluginsState(),
+            resultsHidden = { it in hidden.value },
+            setResultsHidden = { id, off -> hidden.value = if (off) hidden.value + id else hidden.value - id },
+          )
+        CompositionLocalProvider(LocalChatPluginAccess provides access) { Column { ChatPluginResults(results + ChatPluginResult("notes", "One note")) } }
+      }
+    }
     composeRule.onNodeWithText("Two events on Friday").assertExists()
+    composeRule.onNodeWithContentDescription("calendar plugin settings").performClick()
+    composeRule.onNodeWithText("Show results in this chat").performClick()
+    composeRule.onNodeWithText("Two events on Friday").assertDoesNotExist()
+    composeRule.onNodeWithText("calendar is off in this chat").assertExists()
+    composeRule.onNodeWithText("One note").assertExists()
   }
 
   private fun text(value: String) = ChatMessageContent(text = value)

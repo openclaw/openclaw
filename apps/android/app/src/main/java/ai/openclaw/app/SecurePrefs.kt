@@ -132,6 +132,7 @@ class SecurePrefs(
     private const val currentAppearanceSyncMigrationVersion = 1
     private const val chatModelFavoritesKey = "chat.modelFavorites"
     private const val chatModelRecentsKey = "chat.modelRecents"
+    private const val hiddenChatPluginResultsKey = "chat.hiddenPluginResults"
     private const val sessionCustomGroupsKey = "sessions.customGroups"
     private const val sidebarPageOrderKey = "sidebar.pageOrder"
     private const val sidebarVisiblePagesKey = "sidebar.visiblePages"
@@ -318,6 +319,9 @@ class SecurePrefs(
 
   private val _modelRecents = MutableStateFlow(loadStringList(chatModelRecentsKey))
   val modelRecents: StateFlow<List<String>> = _modelRecents
+
+  private val _hiddenChatPluginResults = MutableStateFlow(loadStringList(hiddenChatPluginResultsKey))
+  val hiddenChatPluginResults: StateFlow<List<String>> = _hiddenChatPluginResults
 
   // Custom session group names the user created locally; assigned groups also
   // persist server-side via the session category field (mirrors web localStorage).
@@ -1285,6 +1289,14 @@ class SecurePrefs(
     val trimmed = ref.trim()
     if (trimmed.isEmpty()) return
     _modelRecents.persistStringList(chatModelRecentsKey, (listOf(trimmed) + _modelRecents.value.filterNot { it == trimmed }).take(maxChatModelRecents))
+  }
+
+  fun setChatPluginResultHidden(
+    resultKey: String,
+    hidden: Boolean,
+  ) {
+    val others = _hiddenChatPluginResults.value - resultKey
+    _hiddenChatPluginResults.persistStringList(hiddenChatPluginResultsKey, if (hidden) others + resultKey else others)
   }
 
   fun setSessionCustomGroups(groups: List<String>) = _sessionCustomGroups.persistStringList(sessionCustomGroupsKey, groups.map(String::trim).filter { it.isNotEmpty() }.distinct())

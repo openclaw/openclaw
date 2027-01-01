@@ -570,6 +570,7 @@ class MainViewModel internal constructor(
   val modelAuthProviders: StateFlow<List<GatewayModelProviderSummary>> = runtimeState(initial = emptyList()) { it.modelAuthProviders }
   val modelFavorites: StateFlow<List<String>> = prefs.modelFavorites
   val modelRecents: StateFlow<List<String>> = prefs.modelRecents
+  val hiddenChatPluginResults: StateFlow<List<String>> = prefs.hiddenChatPluginResults
   internal val sessionGroupCatalog: StateFlow<SessionGroupCatalogSnapshot> =
     runtimeState(initial = SessionGroupCatalogSnapshot()) { it.chat.sessionGroupCatalog }
   internal val sessionRosterHasMore: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.sessionRosterHasMore }
@@ -1934,6 +1935,11 @@ class MainViewModel internal constructor(
   ): Unit = ensureRuntime().chat.setSessionPermissionMode(sessionKey = sessionKey, permissionMode = permissionMode)
 
   fun toggleModelFavorite(ref: String): Unit = prefs.toggleModelFavorite(ref)
+
+  fun setChatPluginResultHidden(
+    resultKey: String,
+    hidden: Boolean,
+  ): Unit = prefs.setChatPluginResultHidden(resultKey, hidden)
 
   fun toggleChatMessageSpeech(
     messageId: String,

@@ -696,6 +696,19 @@ class SecurePrefsTest {
   }
 
   @Test
+  fun hiddenChatPluginResultsSurviveRestartUntilShownAgain() {
+    val context = RuntimeEnvironment.getApplication()
+    context.getSharedPreferences("openclaw.node", Context.MODE_PRIVATE).edit().clear().commit()
+    val prefs = SecurePrefs(context)
+
+    prefs.setChatPluginResultHidden("chat-a", hidden = true)
+    prefs.setChatPluginResultHidden("chat-b", hidden = true)
+    prefs.setChatPluginResultHidden("chat-a", hidden = false)
+
+    assertEquals(listOf("chat-b"), SecurePrefs(context).hiddenChatPluginResults.value)
+  }
+
+  @Test
   fun modelRecents_dedupesToFrontAndCapsAtFive() {
     val context = RuntimeEnvironment.getApplication()
     val plainPrefs = context.getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)

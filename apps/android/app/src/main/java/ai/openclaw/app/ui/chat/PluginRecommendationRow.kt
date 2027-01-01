@@ -7,6 +7,7 @@ import ai.openclaw.app.GatewayPluginListingState
 import ai.openclaw.app.GatewayPluginsState
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.chat.ChatPluginRecommendation
+import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.ChatPluginScreen
 import ai.openclaw.app.ui.design.ClawRow
@@ -45,6 +46,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 
 internal data class ChatPluginTarget(
   val catalogId: String?,
@@ -71,6 +74,8 @@ internal class ChatPluginAccess(
   val loadListing: (String) -> Unit = {},
   val requestInventory: () -> Unit = {},
   val open: (ChatPluginTarget) -> Unit = {},
+  val resultsHidden: (String) -> Boolean = { false },
+  val setResultsHidden: (String, Boolean) -> Unit = { _, _ -> },
 ) {
   fun listing(catalogId: String): GatewayPluginListing? = (plugins.listings[catalogId] as? GatewayPluginListingState.Loaded)?.listing
 
@@ -99,14 +104,30 @@ internal fun ChatPluginHost(
   val gatewayName = settingsGatewayName(viewModel)
   val focusManager = LocalFocusManager.current
   val sessionKey by viewModel.chatSessionKey.collectAsState()
+  val gatewayId by viewModel.activeGatewayStableId.collectAsState()
+  val sessionAgentId by viewModel.chatSessionOwnerAgentId.collectAsState()
+  val defaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
+  val verifiedDefaultAgent by viewModel.gatewayComposerDefaultAgentOwner.collectAsState()
+  val mainSessionKey by viewModel.mainSessionKey.collectAsState()
+  val hiddenResults by viewModel.hiddenChatPluginResults.collectAsState()
   var opened by rememberSaveable(sessionKey, stateSaver = ChatPluginTarget.Saver) { mutableStateOf(null) }
   var inventoryRequested by remember { mutableStateOf(false) }
   val inventoryMissing = inventoryRequested && connected && plugins.inventory == null && !plugins.refreshFailed
   LaunchedEffect(inventoryMissing) {
     if (inventoryMissing) viewModel.refreshPlugins()
   }
+  val chat =
+    resolveChatComposerOwner(
+      gatewayStableId = gatewayId,
+      gatewayDefaultAgentId = sessionAgentId ?: defaultAgentId,
+      lastVerifiedOwner = if (sessionAgentId == null) verifiedDefaultAgent else null,
+      sessionKey = sessionKey,
+      mainSessionKey = mainSessionKey,
+    )
   val access =
-    remember(plugins, connected, adminAccess, gatewayName) {
+    remember(plugins, connected, adminAccess, gatewayName, chat, hiddenResults) {
+      fun resultKey(pluginId: String) = JsonArray(listOf(chat.gatewayStableId, chat.agentId, chat.sessionKey, pluginId).map(::JsonPrimitive)).toString()
+
       ChatPluginAccess(
         connected = connected,
         adminAccess = adminAccess,
@@ -118,6 +139,8 @@ internal fun ChatPluginHost(
           focusManager.clearFocus()
           opened = it
         },
+        resultsHidden = { resultKey(it) in hiddenResults },
+        setResultsHidden = { pluginId, hidden -> viewModel.setChatPluginResultHidden(resultKey(pluginId), hidden) },
       )
     }
   Box(modifier = Modifier.fillMaxSize()) {

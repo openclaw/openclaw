@@ -6,7 +6,10 @@ import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatPluginInstallReceipt
 import ai.openclaw.app.chat.ChatPluginResult
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.SettingsSwitchRow
+import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawRow
+import ai.openclaw.app.ui.design.ClawSheet
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.pluginIcon
 import androidx.compose.foundation.background
@@ -15,6 +18,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
@@ -84,6 +91,10 @@ private fun ChatPluginResultPanel(
       ?.inventory
       ?.plugins
       ?.firstOrNull { it.id == pluginId }
+  val name = plugin?.name ?: pluginId
+  val title = nativeString("\$plugin plugin", name)
+  val hidden = access?.resultsHidden(pluginId) == true
+  var showDisplay by rememberSaveable(pluginId) { mutableStateOf(false) }
   Column(
     modifier =
       Modifier
@@ -93,13 +104,29 @@ private fun ChatPluginResultPanel(
         .padding(16.dp),
   ) {
     ClawRow(
-      title = nativeString("\$plugin plugin", plugin?.name ?: pluginId),
+      title = title,
       icon = pluginIcon(plugin?.category),
       emphasized = true,
       spacing = 12.dp,
+      trailing = access?.let { { ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_settings), nativeString("\$plugin plugin settings", name), onClick = { showDisplay = true }, iconSize = 20.dp) } },
     )
-    results.forEach { result ->
-      ClawRow(title = result.summary, icon = ImageVector.vectorResource(R.drawable.ic_symbol_description), spacing = 12.dp)
+    if (hidden) {
+      ClawRow(title = nativeString("\$plugin is off in this chat", name), icon = ImageVector.vectorResource(R.drawable.ic_symbol_visibility_off), spacing = 12.dp)
+    } else {
+      results.forEach { result ->
+        ClawRow(title = result.summary, icon = ImageVector.vectorResource(R.drawable.ic_symbol_description), spacing = 12.dp)
+      }
+    }
+  }
+  if (showDisplay && access != null) {
+    ClawSheet(title = title, onDismissRequest = { showDisplay = false }) {
+      SettingsSwitchRow(
+        title = name,
+        detail = nativeString("Show results in this chat"),
+        icon = pluginIcon(plugin?.category),
+        checked = !hidden,
+        onCheckedChange = { access.setResultsHidden(pluginId, !it) },
+      )
     }
   }
 }
