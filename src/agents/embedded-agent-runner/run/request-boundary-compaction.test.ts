@@ -447,6 +447,9 @@ async function fixture(
     beforeBoundaryCompaction?: Parameters<
       typeof createRequestBoundaryCompaction
     >[0]["beforeBoundaryCompaction"];
+    holdCompactionReadiness?: Parameters<
+      typeof createRequestBoundaryCompaction
+    >[0]["holdCompactionReadiness"];
     modelSwitch?: Parameters<typeof createRequestBoundaryCompaction>[0]["modelSwitch"];
     projectedHistory?: true;
     shortenedHistory?: true;
@@ -547,6 +550,7 @@ async function fixture(
           onHistoryOmitted,
           onFallbackRequested: options.onFallbackRequested,
           summaryHandOff: options.summaryHandOff,
+          holdCompactionReadiness: options.holdCompactionReadiness,
           ...(options.beforeBoundaryCompaction
             ? { beforeBoundaryCompaction: options.beforeBoundaryCompaction }
             : {}),
@@ -2381,20 +2385,41 @@ describe("warm text compaction at the request boundary", () => {
     expect(completedCompactions(f.events)).toHaveLength(1);
   });
 
-  it("checkpoints memory once before the cold summary when the request carries a switch view", async () => {
-    replies = ["summary"];
-    const order: string[] = [];
-    const checkpoint = vi.fn(async () => {
-      order.push(`checkpoint:${requests.length}`);
-      return "flushed";
-    });
-    const f = await fixture({ projectedHistory: true, beforeBoundaryCompaction: checkpoint });
-    await f.submit();
-    expect(checkpoint).toHaveBeenCalledOnce();
-    expect(order).toEqual(["checkpoint:0"]);
-    expect(requests.map(isSummaryRequest)).toEqual([true]);
-    expect(completedCompactions(f.events)).toHaveLength(1);
-  });
+  it.each([true, false])(
+    "holds readiness through the memory checkpoint and summary (committed: %s)",
+    async (committed) => {
+      replies = committed ? ["summary"] : ["length", "length", "done"];
+      const order: string[] = [];
+      let held = false;
+      const checkpoint = vi.fn(async () => {
+        expect(held).toBe(true);
+        order.push("checkpoint");
+        return "flushed";
+      });
+      const f: Awaited<ReturnType<typeof fixture>> = await fixture({
+        projectedHistory: true,
+        beforeBoundaryCompaction: checkpoint,
+        holdCompactionReadiness: () => {
+          held = true;
+          order.push("held");
+          return () => {
+            order.push("released:" + f.onCompacted.mock.calls.length + ":" + requests.length);
+            held = false;
+          };
+        },
+      });
+      await f.submit();
+      expect(checkpoint).toHaveBeenCalledOnce();
+      expect(held).toBe(false);
+      expect(order, "compaction readiness must cover checkpoint and summary").toEqual([
+        "held",
+        "checkpoint",
+        committed ? "released:1:1" : "released:0:2",
+      ]);
+      expect(requests.map(isSummaryRequest)).toEqual(committed ? [true] : [true, true, false]);
+      expect(completedCompactions(f.events)).toHaveLength(committed ? 1 : 0);
+    },
+  );
 
   it("keeps the requested warm summary budget without a verified stream cap", async () => {
     const f = await fixture({

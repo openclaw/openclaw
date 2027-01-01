@@ -61,7 +61,7 @@ function preparedDelivery(
   };
 }
 
-it("consumes human steering once after the same logical owner recovers its detached backend", async () => {
+it.each(["recovery", "compaction"])("steers once after %s", async (waiting) => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const key = "agent:main:recovered-worker-steering";
     const run = createQueueTestRun({
@@ -75,7 +75,11 @@ it("consumes human steering once after the same logical owner recovers its detac
     attachSteerBackend(operation, fingerprint, { runId: "old-attempt", queueMessage: oldQueue });
     const oldBackend = getSessionControllerEntryForOperation(operation).attachment?.backend?.handle;
     expect(oldBackend).toBeDefined();
-    operation.detachBackend(oldBackend!);
+    if (waiting === "compaction") {
+      operation.setPhase("memory_flushing");
+    } else {
+      operation.detachBackend(oldBackend!);
+    }
     const readiness = vi.spyOn(controllerState, "waitForReplyOperationBackend");
     const followup = vi.fn(async () => {});
     const resultState: ReplyOperationRunState = {};
@@ -98,6 +102,9 @@ it("consumes human steering once after the same logical owner recovers its detac
     try {
       await vi.waitFor(() => expect(readiness).toHaveBeenCalledOnce());
       expect(oldQueue).not.toHaveBeenCalled();
+      if (waiting === "compaction") {
+        operation.detachBackend(oldBackend!);
+      }
       attachSteerBackend(operation, fingerprint, {
         runId: "recovered-attempt",
         async queueMessage() {
@@ -106,7 +113,7 @@ it("consumes human steering once after the same logical owner recovers its detac
         queueMessageAsync: recoveredQueue,
       });
       await expect(steering).resolves.toBe("handled");
-      expect(delivered).toEqual([run.prompt]);
+      expect(delivered, "waiting steering must reach the current reply").toEqual([run.prompt]);
       expect(recoveredQueue).toHaveBeenCalledOnce();
       expect(resultState.admission).toEqual({ status: "accepted", mode: "steer" });
       expect(run.controllerInput?.phase).toBe("consumed");
