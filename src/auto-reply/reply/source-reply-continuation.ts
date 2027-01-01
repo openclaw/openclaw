@@ -46,6 +46,7 @@ export function prepareSourceReplyContinuation(
     followupRun.abortSignal ??
     params.opts?.abortSignal ??
     new AbortController().signal;
+  const replyMode = () => followupRun.run.sourceReplyDeliveryMode ?? "automatic";
   const completion = SessionFollowupCompletion.bind({
     runId,
     targetSessionKey: sessionKey,
@@ -54,7 +55,7 @@ export function prepareSourceReplyContinuation(
       assertCurrent: () => signal.throwIfAborted(),
       release: () => undefined,
     },
-    getSourceReplyDeliveryMode: () => followupRun.run.sourceReplyDeliveryMode ?? "automatic",
+    getSourceReplyDeliveryMode: replyMode,
   });
   const deliverRetainedReply = async (releaseCallbacks?: () => void) => {
     using resources = new DisposableStack();
@@ -137,6 +138,7 @@ export function prepareSourceReplyContinuation(
       });
     const reply: YieldedSourceReply = {
       finals: [],
+      replyMode: replyMode(),
       // Media and host notices give a waiting request nothing to show.
       hasAnswer: () =>
         reply.finals.some(

@@ -72,6 +72,7 @@ import {
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
+import type { ReplyPayload } from "../reply-payload.js";
 import {
   captureExecExitDelivery,
   checkExecReportRoute,
@@ -258,6 +259,7 @@ describe("session event target custody", () => {
       const waiting = new Set(
         outcomes.map((outcome) => ({
           finals: [],
+          replyMode: "automatic" as const,
           hasAnswer: () => false,
           send: vi.fn(),
           deliver: Object.assign(
@@ -298,6 +300,72 @@ describe("session event target custody", () => {
       }
     },
   );
+
+  it("answers in the waiting run's reply mode and reports what the request holds", async ({
+    receiptState: { env },
+  }) => {
+    const target = await captureTarget("main", sessionKey, { env });
+    const request = {
+      finals: [] as ReplyPayload[],
+      replyMode: "automatic" as const,
+      hasAnswer: () => true,
+      send: vi.fn(async () => true),
+      deliver: vi.fn(),
+    };
+    const outcomes: unknown[] = [];
+    dispatch.mockImplementationOnce(async ({ dispatcherOptions, replyOptions }) => {
+      expect(replyOptions).toMatchObject({ sourceReplyDeliveryMode: "automatic" });
+      const answer = { text: "answer" };
+      for (const kind of ["block", "final"] as const) {
+        outcomes.push(await dispatcherOptions.deliver(answer, { kind }));
+      }
+      return { queuedFinal: true, counts: { tool: 0, block: 1, final: 1 } };
+    });
+    await enqueueCompletion(target, {
+      readYieldedSourceReplies: () => new Set([request]),
+    }).settled;
+    // The dispatcher drops a final whose block it believes to be delivered.
+    expect(outcomes).toEqual([
+      { visibleReplySent: false },
+      expect.objectContaining({ visibleReplySent: false, suppression: expect.anything() }),
+    ]);
+    expect(request.finals).toEqual([{ text: "answer" }]);
+  });
+
+  it("ends every request of a wake whose next wait is stopped", async ({
+    receiptState: { env },
+  }) => {
+    const target = await captureTarget("main", sessionKey, { env });
+    const request = () => ({
+      finals: [],
+      replyMode: "automatic" as const,
+      hasAnswer: () => false,
+      send: vi.fn(),
+      deliver: Object.assign(
+        vi.fn(async () => ({ visibleReplySent: false })),
+        { ownsCompletion: () => true, onYielded: vi.fn() },
+      ),
+    });
+    const requests = [request(), request()];
+    dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+      replyOptions!.onQueuedFollowupReplyBatch!.onYielded!("second");
+      for (const { deliver } of requests) {
+        expect(deliver).not.toHaveBeenCalled();
+      }
+      stop.abort();
+      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+    });
+    const stop = new AbortController();
+    await enqueueCompletion(target, {
+      abortSignal: stop.signal,
+      readYieldedSourceReplies: () => new Set(requests),
+    }).settled;
+    for (const { deliver } of requests) {
+      expect(deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ runId: "second", payloads: [], completion: { kind: "aborted" } }),
+      );
+    }
+  });
 
   it("refuses a pending stable occurrence without acknowledging committed input", async ({
     nativeState: { env },

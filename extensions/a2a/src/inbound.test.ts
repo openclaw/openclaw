@@ -165,15 +165,17 @@ describe("A2A channel inbound dispatch", () => {
       status: { state: "TASK_STATE_FAILED", timestamp: fixture.task.status.timestamp },
     });
     const [turn] = fixture.dispatch.mock.calls[0]!;
-    await expect(
-      turn.replyOptions?.onQueuedFollowupReplyBatch?.deliverWithReceipt?.({
-        kind: "queued-followup",
-        runId: "successor",
-        originatingChannel: "a2a",
-        payloads: [{ text: "answer too large to store" }],
-        completion: { kind: "completed" },
-      }),
-    ).rejects.toThrow("did not store the answer");
+    const deliver = turn.replyOptions!.onQueuedFollowupReplyBatch!;
+    const batch = {
+      kind: "queued-followup" as const,
+      runId: "successor",
+      originatingChannel: "a2a",
+      payloads: [{ text: "answer too large to store" }],
+      completion: { kind: "completed" as const },
+    };
+    await expect(deliver.deliverWithReceipt!(batch)).resolves.toEqual({ visibleReplySent: false });
+    // The store already ended the task, so an ordinary queued turn does not fail as well.
+    await expect(deliver(batch)).resolves.toBeUndefined();
   });
 
   it("completes a media-only answer without reporting visible text", async () => {

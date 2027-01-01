@@ -43,6 +43,7 @@ import type {
   QueuedFollowupReplyReceipt,
 } from "../get-reply-options.types.js";
 import type { ReplyPayload } from "../reply-payload.js";
+import type { SourceReplyDeliveryMode } from "../source-reply-delivery-mode.types.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 
 export type SessionEventOutcome = {
@@ -83,6 +84,8 @@ export type YieldedSourceReply = {
   deliver: ((batch: QueuedFollowupReplyBatch) => Promise<QueuedFollowupReplyReceipt>) &
     Pick<QueuedFollowupReplyDelivery, "ownsCompletion" | "onYielded">;
   finals: ReplyPayload[];
+  /** The waiting run's reply mode: the wake that answers for it must not use its own. */
+  replyMode: SourceReplyDeliveryMode;
   /** True when `finals` hold text that the waiting task can show as its answer. */
   hasAnswer: () => boolean;
   /** Set by the command wait: true while a command besides the one that woke is awaited. */

@@ -737,8 +737,9 @@ export function enqueueSessionEventForHost(
     }
   };
   const deliverReply = async (payload: ReplyPayload, kind: "block" | "final") => {
-    await deliver(payload, kind);
+    const result = await deliver(payload, kind);
     deliveredReplies.push(payload);
+    return result;
   };
   const deliver: typeof delivery.deliver = async (payload, kind) => {
     if (
@@ -782,7 +783,31 @@ export function enqueueSessionEventForHost(
           sources().some((reply) => reply.deliver.ownsCompletion?.(channel)),
         onYielded: (runId: string) => {
           handedOff = true;
-          sources().forEach((reply) => reply.deliver.onYielded?.(runId));
+          const waiting = sources();
+          waiting.forEach((reply) => reply.deliver.onYielded?.(runId));
+          // A stopped wait never answers, so the requests that it took over end with it.
+          signal.addEventListener(
+            "abort",
+            () => {
+              for (const reply of waiting) {
+                void reply
+                  .deliver({
+                    kind: "queued-followup",
+                    runId,
+                    originatingChannel: route?.channel,
+                    payloads: [],
+                    completion: { kind: "aborted" },
+                  })
+                  .catch((error: unknown) =>
+                    log.warn("Could not end a stopped request", {
+                      occurrenceId,
+                      error: formatErrorMessage(error),
+                    }),
+                  );
+              }
+            },
+            { once: true },
+          );
         },
       },
     );
@@ -1032,7 +1057,10 @@ export function enqueueSessionEventForHost(
         admittedSessionSettings: settings,
         senderPermissionMode: permissionCeiling,
         ...projectToolGrant(toolsAllow),
-        ...(sources().length > 0 && { disableBlockStreaming: true }),
+        ...(sources().length > 0 && {
+          disableBlockStreaming: true,
+          sourceReplyDeliveryMode: sources()[0]!.replyMode,
+        }),
         onDeliberateSilentTerminalReply: () => {
           deliverySuppressionReason = "silent";
         },

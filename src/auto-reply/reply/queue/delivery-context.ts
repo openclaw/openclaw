@@ -352,16 +352,16 @@ function collectReplyDisposition(
     batch: QueuedFollowupReplyBatch,
     wantsReceipt: boolean,
   ): Promise<QueuedFollowupReplyReceipt> => {
-    // An ordinary turn ends on the callback itself; only a caller that asks gets a receipt.
-    const answerOwner = async (): Promise<QueuedFollowupReplyReceipt | undefined> => {
+    const answerOwner = async (): Promise<QueuedFollowupReplyReceipt> => {
       if (wantsReceipt && deliver?.deliverWithReceipt) {
         return deliver.deliverWithReceipt(batch);
       }
+      // A callback without a receipt has delivered the reply once it resolves.
       await deliver?.(batch);
-      return undefined;
+      return { visibleReplySent: Boolean(deliver) };
     };
     if (batch.completion.kind === "progress") {
-      return (await answerOwner()) ?? { visibleReplySent: true };
+      return answerOwner();
     }
     const [answer, ...others] = await Promise.allSettled([
       answerOwner(),
@@ -369,7 +369,8 @@ function collectReplyDisposition(
     ]);
     const receipt = answer.status === "fulfilled" ? answer.value : undefined;
     const failure = [answer, ...others].find((result) => result.status === "rejected");
-    if (failure && !receipt?.visibleReplySent) {
+    // An ordinary turn still ends on any failure; only a caller that asks learns of an answer.
+    if (failure && !(wantsReceipt && receipt?.visibleReplySent)) {
       throw failure.reason;
     }
     if (failure) {
@@ -377,7 +378,7 @@ function collectReplyDisposition(
         `followup queue: one batched message was not settled: ${formatErrorMessage(failure.reason)}`,
       );
     }
-    return receipt ?? { visibleReplySent: true };
+    return receipt ?? { visibleReplySent: false };
   };
   return {
     kind: "deliver",

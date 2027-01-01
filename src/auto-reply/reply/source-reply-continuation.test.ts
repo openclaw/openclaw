@@ -137,6 +137,32 @@ it("keeps the request open when the first wake answers nothing", async () => {
   await expect(waiting!.send()).resolves.toBe(false);
 });
 
+it("does not hold a request for a service that need not exit", async () => {
+  const source = Object.assign(vi.fn(), { ownsCompletion: () => true, onYielded: vi.fn() });
+  const start = async (id: string, independentService?: true) => {
+    const command = createProcessSessionFixture({ id, backgrounded: true });
+    command.notifySessionTarget = { sessionId: "origin", generation: "origin", sessionKey };
+    command.startedByRunId = "service-run";
+    command.independentService = independentService;
+    addSession(command);
+    await markProcessAwaitedByYield(command, "service-run");
+    return command;
+  };
+  const service = await start("service", true);
+  const command = await start("command");
+  const followupRun = createMockFollowupRun({
+    originatingChannel: "a2a",
+    queuedFollowupReplyDisposition: { kind: "deliver", sendPolicy: "allow", deliver: source },
+  });
+  await prepareSourceReplyContinuation({ followupRun, sessionKey }, "service-run")?.settle(yielded);
+  markExitNoticeAdopted(command);
+  settleNotifyOnExit(command);
+  await vi.waitFor(() => expect(source).toHaveBeenCalledOnce());
+  expect(source.mock.calls[0]).toMatchObject([{ payloads: [], completion: { kind: "completed" } }]);
+  deleteSession(command.id);
+  deleteSession(service.id);
+});
+
 it.each(["then answers", "then answers nothing"] as const)(
   "keeps the request open when the first wake has only a file and the second %s",
   async (second) => {
@@ -335,6 +361,7 @@ it.each(["stores", "rejects"] as const)(
     const sources = new Set([
       {
         finals: [] as { text: string }[],
+        replyMode: "automatic" as const,
         deliver: vi.fn(),
         hasAnswer: () => true,
         send: () => stored.promise,
@@ -382,6 +409,7 @@ it("records the delivery of one task when another task's write is refused", asyn
   const source = (send: () => Promise<boolean>) => ({
     hasAnswer: () => true,
     finals: [] as { text: string }[],
+    replyMode: "automatic" as const,
     deliver: vi.fn(),
     send,
   });
@@ -423,6 +451,7 @@ it("settles the wake when the delivery record cannot be written", async () => {
   const sources = new Set([
     {
       finals: [] as { text: string }[],
+      replyMode: "automatic" as const,
       deliver: vi.fn(),
       hasAnswer: () => true,
       send: async () => true,
@@ -457,6 +486,7 @@ it("leaves a reply sent before the final to be carried by the final", async () =
   const onDelivered = vi.fn();
   const source = {
     finals: [] as { text: string }[],
+    replyMode: "automatic" as const,
     deliver: vi.fn(),
     hasAnswer: () => true,
     send: async () => true,

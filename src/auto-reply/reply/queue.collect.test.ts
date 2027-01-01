@@ -227,16 +227,19 @@ describe("followup queue collect routing", () => {
     },
   );
 
-  it("keeps the answer's receipt when another collected source fails", async () => {
+  it.each([
+    [
+      "the receipt",
+      Object.assign(vi.fn(), {
+        deliverWithReceipt: vi.fn().mockResolvedValue({ visibleReplySent: true }),
+      }),
+    ],
+    ["a callback without a receipt", vi.fn()],
+  ])("keeps the answer of %s when another collected source fails", async (_name, last) => {
     const q = createQueueCase();
     for (const [prompt, deliver] of [
       ["first", vi.fn().mockRejectedValue(new Error("first source is gone"))],
-      [
-        "last",
-        Object.assign(vi.fn(), {
-          deliverWithReceipt: vi.fn().mockResolvedValue({ visibleReplySent: true }),
-        }),
-      ],
+      ["last", last],
     ] as const) {
       q.add({
         ...createRun({ prompt, originatingChannel: "webchat" }),

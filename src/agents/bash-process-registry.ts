@@ -432,12 +432,16 @@ export function waitForExecYieldWake(
   const wake = createDeferredCore<boolean>();
   // A yield also arms commands that earlier turns left running. A waiting request takes
   // only its own command's answer, unless its turn started none and joined another's.
+  const armed = Array.from(sessions.keys());
   const own = sourceReply
-    ? Array.from(sessions.keys()).filter((session) =>
+    ? armed.filter((session) =>
         matchesExecRequestTurn({ runId: session.startedByRunId }, { runId }),
       )
     : [];
-  const waiting = own.length ? own : Array.from(sessions.keys());
+  const candidates = own.length ? own : armed;
+  // A service need not exit, so it must not hold a request that another command can answer.
+  const ending = sourceReply ? candidates.filter((session) => !session.independentService) : [];
+  const waiting = ending.length ? ending : candidates;
   let pending = waiting.length;
   if (sourceReply) {
     sourceReply.awaitsOtherCommands = () => pending > 1;
