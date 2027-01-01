@@ -18,7 +18,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const SENDER = "agent:main:dashboard:sender";
 const RECEIVER = "agent:main:dashboard:receiver";
-const TEXT = "Please add the new setting.";
+const TEXT = "Please add the new setting. /think high";
 const BUSY = "agent:main:dashboard:busy";
 const COORDINATOR = "agent:main:dashboard:coordinator";
 const WAITING = ["Please check the login page.", "Please skip the old page."] as const;

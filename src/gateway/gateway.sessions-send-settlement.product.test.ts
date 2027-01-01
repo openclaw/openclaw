@@ -12,6 +12,7 @@ import {
 import * as inProcessGateway from "../agents/tools/in-process-gateway.js";
 import * as sendTool from "../agents/tools/sessions-send-tool.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
+import * as inputSource from "../config/sessions/session-pending-input-source.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as userTurn from "./agent-turn/agent-run-user-turn.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
@@ -31,6 +32,7 @@ type Scenario =
   | "slow-12s"
   | "slow-35s"
   | "answer-lost"
+  | "answer-and-lookup-lost"
   | "restart"
   | "run-fails"
   | "call-id-reused"
@@ -44,6 +46,7 @@ it.for<Scenario>([
   "slow-12s",
   "slow-35s",
   "answer-lost",
+  "answer-and-lookup-lost",
   "restart",
   "run-fails",
   "call-id-reused",
@@ -165,13 +168,29 @@ it.for<Scenario>([
           return prepared;
         });
       const bind = inProcessGateway.bindAgentToolGatewayRequest;
+      const lookupFails = scenario === "answer-and-lookup-lost";
       let lost = false;
+      let failLookup = false;
+      const readInput = inputSource.readSessionSubmittedInput;
+      using lookup = vi
+        .spyOn(inputSource, "readSessionSubmittedInput")
+        .mockImplementation((...args) => {
+          if (failLookup && args[2]?.includeSource) {
+            failLookup = false;
+            throw new Error("database is locked");
+          }
+          return readInput(...args);
+        });
       using binding = vi
         .spyOn(inProcessGateway, "bindAgentToolGatewayRequest")
         .mockImplementation((...args) => {
           const call = bind(...args);
           return async <T>(request: Parameters<typeof call>[0]): Promise<T> => {
-            if (scenario !== "answer-lost" || request.method !== "agent" || lost) {
+            if (
+              !(scenario === "answer-lost" || lookupFails) ||
+              request.method !== "agent" ||
+              lost
+            ) {
               return await call<T>(request);
             }
             lost = true;
@@ -183,6 +202,7 @@ it.for<Scenario>([
             });
             await Promise.race([accepted.promise, running]);
             running.catch(() => {});
+            failLookup = lookupFails;
             throw createGatewayCloseTransportError({
               code: 1006,
               reason: "answer lost",
@@ -375,6 +395,10 @@ it.for<Scenario>([
             expect(tools).toHaveBeenCalled();
           }
           await settled("live");
+          if (lookupFails) {
+            expect(lookup).toHaveBeenCalled();
+            expect({ lost, failLookup }).toEqual({ lost: true, failLookup: false });
+          }
           if (yields) {
             await new Promise((resolve) => {
               setTimeout(resolve, 30_000);

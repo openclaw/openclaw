@@ -33,6 +33,7 @@ type Case = {
   earlierResult?: true;
   reset?: true;
   laterMessages?: number;
+  laterBytes?: number;
   state: "sent" | "queued" | "failed" | undefined;
 };
 
@@ -56,6 +57,13 @@ const cases: Case[] = [
     name: "arrived under an older run ID, many messages ago",
     arrived: { runId: "random-run", waiting: false },
     laterMessages: 50,
+    state: undefined,
+  },
+  {
+    name: "arrived under an older run ID, before large messages",
+    arrived: { runId: "random-run", waiting: false },
+    laterMessages: 40,
+    laterBytes: 400_000,
     state: undefined,
   },
   { name: "never arrived, long receiving chat", laterMessages: 20, state: "failed" },
@@ -134,7 +142,11 @@ it.each(cases)("settles an interrupted send only from proof: $name", async (test
       }
     }
     for (let index = 0; index < (testCase.laterMessages ?? 0); index += 1) {
-      await append(receiver, { role: "user", content: `later ${index}`, timestamp: 2 });
+      await append(receiver, {
+        role: "user",
+        content: `later ${index}`.padEnd(testCase.laterBytes ?? 0, "."),
+        timestamp: 2,
+      });
     }
     if (testCase.reset) {
       replaceSessionEntrySync(receiver, {
