@@ -173,6 +173,21 @@ it("follows selector assignments in setup, but not siblings or teardown", () => 
   expect(check(1)).toContain("setup-model-profile.test.ts: 1 > 0");
 });
 
+it("tracks the asserted fixture property rather than unrelated setup writes", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/fixture-model-profile.test.ts";
+  const fixture = `import { select } from './model-profile-selection.js';
+    const fixture = { inner: {} };
+    it('checks the assigned result', () => {
+      const profile = parseYaml(input);
+      expect(fixture.inner.selection.level).toBe(profile.spec.level);
+    });`;
+  write(file, `${fixture}\nbeforeEach(() => { fixture.inner['selection'] = select(); });`);
+  check(0);
+  write(file, `${fixture}\nbeforeEach(() => { fixture.other = select(); });`);
+  expect(check(1)).toContain("fixture-model-profile.test.ts: 1 > 0");
+});
+
 it("does not credit a fixture passed through an imported copy helper", () => {
   const { write, check } = repo();
   write(
@@ -523,10 +538,6 @@ it("moves existing mirror debt only with a verified rename in the same directory
 });
 
 it("runs the profile guard once in changed, hosted central and full lint plans", () => {
-  const mainPushChecks = fs.readFileSync("scripts/ci-main-push-checks.sh", "utf8");
-  expect(mainPushChecks).toContain(
-    'node scripts/check-model-profiles-lint.mts "${ratchet_base_args[@]}"',
-  );
   const changed = detectChangedLanes([family]);
   const scopeOnly = detectChangedLanes(["scripts/lib/model-profile-scope.mjs"]);
   const full = detectChangedLanes([family, "package.json"]);

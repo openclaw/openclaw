@@ -1835,6 +1835,12 @@ jobs:
           PROTOCOL_SINCE_BASE_SHA: *diff_base
         run: source scripts/ci-main-push-checks.sh ratchets
 
+      - name: Check main push model profile debt
+        if: ${{ !cancelled() && steps.guard_setup.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.OPENCLAW_CI_ON_PUSH != 'true' }}
+        env:
+          BASE_SHA: *diff_base
+        run: node scripts/check-model-profiles-lint.mts --base "$BASE_SHA" --no-merge-base
+
       - name: Setup pinned Bun for main push regressions
         id: push_test_bun
         if: ${{ !cancelled() && steps.guard_setup.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -3364,6 +3370,10 @@ jobs:
             run_check plugin-inventory pnpm plugins:inventory:check
           fi
           finish_checks
+
+      - name: Check model profile debt
+        if: ${{ (github.event_name != 'pull_request' || needs.preflight.outputs.run_node != 'false') && (github.event_name != 'workflow_dispatch' || hashFiles('scripts/check-model-profiles-lint.mts') != '') }}
+        run: node scripts/check-model-profiles-lint.mts --base "${RATCHET_BASE_REF:-refs/remotes/origin/ci-ratchet-base}" --no-merge-base
 
   checks-fast-core:
     permissions:

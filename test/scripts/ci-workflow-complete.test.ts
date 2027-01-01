@@ -404,6 +404,28 @@ describe("CI check failure collection", () => {
     expect(result.stdout).toContain("CHECK plugins:inventory:check");
     expect(result.stdout.match(/^CHECK /gm)).toHaveLength(9);
   });
+  it.each([
+    ["security-fast", "Check main push model profile debt", "push-base"],
+    ["checks-baseline-ratchets", "Check model profile debt", "prepared-base"],
+  ])("forwards the exact base and fails on profile debt in %s", (job, step, base) => {
+    const script = "scripts/check-model-profiles-lint.mts";
+    const result = runChecks(job, step, {
+      BASE_SHA: "push-base",
+      RATCHET_BASE_REF: "prepared-base",
+      FAIL_SCRIPT: script,
+    });
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout.trim()).toBe(`CHECK node ${script} --base ${base} --no-merge-base`);
+  });
+  it("uses the preflight ratchet ref when no release-gate override is set", () => {
+    const result = runChecks("checks-baseline-ratchets", "Check model profile debt", {
+      RATCHET_BASE_REF: "",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe(
+      "CHECK node scripts/check-model-profiles-lint.mts --base refs/remotes/origin/ci-ratchet-base --no-merge-base",
+    );
+  });
   it("preserves the combined baseline runner's failure", () => {
     const result = runChecks("checks-baseline-ratchets", "Run baseline ratchets", {
       RATCHET_BASE_REF: "base",

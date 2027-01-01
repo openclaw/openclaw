@@ -9,6 +9,7 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { intersectProfileScopes } from "./lib/model-profile-scope.mjs";
 import {
   compareRatchetCounts,
+  listRatchetRenames,
   loadRatchetReference,
   loadRatchetSnapshot,
   loadRatchetSources,
@@ -97,7 +98,9 @@ function mirrorTests(file: string, source: string) {
   const ast = parse(source, { sourceType: "module", plugins: ["typescript"] });
   const parsesProfile = (name: string, call: Node) =>
     /^(?:\w+\.)?(?:parse\w*Yaml\w*|yaml\.parse)$/iu.test(name) ||
-    (/readFile/u.test(name) && /\.ya?ml/u.test(text(call))) ||
+    (/readFile/u.test(name) &&
+      /model-profiles?\b/iu.test(text(call)) &&
+      /\.ya?ml/u.test(text(call))) ||
     (name === "parse" && /from ["']yaml["']/u.test(source));
   function originOf(value: Node, scope: Scope) {
     let origin = value;
@@ -139,9 +142,25 @@ function mirrorTests(file: string, source: string) {
     }
     return origin;
   }
-  type Write = { owner: Node; position: number; scope: Scope; value?: Node };
+  function memberPath(value: Node) {
+    let node = value;
+    const keys: string[] = [];
+    while (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") {
+      const key = node.property;
+      if (!node.computed && key.type === "Identifier") {
+        keys.unshift(key.name);
+      } else if (key.type === "StringLiteral" || key.type === "NumericLiteral") {
+        keys.unshift(String(key.value));
+      } else {
+        return undefined;
+      }
+      node = node.object;
+    }
+    return JSON.stringify(keys);
+  }
+  type Write = { owner: Node; position: number; scope: Scope; value?: Node; member?: string };
   const writes = new Map<Node, Write[]>();
-  function recordWrite(origin: Node, scope: Scope, node: Node, value?: Node) {
+  function recordWrite(origin: Node, scope: Scope, node: Node, value?: Node, member?: string) {
     const fn = scope.getFunctionParent()?.path;
     const registration = fn?.parentPath;
     const setup =
@@ -154,6 +173,7 @@ function mirrorTests(file: string, source: string) {
       position: setup ? -1 : (node.start ?? 0),
       scope,
       value,
+      member,
     });
     writes.set(origin, entries);
   }
@@ -183,7 +203,13 @@ function mirrorTests(file: string, source: string) {
     },
     AssignmentExpression({ node, scope }) {
       if (node.left.type === "MemberExpression") {
-        recordWrite(originOf(node.left.object, scope), scope, node);
+        recordWrite(
+          originOf(node.left.object, scope),
+          scope,
+          node,
+          node.right,
+          memberPath(node.left),
+        );
       } else if (node.left.type === "Identifier" && node.operator === "=") {
         const binding = scope.getBinding(node.left.name);
         if (binding) {
@@ -223,7 +249,17 @@ function mirrorTests(file: string, source: string) {
       if (found) {
         return;
       }
-      if (part.type === "CallExpression") {
+      if (part.type === "MemberExpression" || part.type === "OptionalMemberExpression") {
+        const member = memberPath(part);
+        const assignment =
+          member &&
+          visibleWrites(originOf(part.object, scope), assertion)?.findLast(
+            (write) => write.member === member,
+          );
+        if (assignment && assignment.value) {
+          found = usesProfile(assignment.value, assignment.scope, mode, assertion, seen);
+        }
+      } else if (part.type === "CallExpression") {
         const callee = part.callee;
         if (parsesProfile(text(callee), part)) {
           found = mode === "input";
@@ -334,7 +370,7 @@ function mirrorTests(file: string, source: string) {
           const profileField = /\.(?:spec|metadata|appliesTo)\b/u.test(text(actual));
           const supplied = visibleWrites(origin, assertion)?.length;
           if (supplied || exposed.has(origin) || (!parsed && !isLiteralData(origin))) {
-            observesResult ||= usesProfile(origin, scope, "result", assertion);
+            observesResult ||= usesProfile(actual, scope, "result", assertion);
           } else if (parsed || profileField) {
             readsYaml = true;
           } else if (matcher?.type === "CallExpression") {
@@ -531,34 +567,6 @@ function readCounts(root: string, staged: boolean, ref?: string) {
   );
 }
 
-function* exactProfileRenames(root: string, ref: string, staged: boolean) {
-  const renameTokens = execFileSync(
-    "git",
-    [
-      "diff",
-      "--name-status",
-      "-z",
-      "--diff-filter=R",
-      "--find-renames=100%",
-      ...(staged ? ["--cached"] : []),
-      ref,
-      "--",
-      ...inputs,
-    ],
-    { cwd: root, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 },
-  ).split("\0");
-  for (let i = 0; i < renameTokens.length - 1; i += 3) {
-    const from = renameTokens[i + 1];
-    const to = renameTokens[i + 2];
-    if (renameTokens[i] !== "R100" || !from || !to) {
-      throw new Error("Expected an exact Git rename for profile debt transfer");
-    }
-    if (path.posix.dirname(from) === path.posix.dirname(to)) {
-      yield { from, to };
-    }
-  }
-}
-
 function findings(title: string, deltas: RatchetCountDelta[]) {
   return Object.entries(fixes).map(([rule, fix]) => ({
     title: `${title} [${rule}] ${fix}`,
@@ -596,7 +604,10 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
         ? reference
         : loadRatchetSnapshot(root, baselinePath, args.staged, parseBaseline);
     if (ref && reference) {
-      for (const { from, to } of exactProfileRenames(root, ref, args.staged)) {
+      for (const { from, to } of listRatchetRenames(root, ref, args.staged, inputs, "exact")) {
+        if (path.posix.dirname(from) !== path.posix.dirname(to)) {
+          continue;
+        }
         for (const rule of Object.keys(fixes)) {
           if (rule === "profile-leaf-count-ratchet") {
             continue;
