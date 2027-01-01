@@ -112,7 +112,7 @@ describe("applyEditsToNormalizedContent", () => {
 
     expectText(
       message,
-      ["Closest matching lines", "near line 1", "prefix", "read"],
+      ["Closest matching lines", "near line 1", "prefix", `found:    "${"x".repeat(119)}"`],
       ["\\ud83d", "100% match", "this line matches"],
     );
   });
@@ -123,7 +123,7 @@ describe("applyEditsToNormalizedContent", () => {
 
     expectText(
       message,
-      ["prefix", "indentation differs", "offset=2", "limit=1"],
+      ["prefix", "indentation differs", "near line 2", `found:    " ${prefix}"`],
       ["100% match", "this line matches"],
     );
   });
@@ -131,7 +131,11 @@ describe("applyEditsToNormalizedContent", () => {
   it("does not infer a difference beyond the scan boundary", () => {
     const message = getMismatchMessage(`${"a".repeat(131068)}\nfoo bar\n`, "foo \nx");
 
-    expectText(message, ["matching prefix", "offset=2"], ["first difference", "100% match"]);
+    expectText(
+      message,
+      ["matching prefix", "near line 2", 'found:    "foo"'],
+      ["first difference", "100% match"],
+    );
   });
 
   it("includes candidate hints for multi-edit failures", () => {

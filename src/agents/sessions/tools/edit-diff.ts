@@ -349,6 +349,7 @@ function describeIndentationDifference(expected: string, found: string): string 
   if (expected.match(/^[ \t]*/)?.[0] !== found.match(/^[ \t]*/)?.[0]) {
     return `indentation differs (expected ${describeIndentation(expected)}, found ${describeIndentation(found)})`;
   }
+  return undefined;
 }
 
 function describeCandidateDifference(expected: string, found: string): string {
@@ -369,7 +370,12 @@ function describeCandidateDifference(expected: string, found: string): string {
     : `first difference at column ${differenceIndex + 1}`;
 }
 
-export function getCandidateHint(content: string, oldText: string, firstLineNumber = 1): string {
+export function getCandidateHint(
+  content: string,
+  oldText: string,
+  firstLineNumber = 1,
+  sourceKind: "file" | "staged" = "file",
+): string {
   const { line: expected, truncated: expectedTruncated } = getBoundedLines(
     oldText,
     32,
@@ -405,15 +411,21 @@ export function getCandidateHint(content: string, oldText: string, firstLineNumb
     "\nClosest matching lines:\n" +
     candidates
       .map((candidate) => {
+        const location = `near line ${candidate.lineNumber}${sourceKind === "staged" ? " in staged text" : ""}`;
+        const foundDisplay = JSON.stringify(candidate.line);
         if (candidate.score === 1 && (expectedTruncated || candidate.truncated)) {
           const indentation = describeIndentationDifference(expected, candidate.line);
           const comparison =
             expected === candidate.line
               ? "matching prefix only"
               : `matching prefix only after trimming${indentation ? `; ${indentation}` : ""}`;
-          return `  near line ${candidate.lineNumber}: ${comparison}. Use read with offset=${candidate.lineNumber} and limit=1 to check the full line.`;
+          return [
+            `  ${location} (${comparison}):`,
+            `    expected: ${expectedDisplay}`,
+            `    found:    ${foundDisplay}`,
+            "    hint: Preview truncated. Check the full line.",
+          ].join("\n");
         }
-        const foundDisplay = JSON.stringify(candidate.line);
         const differenceIndex = firstDifferenceIndex(expectedDisplay, foundDisplay);
         const markerIndex =
           differenceIndex === -1
@@ -424,7 +436,7 @@ export function getCandidateHint(content: string, oldText: string, firstLineNumb
           Math.min(12, Math.max(expectedDisplay.length, foundDisplay.length) - markerIndex),
         );
         return [
-          `  near line ${candidate.lineNumber} (${Math.round(candidate.score * 100)}% match):`,
+          `  ${location} (${Math.round(candidate.score * 100)}% match):`,
           `    expected: ${expectedDisplay}`,
           `    found:    ${foundDisplay}`,
           `              ${" ".repeat(markerIndex)}${"^".repeat(markerWidth)}`,
