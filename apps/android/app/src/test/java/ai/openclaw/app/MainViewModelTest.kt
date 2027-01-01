@@ -8,6 +8,7 @@ import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayRequestRejected
+import ai.openclaw.app.ui.chat.ChatAttachmentSource
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
 import ai.openclaw.app.ui.chat.PendingAttachment
 import android.content.Context
@@ -491,10 +492,12 @@ class MainViewModelTest {
           candidates = listOf(PendingAttachment("late", "late.txt", "text/plain", "YQ==")),
         ),
       )
-      viewModel.importChatComposerAttachments(owner, authorizationId, mainSessionKey = "main", uris = listOf(Uri.EMPTY)) {
-        imageLoaderCalled = true
-        PendingAttachment("late-image", "late.jpg", "image/jpeg", "YQ==")
-      }
+      val source =
+        ChatAttachmentSource {
+          imageLoaderCalled = true
+          PendingAttachment("late-image", "late.jpg", "image/jpeg", "YQ==")
+        }
+      assertNull(viewModel.importChatComposerAttachments(owner, authorizationId, mainSessionKey = "main", sources = listOf(source)))
       assertFalse(imageLoaderCalled)
       assertNull(viewModel.chatComposerState.attachments.value[owner])
     }

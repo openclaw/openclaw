@@ -32,7 +32,7 @@ function expectSelected(context: ApplicationContext, id: string | undefined) {
 
 async function fixture(
   options: {
-    verification?: Promise<{ ok: boolean; error?: string }>;
+    verification?: Promise<{ ok: boolean; error?: string; accountProblem?: boolean }>;
     onboardingError?: string;
   } = {},
 ) {
@@ -69,7 +69,10 @@ async function fixture(
       creationStarted.resolve();
       const verification = await options.verification;
       if (verification && !verification.ok) {
-        throw agentCreationRejection(verification.error ?? "Inference unavailable");
+        throw agentCreationRejection(
+          verification.error ?? "Inference unavailable",
+          verification.accountProblem ? { accountProblem: true } : undefined,
+        );
       }
       if (
         !params ||
@@ -247,6 +250,20 @@ describe("application agent creation", () => {
     );
     expect(sidebar.querySelector('[data-value="scope:all"]')?.textContent).toContain("Show all");
     expect(resumed.navigation.snapshot.pinnedAgentIds).toEqual([]);
+  });
+
+  it.each([
+    [
+      true,
+      "Couldn’t create an agent. Check your account in Models and try again. Inference failed",
+    ],
+    [false, "Couldn’t create an agent. Try again. Inference failed"],
+  ])("mentions the account only for an account problem: %s", async (accountProblem, text) => {
+    const { context, toast } = await fixture({
+      verification: Promise.resolve({ ok: false, error: "Inference failed", accountProblem }),
+    });
+    await createApplicationAgent(context);
+    await vi.waitFor(() => expect(toast.textContent?.replace(/\s+/gu, " ")).toContain(text));
   });
 
   it("explains failed inference and restores the prior chat without persisting an agent", async () => {

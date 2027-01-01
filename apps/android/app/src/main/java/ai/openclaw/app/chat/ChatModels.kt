@@ -65,8 +65,6 @@ data class ChatMessage(
   val phase: String? = null,
   val isError: Boolean = false,
   val interrupted: Boolean = false,
-  /** Derived from current history; not retained by the offline transcript cache. */
-  val sourceTools: List<ChatSourceTool> = emptyList(),
   @kotlinx.serialization.Transient val activity: List<ChatAgentActivity>? = null,
   @kotlinx.serialization.Transient val displayPosition: ChatHistoryPosition? = null,
   /** Canonical content for cache writes and connection retirement. */

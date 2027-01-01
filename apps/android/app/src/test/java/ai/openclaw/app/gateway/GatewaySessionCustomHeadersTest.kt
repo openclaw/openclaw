@@ -52,6 +52,7 @@ import org.bouncycastle.asn1.x509.V3TBSCertificateGenerator
 import org.bouncycastle.asn1.x509.Validity
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -128,12 +129,12 @@ class GatewaySessionCustomHeadersTest {
   @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
   fun browserLoginRequiresPlatformTrustAndHostnameEvenWhenThePinMatches() =
     runBlocking {
-      val trusted = sourceFaviconTls()
+      val trusted = selfSignedGatewayTls()
       for (scenario in listOf("untrusted", "wrong-host", "wrong-pin", "trusted")) {
         val served =
           when (scenario) {
-            "untrusted" -> sourceFaviconTls()
-            "wrong-host" -> sourceFaviconTls("127.0.0.2")
+            "untrusted" -> selfSignedGatewayTls()
+            "wrong-host" -> selfSignedGatewayTls("127.0.0.2")
             else -> trusted
           }
         FixtureGatewayTls.defaultTrust = if (scenario == "wrong-host") served.third else trusted.third
@@ -194,9 +195,9 @@ class GatewaySessionCustomHeadersTest {
   @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
   fun basicProxyKeepsGatewayAuthSeparateAndEnforcesTlsAndRedirectBoundaries() =
     runBlocking {
-      val trusted = sourceFaviconTls()
-      val wrongHost = sourceFaviconTls("127.0.0.2")
-      val untrusted = sourceFaviconTls()
+      val trusted = selfSignedGatewayTls()
+      val wrongHost = selfSignedGatewayTls("127.0.0.2")
+      val untrusted = selfSignedGatewayTls()
       val foreign = MockWebServer().apply { start() }
       try {
         for ((scenario, expected) in listOf(
@@ -263,17 +264,17 @@ class GatewaySessionCustomHeadersTest {
               val auth = params.getValue("auth").jsonObject
               assertEquals("gateway-token", auth.getValue("token").jsonPrimitive.content)
               assertEquals("node", params.getValue("role").jsonPrimitive.content)
-              val config = requireNotNull(resolveGatewaySourcePreviewConfig(JsonObject(emptyMap()), server.url("/").toString(), 1))
+              val basePath = requireNotNull(resolveGatewayMediaBasePath(JsonObject(emptyMap()), server.url("/").toString()))
               val image = byteArrayOf(1, 2, 3, 4)
               server.dispatcher =
                 QueueDispatcher().apply {
                   enqueueResponse(MockResponse().setResponseCode(401))
                   enqueueResponse(MockResponse().setHeader("Content-Type", "image/png").setBody(Buffer().write(image)))
                 }
-              assertNull(session.loadSourceFavicon(endpoint.stableId, config, "example.com") { it() })
+              assertNull(session.loadInboundImage(endpoint.stableId, basePath, "main", null, "media://inbound/rejected.png"))
               assertEquals("Basic YWxpY2U6c2VjcmV0", server.takeRequest().getHeader("Authorization"))
               assertEquals("A rejected image must not retry with Gateway Bearer", 2, server.requestCount)
-              assertArrayEquals(image, session.loadSourceFavicon(endpoint.stableId, config, "allowed.example") { it() }?.bytes)
+              assertArrayEquals(image, session.loadInboundImage(endpoint.stableId, basePath, "main", null, "media://inbound/allowed.png")?.bytes)
               assertEquals("Basic YWxpY2U6c2VjcmV0", server.takeRequest().getHeader("Authorization"))
               assertEquals(3, server.requestCount)
             }
@@ -294,7 +295,7 @@ class GatewaySessionCustomHeadersTest {
   @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
   fun basicProxyGatewayUnavailableKeepsAutomaticReconnect() =
     runBlocking {
-      val tls = sourceFaviconTls()
+      val tls = selfSignedGatewayTls()
       FixtureGatewayTls.defaultTrust = tls.third
       val server = startCapturingGatewayServer(tls = tls.first) {}
       val gateway = server.dispatcher
@@ -330,13 +331,13 @@ class GatewaySessionCustomHeadersTest {
     }
 
   @Test
-  fun sourceFaviconsUseReadAuthContextPathBoundsAndCurrentConnection() =
+  fun inboundPhotosUseReadAuthContextPathAndCurrentConnection() =
     runBlocking {
-      assertSourceFavicons(contextPath = "/socket", basePath = "/ui")
+      assertInboundPhotos(contextPath = "/socket", basePath = "/ui")
     }
 
   @Test
-  fun sourceFaviconsPreserveNativeProxyMountsWithoutDuplicatingExplicitUiPaths() =
+  fun inboundPhotosPreserveNativeProxyMountsWithoutDuplicatingExplicitUiPaths() =
     runBlocking {
       for ((contextPath, basePath, encodedPath) in listOf(
         Triple("/openclaw", "", "/openclaw"),
@@ -346,44 +347,44 @@ class GatewaySessionCustomHeadersTest {
         Triple("/socket", "/知识", "/%E7%9F%A5%E8%AF%86"),
         Triple("/socket", "/team%20space", "/team%20space"),
       )) {
-        assertSourceFavicons(contextPath, basePath, expectedBasePath = encodedPath)
+        assertInboundPhotos(contextPath, basePath, expectedBasePath = encodedPath)
       }
     }
 
   @Test
-  fun sourceFaviconsPreserveTlsProxyAuthorizationAndCanFallBackToGatewayCredentials() =
+  fun inboundPhotosPreserveTlsProxyAuthorizationAndCanFallBackToGatewayCredentials() =
     runBlocking {
       for (proxyAcceptsRead in listOf(true, false)) {
-        assertSourceFavicons(contextPath = "/socket", basePath = "/ui", proxyAcceptsRead = proxyAcceptsRead)
+        assertInboundPhotos(contextPath = "/socket", basePath = "/ui", proxyAcceptsRead = proxyAcceptsRead)
       }
     }
 
   @Test
-  fun sourceFaviconsUseSeparateGatewayCredentialsWhenTheAcceptedHelloAdvertisesThem() =
-    runBlocking {
-      assertSourceFavicons(contextPath = "/socket", basePath = "/ui", proxyAcceptsRead = false, dualAuth = true)
-    }
+  fun embedPlaybackNeedsAPolicyTheOperatorCanSee() {
+    fun config(mode: String?) = Json.parseToJsonElement(if (mode == null) "{}" else """{"gateway":{"controlUi":{"embedSandbox":"$mode"}}}""").jsonObject
 
-  @Test
-  fun sourceFaviconsRecoverAfterTransientHttpFailureWithoutReconnecting() {
-    runBlocking {
-      assertSourceFavicons(contextPath = "/socket", basePath = "/ui", recoverFailedFavicon = true)
-    }
+    assertTrue(resolveGatewayAllowsEmbedScripts(config(null), adminView = true))
+    assertFalse(resolveGatewayAllowsEmbedScripts(config("strict"), adminView = true))
+    assertFalse(resolveGatewayAllowsEmbedScripts(config(null), adminView = false))
   }
 
-  private suspend fun assertSourceFavicons(
+  @Test
+  fun inboundPhotosUseSeparateGatewayCredentialsWhenTheAcceptedHelloAdvertisesThem() =
+    runBlocking {
+      assertInboundPhotos(contextPath = "/socket", basePath = "/ui", proxyAcceptsRead = false, dualAuth = true)
+    }
+
+  private suspend fun assertInboundPhotos(
     contextPath: String,
     basePath: String,
     proxyAcceptsRead: Boolean? = null,
     expectedBasePath: String = basePath.ifEmpty { contextPath },
-    recoverFailedFavicon: Boolean = false,
     dualAuth: Boolean = false,
   ) = coroutineScope {
     val connected = CompletableDeferred<Unit>()
     val slowStarted = CompletableDeferred<Unit>()
     val releaseSlow = java.util.concurrent.CountDownLatch(1)
-    val iconRequests = ConcurrentLinkedQueue<RecordedRequest>()
-    val failFirstRecoveryRequest = AtomicBoolean(true)
+    val photoRequests = ConcurrentLinkedQueue<RecordedRequest>()
     val imageBytes = byteArrayOf(1, 2, 3, 4)
     val tls = if (proxyAcceptsRead != null) gatewayTlsTestFixture() else null
     val proxyAuthorization = "Basic c3ludGhldGljOnByb3h5"
@@ -427,30 +428,25 @@ class GatewaySessionCustomHeadersTest {
                   },
                 )
               }
-              iconRequests.add(request)
-              if (request.path?.startsWith("$expectedBasePath/__openclaw__/link-favicon/") != true) return MockResponse().setResponseCode(404)
+              photoRequests.add(request)
+              if (request.requestUrl?.encodedPath != "$expectedBasePath/__openclaw__/assistant-media") return MockResponse().setResponseCode(404)
               val authorization = request.getHeader("Authorization")
               if (dualAuth && (authorization != proxyAuthorization || request.getHeader("X-OpenClaw-Gateway-Authorization") != "Bearer shared-token")) return MockResponse().setResponseCode(401)
               if (proxyAcceptsRead == true && authorization != proxyAuthorization) return MockResponse().setResponseCode(401)
               if (!dualAuth && proxyAcceptsRead != true && authorization != "Bearer shared-token") return MockResponse().setResponseCode(401)
-              if (request.path?.endsWith("recover.example") == true && failFirstRecoveryRequest.getAndSet(false)) {
-                return MockResponse().setResponseCode(503)
-              }
-              return when {
-                request.path?.endsWith("redirect.example") == true -> {
+              return when (request.requestUrl?.queryParameter("source")) {
+                "media://inbound/redirect.png" -> {
                   MockResponse().setResponseCode(302).setHeader("Location", trap.url("/must-not-load"))
                 }
 
-                request.path?.endsWith("large.example") == true -> {
-                  MockResponse().setHeader("Content-Type", "image/png").setChunkedBody(Buffer().write(ByteArray(65_537)), 4_096)
+                "media://inbound/slow.png" -> {
+                  slowStarted.complete(Unit)
+                  releaseSlow.await(8, java.util.concurrent.TimeUnit.SECONDS)
+                  MockResponse().setHeader("Content-Type", "image/png").setBody(Buffer().write(imageBytes))
                 }
 
                 else -> {
-                  if (request.path?.endsWith("slow.example") == true) {
-                    slowStarted.complete(Unit)
-                    releaseSlow.await(8, java.util.concurrent.TimeUnit.SECONDS)
-                  }
-                  MockResponse().setHeader("Content-Type", "image/x-icon").setBody(Buffer().write(imageBytes))
+                  MockResponse().setHeader("Content-Type", "image/png").setBody(Buffer().write(imageBytes))
                 }
               }
             }
@@ -468,16 +464,15 @@ class GatewaySessionCustomHeadersTest {
         onDisconnected = {},
         onEvent = { _, _ -> },
         customHeadersProvider = {
-          check(tls != null) { "Cleartext favicon reads must not access proxy credentials" }
-          mapOf("authorization" to proxyAuthorization, "X-Proxy-Route" to "source-proof")
+          check(tls != null) { "Cleartext photo reads must not access proxy credentials" }
+          mapOf("authorization" to proxyAuthorization, "X-Proxy-Route" to "photo-proof")
         },
       )
-    val config =
-      resolveGatewaySourcePreviewConfig(
-        Json.parseToJsonElement("""{"gateway":{"controlUi":{"basePath":"$basePath","automaticallyFetchFavicons":true}}}""").jsonObject,
+    val mediaBasePath =
+      resolveGatewayMediaBasePath(
+        Json.parseToJsonElement("""{"gateway":{"controlUi":{"basePath":"$basePath"}}}""").jsonObject,
         server.url(contextPath).toString(),
-        1L,
-      )!!
+      )
     try {
       session.connect(
         endpoint = endpoint,
@@ -492,42 +487,25 @@ class GatewaySessionCustomHeadersTest {
             caps = emptyList(),
             commands = emptyList(),
             permissions = emptyMap(),
-            client = GatewayClientInfo("openclaw-android-test", "Android Test", "1.0.0-test", "android", "ui", "source-test", "android", "test"),
+            client = GatewayClientInfo("openclaw-android-test", "Android Test", "1.0.0-test", "android", "ui", "photo-test", "android", "test"),
           ),
       )
       withTimeout(TEST_TIMEOUT_MS) { connected.await() }
 
-      suspend fun load(
-        host: String,
-        current: GatewaySourcePreviewConfig = config,
-      ) = session.loadSourceFavicon(endpoint.stableId, current, host) { it() }
-      assertNull(load("disabled.example", config.copy(automaticallyFetchFavicons = false)))
-      assertTrue(iconRequests.isEmpty())
-      assertArrayEquals(imageBytes, load("example.com")?.bytes)
-      assertEquals(expectedAuthorization, iconRequests.map { it.getHeader("Authorization") })
-      if (dualAuth) assertEquals(listOf("Bearer issued-device-token", "Bearer shared-token"), iconRequests.map { it.getHeader("X-OpenClaw-Gateway-Authorization") })
-      assertTrue(iconRequests.all { it.path == "$expectedBasePath/__openclaw__/link-favicon/example.com" })
-      if (tls != null) assertTrue(iconRequests.all { it.getHeader("X-Proxy-Route") == "source-proof" })
-      assertArrayEquals(imageBytes, load("example.com")?.bytes)
-      assertEquals(expectedAuthorization.size, iconRequests.size)
-      if (recoverFailedFavicon) {
-        assertNull(load("recover.example"))
-        val recovered = load("recover.example")
-        assertArrayEquals("A transient HTTP failure must not poison the connection cache", imageBytes, recovered?.bytes)
-        val requestsAfterRecovery = iconRequests.size
-        val cached = load("recover.example")
-        assertArrayEquals(imageBytes, cached?.bytes)
-        assertEquals(requestsAfterRecovery, iconRequests.size)
-      }
-      assertNull(load("redirect.example"))
+      suspend fun load(name: String) = session.loadInboundImage(endpoint.stableId, mediaBasePath, "main", null, "media://inbound/$name")
+      assertArrayEquals(imageBytes, load("photo.png")?.bytes)
+      assertEquals(expectedAuthorization, photoRequests.map { it.getHeader("Authorization") })
+      if (dualAuth) assertEquals(listOf("Bearer issued-device-token", "Bearer shared-token"), photoRequests.map { it.getHeader("X-OpenClaw-Gateway-Authorization") })
+      assertTrue(photoRequests.all { it.requestUrl?.encodedPath == "$expectedBasePath/__openclaw__/assistant-media" })
+      if (tls != null) assertTrue(photoRequests.all { it.getHeader("X-Proxy-Route") == "photo-proof" })
+      assertNull(load("redirect.png"))
       assertEquals(0, trap.requestCount)
-      assertNull(load("large.example"))
-      val stale = async { load("slow.example") }
+      val stale = async { load("slow.png") }
       withTimeout(TEST_TIMEOUT_MS) { slowStarted.await() }
       session.disconnect()
       releaseSlow.countDown()
       assertNull(withTimeout(TEST_TIMEOUT_MS) { stale.await() })
-      assertNull(load("example.com"))
+      assertNull(load("photo.png"))
     } finally {
       releaseSlow.countDown()
       session.disconnect()
@@ -1179,10 +1157,10 @@ class GatewaySessionCustomHeadersTest {
       }
     }
 
-  private fun sourceFaviconTls(sanIp: String = "127.0.0.1"): Triple<SSLSocketFactory, String, X509TrustManager> {
+  private fun selfSignedGatewayTls(sanIp: String = "127.0.0.1"): Triple<SSLSocketFactory, String, X509TrustManager> {
     val keyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
     val algorithm = AlgorithmIdentifier(PKCSObjectIdentifiers.sha256WithRSAEncryption, DERNull.INSTANCE)
-    val subject = X500Name("CN=source-favicon-test")
+    val subject = X500Name("CN=gateway-test")
     val now = System.currentTimeMillis()
     val tbs =
       V3TBSCertificateGenerator()
@@ -1797,7 +1775,7 @@ class GatewaySessionCustomHeadersTest {
   @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
   fun pinMismatchNamesTheSetupCodeOnlyForSetupCodePins() =
     runBlocking {
-      val served = sourceFaviconTls()
+      val served = selfSignedGatewayTls()
       FixtureGatewayTls.defaultTrust = served.third
       for (fromSetupCode in listOf(true, false)) {
         val server = startCapturingGatewayServer(tls = served.first) {}

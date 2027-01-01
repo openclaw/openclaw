@@ -21,6 +21,7 @@ export type SessionPendingInputOwner = Omit<
   assertMentionInvitationCurrent?: () => void;
   authority?: SessionPendingInputAuthority;
   consumed?: true;
+  awaitsCommittedReply?: true;
   promotedOwner?: SessionPendingInputOwner;
   settling?: true;
   finish: (
