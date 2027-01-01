@@ -79,6 +79,7 @@ export async function createRemoteShellSandboxBackend(
     !options.preprovisionedWorkdir
   ) {
     bindSandboxSkillRuntimeOwner(handle, {
+      prepareRuntime: (signal) => backend.ensureRuntime(signal),
       runRuntimeProbe: ({ script, args, pathPrepend, ...probeOptions }) => {
         const workdir = handle.workdir;
         const validate = buildRemoteWorkdirValidationCommand({ workdir, root: workdir });
@@ -220,7 +221,7 @@ class RemoteShellSandboxBackendImpl {
     }
   }
 
-  private async ensureRuntime(signal?: AbortSignal): Promise<void> {
+  async ensureRuntime(signal?: AbortSignal): Promise<void> {
     if (this.ensurePromise) {
       return await this.ensurePromise;
     }
@@ -274,6 +275,7 @@ class RemoteShellSandboxBackendImpl {
         remoteDir: path.posix.join(stagingRoot, "workspace"),
         remoteRootDir: stagingRoot,
       });
+      signal?.throwIfAborted();
       if (
         this.params.createParams.cfg.workspaceAccess !== "none" &&
         path.resolve(this.params.createParams.agentWorkspaceDir) !==
@@ -286,6 +288,7 @@ class RemoteShellSandboxBackendImpl {
           remoteDir: path.posix.join(stagingRoot, "agent"),
           remoteRootDir: stagingRoot,
         });
+        signal?.throwIfAborted();
       }
       this.params.createParams.assertRuntimeCurrent?.();
       await session.runCommand({
@@ -481,8 +484,10 @@ class RemoteShellSandboxBackendImpl {
     purpose: "workspace" | "probe" = "workspace",
   ): Promise<SandboxBackendCommandResult> {
     params.signal?.throwIfAborted();
-    await this.ensureRuntime(params.signal);
-    params.signal?.throwIfAborted();
+    if (purpose === "workspace") {
+      await this.ensureRuntime(params.signal);
+      params.signal?.throwIfAborted();
+    }
     const session = await this.createSession();
     try {
       params.signal?.throwIfAborted();

@@ -8,6 +8,7 @@ import type { AgentSandboxConfig } from "../config/types.agents-shared.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { registerSandboxBackend, type SandboxBackendHandle } from "./sandbox/backend.js";
+import { isSandboxContainerInUse } from "./sandbox/container-usage.js";
 import { createConfig as createCustodyConfig } from "./sandbox/context-custody.test-support.js";
 import { ensureSandboxWorkspaceForSession, resolveSandboxContext } from "./sandbox/context.js";
 import { isSandboxProvisioningError } from "./sandbox/provisioning-error.js";
@@ -294,7 +295,11 @@ describe("resolveSandboxContext", () => {
   it("rechecks managed SSH skills on the selected target before advertising them", async () => {
     const workspaceDir = await createSandboxFixtureDir("ssh-skills");
     const backend = createBackend({ id: "ssh", runtimeId: "remote", runtimeLabel: "SSH" });
-    using _ = backendFixture("ssh", async () => backend);
+    let scope = "";
+    using _ = backendFixture("ssh", async ({ scopeKey }) => {
+      scope = scopeKey;
+      return backend;
+    });
     const contexts = new Set<string>();
     for (const target of ["a.example", "b.example"]) {
       const config = sandboxConfig("ssh", {
@@ -319,10 +324,12 @@ describe("resolveSandboxContext", () => {
         expect(before.sandboxRuntime?.backend).toBeUndefined();
         expect(after.sandboxRuntime?.backend).toBe(context?.backend);
         expect(after.sandboxRuntime?.contextKey).toBe(before.sandboxRuntime?.contextKey);
+        expect(isSandboxContainerInUse(scope)).toBe(true);
         contexts.add(after.sandboxRuntime!.contextKey);
       } finally {
         context?.[Symbol.dispose]?.();
       }
+      expect(isSandboxContainerInUse(scope)).toBe(false);
     }
     expect(contexts.size).toBe(2);
   });

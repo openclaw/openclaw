@@ -4,6 +4,8 @@ import { expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
 import { prepareSkillBundle } from "../../skills/library/bundle.js";
 import { projectSandboxSkillFiles } from "../../skills/loading/workspace-skill-runtime-generation.js";
+import * as processes from "../bash-process-registry.js";
+import { createProcessSessionFixture } from "../bash-process-registry.test-helpers.js";
 import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
 import { retainSandboxContainerUsage } from "./container-usage.js";
 import * as persistent from "./persistent-exec.js";
@@ -21,6 +23,9 @@ it.for(
       "background",
       "persistent",
       "lease",
+      "SSH lease",
+      "SSH background",
+      "SSH target",
       "registry",
       "lifecycle",
       "custody read",
@@ -89,11 +94,12 @@ it.for(
         },
       }),
     );
+    const ssh = kind.startsWith("SSH");
     const entry = {
       containerName: "fixture",
-      backendId: "docker",
+      backendId: ssh ? "ssh" : "docker",
       sessionKey: "scope",
-      workspaceDir,
+      ...(ssh ? {} : { workspaceDir }),
       createdAtMs: 1,
       lastUsedAtMs: 1,
       image: "fixture",
@@ -105,7 +111,7 @@ it.for(
       .spyOn(persistent, "hasSandboxPersistentExecCustody")
       .mockResolvedValue(kind === "persistent");
     const competing =
-      kind === "lease"
+      kind === "lease" || kind === "SSH lease"
         ? await acquireSandboxRuntimeUse({ workspaceDir, scopeKey: "scope" })
         : undefined;
     using lifetime = new DisposableStack();
@@ -114,6 +120,8 @@ it.for(
     const retire = (options?: { signal?: AbortSignal; assertCurrent?: () => void }) =>
       retireUnusedSandboxSkillGenerations({
         setupUse,
+        materializedScopeKey: ssh ? "scope" : undefined,
+        managedSsh: ssh ? { runtimeId: entry.containerName, configLabel: entry.image } : undefined,
         signal: options?.signal,
         qualified: [generation("current")],
         workspaceDir,
@@ -124,7 +132,27 @@ it.for(
         },
       });
     try {
-      if (kind === "registry" || kind === "lifecycle") {
+      if (kind === "SSH background") {
+        const session = createProcessSessionFixture({ id: "ssh-reader", backgrounded: true });
+        session.sandboxContainerName = entry.containerName;
+        const list = vi
+          .spyOn(processes, "listExecSessionsForCancellation")
+          .mockReturnValue([session]);
+        await retire();
+        session.exited = true;
+        session.finalizing = true;
+        await retire();
+        session.finalizing = false;
+        session.cleanupUncertain = true;
+        await retire();
+        list.mockRestore();
+        expect(custody).not.toHaveBeenCalled();
+      } else if (kind === "SSH target") {
+        await updateRegistry({ ...entry, image: "other", createdAtMs: 2, lastUsedAtMs: 2 });
+        await retire();
+        expect(custody).not.toHaveBeenCalled();
+        await updateRegistry({ ...entry, createdAtMs: 3, lastUsedAtMs: 3 });
+      } else if (kind === "registry" || kind === "lifecycle") {
         await updateRegistry(peer);
         const attempt = () => withinTest(retire(), signal);
         if (kind === "registry") {
@@ -201,5 +229,10 @@ it.for(
     await retire();
     await expect(fs.access(path.join(directory, "old"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(await fs.readFile(document, "utf8")).toBe(current);
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(directory, ".openclaw-sync.json"), "utf8"),
+    );
+    expect(manifest.runtime.generations).toEqual([generation("current")]);
+    expect(manifest.runtime.legacyRetirements ?? []).toEqual([]);
   },
 );

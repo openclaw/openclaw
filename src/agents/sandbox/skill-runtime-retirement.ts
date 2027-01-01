@@ -1,4 +1,5 @@
 import type { SyncedSkillGeneration } from "../../skills/loading/workspace-skill-runtime-generation.js";
+import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import type { SandboxStateOwnerPath } from "./state-owner-path.js";
 
 /**
@@ -8,6 +9,7 @@ import type { SandboxStateOwnerPath } from "./state-owner-path.js";
 export async function retireUnusedSandboxSkillGenerations(params: {
   workspaceDir: string;
   materializedScopeKey?: string;
+  managedSsh?: Pick<SandboxBackendHandle, "runtimeId" | "configLabel">;
   setupUse: () => void;
   qualified: SyncedSkillGeneration[];
   targetWorkspaceDir: string;
@@ -44,11 +46,25 @@ export async function retireUnusedSandboxSkillGenerations(params: {
   const readConsumers = async () => (await readRegistry(filter).catch(deferTransientRead))?.entries;
   const entries = await readConsumers();
   assertCurrent();
+  const ssh = params.managedSsh;
+  const registeredSsh =
+    ssh &&
+    entries?.find(
+      (entry) =>
+        entry.backendId === "ssh" &&
+        entry.containerName === ssh.runtimeId &&
+        entry.sessionKey === params.materializedScopeKey &&
+        entry.image === ssh.configLabel,
+    );
   if (
     !entries?.length ||
+    (ssh && !registeredSsh) ||
     entries.some(
       (entry) =>
-        (entry.backendId && entry.backendId !== "docker" && entry.backendId !== "podman") ||
+        (entry.backendId &&
+          entry.backendId !== "docker" &&
+          entry.backendId !== "podman" &&
+          entry !== registeredSsh) ||
         hasOtherActiveContainerUsage(entry, params.setupUse),
     )
   ) {
