@@ -326,7 +326,7 @@
     {"surface":"operation","key":"plugin.agentsapi.settlement","unit":"ms","fallback":30000,"locations":["extensions/agentsapi/agentsapi-attempt.ts:123"]},
     {"surface":"operation","key":"plugin.agentsapi.startup","unit":"ms","fallback":120000,"locations":["extensions/agentsapi/agentsapi-attempt.ts:377"]},
     {"surface":"operation","key":"plugin.agentsapi.submission","unit":"ms","fallback":60000,"locations":["extensions/agentsapi/agentsapi-session.ts:72"]},
-    {"surface":"operation","key":"plugin.agentsapi.usage-read","unit":"ms","fallback":5000,"locations":["extensions/agentsapi/agentsapi-session-history.ts:112"]},
+    {"surface":"operation","key":"plugin.agentsapi.usage-read","unit":"ms","fallback":5000,"locations":["extensions/agentsapi/agentsapi-session-history.ts:113"]},
     {"surface":"operation","key":"plugin.amazon-bedrock-mantle.model-discovery","unit":"ms","fallback":30000,"locations":["extensions/amazon-bedrock-mantle/discovery.ts:230"]},
     {"surface":"operation","key":"plugin.amazon-bedrock.control-plane","unit":"ms","fallback":30000,"locations":["extensions/amazon-bedrock/control-plane.ts:40"]},
     {"surface":"operation","key":"plugin.amazon-bedrock.embedding-credential-probe","unit":"ms","fallback":1000,"locations":["extensions/amazon-bedrock/embedding-provider.ts:299"]},

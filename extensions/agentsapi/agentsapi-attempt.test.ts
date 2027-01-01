@@ -1,4 +1,6 @@
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
+import timers from "node:timers/promises";
 import {
   queueAgentHarnessMessage,
   type AgentHarnessAttemptParamsV2,
@@ -13,6 +15,7 @@ import {
   resetGlobalHookRunner,
   runInHarnessToolAuthorityForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -153,6 +156,7 @@ async function whileRunning(
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  syncBuiltinESMExports();
   createSession.mockReset();
   registerRun.mockReset();
   resetGlobalHookRunner();
@@ -199,6 +203,154 @@ const savedAnswer = expect.objectContaining({
 });
 
 describe("Agents API completed reply settlement", () => {
+  it.each([
+    { usage: undefined, settlement: undefined, elapsed: 0, limit: 5_000, outcome: "pending" },
+    { usage: 120_000, settlement: undefined, elapsed: 0, limit: 28_000, outcome: "pending" },
+    { usage: 120_000, settlement: undefined, elapsed: 0, limit: 21_000, outcome: "slow-output" },
+    { usage: 120_000, settlement: 8_000, elapsed: 5_000, limit: 1_500, outcome: "pending" },
+    { usage: 120_000, settlement: 95_000, elapsed: 30_000, limit: 63_000, outcome: "pending" },
+    { usage: 1_250, settlement: 60_000, elapsed: 3_000, limit: 1_250, outcome: "pending" },
+    { usage: 120_000, settlement: 8_000, elapsed: 5_000, limit: 1_500, outcome: "cleanup" },
+    { usage: 120_000, settlement: undefined, elapsed: 0, limit: 1_250, outcome: "cancel" },
+    { usage: 120_000, settlement: undefined, elapsed: 0, limit: 500, outcome: "ready" },
+  ])(
+    "settles usage ($outcome, usage=$usage, settlement=$settlement, elapsed=$elapsed)",
+    async ({ usage, settlement, elapsed, limit, outcome }) => {
+      const fixture = await createAttempt();
+      fixture.params.config = {
+        timeouts: {
+          ...(usage === undefined ? {} : { "plugin.agentsapi.usage-read": usage }),
+          ...(settlement === undefined ? {} : { "plugin.agentsapi.settlement": settlement }),
+        },
+      };
+      const actual =
+        await vi.importActual<typeof import("./agentsapi-session.js")>("./agentsapi-session.js");
+      vi.spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
+        await sleepWithAbort(ms ?? 1, options?.signal, { ref: options?.ref });
+        return value;
+      });
+      syncBuiltinESMExports();
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(), ms);
+        return controller.signal;
+      });
+      vi.spyOn(AgentsApiClient.prototype, "artifacts").mockImplementation(
+        async (_id, _turn, signal) => {
+          if (outcome === "slow-output") {
+            vi.advanceTimersByTime(7_000);
+          }
+          signal.throwIfAborted();
+          return [];
+        },
+      );
+      const submitted = createDeferred<void>();
+      const reading = createDeferred<AbortSignal>();
+      const turn = outcome === "cleanup" ? createTurn({ status: "failed" }) : completedTurn;
+      const counters = {
+        input_tokens: 11,
+        input_tokens_details: { cached_tokens: 0 },
+        output_tokens: 3,
+        output_tokens_details: { reasoning_tokens: 0 },
+        total_tokens: 14,
+      };
+      const measured = createTurn({ id: "turn-earlier", usage: counters });
+      let polls = 0;
+      let usageSignal: AbortSignal | undefined;
+      createSession.mockImplementationOnce((options) => {
+        vi.spyOn(options.client, "message").mockImplementation(async () => submitted.resolve());
+        vi.spyOn(options.client, "turns").mockImplementation(
+          async (_id, _signal, _after, latest) =>
+            latest ? [] : [createTurn({ id: measured.id }), turn],
+        );
+        readItems.mockResolvedValue([
+          { id: "input", type: "message", role: "user", turn_id: turn.id },
+          completedItem,
+        ]);
+        vi.spyOn(options.client, "subscribe").mockImplementation(async (_id, signal) =>
+          (async function* () {
+            await submitted.promise;
+            yield { type: "agent.session.idle" };
+            if (!signal.aborted) {
+              await new Promise<void>((resolve) => {
+                signal.addEventListener("abort", () => resolve(), { once: true });
+              });
+            }
+          })(),
+        );
+        vi.spyOn(options.cleanupClient, "turns").mockImplementation(async (_id, signal) => {
+          if (usageSignal && signal !== usageSignal) {
+            return [turn];
+          }
+          usageSignal = signal;
+          reading.resolve(signal);
+          polls++;
+          if (polls === 1) {
+            return [measured, turn];
+          }
+          if (polls === 2) {
+            return outcome === "ready"
+              ? [{ ...turn, usage: counters }]
+              : [createTurn({ id: measured.id }), turn];
+          }
+          return new Promise<never>((_, reject) => {
+            signal.addEventListener("abort", () => reject(new Error("Usage read aborted")), {
+              once: true,
+            });
+          });
+        });
+        return actual.createAgentsApiSession({
+          ...options,
+          onSettled: () => {
+            options.onSettled?.();
+            vi.advanceTimersByTime(elapsed);
+          },
+        });
+      });
+      const attempt = fixture.run();
+      const signal = await awaitGateBeforeSettlement(reading.promise, attempt, "No usage request");
+      try {
+        await vi.advanceTimersByTimeAsync(limit - 1);
+        expect(signal.aborted).toBe(false);
+        if (outcome === "cancel") {
+          fixture.controller.abort();
+        } else {
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        if (outcome === "ready") {
+          await vi.advanceTimersByTimeAsync(500);
+          expect(polls).toBe(2);
+        } else {
+          expect(signal.aborted).toBe(true);
+        }
+        const result = await attempt;
+        expect(polls).toBe(outcome === "ready" ? 2 : 3);
+        if (outcome === "cancel") {
+          expect(result.terminal).toEqual({ kind: "aborted", source: "external" });
+        } else if (outcome === "cleanup") {
+          expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt" });
+        } else {
+          expect(result.terminal).toEqual({ kind: "ok" });
+          expect(result.assistantTexts).toEqual([answerText]);
+          expect(result.messagesSnapshot).toContainEqual(savedAnswer);
+          expect(result.currentAttemptCompletedAssistant).toMatchObject({
+            usage: { output: outcome === "ready" ? 6 : 3 },
+          });
+        }
+        expect(result.attemptUsage).toMatchObject(
+          outcome === "ready"
+            ? { input: 22, output: 6, total: 28 }
+            : { input: 11, output: 3, total: 14 },
+        );
+      } finally {
+        if (!signal.aborted) {
+          await vi.advanceTimersByTimeAsync(120_000);
+        }
+        await attempt;
+      }
+    },
+  );
+
   it("preserves native tool ownership when another run reconciles prior turns", async () => {
     const fixture = await createAttempt();
     allowFollowup();

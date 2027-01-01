@@ -253,7 +253,7 @@ export function createUpstreamProviderCatalog(params: {
   metadataEndpoint: string;
   modelsEndpoint: string;
   anthropicBaseUrl: string;
-  timeoutMs: number;
+  timeoutMs: number | ((config: UpstreamProviderCatalogRequest["config"]) => number);
   ttlMs: number;
   auditContext: string;
   starterModelAuditContext: string;
@@ -264,6 +264,10 @@ export function createUpstreamProviderCatalog(params: {
     snapshot: ProviderCatalogSnapshot,
   ) => ProjectedUpstreamProviderCatalogModel[];
 }) {
+  const listTimeoutMs = (config: UpstreamProviderCatalogRequest["config"]) => {
+    const { timeoutMs } = params;
+    return typeof timeoutMs === "function" ? timeoutMs(config) : timeoutMs;
+  };
   let snapshot = params.seed;
   const projectRows = params.projectRows ?? projectProviderCatalogSnapshotRows;
   const buildRequestHeaders = (ctx: LiveModelCatalogHeaderContext): HeadersInit => ({
@@ -314,7 +318,7 @@ export function createUpstreamProviderCatalog(params: {
     refreshMetadata,
     async resolveStarterModel(
       this: void,
-      request: Pick<UpstreamProviderCatalogRequest, "fetchGuard" | "signal"> & {
+      request: Pick<UpstreamProviderCatalogRequest, "fetchGuard" | "signal" | "config"> & {
         apiKey: string;
         preferredModelRef: string;
       },
@@ -325,7 +329,7 @@ export function createUpstreamProviderCatalog(params: {
         discoveryApiKey: request.apiKey,
         fetchGuard: request.fetchGuard,
         signal: request.signal,
-        timeoutMs: params.timeoutMs,
+        timeoutMs: listTimeoutMs(request.config),
         auditContext: params.starterModelAuditContext,
         buildRequestHeaders,
       });
@@ -352,7 +356,7 @@ export function createUpstreamProviderCatalog(params: {
         discoveryApiKey: request.discoveryApiKey,
         fetchGuard: request.fetchGuard,
         signal: request.signal,
-        timeoutMs: params.timeoutMs,
+        timeoutMs: listTimeoutMs(request.config),
         ttlMs: params.ttlMs,
         auditContext: params.auditContext,
         buildRequestHeaders,

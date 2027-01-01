@@ -84,9 +84,8 @@ const opencodeGoCatalog = createUpstreamProviderCatalog({
   metadataEndpoint: OPENCODE_UPSTREAM_CATALOG_ENDPOINT,
   modelsEndpoint: OPENCODE_GO_MODELS_ENDPOINT,
   anthropicBaseUrl: OPENCODE_GO_ANTHROPIC_BASE_URL,
-  get timeoutMs() {
-    return resolveTimeoutMs("plugin.opencode-go.model-discovery", OPENCODE_GO_MODELS_TIMEOUT_MS);
-  },
+  timeoutMs: (config) =>
+    resolveTimeoutMs("plugin.opencode-go.model-discovery", OPENCODE_GO_MODELS_TIMEOUT_MS, config),
   ttlMs: OPENCODE_GO_MODELS_CACHE_TTL_MS,
   auditContext: "opencode-go-model-discovery",
   starterModelAuditContext: "opencode-go-onboarding-model-discovery",

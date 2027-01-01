@@ -76,9 +76,8 @@ const opencodeZenCatalog = createUpstreamProviderCatalog({
   metadataEndpoint: OPENCODE_UPSTREAM_CATALOG_ENDPOINT,
   modelsEndpoint: OPENCODE_ZEN_MODELS_ENDPOINT,
   anthropicBaseUrl: OPENCODE_ZEN_ANTHROPIC_BASE_URL,
-  get timeoutMs() {
-    return resolveTimeoutMs("plugin.opencode.model-discovery", OPENCODE_ZEN_MODELS_TIMEOUT_MS);
-  },
+  timeoutMs: (config) =>
+    resolveTimeoutMs("plugin.opencode.model-discovery", OPENCODE_ZEN_MODELS_TIMEOUT_MS, config),
   ttlMs: OPENCODE_ZEN_MODELS_CACHE_TTL_MS,
   auditContext: "opencode-zen-model-discovery",
   starterModelAuditContext: "opencode-zen-onboarding-model-discovery",

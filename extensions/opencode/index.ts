@@ -61,6 +61,7 @@ async function signInWithOpencodeConsole(ctx: ProviderAuthContext) {
   }
   const defaultModel = await resolveOpencodeZenStarterModel({
     apiKey: credentials.access,
+    config: ctx.config,
     preferredModelRef: OPENCODE_ZEN_DEFAULT_MODEL_REF,
     ...(ctx.signal ? { signal: ctx.signal } : {}),
   });
@@ -129,9 +130,10 @@ export default defineSingleProviderPluginEntry({
       promptMessage: "Enter OpenCode API key",
       profileIds: ["opencode:default", "opencode-go:default"],
       defaultModel: OPENCODE_ZEN_DEFAULT_MODEL_REF,
-      resolveDefaultModel: async ({ apiKey, signal }) =>
+      resolveDefaultModel: async ({ apiKey, config, signal }) =>
         await resolveOpencodeZenStarterModel({
           apiKey,
+          config,
           preferredModelRef: OPENCODE_ZEN_DEFAULT_MODEL_REF,
           ...(signal ? { signal } : {}),
         }),

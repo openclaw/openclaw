@@ -418,12 +418,13 @@ content retains usage without publishing another reply.
 Run results and completion hooks also retain usage reported for interrupted or
 failed work after native cleanup settles. Historical session usage is derived
 from transcript messages, so other interrupted work without an assistant message
-is not included in that historical report. A bounded five-second settlement window
-waits for late turn records and usage. Counts are not refreshed after that
-snapshot. Accounting read failures retain the last available snapshot and log a
-warning; they do not discard a completed reply or replace cancellation. Missing
-native usage remains unavailable; native counts can change as
-upstream accounting arrives. See the
+is not included in that historical report. OpenClaw collects the reply and files
+before waiting for late usage. The usage wait defaults to five seconds and cannot
+extend the remaining settlement deadline. OpenClaw reserves time to save the reply
+and keeps the latest available counters for each turn. It does not refresh them
+after the attempt returns. A failed usage read does not discard a completed reply
+or replace cancellation. Missing usage remains unavailable. Native counts can
+change as upstream accounting arrives. See the
 [official usage guide](https://developers.openai.com/api/docs/guides/agents-api/observability).
 
 Native turn billing can sum multiple model calls. It does not establish the

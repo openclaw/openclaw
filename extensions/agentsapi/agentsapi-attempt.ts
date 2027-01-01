@@ -553,24 +553,11 @@ export async function runAgentsApiAttempt(
       () => params.userTurnTranscriptRecorder?.markSentToProvider?.(),
     );
     terminalTurnId = result.turn.id;
-    const turns = await native.readUsageTurns();
     assertCurrent();
-    projection.recordUsage(params.model, turns);
-    usageRecorded = true;
-    params.hostCapabilities.reportOutputTokens?.(reply.usage?.output ?? 0);
-    if (result.cancelled) {
-      terminal = { kind: "aborted", source: "runtime" };
-    } else if (result.terminatedByTool) {
-      await projection.commitUsage(result.turn);
-      assertCurrent();
-    } else {
-      const remainingMs = Math.max(1, (settlementDeadlineAtMs ?? Date.now()) - Date.now());
-      const projectionReserveMs = Math.min(2_000, Math.floor(remainingMs / 2));
-      const collecting = AbortSignal.any([
-        controller.signal,
-        AbortSignal.timeout(remainingMs - projectionReserveMs),
-      ]);
-      let items: Awaited<ReturnType<typeof client.items>> = [];
+    const collecting = createSettlementReadSignal(controller.signal, settlementDeadlineAtMs);
+    let items: Awaited<ReturnType<typeof client.items>> = [];
+    let outputFailure: { error: unknown; timedOut: boolean } | undefined;
+    if (!result.cancelled && !result.terminatedByTool) {
       try {
         items = await client.items(remoteSessionId, result.turn.id, collecting);
         assertCurrent();
@@ -585,13 +572,27 @@ export async function runAgentsApiAttempt(
           );
         }
       } catch (error) {
-        controller.signal.throwIfAborted();
-        const retryable = collecting.aborted || isAgentsApiRetryableError(error);
-        if (items.length) {
-          await projection.commit(result.turn, items, { close: !retryable });
-        }
-        throw collecting.aborted ? new Error("Request timed out.", { cause: error }) : error;
+        outputFailure = { error, timedOut: collecting.aborted };
       }
+    }
+    const turns = await native.readUsageTurns(collecting);
+    assertCurrent();
+    projection.recordUsage(params.model, turns);
+    usageRecorded = true;
+    params.hostCapabilities.reportOutputTokens?.(reply.usage?.output ?? 0);
+    if (result.cancelled) {
+      terminal = { kind: "aborted", source: "runtime" };
+    } else if (result.terminatedByTool) {
+      await projection.commitUsage(result.turn);
+      assertCurrent();
+    } else if (outputFailure) {
+      const { error, timedOut } = outputFailure;
+      const retryable = timedOut || isAgentsApiRetryableError(error);
+      if (items.length) {
+        await projection.commit(result.turn, items, { close: !retryable });
+      }
+      throw timedOut ? new Error("Request timed out.", { cause: error }) : error;
+    } else {
       await projection.commit(result.turn, items);
       assertCurrent();
     }
@@ -610,11 +611,12 @@ export async function runAgentsApiAttempt(
     }
   } finally {
     beginSettlement();
+    const cleanupStartedAtMs = Date.now();
     const cleanupMs = Math.max(
       0,
       Math.min(
         settlementTimeoutMs,
-        (settlementDeadlineAtMs ?? Date.now() + settlementTimeoutMs) - Date.now(),
+        (settlementDeadlineAtMs ?? cleanupStartedAtMs + settlementTimeoutMs) - cleanupStartedAtMs,
       ),
     );
     const cleanupSignal =
@@ -629,7 +631,9 @@ export async function runAgentsApiAttempt(
     }
     try {
       if (native && projection && !usageRecorded) {
-        const turns = await native.readUsageTurns();
+        const turns = await native.readUsageTurns(
+          createSettlementReadSignal(cleanupSignal, cleanupStartedAtMs + cleanupMs),
+        );
         assertHarnessCurrent();
         projection.recordUsage(params.model, turns);
       }
@@ -755,6 +759,15 @@ export async function runAgentsApiAttempt(
   assertHarnessCurrent();
   await hooks.complete(result, toolSurface?.callableToolNames ?? []);
   return result;
+}
+
+function createSettlementReadSignal(signal: AbortSignal, deadlineAtMs: number | undefined) {
+  const remainingMs = Math.max(0, (deadlineAtMs ?? 0) - Date.now());
+  if (!remainingMs) {
+    return AbortSignal.abort(new Error("Agents API settlement timed out"));
+  }
+  const projectionReserveMs = Math.min(2_000, Math.floor(remainingMs / 2));
+  return AbortSignal.any([signal, AbortSignal.timeout(remainingMs - projectionReserveMs)]);
 }
 
 type AgentsApiPromptHistory = {

@@ -179,11 +179,11 @@ export function createAgentsApiSession(options: {
     wasSubmitted: () => submitted,
     isSettled: () => settled,
     queueMessage: submit,
-    readUsageTurns() {
+    readUsageTurns(readSignal = signal) {
       if (!submitted || !settled) {
         return Promise.resolve([]);
       }
-      return (usageTurns ??= history.readUsageTurns());
+      return (usageTurns ??= history.readUsageTurns(readSignal));
     },
     async run(prompt: string, persistInput: () => Promise<void>, onSubmitted: () => void) {
       signal.throwIfAborted();

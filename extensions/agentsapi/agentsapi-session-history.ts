@@ -107,21 +107,31 @@ export function createAgentsApiSessionHistory(options: {
     );
     readSignal.throwIfAborted();
   };
-  const readUsageTurns = async () => {
-    const usageSignal = AbortSignal.timeout(
-      resolveTimeoutMs("plugin.agentsapi.usage-read", 5_000, options.config),
-    );
-    let turns: Turn[] = [];
+  const readUsageTurns = async (signal: AbortSignal) => {
+    const usageSignal = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(resolveTimeoutMs("plugin.agentsapi.usage-read", 5_000, options.config)),
+    ]);
+    const turns = new Map<string, Turn>();
     try {
       while (true) {
-        turns = await cleanupClient.turns(sessionId, usageSignal, options.getBaselineTurnId());
-        const recordedIds = new Set(turns.map((turn) => turn.id));
+        usageSignal.throwIfAborted();
+        const saved = await cleanupClient.turns(
+          sessionId,
+          usageSignal,
+          options.getBaselineTurnId(),
+        );
+        for (const turn of saved) {
+          if (turn.usage || !turns.get(turn.id)?.usage) {
+            turns.set(turn.id, turn);
+          }
+        }
         if (
-          turns.length > 0 &&
-          [...coordinatorTurnIds].every((id) => recordedIds.has(id)) &&
-          turns.every((turn) => turn.usage !== null)
+          turns.size &&
+          [...coordinatorTurnIds].every((id) => turns.has(id)) &&
+          [...turns.values()].every((turn) => turn.usage !== null)
         ) {
-          return turns;
+          break;
         }
         await delay(500, undefined, { signal: usageSignal });
       }
@@ -129,8 +139,8 @@ export function createAgentsApiSessionHistory(options: {
       if (!usageSignal.aborted) {
         options.callbacks.onUsageError?.(error);
       }
-      return turns;
     }
+    return [...turns.values()];
   };
 
   return {
