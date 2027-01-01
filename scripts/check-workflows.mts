@@ -169,9 +169,7 @@ function selectPinnedHook(
 
 type SelectedHook = ReturnType<typeof selectPinnedHook>;
 
-function zizmorGroups(files: string[], prefix: string[]) {
-  // The pinned hook runs serially. Match pre_commit/xargs.py's group limits so a
-  // smaller native launch with no usable files doesn't fail an otherwise valid group.
+function serialZizmorHookGroups(files: string[], prefix: string[]) {
   const windows = process.platform === "win32";
   return chunkFormatFilesForCommand(
     files,
@@ -188,7 +186,7 @@ function runHookBatches(
   files: string[],
 ) {
   const prefix = [command, ...args];
-  const groups = tool === "zizmor" ? zizmorGroups(files, prefix) : [files];
+  const groups = tool === "zizmor" ? serialZizmorHookGroups(files, prefix) : [files];
   let highestStatus = 0;
   for (const group of groups) {
     let hasInputs = false;
