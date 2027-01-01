@@ -496,6 +496,7 @@ function createMediaDirectiveDisplayFilter(
       let mediaRemovalPending = false;
       let pendingMediaLineStart: number | undefined;
       let pendingTrailingWhitespace = "";
+      let pendingTrailingWhitespaceStartsAfterContent = false;
       let paragraphStart = 0;
       let lineHasNonBlankChar = false;
       let atRiskRemovedMediaLineStarts: number[] = [];
@@ -522,6 +523,14 @@ function createMediaDirectiveDisplayFilter(
           visibleEnd -= 1;
         }
         pendingTrailingWhitespace = source.slice(sourceStart, sourceEnd);
+        const whitespaceLineStart =
+          Math.max(
+            source.lastIndexOf("\n", sourceStart - 1),
+            source.lastIndexOf("\r", sourceStart - 1),
+          ) + 1;
+        pendingTrailingWhitespaceStartsAfterContent =
+          sourceStart > whitespaceLineStart &&
+          /\S/u.test(source.slice(whitespaceLineStart, sourceStart));
       };
 
       const advanceLineProbe = (char: string, lineHasNonWhitespaceBefore: boolean) => {
@@ -769,14 +778,22 @@ function createMediaDirectiveDisplayFilter(
           }
           const appendedTrailingStart = trailingWhitespaceStart(appended);
           if (appendedTrailingStart === 0) {
+            if (pendingTrailingWhitespace.length === 0) {
+              pendingTrailingWhitespaceStartsAfterContent = lineHasNonWhitespaceAtEntry;
+            }
             pendingTrailingWhitespace += appended;
             return { text: visible, delta: "" };
           }
+          const firstLineStartsAfterContent =
+            pendingTrailingWhitespace.length > 0
+              ? pendingTrailingWhitespaceStartsAfterContent
+              : lineHasNonWhitespaceAtEntry;
           const stableAppend = normalizeSettledMediaWhitespaceLines(
             pendingTrailingWhitespace + appended.slice(0, appendedTrailingStart),
-            !lineHasNonWhitespaceAtEntry,
+            !firstLineStartsAfterContent,
           );
           pendingTrailingWhitespace = appended.slice(appendedTrailingStart);
+          pendingTrailingWhitespaceStartsAfterContent = appendedTrailingStart > 0;
           visible += stableAppend;
           return { text: visible, delta: stableAppend };
         }

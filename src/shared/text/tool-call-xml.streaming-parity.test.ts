@@ -139,4 +139,20 @@ describe.each(configurations)("%s", (name) => {
     expect(closed.text).not.toContain("</invoke>");
     expect(closed.text).toContain("Done.");
   });
+  it("carries canonical XML quote state at the retention boundary", () => {
+    const opener = '<invoke name="exec">';
+    const head = `${opener}{"a":"${"x".repeat(512 - opener.length - '{"a":"'.length - 1)}"`;
+    expect(head).toHaveLength(512);
+    const projection = createTextProjection([toolCallXmlTextFilter({}, true)]);
+    projection.append(`${head},"b":"${"y".repeat(600)}`);
+
+    const prefix = projection.getEvictionPrefix();
+
+    expect(prefix?.prefix).toBe(`${opener}{"`);
+    const resumed = createTextProjection([toolCallXmlTextFilter({}, true)]);
+    const closed = resumed.replace(prefix?.prefix + '</invoke> PRIVATE_TAIL"}</invoke>\nDone.');
+    expect(closed.text).not.toContain("PRIVATE_TAIL");
+    expect(closed.text).not.toContain("</invoke>");
+    expect(closed.text).toContain("Done.");
+  });
 });

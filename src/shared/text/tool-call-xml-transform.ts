@@ -9,7 +9,12 @@ import type { findCodeOwnership } from "./code-regions.js";
 import { boundedEvictionText } from "./eviction-prefix.js";
 import { isGlmArgPayload } from "./glm-arg-key-payload.js";
 import type { TextProjectionEvictionPrefix } from "./text-projection-types.js";
-import { createQuotedStringScanner, parseXmlTagAt, type ParsedToolCallTag } from "./xml-tag-at.js";
+import {
+  createQuotedStringScanner,
+  parseXmlTagAt,
+  quotedStringStateAt,
+  type ParsedToolCallTag,
+} from "./xml-tag-at.js";
 
 export const TOOL_CALL_QUICK_RE =
   /<\s*(?:\/\s*)?(?:(?:antml|mm):)?(?:tool_call|tool_result|function_calls?|function_response|function|tool_calls|invoke|parameter)\b/i;
@@ -176,12 +181,118 @@ function parseToolCallTagAt(text: string, start: number): ParsedToolCallTag | nu
  * this prefix back with the capped live buffer preserves visibility without
  * reprojecting the retained reply.
  */
+function findActiveToolCallBlock(
+  text: string,
+  codeRegions: ReturnType<typeof findCodeRegions>,
+  options: StripToolCallXmlOptions,
+  streaming: boolean,
+): { start: number; openTagEnd: number; quoteStart?: number } | undefined {
+  let active: { name: string; start: number; openTagEnd: number; quoteStart?: number } | undefined;
+  for (let idx = 0; idx < text.length; idx += 1) {
+    if (text[idx] !== "<") {
+      continue;
+    }
+    if (!active && isInsideCode(idx, codeRegions)) {
+      continue;
+    }
+    const tag = parseToolCallTagAt(text, idx);
+    if (!tag) {
+      continue;
+    }
+    if (active) {
+      const closesBlock =
+        tag.isClose &&
+        (tag.tagName === active.name ||
+          (active.name === "tool_result" && tag.tagName === "tool_call")) &&
+        (active.quoteStart === undefined ||
+          quotedStringStateAt(text, active.quoteStart, idx).quoteChar === null);
+      if (closesBlock) {
+        active = undefined;
+      }
+      idx = Math.max(idx, tag.end - 1);
+      continue;
+    }
+    if (tag.isClose || tag.isTruncated) {
+      idx = Math.max(idx, tag.end - 1);
+      continue;
+    }
+    if (tag.isSelfClosing) {
+      idx = Math.max(idx, tag.end - 1);
+      continue;
+    }
+    const payloadStart = tag.end;
+    const isPluralToolCallWrapper =
+      tag.tagName.endsWith("function_calls") || tag.tagName === "tool_calls";
+    const matchingCloseStart = isPluralToolCallWrapper
+      ? findMatchingToolCallCloseIndex(text, tag.end, tag.tagName)
+      : -1;
+    const matchingCloseTag =
+      matchingCloseStart === -1 ? null : parseToolCallTagAt(text, matchingCloseStart);
+    const shouldStripPluralWrapperBeforeResponse =
+      options.stripFunctionResponseAfterPluralToolCalls === true &&
+      isPluralToolCallWrapper &&
+      matchingCloseTag !== null &&
+      findAdjacentOpeningToolCallTag(text, matchingCloseTag.end, "function_response") !== null;
+    const shouldDetectXmlPayload =
+      tag.tagName === "tool_call" ||
+      tag.tagName === "mm:tool_call" ||
+      tag.tagName === "function" ||
+      tag.tagName.endsWith("invoke") ||
+      ((tag.tagName.includes(":") ||
+        isLineStartAt(text, idx) ||
+        options.stripFunctionCallsXmlPayloads === true ||
+        shouldStripPluralWrapperBeforeResponse) &&
+        isPluralToolCallWrapper);
+    const payloadKind = shouldDetectXmlPayload
+      ? detectToolCallPayloadKind(text, payloadStart, streaming)
+      : TOOL_CALL_JSON_PAYLOAD_START_RE.test(text.slice(payloadStart))
+        ? "json"
+        : null;
+    const shouldStripStandaloneFunction =
+      (tag.tagName !== "function" && tag.tagName !== "invoke") ||
+      isLikelyStandaloneFunctionToolCall(text, idx, tag);
+    const shouldStripStandaloneResult =
+      tag.tagName === "function_response" &&
+      isLineStartAt(text, idx) &&
+      isLineEndAfter(text, tag.end);
+    if ((payloadKind && shouldStripStandaloneFunction) || shouldStripStandaloneResult) {
+      active = {
+        name: tag.tagName,
+        start: idx,
+        openTagEnd: tag.end,
+        quoteStart:
+          payloadKind === "json" ||
+          (payloadKind === "xml" && startsWithNestedJsonToolCallPayload(text, payloadStart))
+            ? payloadStart
+            : undefined,
+      };
+    } else {
+      idx = Math.max(idx, tag.end - 1);
+      continue;
+    }
+    idx = Math.max(idx, tag.end - 1);
+  }
+  return active
+    ? { start: active.start, openTagEnd: active.openTagEnd, quoteStart: active.quoteStart }
+    : undefined;
+}
+
 export function toolCallXmlEvictionPrefix(
   text: string,
-  _options: StripToolCallXmlOptions = {},
-  _streaming = false,
+  options: StripToolCallXmlOptions = {},
+  streaming = false,
 ): TextProjectionEvictionPrefix | undefined {
   const codeRegions = findCodeRegions(text);
+  const activeBlock = findActiveToolCallBlock(text, codeRegions, options, streaming);
+  if (activeBlock) {
+    const openTag = text.slice(activeBlock.start, activeBlock.openTagEnd);
+    if (activeBlock.quoteStart === undefined) {
+      return { prefix: openTag, order: activeBlock.start };
+    }
+    const state = quotedStringStateAt(text, activeBlock.quoteStart, text.length);
+    const compact = `{${state.quoteChar ?? ""}${state.quoteChar && state.escaped ? "\\" : ""}`;
+    return { prefix: `${openTag}${compact}`, order: activeBlock.start };
+  }
   const openTags: Array<{ name: string; start: number }> = [];
   let activeQuoteBlock: { name: string; quote: (end: number) => boolean } | undefined;
   let trailingPrefix = -1;

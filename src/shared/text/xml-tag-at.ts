@@ -32,6 +32,30 @@ export function createQuotedStringScanner(text: string, start: number): (end: nu
   };
 }
 
+export function quotedStringStateAt(
+  text: string,
+  start: number,
+  end: number,
+): { quoteChar: "'" | '"' | null; escaped: boolean } {
+  let quoteChar: "'" | '"' | null = null;
+  let escaped = false;
+  for (let cursor = start; cursor < end; cursor += 1) {
+    const char = text[cursor];
+    if (quoteChar === null) {
+      if (char === '"' || char === "'") {
+        quoteChar = char;
+      }
+    } else if (escaped) {
+      escaped = false;
+    } else if (char === "\\") {
+      escaped = true;
+    } else if (char === quoteChar) {
+      quoteChar = null;
+    }
+  }
+  return { quoteChar, escaped };
+}
+
 const XML_TAG_HEAD_RE = /<\s*(?:(\/)\s*)?([A-Za-z_:][A-Za-z0-9_.:-]*)(?=$|[\s/>])/y;
 
 export function parseXmlTagAt(text: string, start: number): ParsedToolCallTag | null {

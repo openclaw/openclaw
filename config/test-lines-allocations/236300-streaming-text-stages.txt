@@ -4,5 +4,5 @@
 # Review follow-up coverage adds quoted MiniMax rollover, media ownership, one-pass delimiter,
 # full-turn proof-window, shipped Slack delivery, rollover-flush, spaced-separator,
 # normalized-argument, XML quote-carry, hard-break, and partial-opener regressions.
-# Allocate only the 1671 lines above the unchanged 400-line ordinary allowance.
-1671
+# Allocate only the 1702 lines above the unchanged 400-line ordinary allowance.
+1702

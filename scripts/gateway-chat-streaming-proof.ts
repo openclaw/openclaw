@@ -160,6 +160,7 @@ type MarkdownCodeMediaState = {
   hardBreakPreservedInFinal: boolean;
   hardBreakPreservedInLive: boolean;
   hardBreakSplitAtChunkBoundary: boolean;
+  hardBreakWhitespaceOwnDelta: boolean;
 };
 
 type DeltaPublication = {
@@ -450,7 +451,11 @@ function buildLaneSource(
       );
       const chunkChars = options?.chunkChars ?? 4096;
       const hardBreakFirst = "Hard break first";
-      const hardBreakText = `${hardBreakFirst}  \nHard break second`;
+      const hardBreakWhitespace = "  \n";
+      const hardBreakWhitespacePad = "\n".repeat(
+        Math.max(0, chunkChars - hardBreakWhitespace.length),
+      );
+      const hardBreakText = `${hardBreakFirst}${hardBreakWhitespace}${hardBreakWhitespacePad}Hard break second`;
       const beforeRestLength =
         [
           startMarker,
@@ -1779,6 +1784,13 @@ async function runSingleLane(params: {
         hardBreakSplitAtChunkBoundary:
           markdown.hardBreakFirstEnd % params.harness.chunkChars === 0 &&
           source.source[markdown.hardBreakFirstEnd] === " ",
+        hardBreakWhitespaceOwnDelta:
+          source.source
+            .slice(
+              markdown.hardBreakFirstEnd,
+              markdown.hardBreakFirstEnd + params.harness.chunkChars,
+            )
+            .trim() === "",
       }
     : undefined;
   const quoted = source.minimaxQuotedRollover;
@@ -2100,6 +2112,10 @@ function assertLaneResult(result: LaneResult): void {
       check(
         markdown.hardBreakSplitAtChunkBoundary,
         `${result.lane}: hard break did not begin at a delta boundary`,
+      );
+      check(
+        markdown.hardBreakWhitespaceOwnDelta,
+        `${result.lane}: hard-break whitespace did not arrive in its own delta`,
       );
     }
   }
@@ -2877,7 +2893,8 @@ function renderMarkdown(summary: {
                   lane.markdownCodeMedia.preservedInLive &&
                   lane.markdownCodeMedia.hardBreakPreservedInLive &&
                   lane.markdownCodeMedia.hardBreakPreservedInFinal &&
-                  lane.markdownCodeMedia.hardBreakSplitAtChunkBoundary
+                  lane.markdownCodeMedia.hardBreakSplitAtChunkBoundary &&
+                  lane.markdownCodeMedia.hardBreakWhitespaceOwnDelta
                   ? "pass"
                   : "FAIL"
                 : lane.lane === "utf16-rollover-flush"

@@ -652,3 +652,18 @@ it("preserves a Markdown hard break after a managed media line across deltas", (
     normalizeLiveAssistantBufferedText(source, { managedMediaUrls, streaming: true }),
   );
 });
+
+it("preserves a hard break when the spaces and newline arrive before the next word", () => {
+  const source = "MEDIA:chart.png\nFirst  \nSecond";
+  const managedMediaUrls = ["chart.png"];
+  const projection = createLiveAssistantTextProjection({ managedMediaUrls });
+
+  expect(projection.append("MEDIA:chart.png\nFirst").text).toBe("First");
+  expect(projection.append("  \n").text).toBe("First");
+  const result = projection.append("Second");
+
+  expect(result.text).toBe("First  \nSecond");
+  expect(result.text).toBe(
+    normalizeLiveAssistantBufferedText(source, { managedMediaUrls, streaming: true }),
+  );
+});
