@@ -400,6 +400,11 @@ export function createAgentCapability(gateway: AgentGateway) {
           completeAgentCreation(state, pending, { id: created.agentId, name: created.name });
         }
         return created;
+      } catch (error) {
+        if (!pending.isCurrent()) {
+          return null;
+        }
+        throw error;
       } finally {
         pending.clear();
       }
