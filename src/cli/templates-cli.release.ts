@@ -57,6 +57,20 @@ export async function runTemplatesReleaseCommand(
         return;
       }
 
+      // A deletion can be journaled before the agent is removed from the roster.
+      const pending = await listPendingAgentDeletionJournalsAsync({ env });
+      if (pending.manualTemplateAgentIds.includes(agentId)) {
+        fail(
+          `Resolve the unfinished deletion of ${agentId} first. Releasing Template ownership ` +
+            "would let the Gateway resume deletion on startup and remove its data.",
+        );
+        return;
+      }
+      if (pending.entries.some((entry) => entry.agentId === agentId)) {
+        fail(`The Gateway will resume the unfinished deletion of ${agentId} on startup.`);
+        return;
+      }
+
       const candidate = collectTemplateToolPolicyCandidates(config).find(
         (entry) => normalizeAgentId(entry.agentId) === agentId,
       );
@@ -86,18 +100,6 @@ export async function runTemplatesReleaseCommand(
             "MCP servers, and automations stay, and its settings are no longer checked against the Template.",
         );
       } else {
-        const pending = await listPendingAgentDeletionJournalsAsync({ env });
-        if (pending.manualTemplateAgentIds.includes(agentId)) {
-          fail(
-            `Resolve the unfinished deletion of ${agentId} first. Releasing Template ownership ` +
-              "would let the Gateway resume deletion on startup and remove its data.",
-          );
-          return;
-        }
-        if (pending.entries.some((entry) => entry.agentId === agentId)) {
-          fail(`The Gateway will resume the unfinished deletion of ${agentId} on startup.`);
-          return;
-        }
         runtime.log(
           "This agent is no longer configured. Release removes only its legacy Template ownership records. " +
             "Any remaining workspace, sessions, plugins, MCP servers, and automations stay.",
