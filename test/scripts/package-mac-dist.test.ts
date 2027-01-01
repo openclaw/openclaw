@@ -17,6 +17,7 @@ import path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { installDiskImageRuntime } from "./mac-script-fixture.test-support.js";
 
 const scriptPath = "scripts/package-mac-dist.sh";
 const packageSource = readFileSync(scriptPath, "utf8");
@@ -103,6 +104,7 @@ function packageFixture(fakeTools: boolean, prefix = "openclaw-dist-") {
   const tools = files.file("tools");
   const scripts = files.file("scripts");
   mkdirSync(tools);
+  installDiskImageRuntime(tools);
   mkdirSync(path.join(root, "scripts/lib"), { recursive: true });
   for (const file of [
     "package-mac-dist.sh",
@@ -199,7 +201,8 @@ elif name == "hdiutil":
         mount = root / "attached-mount"
         if mount.exists(): entities[1]["mount-point"] = mount.read_text()
         images = [{"image-path": attached.read_text(), "system-entities": entities}] if attached.exists() else []
-        sys.stdout.buffer.write(plistlib.dumps({"images": images}))
+        if sys.platform == "darwin": sys.stdout.buffer.write(plistlib.dumps({"images": images}))
+        else: print(json.dumps({"images": images}))
     elif args[0] == "detach":
         target = next(arg for arg in args[1:] if not arg.startswith("-"))
         by_device = target in ("/dev/disk8", "/dev/disk8s1")
