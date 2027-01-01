@@ -458,40 +458,43 @@ describe("models cli", () => {
     { group: "fallbacks", subcommand: "help", notCalled: fallbackMocks },
     { group: "image-fallbacks", subcommand: "", notCalled: fallbackMocks },
     { group: "image-fallbacks", subcommand: "help", notCalled: fallbackMocks },
-  ])("prints help for models $group $subcommand", async ({ group, subcommand, notCalled }) => {
-    const previousExitCode = process.exitCode;
-    const stdout: string[] = [];
-    const stderr: string[] = [];
-    const program = new Command()
-      .name("openclaw")
-      .exitOverride()
-      .configureOutput({
-        writeOut: (text) => stdout.push(text),
-        writeErr: (text) => stderr.push(text),
-      });
-    registerModelsCli(program);
-    try {
-      process.exitCode = subcommand ? undefined : 1;
-      const parsed = program.parseAsync(
-        subcommand ? ["models", group, subcommand] : ["models", group],
-        { from: "user" },
-      );
-      if (subcommand) {
-        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
-      } else {
-        await parsed;
-        expect(process.exitCode).toBe(0);
+  ] as const)(
+    "prints help for models $group $subcommand",
+    async ({ group, subcommand, notCalled }) => {
+      const previousExitCode = process.exitCode;
+      const stdout: string[] = [];
+      const stderr: string[] = [];
+      const program = new Command()
+        .name("openclaw")
+        .exitOverride()
+        .configureOutput({
+          writeOut: (text) => stdout.push(text),
+          writeErr: (text) => stderr.push(text),
+        });
+      registerModelsCli(program);
+      try {
+        process.exitCode = subcommand ? undefined : 1;
+        const parsed = program.parseAsync(
+          subcommand ? ["models", group, subcommand] : ["models", group],
+          { from: "user" },
+        );
+        if (subcommand) {
+          await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+        } else {
+          await parsed;
+          expect(process.exitCode).toBe(0);
+        }
+        expect(stdout.join("")).toContain(`Usage: openclaw models ${group} [options] [command]`);
+        expect(stdout.join("")).toContain("  help [command]");
+        expect(stderr).toEqual([]);
+        for (const name of notCalled) {
+          expect(mocks[name]).not.toHaveBeenCalled();
+        }
+      } finally {
+        process.exitCode = previousExitCode;
       }
-      expect(stdout.join("")).toContain(`Usage: openclaw models ${group} [options] [command]`);
-      expect(stdout.join("")).toContain("  help [command]");
-      expect(stderr).toEqual([]);
-      for (const name of notCalled) {
-        expect(mocks[name]).not.toHaveBeenCalled();
-      }
-    } finally {
-      process.exitCode = previousExitCode;
-    }
-  });
+    },
+  );
 
   it.each(["fallbacks", "image-fallbacks"])(
     "rejects --agent on bare models %s without printing help",
