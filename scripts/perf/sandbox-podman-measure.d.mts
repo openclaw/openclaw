@@ -1,3 +1,7 @@
+export declare function createMeasurementOutput(): {
+  stop: AbortController;
+  writeSample: (line: string) => Promise<void>;
+};
 export declare function createPodmanMeasurement(
   engine?: string[],
   interruptGrace?: number,
@@ -10,4 +14,4 @@ export declare function createPodmanMeasurement(
   host: (...argv: string[]) => Promise<string>;
   readonly maxRssKiB: number;
 };
-export declare function measurementFailed(name: string, error: unknown): void;
+export declare function measurementFailed(name: string, error: unknown, status?: number): void;

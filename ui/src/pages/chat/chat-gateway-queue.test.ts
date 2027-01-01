@@ -7,7 +7,7 @@ import { createStorageMock } from "../../test-helpers/storage.ts";
 import { buildPendingInputQueueItems } from "./chat-pending-input-presentation.ts";
 import { makeChatPageHost, sessionId, sessionKey } from "./chat-pending-inputs.test-support.ts";
 import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
-import { clearChatQueue, moveQueuedChatMessage } from "./chat-send-actions.ts";
+import { clearChatQueue, moveQueuedChatMessage, resumeChatQueue } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { renderChatQueueSolid } from "./components/chat-composer-queue.tsx";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
@@ -30,9 +30,10 @@ const waiting = (name: string, order: number, extra: object = {}, meta: object =
 });
 
 function queueHost(
-  withdraw: () => unknown,
+  withdraw: (params: { runId?: string }) => unknown,
   page: Partial<Parameters<typeof applyChatPendingInputs>[1]> = {},
   patch: () => unknown = () => ({}),
+  history?: (params: { pendingBefore?: number }) => unknown,
 ) {
   const items = ["a", "b", "c"].map((name, index) => waiting(name, index));
   const host = makeChatPageHost({
@@ -45,7 +46,7 @@ function queueHost(
         runId: params.idempotencyKey,
         status: "started",
       }),
-      "chat.history": { sessionId, messages: [], pendingInputs: { items, total: 3 } },
+      "chat.history": history ?? { sessionId, messages: [], pendingInputs: { items, total: 3 } },
       "sessions.patch": patch,
     },
   });
@@ -193,6 +194,105 @@ it("shows a failed move only in the chat it belongs to", async () => {
   expect(host.chatError).toBeNull();
 });
 
+function clearLongQueue(remembered: ReturnType<typeof waiting>[] = []) {
+  const newest = { items: [waiting("newer", 1, { paused: true })], total: 2, queuedCount: 2 };
+  const withdrawals = { newer: createDeferred<unknown>(), older: createDeferred<unknown>() };
+  const page = createDeferred<unknown>();
+  const { host, sent } = queueHost(
+    (params) => (params.runId === "run-newer" ? withdrawals.newer : withdrawals.older).promise,
+    { items: [], total: 0, queuedCount: 0 },
+    () => ({}),
+    (params) =>
+      params.pendingBefore === undefined
+        ? { sessionId, messages: [], pendingInputs: { ...newest, nextBefore: 2 } }
+        : page.promise,
+  );
+  applyChatPendingInputs(host, { ...newest, items: [...remembered, ...newest.items] });
+  clearChatQueue(host);
+  const loaded = () =>
+    page.resolve({
+      sessionId,
+      messages: [],
+      pendingInputs: { items: [waiting("older", 0, { paused: true })], total: 2, queuedCount: 2 },
+    });
+  return { host, sent, page, loaded, withdrawals, resumed: resumeChatQueue(host) };
+}
+
+it.each([
+  ["was still loading", []],
+  ["was loaded before the Stop", [waiting("older", 0)]],
+])(
+  "resumes only after every paused message was cleared, also one that %s",
+  async (_case, older) => {
+    const { sent, loaded, withdrawals, resumed } = clearLongQueue(older);
+    loaded();
+    await vi.waitFor(() => expect(sent("chat.abort")).toHaveLength(2));
+    expect(sent("chat.abort")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ runId: "run-newer" }),
+        expect.objectContaining({ runId: "run-older" }),
+      ]),
+    );
+    withdrawals.newer.resolve({ ok: true, aborted: true });
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(sent("sessions.patch")).toEqual([]);
+    withdrawals.older.resolve({ ok: true, aborted: true });
+    await resumed;
+    expect(sent("sessions.patch")).toEqual([expect.objectContaining({ queuePausedAt: null })]);
+  },
+);
+
+it.each<[string, (queue: ReturnType<typeof clearLongQueue>) => void]>([
+  [
+    "a message could not be cleared",
+    ({ loaded, withdrawals }) => {
+      loaded();
+      withdrawals.newer.resolve({ ok: true, aborted: true });
+      withdrawals.older.reject(new Error("withdrawal refused"));
+    },
+  ],
+  [
+    "the Gateway did not remove a message",
+    ({ loaded, withdrawals }) => {
+      loaded();
+      withdrawals.newer.resolve({ ok: true, aborted: true });
+      withdrawals.older.resolve({ ok: true, aborted: false });
+    },
+  ],
+  [
+    "the rest of the queue could not be loaded",
+    ({ page, withdrawals }) => {
+      page.reject(new Error("history unavailable"));
+      withdrawals.newer.resolve({ ok: true, aborted: true });
+    },
+  ],
+  [
+    "another chat was opened meanwhile",
+    ({ host, loaded }) => {
+      host.sessionKey = "agent:main:dashboard:another-chat";
+      loaded();
+    },
+  ],
+])("keeps the queue paused when %s", async (_case, happens) => {
+  const queue = clearLongQueue();
+  happens(queue);
+  await queue.resumed;
+  expect(queue.sent("sessions.patch")).toEqual([]);
+});
+
+it("sends only the part of a long queue that a move changes", () => {
+  const items = Array.from({ length: 101 }, (_, index) => waiting(`m${index}`, index));
+  const { host, sent } = queueHost(() => ({}), { items, total: 101, queuedCount: 101 });
+  expect(moveQueuedChatMessage(host, "pending-input:m100", "pending-input:m0")).toBe("noop");
+  expect(sent("sessions.patch")).toEqual([]);
+  expect(moveQueuedChatMessage(host, "pending-input:m1", "pending-input:m0")).toBe("moved");
+  expect(sent("sessions.patch")).toEqual([
+    expect.objectContaining({ queueOrder: ["run-m1", "run-m0"] }),
+  ]);
+});
+
 it("does not reorder while part of the queue is still loading", () => {
   const { host, sent } = queueHost(() => ({}), { queuedCount: 30, nextBefore: 1 });
   expect(moveQueuedChatMessage(host, "pending-input:c", "pending-input:a")).toBe("noop");
@@ -226,21 +326,35 @@ it("offers Resume but not Clear when only a forwarded message is paused", () => 
   expect(container.querySelector(".chat-queue__clear")).toBeNull();
 });
 
-it("clears only the paused messages a person wrote and isn't editing", () => {
-  const { host, sent } = queueHost(() => ({ ok: true, aborted: true }), {
-    items: [
-      waiting("own", 0, { paused: true }),
-      waiting("edited", 2, { paused: true }),
-      waiting(
-        "forwarded",
-        1,
-        { paused: true },
-        { provenance: { kind: "inter_session", sourceTool: "sessions_send" } },
-      ),
-    ],
-  });
-  expect(getChatPendingInputs(host)?.queuedInputs).toHaveLength(3);
-  host.editQueuedChatMessage("pending-input:edited");
-  clearChatQueue(host);
-  expect(sent("chat.abort")).toEqual([expect.objectContaining({ runId: "run-own" })]);
-});
+it.each([false, true])(
+  "clears only the paused messages a person wrote and isn't editing, edit cancelled meanwhile: %s",
+  async (cancels) => {
+    const pendingInputs = {
+      items: [
+        waiting("own", 0, { paused: true }),
+        waiting("edited", 2, { paused: true }),
+        waiting(
+          "forwarded",
+          1,
+          { paused: true },
+          { provenance: { kind: "inter_session", sourceTool: "sessions_send" } },
+        ),
+      ],
+      total: 3,
+      queuedCount: 3,
+    };
+    const { host, sent } = queueHost(
+      () => ({ ok: true, aborted: true }),
+      pendingInputs,
+      () => ({}),
+      () => ({ sessionId, messages: [], pendingInputs }),
+    );
+    host.editQueuedChatMessage("pending-input:edited");
+    clearChatQueue(host);
+    if (cancels) {
+      host.cancelQueuedChatMessageEdit();
+    }
+    await getChatPendingInputs(host)?.clearing;
+    expect(sent("chat.abort")).toEqual([expect.objectContaining({ runId: "run-own" })]);
+  },
+);
