@@ -34,7 +34,10 @@ import {
 } from "../../sessions/input-provenance.js";
 import { recordSessionParticipantBestEffort } from "../../sessions/session-participant-recording.js";
 import type { UserTurnInput } from "../../sessions/user-turn-input.types.js";
-import { readUserTurnRequesterOrigin } from "../../sessions/user-turn-transcript-admission.js";
+import {
+  readUserTurnRequesterOrigin,
+  readWithdrawnUserTurnInputId,
+} from "../../sessions/user-turn-transcript-admission.js";
 import { retainsUserTurnTranscriptMedia } from "../../sessions/user-turn-transcript-media.js";
 import {
   completeUserTurnProcessing,
@@ -56,7 +59,10 @@ import {
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { decodeQueuedOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
 import { captureOrdinaryOperatorRecoverySource } from "../operator-run-recovery-source.js";
-import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
+import {
+  queuedChatInputAdmission,
+  readQueuedChatInputAdmission,
+} from "../queued-chat-input-admission.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
 import { isDirectGatewayUserClient } from "../server-methods/cron-creator-authority-admission.js";
@@ -603,6 +609,7 @@ export async function prepareAgentRunUserTurn(params: {
       { recorder, claimedExecApprovalFollowupHandoffId, execApprovalFollowupHandoffClaimId },
       error,
       params.abortSignal,
+      Boolean(readQueuedChatInputAdmission(params.runId)?.recoverQueuedInput),
     );
     if (!mediaRetained) {
       await Promise.allSettled(createdMediaIds.map((id) => deleteMediaBuffer(id, "inbound")));
@@ -663,14 +670,12 @@ export async function releasePreparedAgentRunUserTurn(
     prepared.releaseProcessingAbortObserver?.();
   } finally {
     try {
-      await settleUserTurnPendingInput(
-        prepared.recorder,
-        signal,
-        failure,
-        false,
-        disposition,
-        accepted,
-      );
+      const { recorder } = prepared;
+      await settleUserTurnPendingInput(recorder, signal, failure, false, disposition, accepted);
+      const withdrawnInputId = readWithdrawnUserTurnInputId(recorder);
+      if (withdrawnInputId) {
+        queuedChatInputAdmission.getStore()?.onWithdrawn?.(withdrawnInputId);
+      }
     } finally {
       releaseExecApprovalFollowupRuntimeHandoff({
         handoffId: prepared.claimedExecApprovalFollowupHandoffId,

@@ -45,12 +45,14 @@ import {
   updateRpcSourceSessionId,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { prepareGatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
 import { createSessionModelCatalogWait } from "../server-methods/session-model-catalog-wait.js";
+import { gatewayRequestEntryClosedError } from "../server-request-entry.js";
 import {
   readSessionSendDeliveryAdmission,
   sessionSendReplyBelongsToPeer,
@@ -212,7 +214,10 @@ export async function prepareAgentRunDispatch(
     }
     const admittedSessionEntry = params.assertGatewayWorkAdmissionAllowed();
     if (!params.hasGatewayAdmissionOutcome()) {
-      params.context.requestEntryLifetime?.signal.throwIfAborted();
+      if (params.context.requestEntryLifetime?.signal.aborted) {
+        params.io.emitAcceptance([false, undefined, gatewayRequestEntryClosedError()]);
+        return undefined;
+      }
       const existing = params.getAdmittedRunAbort();
       operationalRunInstance =
         existing?.entry?.adapter.operationalRunInstance ??
@@ -717,6 +722,11 @@ export async function prepareAgentRunDispatch(
       resolvedThreadId,
     });
     if (userTurn.recorder) {
+      if (activeRunAbort.entry && !activeRunAbort.entry.adapter.stopQueuedInput) {
+        activeRunAbort.entry.adapter.stopQueuedInput = getUserTurnTranscriptAdmissionOwner(
+          userTurn.recorder,
+        )?.pendingInput()?.stopQueuedInput;
+      }
       params.onUserTurnMediaPersisted();
     }
   } catch (err) {

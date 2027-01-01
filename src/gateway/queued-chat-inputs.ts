@@ -36,11 +36,7 @@ import {
   getAgentEventLifecycleGeneration,
 } from "../infra/agent-events.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
-import {
-  classifyGatewayStorageFailure,
-  isSqliteLockError,
-} from "../infra/sqlite-error-diagnostics.js";
-import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-error.js";
+import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { isRecordedAudioFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
@@ -232,7 +228,7 @@ async function failQueuedInput(
   row: SessionPendingInputRow,
   assertCurrent: () => void,
   endCause: SessionPendingInputEndCause,
-  stop?: { replayGeneration: string; onTransaction: () => void },
+  replayGeneration?: string,
 ) {
   // Other causes can follow a started dispatch or a stop, where "not delivered" may be untrue.
   if (endCause === "restart-unrecoverable" || endCause === "revoked") {
@@ -266,13 +262,15 @@ async function failQueuedInput(
         runId: row.run_id,
         requestHash: row.request_hash,
         lifecycleGeneration: row.lifecycle_generation,
-        replayGeneration: stop?.replayGeneration,
+        replayGeneration,
         inputId: row.input_id,
         disposition: "cancelled",
         endCause,
       },
       () => {
-        stop?.onTransaction();
+        if (replayGeneration !== undefined) {
+          assertAgentRunLifecycleGenerationCurrent(replayGeneration);
+        }
         assertCurrent();
       },
     );
@@ -606,6 +604,8 @@ export async function continueSessionQueuedInputs(
     let dispatchAttempted = false;
     let awaitingAdmission = true;
     let recoveringScriptWake = false;
+    let expiredGeneration: string | undefined;
+    let withdrawnInputId: string | undefined;
     try {
       if (owedKind && typeof owedText === "string") {
         const requester = JSON.stringify(owedSource) ?? "";
@@ -722,7 +722,7 @@ export async function continueSessionQueuedInputs(
       try {
         dispatchAttempted = true;
         const replayGeneration = getAgentEventLifecycleGeneration();
-        await queuedChatInputAdmission.run(
+        const result = await queuedChatInputAdmission.run(
           {
             target: {
               ...target,
@@ -734,36 +734,27 @@ export async function continueSessionQueuedInputs(
             },
             recoverQueuedInput: agentRequest && row,
             stopQueuedInput: async (assertStopCurrent) => {
-              let entered = false;
-              const withdraw = () =>
-                failQueuedInput(
-                  context,
-                  target,
-                  row,
-                  () => {
-                    assertCurrent();
-                    assertAgentRunLifecycleGenerationCurrent(replayGeneration);
-                    assertStopCurrent();
-                  },
-                  "user-stop",
-                  {
-                    replayGeneration,
-                    onTransaction: () => {
-                      entered = true;
-                    },
-                  },
-                );
-              try {
-                return await withdraw();
-              } catch (error) {
-                if (entered || hasSqliteWorkerOutcomeUnknown(error) || !isSqliteLockError(error)) {
-                  throw error;
-                }
-                return withdraw();
+              const stopped = await failQueuedInput(
+                context,
+                target,
+                row,
+                () => {
+                  assertCurrent();
+                  assertStopCurrent();
+                },
+                "user-stop",
+                replayGeneration,
+              );
+              if (stopped) {
+                withdrawnInputId = row.input_id;
               }
+              return stopped;
             },
             onAdmitted: () => {
               awaitingAdmission = false;
+            },
+            onWithdrawn: (inputId) => {
+              withdrawnInputId = inputId;
             },
             requestFingerprint: row.request_hash.startsWith("request:")
               ? row.request_hash.slice(8)
@@ -812,6 +803,15 @@ export async function continueSessionQueuedInputs(
               },
             ),
         );
+        const outcome = agentReplay && asOptionalRecord(result);
+        if (
+          outcome?.status === "timeout" &&
+          outcome.stopReason === "timeout" &&
+          outcome.timeoutPhase === "queue" &&
+          withdrawnInputId !== row.input_id
+        ) {
+          expiredGeneration = replayGeneration;
+        }
       } finally {
         const release = admitted.release;
         if (execution) {
@@ -839,9 +839,14 @@ export async function continueSessionQueuedInputs(
       context.logGateway.warn(
         `Queued input ${row.run_id} was not sent after restart: ${String(error)}`,
       );
-      await failQueuedInput(context, target, row, assertCurrent, endCause);
+      if (withdrawnInputId !== row.input_id) {
+        await failQueuedInput(context, target, row, assertCurrent, endCause);
+      }
     } finally {
       admitted?.release();
+    }
+    if (expiredGeneration !== undefined) {
+      await failQueuedInput(context, target, row, assertCurrent, "failed", expiredGeneration);
     }
     return undefined;
   };

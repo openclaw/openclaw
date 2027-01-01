@@ -27,6 +27,7 @@ import {
   patchSessionEntryCore,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
+import * as sessionWorker from "../config/sessions/session-accessor.sqlite-replacement-worker.js";
 import { prepareSqliteScope } from "../config/sessions/session-accessor.sqlite-scope.js";
 import {
   captureSessionQueuedInputsForRestart,
@@ -42,6 +43,7 @@ import {
 } from "../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
+import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import {
   GatewayDrainingError,
@@ -57,8 +59,11 @@ import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { useUserProfileCatalogForTest } from "../test-utils/user-profile-catalog.js";
+import * as admissionModel from "./agent-turn/agent-run-admission-model.js";
 import * as userTurn from "./agent-turn/agent-run-user-turn.js";
 import * as sourceAdmission from "./agent-turn/agent-turn-source-admission.js";
+import { createChatAbortOps } from "./chat-abort-ops.js";
+import { abortChatRunById } from "./chat-abort.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { createMentionInbox } from "./mention-inbox.js";
 import { readMentionInbox } from "./mention-inbox.test-support.js";
@@ -178,6 +183,7 @@ async function stopRecoveredInput(
   respond: RespondFn,
   target = fixture.scope,
   composer = false,
+  userInitiated = true,
 ) {
   const method = composer ? "sessions.abort" : "chat.abort";
   const handler = composer ? sessionAbortHandlers[method]! : handleChatAbortRequest;
@@ -186,7 +192,7 @@ async function stopRecoveredInput(
       ? { key: target.sessionKey, agentId: target.agentId }
       : { sessionKey: target.sessionKey }),
     ...(runId ? { runId } : {}),
-    userInitiated: true,
+    ...(userInitiated && { userInitiated }),
   };
   await handler({
     params,
@@ -201,6 +207,25 @@ async function stopRecoveredInput(
     respond,
     isWebchatConnect: () => true,
   });
+}
+
+function interceptFinish(
+  runId: string,
+  before: (input: Record<string, unknown>) => void | Promise<void>,
+) {
+  return interceptPendingInputWorker((worker) => ({
+    execute: async (command, options) => {
+      if (
+        command.type === "session.pendingInputs.mutate" &&
+        isRecord(command.input) &&
+        command.input.kind === "finish" &&
+        command.input.runId === runId
+      ) {
+        await before(command.input);
+      }
+      return worker.execute(command, options);
+    },
+  }));
 }
 
 async function expectSavedStop(
@@ -264,45 +289,28 @@ it("saves Stop before confirming a recovered message is cancelled despite a temp
         return authorize(params);
       }),
   );
-  let locked = false;
-  const prepareStore = pendingStore.preparePendingInputStore;
+  let attempts = 0;
   cleanup.use(
-    vi.spyOn(pendingStore, "preparePendingInputStore").mockImplementation(async (...args) => {
-      const store = await prepareStore(...args);
-      const mutate = store.mutate;
-      store.mutate = async (...params) => {
-        const [input] = params;
-        if (locked && input.kind === "finish" && input.runId === runId) {
+    interceptFinish(runId, (input) => {
+      if (input.replayGeneration === undefined || ++attempts !== 1) {
+        return;
+      }
+      const open = sessionWorker.withSessionEntryWorker;
+      cleanup
+        .use(vi.spyOn(sessionWorker, "withSessionEntryWorker"))
+        .mockImplementationOnce(async (...args) => {
           release.resolve();
           await staged.waitBefore(replay, "Recovery did not restage the message", signal);
-        }
-        return mutate(...params);
-      };
-      return store;
+          return open(...args);
+        });
+      throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
     }),
-  );
-  cleanup.use(
-    interceptPendingInputWorker((worker) => ({
-      execute: async (command, options) => {
-        if (
-          !locked &&
-          command.type === "session.pendingInputs.mutate" &&
-          isRecord(command.input) &&
-          command.input.kind === "finish" &&
-          command.input.runId === runId
-        ) {
-          locked = true;
-          throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
-        }
-        return worker.execute(command, options);
-      },
-    })),
   );
   const replay = continueSessionQueuedInputs(fixture.context, retained.target, retained);
   try {
     await entered.waitBefore(replay, "Recovery did not start", signal);
     await expectSavedStop(fixture, runId);
-    expect(locked).toBe(true);
+    expect(attempts).toBe(2);
   } finally {
     release.resolve();
     await replay;
@@ -311,7 +319,83 @@ it("saves Stop before confirming a recovered message is cancelled despite a temp
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
 });
 
+it.each(["shutdown", "write error", "temporary lock"])(
+  "saves Stop for a waiting CLI agent before restart: %s",
+  async (mode) => {
+    const { fixture: created } = await createFixture("agent:main:dashboard:first-agent", [
+      "operator.admin",
+    ]);
+    await using fixture = created;
+    const { context, client, scope } = fixture;
+    context.loadReplyDispatchRuntime = (params) =>
+      loadRunReplyDispatchRuntime({ ...params, config: getRuntimeConfig() });
+    const runId = "first-agent";
+    agentCommandMock.mockClear();
+    await inProcess.dispatchGatewayRequestInProcess(
+      "agent",
+      { sessionKey: scope.sessionKey, message: "wait for me", idempotencyKey: runId },
+      { context, client },
+    );
+    await vi.waitFor(() =>
+      expect(getRpcSourceForGateway(runId, context.resolveGatewayContext)?.input.phase).toBe(
+        "waiting",
+      ),
+    );
+    const shutdown = await captureSessionQueuedInputsForRestart(scope, [scope]);
+    expect(shutdown.queuedInputIds).toHaveLength(1);
+    const gate = createEnteredGate();
+    let attempts = 0;
+    using cleanup = new DisposableStack();
+    cleanup.use(
+      interceptFinish(runId, () => {
+        if (++attempts === 1) {
+          if (mode === "write error") {
+            throw new Error("Stop write failed");
+          }
+          if (mode === "temporary lock") {
+            throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+          }
+        }
+        return gate.hold();
+      }),
+    );
+    const respond = vi.fn<RespondFn>();
+    if (mode === "write error") {
+      await expect(stopRecoveredInput(fixture, runId, respond)).rejects.toThrow(
+        "Stop write failed",
+      );
+      expect(respond).not.toHaveBeenCalled();
+    }
+    const stop = stopRecoveredInput(fixture, runId, respond);
+    try {
+      await gate.waitForEntry(stop, "Stop did not reach the finish write");
+      shutdown.preserve();
+      expect(respond).not.toHaveBeenCalled();
+    } finally {
+      gate.release();
+      await stop;
+    }
+    expect(respond).toHaveBeenCalledWith(true, { ok: true, aborted: true, runIds: [runId] });
+    expect(attempts).toBe(mode === "shutdown" ? 1 : 2);
+    const { items } = await listSessionPendingInputs(scope);
+    expect(items).toMatchObject([{ runId, state: "cancelled", endCause: "user-stop" }]);
+    expect(items[0]?.message.display).not.toBe(false);
+    const next = await retireOriginalInputs(fixture);
+    await continueSessionQueuedInputs(context, next.target, next);
+    await fixture.finishDispatch();
+    expect(agentCommandMock).not.toHaveBeenCalled();
+  },
+);
+
 const recoveryModes = [
+  "timeout",
+  "uncertain timeout",
+  "restart",
+  "staged timeout",
+  "staged refused timeout",
+  "staged restart",
+  "entry close restart",
+  "CLI Stop",
   "limited",
   "rewritten reset",
   "revoked",
@@ -380,7 +464,7 @@ it.each(recoveryModes)(
         original.role === "user" ? { ...original, content: message } : original,
       );
     }
-    const turn = await userTurn.prepareAgentRunUserTurn({
+    const original: Parameters<typeof userTurn.prepareAgentRunUserTurn>[0] = {
       request: {
         message: submitted,
         idempotencyKey: runId,
@@ -409,7 +493,8 @@ it.each(recoveryModes)(
       canUseInternalRuntimeHandoff: false,
       onUserTurnMediaPersisted() {},
       assertCurrent() {},
-    });
+    };
+    const turn = await userTurn.prepareAgentRunUserTurn(original);
     if (mode === "consumed") {
       await turn.recorder!.persistApproved();
       expect(turn.recorder!.isPendingInputConsumed?.()).toBe(true);
@@ -419,6 +504,22 @@ it.each(recoveryModes)(
       "interrupted",
       AbortSignal.abort(createAgentRunRestartAbortError()),
     );
+    const timeout = mode.endsWith("timeout");
+    const restart = mode.endsWith("restart");
+    if (timeout) {
+      const following = await userTurn.prepareAgentRunUserTurn({
+        ...original,
+        runId: "following",
+        message: "following",
+        effectiveTranscriptInputText: "following",
+        request: { ...original.request, idempotencyKey: "following", message: "following" },
+      });
+      await userTurn.releasePreparedAgentRunUserTurn(
+        following,
+        "interrupted",
+        AbortSignal.abort(createAgentRunRestartAbortError()),
+      );
+    }
     const retained = await retireOriginalInputs(fixture);
     if (reconnect) {
       fixture.client.connId = "reconnected";
@@ -440,15 +541,27 @@ it.each(recoveryModes)(
     using dispatch = vi
       .spyOn(inProcess, "dispatchGatewayRequestInProcess")
       .mockImplementation((method, request, options) =>
-        send(method, request, { ...options, expectFinal: true }),
+        send(method, request, timeout || restart ? options : { ...options, expectFinal: true }),
       );
     agentCommandMock.mockClear().mockImplementationOnce(async (input) => {
       await input.userTurnTranscriptRecorder?.persistApproved();
     });
-    if (mode === "stopped" || mode.endsWith(" Stop")) {
+    if (mode === "stopped" || mode.endsWith(" Stop") || timeout || restart) {
       const gate = createEnteredGate();
       using cleanup = new DisposableStack();
-      if (registeredStop) {
+      const lifetime =
+        mode === "entry close restart" ? new GatewayRequestEntryLifetime() : undefined;
+      if (lifetime) {
+        fixture.context.requestEntryLifetime = lifetime;
+        const resolve = admissionModel.resolveAgentRunAdmissionModel;
+        cleanup
+          .use(vi.spyOn(admissionModel, "resolveAgentRunAdmissionModel"))
+          .mockImplementationOnce(async (args) => {
+            const model = await resolve(args);
+            await gate.hold();
+            return model;
+          });
+      } else if (registeredStop) {
         const retain = sourceAdmission.retainAgentTurnOperatorRun;
         cleanup
           .use(vi.spyOn(sourceAdmission, "retainAgentTurnOperatorRun"))
@@ -469,8 +582,10 @@ it.each(recoveryModes)(
         cleanup
           .use(vi.spyOn(userTurn, "prepareAgentRunUserTurn"))
           .mockImplementationOnce(async (args) => {
+            const staged =
+              mode === "CLI Stop" || mode.startsWith("staged ") ? await prepare(args) : undefined;
             await gate.hold();
-            return prepare(args);
+            return staged ?? prepare(args);
           });
       }
       const { sessionKey, sessionId, storePath, agentId } = fixture.scope;
@@ -515,6 +630,36 @@ it.each(recoveryModes)(
         cancel: vi.fn(),
         isStreaming: () => true,
       });
+      let finishes = 0;
+      const stagedTimeout = timeout && mode.startsWith("staged ");
+      if (mode === "staged refused timeout") {
+        let refused = false;
+        dispatch.mockImplementationOnce((method, request, options) =>
+          send(method, request, {
+            ...options,
+            sessionMutationCommitGuard() {
+              options.sessionMutationCommitGuard?.();
+              if (finishes && !refused) {
+                refused = true;
+                throw new Error("Admission refused after timeout");
+              }
+            },
+          }),
+        );
+      }
+      if (mode === "uncertain timeout" || stagedTimeout) {
+        cleanup.use(
+          interceptFinish(runId, () => {
+            finishes++;
+            if (mode === "uncertain timeout" && finishes === 1) {
+              throw new SqliteWorkerError("Timeout write unconfirmed", "outcome-unknown");
+            }
+            if (stagedTimeout && finishes > 1) {
+              throw new Error("Duplicate timeout finish");
+            }
+          }),
+        );
+      }
       const replay = continueSessionQueuedInputs(fixture.context, retained.target, retained);
       try {
         await gate.waitForEntry(replay, "Agent replay did not reach input preparation");
@@ -539,7 +684,24 @@ it.each(recoveryModes)(
           ]);
           fixture.client.connect.scopes = ["operator.admin"];
         }
-        if (mode === "waiting Stop" || mode === "unsaved Stop" || mode === "racing Stop") {
+        if (timeout) {
+          expectDefined(
+            getRpcSourceForGateway(runId, resolveGatewayContext)?.adapter.timing,
+            "agent queue timer",
+          ).expireQueue();
+        } else if (lifetime) {
+          lifetime.beginClose();
+        } else if (restart) {
+          abortChatRunById(createChatAbortOps(fixture.context), {
+            runId,
+            stopReason: "restart",
+            diagnosticReason: "restart",
+          });
+        } else if (mode === "CLI Stop") {
+          const respond = vi.fn<RespondFn>();
+          await stopRecoveredInput(fixture, runId, respond, fixture.scope, false, false);
+          expect(respond).toHaveBeenCalledWith(true, { ok: true, aborted: true, runIds: [runId] });
+        } else if (mode === "waiting Stop" || mode === "unsaved Stop" || mode === "racing Stop") {
           const racing = mode === "racing Stop";
           const register = async () => {
             gate.release();
@@ -674,15 +836,57 @@ it.each(recoveryModes)(
         gate.release();
         await replay;
       }
-      expect(agentCommandMock).not.toHaveBeenCalled();
+      if (timeout || restart) {
+        await fixture.finishDispatch();
+      }
+      if (lifetime) {
+        expect.soft((await replay)?.error).toMatchObject({
+          code: "UNAVAILABLE",
+          retryable: true,
+          details: { reason: "gateway-restarting" },
+        });
+        expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+          { runId, state: "queued" },
+        ]);
+        fixture.context.requestEntryLifetime = new GatewayRequestEntryLifetime();
+      }
+      if (mode === "uncertain timeout") {
+        expect(finishes).toBe(1);
+        expect((await replay)?.error).toMatchObject({ code: "outcome-unknown" });
+        expect(dispatch).toHaveBeenCalledTimes(1);
+        expect(agentCommandMock).not.toHaveBeenCalled();
+        return;
+      }
+      if (mode === "staged refused timeout") {
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining("Admission refused after timeout"),
+        );
+        expect(await replay).toBeUndefined();
+      }
+      if (stagedTimeout) {
+        expect(finishes).toBe(1);
+      }
+      if (timeout) {
+        expect(agentCommandMock).toHaveBeenCalledOnce();
+        expect(agentCommandMock.mock.calls[0]?.[0].message).toContain("following");
+        expect((await listSessionPendingInputs(fixture.scope)).items).toContainEqual(
+          expect.objectContaining({ runId, state: "cancelled", endCause: "failed" }),
+        );
+      } else {
+        expect(agentCommandMock).not.toHaveBeenCalled();
+      }
       if (mode === "session Stop" || mode === "unsaved Stop") {
         return;
       }
       const next = await retireOriginalInputs(fixture);
       await continueSessionQueuedInputs(fixture.context, next.target, next);
       await fixture.finishDispatch();
-      expect(dispatch).toHaveBeenCalledTimes(1);
-      expect(agentCommandMock).not.toHaveBeenCalled();
+      if (restart) {
+        expect(agentCommandMock).toHaveBeenCalledTimes(1);
+        return;
+      }
+      expect(dispatch).toHaveBeenCalledTimes(timeout ? 2 : 1);
+      expect(agentCommandMock).toHaveBeenCalledTimes(timeout ? 1 : 0);
       return;
     }
     await continueSessionQueuedInputs(fixture.context, retained.target, retained);

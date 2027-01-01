@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { registerChatAbortController } from "../chat-abort.js";
 import { errorShapeFromError } from "../error-shape.js";
 import type { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
+import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { assertParentSubagentResumeCurrent } from "../session-subagent-resume.js";
 import { formatForLog } from "../ws-log.js";
@@ -134,7 +135,7 @@ export function createAgentRunAdmissionRevalidator(options: {
             "cancelled",
             activeRunAbort.controller.signal,
             undefined,
-            false,
+            Boolean(readQueuedChatInputAdmission(params.runId)?.recoverQueuedInput),
           );
         }
         publishAborted();

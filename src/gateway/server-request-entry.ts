@@ -1,6 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
-import { ErrorCodes } from "../../packages/gateway-protocol/src/index.js";
+import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_RESTART_UNAVAILABLE_REASON } from "../../packages/gateway-protocol/src/restart-unavailable.js";
 import { isInsideGatewayShutdownCleanupChain } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -32,6 +32,14 @@ function isPendingNodeCompletion({ req, client, context }: RequestEntryOptions):
   );
 }
 
+export function gatewayRequestEntryClosedError() {
+  return errorShape(ErrorCodes.UNAVAILABLE, "Gateway request entry is closed", {
+    retryable: true,
+    retryAfterMs: 1_000,
+    details: { reason: GATEWAY_RESTART_UNAVAILABLE_REASON },
+  });
+}
+
 export class GatewayRequestEntryLifetime {
   private readonly stopping = new AbortController();
   private readonly retained = new AbortController();
@@ -50,13 +58,7 @@ export class GatewayRequestEntryLifetime {
           !isPendingNodeCompletion(options) &&
           !isInsideGatewayShutdownCleanupChain())
       ) {
-        throw new GatewayClientRequestError({
-          code: ErrorCodes.UNAVAILABLE,
-          message: "Gateway request entry is closed",
-          retryable: true,
-          retryAfterMs: 1_000,
-          details: { reason: GATEWAY_RESTART_UNAVAILABLE_REASON },
-        });
+        throw new GatewayClientRequestError(gatewayRequestEntryClosedError());
       }
     };
     assertOpen();

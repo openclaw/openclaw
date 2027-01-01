@@ -23,6 +23,7 @@ type QueuedChatInputAdmission = {
   recoverQueuedInput?: SessionPendingInputRow;
   requestFingerprint: string;
   onAdmitted?: () => void;
+  onWithdrawn?: (inputId: string) => void;
   stopQueuedInput?: (assertCurrent: () => void) => Promise<boolean>;
   requesterProfile?: PreparedRequesterProfile;
   operatorAuthority?: AdmittedRunOperatorAuthority;

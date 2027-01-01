@@ -22,5 +22,6 @@ export type SessionPendingInputReceipt = {
   /** @deprecated Await completeAsync. Removal is pending until published plugins have migrated. */
   complete?: (outcome: AgentRunTerminalOutcome) => AgentRunTerminalOutcome;
   completeAsync?: (outcome: AgentRunTerminalOutcome) => Promise<AgentRunTerminalOutcome>;
+  stopQueuedInput?: (assertCurrent: () => void) => Promise<boolean>;
   settled?: () => Promise<void>;
 };

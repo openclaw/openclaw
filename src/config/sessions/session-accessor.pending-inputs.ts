@@ -700,10 +700,27 @@ async function stagePreparedPendingInput(
           return completion;
         }
       : undefined;
-    const settle = (terminal?: {
+    type Terminal = {
       disposition: "cancelled" | "interrupted";
       endCause: SessionPendingInputEndCause;
-    }) => {
+    };
+    const finishInput = async (
+      queued: SessionPendingInputOwner,
+      terminal: Terminal,
+      assertStopCurrent?: () => void,
+    ) => {
+      const receipt = await store.mutate(
+        { ...settlementIdentity(), kind: "finish", inputId: queued.inputId, ...terminal },
+        () => {
+          assertRegisteredSessionPendingInputOwner(queued);
+          assertStopCurrent?.();
+        },
+      );
+      if (receipt.withdrawnInputId === queued.inputId) {
+        withdrawnOwners.add(queued);
+      }
+    };
+    const settle = (terminal?: Terminal) => {
       if (finished) {
         return;
       }
@@ -716,20 +733,10 @@ async function stagePreparedPendingInput(
           terminal &&
           owner &&
           !owner.consumed &&
+          !withdrawnOwners.has(owner) &&
           (!owner.preserveQueuedForRestart || terminal.endCause === "reset")
         ) {
-          const receipt = await store.mutate(
-            {
-              ...settlementIdentity(),
-              kind: "finish",
-              inputId: owner.inputId,
-              ...terminal,
-            },
-            () => assertRegisteredSessionPendingInputOwner(owner!),
-          );
-          if (receipt.withdrawnInputId === owner.inputId) {
-            withdrawnOwners.add(owner);
-          }
+          await finishInput(owner, terminal);
         }
       };
       const ending = completion
@@ -772,8 +779,23 @@ async function stagePreparedPendingInput(
         releaseSessionPendingInputOwner(owner);
       }
     });
+    const stopQueuedInput = async (assertStopCurrent: () => void) => {
+      const queued = owner;
+      if (!queued || finished || queued.consumed) {
+        return false;
+      }
+      await finishInput(queued, { disposition: "cancelled", endCause: "user-stop" }, () => {
+        assertStopCurrent();
+        assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+      });
+      return withdrawnOwners.has(queued);
+    };
+    const source = options.recoverySource;
     const completionMethods = {
       ...(complete ? { complete, completeAsync } : {}),
+      ...(fresh && source && "agentRequest" in source && source.agentRequest
+        ? { stopQueuedInput }
+        : {}),
       settled: store.settled,
     };
     const ownerScope = {
