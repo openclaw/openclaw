@@ -105,7 +105,7 @@ export const imessageDmPolicy = createChannelDmPolicy({
         "- +15555550123",
         "- user@example.com",
         "Multiple entries: comma-separated.",
-        `Docs: ${formatDocsLink("/imessage", "imessage")}`,
+        `Docs: ${formatDocsLink("/channels/imessage", "imessage")}`,
       ],
       message: "iMessage allowFrom (sender handle)",
       placeholder: "+15555550123, user@example.com",
@@ -153,7 +153,7 @@ export const imessageCompletionNote = {
     "Give OpenClaw Full Disk Access to the Messages database.",
     "Grant Automation permission for Messages when prompted.",
     "List chats with: imsg chats --limit 20",
-    `Docs: ${formatDocsLink("/imessage", "imessage")}`,
+    `Docs: ${formatDocsLink("/channels/imessage", "imessage")}`,
   ],
 };
 

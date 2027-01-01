@@ -444,47 +444,37 @@ export function pruneSessionStateEventsInDatabase(db: EngineConnection, now: num
     if (predicate.sequenceAtOrBelow !== undefined) {
       query = query.where("sequence", "<=", predicate.sequenceAtOrBelow);
     }
-    const rows = executeSqliteQuerySync(db, query).rows;
-    for (let offset = 0; offset < rows.length; offset += 100) {
-      const batch = rows.slice(offset, offset + 100);
-      const selections = batch.map((row) =>
-        kysely.selectNoFrom((eb) => [
-          eb.val(row.session_key).as("session_key"),
-          eb.val(row.agent_id).as("agent_id"),
-          eb
-            .cast(eb.val(normalizeSqliteNumber(row.max_sequence) ?? 0), "bigint")
-            .as("max_sequence"),
-        ]),
-      );
-      executeSqliteQuerySync(
-        db,
-        kysely
-          .with("pruned", () => selections[0]!.unionAll(selections.slice(1)))
-          .with("watermarks", (qb) =>
-            qb
-              .selectFrom("pruned")
-              .select(["session_key", "agent_id"])
-              .select((eb) => eb.fn.max<number>("max_sequence").as("max_sequence"))
-              .groupBy(["session_key", "agent_id"]),
-          )
-          .updateTable("session_state_heads")
-          .from("watermarks")
-          .set((eb) => ({
-            pruned_max_sequence: eb.ref("watermarks.max_sequence"),
-            updated_at: now,
-          }))
-          .whereRef("session_state_heads.session_key", "=", "watermarks.session_key")
-          .whereRef("session_state_heads.agent_id", "=", "watermarks.agent_id")
-          .whereRef("session_state_heads.pruned_max_sequence", "<", "watermarks.max_sequence"),
-      );
-    }
+    executeSqliteQuerySync(
+      db,
+      kysely
+        .with("watermarks", () => query)
+        .updateTable("session_state_heads")
+        .from("watermarks")
+        .set((eb) => ({
+          pruned_max_sequence: eb.ref("watermarks.max_sequence"),
+          updated_at: now,
+        }))
+        .whereRef("session_state_heads.session_key", "=", "watermarks.session_key")
+        .whereRef("session_state_heads.agent_id", "=", "watermarks.agent_id")
+        .whereRef("session_state_heads.pruned_max_sequence", "<", "watermarks.max_sequence"),
+    );
   };
   const retentionCutoff = now - SESSION_STATE_RETENTION_MS;
-  stampPrunedWatermarks({ occurredBefore: retentionCutoff });
-  executeSqliteQuerySync(
+  const expired = executeSqliteQueryTakeFirstSync(
     db,
-    kysely.deleteFrom("session_state_events").where("occurred_at", "<", retentionCutoff),
+    kysely
+      .selectFrom("session_state_events")
+      .select("sequence")
+      .where("occurred_at", "<", retentionCutoff)
+      .limit(1),
   );
+  if (expired) {
+    stampPrunedWatermarks({ occurredBefore: retentionCutoff });
+    executeSqliteQuerySync(
+      db,
+      kysely.deleteFrom("session_state_events").where("occurred_at", "<", retentionCutoff),
+    );
+  }
   const overflowRow = executeSqliteQueryTakeFirstSync(
     db,
     kysely

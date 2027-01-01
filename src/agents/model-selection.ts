@@ -13,6 +13,7 @@ import {
 } from "./model-ref-shared.js";
 import {
   appendAuthProfileSuffix,
+  formatNoModelConfiguredMessage,
   resolveSubagentSpawnModelSelection,
   resolveConfiguredSubagentSpawnModelSelection,
   NO_MODEL_CONFIGURED_MESSAGE,
@@ -39,6 +40,7 @@ export {
   resolveSubagentSpawnModelSelection,
   resolveConfiguredSubagentSpawnModelSelection,
   NO_MODEL_CONFIGURED_MESSAGE,
+  formatNoModelConfiguredMessage,
   requireDefaultModelForAgent,
   resolveDefaultModelForAgent,
   resolveSubagentConfiguredModelSelection,

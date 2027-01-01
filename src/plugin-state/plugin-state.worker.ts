@@ -486,7 +486,7 @@ export function executePluginStateCommand(
       );
     };
     return ok(
-      command.type === "pluginState.delete"
+      command.type === "pluginState.delete" || command.type === "pluginState.register"
         ? retryBusyWorkerBegin(database, write, run)
         : run(write),
     );

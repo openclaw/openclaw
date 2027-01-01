@@ -412,34 +412,40 @@ it.for(["revoked", "closing"])(
   },
 );
 
-it("rechecks ownership after a busy BEGIN before deleting a recorded reservation", async ({
-  state,
-}) => {
-  const store = openStore<number>("fixture", "pending", { env: state.env });
-  await store.register("record", 3);
-  const blocker = holdForeignWriter(captureOpenClawStateWorkerContext({ env: state.env }));
-  const create = workerStore.createSqliteWorkerWriteAdmission;
-  const stages: string[] = [];
-  try {
-    vi.spyOn(workerStore, "createSqliteWorkerWriteAdmission").mockImplementation((check, ...rest) =>
-      create(
-        (request) => {
-          check(request);
-          stages.push(request.stage);
-          if (stages.length === 2) {
-            blocker.release();
-          }
-        },
-        ...rest,
-      ),
-    );
-    await expect(store.delete("record")).resolves.toBe(true);
-  } finally {
-    blocker.close();
-  }
-  expect(stages).toEqual(["transaction", "transaction", "commit"]);
-  expect(await store.lookup("record")).toBeUndefined();
-});
+it.for(["delete", "register"] as const)(
+  "rechecks ownership after a busy BEGIN for %s",
+  async (operation, { state }) => {
+    const store = openStore<number>("fixture", "pending", { env: state.env });
+    await store.register("record", 3);
+    const blocker = holdForeignWriter(captureOpenClawStateWorkerContext({ env: state.env }));
+    const create = workerStore.createSqliteWorkerWriteAdmission;
+    const stages: string[] = [];
+    try {
+      vi.spyOn(workerStore, "createSqliteWorkerWriteAdmission").mockImplementation(
+        (check, ...rest) =>
+          create(
+            (request) => {
+              check(request);
+              stages.push(request.stage);
+              if (stages.length === 2) {
+                blocker.release();
+              }
+            },
+            ...rest,
+          ),
+      );
+      if (operation === "register") {
+        await store.register("record", 4);
+      } else {
+        await expect(store.delete("record")).resolves.toBe(true);
+      }
+    } finally {
+      blocker.close();
+    }
+    expect(stages).toEqual(["transaction", "transaction", "commit"]);
+    expect(await store.lookup("record")).toBe(operation === "register" ? 4 : undefined);
+  },
+);
 
 it("observes a nonresident key while another connection holds the writer", async ({ state }) => {
   const pluginId = "observe-fixture";

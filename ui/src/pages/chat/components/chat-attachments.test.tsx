@@ -2,11 +2,12 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { createStore } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import * as toast from "../../../lib/toast.ts";
 import { useFakeClock as fakeTimers } from "../../../test-helpers/fake-clock.ts";
+import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import * as payloads from "../attachment-payload-store.ts";
@@ -229,11 +230,7 @@ describe("chat attachment read failures", () => {
     document.body.append(toastHost);
   });
 
-  afterEach(() => {
-    document.body.replaceChildren();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  useMockCleanup({ clearBody: true, unstubGlobals: true });
 
   async function expectFileToast(
     message = "Over the size limit.",

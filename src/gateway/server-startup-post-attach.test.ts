@@ -35,6 +35,7 @@ import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
+import { LEGACY_IMPLICIT_AGENT_ID } from "../routing/session-key.js";
 import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredWorkTracker } from "../shared/async-work-scope.test-support.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
@@ -758,6 +759,24 @@ describe("startGatewayPostAttachRuntime", () => {
       attachment.resolve(true);
       await runtime;
     }
+  });
+
+  it("explains why the Gmail model check needs an agent on a shared Gateway", async () => {
+    const logHooks = createInfoWarnErrorLogger();
+    hoisted.resolveHooksGmailModel.mockReturnValueOnce({ provider: "openai", model: "example" });
+    await startGatewaySidecars({
+      cfg: {
+        agents: { ownership: "explicit", entries: { alpha: {}, beta: {} } },
+        hooks: { gmail: { model: "openai/example" } },
+      },
+      logHooks,
+    });
+    await vi.waitFor(() =>
+      expect(logHooks.warn).toHaveBeenCalledWith(
+        expect.stringContaining("agents.defaults.systemAgent.agentId"),
+      ),
+    );
+    expect(hoisted.loadModelCatalog).not.toHaveBeenCalled();
   });
 
   it("keeps transcripts auto-start alive when Gmail post-ready sidecars stop", async () => {
@@ -1682,6 +1701,7 @@ describe("startGatewayPostAttachRuntime", () => {
     });
     expect(hoisted.loadFullModelCatalog).not.toHaveBeenCalled();
     expect(hoisted.loadModelCatalog).toHaveBeenCalledWith({
+      agentId: LEGACY_IMPLICIT_AGENT_ID,
       config: expect.any(Object),
       readOnly: true,
     });
@@ -1858,7 +1878,10 @@ describe("startGatewayPostAttachRuntime", () => {
       });
       expect(unhandledRejections).toStrictEqual([]);
       await expect(runtime.startupSettled).rejects.toBe(startupError);
+      const { stopRestoredExecServices } = await import("../agents/bash-process-control.js");
+      await expect(stopRestoredExecServices(() => true)).rejects.toThrow("were not restored");
     } finally {
+      (await import("../agents/bash-process-control.js")).resetRestoredServices();
       process.off("unhandledRejection", onUnhandledRejection);
     }
   });

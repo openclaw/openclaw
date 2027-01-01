@@ -16,10 +16,12 @@ import {
 import { SessionCanonicalKeyMigrationRequiredError } from "../config/sessions/session-canonical-key-error.js";
 import {
   SessionEntryLifecycleUpsertConflictError,
+  SessionForkTooLargeError,
   SqliteSessionMutationConflictError,
   SqliteTranscriptMutationConflictError,
 } from "../config/sessions/session-mutation-conflict-error.js";
 import { SessionPendingInputCustodyError } from "../config/sessions/session-pending-input-custody-error.js";
+import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-unavailable.js";
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence-error.js";
 import {
   parseTranscriptAppendRefusal,
@@ -73,6 +75,7 @@ const MESSAGE_ONLY_ERRORS = messageOnlyErrors({
   "duplicate-agent": DuplicateAgentError,
   "model-selection-locked": ModelSelectionLockedError,
   "session-canonical-key-migration": SessionCanonicalKeyMigrationRequiredError,
+  "session-fork-too-large": SessionForkTooLargeError,
   "session-pending-input-custody": SessionPendingInputCustodyError,
   "session-transcript-read-fence": SessionTranscriptReadFenceError,
   "skill-upload-request": SkillUploadRequestError,
@@ -150,6 +153,11 @@ type ErrorVariant =
     }
   | { type: "session-mutation-conflict"; operationLabel: string }
   | { type: "session-transcript-mutation-conflict"; sessionId: string }
+  | {
+      type: "session-transcript-projection";
+      sessionId: string;
+      reason: SessionTranscriptProjectionUnavailableError["reason"];
+    }
   | {
       type: "session-metadata";
       reason: SessionMetadataUnavailableError["reason"];
@@ -287,6 +295,13 @@ export function identifyError(error: Error): ErrorIdentity {
   if (error instanceof SqliteSessionMutationConflictError) {
     return { type: "session-mutation-conflict", operationLabel: error.operationLabel };
   }
+  if (error instanceof SessionTranscriptProjectionUnavailableError) {
+    return {
+      type: "session-transcript-projection",
+      sessionId: error.sessionId,
+      reason: error.reason,
+    };
+  }
   if (error instanceof SqliteTranscriptMutationConflictError) {
     return { type: "session-transcript-mutation-conflict", sessionId: error.sessionId };
   }
@@ -390,6 +405,8 @@ export function createError(node: ErrorIdentity & { message: string }): Error {
       return new SessionEntryLifecycleUpsertConflictError(node.sessionKey);
     case "session-mutation-conflict":
       return new SqliteSessionMutationConflictError(node.operationLabel);
+    case "session-transcript-projection":
+      return new SessionTranscriptProjectionUnavailableError(node.sessionId, node.reason);
     case "session-transcript-mutation-conflict":
       return new SqliteTranscriptMutationConflictError(node.sessionId);
     case "session-transcript-writer-claim-rebound":

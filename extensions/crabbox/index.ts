@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { registerSandboxBackend } from "openclaw/plugin-sdk/sandbox";
+import { registerConsole } from "./src/console/register.js";
 import {
   CRABBOX_SANDBOX_BACKEND_ID,
   createCrabboxSandboxBackendFactory,
@@ -86,6 +87,7 @@ export default definePluginEntry({
       );
     }
     api.registerWorkerProvider(provider);
+    registerConsole(api);
     const sandboxConfig = resolveCrabboxSandboxConfig(api.pluginConfig);
     if (sandboxConfig && api.registrationMode === "full") {
       const backendDependencies = {

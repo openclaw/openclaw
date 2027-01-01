@@ -23,7 +23,6 @@ import {
   MATRIX_QA_ROOM_KEY_BACKUP_VERSION_ENDPOINT,
   MATRIX_QA_SYNC_ENDPOINT,
   MATRIX_QA_SYNC_STATE_AFTER_FAULT_RULE_ID,
-  MATRIX_QA_SYNC_STATE_AFTER_KEY,
   MATRIX_QA_SYNC_STATE_AFTER_PARAM,
   createMatrixQaE2eeAccountClient,
   createMatrixQaE2eeActorClient,
@@ -99,7 +98,7 @@ function removeMatrixQaSyncStateAfterEncryptionEvents(payload: unknown) {
     if (!isRecord(room)) {
       continue;
     }
-    const stateAfter = room[MATRIX_QA_SYNC_STATE_AFTER_KEY];
+    const stateAfter = room.state_after;
     if (!isRecord(stateAfter) || !Array.isArray(stateAfter.events)) {
       continue;
     }

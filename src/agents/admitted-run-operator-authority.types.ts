@@ -22,14 +22,14 @@ export type TurnGrant = Readonly<{
 
 export type AdmittedRunOperatorAuthority = Readonly<{
   profileId: string;
-  /** Accepted request or a validated continuation. Execution can also come from a session owner. */
-  requesterBound?: true;
   canonicalIdentity: Readonly<{ profileId: string }> | null;
   clientId?: import("../../packages/gateway-protocol/src/client-info.js").GatewayClientId;
   openclawIdPrincipal?: import("../gateway/openclaw-id/tunnel-principal.js").OpenClawIdTunnelPrincipal;
+  openclawIdDeviceId?: string;
   device?: Readonly<{ deviceId: string; key: string }>;
   deviceScopeCeiling?: readonly string[];
   authPolicy?: GatewayAuthPolicyFacts;
+  roleOnly?: true;
   sharedGeneration?: string;
   ingress?: Readonly<
     RemoteIngressPrincipalIdentity & {
@@ -71,6 +71,7 @@ export type AdmittedRunOperatorAuthority = Readonly<{
 }>;
 
 export type AdmittedRunInvocationAuthority = Readonly<{
+  scopeLimit?: readonly string[];
   participationAuthority?: AdmittedRunOperatorAuthority;
   participationCeiling?: import("./participation-ceiling.js").BoundParticipationCeiling;
   assertCurrent: () => void;

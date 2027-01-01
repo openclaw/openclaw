@@ -1,6 +1,9 @@
 export { readAssistantThinkingAppend } from "@openclaw/llm-core/event-stream";
 export * from "../providers/simple-options.js";
 export { iterateSseFrames } from "../transports/transport-stream-shared.js";
+export { isMessagesWebSearchTool } from "../transports/anthropic-messages-api.js";
+export { sanitizeAnthropicSearchReplay } from "../transports/anthropic-search-replay.js";
+export { promptCachePrewarmRefusal } from "../transports/anthropic-prewarm.js";
 export { serializeModelRequestBody } from "../transports/model-request-body.js";
 export * from "../providers/tool-result-text.js";
 export { hasMediaPayload, isImageWithMediaPayload } from "../media-payload.js";
@@ -20,4 +23,11 @@ export * from "../utils/sanitize-unicode.js";
 export * from "../utils/system-prompt-cache-boundary.js";
 export { projectCopilotRequestFacts } from "../providers/github-copilot-request-facts.js";
 
-export { preparedRequestSuffix, providerToolResultObserver } from "../provider-options.js";
+export {
+  observesOutputTiming,
+  preparedRequestSuffix,
+  providerRequestObservation,
+  type ProviderRequestObservation,
+  providerSnapshotText,
+  providerToolResultObserver,
+} from "../provider-options.js";

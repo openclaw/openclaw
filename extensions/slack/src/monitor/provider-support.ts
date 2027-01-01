@@ -376,14 +376,14 @@ export function createSlackBoltApp(params: {
     if (typeof send !== "function") {
       throw new Error("Slack Socket Mode client requires the SDK acknowledgement sender.");
     }
-    const acknowledge = async (envelopeId: string) => {
-      await send.call(client, envelopeId);
+    const acknowledge = async (envelopeId: string, socket: unknown) => {
+      await send.call(client, envelopeId, undefined, socket);
     };
     const dispatchers = client.listeners("ws_message");
     for (const dispatch of dispatchers) {
       client.off("ws_message", dispatch);
     }
-    client.on("ws_message", (data: string | ArrayBuffer, isBinary: boolean) => {
+    client.on("ws_message", (data: string | ArrayBuffer, isBinary: boolean, socket: unknown) => {
       if (!isBinary) {
         let envelope: Record<string, unknown> | undefined;
         try {
@@ -401,7 +401,7 @@ export function createSlackBoltApp(params: {
           );
           const envelopeId = normalizeOptionalString(envelope.envelope_id);
           if (envelopeId) {
-            void acknowledge(envelopeId).catch(() => {
+            void acknowledge(envelopeId, socket).catch(() => {
               socketModeLogger.warn(
                 "Could not acknowledge the event-less Slack envelope; Slack may retry.",
               );
@@ -411,7 +411,7 @@ export function createSlackBoltApp(params: {
         }
       }
       for (const dispatch of dispatchers) {
-        dispatch.call(client, data, isBinary);
+        dispatch.call(client, data, isBinary, socket);
       }
     });
     installSlackNativeReconnectFailureObserver(socketReceiver);

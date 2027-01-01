@@ -30,6 +30,7 @@ import type {
   PlacementAckCursorInput,
   PlacementTurnClaimCurrentCheck,
   PlacementTurnClaimReceipt,
+  WorkspaceResultCancellationReason,
 } from "./placement-turn-claims.types.js";
 import type { PlacementTurnClaimWorkerOperations } from "./placement-turn-claims.worker-contract.js";
 import { createPlacementWorkerMutation } from "./placement-worker-mutation.js";
@@ -218,7 +219,8 @@ export function createPlacementTurnClaimWorkerOps(runtime: {
                   command.type === "placementTurns.claim" ||
                     command.type === "placementTurns.release" ||
                     command.type === "placementTurns.releaseIfOwned" ||
-                    command.type === "placementTurns.claimReclaimResult" ||
+                    (command.type === "placementTurns.claimReclaimResult" &&
+                      command.input.resumeFailedGeneration === undefined) ||
                     command.type === "placementTurns.claimMutationResult" ||
                     command.type === "placementTurns.completeResult" ||
                     command.type === "placementTurns.cancelResult",
@@ -455,11 +457,17 @@ export function createPlacementTurnClaimWorkerOps(runtime: {
       input: Parameters<Claims["claimReclaimWorkspaceResult"]>[0],
       beforePublish?: (claim: WorkerSessionTurnClaim) => void,
       assertCurrent?: () => void,
+      resumeFailedGeneration?: number,
     ) {
       const receipt = await execute(
         {
           type: "placementTurns.claimReclaimResult",
-          input: { claim: input, gatewayInstanceId: runtime.instanceId, nowMs: runtime.now?.() },
+          input: {
+            claim: input,
+            resumeFailedGeneration,
+            gatewayInstanceId: runtime.instanceId,
+            nowMs: runtime.now?.(),
+          },
         },
         assertCurrent,
         undefined,
@@ -551,7 +559,7 @@ export function createPlacementTurnClaimWorkerOps(runtime: {
     },
     async cancelWorkspaceResultAndReleaseTurn(
       claim: WorkerSessionTurnClaim,
-      options?: { reason: "node-disconnect" },
+      options?: { reason: WorkspaceResultCancellationReason },
       assertCurrent?: () => void,
     ) {
       const receipt = await execute(

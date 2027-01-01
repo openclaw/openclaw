@@ -4,6 +4,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { uniqueValues } from "@openclaw/normalization-core/string-normalization";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { foldSearchCase } from "../shared/search-case.js";
 import {
   compareCronRunRecordsNewestFirst,
   cronRunRecordStoreKey,
@@ -75,6 +76,10 @@ function normalizeStatusFilter<T>(
   return predicate(fallback) ? [fallback] : null;
 }
 
+function resolveJobName(jobId: string, jobNameById?: Record<string, string>) {
+  return jobNameById && Object.hasOwn(jobNameById, jobId) ? jobNameById[jobId] : undefined;
+}
+
 function queryText(entry: CronRunLogEntry, jobNameById?: Record<string, string>): string {
   return [
     entry.summary ?? "",
@@ -84,7 +89,7 @@ function queryText(entry: CronRunLogEntry, jobNameById?: Record<string, string>)
     entry.diagnostics?.summary ?? "",
     ...(entry.diagnostics?.entries ?? []).map((diagnostic) => diagnostic.message),
     entry.jobId,
-    jobNameById?.[entry.jobId] ?? "",
+    resolveJobName(entry.jobId, jobNameById) ?? "",
     entry.delivery?.intended?.channel ?? "",
     entry.delivery?.resolved?.channel ?? "",
     ...(entry.delivery?.messageToolSentTo ?? []).map((target) => target.channel),
@@ -96,14 +101,14 @@ export function cronRunHistoryMatchesQuery(
   query: string,
   jobNameById?: Record<string, string>,
 ): boolean {
-  return normalizeLowercaseStringOrEmpty(queryText(entry, jobNameById))
+  return foldSearchCase(normalizeLowercaseStringOrEmpty(queryText(entry, jobNameById)))
     .normalize("NFC")
-    .includes(normalizeLowercaseStringOrEmpty(query).normalize("NFC"));
+    .includes(foldSearchCase(normalizeLowercaseStringOrEmpty(query)).normalize("NFC"));
 }
 
 function attachJobNames(entries: CronRunLogEntry[], jobNameById?: Record<string, string>): void {
   for (const entry of entries) {
-    const jobName = jobNameById?.[entry.jobId];
+    const jobName = resolveJobName(entry.jobId, jobNameById);
     if (jobName) {
       entry.jobName = jobName;
     }
@@ -140,7 +145,13 @@ export function selectCronRunHistoryPage(
         (!jobId || record.jobId === jobId) && cronRunRecordStoreKey(record) === options.storeKey,
     )
     .filter((record) => !agentId || record.agentId === agentId)
-    .map((record) => ({ record, entry: cronRunRecordToRunLogEntry(record) }))
+    .map((record) => {
+      const entry = cronRunRecordToRunLogEntry(record);
+      if (entry?.delivered === true && entry.deliveryStatus === undefined) {
+        entry.deliveryStatus = "delivered";
+      }
+      return { record, entry };
+    })
     .filter((row): row is { record: CronRunRecord; entry: CronRunLogEntry } => row.entry !== null);
   if (runId) {
     const exact = rows.filter(({ entry }) => entry.runId === runId);

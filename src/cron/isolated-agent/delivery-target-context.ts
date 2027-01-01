@@ -3,6 +3,7 @@ import { resolveSessionThreadInfo } from "../../channels/plugins/session-convers
 import { extractDeliveryInfoBatch } from "../../config/sessions/delivery-info.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import type { SessionEntrySummary } from "../../config/sessions/session-accessor.types.js";
 import { readSessionEntriesFromStoreInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { foldedSessionKeyAliasCandidates } from "../../config/sessions/store-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -38,6 +39,19 @@ type CronDeliveryReadPlan = Pick<
   storePath: string;
   boundThread?: ReturnType<typeof resolveSessionThreadInfo>;
 };
+
+function contextSessionKeys({
+  threadSessionKey,
+  mainSessionKey,
+  boundThread,
+}: CronDeliveryReadPlan): string[] {
+  if (boundThread && threadSessionKey) {
+    return [threadSessionKey, boundThread.baseSessionKey ?? threadSessionKey];
+  }
+  return [threadSessionKey, mainSessionKey].flatMap((key) =>
+    key ? [key].concat(foldedSessionKeyAliasCandidates(key)) : [],
+  );
+}
 
 export async function readCronDeliveryTargetContexts(
   cfg: OpenClawConfig,
@@ -78,17 +92,30 @@ export async function readCronDeliveryTargetContexts(
     }
   });
   const recovered = await extractDeliveryInfoBatch(
-    planned.map((item) =>
-      item.ok && !item.value.boundThread
-        ? { sessionKey: item.value.threadSessionKey, agentId: item.value.agentId }
-        : {},
-    ),
+    planned.map((item) => {
+      if (!item.ok || item.value.boundThread) {
+        return {};
+      }
+      const { agentId, threadSessionKey } = item.value;
+      return {
+        sessionKey: threadSessionKey,
+        agentId,
+        alsoReadKeys: contextSessionKeys(item.value),
+      };
+    }),
     { cfg },
   );
+  type Entries = Result<ReadonlyMap<string, SessionEntrySummary>, unknown>;
+  const entries = new Map<CronDeliveryReadPlan, Entries>();
   const targets = new Set<CronDeliveryReadPlan>();
   for (const [index, item] of planned.entries()) {
-    if (item.ok && !recovered[index]?.deliveryContext) {
-      targets.add(item.value);
+    const info = recovered[index];
+    if (item.ok && !info?.deliveryContext) {
+      if (info?.storeEntries) {
+        entries.set(item.value, ok(info.storeEntries));
+      } else {
+        targets.add(item.value);
+      }
     }
   }
   const batches = new Map<string, CronDeliveryReadPlan[]>();
@@ -101,7 +128,6 @@ export async function readCronDeliveryTargetContexts(
       batches.set(key, [plan]);
     }
   }
-  type Entries = Result<Map<string, SessionEntry>, unknown>;
   const read = async (plans: CronDeliveryReadPlan[]): Promise<Entries> => {
     const { agentId, storePath } = plans[0]!;
     try {
@@ -110,25 +136,13 @@ export async function readCronDeliveryTargetContexts(
         storePath,
         projection: "list",
         snapshotFields: [],
-        sessionKeys: [
-          ...new Set(
-            plans.flatMap(({ threadSessionKey, mainSessionKey, boundThread }) => {
-              if (boundThread && threadSessionKey) {
-                return [threadSessionKey, boundThread.baseSessionKey ?? threadSessionKey];
-              }
-              return [threadSessionKey, mainSessionKey].flatMap((key) =>
-                key ? [key].concat(foldedSessionKeyAliasCandidates(key)) : [],
-              );
-            }),
-          ),
-        ],
+        sessionKeys: [...new Set(plans.flatMap(contextSessionKeys))],
       });
-      return ok(new Map(result.entries.map(({ sessionKey, entry }) => [sessionKey, entry])));
+      return ok(new Map(result.entries.map((row) => [row.sessionKey, row])));
     } catch (error) {
       return err(error);
     }
   };
-  const entries = new Map<CronDeliveryReadPlan, Entries>();
   await runTasksWithConcurrency({
     limit: 8,
     tasks: [...batches.values()].map((batch) => async () => {
@@ -148,8 +162,8 @@ export async function readCronDeliveryTargetContexts(
     if (result && !result.ok) {
       return result;
     }
-    const threadEntry = threadSessionKey ? result?.value.get(threadSessionKey) : undefined;
-    const mainEntry = boundThread ? undefined : result?.value.get(mainSessionKey);
+    const threadEntry = threadSessionKey ? result?.value.get(threadSessionKey)?.entry : undefined;
+    const mainEntry = boundThread ? undefined : result?.value.get(mainSessionKey)?.entry;
     const selected = threadEntry ?? mainEntry;
     let context = recoveredInfo?.deliveryContext;
     let fromParent = false;
@@ -160,7 +174,7 @@ export async function readCronDeliveryTargetContexts(
         boundThread.baseSessionKey &&
         boundThread.baseSessionKey !== threadSessionKey
       ) {
-        context = deliveryContextFromSession(result?.value.get(boundThread.baseSessionKey));
+        context = deliveryContextFromSession(result?.value.get(boundThread.baseSessionKey)?.entry);
         fromParent = hasDeliveryTargetFields(context);
       }
       if (!hasDeliveryTargetFields(context)) {

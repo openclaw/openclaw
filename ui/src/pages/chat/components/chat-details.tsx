@@ -78,6 +78,8 @@ export type ChatDetailsViewProps = {
   mobileHost?: ChatMobileHost;
   mobileBindings?: MobileDetailsBindings;
   contentPending?: boolean;
+  onRequestDetails?: () => void;
+  deferDiscovery?: boolean;
   conversationVisible?: boolean;
   conversationMain?: boolean;
   emptySidebar?: boolean;
@@ -135,6 +137,9 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   let manualChange = false;
   let entrancePending = true;
   const setIntent = (nextIntent: "auto" | "open" | "closed", manual = false) => {
+    if (nextIntent === "open") {
+      props.onRequestDetails?.();
+    }
     manualChange = manual && (nextIntent === "open") !== opened();
     setChoice((previous) => ({ ...previous, intent: nextIntent }));
   };
@@ -162,7 +167,8 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   );
   const available = () =>
     !desktop() || knownContent() || observers()?.hasContent() || sections() > 0;
-  const observeDesktop = () => desktop() && isPresented() && (wantsPanel() || !knownContent());
+  const observeDesktop = () =>
+    desktop() && !props.deferDiscovery && isPresented() && (wantsPanel() || !knownContent());
   const visible = createDocumentVisibility();
   const opened = () =>
     available() &&

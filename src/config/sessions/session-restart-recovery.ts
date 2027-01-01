@@ -154,15 +154,15 @@ export async function recordInterruptedShellNotice(
     text: string;
     deliver?: (
       route: NonNullable<PendingSessionShellCalls["notice"]>,
-      idempotencyKey: string,
+      idempotencyKey: `main-session-restart-recovery:${string}`,
       check: () => void,
     ) => Promise<void>;
   },
-): Promise<boolean> {
+): Promise<number> {
   const { target, entry, marker, assertCurrent } = params;
   const checked = await reconcileInterruptedShellCalls(params);
   if (!checked?.pendingShellCalls?.calls.length) {
-    return false;
+    return 0;
   }
   const pending = checked.pendingShellCalls;
   const { runId } = pending;
@@ -170,7 +170,7 @@ export async function recordInterruptedShellNotice(
   const scope = sha256Base64Url(
     JSON.stringify([target.agentId, target.sessionKey, entry.sessionId, runId]),
   );
-  const idempotencyKey = `main-session-restart-recovery:shell-uncertain:${scope}`;
+  const idempotencyKey = `main-session-restart-recovery:shell-uncertain:${scope}` as const;
   const prepared = await captureSessionEntrySourceAssertion({
     scope: target,
     expected: checked,
@@ -223,7 +223,7 @@ export async function recordInterruptedShellNotice(
     ) {
       throw new Error("The interrupted turn no longer owns its acknowledgement");
     }
-    return true;
+    return pending.calls.length;
   } finally {
     await prepared.release?.();
   }

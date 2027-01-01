@@ -6,6 +6,7 @@ import type {
   PluginWebSearchProviderEntry,
 } from "../plugins/types.js";
 import type { BundledExplicitWebProviderParams } from "../plugins/web-provider-public-artifacts.explicit.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import { listSecretResolutionErrorOwners } from "./runtime-degraded-state.js";
 import {
   activateSecretsRuntimeSnapshotState,
@@ -229,6 +230,24 @@ describe("runtime web tools resolution", () => {
     clearSecretsRuntimeSnapshotState();
   });
 
+  it("propagates the config writer assertion to web credential resolution", async () => {
+    const resolveSpy = vi.spyOn(secretResolve, "resolveSecretRefValues");
+    restoreResolveSecretRefValuesSpy = () => resolveSpy.mockRestore();
+    const { prepareSecretsRuntimeSnapshot } = await import("./runtime.js");
+    const assertCurrent = vi.fn();
+    await prepareSecretsRuntimeSnapshot({
+      config: firecrawlConfig(envRef("FIRECRAWL_API_KEY"), { provider: "firecrawl" }),
+      env: { FIRECRAWL_API_KEY: "fixture-value" },
+      assertCurrent,
+      includeAuthStoreRefs: false,
+      loadablePluginOrigins: new Map(),
+    });
+    expect(resolveSpy).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.objectContaining({ assertCurrent }),
+    );
+  });
+
   it("keeps web search inactive when only web fetch is configured", async () => {
     const { metadata } = await runRuntimeWebTools({
       config: firecrawlConfig(envRef("FIRECRAWL_API_KEY"), { provider: "firecrawl" }),
@@ -243,9 +262,7 @@ describe("runtime web tools resolution", () => {
       selectedProvider: "firecrawl",
       selectedProviderKeySource: "secretRef",
     });
-    expect(explicitSearch).not.toHaveBeenCalled();
-    expect(bundledSearch).not.toHaveBeenCalled();
-    expect(fallbackSearch).not.toHaveBeenCalled();
+    expectNoCalls(explicitSearch, bundledSearch, fallbackSearch);
   });
 
   it("skips fetch provider discovery when web fetch only configures runtime limits", async () => {
@@ -261,9 +278,7 @@ describe("runtime web tools resolution", () => {
 
     expect(metadata.fetch.providerSource).toBe("none");
     expect(metadata.fetch.selectedProvider).toBeUndefined();
-    expect(explicitFetch).not.toHaveBeenCalled();
-    expect(bundledFetch).not.toHaveBeenCalled();
-    expect(fallbackFetch).not.toHaveBeenCalled();
+    expectNoCalls(explicitFetch, bundledFetch, fallbackFetch);
   });
 
   it("keeps active fetch provider SecretRefs on the discovery path", async () => {
@@ -657,9 +672,7 @@ describe("runtime web tools resolution", () => {
     expect(metadata.fetch.selectedProvider).toBeUndefined();
     expect(metadata.fetch.selectedProviderKeySource).toBeUndefined();
     expect(context.warnings).toStrictEqual([]);
-    expect(explicitFetch).not.toHaveBeenCalled();
-    expect(bundledFetch).not.toHaveBeenCalled();
-    expect(fallbackFetch).not.toHaveBeenCalled();
+    expectNoCalls(explicitFetch, bundledFetch, fallbackFetch);
   });
 
   it("skips provider discovery when no web surfaces are configured", async () => {
@@ -667,8 +680,7 @@ describe("runtime web tools resolution", () => {
 
     expect(metadata.search.providerSource).toBe("none");
     expect(metadata.fetch.providerSource).toBe("none");
-    expect(fallbackSearch).not.toHaveBeenCalled();
-    expect(fallbackFetch).not.toHaveBeenCalled();
+    expectNoCalls(fallbackSearch, fallbackFetch);
   });
 
   it("isolates an explicit web fetch provider when its ref is unavailable", async () => {
@@ -737,8 +749,6 @@ describe("runtime web tools resolution", () => {
     expect(message).toBe(
       "plugins.entries.firecrawl.config.webFetch.apiKey resolved to a non-string or empty value.",
     );
-    expect(message).not.toContain(refId);
-    expect(message).not.toContain("fixture-api-key");
     expect(listSecretResolutionErrorOwners(error)).toEqual([
       expect.objectContaining({
         ownerKind: "capability",
@@ -854,7 +864,6 @@ describe("runtime web tools resolution", () => {
       env: {},
       manifestRecords: undefined,
     });
-    expect(bundledFetch).not.toHaveBeenCalled();
-    expect(fallbackFetch).not.toHaveBeenCalled();
+    expectNoCalls(bundledFetch, fallbackFetch);
   });
 });

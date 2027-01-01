@@ -197,7 +197,9 @@ export function readCode(args: unknown): {
   const codeAlias = readNonBlankString(params.code);
   const commandAlias = readNonBlankString(params.command);
   if (codeAlias !== undefined && commandAlias !== undefined && codeAlias !== commandAlias) {
-    throw new ToolInputError("code and command must match when both are provided.");
+    throw new ToolInputError(
+      "Resend with `code` only and remove `command`. In Code Mode exec, `command` is an alias for `code`, not a shell input, so code and command must match when both are provided. For shell work, call an enabled async tool global from inside `code`. No tools ran.",
+    );
   }
   const code = commandAlias ?? codeAlias;
   if (code === undefined) {

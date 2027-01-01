@@ -13,12 +13,12 @@ export function describeGitHubPublishTool(options: {
     "GitHub issues and PRs via Gateway credentials. Follow next.",
     "- readiness: observe only; optional publishingSessionKey and existing requestId. Never resubmit.",
     "- inspect_pr: read a PR by pullRequestUrl.",
-    "- create_issue: title and optional body.",
-    "- create_comment: issueNumber/body in the current project.",
+    "- create_issue: title, optional body (registered project).",
+    "- create_comment: issueNumber/body (same project).",
   ];
   if (options.publicationAvailable) {
     lines.push(
-      `- publish (default): PR from accepted work; draft: true for draft. Missing title/body use first branch commit${options.workspacePreparationAvailable ? "; local checkout: workspacePath" : ""}. Named update: pullRequestUrl.`,
+      `- publish (default): PR from accepted work; draft: true for draft. Write title/body; set publisher when asked${options.workspacePreparationAvailable ? "; local checkout: workspacePath" : ""}. Named update: pullRequestUrl.`,
       "- rebase: read by pullRequestUrl, then rebase with expectedHeadCommit.",
       "- edit: read first, then change title/body with expectedHeadCommit.",
       "- ready, request_review: mark ready or request re-review when asked.",
@@ -68,7 +68,7 @@ export const githubActionGuidance = {
   close:
     "Closing keeps saved work and does not merge. Inspect again after an uncertain response before retrying.",
   publish:
-    'requested or publishing means accepted, not finished: retain requestId, finish the turn and await its result here; do not submit another publication to recover it. The receipt does not resume you. If authorized review, CI or landing remains, continue before ending the turn, or schedule a continuation with automations when it offers add (at + agentTurn + sessionTarget "session:<this session key from Runtime>"; rearm a waiting one with next_check, not a new job); otherwise explain the remaining work. Publishing this checkout again updates the same PR. For a named update, keep pullRequestUrl and use its publishing or prepared checkout; never create a replacement.',
+    'needs_confirmation means the PR is prepared but not published: ask the person to use Publish as me; do not resubmit or switch publisher. requested or publishing means accepted, not finished: retain requestId, finish the turn and await its result here; do not submit another publication to recover it. The receipt does not resume you. If authorized review, CI or landing remains, continue before ending the turn, or schedule a continuation with automations when it offers add (at + agentTurn + sessionTarget "session:<this session key from Runtime>"; rearm a waiting one with next_check, not a new job); otherwise explain the remaining work. Publishing this checkout again updates the same PR. For a named update, keep pullRequestUrl and use its publishing or prepared checkout; never create a replacement.',
 } as const;
 
 export function guidedPrReadResult(

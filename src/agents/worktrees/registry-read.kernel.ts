@@ -1,7 +1,11 @@
 import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Selectable } from "kysely";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  getNodeSqliteKysely,
+  sqliteStringSet,
+} from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
@@ -151,6 +155,25 @@ export function getRegistryWorktreeInDatabase(
     .where("id", "=", id);
   const row = executeSqliteQuerySync(db, query).rows[0];
   return row ? rowToRecord(row) : undefined;
+}
+
+export function getRegistryWorktreesInDatabase(
+  db: EngineConnection,
+  ids: readonly string[],
+): (ManagedWorktreeRecord | undefined)[] {
+  if (ids.length <= 1) {
+    return ids.map((id) => getRegistryWorktreeInDatabase(db, id));
+  }
+  const query = getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "worktrees">>(db)
+    .selectFrom("worktrees")
+    .select(WORKTREE_RECORD_COLUMNS)
+    .where("id", "in", sqliteStringSet(ids));
+  const byId = new Map(executeSqliteQuerySync(db, query).rows.map((row) => [row.id, row]));
+  return ids.map((id) => {
+    // Match the text encoding used by SQLite bindings and sqliteStringSet.
+    const row = byId.get(id.toWellFormed());
+    return row ? rowToRecord(row) : undefined;
+  });
 }
 
 export function findLiveRegistryWorktreeByOwnerInDatabase(

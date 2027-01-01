@@ -143,6 +143,7 @@ export async function runDescendantWake(params: {
     nextRunId: wakeRunId,
     lifecycleGeneration: wakeLifecycleGeneration,
     preserveFrozenResultFallback: true,
+    preserveRequesterSettleWake: true,
     task: wakeMessage,
   });
   if (!replaced) {

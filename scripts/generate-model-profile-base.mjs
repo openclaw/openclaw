@@ -24,18 +24,47 @@ const formatOptions = JSON5.parse(readFileSync(new URL(".oxfmtrc.jsonc", root), 
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { task: string }>} AudioDefaultsAssociation */
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { fallback: string }>} ChatFallbackAssociation */
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { defaultThinkingLevels: unknown }>} ChatDefaultAssociation */
+/** @typedef {Extract<NonNullable<ProfileSource[2]>, { selector: unknown }>} SelectorOnlyRegistration */
+/** @typedef {Extract<SelectorOnlyRegistration, { route: unknown }>} ExactChatSelector */
 
 const museLevels = /** @type {const} */ (["minimal", "low", "medium", "high", "xhigh"]);
+const sparkStandardModels = /** @type {const} */ ([
+  "muse-spark-1.3-contributor",
+  "muse-spark-1.2",
+  "muse-spark-1.2-contributor",
+  "muse-spark-1.1",
+]);
+const tieredChatDefault = /** @type {const} */ ({
+  defaultThinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+  fallback: "defaultThinkingLevel",
+});
+const mimoChatDefault = /** @type {const} */ ({
+  ...tieredChatDefault,
+  provider: ["xiaomi", "xiaomi-token-plan"],
+});
 const museDefault = /** @type {const} */ ({
   provider: "meta",
   runtime: "muse",
   defaultThinkingLevels: [...museLevels, "max"],
 });
 
+/**
+ * @param {string | readonly string[]} provider
+ * @param {string} canonicalAndWireModelId
+ * @returns {ExactChatSelector}
+ */
+function exactEmbeddedChatSelector(provider, canonicalAndWireModelId) {
+  return {
+    selector: { canonicalModelId: canonicalAndWireModelId },
+    route: { provider, wireModelId: canonicalAndWireModelId },
+  };
+}
+
 // Adding YAML alone must not publish a profile. Keep chat entries in diagnostic
 // order, even when their generated imports sort differently.
 const profileSources = /** @type {const} */ ([
   ["GPT5", "src/agents/model-profiles/gpt-5.yml"],
+  ["SMALL", "src/agents/model-profiles/small.yml"],
   [
     "OPENAI_GPT5",
     "extensions/openai/model-profiles/gpt-5.yml",
@@ -45,6 +74,21 @@ const profileSources = /** @type {const} */ ([
     "OPENAI",
     "extensions/openai/model-profiles/openai.yml",
     { selector: { classId: "openclaw:openai" } },
+  ],
+  [
+    "OPENAI_GPT6_ASTRA",
+    "extensions/openai/model-profiles/gpt-6-astra.yml",
+    { selector: { classId: "openclaw:openai-gpt-6-astra" } },
+  ],
+  [
+    "OPENAI_GPT6_SOL",
+    "extensions/openai/model-profiles/gpt-6-sol.yml",
+    { selector: { classId: "openclaw:openai-gpt-6-sol" } },
+  ],
+  [
+    "OPENAI_GPT56_SOL",
+    "extensions/openai/model-profiles/gpt-5-6-sol.yml",
+    { selector: { classId: "openclaw:openai-gpt-5-6-sol" } },
   ],
   [
     "AZURE_SPEECH",
@@ -82,6 +126,16 @@ const profileSources = /** @type {const} */ ([
     { provider: "google", canonicalModelId: "gemini-4-argon", defaultThinkingLevels: ["medium"] },
   ],
   [
+    "GOOGLE_GEMINI_4_HIGH",
+    "extensions/google/model-profiles/gemini-4-high.yml",
+    {
+      provider: ["google", "google-vertex", "google-gemini-cli"],
+      canonicalModelId: ["gemini-4-hydrogen", "gemini-helium"],
+      defaultThinkingLevels: ["high"],
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "GOOGLE_BATCH_TRANSCRIPTION",
     "extensions/google/model-profiles/batch-transcription.yml",
     {
@@ -109,7 +163,12 @@ const profileSources = /** @type {const} */ ([
   [
     "GRADIUM_SPEECH",
     "extensions/gradium/model-profiles/speech.yml",
-    { provider: "gradium", task: "speech-synthesis", target: "host" },
+    {
+      provider: "gradium",
+      task: "speech-synthesis",
+      target: "host",
+      outputFormats: ["wav", "opus"],
+    },
   ],
   [
     "OPENAI_GPT_LIVE_API",
@@ -186,6 +245,16 @@ const profileSources = /** @type {const} */ ([
       provider: "anthropic",
       classId: "openclaw:anthropic-api-key-config",
       fallback: "cacheRetention",
+      pluginOnly: true,
+    },
+  ],
+  [
+    "ANTHROPIC_MODERN",
+    "extensions/anthropic/model-profiles/modern-output-limit.yml",
+    {
+      provider: "anthropic",
+      classId: "openclaw:anthropic-modern-output-limit",
+      fallback: "defaultMaxOutputTokens",
       pluginOnly: true,
     },
   ],
@@ -295,9 +364,24 @@ const profileSources = /** @type {const} */ ([
     { selector: { classId: "openclaw:anthropic-haiku-5-5" } },
   ],
   [
+    "ANTHROPIC_OPUS_SONNET_56",
+    "extensions/anthropic/model-profiles/opus-sonnet-5-6.yml",
+    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-6-default" } },
+  ],
+  [
+    "ANTHROPIC_OPUS_56",
+    "extensions/anthropic/model-profiles/opus-5-6.yml",
+    { selector: { classId: "openclaw:anthropic-opus-5-6" } },
+  ],
+  [
     "ANTHROPIC_OPUS_SONNET_5",
     "extensions/anthropic/model-profiles/opus-sonnet-5.yml",
-    { selector: { classId: "openclaw:anthropic-opus-sonnet-5" } },
+    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-default" } },
+  ],
+  [
+    "ANTHROPIC_OPUS_5",
+    "extensions/anthropic/model-profiles/opus-5.yml",
+    { selector: { classId: "openclaw:anthropic-opus-5" } },
   ],
   [
     "ANTHROPIC_FABLE_5",
@@ -327,7 +411,7 @@ const profileSources = /** @type {const} */ ([
   [
     "VERCEL_CLAUDE_OPUS_4_6",
     "extensions/vercel-ai-gateway/model-profiles/claude-opus-4-6.yml",
-    { selector: { canonicalModelId: "anthropic/claude-opus-4.6" } },
+    exactEmbeddedChatSelector("vercel-ai-gateway", "anthropic/claude-opus-4.6"),
   ],
   [
     "MOONSHOT_KIMI_K3",
@@ -376,7 +460,12 @@ const profileSources = /** @type {const} */ ([
   [
     "MINIMAX_M3",
     "extensions/minimax/model-profiles/m3.yml",
-    { provider: "minimax", canonicalModelId: "MiniMax-M3", defaultThinkingLevels: ["adaptive"] },
+    {
+      provider: "minimax",
+      canonicalModelId: "MiniMax-M3",
+      defaultThinkingLevels: ["adaptive"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "KIMI_K3",
@@ -394,9 +483,19 @@ const profileSources = /** @type {const} */ ([
     { provider: "kimi", model: ["k3.1-pro", "k3.1-pro-highspeed"], scope: "catalog" },
   ],
   [
+    "KIMI_K3_2_FLASH",
+    "extensions/kimi-coding/model-profiles/k3-2-flash.yml",
+    { provider: "kimi", model: "k3.2-flash", scope: "catalog" },
+  ],
+  [
+    "KIMI_K2_8_PREVIEW",
+    "extensions/kimi-coding/model-profiles/k2-8-preview.yml",
+    { provider: "kimi", model: "kimi-for-coding", scope: "catalog" },
+  ],
+  [
     "KIMI_CODING",
     "extensions/kimi-coding/model-profiles/coding.yml",
-    { selector: { canonicalModelId: ["kimi-for-coding", "kimi-for-coding-highspeed"] } },
+    exactEmbeddedChatSelector(["kimi", "kimi-code", "kimi-coding"], "kimi-for-coding-highspeed"),
   ],
   [
     "OLLAMA_CLOUD_THINKING",
@@ -511,7 +610,18 @@ const profileSources = /** @type {const} */ ([
   [
     "MISTRAL_ZAI_GLM_53",
     "extensions/mistral/model-profiles/zai-glm-5-3.yml",
-    { provider: "mistral", model: ["zai-glm-5-3", "zai-glm-5-3-flash"], scope: "catalog" },
+    {
+      provider: "mistral",
+      model: [
+        "zai-glm-5-3",
+        "zai-glm-5",
+        "zai-glm-latest",
+        "glm-5-latest",
+        "glm-5-latest-short",
+        "zai-glm-5-3-flash",
+      ],
+      scope: "catalog",
+    },
   ],
   [
     "MISTRAL_API_REASONING",
@@ -573,12 +683,12 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_38_FLASH",
     "extensions/qwen/model-profiles/qwen-3-8-flash.yml",
-    { selector: { canonicalModelId: "qwen3.8-flash" } },
+    { ...tieredChatDefault, provider: "qwen", canonicalModelId: "qwen3.8-flash" },
   ],
   [
     "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
     "extensions/qwen/model-profiles/token-plan-deepseek-v4-pro.yml",
-    { selector: { canonicalModelId: "deepseek-v4-pro" } },
+    exactEmbeddedChatSelector("qwen-token-plan", "deepseek-v4-pro"),
   ],
   [
     "VLLM_NEMOTRON_3_SUPER",
@@ -614,12 +724,12 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_38_MAX",
     "extensions/qwen/model-profiles/qwen-3-8-max.yml",
-    { selector: { canonicalModelId: "qwen3.8-max" } },
+    { ...tieredChatDefault, provider: "qwen", canonicalModelId: "qwen3.8-max" },
   ],
   [
     "QWEN_TOKEN_PLAN_GLM_5_1",
     "extensions/qwen/model-profiles/token-plan-glm-5-1.yml",
-    { selector: { canonicalModelId: "glm-5.1" } },
+    exactEmbeddedChatSelector("qwen-token-plan", "glm-5.1"),
   ],
   [
     "XIAOMI_SPEECH",
@@ -633,44 +743,55 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "XIAOMI_VOICEDESIGN",
+    "extensions/xiaomi/model-profiles/voicedesign.yml",
+    {
+      provider: "xiaomi",
+      task: "speech-synthesis",
+      wireModelId: "mimo-v2.5-tts-voicedesign",
+      voice: false,
+      prompt: true,
+    },
+  ],
+  [
     "XIAOMI_MIMO_2_6_PRO",
     "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml",
-    { selector: { canonicalModelId: "mimo-v2.6-pro" } },
+    { ...mimoChatDefault, canonicalModelId: "mimo-v2.6-pro" },
   ],
   [
     "XIAOMI_MIMO_2_6_PRO_ULTRASPEED",
     "extensions/xiaomi/model-profiles/mimo-2-6-pro-ultraspeed.yml",
-    { selector: { canonicalModelId: "mimo-v2.6-pro-ultraspeed" } },
+    { ...tieredChatDefault, provider: "xiaomi", canonicalModelId: "mimo-v2.6-pro-ultraspeed" },
   ],
   [
     "XIAOMI_MIMO_2_6_FLASH",
     "extensions/xiaomi/model-profiles/mimo-2-6-flash.yml",
-    { selector: { canonicalModelId: "mimo-v2.6-flash" } },
+    { ...mimoChatDefault, canonicalModelId: "mimo-v2.6-flash" },
   ],
   [
     "XIAOMI_MIMO_2_5",
     "extensions/xiaomi/model-profiles/mimo-2-5.yml",
-    { selector: { canonicalModelId: "mimo-v2.5" } },
+    { ...mimoChatDefault, canonicalModelId: "mimo-v2.5" },
   ],
   [
     "XIAOMI_MIMO_2_5_PRO",
     "extensions/xiaomi/model-profiles/mimo-2-5-pro.yml",
-    { selector: { canonicalModelId: "mimo-v2.5-pro" } },
+    { ...mimoChatDefault, canonicalModelId: "mimo-v2.5-pro" },
   ],
   [
     "QWEN_4_MAX",
     "extensions/qwen/model-profiles/qwen-4-max.yml",
-    { selector: { canonicalModelId: "qwen4-max" } },
+    { ...tieredChatDefault, provider: "qwen", canonicalModelId: "qwen4-max" },
   ],
   [
     "QWEN_TOKEN_PLAN_QWEN_38_MAX",
     "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml",
-    { selector: { canonicalModelId: "qwen3.8-max" } },
+    { ...tieredChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen3.8-max" },
   ],
   [
     "QWEN_TOKEN_PLAN_QWEN_4_MAX",
     "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml",
-    { selector: { canonicalModelId: "qwen4-max" } },
+    { ...tieredChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen4-max" },
   ],
   [
     "QWEN_TOKEN_PLAN_THINKING_ONLY",
@@ -689,17 +810,17 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_TOKEN_PLAN_GLM_5",
     "extensions/qwen/model-profiles/token-plan-glm-5.yml",
-    { selector: { canonicalModelId: "glm-5" } },
+    exactEmbeddedChatSelector("qwen-token-plan", "glm-5"),
   ],
   [
     "QWEN_TOKEN_PLAN_GLM_5_2",
     "extensions/qwen/model-profiles/token-plan-glm-5-2.yml",
-    { selector: { canonicalModelId: "glm-5.2" } },
+    exactEmbeddedChatSelector("qwen-token-plan", "glm-5.2"),
   ],
   [
     "QWEN_TOKEN_PLAN_QWEN_38_FLASH",
     "extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml",
-    { selector: { canonicalModelId: "qwen3.8-flash" } },
+    { ...tieredChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen3.8-flash" },
   ],
   [
     "META_MUSE_SPARK_1_3",
@@ -711,13 +832,28 @@ const profileSources = /** @type {const} */ ([
     "extensions/meta/model-profiles/muse-spark-standard.yml",
     {
       ...museDefault,
-      canonicalModelId: [
-        "muse-spark-1.3-contributor",
-        "muse-spark-1.2",
-        "muse-spark-1.2-contributor",
-        "muse-spark-1.1",
-      ],
+      canonicalModelId: sparkStandardModels,
       defaultThinkingLevels: museLevels,
+    },
+  ],
+  [
+    "META_EMBEDDED_SPARK_STANDARD",
+    "extensions/meta/model-profiles/embedded-spark-standard.yml",
+    {
+      provider: "meta",
+      canonicalModelId: sparkStandardModels,
+      defaultThinkingLevels: ["off", ...museLevels],
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
+    "META_EMBEDDED_MAX_CAPABLE",
+    "extensions/meta/model-profiles/embedded-max-capable.yml",
+    {
+      provider: "meta",
+      canonicalModelId: ["muse-spark-1.3", "muse-wonder-1.0"],
+      defaultThinkingLevels: ["off", ...museLevels, "max"],
+      fallback: "defaultThinkingLevel",
     },
   ],
   [
@@ -850,7 +986,11 @@ function projectAudioDefaults(association, behavior) {
     throw new Error(`Unsupported streaming audio association for ${association.provider}`);
   }
   if (association.task === "speech-synthesis") {
-    const { voice, speed, language, outputFormat } = behavior?.synthesis ?? {};
+    const { voice, speed, language, outputFormat, prompt } = behavior?.synthesis ?? {};
+    const text = prompt && "text" in prompt ? prompt.text : undefined;
+    if (association.prompt && !text?.trim()) {
+      throw new Error(`Missing or invalid speech prompt for ${association.provider}`);
+    }
     if (association.language && (!language || language.trim() !== language)) {
       throw new Error(`Missing or invalid speech language for ${association.provider}`);
     }
@@ -864,6 +1004,7 @@ function projectAudioDefaults(association, behavior) {
     }
     const defaults = {
       ...(association.voice === false ? {} : { voice }),
+      ...(association.prompt ? { prompt: { text } } : {}),
       ...(association.language ? { language } : {}),
       ...(association.outputFormats ? { outputFormat } : {}),
     };
@@ -1009,6 +1150,7 @@ function projectAudioDefaults(association, behavior) {
  */
 function resolvePluginLeaf(profile, prepared, association) {
   const { provider, classId } = association;
+  const associationProviders = Array.isArray(provider) ? provider : [provider];
   const task = "task" in association ? association.task : "chat";
   const runtime = ("runtime" in association && association.runtime) || "embedded";
   const kind = task === "chat" ? "profile fallback" : "audio profile";
@@ -1017,32 +1159,41 @@ function resolvePluginLeaf(profile, prepared, association) {
     classId === undefined
       ? task === "speech-synthesis" || "defaultThinkingLevels" in association
       : classId.length > 0 && classId === classId.trim();
+  const validProviders =
+    associationProviders.length > 0 &&
+    new Set(associationProviders).size === associationProviders.length;
   const classScope = classId === undefined ? {} : { classes: [classId] };
+  const wireModelId = "wireModelId" in association ? association.wireModelId : undefined;
   const applicability = {
-    providers: [provider],
+    providers: associationProviders,
     runtimes: [runtime],
     tasks: [task],
     ...classScope,
+    ...(wireModelId !== undefined ? { modelIds: [{ exact: wireModelId }] } : {}),
   };
-  if (!validClass || !isDeepStrictEqual(profile.appliesTo, applicability)) {
+  if (!validClass || !validProviders || !isDeepStrictEqual(profile.appliesTo, applicability)) {
     throw new Error(`Invalid ${kind} applicability: ${profileId}`);
   }
-  const resolved = resolveAgentProfileV2(
-    prepared,
-    { providerId: provider, runtime, task, ...classScope },
-    { fallbackProfileId: "openclaw/base", explicit: { profileId, source: "defaults-explicit" } },
-  );
-  if (
-    !isDeepStrictEqual(
-      resolved.ancestry.map((entry) => entry.profileId),
-      ["openclaw/base", profileId],
-    ) ||
-    resolved.requiredOwners.length ||
-    resolved.ownerSections.some((section) => section.profileId !== "openclaw/base")
-  ) {
-    throw new Error(`Unsupported ${kind} ancestry or owner: ${profileId}`);
+  let firstResolved;
+  for (const providerId of associationProviders) {
+    const resolved = resolveAgentProfileV2(
+      prepared,
+      { providerId, runtime, task, wireModelId, ...classScope },
+      { fallbackProfileId: "openclaw/base", explicit: { profileId, source: "defaults-explicit" } },
+    );
+    if (
+      !isDeepStrictEqual(
+        resolved.ancestry.map((entry) => entry.profileId),
+        ["openclaw/base", profileId],
+      ) ||
+      resolved.requiredOwners.length ||
+      resolved.ownerSections.some((section) => section.profileId !== "openclaw/base")
+    ) {
+      throw new Error(`Unsupported ${kind} ancestry or owner: ${profileId}`);
+    }
+    firstResolved ??= resolved;
   }
-  return resolved;
+  return firstResolved;
 }
 
 /**
@@ -1050,23 +1201,41 @@ function resolvePluginLeaf(profile, prepared, association) {
  * @param {ChatFallbackAssociation["fallback"]} fallback
  */
 function chatFallback(resolved, fallback) {
-  const cache = fallback === "cacheRetention";
   const defaults = resolved.common?.behavior?.chat?.defaults;
-  const field = cache ? "cache/retention" : "reasoning/level";
-  const value = cache ? defaults?.cache?.retention : defaults?.reasoning?.level;
-  const expected = cache ? { cache: { retention: value } } : { reasoning: { level: value } };
-  const origin = resolved.origins[`/behavior/chat/defaults/${field}`];
+  const retention = defaults?.cache?.retention;
+  const level = defaults?.reasoning?.level;
+  const maxOutputTokens = defaults?.generation?.maxOutputTokens;
+  const [path, suffix, value, expected] = /** @type {const} */ ({
+    cacheRetention: [
+      "/behavior/chat/defaults/cache/retention",
+      "CACHE_RETENTION",
+      retention,
+      { behavior: { chat: { defaults: { cache: { retention } } } } },
+    ],
+    defaultThinkingLevel: [
+      "/behavior/chat/defaults/reasoning/level",
+      "DEFAULT_THINKING_LEVEL",
+      level,
+      { behavior: { chat: { defaults: { reasoning: { level } } } } },
+    ],
+    defaultMaxOutputTokens: [
+      "/behavior/chat/defaults/generation/maxOutputTokens",
+      "MAX_OUTPUT_TOKENS",
+      maxOutputTokens,
+      { behavior: { chat: { defaults: { generation: { maxOutputTokens } } } } },
+    ],
+  })[fallback];
+  const origin = resolved.origins[path];
   if (
-    (!cache && fallback !== "defaultThinkingLevel") ||
     value === undefined ||
-    !isDeepStrictEqual(resolved.common, { behavior: { chat: { defaults: expected } } }) ||
+    !isDeepStrictEqual(resolved.common, expected) ||
     origin?.profileId !== resolved.profileId ||
     origin.inherited ||
     origin.kind !== "profile"
   ) {
     throw new Error(`Unsupported profile fallback or non-leaf origin: ${resolved.profileId}`);
   }
-  return { suffix: cache ? "CACHE_RETENTION" : "DEFAULT_THINKING_LEVEL", value };
+  return { suffix, value };
 }
 
 /**
@@ -1141,8 +1310,27 @@ function checkRetiredManifestDefaults(current) {
   }
 }
 
+const inheritedChatParents = new Map([
+  ["OPENAI_GPT6_ASTRA", "openclaw/openai"],
+  ["OPENAI_GPT6_SOL", "openclaw/openai"],
+  ["OPENAI_GPT56_SOL", "openclaw/openai-gpt-5"],
+  ["ANTHROPIC_OPUS_56", "openclaw/anthropic-opus-sonnet-5-6"],
+  ["ANTHROPIC_OPUS_5", "openclaw/anthropic-opus-sonnet-5"],
+]);
+
 /** @param {import("agentprofiles").AgentProfileV2Resource} profile @param {string} exportStem */
 function checkHostChatSource(profile, exportStem) {
+  const inheritedParent = inheritedChatParents.get(exportStem);
+  if (inheritedParent) {
+    if (
+      profile.extends !== inheritedParent ||
+      profile.requiredOwners?.length ||
+      !isDeepStrictEqual(profile.spec, {})
+    ) {
+      throw new Error(`Invalid inheritance-only chat profile: ${profile.metadata.name}`);
+    }
+    return;
+  }
   const behavior = profile.spec.common?.behavior;
   const defaults = behavior?.chat?.defaults;
   const prompt = behavior?.chat?.prompt;
@@ -1153,6 +1341,22 @@ function checkHostChatSource(profile, exportStem) {
         instructions: { text: prompt?.instructions?.text },
         sectionReplacements: {
           interaction_style: { text: prompt?.sectionReplacements?.interaction_style?.text },
+        },
+      },
+    };
+  } else if (exportStem === "SMALL") {
+    const embeddedDefaults = profile.spec["openclaw.ai"]?.embedded?.chat?.defaults;
+    if (
+      !isDeepStrictEqual(profile.appliesTo, { runtimes: ["embedded"], tasks: ["chat"] }) ||
+      !isDeepStrictEqual(embeddedDefaults?.tools, { catalog: "compact" }) ||
+      !embeddedDefaults?.workspaceContext
+    ) {
+      throw new Error("Invalid embedded context defaults for openclaw/small");
+    }
+    chat = {
+      prompt: {
+        sectionReplacements: {
+          execution_bias: { text: prompt?.sectionReplacements?.execution_bias?.text },
         },
       },
     };
@@ -1178,9 +1382,8 @@ function checkHostChatSource(profile, exportStem) {
   }
 }
 
-/** @param {ProfileSource[2]} registration @param {string} source */
-function pluginSelectors(registration, source) {
-  const binding = registration && "selector" in registration ? registration.selector : registration;
+/** @param {ProfileSource[2]} binding @param {string} source */
+function pluginSelectors(binding, source) {
   const classId = binding && "classId" in binding ? binding.classId : undefined;
   const model =
     binding && "model" in binding
@@ -1203,13 +1406,118 @@ function pluginSelectors(registration, source) {
   return ids.map((canonicalModelId) => ({ canonicalModelId }));
 }
 
+/**
+ * @param {readonly import("agentprofiles").AgentProfileV2Resource[]} chain
+ * @param {"providers" | "runtimes" | "tasks"} field
+ */
+function effectiveProfileScope(chain, field) {
+  /** @type {readonly string[] | undefined} */
+  let scope;
+  for (const { appliesTo } of chain) {
+    /** @type {readonly string[] | undefined} */
+    const layer = appliesTo?.[field];
+    if (layer) {
+      scope = scope?.filter((value) => layer.includes(value)) ?? layer;
+    }
+  }
+  return scope;
+}
+
+/**
+ * @param {SelectorOnlyRegistration} binding
+ * @param {string} source
+ * @param {string} profileId
+ * @param {import("agentprofiles").PreparedAgentProfileRegistryV2} prepared
+ */
+function validatedSelectorOnlyBinding(binding, source, profileId, prepared) {
+  const { selector } = binding;
+  if (!selector || typeof selector !== "object" || Object.keys(selector).length !== 1) {
+    throw new Error(`Invalid plugin profile binding: ${source}`);
+  }
+  if ("classId" in selector) {
+    const { classId } = selector;
+    if (typeof classId !== "string" || !classId || classId.trim() !== classId) {
+      throw new Error(`Invalid plugin profile binding: ${source}`);
+    }
+    return { classId };
+  }
+  if (!("canonicalModelId" in selector)) {
+    throw new Error(`Invalid plugin profile binding: ${source}`);
+  }
+  const { canonicalModelId } = selector;
+  const route = "route" in binding ? binding.route : undefined;
+  const wireModelId = route?.wireModelId;
+  if (
+    !route ||
+    typeof canonicalModelId !== "string" ||
+    !canonicalModelId ||
+    canonicalModelId.trim() !== canonicalModelId ||
+    typeof wireModelId !== "string" ||
+    !wireModelId ||
+    wireModelId.trim() !== wireModelId
+  ) {
+    throw new Error(`Invalid exact profile selector route: ${source}`);
+  }
+  const { provider } = route;
+  const providers = Array.isArray(provider) ? provider : [provider];
+  const match = /^extensions\/([^/]+)\/model-profiles\/[^/]+\.yml$/.exec(source);
+  if (!match) {
+    throw new Error(`Invalid plugin profile selector source: ${source}`);
+  }
+  const manifest = JSON.parse(
+    readFileSync(new URL(`extensions/${match[1]}/openclaw.plugin.json`, root), "utf8"),
+  );
+  if (
+    typeof manifest.id !== "string" ||
+    !manifest.id ||
+    manifest.id.trim() !== manifest.id ||
+    !Array.isArray(manifest.providers) ||
+    !providers.length ||
+    new Set(providers).size !== providers.length ||
+    providers.some(
+      (providerId) =>
+        typeof providerId !== "string" ||
+        !providerId ||
+        providerId.trim() !== providerId ||
+        !manifest.providers.includes(providerId),
+    )
+  ) {
+    throw new Error(`Invalid plugin profile selector owner: ${source}`);
+  }
+  const chain = prepared.data.chains[profileId];
+  const effectiveProviders = effectiveProfileScope(chain, "providers");
+  if (
+    effectiveProviders?.length !== providers.length ||
+    effectiveProviders.some((providerId) => !providers.includes(providerId)) ||
+    !isDeepStrictEqual(effectiveProfileScope(chain, "runtimes"), ["embedded"]) ||
+    !isDeepStrictEqual(effectiveProfileScope(chain, "tasks"), ["chat"])
+  ) {
+    throw new Error(`Incomplete exact profile selector route scope: ${source}`);
+  }
+  for (const providerId of providers) {
+    resolveAgentProfileV2(
+      prepared,
+      { providerId, runtime: "embedded", task: "chat", canonicalModelId, wireModelId },
+      { fallbackProfileId: "openclaw/base", explicit: { profileId, source: "defaults-explicit" } },
+    );
+  }
+  return { canonicalModelId };
+}
+
+/** @param {import("agentprofiles").AgentProfileV2Resource} profile */
+function runtimeProfile(profile) {
+  const { sources: _sources, ...metadata } = profile.metadata;
+  return { ...profile, metadata };
+}
+
 /** @param {readonly ProfileSource[]} sources */
 export async function generateModelProfileModules(sources = profileSources) {
   /** @type {Map<string, string>} */
   const outputs = new Map();
   const baseTarget = `${profileDir}/base.generated.ts`;
-  const yaml = readFileSync(new URL(`${profileDir}/base.yml`, root), "utf8");
-  const base = parseAgentProfileV2Yaml(yaml);
+  const base = parseAgentProfileV2Yaml(
+    readFileSync(new URL(`${profileDir}/base.yml`, root), "utf8"),
+  );
   const entries = sources.map(([exportStem, source, binding]) => ({
     exportStem,
     source,
@@ -1249,7 +1557,7 @@ export async function generateModelProfileModules(sources = profileSources) {
       [
         header,
         "export const BASE_MODEL_PROFILE_YAML =",
-        "  " + JSON.stringify(yaml) + ";",
+        "  " + JSON.stringify(JSON.stringify(runtimeProfile(base))) + ";",
         "",
         "// Workers and headless tools read these tables without loading the profile registry.",
         `export const BASE_TOOL_SEARCH_DEFAULTS = Object.freeze(${JSON.stringify(tools.toolSearch)});`,
@@ -1269,6 +1577,11 @@ export async function generateModelProfileModules(sources = profileSources) {
   const publicIds = [`${base.metadata.namespace}/${base.metadata.name}`];
   for (const { exportStem, source, binding, association: manifestDefault, profile } of entries) {
     const { namespace, name } = profile.metadata;
+    const profileId = `${namespace}/${name}`;
+    const selectorOnly =
+      binding && "selector" in binding
+        ? validatedSelectorOnlyBinding(binding, source, profileId, prepared)
+        : undefined;
     const hostTarget = `${profileDir}/${name}.generated.ts`;
     const hostScalar = manifestDefault && "target" in manifestDefault;
     if (
@@ -1291,10 +1604,14 @@ export async function generateModelProfileModules(sources = profileSources) {
       const providers = audio
         ? manifest.contracts?.[audioContract(manifestDefault)]
         : manifest.providers;
+      const associationProviders = Array.isArray(manifestDefault.provider)
+        ? manifestDefault.provider
+        : [manifestDefault.provider];
       if (
         manifest.id !== match[1] ||
         !Array.isArray(providers) ||
-        !providers.includes(manifestDefault.provider)
+        associationProviders.length === 0 ||
+        associationProviders.some((providerId) => !providers.includes(providerId))
       ) {
         throw new Error(`Invalid plugin ${kind} owner: ${source}`);
       }
@@ -1345,14 +1662,15 @@ export async function generateModelProfileModules(sources = profileSources) {
     }
     // Record each host resource once, after audio-only entries have returned and
     // before multiple selectors or catalog rows can expand a single profile.
-    const profileId = `${namespace}/${name}`;
     publicIds.push(profileId);
     if (outputs.has(hostTarget)) {
       throw new Error(`Duplicate model profile output ${hostTarget} from ${source}`);
     }
     const declaration = [
       `const ${exportStem}_MODEL_PROFILE = JSON.parse(`,
-      "  '" + JSON.stringify(profile).replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "',",
+      "  '" +
+        JSON.stringify(runtimeProfile(profile)).replaceAll("\\", "\\\\").replaceAll("'", "\\'") +
+        "',",
       ") as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.",
       "",
     ].join("\n");
@@ -1365,12 +1683,13 @@ export async function generateModelProfileModules(sources = profileSources) {
         `export ${declaration}`,
       ].join("\n"),
     );
-    // The shared GPT-5 prompt class is bound by the host. Only the full inventory
-    // can replace the plugin table. Plugin-only defaults have already returned.
-    if (sources === profileSources && exportStem !== "GPT5") {
+    // Host resources have no plugin binding. Only the full inventory can replace
+    // the plugin table. Plugin-only defaults have already returned.
+    if (sources === profileSources && exportStem !== "GPT5" && exportStem !== "SMALL") {
       const symbol = `${exportStem}_MODEL_PROFILE`;
       pluginProfiles.push({ target: hostTarget, declaration });
-      for (const selector of pluginSelectors(binding, source)) {
+      const selectors = selectorOnly ? [selectorOnly] : pluginSelectors(binding, source);
+      for (const selector of selectors) {
         pluginBindings.push(`[${symbol}, ${JSON.stringify(selector)}],`);
       }
     }
