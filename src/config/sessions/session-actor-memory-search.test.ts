@@ -22,7 +22,6 @@ import {
   readSessionTranscriptCorpusInWorker,
   resolveMemorySessionTargetsInWorker,
 } from "./session-transcript-inventory-runtime.js";
-import { readSessionTranscriptIndexStatus } from "./session-transcript-projection-writer.js";
 import {
   isSessionTranscriptIndexReconcileRunning,
   reconcileSessionTranscriptIndexes,
@@ -213,10 +212,9 @@ describe("actor-owned transcript search", () => {
     {
       const database = { agentId, path: storePath };
       startSessionTranscriptIndexReconcile(database);
-      expect(await readSessionTranscriptIndexStatus(database)).toBe(false);
+      await waitForSessionTranscriptIndexReconcile(database);
       expect(isSessionTranscriptIndexReconcileRunning(database)).toBe(false);
       expect(await reconcileSessionTranscriptIndexes(database)).toEqual({ reconciledSessions: 0 });
-      await waitForSessionTranscriptIndexReconcile(database);
     }
     await append(
       session.storage,

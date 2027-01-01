@@ -647,6 +647,7 @@ export async function tryReuseCodexLiveThread(
       options,
       pluginAppsConfigPatch,
       prebuiltFinalConfigPatch.configPatch,
+      promptBinding.threadId,
     );
     const resumeParams = await lifecycleTiming.measure("warm-thread-resume-params", () =>
       options.buildResumeParams(promptBinding, resumeAuthProfileId, resumeConfig),
@@ -786,9 +787,12 @@ export async function tryReuseCodexLiveThread(
       modelProvider,
       nativeHookRelayGeneration,
       environmentSelectionFingerprint,
+      userMcpServersFingerprint: options.userMcpServersFingerprint,
+      mcpOAuthFingerprint: options.mcpOAuthFingerprint,
+      mcpOAuthIdentityVersion: params.mcpOAuthProjection?.hasRoutes ? 1 : undefined,
       webSearchThreadConfigFingerprint: options.webSearchThreadConfigFingerprint,
       ...(refreshesInstructions ? { threadPolicyFingerprint: undefined } : {}),
-    };
+    } satisfies Partial<CodexAppServerThreadBinding>;
     const committed =
       incognito ||
       (await lifecycleTiming.measure("warm-thread-write-binding", () =>
