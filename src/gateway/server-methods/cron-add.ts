@@ -59,6 +59,7 @@ import {
   respondRefusedCronAgent,
 } from "./cron-job-access.js";
 import { respondCronJobConfigRevisionConflict } from "./cron-revision-error.js";
+import { prepareSharedChatReminder } from "./cron-shared-chat-reminder.js";
 import { withCronStreamExecApproval } from "./cron-stream-approval.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler, RespondFn } from "./types.js";
@@ -104,7 +105,15 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
   }
   const callerScope = readCronCallerScope(client);
   // SAFETY: cron.add validates this shape; createJob normalizes its nullable selectors.
-  const jobCreate = applyCronCreateCallerScopeDefault(candidate as CronJobCreate, callerScope);
+  let jobCreate = applyCronCreateCallerScopeDefault(candidate as CronJobCreate, callerScope);
+  if (callerScope?.personalRemindersOnly) {
+    try {
+      jobCreate = prepareSharedChatReminder(jobCreate, client);
+    } catch (err) {
+      respondInvalidCronParams(respond, "cron.add", formatErrorMessage(err));
+      return;
+    }
+  }
   const cfg = context.getRuntimeConfig();
   const creator = await prepareCronCreatorSession({
     context,

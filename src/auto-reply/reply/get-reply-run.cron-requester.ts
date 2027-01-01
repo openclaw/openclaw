@@ -25,7 +25,21 @@ export function resolveReplyPersonalCronProfileId(
     : undefined;
 }
 
-export function bindQueuedPersonalCronEditor(profileId: string | undefined) {
+type CreationSession = Pick<SessionEntry, "owner" | "createdActor">;
+
+function canCreateInSession(session: CreationSession | undefined, profileId: string | undefined) {
+  const owner = session?.owner?.actor;
+  return (
+    (owner?.type === "human" && owner.id === profileId) ||
+    sessionCreatorProfileId(session?.createdActor) === profileId
+  );
+}
+
+export function bindQueuedPersonalCronEditor(
+  profileId: string | undefined,
+  creationSession?: CreationSession,
+) {
+  const remindersOnly = creationSession && !canCreateInSession(creationSession, profileId);
   return profileId
     ? (runId: string, authority?: AdmittedRunOperatorAuthority) =>
         resolvePersonalCronProfileId(authority) === profileId
@@ -36,7 +50,11 @@ export function bindQueuedPersonalCronEditor(profileId: string | undefined) {
               undefined,
               undefined,
               undefined,
-              { personalProfileId: profileId, personalEditsOnly: true },
+              {
+                personalProfileId: profileId,
+                personalEditsOnly: true,
+                ...(remindersOnly ? { personalRemindersOnly: true } : {}),
+              },
             )
           : undefined
     : undefined;
@@ -74,7 +92,7 @@ export function createReplyCronAuthorityFactory(
   params: Parameters<typeof resolveReplyCronChannelRequester>[1] & {
     channel: string;
     personalProfileId?: string;
-    creationSession?: Pick<SessionEntry, "owner" | "createdActor">;
+    creationSession?: CreationSession;
   },
 ) {
   const authority = getCommandOwnerAuthority(context);
@@ -82,10 +100,7 @@ export function createReplyCronAuthorityFactory(
   const grant = authority?.operatorAuthority?.grant;
   if (!authority || !requester || (grant && grant.automations !== "manage")) {
     const personalProfileId = params.personalProfileId;
-    const owner = params.creationSession?.owner?.actor;
-    const canCreate =
-      (owner?.type === "human" && owner.id === personalProfileId) ||
-      sessionCreatorProfileId(params.creationSession?.createdActor) === personalProfileId;
+    const canCreate = canCreateInSession(params.creationSession, personalProfileId);
     return personalProfileId
       ? (runId: string) =>
           createCronCreatorAuthorityCapability(
@@ -95,7 +110,9 @@ export function createReplyCronAuthorityFactory(
             undefined,
             undefined,
             canCreate ? true : undefined,
-            { personalProfileId, personalEditsOnly: canCreate ? undefined : true },
+            canCreate
+              ? { personalProfileId }
+              : { personalProfileId, personalEditsOnly: true, personalRemindersOnly: true },
           )
       : undefined;
   }

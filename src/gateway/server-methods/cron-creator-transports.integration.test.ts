@@ -1485,6 +1485,146 @@ it.each([
   await expectAccess();
 });
 
+it("lets a linked person set only plain reminders in someone else's topic", async () => {
+  const email = "topic-guest@example.test";
+  config = {
+    ...config,
+    gateway: { auth: { identityScopes: { [email]: ["operator.read", "operator.write"] } } },
+  };
+  setRuntimeConfigSnapshot(config);
+  fixture = heldCron(config);
+  const profileId = ensureProfileForEmail(email).id;
+  const sender = { channelId: "telegram", accountId: "default", senderId: "77" };
+  linkUserChannelIdentity(profileId, sender);
+  onTestFinished((await prepareUserProfileCatalog()).release);
+  const link = await prepareChannelOperatorAuthority(config, sender);
+  if (link.state !== "linked") {
+    throw new Error("Expected a linked Telegram person");
+  }
+  const authority = captureChannelOperatorRunAuthority({
+    ...link.operatorProfile,
+    recoveryReference: link.recoveryReference,
+    getRuntimeConfig: () => config,
+  });
+  const creationSession = {
+    createdActor: { type: "human" as const, source: "profile" as const, id: "someone-else" },
+  };
+  const direct = createReplyCronAuthorityFactory(
+    {},
+    { channel: "telegram", ...sender, personalProfileId: profileId, creationSession },
+  );
+  const queued = bindQueuedPersonalCronEditor(profileId, creationSession);
+  let sequence = 0;
+  const turn = (
+    work: (tools: CreatorTransportTools) => Promise<unknown>,
+    source: "direct" | "queued" = "direct",
+  ) => {
+    const runId = `topic-${++sequence}`;
+    return inRun(
+      runId,
+      undefined,
+      boundTo(fixture, async (_identity, admitted) => {
+        const creator = expectDefined(
+          source === "direct" ? direct?.(runId) : queued?.(runId, authority),
+          "topic automation access",
+        );
+        await runWithCronCreatorAuthorityCapability(creator, async () => {
+          await work(
+            await createCreatorTransportTools({
+              transport: "embedded",
+              config,
+              admitted,
+              creator,
+              senderIsOwner: false,
+              turnSourceChannel: "telegram",
+              turnSourceTo: "telegram:-100123",
+              turnSourceThreadId: 99,
+            }),
+          );
+        });
+      }),
+      authority,
+      { sessionKey: SESSION, operatorProfileId: profileId },
+    );
+  };
+  const at = (hours: number) => ({
+    kind: "at",
+    at: new Date(Date.now() + hours * 3_600_000).toISOString(),
+  });
+  const reminder = { schedule: at(1), sessionTarget: "isolated", delivery: undefined };
+  const payload = { kind: "agentTurn", message: "Water the plants" };
+  const delivery = {
+    mode: "announce",
+    channel: "telegram",
+    to: "telegram:-100123",
+    accountId: "default",
+  };
+
+  await turn(async (tools) => {
+    await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "plan", names: ["Plants"] });
+    await addJob(tools, "Plants", { ...reminder, payload });
+  });
+  await turn(
+    (tools) =>
+      addJob(tools, "Queued plants", {
+        ...reminder,
+        payload,
+        delivery: { mode: "announce", channel: "telegram", to: "telegram:-100999" },
+      }),
+    "queued",
+  );
+  const saved = await fixture.read();
+  expect(saved.map((job) => job.name)).toEqual(["Plants", "Queued plants"]);
+  for (const job of saved) {
+    expect(job).toMatchObject({
+      ownerProfileId: profileId,
+      deleteAfterRun: true,
+      payload: { ...payload, toolsAllow: [] },
+      delivery,
+    });
+    expect(String(job.delivery?.threadId)).toBe("99");
+  }
+
+  const refused = /one-time reminders|"read" cannot be carried/u;
+  await turn(async (tools) => {
+    for (const overrides of [
+      { schedule: { kind: "every", everyMs: 60_000 } },
+      { payload: { ...payload, toolsAllow: ["read"] } },
+      { payload: { ...payload, model: "openai/gpt-5.5" } },
+      { delivery: { mode: "webhook", to: "https://example.test/hook" } },
+      { sessionKey: "agent:main:telegram:group:-100999" },
+      { lifetime: "lasting" },
+    ]) {
+      await expect(
+        addJob(tools, "Refused", { ...reminder, payload, ...overrides }),
+      ).rejects.toThrow(refused);
+    }
+  });
+  const jobId = expectDefined(saved[0], "saved reminder").id;
+  const edit = (job: Record<string, unknown>) => (tools: CreatorTransportTools) =>
+    tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId, job });
+  for (const source of ["direct", "queued"] as const) {
+    await turn(async (tools) => {
+      for (const change of [
+        { schedule: { kind: "every", everyMs: 60_000 } },
+        { payload: { ...payload, toolsAllow: ["read"] } },
+        { delivery: { mode: "announce", channel: "telegram", to: "telegram:-100999" } },
+      ]) {
+        await expect(edit(change)(tools)).rejects.toThrow(refused);
+      }
+    }, source);
+  }
+  expect(await fixture.read()).toEqual(saved);
+  await turn(edit({ schedule: at(2), payload: { kind: "agentTurn", message: "Water the roses" } }));
+  await turn(edit({ enabled: false }), "queued");
+  expect((await fixture.read()).find((job) => job.id === jobId)).toMatchObject({
+    enabled: false,
+    schedule: { kind: "at" },
+    payload: { message: "Water the roses", toolsAllow: [] },
+    delivery,
+  });
+});
+
 async function openChatOwner(linkedProfileId?: string) {
   const sender = { channelId: "telegram", accountId: "default", senderId: "123" };
   if (linkedProfileId) {

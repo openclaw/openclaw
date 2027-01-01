@@ -25,6 +25,7 @@ export type CronCreatorAuthorityRunScope = {
   readonly personalProfileId?: string;
   readonly personalScopes?: readonly string[];
   readonly personalEditsOnly?: true;
+  readonly personalRemindersOnly?: true;
   readonly callerScopedCreation?: true;
   readonly isCurrent?: () => boolean;
   active: boolean;

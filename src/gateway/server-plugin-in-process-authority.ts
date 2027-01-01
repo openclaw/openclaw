@@ -366,7 +366,10 @@ export function resolveInProcessGatewayDispatch(
     const personalCall =
       personal?.personalEditsOnly &&
       (!ceiling || personal.personalProfileId === ceiling.profileId) &&
-      isPersonalAutomationAction(method.slice(5), personal.callerScopedCreation === true);
+      isPersonalAutomationAction(
+        method.slice(5),
+        personal.callerScopedCreation === true || personal.personalRemindersOnly === true,
+      );
     const selfCall =
       ceiling &&
       !ceiling.personalAutomationEdits &&

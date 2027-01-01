@@ -101,7 +101,7 @@ export function createCronCreatorAuthorityRunScope(
   callerScopedCreation?: true,
   personal?: Pick<
     CronCreatorAuthorityRunScope,
-    "personalProfileId" | "personalScopes" | "personalEditsOnly"
+    "personalProfileId" | "personalScopes" | "personalEditsOnly" | "personalRemindersOnly"
   >,
 ): CronCreatorAuthorityRunScope {
   const abortController = new AbortController();
@@ -117,6 +117,7 @@ export function createCronCreatorAuthorityRunScope(
     ...(personal?.personalProfileId ? { personalProfileId: personal.personalProfileId } : {}),
     ...(personal?.personalScopes ? { personalScopes: personal.personalScopes } : {}),
     ...(personal?.personalEditsOnly ? { personalEditsOnly: true } : {}),
+    ...(personal?.personalRemindersOnly ? { personalRemindersOnly: true } : {}),
     ...(isCurrent ? { isCurrent } : {}),
     active: true,
     abort: () => {
@@ -229,6 +230,7 @@ export function resolveCronCreatorAuthorityGrantProvenance(
       personalProfileId?: string;
       personalScopes?: readonly string[];
       personalEditsOnly?: true;
+      personalRemindersOnly?: true;
       creatorProfileId?: string;
       callerOrigin?: CronScheduledToolCallerOrigin;
       channelRequester?: CronAuthenticatedChannelRequester;
@@ -257,6 +259,7 @@ export function resolveCronCreatorAuthorityGrantProvenance(
     ...(scope.personalProfileId ? { personalProfileId: scope.personalProfileId } : {}),
     ...(scope.personalScopes ? { personalScopes: scope.personalScopes } : {}),
     ...(scope.personalEditsOnly ? { personalEditsOnly: true as const } : {}),
+    ...(scope.personalRemindersOnly ? { personalRemindersOnly: true as const } : {}),
     ...(entry.creatorProfileId ? { creatorProfileId: entry.creatorProfileId } : {}),
     ...(dashboardReadCreators.has(scope) ||
     scope.callerOrigin.kind === "local" ||

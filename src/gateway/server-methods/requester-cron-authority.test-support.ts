@@ -237,6 +237,8 @@ export async function createCreatorTransportTools(params: {
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
   sandbox?: SandboxContext;
   turnSourceChannel?: string;
+  turnSourceTo?: string;
+  turnSourceThreadId?: string | number;
   trigger?: string;
   inputProvenance?: InputProvenance;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
@@ -344,6 +346,8 @@ export async function createCreatorTransportTools(params: {
         ...session,
         agentHarnessId: "openclaw",
         messageChannel: params.turnSourceChannel,
+        currentChannelId: params.turnSourceTo,
+        currentThreadTs: params.turnSourceThreadId?.toString(),
       },
       async () => {
         const identity = gatewayCaller.getGatewayToolCallerIdentity();

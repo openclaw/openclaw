@@ -169,6 +169,7 @@ it.each(["discord", "slack"] as const)(
           expect(capability).toMatchObject({
             personalProfileId: person.profile.id,
             personalEditsOnly: true,
+            personalRemindersOnly: true,
           });
           expect(capability?.callerScopedCreation).toBeUndefined();
           expect(capability?.managementEntitlement).toBeUndefined();

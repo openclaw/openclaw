@@ -502,6 +502,7 @@ export async function executePreparedReplyRun(
         !opts?.suppressNextUserMessagePersistence
         ? (inheritedCronCreatorAuthorityCapability?.personalProfileId ?? personalProfileId)
         : undefined,
+      preparedSessionState.sessionEntry,
     ),
     groupParticipation:
       groupParticipation && !hasInboundAudio(sessionCtx)

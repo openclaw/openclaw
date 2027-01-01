@@ -236,6 +236,7 @@ export type CronCallerScope = {
   personalOwner?: OpenClawIdTunnelPrincipal["authority"];
   personalRunsAllowed?: true;
   personalEditsOnly?: true;
+  personalRemindersOnly?: true;
   agentId: string;
   sessionKey?: string;
   accountId: string;
@@ -335,6 +336,7 @@ export function readCronCallerScope(
     client?.internal?.operatorRunAuthority?.participationCeiling
       ? { personalEditsOnly: true }
       : {}),
+    ...(grantProvenance?.personalRemindersOnly ? { personalRemindersOnly: true } : {}),
     ...(creatorProfileId ? { creatorProfileId } : {}),
     agentId: normalizeAgentId(identity.agentId),
     sessionKey: identity.sessionKey?.trim() || undefined,

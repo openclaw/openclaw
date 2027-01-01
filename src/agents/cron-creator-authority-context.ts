@@ -50,7 +50,7 @@ export function createCronCreatorAuthorityCapability(
   callerScopedCreation?: true,
   personal?: Pick<
     CronCreatorAuthorityRunScope,
-    "personalProfileId" | "personalScopes" | "personalEditsOnly"
+    "personalProfileId" | "personalScopes" | "personalEditsOnly" | "personalRemindersOnly"
   >,
 ): CronCreatorAuthorityCapability | undefined {
   const normalizedRunId = runId.trim();
@@ -87,6 +87,7 @@ export function readPersonalCronGrant(runId: string | undefined) {
     ? {
         profileId: scope.personalProfileId,
         editsOnly: scope.personalEditsOnly,
+        remindersOnly: scope.personalRemindersOnly,
         callerScopedCreation: scope.callerScopedCreation,
       }
     : undefined;

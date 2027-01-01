@@ -101,6 +101,7 @@ import { respondCronJobConfigRevisionConflict } from "./cron-revision-error.js";
 import { cronRunHandler } from "./cron-run.js";
 import { cronRunsHandler } from "./cron-runs.js";
 import { cronScratchHandlers } from "./cron-scratch.js";
+import { assertSharedChatReminderEdit } from "./cron-shared-chat-reminder.js";
 import { withCronStreamExecApproval } from "./cron-stream-approval.js";
 import { cronWakeHandler } from "./cron-wake.js";
 import type { GatewayReadErrorHandler } from "./prepared-read.js";
@@ -480,6 +481,9 @@ export const cronHandlers: GatewayRequestHandlers = {
         : undefined;
       if (refusal) {
         throw new TypeError(refusal);
+      }
+      if (callerScope?.personalRemindersOnly) {
+        assertSharedChatReminderEdit(jobToUpdate, nextJob, patch, callerScope.sessionKey);
       }
       if (!personalEdit && toolOptions) {
         reconcileToolsAllowAuthority({

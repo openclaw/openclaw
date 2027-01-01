@@ -192,7 +192,9 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
         (personal?.editsOnly || personalTask) &&
         !isPersonalAutomationAction(
           action,
-          !personal?.editsOnly || personal.callerScopedCreation === true,
+          !personal?.editsOnly ||
+            personal.callerScopedCreation === true ||
+            (personal.remindersOnly === true && !personalTask),
         )
       ) {
         throw new Error(
@@ -475,7 +477,17 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               ) {
                 delete job.enabled;
               }
+              const requestedTools = isRecord(job.payload) ? job.payload.toolsAllow : undefined;
               applyCronToolDefaults(job, runtimeConfig.cron?.defaultTools, params.toolsAllowMode);
+              if (
+                personal?.remindersOnly &&
+                isRecord(job.payload) &&
+                job.payload.kind === "agentTurn" &&
+                (requestedTools === undefined ||
+                  (Array.isArray(requestedTools) && requestedTools.length === 0))
+              ) {
+                job.payload.toolsAllow = [];
+              }
               const requiresCreatorAuthority = cronCreateRequiresCreatorAuthority(
                 job,
                 opts?.creatorToolAllowlist,
