@@ -265,8 +265,8 @@ Run `openclaw plugins registry --refresh`, check `openclaw plugins doctor`, and 
 `openclaw doctor --fix` for repairable index state. If that does not help, reinstall the package.
 
 When you update by plugin ID or with `--all`, OpenClaw can return official plugins to automatic updates.
-On the stable channel, this includes official npm plugins tagged `@beta` or pinned to a release
-at or below your OpenClaw version.
+On the stable channel, this includes official `@openclaw/` npm plugins tagged `@beta` or pinned to
+an OpenClaw release version at or below your installed OpenClaw version.
 
 Third-party plugins keep their saved version or tag. When a newer default release is available,
 OpenClaw shows the command to replace the pin.
