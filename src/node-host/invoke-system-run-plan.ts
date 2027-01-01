@@ -320,14 +320,14 @@ export async function buildSystemRunApprovalPlan(
   const loginScript =
     command.shellPayload && login?.binding.operands.find((operand) => !operand.executable);
   const mutableFileOperand =
-    bindApproval && !loginScript && !login?.directOperand
+    bindApproval && !loginScript && login?.preparedOperand === undefined
       ? await resolveMutableFileOperandSnapshot({
           argv: hardening.argv,
           env: preparedEnv.env,
           cwd: hardening.cwd,
           shellCommand: command.shellPayload,
         })
-      : { ok: true as const, snapshot: login?.directOperand ?? null };
+      : { ok: true as const, snapshot: login?.preparedOperand ?? null };
   if (!mutableFileOperand.ok) {
     return mutableFileOperand;
   }

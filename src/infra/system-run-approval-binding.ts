@@ -322,6 +322,7 @@ export async function prepareLoginOperation(params: {
   const cwd = params.cwd ?? process.cwd();
   let payload = params.payload;
   let inspectionSegments: readonly ExecCommandSegment[] | undefined;
+  let preparedOperand: SystemRunApprovalFileOperand | null | undefined;
   if (params.host === "node" && !hasPosixLoginStartup(argv)) {
     const command = extractShellCommandFromArgv(argv);
     if (!command || !isPosixScriptShell(unwrapArgvForMutableOperand(argv).argv[0] ?? "")) {
@@ -349,6 +350,18 @@ export async function prepareLoginOperation(params: {
           shellCommand: false,
         };
       } else if (process.platform === "linux") {
+        if (!params.inspectionSegments) {
+          const file = await resolveMutableFileOperandSnapshot({
+            argv,
+            env,
+            cwd: params.cwd,
+            shellCommand: inline,
+          });
+          if (!file.ok) {
+            return file;
+          }
+          preparedOperand = file.snapshot;
+        }
         inspectionSegments =
           params.inspectionSegments ??
           segmentsForInspection(await inspectShellPayload(inline, argv, cwd, env));
@@ -378,6 +391,9 @@ export async function prepareLoginOperation(params: {
     }
     prepared.binding.commands = command.binding.commands;
     prepared.binding.operands.push(...command.binding.operands);
+    if (payload.kind === "argv" && payload.argv === argv) {
+      preparedOperand = command.binding.operands.find((operand) => !operand.executable)?.snapshot;
+    }
   } else if (inspectionSegments) {
     const inspected = await prepareSystemRunExecutableIdentityBinding({
       segments: inspectionSegments,
@@ -431,10 +447,7 @@ export async function prepareLoginOperation(params: {
     approvedCwdSnapshot,
     binding: prepared.binding,
     boundInspection: inspectionSegments !== undefined,
-    directOperand:
-      payload?.kind === "argv" && payload.argv === argv
-        ? prepared.binding.operands.find((operand) => !operand.executable)?.snapshot
-        : undefined,
+    preparedOperand,
     rule,
     execution: prepared.execution,
   };
