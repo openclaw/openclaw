@@ -49,6 +49,7 @@ import {
   resolveAgentWorkspaceDir,
 } from "../agent-scope.js";
 import { DEFAULT_PROVIDER } from "../defaults.js";
+import { AgentHarnessPreflightError } from "../harness/errors.js";
 import { resolveAcpPromptBody, resolveInternalEventTranscriptBody } from "../internal-events.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { AGENT_LANE_SUBAGENT } from "../lanes.js";
@@ -341,6 +342,9 @@ export async function prepareAgentCommandExecution(
       throw new Error("Subagent recovery requires the original native runtime.");
     }
     if (isAcpPlacedSession) {
+      if (commandOpts.bootstrapContextMode === "none") {
+        throw new AgentHarnessPreflightError("ACP execution cannot guarantee workspace isolation.");
+      }
       assertParticipationRuntime(commandOpts.operatorAuthority?.participationCeiling, "acp");
     }
     const cwd =
