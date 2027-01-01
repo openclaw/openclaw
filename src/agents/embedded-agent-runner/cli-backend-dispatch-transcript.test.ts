@@ -104,7 +104,7 @@ it.each(recallCases)("mirrors %s recall and its provenance", async (shape) => {
       role: "toolResult",
       ...recallCall,
       content: recallContent,
-      details,
+      ...(details ? { details } : {}),
       isError: false,
     },
     assistantMessage("Lemon pepper.", "stop"),
