@@ -343,7 +343,13 @@ export default definePluginEntry({
         if (!callId || params?.carrierChecked !== true) {
           throw new VoiceCallCommandInputError("callId and carrierChecked: true required");
         }
-        return { settled: await (await ensureRuntime()).manager.confirmEnded(callId) };
+        const providerCallId = normalizeOptionalString(params.providerCallId);
+        if (params.providerCallId !== undefined && !providerCallId) {
+          throw new VoiceCallCommandInputError("Invalid providerCallId");
+        }
+        return {
+          settled: await (await ensureRuntime()).manager.confirmEnded(callId, providerCallId),
+        };
       },
       { scope: "operator.admin" },
     );

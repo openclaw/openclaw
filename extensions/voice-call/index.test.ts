@@ -299,13 +299,28 @@ it("requires carrier confirmation to release an interrupted call", async () => {
   runtimeStub.manager.confirmEnded = confirm;
   const params = { callId: "lost" };
   expect((await gateway("voicecall.confirmEnded", params))[2]?.code).toBe("INVALID_REQUEST");
+  expect(
+    (
+      await gateway("voicecall.confirmEnded", {
+        ...params,
+        carrierChecked: true,
+        providerCallId: " ",
+      })
+    )[2]?.code,
+  ).toBe("INVALID_REQUEST");
   expect(confirm).not.toHaveBeenCalled();
   const [ok, payload] = await gateway("voicecall.confirmEnded", {
     ...params,
     carrierChecked: true,
   });
   expect(ok && payload?.settled).toBe(true);
-  expect(confirm).toHaveBeenCalledWith("lost");
+  expect(confirm).toHaveBeenCalledWith("lost", undefined);
+  await gateway("voicecall.confirmEnded", {
+    ...params,
+    carrierChecked: true,
+    providerCallId: "leg",
+  });
+  expect(confirm).toHaveBeenLastCalledWith("lost", "leg");
 });
 
 it("preserves legacy start options and accepts agent routing from plugin runtime", async () => {

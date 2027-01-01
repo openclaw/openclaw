@@ -265,6 +265,16 @@ it.each(["partial", "speech-start"] as const)(
   },
 );
 
+function confirmHangups(provider: FakeProvider) {
+  return vi
+    .spyOn(provider, "getCallStatus")
+    .mockImplementation(async ({ providerCallId }) =>
+      provider.hangupCalls.some((call) => call.providerCallId === providerCallId)
+        ? { status: "completed", isTerminal: true }
+        : provider.getCallStatusResult,
+    );
+}
+
 it("restores an ordinary active call but not a live requester grant", async () => {
   const store = await createDelayedStore({ initialize: false });
   const requesterSessionKey = "agent:main:project";
@@ -277,6 +287,7 @@ it("restores an ordinary active call but not a live requester grant", async () =
   expect(saved?.metadata?.requesterConsult).toBe(true);
   expect(saved?.metadata?.requesterSessionKey).toBeUndefined();
   expect(saved?.agentId).toBeUndefined();
+  confirmHangups(store.provider);
   await store.initialize();
   expect(store.manager.getCall("ordinary")?.metadata?.requesterSessionKey).toBe(
     requesterSessionKey,
@@ -316,6 +327,7 @@ it("keeps interrupted requester cleanup retryable without blocking ordinary call
   await store.manager.stop();
   expect((await store.read("stuck"))?.state).toBe("answered");
   const restarted = new CallManager(store.config, store.storePath);
+  confirmHangups(store.provider);
   try {
     await restarted.initialize(store.provider, "https://fixture.invalid/voice/webhook");
     await vi.waitFor(async () => expect((await store.read("stuck"))?.state).toBe("hangup-bot"));
@@ -435,10 +447,31 @@ it.each([
   expect((await store.read("held"))?.endReason).toBe("completed");
 });
 
+it.each([
+  { status: "not-found", isTerminal: true },
+  { status: "in-progress", isTerminal: false },
+])("keeps a slot on $status after hangup until verified for the exact leg", async (status) => {
+  const store = await createDelayedStore({ initialize: false });
+  await store.persist("held", "leg", { metadata: { requesterConsult: true } });
+  vi.spyOn(store.provider, "getCallStatus")
+    .mockResolvedValueOnce(store.provider.getCallStatusResult)
+    .mockResolvedValue(status);
+  await store.initialize();
+  await vi.waitFor(() => expect(store.provider.hangupCalls).toHaveLength(1));
+  expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
+  expect(await store.manager.confirmEnded("held")).toBe(false);
+  expect(await store.manager.confirmEnded("held", "wrong")).toBe(false);
+  expect((await store.read("held"))?.endedAt).toBeUndefined();
+  expect(await store.manager.confirmEnded("held", "leg")).toBe(true);
+  expect(await store.manager.confirmEnded("held", "leg")).toBe(false);
+  expect((await store.read("held"))?.endReason).toBe("failed");
+  expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
+});
+
 it("reconciles a transient status failure on the next dial", async () => {
   const store = await createDelayedStore({ initialize: false });
   await store.persist("stale-leg", "provider-stale", { metadata: { requesterConsult: true } });
-  vi.spyOn(store.provider, "getCallStatus").mockRejectedValueOnce(new Error("unavailable"));
+  confirmHangups(store.provider).mockRejectedValueOnce(new Error("unavailable"));
   await store.initialize();
   await nextEventLoopTurn();
   await expect(store.manager.initiateCall("+15550000002")).resolves.toMatchObject({

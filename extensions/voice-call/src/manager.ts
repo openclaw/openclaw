@@ -356,29 +356,36 @@ export class CallManager {
         );
         return;
       }
-      const status = await provider.getCallStatus({ providerCallId });
-      if (status.isUnknown || status.status === "not-found") {
-        throw new Error("Check the original carrier account");
+      const readStatus = async () => {
+        const status = await provider.getCallStatus({ providerCallId });
+        if (status.isUnknown || status.status === "not-found") {
+          throw new Error("Check the original carrier account");
+        }
+        return status;
+      };
+      const status = await readStatus();
+      if (!status.isTerminal) {
+        await provider.hangupCall({ callId, providerCallId, reason: "hangup-bot" });
+        if (!(await readStatus()).isTerminal) {
+          throw new Error("Carrier has not confirmed termination");
+        }
       }
       const reason = status.isTerminal
         ? (mapProviderStatusToEndReason(status.status) ?? "completed")
         : "hangup-bot";
-      if (!status.isTerminal) {
-        await provider.hangupCall({ callId, providerCallId, reason });
-      }
       await this.finishInterrupted(callId, providerCallId, reason);
     } catch {
       if (this.pendingCallAdmissions.has(callId)) {
         this.retrySettlement.set(callId, call);
       }
       console.warn(
-        "[voice-call] Interrupted call not settled. Check the original carrier account; retry on next dial or startup.",
+        `[voice-call] Interrupted call ${callId} pending. Check the original carrier account; retry on next dial or startup.`,
       );
     }
   }
 
-  confirmEnded(callId: CallId) {
-    return this.runOperation(() => this.finishInterrupted(callId, undefined, "failed"));
+  confirmEnded(callId: CallId, providerCallId?: string) {
+    return this.runOperation(() => this.finishInterrupted(callId, providerCallId, "failed"));
   }
 
   private finishInterrupted(callId: CallId, providerCallId: string | undefined, reason: EndReason) {
@@ -399,6 +406,7 @@ export class CallManager {
       markRestoredCallSkipped(call, reason);
       await persistCallRecord(this.storePath, call, this.stateRuntime);
       this.pendingCallAdmissions.delete(callId);
+      this.retrySettlement.delete(callId);
       this.publishCallUpdate(call);
       return true;
     });
