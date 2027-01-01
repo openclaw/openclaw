@@ -1,5 +1,4 @@
 // Stock Bun (including 1.4.4) restarts hrtime and performance.now in each worker.
-// Only the verified fork in scripts/lib/openclaw-bun.json shares native clocks across Bun workers.
 function hasSharedBunClock(runtime: unknown): boolean {
   if (typeof runtime !== "object" || runtime === null || !("Bun" in runtime)) {
     return false;
