@@ -30,44 +30,29 @@ use different paths.
 
 Use the dashboard or the service shell to [configure a channel](/channels).
 
-## Update an existing deployment
-
-Record the current image or build ref, service settings, and volume mounts.
-Back up the state and workspace off the host. Stop the Gateway, then create a
-[Northflank volume backup](https://northflank.com/docs/v1/application/databases-and-persistence/backup-and-clone-volumes)
-for each volume containing state or workspaces. Back up external data separately.
-Verify that you can restore the backups before proceeding.
+## Before replacing the service
 
 The original template builds OpenClaw into its image. An in-container update
-can disappear on redeploy. Choose how to replace the image:
+won't survive a redeploy. Before changing production, save the current image or
+build ref, service settings, and mount paths. Test the replacement with separate
+state. For source builds, check both Dockerfile stages against the target
+[Node requirements](/install/node). Changing the [build argument](https://northflank.com/docs/v1/application/build/inject-build-arguments)
+`OPENCLAW_GIT_REF` alone does not update the template's Node 22 images. If you
+use Node 26, install Corepack before `corepack enable` in both stages.
 
-- **Prebuilt image:** Select a compatible updated template image.
-- **Source build:** If the Dockerfile declares `OPENCLAW_GIT_REF`, set that
-  [build argument](https://northflank.com/docs/v1/application/build/inject-build-arguments)
-  to the intended release. Check the [Node requirements](/install/node) before
-  rebuilding. Changing the ref leaves both original Dockerfile stages on Node 22.
-  Use compatible build and runtime images. Node 24 includes Corepack; on Node 26,
-  install it in both stages before `corepack enable`. Configure pnpm for the build.
+Keep a verified [off-host backup](/install/backups#full-archives). The original
+release lacks `backup restore`. Rehearse [archive recovery](/install/backups#restore-a-full-archive)
+with a newer CLI that supports it on a separate admin machine.
 
-Test the image in isolation. Deploy it with the existing volumes, mount paths,
-and service settings. Never run two Gateways on the same state volume. In the
-service shell, run `openclaw --version` and [check Gateway health](/vps#start-the-gateway).
+Stop the service before taking [Northflank volume backups](https://northflank.com/docs/v1/application/databases-and-persistence/backup-and-clone-volumes)
+and backing up external data. Never run two Gateways on the same state.
+For rollback, stop the service and leave it stopped during recovery. Northflank
+restores backups to **new volumes**. Detach the upgraded volumes without deleting them, attach
+the restored volumes at the original paths, and restore matching external data.
+Verify the mounts and previous release before restarting.
 
-### Roll back an update
-
-The new release may have migrated state. Northflank restores each backup to a
-**new volume**, not the one the service currently uses.
-
-1. Stop the service and keep it stopped while you restore the pre-update volume backups and matching external data.
-2. Detach the upgraded volumes without deleting them. Attach the restored volumes to the service at the original mount paths.
-3. Select the previous image or build and its service settings. Verify the release and check that each mount points to the restored volume at the expected path.
-4. Only then restart the service. Check the running version and Gateway health before discarding any replaced volumes.
-
-The original template's OpenClaw release has no `backup restore` command. To
-restore a full OpenClaw archive instead, stage it with a newer OpenClaw CLI that
-supports the command on a separate admin machine and follow the [restore
-instructions](/install/backups#restore-a-full-archive). Rehearse the restore
-before relying on it.
+After deployment, run `openclaw --version` in the service shell and check
+Gateway health before discarding any replaced volumes.
 
 ## Next steps
 

@@ -20,13 +20,12 @@ Basic Auth prompt, enter any username and the `SETUP_PASSWORD` value as the
 password. Check the service variables if you do not know the value.
 
 The Basic Auth password and the Gateway credential are separate admin secrets.
-If the Control UI requests a Gateway credential, use the configured
-`OPENCLAW_GATEWAY_TOKEN`. Older deployments may instead use `CLAWDBOT_GATEWAY_TOKEN`;
-check that variable if `OPENCLAW_GATEWAY_TOKEN` is unset. If neither is set, the
-[template](https://github.com/vignesh07/clawdbot-railway-template#how-it-works-high-level)
-may instead generate a token in `gateway.token` within `OPENCLAW_STATE_DIR`
-(or the legacy `CLAWDBOT_STATE_DIR`, default `~/.openclaw`). Access the running service using
-[Railway SSH](https://docs.railway.com/cli/ssh) to read that file privately.
+If the Control UI asks for a token, check `OPENCLAW_GATEWAY_TOKEN`. The
+[template wrapper](https://github.com/vignesh07/clawdbot-railway-template/blob/main/src/server.js)
+first maps the legacy `CLAWDBOT_GATEWAY_TOKEN` to that variable if it is unset.
+Without either variable, the wrapper uses `gateway.token` in its state directory
+(`OPENCLAW_STATE_DIR`, formerly `CLAWDBOT_STATE_DIR`, default `~/.openclaw`).
+Use [Railway SSH](https://docs.railway.com/cli/ssh) to read the file privately.
 The stock wrapper sets Gateway token authentication when it starts; a Gateway
 password applies only if your customized wrapper preserves password mode. Do not
 share either credential or place it in public logs. See [signing in and pairing a
@@ -57,39 +56,30 @@ replacement. The original template's OpenClaw release has no `backup restore`
 command: stage the archive with a newer OpenClaw CLI that supports it on a
 separate admin machine, and rehearse the restore before relying on it.
 
-## Update an existing deployment
-
-Record the current image or build ref, service settings, and volume mounts.
-Back up the state and workspace off the host. Stop the Gateway, then create a
-[Railway volume backup](https://docs.railway.com/volumes/backups)
-for each volume containing state or workspaces. Back up external data separately.
-Verify that you can restore the backups before proceeding.
+## Before replacing the service
 
 The original template builds OpenClaw into its image. An in-container update
-can disappear on redeploy. Choose how to replace the image:
+won't survive a redeploy. Before changing production, save the current image or
+build ref, service settings, and mount paths. Test the replacement with separate
+state. For source builds, check both Dockerfile stages against the target
+[Node requirements](/install/node). Changing the [build variable](https://docs.railway.com/builds/dockerfiles#using-variables-at-build-time)
+`OPENCLAW_GIT_REF` alone does not update the template's Node 22 images. If you
+use Node 26, install Corepack before `corepack enable` in both stages.
 
-- **Prebuilt image:** Select a compatible updated template image.
-- **Source build:** If the Dockerfile declares `OPENCLAW_GIT_REF`, set it in
-  [Railway service variables](https://docs.railway.com/builds/dockerfiles#using-variables-at-build-time)
-  to the intended release. Check the [Node requirements](/install/node) before
-  rebuilding. Changing the ref leaves both original Dockerfile stages on Node 22.
-  Use compatible build and runtime images. Node 24 includes Corepack; on Node 26,
-  install it in both stages before `corepack enable`. Configure pnpm for the build.
+Before taking [volume backups](https://docs.railway.com/volumes/backups) or
+restoring data, stop the active deployment with [**Remove**](https://docs.railway.com/deployments/reference#remove).
+Keep the service and its volumes. Stopping just the Gateway is not enough:
+the wrapper can restart it on the next request. Keep the deployment stopped until the
+volume and external data backups or restores are complete. Never run two Gateways on the same state.
 
-Test the image in isolation. Deploy it with the existing volumes, mount paths,
-and service settings. Never run two Gateways on the same state volume. In the
-service shell, run `openclaw --version` and [check Gateway health](/vps#start-the-gateway).
+Applying a Railway volume restore redeploys the service. For rollback, verify
+in [**Details**](https://docs.railway.com/deployments/staged-changes) that the
+previous image or build settings and restored volumes at the original paths
+are staged together. If they are not, leave the deployment stopped. Restore
+matching external data before selecting **Deploy**.
 
-### Roll back an update
-
-The new release may have migrated state. Applying a Railway volume restore
-redeploys the service, so the restored data and previous release must go live
-together.
-
-1. Stop the Gateway. Restore matching external data and stage the pre-update volume backups.
-2. Stage the previous image or source and build settings, including the matching Dockerfile and build ref.
-3. In **Details**, verify the restored volumes, mount paths, and previous release are in the same staged deployment. If you cannot stage them together, keep the Gateway stopped and do not deploy.
-4. Click **Deploy**. Check the running version and Gateway health before discarding any replaced volumes.
+After deployment, run `openclaw --version` in the service shell and check
+Gateway health before discarding any replaced volumes.
 
 ## Next steps
 
