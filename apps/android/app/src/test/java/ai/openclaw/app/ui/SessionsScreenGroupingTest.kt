@@ -8,8 +8,28 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.Locale
 
 class SessionsScreenGroupingTest {
+  @Test
+  fun sessionActionsNeverChangeAnotherGateway() {
+    var gateway = "gateway-a"
+    val sent = mutableListOf<ChatSessionPatch>()
+    val actions = SessionActions({ gateway }, { sent += it })
+    val pressed = session("agent:main:dashboard:work")
+
+    actions.openMenu(pressed)
+    gateway = "gateway-b"
+    actions.commit(pressed.patch().copy(label = "Renamed"))
+    assertEquals(emptyList<ChatSessionPatch>(), sent)
+
+    actions.openMenu(pressed)
+    actions.commit(pressed.patch().copy(label = "Renamed"))
+    assertEquals(listOf(pressed.key to "Renamed"), sent.map { it.key to it.label })
+  }
+
   @Test
   fun reservedRecallHelpersStayDiscoverableWithoutCrowdingNavigation() {
     val nowMs = 1_800_000_000_000L
@@ -41,28 +61,12 @@ class SessionsScreenGroupingTest {
       filter: SessionFilter,
       selected: String = current,
       rows: List<ChatSessionEntry> = entries,
-      query: String = "",
-    ) = resolveSessionBrowserEntries(rows, selected, filter, recentFirst = true, nowMs = nowMs, searchQuery = query).map { it.key }
+    ) = resolveSessionBrowserEntries(rows, selected, filter, nowMs = nowMs).map { it.key }
 
     assertEquals(ordinaryKeys, keys(SessionFilter.Recent))
-    assertEquals(helperKeys, keys(SessionFilter.Automations))
-    assertEquals(helperKeys, keys(SessionFilter.Recent, rows = helpers, query = "active-memory"))
-    assertEquals(emptyList<String>(), keys(SessionFilter.Recent, rows = helpers, query = "   "))
-    val searchRows =
-      listOf(
-        ordinary.first(),
-        helpers[0],
-        helpers[1].copy(archived = true),
-        helpers[2].copy(snoozedUntil = nowMs + 1_000),
-        session("agent:main:main").copy(isMain = true, createdActorType = "system", createdVia = "cron"),
-        session("agent:main:cron:daily"),
-        session("system").copy(createdActorType = "system"),
-      )
-    assertEquals(listOf(current, helperKeys.first(), "agent:main:main"), keys(SessionFilter.Recent, rows = searchRows, query = "recall"))
     assertEquals(ordinaryKeys.sorted(), sidebarRecentSessions(entries, current, nowMs).map { it.key })
     for (helper in helpers) {
       assertEquals(helper.key, ordinaryKeys + helper.key, keys(SessionFilter.Recent, helper.key))
-      assertEquals(listOf(helper.key), keys(SessionFilter.Current, helper.key))
       assertEquals(
         ordinaryKeys,
         keys(SessionFilter.Recent, helper.key, ordinary + helper.copy(snoozedUntil = nowMs + 1_000)),
@@ -70,7 +74,6 @@ class SessionsScreenGroupingTest {
     }
     val namedHelper = helpers.first().copy(label = "Recall", displayName = "Recall", createdActorType = "human")
     assertEquals(ordinaryKeys, keys(SessionFilter.Recent, rows = ordinary + namedHelper))
-    assertEquals(listOf(namedHelper.key), keys(SessionFilter.Automations, rows = ordinary + namedHelper))
     val archivedHelper = helpers.first().copy(archived = true)
     assertEquals(ordinaryKeys, keys(SessionFilter.Recent, rows = ordinary + archivedHelper))
     assertEquals(ordinaryKeys + archivedHelper.key, keys(SessionFilter.Recent, archivedHelper.key, ordinary + archivedHelper))
@@ -91,7 +94,7 @@ class SessionsScreenGroupingTest {
       filter: SessionFilter,
       current: String = "active",
       time: Long = nowMs,
-    ) = resolveSessionBrowserEntries(entries, current, filter, recentFirst = true, nowMs = time).map { it.key }
+    ) = resolveSessionBrowserEntries(entries, current, filter, nowMs = time).map { it.key }
 
     assertEquals(listOf("active", "expired"), keys(SessionFilter.Recent))
     assertEquals(listOf("sleeping"), keys(SessionFilter.Snoozed))
@@ -101,8 +104,6 @@ class SessionsScreenGroupingTest {
     assertEquals(true, writable.nextSessionPin(sleeping, nowMs + 1_000))
     assertEquals(null, PersonalSessionPinAccess.ReadOnly.nextSessionPin(sleeping, nowMs + 1_000))
     assertEquals(false, writable.copy(savedKeys = setOf(sleeping.key)).nextSessionPin(sleeping.copy(pinned = false), nowMs))
-    assertEquals(emptyList<String>(), keys(SessionFilter.Current, current = "sleeping"))
-    assertEquals(listOf("expired"), keys(SessionFilter.Current, current = "expired"))
     assertEquals(listOf("archived"), keys(SessionFilter.Archived))
     assertEquals(listOf("active", "sleeping", "expired"), keys(SessionFilter.Recent, time = nowMs + 1_000))
     assertEquals(emptyList<String>(), keys(SessionFilter.Snoozed, time = nowMs + 1_000))
@@ -263,6 +264,44 @@ class SessionsScreenGroupingTest {
   }
 
   @Test
+  fun activityAndUnreadFiltersPutDecisionsFirstWithoutLosingChildSessions() {
+    val asking = session("child", spawnedBy = "parent").copy(updatedAtMs = 1)
+    val rows =
+      listOf(
+        session("parent").copy(updatedAtMs = 5),
+        asking,
+        session("pinned", pinned = true).copy(updatedAtMs = 2),
+        session("working", hasActiveRun = true, unread = true).copy(updatedAtMs = 4),
+        session("unread", unread = true).copy(updatedAtMs = 3),
+      )
+
+    fun keys(filter: SessionFilter) = resolveSessionBrowserEntries(rows, "", filter, needsDecision = { it == asking }).map { it.key }
+
+    assertEquals(listOf("child", "pinned", "parent", "working", "unread"), keys(SessionFilter.Recent))
+    assertEquals(listOf("child", "working"), keys(SessionFilter.Activity))
+    assertEquals(listOf("working", "unread"), keys(SessionFilter.Unread))
+    assertEquals(SessionSignal.Working, rows[3].signal())
+    assertEquals(
+      SessionBoardColumns(needsYou = listOf(asking), working = listOf(rows[3]), recent = listOf(rows[0], rows[2], rows[4])),
+      sessionBoardColumns(rows) { it == asking },
+    )
+    val sections = buildSessionTreeSections(rows, decisionKeys = setOf("child"))
+    assertEquals(listOf("parent", "child"), sections.first().entries.map { it.session.key })
+    assertEquals(1, sections.sumOf { section -> section.entries.count { it.session.key == "parent" } })
+  }
+
+  @Test
+  fun sessionTimesUseTheClockThenYesterdayAndWeekdays() {
+    val now = Instant.parse("2026-05-14T12:00:00Z").toEpochMilli()
+
+    fun label(at: String) = sessionTimeLabel(Instant.parse(at).toEpochMilli(), now, use24Hour = false, zone = ZoneOffset.UTC, locale = Locale.US)
+
+    assertEquals("9:40", label("2026-05-14T09:40:00Z"))
+    assertEquals("Yesterday", label("2026-05-13T23:59:00Z"))
+    assertEquals("Mon", label("2026-05-11T09:00:00Z"))
+  }
+
+  @Test
   fun relativeTimeUsesCatalogBackedCompactLabels() {
     val now = 10_000_000L
 
@@ -273,53 +312,11 @@ class SessionsScreenGroupingTest {
   }
 
   @Test
-  fun sessionActionTargetKeepsTheOwnerCapturedWhenTheDialogOpened() {
-    val target =
-      ChatSessionEntry(
-        key = "custom",
-        updatedAtMs = null,
-        ownerAgentId = "agent-a",
-        label = "Original",
-      ).toActionTarget("gateway-a")
-    val refreshed =
-      ChatSessionEntry(
-        key = "custom",
-        updatedAtMs = null,
-        ownerAgentId = "agent-b",
-        label = "Replacement",
-      )
-
-    assertEquals("gateway-a", target.gatewayStableId)
-    assertEquals("agent-a", target.ownerAgentId)
-    assertEquals("Original", target.label)
-    assertEquals("gateway-a:agent-a:custom", target.stateKey)
-    assertEquals(true, target.matchesGateway("gateway-a"))
-    assertEquals(false, target.matchesGateway("gateway-b"))
-    assertEquals("agent-b", refreshed.ownerAgentId)
-  }
-
-  @Test
-  fun sessionActionTargetSavedStatePreservesOwnerAndNullableLabels() {
-    val full = SessionActionTarget("gateway-a", "custom", "agent-a", "", "Display", "agent-a-project", "session-a", "Work")
-    val ungrouped = full.copy(placedSessionId = null, placedCategory = null)
-    val sparse = SessionActionTarget(null, "agent:main:device", null, null, null)
-
-    assertEquals(full, sessionActionTargetFromSavedState(full.toSavedState()))
-    assertEquals(ungrouped, sessionActionTargetFromSavedState(ungrouped.toSavedState()))
-    val hidden = full.copy(placedParentKey = null, placedCategory = null, placedHiddenAt = 42)
-    assertEquals(hidden, sessionActionTargetFromSavedState(hidden.toSavedState()))
-    val hiddenGrouped = full.copy(placedParentKey = null)
-    assertEquals(hiddenGrouped, sessionActionTargetFromSavedState(hiddenGrouped.toSavedState()))
-    assertEquals(sparse, sessionActionTargetFromSavedState(sparse.toSavedState()))
-    assertEquals(9, sparse.toSavedState().size)
-  }
-
-  @Test
   fun groupingAPlacedChatSendsItsExpectedPlacement() {
     val chat = session("agent:ops:dashboard:chat").copy(sessionId = "session-chat")
-    val loose = chat.toActionTarget(null).groupPatch("Work")
-    val removed = chat.copy(category = "Work").toActionTarget(null).groupPatch(null)
-    val placed = chat.copy(sidebarParentKey = "agent:ops:dashboard:project").toActionTarget(null).groupPatch("Work")
+    val loose = chat.let { it.folderPatch("Work", it.placement()) }
+    val removed = chat.copy(category = "Work").let { it.folderPatch(null, it.placement()) }
+    val placed = chat.copy(sidebarParentKey = "agent:ops:dashboard:project").let { it.folderPatch("Work", it.placement()) }
 
     assertEquals(ChatSessionPatch(key = chat.key, ownerAgentId = chat.ownerAgentId, category = "Work"), loose)
     assertEquals(ChatSessionPatch(key = chat.key, ownerAgentId = chat.ownerAgentId, clearCategory = true), removed)
@@ -345,8 +342,8 @@ class SessionsScreenGroupingTest {
         expectedCategory = "Home",
       )
 
-    assertEquals(moved, chat.toActionTarget(null).groupPatch("Work"))
-    assertEquals(moved.copy(category = null, clearCategory = true), chat.toActionTarget(null).groupPatch(null))
+    assertEquals(moved, chat.let { it.folderPatch("Work", it.placement()) })
+    assertEquals(moved.copy(category = null, clearCategory = true), chat.let { it.folderPatch(null, it.placement()) })
   }
 
   @Test
@@ -361,26 +358,45 @@ class SessionsScreenGroupingTest {
         expectedSidebarParentHiddenAt = 42,
       )
 
-    assertEquals(grouped, hidden.toActionTarget(null).groupPatch("Work"))
+    assertEquals(grouped, hidden.let { it.folderPatch("Work", it.placement()) })
     assertEquals(
       grouped.copy(expectedCategory = "Home", expectedSidebarParentHiddenAt = null),
-      hidden.copy(category = "Home").toActionTarget(null).groupPatch("Work"),
+      hidden.copy(category = "Home").let { it.folderPatch("Work", it.placement()) },
     )
+  }
+
+  @Test
+  fun aNewFolderKeepsThePlaceShownBeforeNaming() {
+    val shown =
+      session("agent:ops:dashboard:chat")
+        .copy(sessionId = "session-chat", sidebarParentKey = "agent:ops:dashboard:project", category = "Home")
+    val moved = shown.copy(sidebarParentKey = "agent:ops:dashboard:other", category = null)
+    val patches = mutableListOf<ChatSessionPatch>()
+    val actions = SessionActions(gatewayStableId = { "gateway-a" }, patch = { patches += it })
+
+    actions.openMenu(shown)
+    actions.show(SessionSheet.Folder)
+    actions.showNewFolder(shown)
+    val target = sessionActionTargetFromSavedState(requireNotNull(actions.target).toSavedState())
+    assertEquals(actions.target, target)
+    actions.commit(moved.folderPatch("Work", target.placement))
+
+    assertEquals(listOf(shown.folderPatch("Work", shown.placement())), patches)
+  }
+
+  @Test
+  fun savedActionTargetsKeepMissingValues() {
+    val plain = SessionActionTarget(null, "agent:main:device", null)
+    val hidden = SessionActionTarget("gateway-a", "custom", "agent-a", SessionPlacement("session-a", null, null, 42))
+
+    assertEquals(plain, sessionActionTargetFromSavedState(plain.toSavedState()))
+    assertEquals(hidden, sessionActionTargetFromSavedState(hidden.toSavedState()))
   }
 
   @Test
   fun namesAreLimitedToWhatTheGatewayAccepts() {
-    assertEquals(false, sessionNameTooLong(" ${"x".repeat(512)} "))
-    assertEquals(true, sessionNameTooLong("x".repeat(513)))
-  }
-
-  @Test
-  fun sessionActionTargetSavedStateRejectsMissingIdentity() {
-    assertEquals(null, sessionActionTargetFromSavedState(emptyList()))
-    assertEquals(
-      null,
-      sessionActionTargetFromSavedState(listOf("1", "gateway-a", "", "0", "", "0", "", "0", "")),
-    )
+    assertEquals(false, groupNameTooLong(" ${"x".repeat(512)} "))
+    assertEquals(true, groupNameTooLong("x".repeat(513)))
   }
 
   @Test
@@ -580,10 +596,7 @@ class SessionsScreenGroupingTest {
       ),
       rows.single().descendantState,
     )
-    assertEquals(
-      "Needs attention · Thread failed · Current thread · Running · Unread",
-      rows.single().descendantState.presentationLabel(),
-    )
+    assertEquals(SessionSignal.Decision, rows.single().descendantState.signal)
   }
 
   @Test

@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -41,6 +43,20 @@ internal fun ChatFullMessageReader(
   val context = LocalContext.current
   val text = (state as? ChatFullMessageState.Loaded)?.content?.let(::chatMessagePlainText)
   var selecting by remember { mutableStateOf(false) }
+  val close by rememberUpdatedState(onDismiss)
+  val conversation = LocalChatReaders.current
+  // Quoting code from here goes back to the draft, so both sheets close.
+  val readers =
+    remember(conversation) {
+      ChatReaders(
+        conversation?.quote?.let { quote ->
+          { passage ->
+            quote(passage)
+            close()
+          }
+        },
+      )
+    }
   ClawReaderSheet(
     title = nativeString("Full message"),
     onDismissRequest = onDismiss,
@@ -63,7 +79,9 @@ internal fun ChatFullMessageReader(
             .verticalScroll(rememberScrollState())
             .padding(start = 20.dp, top = 8.dp, end = 20.dp, bottom = 44.dp),
         ) {
-          ChatMarkdown(text = text.orEmpty(), textColor = ClawTheme.colors.text, bodyStyle = ClawTheme.type.body.copy(lineHeight = 23.7.sp))
+          CompositionLocalProvider(LocalChatReaders provides readers) {
+            ChatMarkdown(text = text.orEmpty(), textColor = ClawTheme.colors.text, bodyStyle = ClawTheme.type.body.copy(lineHeight = 23.7.sp))
+          }
         }
       }
 
@@ -94,6 +112,7 @@ internal fun ChatFullMessageReader(
       }
     }
   }
+  readers.Sheet()
   if (selecting && text != null) ChatSelectTextSheet(remember(text) { chatMarkdownReadableText(text) }, onBack = { selecting = false }, onDismiss = onDismiss)
 }
 

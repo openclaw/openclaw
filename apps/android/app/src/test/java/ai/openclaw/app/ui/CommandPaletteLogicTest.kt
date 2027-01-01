@@ -37,6 +37,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -54,6 +55,9 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -89,14 +93,14 @@ class CommandPaletteLogicTest {
     val pageDescription = nativeString("Provider limits and quota health.")
     withShell(HomeDestination.Connect) { backDispatcher, assertRuntimeUnchanged ->
       composeRule.onNodeWithTag("sidebar-open-overview").performClick()
-      composeRule.onNodeWithTag("sidebar-pages-menu").performClick()
-      composeRule.onNodeWithText(page).performScrollTo().performClick()
+      composeRule.onNodeWithText(nativeString("More")).performClick()
+      composeRule.onNode(hasText(page) and hasAnyAncestor(hasTestTag("sidebar-pages-sheet"))).performScrollTo().performClick()
       composeRule.onNodeWithText(pageDescription).assertIsDisplayed()
       assertRuntimeUnchanged()
       composeRule.runOnIdle { backDispatcher.onBackPressed() }
       composeRule.onNodeWithTag("sidebar-open-overview").assertIsDisplayed()
 
-      composeRule.onNodeWithContentDescription(nativeString("Search")).performClick()
+      composeRule.onNode(hasContentDescription(nativeString("Search")) and outsideDrawer).performClick()
       composeRule.onNode(hasSetTextAction()).performTextReplacement(page)
       val searchResults = hasScrollAction() and hasAnyDescendant(hasSetTextAction())
       composeRule
@@ -328,8 +332,8 @@ class CommandPaletteLogicTest {
         query.performTextReplacement(blank)
         actions.assertIsDisplayed()
         composeRule.onNodeWithText(nativeString("Open Chat")).assertIsDisplayed()
-        composeRule.onNodeWithText("Activity recall").assertDoesNotExist()
-        composeRule.onNodeWithText("Activity sixth").assertDoesNotExist()
+        composeRule.onNode(hasText("Activity recall") and outsideDrawer).assertDoesNotExist()
+        composeRule.onNode(hasText("Activity sixth") and outsideDrawer).assertDoesNotExist()
         assertEquals(
           suggestions,
           composeRule
@@ -344,8 +348,17 @@ class CommandPaletteLogicTest {
       query.assertIsFocused().assertTextEquals("Activity")
       emptyActions.assertDoesNotExist()
       actions.assertDoesNotExist()
-      composeRule.onNodeWithText("Activity idle").assertIsDisplayed()
+      composeRule.onNode(hasText("Activity idle") and outsideDrawer).assertIsDisplayed()
       assertEquals("agent:main:selected-elsewhere", model.chatSessionKey.value)
+      query.performTextReplacement("Research")
+      val archived = hasText("Research notes") and hasClickAction() and hasAnyAncestor(searchResults)
+      composeRule.waitUntil(10_000) { composeRule.onAllNodes(archived).fetchSemanticsNodes().isNotEmpty() }
+      composeRule
+        .onNode(archived)
+        .performScrollTo()
+        .assertIsDisplayed()
+        .performClick()
+      composeRule.waitUntil(5_000) { model.chatSessionKey.value == "agent:main:research" }
     }
 
   @Test
@@ -417,6 +430,15 @@ class CommandPaletteLogicTest {
           val original = field.get(controller) as suspend (String, String, String?) -> String
           val request: suspend (String, String, String?) -> String = { gatewayId, method, params ->
             when (method) {
+              "sessions.list" -> {
+                val query = Json.parseToJsonElement(requireNotNull(params)).jsonObject
+                if (query["archived"] == JsonPrimitive(true) && query["search"] == JsonPrimitive("Research")) {
+                  """{"sessions":[{"key":"agent:main:research","agentId":"main","sessionId":"research","label":"Research notes","archived":true,"updatedAt":1700000000000}]}"""
+                } else {
+                  """{"sessions":[]}"""
+                }
+              }
+
               "chat.history" -> {
                 historyReads.incrementAndGet()
                 history()
@@ -474,7 +496,7 @@ class CommandPaletteLogicTest {
         }
         if (sidebar) {
           composeRule.onNodeWithTag("sidebar-open-settings").performClick()
-          composeRule.onNodeWithText(nativeString("Recent")).performScrollTo().performClick()
+          composeRule.onNodeWithText(nativeString("Recent")).performScrollTo()
           for ((title, state) in listOf("Activity active" to "Queued", "Activity queued" to "Queued", "Activity idle" to null, "Activity finished" to null)) {
             val row =
               composeRule
@@ -483,7 +505,7 @@ class CommandPaletteLogicTest {
                 .assertIsDisplayed()
             assertEquals("$title must describe current activity", state?.let { nativeString(it) }, row.fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription))
           }
-          composeRule.onNodeWithTag("sidebar-close").performClick()
+          composeRule.onNodeWithContentDescription("Close navigation menu").performClick()
           return@withShell
         }
         composeRule.onNodeWithContentDescription(nativeString("Search settings")).performClick()
@@ -532,6 +554,8 @@ class CommandPaletteLogicTest {
     }
   }
 
+  private val outsideDrawer = hasAnyAncestor(hasTestTag("sidebar-drawer")).not()
+
   private fun verifyAppearanceSearch(origin: HomeDestination) {
     val fromSettings = origin == HomeDestination.Settings
     val originTag = if (fromSettings) "sidebar-open-settings" else "sidebar-open-overview"
@@ -546,7 +570,7 @@ class CommandPaletteLogicTest {
       }
 
       fun searchAppearance() {
-        composeRule.onNodeWithContentDescription(searchDescription).performClick()
+        composeRule.onNode(hasContentDescription(searchDescription) and outsideDrawer).performClick()
         composeRule.onNode(hasSetTextAction()).performTextReplacement(appearance)
         assertRuntimeUnchanged()
       }

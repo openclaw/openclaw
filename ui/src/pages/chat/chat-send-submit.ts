@@ -12,6 +12,7 @@ import {
   getControlUiSendTiming,
   registerControlUiSendTiming,
 } from "../../app/interaction-timing.ts";
+import { sessionParticipationBlocked } from "../../app/operator-access.ts";
 import { normalizeChatFollowUpModeOverride } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
@@ -49,6 +50,7 @@ import {
 } from "./chat-goals.ts";
 import {
   getChatRefreshSendTarget,
+  isChatSessionProvenAbsent,
   isInitialChatHistoryUnavailable,
   setChatError,
 } from "./chat-history-state.ts";
@@ -91,6 +93,7 @@ import {
   prependReplyQuote,
   annotationMessageContext,
 } from "./chat-send-support.ts";
+import { readChatComposeScope } from "./chat-session-action-access.ts";
 import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
 import {
   withChatSubmitGuard,
@@ -313,9 +316,21 @@ async function submitChat(
     return undefined;
   }
   const editRevision = inlineEdit?.revision;
-  const editIsCurrent = () =>
-    !inlineEdit ||
-    (activeQueuedMessageEdit(host) === inlineEdit && inlineEdit.revision === editRevision);
+  const editIsCurrent = () => {
+    if (!inlineEdit) {
+      return true;
+    }
+    const session = chatProviderReviewRow(host);
+    return (
+      activeQueuedMessageEdit(host) === inlineEdit &&
+      inlineEdit.revision === editRevision &&
+      !session?.providerReview &&
+      !(session && sessionParticipationBlocked(session)) &&
+      ((!host.connected && !host.hello) ||
+        readChatComposeScope(host.hello, session, !session && isChatSessionProvenAbsent(host))
+          .allowed)
+    );
+  };
   if (userMessage !== rawMessage) {
     rawParsedCommand = intent ? null : parseSlashCommand(userMessage);
   }

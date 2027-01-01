@@ -110,7 +110,7 @@ class MainViewModelTest {
         withContext(Dispatchers.Main) { viewModel.patchChatSession(ChatSessionPatch(key = "agent:main:child", category = "Work")) }
       }
 
-      assertEquals("Could not update this thread. Reconnect and try again.", ShadowToast.getTextOfLatestToast())
+      assertEquals("Could not update this chat. Reconnect and try again.", ShadowToast.getTextOfLatestToast())
 
       val display = ReflectionHelpers.getField<MutableStateFlow<GatewayConnectionDisplay>>(runtime, "_gatewayConnectionDisplay")
       display.value = display.value.copy(isConnected = true)
@@ -118,14 +118,14 @@ class MainViewModelTest {
       val controller = ReflectionHelpers.getField<ChatController>(runtime, "chat")
       for ((rejection, message) in listOf(
         ErrorShape("INVALID_REQUEST", "changed", GatewayErrorDetails(code = null, canRetryWithDeviceToken = false, recommendedNextStep = null, reason = "session-changed")) to
-          "Could not update this thread. Open its menu and try again.",
+          "Could not update this chat. Open its menu and try again.",
         ErrorShape(
           "INVALID_REQUEST",
           "session is read-only for this connection",
           GatewayErrorDetails(code = "SESSION_PARTICIPATION_REQUIRED", canRetryWithDeviceToken = false, recommendedNextStep = null),
-        ) to "You don't have permission to change this thread.",
-        ErrorShape("FORBIDDEN", "missing scope") to "You don't have permission to change this thread.",
-        ErrorShape("INVALID_REQUEST", "invalid label") to "Could not update this thread. Open its menu and try again.",
+        ) to "You don't have permission to change this chat.",
+        ErrorShape("FORBIDDEN", "missing scope") to "You don't have permission to change this chat.",
+        ErrorShape("INVALID_REQUEST", "invalid label") to "Could not update this chat. Open its menu and try again.",
       )) {
         val request: suspend (String, String?) -> String = { _, _ -> throw GatewayRequestRejected(rejection) }
         ReflectionHelpers.setField(controller, "requestGateway", request)
@@ -136,8 +136,8 @@ class MainViewModelTest {
       }
 
       for ((rejection, message) in listOf(
-        "session not found" to "Could not update this thread. Open its menu and try again.",
-        "label already in use: Kitchen" to "Could not rename this thread. Try a different name.",
+        "session not found" to "Could not update this chat. Open its menu and try again.",
+        "label already in use: Kitchen" to "Could not rename this chat. Try a different name.",
       )) {
         val requested = CopyOnWriteArrayList<String>()
         val refuse: suspend (String, String?) -> String = { method, _ ->

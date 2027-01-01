@@ -704,6 +704,20 @@ it.each([
   );
 });
 
+it("keeps a node permission refusal so reopened chats can still explain it", () => {
+  const permissionMissing = {
+    capabilities: ["screenRecording"],
+    state: "denied",
+    nodeId: "node-1",
+    command: "screen.snapshot",
+    nodeName: "Workshop",
+  };
+  const block = (details: object) => toolResult("nodes", { details });
+  expect(
+    sanitizeChatHistoryMessages(toolRows(block({ permissionMissing, error: "drop" }))),
+  ).toEqual(toolRows(block({ permissionMissing })));
+});
+
 it("keeps the local exec destination through history projection but not for pending approval", () => {
   const row = (status: string) => ({
     role: "toolResult",

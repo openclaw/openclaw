@@ -12,7 +12,6 @@ import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.foldAwareSheet
 import android.Manifest
 import android.content.pm.PackageManager
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
@@ -55,6 +54,9 @@ internal fun ChatAddSheet(
   onBrowseGallery: () -> Unit,
   onPickFile: () -> Unit,
   onLocation: (String) -> Unit,
+  onOpenSkills: () -> Unit,
+  onOpenConnectors: (() -> Unit)?,
+  connectorsAllowed: Int?,
   onOpenBranches: (() -> Unit)?,
 ) {
   var locating by remember { mutableStateOf(false) }
@@ -66,8 +68,6 @@ internal fun ChatAddSheet(
     onBack = if (locating) ({ if (admit()) locating = false }) else null,
     footer = location?.let { preview -> { LocationPreviewAction(preview) { if (admit()) onLocation(it) } } },
   ) {
-    // Inside the sheet, so system Back reaches its window before the sheet closes.
-    BackHandler(enabled = locating) { if (admit()) locating = false }
     if (location != null) {
       LocationPreviewRow(location)
     } else {
@@ -75,10 +75,12 @@ internal fun ChatAddSheet(
       AddRow(R.drawable.ic_symbol_photo_library, nativeString("Photos and videos")) { if (admit()) onBrowseGallery() }
       AddRow(R.drawable.ic_symbol_folder_open, nativeString("Files")) { if (admit()) onPickFile() }
       AddRow(R.drawable.ic_symbol_location_on, nativeString("Location")) { if (admit()) locating = true }
-      onOpenBranches?.let { open ->
-        HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), color = ClawTheme.colors.border)
-        AddRow(R.drawable.ic_symbol_account_tree, nativeString("Branches")) { if (admit()) open() }
+      HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), color = ClawTheme.colors.border)
+      AddRow(R.drawable.ic_symbol_code, nativeString("Use a skill")) { if (admit()) onOpenSkills() }
+      onOpenConnectors?.let { open ->
+        AddRow(R.drawable.ic_symbol_extension, nativeString("Connectors"), connectorsAllowed?.let { nativeString("\$count allowed", it) }) { if (admit()) open() }
       }
+      onOpenBranches?.let { open -> AddRow(R.drawable.ic_symbol_account_tree, nativeString("Branches")) { if (admit()) open() } }
     }
   }
 }
@@ -87,9 +89,10 @@ internal fun ChatAddSheet(
 private fun AddRow(
   @DrawableRes icon: Int,
   title: String,
+  value: String? = null,
   onClick: () -> Unit,
 ) {
-  ClawRow(title, icon = ImageVector.vectorResource(icon), horizontalPadding = 16.dp, onClick = onClick)
+  ClawRow(title, value = value, icon = ImageVector.vectorResource(icon), horizontalPadding = 16.dp, onClick = onClick)
 }
 
 /** A position held for review. Nothing reaches the draft until the person adds it. */

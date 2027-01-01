@@ -450,11 +450,11 @@ it.concurrent.for([
     const evidenceScripts = {
       "scripts/ios-screenshot-evidence.mjs": "workflow evidence script\n",
       "scripts/lib/ios-test-results.mjs": "workflow XCTest result verifier\n",
-      "scripts/lib/direct-run.mjs": "workflow direct-run script\n",
       "scripts/ci-static-step.sh": "workflow static-step script\n",
       "scripts/ci-collect-checks.sh": "workflow collect-checks script\n",
       "scripts/macos-native-runtime-artifact.mjs": "workflow native runtime artifact script\n",
       ...readFiles([
+        "scripts/lib/direct-run.mjs",
         "scripts/lib/process-memory.mts",
         "packages/normalization-core/src/mountinfo-path.ts",
       ]),
@@ -463,6 +463,7 @@ it.concurrent.for([
     const platformScripts = {
       "scripts/lib/swift-toolchain.sh": "workflow Swift toolchain helper\n",
       "scripts/ci-xcodebuild.mjs": "workflow Xcode diagnostics helper\n",
+      ...readFiles(["scripts/ios-access-restart-proof.mjs"]),
       "scripts/swift-build-cache-metadata.mjs": "workflow input timestamp helper\n",
       "scripts/lib/swift-build-cache-posix.c": "workflow descriptor operations\n",
     };
@@ -747,6 +748,20 @@ it.concurrent.for([
                 expectFiles(harness, { [name]: contents });
               }
             }
+          }
+        }
+        if (kind === "platform") {
+          const linked = path.join(root, "linked harness");
+          symlinkSync(harness, linked, "junction");
+          for (const dir of [harness, linked]) {
+            const restart = spawnSync(
+              process.execPath,
+              [path.join(dir, "scripts/ios-access-restart-proof.mjs")],
+              { cwd: workspace, encoding: "utf8" },
+            );
+            expect(restart.status, restart.stderr).toBe(1);
+            expect(restart.stderr).toContain("Expected simulator UDID");
+            expect(restart.stderr).toContain("[ios-access-restart] FAILED (exit 1)");
           }
         }
         if (kind === "linux-node") {
