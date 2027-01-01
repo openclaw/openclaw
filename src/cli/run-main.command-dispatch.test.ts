@@ -163,6 +163,25 @@ describe("runCli exit behavior", () => {
     late?.();
   });
 
+  it.each([
+    { args: ["promos"], starts: 0 },
+    { args: ["--log-level", "info", "promos"], starts: 0 },
+    { args: ["promos", "list"], starts: 1 },
+    { args: ["promos", "--", "list"], starts: 1 },
+  ])("skips startup only for bare promos help: $args", async ({ args, starts }) => {
+    const database = await import("./database-engine-selection.js");
+    using prepare = vi.spyOn(database, "prepareCliDatabaseEngine");
+    const parseAsync = vi.fn();
+    buildProgramMock.mockReturnValueOnce(makeProgram("promos", parseAsync));
+
+    await runCli(cliArgs(...args));
+
+    expect(prepare).toHaveBeenCalledTimes(starts);
+    expect(loadConfigMock).toHaveBeenCalledTimes(starts);
+    expect(startProxyMock).toHaveBeenCalledTimes(starts);
+    expect(parseAsync).toHaveBeenCalledWith(cliArgs(...args));
+  });
+
   it("renders nodes help from startup metadata without building the full program", async () => {
     outputPrecomputedCommandHelpTextMock.mockReturnValueOnce(true);
 

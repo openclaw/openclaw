@@ -111,6 +111,15 @@ export type InternalFollowupRun = FollowupRun & {
   restoredVoicePrompt?: true;
   turnAdoptionLifecycle?: FollowupRun["turnAdoptionLifecycle"] & {
     queuedThreadStarter?: QueuedThreadStarter;
+    readQueuedReplyTarget?: () =>
+      | {
+          messageId: string;
+          threadId?: string;
+          replyToId?: string;
+          promptThreadId?: string | number;
+          timestamp?: number;
+        }
+      | undefined;
   };
   queuedRotationEvidence?: () => ReturnType<typeof createReplyTurnRotationEvidence>;
   refreshQueuedMessage?: QueuedSteeringContext["refreshQueuedMessage"];

@@ -951,9 +951,18 @@ void it("keeps child output readable after clearing the finished root", async (t
   });
 });
 
-for (const cleanup of ["kill", "reset", "task"] as const) {
+for (const [cleanup, cleared] of [
+  ["kill", false],
+  ["reset", false],
+  ["task", false],
+  ["reset", true],
+  ["kill", true],
+] as const) {
   void it(
-    "keeps a restored durable child under " + cleanup + " cleanup",
+    "keeps a restored durable child under " +
+      cleanup +
+      " cleanup" +
+      (cleared ? " after clearing its launcher" : ""),
     { skip: process.platform !== "linux" },
     async (t) => {
       await scenario(async (state) => {
@@ -972,6 +981,12 @@ for (const cleanup of ["kill", "reset", "task"] as const) {
           t.after(() => subagentRuns.clear());
         }
         const key = task?.childSessionKey ?? sessionKey;
+        if (cleared) {
+          setRuntimeConfigSnapshot({
+            tools: { exec: { cleanupMs: 60_000 } },
+            agents: { entries: { main: { tools: { exec: { cleanupMs: 120_000 } } } } },
+          });
+        }
         await initializeDurableProcesses();
         const { id } = await launch(state, false, undefined, undefined, "printf worker", task);
         const session = getSession(id)!;
@@ -984,9 +999,11 @@ for (const cleanup of ["kill", "reset", "task"] as const) {
         const pid = child.pid;
         assert.ok(pid);
         let holdRead = false;
+        const readStarted = createDeferredCore();
         const releaseRead = createDeferredCore();
         t.mock.method(systemdDurableSupervisor, "read", async () => {
           if (holdRead) {
+            readStarted.resolve();
             await releaseRead.promise;
           }
           return {
@@ -1017,20 +1034,44 @@ for (const cleanup of ["kill", "reset", "task"] as const) {
             assert.equal(record?.startedByTaskRunId, task.runId);
           }
           assert.equal(survivors().length, 1);
+          if (cleared) {
+            const tool = createProcessTool({ agentId: "main", sessionKey: key, scopeKey: key });
+            await tool.execute("clear", { action: "clear", sessionId: id });
+            await session.durable!.drain();
+            assert.equal(getFinishedSession(id), undefined);
+            assert.equal((await store.list())[0]?.cleanupMs, 0);
+          }
           await disposeDurableProcesses();
           await forgetReleasedProcesses(key);
           resetProcessRegistryForTests();
           holdRead = cleanup === "reset";
           await initializeDurableProcesses();
           const restored = getSession(id);
-          if (cleanup === "reset") {
+          if (holdRead) {
             assert.ok(restored);
             const observing = restored.durable!.observe();
+            await readStarted.promise;
+            const tool = createProcessTool({ agentId: "main", sessionKey: key, scopeKey: key });
+            if (cleared) {
+              assert.deepEqual(
+                readBackgroundProcesses({ scopeKeys: [key], agentId: "main" }).processes,
+                [],
+                "a cleared launcher must remain hidden while survivor discovery is pending",
+              );
+              const listed = await tool.execute("list", { action: "list" });
+              assert.deepEqual(listed.details, { status: "completed", sessions: [] });
+            }
+            const polling = cleared
+              ? tool.execute("poll-cleared", { action: "poll", sessionId: id })
+              : undefined;
             const resetStarted = createDeferredCore();
             const resetting = stopSessionExecProcesses([key], () => resetStarted.resolve());
             await resetStarted.promise;
             releaseRead.resolve();
-            await Promise.all([observing, resetting]);
+            const [polled] = await Promise.all([polling, observing, resetting]);
+            if (cleared) {
+              assert.match(JSON.stringify(polled), /no longer tracked/);
+            }
           } else {
             if (restored) {
               await restored.durable!.observe();
@@ -1038,7 +1079,8 @@ for (const cleanup of ["kill", "reset", "task"] as const) {
             }
             const [survivor] = survivors();
             assert.ok(survivor, "the live child must be tracked after restoring its finished root");
-            assert.equal(getSession(survivor.processId)?.pid, pid);
+            const survivorSession = getSession(survivor.processId)!;
+            assert.equal(survivorSession.pid, pid);
             await nextTurn();
             assert.equal(isPidDefinitelyDead(pid), false);
             if (task) {
@@ -1055,13 +1097,29 @@ for (const cleanup of ["kill", "reset", "task"] as const) {
               const tool = createProcessTool({ agentId: "main", sessionKey: key, scopeKey: key });
               await tool.execute("kill", { action: "kill", sessionId: survivor.processId });
               await closed;
+              await waitForExecSession(survivorSession);
+              const confirmed = await tool.execute("confirm", {
+                action: "poll",
+                sessionId: survivor.processId,
+              });
+              assert.partialDeepStrictEqual(confirmed.details, {
+                status: "completed",
+                exitReason: "manual-cancel",
+              });
+              if (cleared) {
+                assert.equal(getFinishedSession(survivor.processId)?.cleanupMs, 120_000);
+              }
             }
           }
           assert.ok(isPidDefinitelyDead(pid), "Recovered child survived " + cleanup + " cleanup");
           await closed;
-          const [saved] = await store.list();
-          assert.deepEqual(saved?.result, record?.result);
-          assert.equal(saved?.endedAt, record?.endedAt);
+          if (cleared) {
+            assert.equal(getFinishedSession(id), undefined);
+          } else {
+            const [saved] = await store.list();
+            assert.deepEqual(saved?.result, record?.result);
+            assert.equal(saved?.endedAt, record?.endedAt);
+          }
         } finally {
           releaseRead.resolve();
           await Promise.all(
