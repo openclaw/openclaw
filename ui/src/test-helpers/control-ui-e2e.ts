@@ -800,14 +800,16 @@ function installControlUiMockGateway(
   };
   let configRevision = 0;
   let configFixture = scenario.methodResponses["config.get"];
-  const scriptedReadsOnLoad = isConfigScript(configFixture);
+  // Only a page seeded with raw text owns full-save receipts. A later read
+  // can supply a base revision without taking over scripted write replies.
+  const rawWriterOnLoad = hasRawConfig(configFixture);
   let configState: MockConfigSnapshot | null = null;
   try {
     const raw = window.sessionStorage.getItem(configStateKey);
     const stored: unknown = raw ? JSON.parse(raw) : null;
     if (isRecord(stored) && typeof stored.revision === "number") {
       configRevision = stored.revision;
-      if (!scriptedReadsOnLoad) {
+      if (!isConfigScript(configFixture)) {
         configState = readMockSnapshot(stored.snapshot, true);
       }
     }
@@ -827,9 +829,19 @@ function installControlUiMockGateway(
     return responseFixtures.sequence(value) !== null || responseFixtures.cases(value) !== null;
   }
 
+  function hasRawConfig(value: unknown) {
+    return isRecord(value) && typeof value.raw === "string";
+  }
+
   function selectConfigFixture(next: unknown) {
-    if (!preferenceFixtures.sameValue(configFixture, next)) {
-      configFixture = next;
+    // Compare the configured file revisions, never the generated save hash.
+    // Refreshing applied metadata for the same file must not undo a local save.
+    const hash = hasRawConfig(next) ? configHash(next) : null;
+    const sameFile = hash
+      ? hasRawConfig(configFixture) && configHash(configFixture) === hash
+      : preferenceFixtures.sameValue(configFixture, next);
+    configFixture = next;
+    if (!sameFile) {
       replaceMockSnapshot(null);
     }
   }
@@ -1441,8 +1453,7 @@ function installControlUiMockGateway(
           ? readMockSnapshot(configFixture, true)
           : null);
       if (snapshot) {
-        const scripted =
-          fileFixture && !scriptedReadsOnLoad ? undefined : responseFixtures.select(method, params);
+        const scripted = rawWriterOnLoad ? undefined : responseFixtures.select(method, params);
         if (scripted?.found) {
           return scripted.value;
         }

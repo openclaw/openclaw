@@ -482,36 +482,51 @@ it.for(["config.set", "config.apply"] as const)(
     const saved = await request("save", method, { raw, baseHash: seed.hash });
     expect(saved).toMatchObject({ ok: true, hash: "mock-config-hash-1" });
     const gateway = getGateway(gatewayPage.window);
-    gateway.setMethodResponse("config.get", seed);
-    expect(await request("repeat", "config.get", {})).toMatchObject({
+    const expected = {
       raw,
+      config: saved.config,
       hash: saved.hash,
-    });
+      configRevisionHash: saved.hash,
+      appliedConfigHash: method === "config.apply" ? saved.hash : seed.hash,
+    };
+    gateway.setMethodResponse("config.get", seed);
+    expect(await request("repeat", "config.get", {})).toMatchObject(expected);
+    const refresh = { ...seed, appliedConfigHash: "earlier" };
+    gateway.setMethodResponse("config.get", refresh);
+    expect(await request("refresh", "config.get", {})).toMatchObject(expected);
     const error = { code: "UNAVAILABLE", message: "Read failed" };
     gateway.setMethodResponse("config.get", { __mockError: error });
     await request("unavailable", "config.get", {});
     expect(frames.find((frame) => frame.id === "unavailable")).toMatchObject({ ok: false, error });
     gateway.setMethodResponse("config.get", seed);
-    expect(await request("recovered", "config.get", {})).toMatchObject({ raw, hash: saved.hash });
+    expect(await request("recovered", "config.get", {})).toMatchObject(expected);
+    gateway.setMethodResponse("config.get", refresh);
     gatewayPage.execute(script);
     const reloaded = gatewayPage.connect();
     await flushMockTimers();
+    expect(await reloaded.request("reload", "config.get", {})).toMatchObject(expected);
     expect(
       await reloaded.request("save-again", method, { raw: seed.raw, baseHash: saved.hash }),
     ).toMatchObject({ ok: true, config: seed.config, hash: "mock-config-hash-2" });
   },
 );
 
-it.for(["config.set", "config.apply"] as const)(
-  "returns scripted %s replies when the scenario starts with a read sequence",
-  async (method, { gatewayPage }) => {
+it.for(
+  ["config.set", "config.apply"].flatMap((method) =>
+    ["sequence", "parsed", "absent"].map((start) => ({ method, start })),
+  ),
+)(
+  "keeps scripted $method replies when a read sequence selects a raw file ($start fixture)",
+  async ({ method, start }, { gatewayPage }) => {
     const initial = { raw: "{}", hash: "initial", config: {} };
+    const reads = { sequence: [initial] };
+    const seed = start === "sequence" ? reads : { config: {}, hash: "previous" };
     const first = { ok: true, hash: "scripted" };
     const second = { ok: true, hash: "next" };
     gatewayPage.execute(
       createControlUiMockGatewayInitScript({
         methodResponses: {
-          "config.get": { sequence: [initial] },
+          ...(start === "absent" ? {} : { "config.get": seed }),
           [method]: {
             cases: [
               { match: { baseHash: initial.hash }, response: first },
@@ -523,6 +538,9 @@ it.for(["config.set", "config.apply"] as const)(
     );
     const { request } = gatewayPage.connect();
     await flushMockTimers();
+    if (start !== "sequence") {
+      getGateway(gatewayPage.window).setMethodResponse("config.get", reads);
+    }
     expect(await request("before", "config.get", {})).toEqual(initial);
     expect(await request("one", method, { baseHash: initial.hash, raw: "{}" })).toEqual(first);
     expect(await request("two", method, { baseHash: first.hash, raw: "{}" })).toEqual(second);
