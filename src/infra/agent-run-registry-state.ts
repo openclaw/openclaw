@@ -96,6 +96,7 @@ export function storeRunContext(
   predecessor?: AgentRunContext,
 ) {
   context.capacityWaits = undefined;
+  context.abandonedCapacityWait = undefined;
   context.executionActivity = undefined;
   context.localModelWait = undefined;
   context.eventState = { seq: 0 };

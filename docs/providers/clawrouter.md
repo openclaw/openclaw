@@ -29,6 +29,9 @@ falls back to your other provider keys or auth profiles.
     providers, models, and monthly budget you need. Keys are shown once when issued.
   </Step>
   <Step title="Configure OpenClaw">
+    In Quick start, choose **I have an API key → More… → ClawRouter**. Confirm your key, then select a chat model from the list. If the key grants just one chat model, OpenClaw uses it automatically.
+
+    From the command line:
     ```bash
     export CLAWROUTER_API_KEY="..."
     openclaw onboard --auth-choice clawrouter-api-key

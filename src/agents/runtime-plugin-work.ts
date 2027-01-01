@@ -32,40 +32,67 @@ export function createRuntimePluginWork(
   reason: PluginRetentionReason,
   onReplacementRequested?: (pluginId: string, yieldHold: () => void) => void,
   canHandOver = onReplacementRequested && (() => true),
+  canYield?: (instance: PluginInstanceHandle) => boolean,
 ) {
-  const instances = new Set<PluginInstanceHandle>();
-  const releases: PluginWorkRelease[] = [];
+  const holds = new Map<PluginInstanceHandle, PluginWorkRelease>();
+  const watchers = new Map<PluginInstanceHandle, () => void>();
+  const prepared = new Set<PluginInstanceHandle>();
   const release: PluginWorkRelease = Object.assign(
     () => {
-      releases.splice(0).forEach((close) => close());
-      instances.clear();
+      watchers.forEach((stop) => stop());
+      watchers.clear();
+      holds.forEach((close) => close());
+      holds.clear();
+      prepared.clear();
     },
     {
       setCleanupState: (state: PluginRetainedReference["cleanupState"]) =>
-        releases.forEach((close) => close.setCleanupState?.(state)),
+        holds.forEach((close) => close.setCleanupState?.(state)),
     },
   );
-  return {
-    instances,
-    release,
-    retain(instance: PluginInstanceHandle) {
-      if (instances.has(instance)) {
-        return;
-      }
-      const close = instance.retainWork(reason, canHandOver);
-      releases.push(close);
-      instances.add(instance);
-      if (onReplacementRequested) {
-        releases.push(
-          watchPluginReplacement(instance, () =>
-            onReplacementRequested(instance.pluginId, () => {
-              instances.delete(instance);
+  function retain(instance: PluginInstanceHandle, deferred = false) {
+    if (!deferred) {
+      prepared.delete(instance);
+    }
+    if (holds.has(instance)) {
+      return;
+    }
+    if (deferred) {
+      prepared.add(instance);
+    }
+    const yieldable = canYield && (() => canYield(instance));
+    holds.set(instance, instance.retainWork(reason, canHandOver, yieldable));
+    if (!onReplacementRequested || watchers.has(instance)) {
+      return;
+    }
+    watchers.set(
+      instance,
+      watchPluginReplacement(instance, () => {
+        if (!instance.replacementPending) {
+          if (prepared.has(instance) && !instance.disposing && !instance.owner?.revoked) {
+            retain(instance, true);
+          }
+          return;
+        }
+        const close = holds.get(instance);
+        if (close) {
+          onReplacementRequested(instance.pluginId, () => {
+            if (instance.replacementPending && holds.get(instance) === close) {
+              holds.delete(instance);
               close();
-            }),
-          ),
-        );
-      }
+            }
+          });
+        }
+      }),
+    );
+  }
+  return {
+    get instances() {
+      return holds.keys();
     },
+    release,
+    prepared,
+    retain,
   };
 }
 

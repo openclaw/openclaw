@@ -1252,8 +1252,9 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
       await stop(crashed);
       await stop(stopped);
       await disposeDurableProcesses();
+      const records = await store.list();
       assert.partialDeepStrictEqual(
-        (await store.list()).toSorted((a, b) => a.startedAt - b.startedAt),
+        records.toSorted((a, b) => a.startedAt - b.startedAt),
         [
           { id: crashed.id, kind: "ordinary", sessionKey, command: "Background exec" },
           { id: stopped.id, kind: "ordinary", sessionKey, command: "Background exec" },
@@ -1261,7 +1262,8 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
           { id: mcpJob.id, kind: "ordinary", mcpTask: true, sessionKey },
         ],
       );
-      assert.equal((await store.list()).length, 4);
+      assert.equal(records.length, 4);
+      assert.ok(records.every((record) => !("restartTraceparent" in record)));
       resetProcessRegistryForTests();
       const suspended = tryBeginGatewaySuspendAdmission(() => {});
       assert.ok(suspended?.commit());

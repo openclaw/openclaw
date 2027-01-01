@@ -140,7 +140,7 @@ describe("plugin management Gateway handlers", () => {
               {
                 code: "deprecated-sdk-api",
                 severity: "info",
-                removalDate: "2026-12-31",
+                message: "Uses older OpenClaw APIs. Check for a plugin update.",
                 apis: [
                   {
                     displayName: "getSessionEntry",

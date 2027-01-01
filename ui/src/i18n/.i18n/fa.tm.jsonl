@@ -13854,7 +13854,6 @@
 ["updates.history.errorOutput","Error output","خروجی خطا","2026-12-04T22:56:20.677Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","بازگشت به نسخهٔ قبلی","2026-12-07T10:21:49.765Z"]
 ["updates.history.facts.installedAs","Installed as","نصب‌شده به‌صورت","2026-12-07T10:21:49.765Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{kind} روی {branch}","2026-12-07T10:21:49.765Z"]
 ["updates.history.facts.typical","Typical update","به‌روزرسانی معمول","2026-12-07T10:21:49.765Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","درگاه حدود {downtime} آفلاین است","2026-12-07T14:39:39.375Z"]
 ["updates.history.facts.typicalValue","About {total}","حدود {total}","2026-12-07T10:21:49.765Z"]

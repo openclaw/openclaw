@@ -13869,7 +13869,6 @@
 ["updates.history.errorOutput","Error output","Вывод ошибок","2026-12-04T22:56:13.267Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","Возврат к более ранней версии","2026-12-07T10:22:08.999Z"]
 ["updates.history.facts.installedAs","Installed as","Тип установки","2026-12-07T10:22:08.999Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{kind} в ветке {branch}","2026-12-07T10:22:08.999Z"]
 ["updates.history.facts.typical","Typical update","Обычное время обновления","2026-12-07T10:22:08.999Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","Шлюз недоступен около {downtime}","2026-12-07T14:39:45.665Z"]
 ["updates.history.facts.typicalValue","About {total}","Около {total}","2026-12-07T10:22:08.999Z"]
