@@ -165,13 +165,19 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
     for (const prefix of [
       ["timeout", "--unknown", "1"],
       ["flock", "--unknown"],
-      ["xcrun", "--unknown"],
       ["stdbuf", "--unknown"],
       ["nice", "--unknown"],
       Array(64).fill("env"),
     ]) {
       expect(inspectDispatchEnvironment([...prefix, "true"]).incomplete).toBe(true);
     }
+    const unknownXcrun = ["xcrun", "--unknown", "env", "A=B", "true"];
+    expect(inspectDispatchEnvironment(unknownXcrun).incomplete).toBe(process.platform === "darwin");
+    expect(resolveDispatchWrapperTrustPlan(unknownXcrun)).toMatchObject({
+      argv: unknownXcrun,
+      policyBlocked: true,
+      dispatchChainComplete: false,
+    });
     expect(inspectDispatchEnvironment(["time", "--version"]).incomplete).toBe(false);
     expect(inspectDispatchEnvironment(["flock", "-V"]).incomplete).toBe(false);
     expect(inspectDispatchEnvironment(["flock", "-h"]).incomplete).toBe(false);
