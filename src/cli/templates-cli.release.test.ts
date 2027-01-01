@@ -9,6 +9,10 @@ import {
   makeProvenancePlan,
   seedLegacyTemplateInstall,
 } from "../templates/provenance.test-helpers.js";
+import {
+  beginAgentDeletionJournal,
+  readAgentDeletionJournal,
+} from "../test-utils/agent-deletion-journal.js";
 import { useLocalStateOwnerFixture } from "./local-state-owner.fixture.test-support.js";
 import { waitForSignalExitBarriers } from "./signal-exit-barrier.js";
 import { runTemplatesReleaseCommand } from "./templates-cli.release.js";
@@ -129,7 +133,7 @@ describe("templates release", () => {
     await expect(readTemplateInstallAgentIds()).resolves.toEqual([]);
   });
 
-  it("releases an orphaned Template install without removing ordinary resources", async () => {
+  async function orphanedTemplateInstall() {
     const root = path.dirname(process.env.OPENCLAW_STATE_DIR!);
     const { plan } = await makeProvenancePlan(root, { schemaVersion: 1, agent: { id: "lead" } });
     const { plan: otherPlan } = await makeProvenancePlan(
@@ -143,6 +147,36 @@ describe("templates release", () => {
     await fs.mkdir(plan.agent.workspace, { recursive: true });
     await fs.writeFile(workspaceFile, "Keep this note.");
     await setAppliedRuntimeConfigSnapshot(fixture.config, fixture.config);
+    return { root, workspaceFile, workspaceDir: plan.agent.workspace };
+  }
+
+  it("refuses to release an orphaned Template install with an unfinished deletion", async () => {
+    const { root, workspaceFile, workspaceDir } = await orphanedTemplateInstall();
+    const journal = beginAgentDeletionJournal({
+      agentId: "lead",
+      operationId: "interrupted",
+      agentDir: path.join(root, "agent"),
+      workspaceDir,
+      sessionsDir: path.join(root, "sessions"),
+      deleteFiles: true,
+    });
+    const exit = vi.spyOn(defaultRuntime, "exit").mockImplementation(() => undefined as never);
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+
+    await runTemplatesReleaseCommand("lead", { yes: true });
+
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("unfinished deletion"));
+    await expect(readTemplateInstallAgentIds()).resolves.toEqual([
+      { agent_id: "lead" },
+      { agent_id: "other" },
+    ]);
+    expect(readAgentDeletionJournal("lead")).toEqual(journal);
+    await expect(fs.readFile(workspaceFile, "utf8")).resolves.toBe("Keep this note.");
+  });
+
+  it("releases an orphaned Template install without removing ordinary resources", async () => {
+    const { workspaceFile } = await orphanedTemplateInstall();
 
     const exit = vi.spyOn(defaultRuntime, "exit").mockImplementation(() => undefined as never);
     const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});

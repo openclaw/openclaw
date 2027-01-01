@@ -5,6 +5,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { createSqliteWorkerWriteAdmission } from "../infra/sqlite-worker-store.js";
 import { normalizeAgentId, normalizeAgentIdStrict } from "../routing/session-key.js";
 import { defaultRuntime as runtime } from "../runtime.js";
+import { listPendingAgentDeletionJournalsAsync } from "../state/agent-deletion-journal.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import { collectTemplateToolPolicyCandidates } from "../templates/tool-policy-candidates.js";
@@ -85,6 +86,14 @@ export async function runTemplatesReleaseCommand(
             "MCP servers, and automations stay, and its settings are no longer checked against the Template.",
         );
       } else {
+        const { manualTemplateAgentIds } = await listPendingAgentDeletionJournalsAsync({ env });
+        if (manualTemplateAgentIds.includes(agentId)) {
+          fail(
+            `Resolve the unfinished deletion of ${agentId} first. Releasing Template ownership ` +
+              "would let the Gateway resume deletion on startup and remove its data.",
+          );
+          return;
+        }
         runtime.log(
           "This agent is no longer configured. Release removes only its legacy Template ownership records. " +
             "Any remaining workspace, sessions, plugins, MCP servers, and automations stay.",
