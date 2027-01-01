@@ -75,15 +75,16 @@ export function settleQueuedChatSendFailure(
   const setState = deliveryStateWriter(host, storageMode, id);
   const reason =
     err instanceof GatewayRequestError ? asOptionalRecord(err.details)?.reason : undefined;
-  const refused =
+  const refusedFirstMessage =
     err instanceof GatewayRequestError &&
-    reason !== "chat-request-conflict" &&
-    queued.retryLifecycleRevision === undefined;
-  const rejectionState = refused
-    ? "failed"
-    : reason === "chat-request-conflict"
+    queued.retryLifecycleRevision === undefined &&
+    !queued.expectedLeafEntryId;
+  const rejectionState =
+    reason === "chat-request-conflict"
       ? "held"
-      : queuedChatRejectionState(queued);
+      : refusedFirstMessage
+        ? "failed"
+        : queuedChatRejectionState(queued);
   const activeLeafChanged = isActiveLeafChangedError(err);
   if (recordingTarget(prepared.attachments) && activeLeafChanged) {
     finishSending();
