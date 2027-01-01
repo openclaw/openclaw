@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
-import { setCliInvocationProfile, withCliFailureContext } from "../../cli/failure-context.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { createStatusHealth, createStatusScanResultFixture } from "../status.test-support.ts";
 import { createTestConfigSnapshot } from "../test-runtime-config-helpers.js";
@@ -15,6 +14,12 @@ import {
 function availableDiagnostics(value: unknown) {
   return { ok: true as const, value };
 }
+
+const cliProfile = vi.hoisted((): { selected?: string } => ({}));
+vi.mock("../../cli/profile.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../cli/profile.js")>()),
+  getSelectedCliProfile: () => cliProfile.selected,
+}));
 
 describe("statusAllCommand diagnosis", () => {
   setupStatusAllReportTest();
@@ -335,44 +340,30 @@ describe("statusAllCommand diagnosis", () => {
   });
 
   it.each([
-    ["lab", "lab", undefined, undefined, "openclaw --profile lab"],
-    ["default", "default", undefined, undefined, "openclaw --profile default"],
-    ["dev", "dev", "19001", undefined, "openclaw --profile dev"],
-    ["lab", "lab", undefined, "staging", "openclaw --profile lab"],
-    ["dev", "dev", "19001", "staging", "openclaw --profile dev"],
-    ["default", "default", undefined, "staging", "openclaw --profile default"],
-    [null, undefined, undefined, undefined, "openclaw"],
-    [null, "dev", undefined, undefined, "openclaw"],
-    [null, "dev", "51082", undefined, "openclaw"],
-    [null, "lab", undefined, undefined, "openclaw"],
-    [null, "dev", undefined, "gateway", "openclaw --container gateway"],
+    ["lab", undefined, "openclaw --profile lab"],
+    ["default", undefined, "openclaw --profile default"],
+    ["lab", "staging", "openclaw --profile lab"],
+    [undefined, undefined, "openclaw"],
+    [undefined, "staging", "openclaw --container staging"],
   ])(
-    "reports unavailable diagnostics for selection %s, profile %s, port %s, container %s",
-    async (selection, profile, port, container, cli) => {
+    "keeps diagnostic retries on selected profile %s with container hint %s",
+    async (selected, container, cli) => {
       const failedProbe = { ok: false as const, error: "offline" };
       mocks.resolveStatusGatewayDiagnosticsSafe.mockResolvedValueOnce(failedProbe);
       mocks.resolveStatusGatewayDiagnosticsSafe.mockResolvedValueOnce(failedProbe);
-      const output = await withEnvAsync(
-        {
-          OPENCLAW_PROFILE: profile,
-          OPENCLAW_GATEWAY_PORT: port,
-          OPENCLAW_CONTAINER_HINT: container,
-        },
-        () =>
-          withCliFailureContext(async () => {
-            setCliInvocationProfile(selection);
-            return reportText();
-          }),
-      );
-      expect(
-        output
-          .split("\n")
-          .map((line) => line.trim())
-          .filter((line) => line.startsWith("Retry:")),
-      ).toEqual([
-        `Retry: ${cli} gateway stability --type telemetry.exporter`,
-        `Retry: ${cli} gateway stability`,
-      ]);
+      cliProfile.selected = selected;
+      try {
+        const output = await withEnvAsync(
+          { OPENCLAW_PROFILE: selected ?? "inherited", OPENCLAW_CONTAINER_HINT: container },
+          reportText,
+        );
+        expect(output.match(/Retry: .*/gu)).toEqual([
+          `Retry: ${cli} gateway stability --type telemetry.exporter`,
+          `Retry: ${cli} gateway stability`,
+        ]);
+      } finally {
+        cliProfile.selected = undefined;
+      }
     },
   );
 

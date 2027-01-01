@@ -40,7 +40,7 @@ import {
 import { resolveCliStartupPolicy as resolveCliStartupPolicyForArgv } from "./command-startup-policy.js";
 import { maybeRunCliInContainer, parseCliContainerArgs } from "./container-target.js";
 import { tryRunGatewayServiceUpdateCapabilityProbe } from "./daemon-cli/update-capability.js";
-import { setCliInvocationProfile, withCliFailureContext } from "./failure-context.js";
+import { withCliFailureContext } from "./failure-context.js";
 import { shouldStartLocalOnboarding } from "./fresh-install-config.js";
 import { tryRunWindowsGatewayTaskSupervisor } from "./gateway-cli/task-supervisor.js";
 import {
@@ -586,7 +586,6 @@ export async function runCli(
   options: {
     additionalStartupTrace?: ReturnType<typeof createGatewayDispatchStartupTrace>;
     retainConsoleRoutingUntilProcessExit?: boolean;
-    entryProfile?: string | null;
     runtimeRecoveryEnv?: NodeJS.ProcessEnv;
   } = {},
 ) {
@@ -673,7 +672,6 @@ async function runCliWithPreparedOutputMode(
     harnessCleanup?: CliHarnessCleanup;
     resumeCapture?: () => void;
     onGatewayResourcesSettled: (outcome: "drained" | "retained") => void;
-    entryProfile?: string | null;
     runtimeRecoveryEnv: NodeJS.ProcessEnv;
     serviceInstallation: GatewayServiceInstallationContext;
   },
@@ -723,7 +721,6 @@ async function runCliWithPreparedOutputMode(
     reportLauncherUsageError(1);
     throw new Error(parsedProfile.error);
   }
-  setCliInvocationProfile(parsedProfile.profile ?? options.entryProfile ?? null);
   if (parsedProfile.profile) {
     applyCliProfileEnv({ profile: parsedProfile.profile });
   }
