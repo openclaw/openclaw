@@ -240,7 +240,9 @@ async function runLintFixture(
     parallel = false,
     timeout = false,
     forwarded,
+    hostedProfiles = false,
   }: {
+    hostedProfiles?: boolean;
     entry?: Entry;
     phase?: string;
     parallel?: boolean;
@@ -268,6 +270,8 @@ async function runLintFixture(
       ],
       {
         ...env,
+        GITHUB_ACTIONS: String(hostedProfiles),
+        PROFILE_RATCHET_JOB: String(hostedProfiles),
         OPENCLAW_OXLINT_SHARDS_SERIAL: parallel ? "0" : "1",
         OPENCLAW_OXLINT_SHARD_HEARTBEAT_MS: "0",
         OPENCLAW_OXLINT_SHARD_TIMEOUT_MS: timeout ? "1500" : "0",
@@ -407,6 +411,14 @@ describe.skipIf(process.platform === "win32")("lint failure reporting boundary",
     claim?: boolean;
     stderr?: string[];
   };
+  it("leaves hosted profile scanning to the selected baseline job", ({ signal }) =>
+    fixture.run(async () => {
+      const { result, details } = await runLintFixture("nonzero", signal, {
+        phase: "profiles",
+        hostedProfiles: true,
+      });
+      expect(result.status, details).toBe(0);
+    }));
   const scenarios: Scenario[] = [
     { entry: "run-oxlint.mjs", mode: "nonzero", code: 7, claim: false },
     { entry: "run-oxlint-shards.mts", mode: "nonzero", code: 7, claim: true },

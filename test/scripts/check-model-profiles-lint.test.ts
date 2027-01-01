@@ -221,6 +221,30 @@ it("traces matcher inputs independently of how the assertion factory was reached
   }
 });
 
+it("checks asserted production results irrespective of module names, not unused formatting", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/observable-model-profile.test.ts";
+  write(
+    file,
+    `import { resolveThinkingSelectionForModel } from './thinking.js';
+    it('observes the override', () => {
+      const authored = parseYaml(input).spec.level;
+      expect(resolveThinkingSelectionForModel({...params, level:'low'}).level).not.toBe(authored);
+    });`,
+  );
+  check(0);
+  write(
+    file,
+    `import { select } from './model-profile.js';
+    it('formats but never asserts the selector', () => {
+      const authored = parseYaml(input).spec.level;
+      String(select().level).trim();
+      expect(authored).toBe('high');
+    });`,
+  );
+  expect(check(1)).toContain("observable-model-profile.test.ts: 1 > 0");
+});
+
 it("follows namespace imports through a local profile selector", () => {
   const { write, check } = repo();
   write(

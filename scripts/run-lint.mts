@@ -41,7 +41,12 @@ await runWithFailedTrailer("lint", async () => {
   if (collect(runSourceCommentCheck(process.cwd(), ratchetArgs))) {
     return;
   }
-  if (collect(runModelProfilesLint(process.cwd(), ratchetArgs))) {
+  const hostedInventory =
+    process.env.GITHUB_ACTIONS === "true" &&
+    process.env.PROFILE_RATCHET_JOB === "true" &&
+    !args.staged &&
+    !args.base;
+  if (!hostedInventory && collect(runModelProfilesLint(process.cwd(), ratchetArgs))) {
     return;
   }
   if (collect(runControllerGuard(process.cwd(), ratchetArgs))) {

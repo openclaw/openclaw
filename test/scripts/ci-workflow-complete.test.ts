@@ -449,6 +449,29 @@ describe("CI check failure collection", () => {
       fileHashes: { "scripts/check-model-profiles-lint.mts": "present" },
     });
   });
+  it("delegates hosted inventory only to an eligible baseline job", () => {
+    const flag = ciWorkflow.jobs["check-shard"].env?.PROFILE_RATCHET_JOB;
+    const hourly = {
+      eventName: "schedule" as const,
+      matrix: { task: "lint" },
+      preflightOutputs: { run_baseline_ratchets: "true" },
+    };
+    expect(evaluateWorkflowExpression(flag, hourly)).toBe(true);
+    expect(evaluateWorkflowExpression(flag, { ...hourly, matrix: { task: "guards" } })).toBe(false);
+    expect(
+      evaluateWorkflowExpression(flag, {
+        ...hourly,
+        preflightOutputs: { run_baseline_ratchets: "false" },
+      }),
+    ).toBe(false);
+    expect(
+      evaluateWorkflowExpression(flag, {
+        eventName: "pull_request",
+        matrix: { task: "lint" },
+        preflightOutputs: { run_baseline_ratchets: "true", run_node: "false" },
+      }),
+    ).toBe(false);
+  });
   it("publishes base readiness before a sibling timeout aborts collection", () => {
     const output = path.join(temporary.make("ratchet-timeout-"), "output");
     const result = runChecks("checks-baseline-ratchets", "Run baseline ratchets", {

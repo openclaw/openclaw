@@ -304,9 +304,12 @@ function mirrorTests(file: string, source: string) {
           );
         } else if (
           imported?.isImportDeclaration() &&
-          /profile|model-catalog/iu.test(imported.node.source.value)
+          mode === "result" &&
+          !/^(?:vitest|(?:node:)?assert(?:\/strict)?)$/u.test(imported.node.source.value)
         ) {
-          found = true;
+          found =
+            part.arguments.length === 0 ||
+            part.arguments.some((arg) => !usesProfile(arg, scope, "input", assertion));
         } else if (
           mode === "result" &&
           receiver.type === "Identifier" &&
@@ -348,6 +351,25 @@ function mirrorTests(file: string, source: string) {
     });
     return ids;
   }
+  function isExpectation(value: Node, scope: Scope, seen = new Set<Node>()): boolean {
+    const { origin, member } = accessOf(value, scope);
+    if (seen.has(origin)) {
+      return false;
+    }
+    seen.add(origin);
+    if (origin.type === "CallExpression") {
+      return isExpectation(origin.callee, scope, seen);
+    }
+    if (origin.type !== "Identifier") {
+      return false;
+    }
+    const binding = scope.getBinding(origin.name)?.path;
+    if (binding?.isImportNamespaceSpecifier()) {
+      return member?.startsWith('["expect"') ?? false;
+    }
+    const imported = binding?.isImportSpecifier() ? binding.node.imported : origin;
+    return imported.type === "Identifier" && imported.name === "expect";
+  }
   function comparison(assertion: NodePath<CallExpression>) {
     const { node, scope, parentPath } = assertion;
     let receiver: Node = node;
@@ -362,7 +384,8 @@ function mirrorTests(file: string, source: string) {
     if (
       receiver !== node &&
       (matcher.isCallExpression() || matcher.isOptionalCallExpression()) &&
-      matcher.node.callee === receiver
+      matcher.node.callee === receiver &&
+      isExpectation(node.callee, scope)
     ) {
       return [...node.arguments.slice(0, 1), ...matcher.node.arguments];
     }
