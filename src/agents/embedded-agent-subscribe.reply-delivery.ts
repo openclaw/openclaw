@@ -436,7 +436,9 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     const withToolMedia =
       options?.consumePendingToolMedia === false
         ? withAssistantDirectives
-        : consumePendingToolMediaIntoReply(state, withAssistantDirectives);
+        : consumePendingToolMediaIntoReply(state, withAssistantDirectives, {
+            selectedOnly: options?.consumeSelectedToolMediaOnly === true,
+          });
     const sentMediaUrls = new Set(state.messagingToolSentMediaUrls.map((url) => url.trim()));
     const autoDeliveryMediaUrls =
       params.sourceReplyDeliveryMode === "message_tool_only"

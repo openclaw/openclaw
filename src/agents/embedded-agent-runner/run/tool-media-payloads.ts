@@ -512,6 +512,28 @@ function mergeToolMediaBatches(
   const retained = (payload: ReplyPayload, index: number) =>
     !eligible.includes(index) ||
     hasReplyPayloadContent(payload, { extraContent: payload.audioAsVoice });
+  for (const { index, payload } of appended) {
+    const owner = base[index];
+    const authored = new Set(
+      (payloads[index] ? urlsFor(payloads[index]) : []).map((url) =>
+        normalizeMediaReferenceForComparison(url),
+      ),
+    );
+    if (
+      owner &&
+      retained(owner, index) &&
+      urlsFor(owner).length &&
+      !urlsFor(payload).some((url) => authored.has(normalizeMediaReferenceForComparison(url))) &&
+      getReplyPayloadMetadata(payload)
+    ) {
+      setReplyPayloadMetadata(payload, {
+        assistantMessageIndex: undefined,
+        assistantTranscriptOwned: undefined,
+        assistantTranscriptIdempotencyKey: undefined,
+        assistantTranscriptSource: undefined,
+      });
+    }
+  }
   return strict
     ? [
         ...base.flatMap((payload, index) => [

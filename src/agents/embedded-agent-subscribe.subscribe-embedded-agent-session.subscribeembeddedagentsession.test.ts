@@ -383,6 +383,23 @@ it.each([
   expect(subscription.getPendingToolMediaReply()?.mediaUrls).toEqual(params.pending);
 });
 
+it("keeps unselected pending media after a pre-tool message attaches one file", async () => {
+  const { emit, subscription, onBlockReply } = createDeliveryHarness({
+    blockReplyBreak: "message_end",
+    internalEvents: [completion("subagent", "/tmp/a.png"), completion("subagent", "/tmp/b.png")],
+    isYieldDetected: () => false,
+  });
+  emit({ type: "message_start", message: { role: "assistant" } });
+  emit({
+    type: "message_end",
+    message: { ...textAssistant("Here is A.\nMEDIA:/tmp/a.png"), stopReason: "toolUse" },
+  });
+  emit({ type: "agent_end" });
+  await subscription.waitForPendingEvents();
+  expect(onBlockReply.mock.calls.map(([payload]) => payload.mediaUrls)).toEqual([["/tmp/a.png"]]);
+  expect(subscription.getPendingToolMediaReply()?.mediaUrls).toEqual(["/tmp/b.png"]);
+});
+
 it("counts orphaned tool media emitted through block replies", async () => {
   const { emit, subscription, onBlockReply } = createDeliveryHarness({
     blockReplyBreak: undefined,

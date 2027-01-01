@@ -26,6 +26,7 @@ export function hasReplyDirectiveMetadata(
 export function consumePendingToolMediaIntoReply(
   state: PendingToolMediaState,
   payload: BlockReplyPayload,
+  options?: { selectedOnly?: boolean },
 ): BlockReplyPayload {
   if (payload.isReasoning) {
     return payload;
@@ -70,6 +71,23 @@ export function consumePendingToolMediaIntoReply(
     const toolVoiceMediaUrls = getReplyPayloadMetadata(pendingMedia)?.toolVoiceMediaUrls;
     if (toolVoiceMediaUrls && !payload.audioAsVoice) {
       setReplyPayloadMetadata(mergedPayload, { toolVoiceMediaUrls });
+    }
+  }
+  const sent = new Set((payload.mediaUrls ?? []).map((url) => url.trim()).filter(Boolean));
+  if (options?.selectedOnly && sent.size) {
+    const kept = state.pendingToolMediaUrls.flatMap((url, index) =>
+      sent.has(url.trim())
+        ? []
+        : [{ url, attachment: state.pendingToolMediaAttachments?.[index] ?? {} }],
+    );
+    if (kept.length) {
+      state.pendingToolMediaUrls = kept.map((entry) => entry.url);
+      state.pendingToolMediaAttachments = kept.map((entry) => entry.attachment);
+      for (const url of sent) {
+        state.pendingToolMediaTrustByUrl.delete(url);
+        state.pendingToolVoiceUrls?.delete(url);
+      }
+      return mergedPayload;
     }
   }
   state.pendingToolMediaUrls = [];

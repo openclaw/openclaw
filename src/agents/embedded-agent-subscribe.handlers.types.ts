@@ -111,6 +111,7 @@ export type EmbeddedAgentSubscribeContext = {
     options?: {
       assistantMessageIndex?: number;
       consumePendingToolMedia?: boolean;
+      consumeSelectedToolMediaOnly?: boolean;
       blockSourceText?: string;
       blockSourceRange?: readonly [start: number, end: number];
     },

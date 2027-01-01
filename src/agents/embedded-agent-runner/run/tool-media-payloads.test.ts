@@ -1228,6 +1228,24 @@ it("keeps default carried output separate when the anchor has unrelated authored
   expect(output?.[0]).toBe(source);
 });
 
+it("keeps a separate carried file off the authored reply's transcript identity", () => {
+  const authored = "/tmp/front.png";
+  const generated = "/tmp/report.png";
+  const identity = {
+    assistantMessageIndex: 7,
+    assistantTranscriptOwned: true,
+    assistantTranscriptIdempotencyKey: "answer-7",
+  };
+  const source = setReplyPayloadMetadata({ text: "Done.", mediaUrl: authored }, identity);
+  const output = pending({ toolMediaUrls: [generated] }).merge({ payloads: [source] }) ?? [];
+  expect(output).toEqual([source, media(generated)]);
+  expect(getReplyPayloadMetadata(source)).toMatchObject(identity);
+  const carried = getReplyPayloadMetadata(output[1]!);
+  expect(carried?.assistantMessageIndex).toBeUndefined();
+  expect(carried?.assistantTranscriptOwned).toBeUndefined();
+  expect(carried?.assistantTranscriptIdempotencyKey).toBeUndefined();
+});
+
 it.each(["current", "carried"] as const)(
   "never annotates a source mirror with zero-URL voice flags (%s)",
   (source) => {

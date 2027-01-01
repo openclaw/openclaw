@@ -535,6 +535,7 @@ export function createStreamRendering({
         (options?.finalReply !== undefined && options.precedesToolCall !== true) ||
         hasPendingAudioDirective ||
         Boolean(mediaUrls?.length || audioAsVoice),
+      consumeSelectedToolMediaOnly: options?.precedesToolCall === true,
     });
     if (emittedBlockSourceRange) {
       const covered = coveredBlockSources.get(assistantMessageIndex) ?? [];
