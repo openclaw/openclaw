@@ -601,7 +601,9 @@ async function runRealtimeVoiceAgentConsult(
         throw new Error("realtime voice agent consult session could not be initialized");
       })();
       const consultDeliveryContext =
-        resolvedDeliveryContext ?? deliveryContextFromSession(sessionEntry);
+        params.bootstrapContextMode === "none"
+          ? undefined
+          : (resolvedDeliveryContext ?? deliveryContextFromSession(sessionEntry));
       const toolAuthorityOverlay = buildRealtimeVoiceAgentToolAuthorityOverlay({
         ...params,
         senderIsOwner,

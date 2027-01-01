@@ -448,6 +448,27 @@ describe("realtime voice agent consult runtime", () => {
     expect(turn).not.toHaveProperty("verbose");
   });
 
+  it("keeps a mapped guest on voice without inheriting the selected chat's hook identity", async () => {
+    const { runtime, runCommandFromIngress, sessionStore } = createAgentRuntime();
+    const sessionKey = "agent:main:discord:channel:123";
+    sessionStore[sessionKey] = {
+      sessionId: "desk",
+      delivery: normalizeSessionDeliveryState({
+        context: { channel: "discord", to: "channel:123", accountId: "work", threadId: "456" },
+      }),
+      updatedAt: 1,
+    };
+    await runConsult(runtime, { runner: "agent-turn", sessionKey, bootstrapContextMode: "none" });
+    const [turn] = expectDefined(runCommandFromIngress.mock.calls[0], "agent turn");
+    expect(turn).toMatchObject({
+      sessionKey,
+      messageProvider: "voice",
+      deliver: false,
+      runContext: { accountId: undefined, currentChannelId: undefined, currentThreadTs: undefined },
+    });
+    expect(sessionStore[sessionKey]?.delivery?.kind).toBe("external");
+  });
+
   it("cancels a running agent-turn consult when the caller hangs up", async () => {
     const { runtime, runCommandFromIngress } = createAgentRuntime();
     const started = createDeferred<AbortSignal>();
