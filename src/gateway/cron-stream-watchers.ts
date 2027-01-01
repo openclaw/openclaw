@@ -197,25 +197,30 @@ export function createCronStreamWatchers({
 
     for (const job of streamJobs) {
       const stale = !owners.has(job.id) && isOwnerStop(job.state.streamError);
-      const owner = await getOrCreateOwner(job);
-      if (!owner) {
-        return;
-      }
-      if (stopped) {
-        return;
-      }
-      if (stale && resolveStreamStopReason(job, enabled, triggersEnabled) === "restart-exhausted") {
-        const patch = { streamConsecutiveFailures: 0, streamRestartExhausted: undefined };
-        const key = cronStreamScheduleKey(job.schedule, job.streamSandbox);
-        await params.updateState(job.id, patch, key, owner.snapshot().sourceIdentity);
-        Object.assign(job.state, patch);
-      }
-      const stopReason = resolveStreamStopReason(job, enabled, triggersEnabled);
-      if (stopReason) {
-        await stopOwnerLogged(owner, stopReason, job);
-        continue;
-      }
       try {
+        const owner = await getOrCreateOwner(job);
+        if (!owner || stopped) {
+          return;
+        }
+        if (
+          stale &&
+          resolveStreamStopReason(job, enabled, triggersEnabled) === "restart-exhausted"
+        ) {
+          const patch = { streamConsecutiveFailures: 0, streamRestartExhausted: undefined };
+          const key = cronStreamScheduleKey(job.schedule, job.streamSandbox);
+          try {
+            await params.updateState(job.id, patch, key, owner.snapshot().sourceIdentity);
+          } catch (error) {
+            owners.delete(job.id);
+            throw error;
+          }
+          Object.assign(job.state, patch);
+        }
+        const stopReason = resolveStreamStopReason(job, enabled, triggersEnabled);
+        if (stopReason) {
+          await stopOwnerLogged(owner, stopReason, job);
+          continue;
+        }
         await start(job);
       } catch (error) {
         params.logger.warn(

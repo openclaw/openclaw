@@ -81,6 +81,33 @@ describe("cron stream watchers", () => {
     },
   );
 
+  it("starts the other streams when one can't save its fresh start, and retries that one", async () => {
+    const { fake, updateState, watchers } = createCronStreamWatcherFixture();
+    const waiting = job({
+      id: "waiting-stream",
+      state: {
+        streamRestartExhausted: true,
+        streamError:
+          "The operator authority that authorized this stream is no longer current; re-enable it from an authenticated turn.",
+      },
+    });
+    const jobs = [waiting, job({ id: "healthy-stream" })];
+    updateState.mockRejectedValueOnce(new Error("database is locked"));
+    try {
+      await watchers.reconcile(jobs, true);
+      await settle();
+      expect(watchers.inspect("healthy-stream")?.state).toBe("running");
+      expect(watchers.activeJobIds()).toEqual(["healthy-stream"]);
+
+      await watchers.reconcile(jobs, true);
+      await settle();
+      expect(watchers.inspect("waiting-stream")?.state).toBe("running");
+      expect(fake.spawn).toHaveBeenCalledTimes(2);
+    } finally {
+      await watchers.stopAll("shutdown");
+    }
+  });
+
   it("rechecks ownership after persisting stream admission and before spawning", async () => {
     let defaultAgentId: string | undefined = "main";
     const { fake, updateState, watchers } = createCronStreamWatcherFixture({
