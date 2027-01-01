@@ -20,7 +20,7 @@ export const SESSION_PERSISTENCE_COMPAT_RECORDS = [
     deprecated: "2026-10-11",
     warningStarts: "2026-10-11",
     replacement:
-      "Await listSessionEntriesAsync with an explicit agentId for read-only metadata; use getSessionEntryAsync for complete entries. Retain final deletion and disclosure authority at the effect boundary. The synchronous listing remains compatible through 2026-12-31.",
+      "Await listSessionEntriesAsync with an explicit agentId for read-only metadata; use getSessionEntryAsync for complete entries. Retain final deletion and disclosure authority at the effect boundary. The synchronous listing remains compatible through 2026-12-31. Removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#await-session-metadata-listings",
     surfaces: [
       "openclaw/plugin-sdk/session-store-runtime.listSessionEntries",
@@ -123,7 +123,7 @@ export const SESSION_PERSISTENCE_COMPAT_RECORDS = [
     deprecated: "2026-10-05",
     warningStarts: "2026-10-08",
     replacement:
-      "Use withSessionTranscriptWrite (or withCodexSessionTranscriptMirrorWrite) with preparation.prepareMessage and preparation.source. Legacy lock and opaque callback forms retain durable transaction ordering through 2026-12-31; incognito targets reject them with migration guidance.",
+      "Use withSessionTranscriptWrite (or withCodexSessionTranscriptMirrorWrite) with preparation.prepareMessage and preparation.source. Legacy lock and opaque callback forms retain durable transaction ordering through 2026-12-31; incognito targets reject them with migration guidance. Removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation",
     surfaces: [
       "SessionTranscriptWriteLockContext.appendMessage.prepareMessageAfterIdempotencyCheck",
@@ -257,7 +257,7 @@ export const SESSION_PERSISTENCE_COMPAT_RECORDS = [
     deprecated: "2026-10-03",
     warningStarts: "2026-10-03",
     replacement:
-      "Await retainNativeSessionGenerationAuthority, resolvePreparedNativeSessionBinding, and reclaimNativeSessionGenerationWithAuthority. Release prepared captures after terminal cleanup. Released synchronous capture and two-argument mutation callbacks remain deprecated while published official harness readers migrate.",
+      "Await retainNativeSessionGenerationAuthority, resolvePreparedNativeSessionBinding, and reclaimNativeSessionGenerationWithAuthority. Release prepared captures after terminal cleanup. Released synchronous capture and two-argument mutation callbacks remain deprecated while published official harness readers migrate. Removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/compatibility-policy#native-session-generation-authority",
     surfaces: [
       "openclaw/plugin-sdk/agent-harness-session-runtime.captureNativeSessionGenerationAuthority",
@@ -273,7 +273,7 @@ export const SESSION_PERSISTENCE_COMPAT_RECORDS = [
     deprecated: "2026-10-11",
     warningStarts: "2026-10-11",
     replacement:
-      "Use createNativeSessionBindingLifecycleV2.withDeletion for reversible bindings or createNativeSessionCommitFinalizer for post-commit cleanup. Both harness hooks and factory participants remain supported. Keep unbound callback signatures through 2026-12-31. For durable changes, the Gateway calls unbound commit only after worker acknowledgement and skips unbound rollback. Offline maintenance, incognito deletion and incognito resets can still roll back.",
+      "Use createNativeSessionBindingLifecycleV2.withDeletion for reversible bindings or createNativeSessionCommitFinalizer for post-commit cleanup. Both harness hooks and factory participants remain supported. Keep unbound callback signatures through 2026-12-31. For durable changes, the Gateway calls unbound commit only after worker acknowledgement and skips unbound rollback. Offline maintenance, incognito deletion and incognito resets can still roll back. Removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath:
       "/plugins/sdk-migration/how-to-migrate#replace-unbound-native-session-deletion-callbacks",
     surfaces: [
@@ -424,7 +424,7 @@ export const SESSION_PERSISTENCE_COMPAT_RECORDS = [
     deprecated: "2026-10-05",
     warningStarts: "2026-10-08",
     replacement:
-      "Use preparation.prepareMessage and preparation.source with appendSessionTranscriptMessageByIdentityStrict or appendSessionTranscriptMessageByIdentity. Legacy opaque callbacks retain durable transaction ordering through 2026-12-31; incognito targets reject them with migration guidance.",
+      "Use preparation.prepareMessage and preparation.source with appendSessionTranscriptMessageByIdentityStrict or appendSessionTranscriptMessageByIdentity. Legacy opaque callbacks retain durable transaction ordering through 2026-12-31; incognito targets reject them with migration guidance. Removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#await-strict-transcript-message-preparation",
     surfaces: [
       "appendSessionTranscriptMessageByIdentityStrict.prepareMessageAfterIdempotencyCheck",
