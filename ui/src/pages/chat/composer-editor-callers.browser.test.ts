@@ -121,6 +121,7 @@ describe.each(["chat", "new-session"] as const)(
       "'https://example.org'",
       "https://example.org/path｜",
       "Use https:///",
+      "https://example.org:65536/",
       "Use https://example.org/path(",
       "Use prefixhttps://example.org/",
       "https://example.org/\u00a0",
@@ -359,6 +360,33 @@ describe.each(["chat", "new-session"] as const)(
         f.expectValue(`${prefix}$clawhub `);
       },
     );
+
+    it("preserves the paste and active typing group when a URL mounts at a skill end", async () => {
+      const { f, input } = withSkill("");
+      const initial = "Budget $20: ";
+      focusComposerInput(input);
+      await userEvent.keyboard(initial);
+      await vi.dynamicImportSettled();
+      expect(readComposerEditor(input)).toBeUndefined();
+      const url = "https://example.org/notes ";
+      const pasted = initial + url;
+      f.edit(pasted, { inputType: "insertFromPaste", data: url });
+      for (const char of "$clawhub") {
+        f.edit(input.value + char, { inputType: "insertText", data: char });
+      }
+      expect(readComposerEditor(input)).toBeUndefined();
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      const undo = `{${historyModifier}>}z{/${historyModifier}}`;
+      await userEvent.keyboard(undo);
+      f.expectValue(pasted);
+      await userEvent.keyboard(undo);
+      f.expectValue(initial);
+      const redo = `{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`;
+      await userEvent.keyboard(redo);
+      f.expectValue(pasted);
+      await userEvent.keyboard(redo);
+      f.expectValue(`${pasted}$clawhub`);
+    });
 
     it("keeps a pasted URL undoable when the native skill probe is warm", async () => {
       const { f, input } = withSkill("");

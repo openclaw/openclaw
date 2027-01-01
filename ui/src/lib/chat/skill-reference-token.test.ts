@@ -72,6 +72,14 @@ it("only admits skills synchronously when they remain outside the loaded URL spa
     `[docs]\n\n[docs]: \t\n ${issue}$cla`,
     `${issue}https://example.net/?q=$cla`,
   ];
+  for (const host of ["example.org", "127.0.0.1", "[::1]"]) {
+    for (const port of ["0", "8080", "65535"]) {
+      literal.push(`https://${host}:${port}/$cla`);
+    }
+    for (const port of ["65536", "123456", "00080", "-1"]) {
+      separate.push(`https://${host}:${port}/$cla`);
+    }
+  }
   for (const separator of ["｜", "<", ">", "，", "—", "…"]) {
     separate.push(`https://example.org/path${separator}$cla`);
     literal.push(

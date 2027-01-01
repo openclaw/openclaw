@@ -136,6 +136,9 @@ export function createReferenceComposerBinding(
       },
       { signal: native.signal },
     );
+    function hasCompletedSkill() {
+      return skillProbe?.hasReferences(editing?.kind === "type" ? editing.value : undefined);
+    }
     function recordInput(event: Pick<InputEvent, "inputType">) {
       editing =
         event.inputType === "insertText"
@@ -153,7 +156,7 @@ export function createReferenceComposerBinding(
           : undefined;
       startsGroup = false;
       const hasUrl = webScheme.test(node.value);
-      if (!skillProbe?.hasReferences()) {
+      if (!hasCompletedSkill()) {
         entryHistory = snapshot();
         if (
           previousInput &&
@@ -251,7 +254,7 @@ export function createReferenceComposerBinding(
           value.includes("/chat?session=") ||
           hasUrl ||
           (skillProbe && slashSkill) ||
-          skillProbe?.hasReferences(editing?.kind === "type" ? editing.value : undefined)
+          hasCompletedSkill()
         ) {
           void activate();
         } else if (!skillProbe && (value.includes("$") || slashSkill)) {

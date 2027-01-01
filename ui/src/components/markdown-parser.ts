@@ -21,7 +21,7 @@ import {
 } from "./markdown-file-links.ts";
 import { installMarkdownGitHubRefs } from "./markdown-github-refs.ts";
 import { installMarkdownHumanMentions } from "./markdown-human-mentions.ts";
-import { githubLinkLengthBeforeCjk, hasMarkdownLinkBoundaries } from "./markdown-link-boundary.ts";
+import { hasMarkdownLinkBoundaries, markdownHttpLength } from "./markdown-link-boundary.ts";
 import { installMarkdownMath } from "./markdown-math.ts";
 import type { MarkdownRenderEnv } from "./markdown-render-options.ts";
 import { installMarkdownSessionLinks } from "./markdown-session-links.ts";
@@ -169,12 +169,8 @@ export function createMarkdownParser(
 
   for (const schema of ["http:", "https:"]) {
     markdownParser.linkify.add(schema, {
-      validate(text, pos, self) {
-        const pattern = self.re.get_http_validator();
-        const quote = text.indexOf('"', pos);
-        pattern.lastIndex = pos;
-        const match = pattern.exec(quote < 0 ? text : text.slice(0, quote))?.[0] ?? "";
-        return githubLinkLengthBeforeCjk(match) ?? match.length;
+      validate(text, pos) {
+        return markdownHttpLength(text, pos);
       },
     });
   }
