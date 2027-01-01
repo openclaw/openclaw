@@ -25,7 +25,7 @@ import {
 } from "./admitted-run-context.js";
 import type { CliOutput } from "./cli-output-contracts.js";
 import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
-import { resolveCliAssistantRows, resolveCliRestartRows } from "./cli-runner/assistant-rows.js";
+import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
 import {
@@ -90,7 +90,6 @@ import {
   resolveSourceReplyDelivery,
 } from "./embedded-agent-runner/delivery-evidence.js";
 import { findCliTimeoutError, recordModelFallbackStop } from "./failover-error.js";
-import { isCliPartialOutputRejected } from "./failover/error.js";
 import { runBeforeAgentRunGate } from "./harness/before-agent-run.js";
 import { buildAgentHookContext, type AgentHarnessHookContext } from "./harness/hook-context.js";
 import { buildAgentHookConversationMessages } from "./harness/hook-history.js";
@@ -101,7 +100,7 @@ import {
 import { assertParticipationRuntime } from "./participation-ceiling.js";
 import { isRequiredReplyExpectation, resolveReplyExpectation } from "./reply-completion.js";
 import { resolveRunCensusTrigger } from "./run-census-trigger.js";
-import { isAgentRunDirectAbortReason, readAgentRunAbortCause } from "./run-termination.js";
+import { isAgentRunDirectAbortReason } from "./run-termination.js";
 import { resolveEffectiveSessionReadOnly } from "./session-permission-exec-mode.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -435,7 +434,7 @@ async function runPreparedCliAgentOwned(
         env: resolveCliChildEnv(context.preparedBackend).env,
       }))
     ) {
-      return undefined;
+      return;
     }
     try {
       const reseedReceipt = buildCliReseedReceipt({
@@ -452,12 +451,10 @@ async function runPreparedCliAgentOwned(
       await (replacesInvalidatedSessionId
         ? params.persistStoppedFirstCliSession(binding, { replacesInvalidatedSessionId })
         : params.persistStoppedFirstCliSession(binding));
-      return sessionId;
     } catch (persistError) {
       log.warn(
         `CLI run ${params.runId} could not keep its stopped first session: ${formatErrorMessage(persistError)}`,
       );
-      return undefined;
     }
   };
 
@@ -469,15 +466,13 @@ async function runPreparedCliAgentOwned(
       cliSessionIdToUse && forkCliSessionOnResume
         ? (options?.resumeAt ?? context.params.cliSessionResumeAt)
         : undefined;
-    const boundSessionIds = cliSessionIdToUse ? [cliSessionIdToUse] : [];
-    const persistSuccessor = params.persistCliSessionForkSuccessor;
-    const persistCliSessionForkSuccessor = persistSuccessor
-      ? async (sessionId: string) => {
-          await persistSuccessor(sessionId);
-          boundSessionIds.push(sessionId);
-          options?.onForkSuccessorPersisted?.(sessionId);
-        }
-      : undefined;
+    const persistCliSessionForkSuccessor =
+      options?.onForkSuccessorPersisted && context.params.persistCliSessionForkSuccessor
+        ? async (sessionId: string) => {
+            await context.params.persistCliSessionForkSuccessor?.(sessionId);
+            options.onForkSuccessorPersisted?.(sessionId);
+          }
+        : context.params.persistCliSessionForkSuccessor;
     const attemptContext =
       timeoutMs === params.timeoutMs &&
       forkCliSessionOnResume === context.params.forkCliSessionOnResume &&
@@ -500,43 +495,6 @@ async function runPreparedCliAgentOwned(
       context.modelId,
       context.memoryScribe?.formatReport,
     );
-    const persistRestart = async (output: CliOutput, error: unknown) => {
-      if (
-        !turnSideEffectsDisabled &&
-        !output.yielded &&
-        !isAgentRunDirectAbortReason(error) &&
-        readAgentRunAbortCause(error) === "restart"
-      ) {
-        const transforms = context.backendResolved.textTransforms?.output;
-        const rows = resolveCliRestartRows(
-          output,
-          nativeReplies.replies,
-          boundSessionIds,
-          transforms,
-        );
-        if (
-          !output.restartBlocks &&
-          !nativeReplies.replies.size &&
-          !output.errorText &&
-          !output.terminalFailure &&
-          !output.terminalSourceReplyDelivered &&
-          output.text.trim()
-        ) {
-          rows.push({ text: output.text });
-        }
-        const target = { runParams: params, modelId: context.modelId, tainted: turnTaint.observed };
-        for (const [restartPosition, row] of rows.entries()) {
-          await persistCliAssistantTranscript({
-            ...target,
-            ...row,
-            restartPosition,
-            stopReason: "aborted",
-          });
-        }
-        return true;
-      }
-      return false;
-    };
     const nativeOutput = await executePreparedCliRun(
       attemptContext,
       cliSessionIdToUse,
@@ -559,17 +517,7 @@ async function runPreparedCliAgentOwned(
       const refused = readCliStreamRefusalOutput(error);
       if (refused) {
         stopFallbackAfterToolEffects(error, refused);
-        const bound = await persistStoppedFirstCliSession(error, refused, cliSessionIdToUse);
-        if (bound) {
-          boundSessionIds.push(bound);
-        }
-        if (
-          refused.restartBlocks &&
-          isCliPartialOutputRejected(error) &&
-          (await persistRestart(refused, params.abortSignal?.reason))
-        ) {
-          throw params.abortSignal?.reason;
-        }
+        await persistStoppedFirstCliSession(error, refused, cliSessionIdToUse);
       }
       await nativeReplies.persistFailed(error);
       throw error;
@@ -586,14 +534,7 @@ async function runPreparedCliAgentOwned(
       : nativeOutput;
     try {
       params.assertCurrent?.();
-      if (
-        output.terminalInterruption &&
-        readAgentRunAbortCause(params.abortSignal?.reason) === "restart"
-      ) {
-        throw params.abortSignal?.reason;
-      }
     } catch (error) {
-      await persistRestart(output, error);
       await persistStoppedFirstCliSession(error, output, cliSessionIdToUse);
       throw error;
     }

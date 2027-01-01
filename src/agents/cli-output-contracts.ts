@@ -51,14 +51,7 @@ export type CliPreToolText = Pick<
   offset: number;
 };
 
-export type CliRestartBlock = {
-  text: string;
-  phase?: "commentary";
-  nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
-};
-
 export type CliOutput = {
-  restartBlocks?: CliRestartBlock[];
   text: string;
   preToolText?: CliPreToolText[];
   textParts?: string[];
@@ -167,7 +160,6 @@ export type CliNativeReplyCallbacks = {
 };
 
 export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
-  shouldSuppressAssistantOutput?: () => boolean;
   backend: CliBackendConfig;
   providerId: string;
   parseJsonlEvent?: CliBackendParseJsonlEvent;

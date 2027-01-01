@@ -1,43 +1,8 @@
 import { markdownToIR } from "../../../packages/markdown-core/src/ir.js";
-import type { PluginTextReplacement } from "../../plugins/cli-backend.types.js";
 import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
-import type {
-  CliNativeReply,
-  CliOutput,
-  CliPreToolText,
-  CliRestartBlock,
-} from "../cli-output-contracts.js";
+import type { CliNativeReply, CliOutput, CliPreToolText } from "../cli-output-contracts.js";
 import { missingMessageBoundarySeparator } from "../cli-output-records.js";
-import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { cliNativeReplyKey } from "./assistant-identity.js";
-
-export function resolveCliRestartRows(
-  output: CliOutput,
-  replies: ReadonlyMap<string, CliNativeReply>,
-  boundSessionIds: readonly string[],
-  replacements?: PluginTextReplacement[],
-): CliRestartBlock[] {
-  if (!output.restartBlocks) {
-    return [...replies.values()]
-      .filter((reply) => !boundSessionIds.includes(reply.cliSessionId))
-      .map(({ text, phase, cliSessionId, externalId }) => ({
-        text,
-        phase,
-        nativeIdentity: { cliSessionId, externalId },
-      }));
-  }
-  const rows: CliRestartBlock[] = [];
-  for (const { text, phase, nativeIdentity } of output.restartBlocks) {
-    if (nativeIdentity && boundSessionIds.includes(nativeIdentity.cliSessionId)) {
-      continue;
-    }
-    const visible = applyPluginTextReplacements(text, replacements);
-    if (visible.trim()) {
-      rows.push({ text: visible, phase, nativeIdentity });
-    }
-  }
-  return rows;
-}
 
 function includeStreamedNarration(
   replies: CliNativeReply[],
