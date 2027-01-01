@@ -9,8 +9,6 @@ import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 const archiveName = "openclaw-aot-js-darwin-arm64-macos27-only";
 
 function smoke(root, binary, timeout) {
-  // A retry must start clean even if a previous run was interrupted.
-  // Remove only the home created for this attempt.
   const home = fs.mkdtempSync(path.join(root, "smoke-home-"));
   const env = {
     HOME: home,
@@ -35,7 +33,9 @@ function smoke(root, binary, timeout) {
     }
   } finally {
     try {
-      if (log !== undefined) fs.closeSync(log);
+      if (log !== undefined) {
+        fs.closeSync(log);
+      }
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
