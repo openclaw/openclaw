@@ -148,7 +148,7 @@ describe.each(configurations)("%s", (name) => {
 
     const prefix = projection.getEvictionPrefix();
 
-    expect(prefix?.prefix).toBe(`${opener}{"`);
+    expect(prefix?.prefix).toBe(`${head}"`);
     const resumed = createTextProjection([toolCallXmlTextFilter({}, true)]);
     const closed = resumed.replace(prefix?.prefix + '</invoke> PRIVATE_TAIL"}</invoke>\nDone.');
     expect(closed.text).not.toContain("PRIVATE_TAIL");

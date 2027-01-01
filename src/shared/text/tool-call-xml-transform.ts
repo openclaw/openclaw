@@ -176,125 +176,39 @@ function parseToolCallTagAt(text: string, start: number): ParsedToolCallTag | nu
   return tag && TOOL_CALL_TAG_NAMES.has(tag.tagName) ? tag : null;
 }
 
+function quoteStateTransition(
+  from: { quoteChar: "'" | '"' | null; escaped: boolean },
+  to: { quoteChar: "'" | '"' | null; escaped: boolean },
+): string {
+  if (from.quoteChar === to.quoteChar && from.escaped === to.escaped) {
+    return "";
+  }
+  let suffix = from.quoteChar !== null && from.escaped ? "x" : "";
+  if (from.quoteChar !== to.quoteChar) {
+    suffix += from.quoteChar ?? "";
+    suffix += to.quoteChar ?? "";
+  }
+  if (to.quoteChar !== null && to.escaped) {
+    suffix += "\\";
+  }
+  return suffix;
+}
+
 /**
  * Retain only the unclosed tool-call tag chain that can still affect parsing. Feeding
  * this prefix back with the capped live buffer preserves visibility without
  * reprojecting the retained reply.
  */
-function findActiveToolCallBlock(
-  text: string,
-  codeRegions: ReturnType<typeof findCodeRegions>,
-  options: StripToolCallXmlOptions,
-  streaming: boolean,
-): { start: number; openTagEnd: number; quoteStart?: number } | undefined {
-  let active: { name: string; start: number; openTagEnd: number; quoteStart?: number } | undefined;
-  for (let idx = 0; idx < text.length; idx += 1) {
-    if (text[idx] !== "<") {
-      continue;
-    }
-    if (!active && isInsideCode(idx, codeRegions)) {
-      continue;
-    }
-    const tag = parseToolCallTagAt(text, idx);
-    if (!tag) {
-      continue;
-    }
-    if (active) {
-      const closesBlock =
-        tag.isClose &&
-        (tag.tagName === active.name ||
-          (active.name === "tool_result" && tag.tagName === "tool_call")) &&
-        (active.quoteStart === undefined ||
-          quotedStringStateAt(text, active.quoteStart, idx).quoteChar === null);
-      if (closesBlock) {
-        active = undefined;
-      }
-      idx = Math.max(idx, tag.end - 1);
-      continue;
-    }
-    if (tag.isClose || tag.isTruncated) {
-      idx = Math.max(idx, tag.end - 1);
-      continue;
-    }
-    if (tag.isSelfClosing) {
-      idx = Math.max(idx, tag.end - 1);
-      continue;
-    }
-    const payloadStart = tag.end;
-    const isPluralToolCallWrapper =
-      tag.tagName.endsWith("function_calls") || tag.tagName === "tool_calls";
-    const matchingCloseStart = isPluralToolCallWrapper
-      ? findMatchingToolCallCloseIndex(text, tag.end, tag.tagName)
-      : -1;
-    const matchingCloseTag =
-      matchingCloseStart === -1 ? null : parseToolCallTagAt(text, matchingCloseStart);
-    const shouldStripPluralWrapperBeforeResponse =
-      options.stripFunctionResponseAfterPluralToolCalls === true &&
-      isPluralToolCallWrapper &&
-      matchingCloseTag !== null &&
-      findAdjacentOpeningToolCallTag(text, matchingCloseTag.end, "function_response") !== null;
-    const shouldDetectXmlPayload =
-      tag.tagName === "tool_call" ||
-      tag.tagName === "mm:tool_call" ||
-      tag.tagName === "function" ||
-      tag.tagName.endsWith("invoke") ||
-      ((tag.tagName.includes(":") ||
-        isLineStartAt(text, idx) ||
-        options.stripFunctionCallsXmlPayloads === true ||
-        shouldStripPluralWrapperBeforeResponse) &&
-        isPluralToolCallWrapper);
-    const payloadKind = shouldDetectXmlPayload
-      ? detectToolCallPayloadKind(text, payloadStart, streaming)
-      : TOOL_CALL_JSON_PAYLOAD_START_RE.test(text.slice(payloadStart))
-        ? "json"
-        : null;
-    const shouldStripStandaloneFunction =
-      (tag.tagName !== "function" && tag.tagName !== "invoke") ||
-      isLikelyStandaloneFunctionToolCall(text, idx, tag);
-    const shouldStripStandaloneResult =
-      tag.tagName === "function_response" &&
-      isLineStartAt(text, idx) &&
-      isLineEndAfter(text, tag.end);
-    if ((payloadKind && shouldStripStandaloneFunction) || shouldStripStandaloneResult) {
-      active = {
-        name: tag.tagName,
-        start: idx,
-        openTagEnd: tag.end,
-        quoteStart:
-          payloadKind === "json" ||
-          (payloadKind === "xml" && startsWithNestedJsonToolCallPayload(text, payloadStart))
-            ? payloadStart
-            : undefined,
-      };
-    } else {
-      idx = Math.max(idx, tag.end - 1);
-      continue;
-    }
-    idx = Math.max(idx, tag.end - 1);
-  }
-  return active
-    ? { start: active.start, openTagEnd: active.openTagEnd, quoteStart: active.quoteStart }
-    : undefined;
-}
-
 export function toolCallXmlEvictionPrefix(
   text: string,
-  options: StripToolCallXmlOptions = {},
-  streaming = false,
+  _options: StripToolCallXmlOptions = {},
+  _streaming = false,
 ): TextProjectionEvictionPrefix | undefined {
   const codeRegions = findCodeRegions(text);
-  const activeBlock = findActiveToolCallBlock(text, codeRegions, options, streaming);
-  if (activeBlock) {
-    const openTag = text.slice(activeBlock.start, activeBlock.openTagEnd);
-    if (activeBlock.quoteStart === undefined) {
-      return { prefix: openTag, order: activeBlock.start };
-    }
-    const state = quotedStringStateAt(text, activeBlock.quoteStart, text.length);
-    const compact = `{${state.quoteChar ?? ""}${state.quoteChar && state.escaped ? "\\" : ""}`;
-    return { prefix: `${openTag}${compact}`, order: activeBlock.start };
-  }
   const openTags: Array<{ name: string; start: number }> = [];
-  let activeQuoteBlock: { name: string; quote: (end: number) => boolean } | undefined;
+  let activeQuoteBlock:
+    | { name: string; quoteStart: number; quote: (end: number) => boolean }
+    | undefined;
   let trailingPrefix = -1;
   for (let start = text.indexOf("<"); start !== -1; start = text.indexOf("<", start + 1)) {
     if (isInsideCode(start, codeRegions)) {
@@ -339,6 +253,7 @@ export function toolCallXmlEvictionPrefix(
         ) {
           activeQuoteBlock = {
             name: tag.tagName,
+            quoteStart: tag.end,
             quote: createQuotedStringScanner(text, tag.end),
           };
         }
@@ -348,7 +263,16 @@ export function toolCallXmlEvictionPrefix(
   }
   const start = openTags[0]?.start ?? trailingPrefix;
   const prefix = boundedEvictionText(text, start);
-  return prefix ? { prefix, order: start } : undefined;
+  if (!prefix) {
+    return undefined;
+  }
+  const anchorEnd = start + prefix.length;
+  if (activeQuoteBlock && anchorEnd < text.length) {
+    const anchorState = quotedStringStateAt(text, activeQuoteBlock.quoteStart, anchorEnd);
+    const cutState = quotedStringStateAt(text, activeQuoteBlock.quoteStart, text.length);
+    return { prefix: `${prefix}${quoteStateTransition(anchorState, cutState)}`, order: start };
+  }
+  return { prefix, order: start };
 }
 
 function scanXmlTags(
