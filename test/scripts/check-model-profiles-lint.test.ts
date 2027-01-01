@@ -193,6 +193,26 @@ it("counts inherited chat scope across the staged chain and respects narrower ta
   expect(output).toContain(`${child}: 1 > 0`);
 });
 
+it("counts a chat leaf only when every restricted ancestor admits chat", () => {
+  const { write, check } = repo();
+  const dir = "extensions/demo/model-profiles";
+  const parent = `metadata: { namespace: openclaw, name: demo }\n${behavior}`;
+  const child = `${dir}/child.yml`;
+  write(family, parent);
+  write(child, "extends: openclaw/demo\nspec: { defaultMaxOutputTokens: 1024 }");
+  check(0);
+  write(family, `${parent}\nappliesTo: { tasks: [realtime] }`);
+  write(
+    child,
+    "extends: openclaw/demo\nappliesTo: { tasks: [chat] }\nspec: { defaultMaxOutputTokens: 1024 }",
+  );
+  check(0);
+  write(family, `${parent}\nappliesTo: { tasks: [realtime, chat] }`);
+  const output = check(1);
+  expect(output).toContain(`${dir}: 2 > 0`);
+  expect(output).toContain(`${child}: 1 > 0`);
+});
+
 it("accepts assertions that production code preserves its inputs", () => {
   const { write, check } = repo();
   write(

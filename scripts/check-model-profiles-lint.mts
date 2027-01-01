@@ -6,6 +6,7 @@ import traverse, { type Scope } from "@babel/traverse";
 import { traverseFast, type Node } from "@babel/types";
 import { parse as parseYaml } from "yaml";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
+import { intersectProfileScopes } from "./lib/model-profile-scope.mjs";
 import {
   compareRatchetCounts,
   listRatchetRenames,
@@ -347,7 +348,7 @@ type Profile = Record<string, unknown>;
 
 function hasChatScope(profile: Profile, registry: Map<string, Profile>) {
   const visited = new Set<Profile>();
-  let scoped = false;
+  const scopes: string[][] = [];
   let layer: Profile | undefined = profile;
   while (layer) {
     if (visited.has(layer)) {
@@ -356,14 +357,11 @@ function hasChatScope(profile: Profile, registry: Map<string, Profile>) {
     visited.add(layer);
     const tasks = record(layer.appliesTo) ? layer.appliesTo.tasks : undefined;
     if (Array.isArray(tasks)) {
-      if (!tasks.includes("chat")) {
-        return false;
-      }
-      scoped = true;
+      scopes.push(tasks.filter((task: unknown): task is string => typeof task === "string"));
     }
     layer = typeof layer.extends === "string" ? registry.get(layer.extends) : undefined;
   }
-  return scoped;
+  return intersectProfileScopes(scopes)?.includes("chat") ?? false;
 }
 
 function collect(sources: Map<string, string>) {
