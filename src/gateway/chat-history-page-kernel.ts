@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -19,6 +20,7 @@ import { isChatHistoryResponsePageByteLimited } from "./chat-history-response-pa
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
 import {
   dropChatHistoryOverreadContextMessage,
+  orderCliRestartRows,
   readChatHistoryAnchorPage,
   readChatHistoryMessageId,
   readChatHistoryRecoveryContext,
@@ -88,8 +90,23 @@ export async function readChatHistoryPageKernel(
     sessionKey: canonicalKey,
     storePath,
   };
-  const attachReplyMessages = (messages: unknown[]) =>
-    attachChatHistoryReplyMessages(augmentChatHistoryWithCanvasBlocks(messages), params, options);
+  const attachReplyMessages = (messages: unknown[]) => {
+    if (!options.readMessageSequence) {
+      orderCliRestartRows(messages, (row) => {
+        const meta = asOptionalRecord(asOptionalRecord(row)?.["__openclaw"]);
+        return meta?.cliRestart === true &&
+          typeof meta.runId === "string" &&
+          typeof meta.cliStreamPosition === "number"
+          ? { run: meta.runId, stream: meta.cliStreamPosition }
+          : undefined;
+      });
+    }
+    return attachChatHistoryReplyMessages(
+      augmentChatHistoryWithCanvasBlocks(messages),
+      params,
+      options,
+    );
+  };
   const readSequence = options.readMessageSequence ?? readChatHistoryMessageSeq;
   if (messageId) {
     const direction = pageCursor?.direction;

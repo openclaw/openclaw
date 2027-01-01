@@ -773,17 +773,6 @@ async function runPreparedCliAgentOwned(
           turnUsage: output.diagnosticUsage,
         });
         const agentEndMessages = buildAgentEndMessages(lastAssistant);
-        if (!terminalInterruption && !sourceReplyWasDelivered && params.cliSessionBinding) {
-          for (const receipt of output.deliveryCheckpoints ?? []) {
-            await persistCliAssistantTranscript({
-              runParams: params,
-              modelId: context.modelId,
-              text: "",
-              stopReason: "toolUse",
-              ...receipt,
-            });
-          }
-        }
         const assistantTranscript = await persistCliAssistantTranscript({
           runParams: params,
           ...resolveCliAssistantRows({

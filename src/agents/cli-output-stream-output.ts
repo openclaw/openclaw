@@ -169,21 +169,16 @@ export function createClaudeRestartStream() {
       }
       start();
     },
+    needsSnapshot: () => blocks.some((block) => block.kind === "tool" || !block.native),
     snapshot() {
-      const snapshot: CliRestartBlock[] = [];
-      for (const block of blocks) {
+      return blocks.flatMap<CliRestartBlock>((block) => {
         if (block.kind === "tool") {
-          snapshot.push({ ...block });
-          continue;
+          return [{ ...block }];
         }
         const visible = claudeVisibleText(block.text);
-        const cut = interruptedProtocolStart(visible);
-        const accepted = visible.slice(0, cut).trimEnd();
-        if (accepted) {
-          snapshot.push({ ...block, text: accepted });
-        }
-      }
-      return snapshot;
+        const accepted = visible.slice(0, interruptedProtocolStart(visible)).trimEnd();
+        return accepted ? [{ ...block, text: accepted }] : [];
+      });
     },
   };
 }

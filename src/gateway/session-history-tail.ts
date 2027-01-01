@@ -141,6 +141,48 @@ export function paginateSessionMessages(
   });
 }
 
+export function orderCliRestartRows<T>(
+  rows: T[],
+  locate: (row: T) => { run: string; stream: number; anchor?: number } | number | null | undefined,
+) {
+  const slots: number[] = [];
+  const runs = new Map<string, { row: T; anchor?: number }[]>();
+  const imported: typeof rows = [];
+  rows.forEach((row, slot) => {
+    const local = locate(row);
+    if (local && typeof local !== "number") {
+      const run = runs.get(local.run) ?? [];
+      if (run[local.stream] !== undefined) {
+        return;
+      }
+      run[local.stream] = { row, anchor: local.anchor };
+      runs.set(local.run, run);
+    } else if (typeof local === "number") {
+      imported[local] = row;
+    } else {
+      return;
+    }
+    slots.push(slot);
+  });
+  let next = 0;
+  let slot = 0;
+  const emit = (through: number) => {
+    while (next < imported.length && next <= through) {
+      const row = imported[next++];
+      if (row) {
+        rows[slots[slot++]!] = row;
+      }
+    }
+  };
+  for (const run of runs.values()) {
+    run.forEach(({ row, anchor }) => {
+      emit(anchor ?? -1);
+      rows[slots[slot++]!] = row;
+    });
+  }
+  emit(imported.length);
+}
+
 export function readChatHistoryMessageId(message: unknown): string | undefined {
   const id = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.id;
   return typeof id === "string" && id ? id : undefined;

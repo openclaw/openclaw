@@ -346,41 +346,39 @@ it.each(["leading", "mixed", "separate"])(
     }),
 );
 
-it("falls back to local history for an absent fork checkpoint", () =>
-  withPagingHistory("fork-checkpoint", async (fixture) => {
-    await fixture.setEvents([local("one", null, "Local.")]);
-    await fs.writeFile(fixture.filePath, native("unrelated", "Other."));
-    const params = historyParams(fixture, fixture.homeDir);
-    const binding = {
-      sessionId: fixture.nativeId,
-      forkNextResume: true as const,
-      resumeCheckpointId: "absent",
-    };
-    params.entry = { ...fixture.entry, cliSessionBindings: { "claude-cli": binding } };
-    await fixture.owner.run(fixture.target.database, async () => {
-      expect(await prepareCliSessionHistoryReader(params, fixture.readers)).toBeUndefined();
-      const options = { readers: fixture.readers, deferProfileDisplay: true };
-      const page = await readChatHistoryPageKernel(params, options);
-      expect(texts(page.messages)).toEqual(["Local."]);
-    });
-  }));
-
-it("builds no index for missing native history until a source appears", async () => {
-  await withPagingHistory("no-log", async (fixture) => {
-    await fs.unlink(fixture.filePath);
-    await fixture.setEvents([local("one", null, "Saved.")]);
-    const params = historyParams(fixture, fixture.homeDir);
-    using pages = vi.spyOn(fixture.readers, "readSessionMessagesPageWithStatsAsync");
-    await fixture.owner.run(fixture.target.database, async () => {
-      for (let i = 0; i < 2; i++) {
-        expect(await prepareCliSessionHistoryReader(params, fixture.readers)).toBeUndefined();
+it.each(["absent fork checkpoint", "missing native history"])(
+  "returns local rows without scanning for %s",
+  (reason) =>
+    withPagingHistory("fallback", async (fixture) => {
+      const { owner, readers, target, nativeId: sessionId, filePath } = fixture;
+      await fixture.setEvents([local("one", null, "Local.")]);
+      const params = historyParams(fixture, fixture.homeDir);
+      const missing = reason === "missing native history";
+      if (missing) {
+        await fs.unlink(filePath);
+      } else {
+        await fs.writeFile(filePath, native("unrelated", "Other."));
+        const fork = { sessionId, forkNextResume: true as const, resumeCheckpointId: "absent" };
+        params.entry = { ...fixture.entry, cliSessionBindings: { "claude-cli": fork } };
       }
-      expect(pages).not.toHaveBeenCalled();
-      await fs.writeFile(fixture.filePath, native("new", "New."));
-      expect((await readNativePage(params, fixture.readers)).messages).toHaveLength(2);
-    });
-  });
-});
+      using pages = vi.spyOn(readers, "readSessionMessagesPageWithStatsAsync");
+      await owner.run(target.database, async () => {
+        for (let i = 0; i < 2; i++) {
+          expect(await prepareCliSessionHistoryReader(params, readers)).toBeUndefined();
+        }
+        expect(pages).not.toHaveBeenCalled();
+        const page = await readChatHistoryPageKernel(params, {
+          readers,
+          deferProfileDisplay: true,
+        });
+        expect(texts(page.messages)).toEqual(["Local."]);
+        if (missing) {
+          await fs.writeFile(filePath, native("new", "New."));
+          expect((await readNativePage(params, readers)).messages).toHaveLength(2);
+        }
+      });
+    }),
+);
 
 type Scenario = (typeof workerCases | typeof readerCases)[number];
 async function replay(
@@ -488,21 +486,20 @@ it.each(workerCases)("preserves the captured interleaving: %s", (_name, capture,
     const pageParams = historyParams(fixture, fixture.homeDir, 30);
     setRuntimeConfigSnapshot({});
     await waitForSessionTranscriptProjection(scope);
-    const read = (max = 20) =>
-      readSessionHistoryPageInWorker({
-        kind: "rpc",
-        params: {
-          ...pageParams,
-          sessionId: scope.sessionId,
-          storePath: scope.storePath,
-          entry: fixture.entry,
-          max,
-        },
-      });
+    const { sessionId, storePath } = scope;
+    const read = (max = 20, entry: ChatHistoryPageParams["entry"] = fixture.entry) => {
+      const params = { ...pageParams, sessionId, storePath, entry, max };
+      return readSessionHistoryPageInWorker({ kind: "rpc", params });
+    };
     const { messages, activity, pagination } = await read();
     const tools = activity?.flatMap((a) => a.items.map((item) => item.toolCallId));
     if (mode === "first") {
       const only = capture === "only";
+      if (!only) {
+        const unbound = await read(20, { sessionId, updatedAt: 1 });
+        expect(texts(unbound.messages)).toEqual(["Checking.", "Ready.", "Ready.", "Working."]);
+        expect(unbound.activity ?? []).toEqual([]);
+      }
       expect(tools ?? []).toContain(only ? sendId : "toolu_read_fixture");
       expect(messages.map(readChatHistoryMessageId)).toContain(loopback[only ? 4 : 1]!.uuid);
       expect((await read(1)).pagination?.totalMessages).toBe(pagination?.totalMessages);

@@ -196,7 +196,7 @@ describe("CLI execution cancellation", () => {
   afterEach(restoreTimersAndMocks);
 
   it.each([true, false, "completed"] as const)(
-    "orders a repeated message-tool reply on a bound turn (mode=%s)",
+    "preserves progress on completion and binds a repeated reply on restart (mode=%s)",
     async (mode) => {
       const final = mode === true;
       const bind = vi.spyOn(deliveryCheckpoint, "bindCliDeliveryMirrorCheckpoint");
@@ -206,6 +206,8 @@ describe("CLI execution cancellation", () => {
       const now = "Now calling the message tool and read tool.";
       const progress = "Progress: starting the file check.";
       const cliId = "sdk-session";
+      const search = { type: "tool_use", id: "search", name: "ToolSearch", input: {} };
+      const found = { type: "tool_result", tool_use_id: search.id, content: "Read" };
       const frames: unknown[] = [];
       const record = (uuid: string, content: unknown[], role = "assistant") => {
         const frame = { type: role, uuid, session_id: cliId, message: { id: uuid, role, content } };
@@ -230,14 +232,12 @@ describe("CLI execution cancellation", () => {
         context.reusableCliSession = { mode: "reuse", sessionId: cliId };
         context.params.cliSessionBinding = binding;
       }
-      context.params.sessionKey = target.sessionKey;
-      context.params.storePath = target.storePath;
+      Object.assign(context.params, target, { sessionTarget: target });
       context.mcpDeliveryCapture = true;
       context.params.messageChannel = "webchat";
       context.params.emitCommentaryText = true;
       context.params.terminalReplyExpectation = "result-required";
       context.params.persistAssistantTranscript = true;
-      context.params.sessionTarget = target;
       context.params.assertCurrent = () => controller.signal.throwIfAborted();
       const interrupt = vi.fn(async () => {});
       configurePlugin(
@@ -247,14 +247,8 @@ describe("CLI execution cancellation", () => {
           yield { type: "system", subtype: "init", session_id: "sdk-session" };
           if (completed) {
             yield* reply("checking", checking);
-            yield record("tools", [
-              { type: "tool_use", id: "search", name: "ToolSearch", input: {} },
-            ]);
-            yield record(
-              "found",
-              [{ type: "tool_result", tool_use_id: "search", content: "Read" }],
-              "user",
-            );
+            yield record("tools", [search]);
+            yield record("found", [found], "user");
             yield* reply("now", now);
           } else {
             for (const [id, value] of Object.entries({
@@ -279,8 +273,8 @@ describe("CLI execution cancellation", () => {
           if (!call) {
             throw new Error("Missing message capture");
           }
-          const entry = { ...target, expectedSessionId: sessionId, runId: context.params.runId };
-          const delivery = { ...entry, idempotencyKey: "sent", text: args.message };
+          const source = { ...target, expectedSessionId: sessionId, runId: context.params.runId };
+          const delivery = { ...source, idempotencyKey: "sent", text: args.message };
           const saved = await appendAssistantMessageToSessionTranscript(delivery);
           expect(saved.ok).toBe(true);
           const payload = String.raw`{"content":[{"type":"text","text":"sent"}],"details":{"deliveryStatus":"sent","sourceReplySink":"internal-ui","sourceReplyTranscriptOwner":true,"idempotencyKey":"sent","sourceReply":{"text":"${args.message}"},"messageDelivery":{"status":"settled","partialDelivery":false,"createdThreadIds":[],"sourceReplyDelivered":${final}}}}`;
@@ -293,6 +287,8 @@ describe("CLI execution cancellation", () => {
           yield record("receipt", [receipt], "user");
           if (completed) {
             expect(bind).not.toHaveBeenCalled();
+            yield record("read", [{ ...search, id: "read", name: "mcp__openclaw__read" }]);
+            yield record("read-result", [{ ...found, tool_use_id: "read" }], "user");
             yield* reply("done", "Finished.");
             yield { type: "result", result: "Finished." };
             return;
@@ -310,38 +306,34 @@ describe("CLI execution cancellation", () => {
         await fs.mkdir(dir);
         const log = frames.map((frame) => JSON.stringify(frame)).join("\n");
         await fs.writeFile(path.join(dir, cliId + ".jsonl"), log);
-        const params = {
-          entry,
+        const request = {
           provider: "claude-cli",
+          entry,
           sessionId,
           storePath,
-          sessionAgentId: "main",
-          canonicalKey: target.sessionKey,
           cliHistoryProjectsDir: root,
-          max: 25,
-          maxHistoryBytes: 65536,
-          effectiveMaxChars: 4096,
-          offset: undefined,
-          messageId: undefined,
         };
+        const owner = { sessionAgentId: target.agentId, canonicalKey: target.sessionKey };
+        const limits = { max: 25, maxHistoryBytes: 65536, effectiveMaxChars: 4096 };
+        const params = { ...request, ...owner, ...limits, offset: undefined, messageId: undefined };
         const page = await readSessionHistoryPageInWorker({ kind: "rpc", params });
         const visible = page.messages.map(
           (row) => extractAssistantTranscriptSourceText(row) || readChatHistoryMessageId(row),
         );
-        expect(visible).toEqual([first, checking, "tools", now, "send", progress, "Finished."]);
-        expect(bind).toHaveBeenCalledOnce();
+        const order = [first, "tools", "send", "read", progress, checking, now, "Finished."];
+        expect(visible).toEqual(order);
+        expect(bind).not.toHaveBeenCalled();
         return;
       }
       await expect(run).rejects.toBe(reason);
       const ids = {
-        cliSessionId: "sdk-session",
+        cliSessionId: cliId,
         externalId: "receipt",
         cliToolUseId: "send-1",
         cliAssistantId: "send",
-        cliStreamPosition: 2,
       };
       const content = [{ text: "Delivered." }];
-      const mirror = { idempotencyKey: "sent", content, __openclaw: ids };
+      const mirror = { idempotencyKey: "sent", content };
       expect(bind).toHaveBeenCalledOnce();
       expect(interrupt.mock.calls).toEqual(final ? [["source_reply"]] : []);
       await waitForSessionTranscriptProjection(target);
@@ -349,7 +341,7 @@ describe("CLI execution cancellation", () => {
         typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
       );
       expect(rows).toMatchObject([
-        { ...mirror, __openclaw: { ...ids, cliRestart: true } },
+        { ...mirror, __openclaw: { ...ids, cliRestart: true, cliStreamPosition: 2 } },
         { content: [{ text: "Delivered." }], __openclaw: { externalId: "earlier" } },
         { content: [{ text: "Checking." }], __openclaw: { externalId: "middle" } },
       ]);

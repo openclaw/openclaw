@@ -866,7 +866,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       return parsed &&
         restart &&
         !parseErrorText &&
-        (!terminalResultCount || params.shouldSuppressAssistantOutput?.())
+        (!terminalResultCount ||
+          restart.needsSnapshot() ||
+          params.shouldSuppressAssistantOutput?.())
         ? { ...parsed, restartBlocks: restart.snapshot() }
         : parsed;
     },

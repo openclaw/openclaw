@@ -134,10 +134,16 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     const content = [{ type: "text", text: "Done." }];
     const message = { id: "complete", role: "assistant", content };
     const native = { type: "assistant", session_id: sessionId, uuid: "done", message };
-    const rows = await interrupt("finished", native, { type: "result", result: "Done." });
-    expect(rows).toMatchObject([
-      { stopReason: "aborted", __openclaw: { externalId: "done" }, content: [{ text: "Done." }] },
-    ]);
+    const last = { type: "result", result: "Done." };
+    const done = {
+      stopReason: "aborted",
+      __openclaw: { externalId: "done" },
+      content: [{ text: "Done." }],
+    };
+    expect(await interrupt("finished", native, last)).toMatchObject([done]);
+    const interim = { type: "result", result: "First.", openclaw_interim_result: true };
+    const rows = await interrupt("finished", interim, native, last);
+    expect(rows).toMatchObject([{ content: [{ text: "First." }] }, done]);
   });
   it("retains accepted commentary and tool position on Stop hook rejection", () => {
     const onNativeReply = vi.fn();
