@@ -130,7 +130,7 @@ describe("applyCliProfileEnv", () => {
   });
 
   it.each([
-    ["gateway", "dev", "19001", undefined],
+    ["gateway", "dev", undefined, undefined],
     ["node", "work", "19999", nodeSelectors],
     [undefined, "work", undefined, undefined],
   ] as const)("isolates profiles from %s service selectors", (kind, profile, port, selectors) => {
