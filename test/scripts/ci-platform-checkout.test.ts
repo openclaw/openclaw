@@ -751,8 +751,6 @@ it.concurrent.for([
           }
         }
         if (kind === "platform") {
-          // Resolve the real helper and its imports from the workflow checkout.
-          // The target may predate the helper or supply incompatible scripts.
           const restart = spawnSync(
             process.execPath,
             [path.join(harness, "scripts/ios-access-restart-proof.mjs")],

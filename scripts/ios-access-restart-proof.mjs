@@ -45,21 +45,15 @@ function plist(input, ...action) {
 }
 
 function readReceipt(file) {
-  // PropertyListEncoder writes a binary Date, which cannot be converted to JSON.
-  // Derive both views from one snapshot and keep the original until proof passes.
   const input = readFileSync(file);
   const expiresAt = new Date(
     plist(input, "-extract", "expiresAt", "raw", "-expect", "date").toString().trim(),
   );
-  // plutil serializes a plist real like 42.0 as 42 in JSON. The Swift
-  // receipt requires both process IDs to be integers in the original file.
   for (const key of ["seedPID", "verifyPID"]) {
     plist(input, "-extract", key, "raw", "-expect", "integer");
   }
   const payload = plist(input, "-remove", "expiresAt");
   const receipt = JSON.parse(plist(payload, "-convert", "json"), (key, value, context) => {
-    // The Swift producer records UInt64 file IDs. Read their decimal spelling
-    // before JS can round two neighboring inodes to the same number.
     if (key === "device" || key === "inode") {
       requireProof(
         typeof value === "number" && /^\d+$/u.test(context.source),
@@ -126,7 +120,9 @@ function isDictionary(value) {
 function selectRun(products, files) {
   const candidates = [];
   for (const name of readdirSync(products)) {
-    if (!name.startsWith("OpenClaw_") || !name.endsWith(".xctestrun")) continue;
+    if (!name.startsWith("OpenClaw_") || !name.endsWith(".xctestrun")) {
+      continue;
+    }
     const doc = files.readRun(path.join(products, name));
     const version = doc.__xctestrun_metadata__?.FormatVersion ?? 1;
     requireProof(version === 1 || version === 2, "Unsupported generated test run format");
@@ -140,7 +136,9 @@ function selectRun(products, files) {
       continue;
     }
     for (const config of doc.TestConfigurations ?? []) {
-      if (config.IsEnabled !== undefined && !config.IsEnabled) continue;
+      if (config.IsEnabled !== undefined && !config.IsEnabled) {
+        continue;
+      }
       for (const target of config.TestTargets ?? []) {
         if (target.BlueprintName === "OpenClawTests") {
           candidates.push([
@@ -204,8 +202,12 @@ function verifyResults(command, result, simulator) {
   const tests = [];
   function visit(nodes, owner) {
     for (const node of nodes) {
-      if (node.nodeType === "Unit test bundle") bundles.push(node);
-      if (node.nodeType === "Test Case") tests.push({ node, owner });
+      if (node.nodeType === "Unit test bundle") {
+        bundles.push(node);
+      }
+      if (node.nodeType === "Test Case") {
+        tests.push({ node, owner });
+      }
       visit(node.children ?? [], node.nodeType === "Unit test bundle" ? node : owner);
     }
   }
@@ -251,8 +253,6 @@ function verifyResults(command, result, simulator) {
       "Wrong restart configuration",
     );
   }
-  // Xcode can summarize a repeated method as one test. Both detail records
-  // must independently attest the same two executions, regardless of order.
   requireProof(
     isDeepStrictEqual(repetitions(details.testRuns), repetitions(test.children)),
     "Restart repetition identities differ between result records",
@@ -302,8 +302,6 @@ export function proveRestart(
   mkdirSync(results, { recursive: true });
   const result = path.join(results, `AccessRestart-${nonce}.xcresult`);
 
-  // One invocation owns both launches. The second process must observe what
-  // the first persisted without reinstalling or resetting the container.
   command(
     [
       "xcodebuild",
@@ -332,8 +330,6 @@ export function proveRestart(
     },
   );
   verifyResults(command, result, simulator);
-  // spawnSync waits for exit after its signal. A stuck simulator must not
-  // hold the rest of the lifecycle checks open beyond the boot deadline.
   command(["xcrun", "simctl", "bootstatus", simulator, "-b"], {
     timeout: 120_000,
     killSignal: "SIGKILL",

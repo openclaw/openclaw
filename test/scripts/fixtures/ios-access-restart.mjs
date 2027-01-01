@@ -28,14 +28,14 @@ const bootTimeouts = [];
 let receipt;
 let booted = true;
 
-// Exercise Apple's real binary plists on macOS. On other hosts keep the types
-// of dates and 64-bit file identities while substituting only the plist codec.
 const native = process.platform === "darwin";
 function plutil(input, ...args) {
   return execFileSync("/usr/bin/plutil", [...args, "-o", "-", "-"], { input });
 }
 function write(file, value) {
-  if (!native) return writeFileSync(file, serialize(value));
+  if (!native) {
+    return writeFileSync(file, serialize(value));
+  }
   const { expiresAt, ...body } = value;
   const json = JSON.stringify(body, (_, item) =>
     typeof item === "bigint" ? JSON.rawJSON(item.toString()) : item,
@@ -88,7 +88,9 @@ const doc =
         ],
       }
     : { OpenClawTests: target, OpenClawLogicTests: logic };
-if (format !== "0") doc.__xctestrun_metadata__ = { FormatVersion: Number(format) };
+if (format !== "0") {
+  doc.__xctestrun_metadata__ = { FormatVersion: Number(format) };
+}
 write(path.join(products, "OpenClaw_iphonesimulator.xctestrun"), doc);
 
 function identity(file) {
@@ -121,16 +123,36 @@ function handoff(nonce) {
     seedProcessExited: true,
     expiresAt: new Date(Date.now() + 3600_000),
   };
-  if (mode === "seed-only") value.phase = "seeded";
-  if (mode === "same-pid") value.verifyPID = value.seedPID;
-  if (mode === "live-invalid-pid") value.seedPID = 4294967296;
-  if (mode === "string-pid") value.verifyPID = "42";
-  if (mode === "unconfirmed-exit") value.seedProcessExited = false;
-  if (mode === "wrong-source") value.source = "b".repeat(40);
-  if (mode === "wrong-nonce") value.nonce = "foreign";
-  if (mode === "wrong-receipt-device") value.simulator = "another";
-  if (mode === "expired-control") value.expiresAt = new Date(0);
-  if (mode === "changed-container") installation.container.inode += 1n;
+  if (mode === "seed-only") {
+    value.phase = "seeded";
+  }
+  if (mode === "same-pid") {
+    value.verifyPID = value.seedPID;
+  }
+  if (mode === "live-invalid-pid") {
+    value.seedPID = 4294967296;
+  }
+  if (mode === "string-pid") {
+    value.verifyPID = "42";
+  }
+  if (mode === "unconfirmed-exit") {
+    value.seedProcessExited = false;
+  }
+  if (mode === "wrong-source") {
+    value.source = "b".repeat(40);
+  }
+  if (mode === "wrong-nonce") {
+    value.nonce = "foreign";
+  }
+  if (mode === "wrong-receipt-device") {
+    value.simulator = "another";
+  }
+  if (mode === "expired-control") {
+    value.expiresAt = new Date(0);
+  }
+  if (mode === "changed-container") {
+    installation.container.inode += 1n;
+  }
   receipt = path.join(data, "Library", "Application Support", "access-restart-" + nonce + ".plist");
   if (mode !== "missing-handoff") {
     mkdirSync(path.dirname(receipt), { recursive: true });
@@ -142,8 +164,12 @@ function handoff(nonce) {
       );
     }
   }
-  if (mode === "changed-binary") writeFileSync(path.join(app, "fixture"), "changed");
-  if (mode === "changed-test-binary") writeFileSync(path.join(tests, "fixture"), "changed");
+  if (mode === "changed-binary") {
+    writeFileSync(path.join(app, "fixture"), "changed");
+  }
+  if (mode === "changed-test-binary") {
+    writeFileSync(path.join(tests, "fixture"), "changed");
+  }
   if (mode === "reinstalled-same-bytes") {
     const replacement = path.join(tests, "replacement");
     writeFileSync(replacement, "unchanged executable");
@@ -155,8 +181,12 @@ function result(args) {
   const device = { deviceId: simulator, deviceName: "iPhone" };
   const config = { configurationId: "1", configurationName: "Default" };
   if (args.includes("summary")) {
-    if (mode === "wrong-summary-device") device.deviceId = "foreign";
-    if (mode === "wrong-summary-configuration") config.configurationId = "foreign";
+    if (mode === "wrong-summary-device") {
+      device.deviceId = "foreign";
+    }
+    if (mode === "wrong-summary-configuration") {
+      config.configurationId = "foreign";
+    }
     const count = mode === "zero-tests" ? 0 : mode === "execution-count" ? 2 : 1;
     const item = {
       device,
@@ -184,22 +214,39 @@ function result(args) {
     name: "Repetition " + n,
     result: "Passed",
   }));
-  if (mode === "one-repetition") repetitions.pop();
-  if (mode === "extra-repetition")
-    repetitions.push({ ...repetitions[0], nodeIdentifier: "3", name: "Repetition 3" });
-  if (mode === "duplicate-repetition") repetitions[1] = repetitions[0];
-  if (mode === "missing-repetition-id") delete repetitions[1].nodeIdentifier;
-  if (mode === "failed-repetition") repetitions[1].result = "Failed";
-  if (mode === "skipped-repetition") repetitions[1].result = "Skipped";
-  if (mode === "unknown-result-shape") repetitions = [];
-  if (mode === "explicit-case-runs" || mode === "extra-case-run") {
-    for (const rep of repetitions)
-      rep.children = [{ nodeType: "Test Case Run", name: "Execution", result: "Passed" }];
-    if (mode === "extra-case-run") repetitions[1].children.push(repetitions[1].children[0]);
+  if (mode === "one-repetition") {
+    repetitions.pop();
   }
-  if (mode === "unscoped-execution")
+  if (mode === "extra-repetition") {
+    repetitions.push({ ...repetitions[0], nodeIdentifier: "3", name: "Repetition 3" });
+  }
+  if (mode === "duplicate-repetition") {
+    repetitions[1] = repetitions[0];
+  }
+  if (mode === "missing-repetition-id") {
+    delete repetitions[1].nodeIdentifier;
+  }
+  if (mode === "failed-repetition") {
+    repetitions[1].result = "Failed";
+  }
+  if (mode === "skipped-repetition") {
+    repetitions[1].result = "Skipped";
+  }
+  if (mode === "unknown-result-shape") {
+    repetitions = [];
+  }
+  if (mode === "explicit-case-runs" || mode === "extra-case-run") {
+    for (const rep of repetitions) {
+      rep.children = [{ nodeType: "Test Case Run", name: "Execution", result: "Passed" }];
+    }
+    if (mode === "extra-case-run") {
+      repetitions[1].children.push(repetitions[1].children[0]);
+    }
+  }
+  if (mode === "unscoped-execution") {
     repetitions.push({ nodeType: "Test Case Run", name: "Extra", result: "Passed" });
-  if (mode === "wrapped-repetition")
+  }
+  if (mode === "wrapped-repetition") {
     repetitions = [
       {
         nodeType: "Device",
@@ -209,11 +256,18 @@ function result(args) {
         ],
       },
     ];
-  if (mode === "nested-repetition") repetitions[0].children = [{ ...repetitions[1] }];
+  }
+  if (mode === "nested-repetition") {
+    repetitions[0].children = [{ ...repetitions[1] }];
+  }
   if (args.includes("test-details")) {
     assert.deepEqual(args.slice(-2), ["--test-id", id]);
-    if (mode === "wrong-device") device.deviceId = "another";
-    if (mode === "wrong-configuration") config.configurationId = "foreign";
+    if (mode === "wrong-device") {
+      device.deviceId = "another";
+    }
+    if (mode === "wrong-configuration") {
+      config.configurationId = "foreign";
+    }
     return {
       testIdentifier: mode === "wrong-details-case" ? "WrongCase" : id,
       testResult: "Passed",
@@ -223,7 +277,9 @@ function result(args) {
       testRuns: repetitions,
     };
   }
-  if (mode === "tree-repetition-mismatch") repetitions[1].nodeIdentifier = "foreign";
+  if (mode === "tree-repetition-mismatch") {
+    repetitions[1].nodeIdentifier = "foreign";
+  }
   const method = {
     nodeType: "Test Case",
     nodeIdentifier: mode === "wrong-case" ? "WrongCase" : id,
@@ -240,8 +296,12 @@ function result(args) {
     name: mode === "wrong-bundle" ? "WrongBundle" : "OpenClawTests",
     children: [suite],
   };
-  if (mode === "wrong-tree-device") device.deviceId = "foreign";
-  if (mode === "wrong-tree-configuration") config.configurationId = "foreign";
+  if (mode === "wrong-tree-device") {
+    device.deviceId = "foreign";
+  }
+  if (mode === "wrong-tree-configuration") {
+    config.configurationId = "foreign";
+  }
   return {
     testNodes: [{ nodeType: "Test Plan", name: "OpenClaw", children: [bundle] }],
     devices: [device],
@@ -251,8 +311,10 @@ function result(args) {
 
 function command(args, { env, timeout, killSignal } = {}) {
   commands.push(args);
-  if (args[0] === "git") return source;
-  if (args.includes("-showBuildSettings"))
+  if (args[0] === "git") {
+    return source;
+  }
+  if (args.includes("-showBuildSettings")) {
     return JSON.stringify([
       {
         target: "OpenClaw",
@@ -263,6 +325,7 @@ function command(args, { env, timeout, killSignal } = {}) {
         },
       },
     ]);
+  }
   if (args.includes("test-without-building")) {
     mkdirSync(args[args.indexOf("-resultBundlePath") + 1]);
     booted = mode === "already-booted";
@@ -272,14 +335,20 @@ function command(args, { env, timeout, killSignal } = {}) {
     );
     runs.push({ config, environment });
     handoff(environment.TEST_RUNNER_OPENCLAW_ACCESS_RESTART_NONCE);
-    if (mode === "xcodebuild-failed") throw new Error("xcodebuild failed with exit status 65");
+    if (mode === "xcodebuild-failed") {
+      throw new Error("xcodebuild failed with exit status 65");
+    }
   }
-  if (args.includes("xcresulttool")) return JSON.stringify(result(args));
+  if (args.includes("xcresulttool")) {
+    return JSON.stringify(result(args));
+  }
   if (args.includes("bootstatus")) {
     assert.deepEqual(args, ["xcrun", "simctl", "bootstatus", simulator, "-b"]);
     assert.equal(killSignal, "SIGKILL");
     bootTimeouts.push(timeout / 1000);
-    if (mode === "boot-failed") throw new Error("simulator boot failed");
+    if (mode === "boot-failed") {
+      throw new Error("simulator boot failed");
+    }
     booted = true;
   }
   if (args.includes("get_app_container")) {
@@ -293,7 +362,9 @@ const execute = () =>
   proveRestart(simulator, { command, files, alive: () => mode === "live-seed" });
 try {
   execute();
-  if (mode === "rerun") execute();
+  if (mode === "rerun") {
+    execute();
+  }
 } catch (cause) {
   error = cause.message;
 }
