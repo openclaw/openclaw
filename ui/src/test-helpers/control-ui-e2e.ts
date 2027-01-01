@@ -863,7 +863,6 @@ function installControlUiMockGateway(
       ...snapshot,
       exists: true,
       raw,
-      // Invalid files regain their parsed contents on repair. A valid read-only view keeps them hidden.
       ...(isRecord(snapshot.parsed) || (snapshot.valid === false && snapshot.parsed === null)
         ? { parsed }
         : {}),
@@ -1423,7 +1422,6 @@ function installControlUiMockGateway(
           ? readMockSnapshot(seed, true)
           : null);
       if (snapshot) {
-        // Parsed-only scripts own their revision chain. A stale stateful write must not consume a reply.
         const scripted = configState ? undefined : responseFixtures.select(method, params);
         if (scripted?.found) {
           return scripted.value;
