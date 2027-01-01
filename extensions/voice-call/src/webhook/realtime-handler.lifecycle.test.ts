@@ -427,9 +427,13 @@ describe("RealtimeCallHandler lifecycle", () => {
     try {
       invokeConsult(callbacks, "disabled", { question: "Check notes" });
       await vi.waitFor(() =>
-        expect(submitToolResult).toHaveBeenCalledWith("disabled", {
-          error: expect.stringContaining("I cannot look that up"),
-        }),
+        expect(submitToolResult).toHaveBeenCalledWith(
+          "disabled",
+          {
+            error: "I cannot look that up or take actions on this call. We can keep talking.",
+          },
+          undefined,
+        ),
       );
       expect(submitToolResult).toHaveBeenCalledOnce();
       expect(consult).not.toHaveBeenCalled();
