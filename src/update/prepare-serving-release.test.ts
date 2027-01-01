@@ -95,6 +95,23 @@ afterEach(async () => {
   closeOpenClawStateDatabaseForTest();
 });
 
+it("names the unwritable releases folder when the update lock cannot be created", async () => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  openOpenClawStateDatabase({ env: process.env });
+  const { runId } = await createUpdateRunAsync({ trigger: "control-ui" });
+  vi.spyOn(updateStore, "acquireUpdateLock").mockRejectedValueOnce({ code: "EACCES" });
+  await prepareUpdate({
+    runId,
+    runningRoot: root,
+    runningVersion: servingVersion,
+    channel: "stable",
+  });
+  expect(await getUpdateRunAsync(runId)).toMatchObject({
+    reason: "prefix-not-writable",
+    origin: { nextAction: expect.stringContaining(path.join("git-install", "releases")) },
+  });
+});
+
 it.each([
   "admitted",
   "refused",

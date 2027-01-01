@@ -682,7 +682,12 @@ export function createChatPageState(
   const handleSplitRight = (paneId: string) => handleSplit(paneId, "right");
   const handleSplitDown = (paneId: string) => handleSplit(paneId, "down");
 
-  function closeSplitPane(layout: ChatSplitLayout, paneId: string, provisional = false): void {
+  function closeSplitPane(
+    layout: ChatSplitLayout,
+    paneId: string,
+    provisional = false,
+    keepStaged = false,
+  ): void {
     const single = singleBoundPane();
     if (single) {
       if (single.id === paneId && (provisional || paneCreating(single))) {
@@ -693,7 +698,7 @@ export function createChatPageState(
     }
     const source = closeFocus.capture(paneId);
     const survivingPane = panesOf(layout).find((candidate) => candidate.id !== paneId);
-    retainedSessions.discardPane(paneId);
+    retainedSessions.discardPane(paneId, keepStaged);
     const closing = findPane(layout, paneId)?.pane;
     let next =
       closing && (provisional || paneCreating(closing))
