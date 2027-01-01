@@ -171,6 +171,23 @@ describe("plugin-sdk/approval-renderers", () => {
         discord: { components: [{ type: "container" }] },
       },
     },
+    {
+      name: "builds plugin expired payloads with expiry text from the shared formatter",
+      payload: buildPluginApprovalResolvedReplyPayload({
+        resolved: {
+          id: "plugin-approval-123",
+          decision: "deny",
+          resolvedBy: null,
+          ts: 2_000,
+          terminalStatus: "expired",
+        },
+      }),
+      text: expect.stringContaining("Plugin approval expired. ID: plugin-approval-123"),
+      textExcluded: "denied",
+      channelDataExpected: {
+        execApproval: resolvedMetadata("plugin-approval-123", "plugin-a"),
+      },
+    },
   ])("$name", ({ payload, text, textExcluded, presentationExpected, channelDataExpected }) => {
     expect(payload.text).toEqual(text);
     if (textExcluded) {

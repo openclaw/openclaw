@@ -162,6 +162,9 @@ export function buildPluginApprovalRequestMessage(
 }
 
 export function buildPluginApprovalResolvedMessage(resolved: PluginApprovalResolved): string {
+  if (resolved.terminalStatus === "expired") {
+    return formatPluginApprovalExpiredMessage(resolved.id);
+  }
   const base = `✅ Plugin approval ${approvalDecisionLabel(resolved.decision)}.`;
   const by = resolved.resolvedBy ? ` Resolved by ${resolved.resolvedBy}.` : "";
   return `${base}${by} ID: ${resolved.id}`;

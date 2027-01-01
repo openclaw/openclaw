@@ -163,30 +163,9 @@ export function createExecApprovalChannelRuntime<
     return true;
   };
 
-  const finalizeExpiredEntry = async (
-    entry: ReturnType<typeof pending.begin>,
-    resolved?: TResolved,
-  ): Promise<void> => {
+  const finalizeExpiredEntry = async (entry: ReturnType<typeof pending.begin>): Promise<void> => {
     log.debug(`expired ${entry.id}`);
-    if (adapter.finalizeExpired) {
-      await adapter.finalizeExpired(entry.value);
-      return;
-    }
-    const expiredResolved =
-      resolved ??
-      ({
-        id: entry.id,
-        decision: "deny",
-        resolvedBy: null,
-        ts: nowMs(),
-        request: entry.value.request.request,
-        terminalStatus: "expired",
-      } as TResolved);
-    await adapter.finalizeResolved({
-      request: entry.value.request,
-      resolved: expiredResolved,
-      entries: entry.value.entries,
-    });
+    await adapter.finalizeExpired?.(entry.value);
   };
 
   const handleExpired = async (approvalId: string): Promise<void> => {
@@ -249,10 +228,6 @@ export function createExecApprovalChannelRuntime<
       return;
     }
     const settled = pending.settle(resolved.id, async (entry) => {
-      if (expired) {
-        await finalizeExpiredEntry(entry, resolved);
-        return;
-      }
       log.debug(`resolved ${resolved.id} with ${resolved.decision}`);
       await adapter.finalizeResolved({
         request: entry.value.request,

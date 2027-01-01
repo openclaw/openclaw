@@ -4,7 +4,6 @@ import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChannelApprovalNativeAdapter } from "../channels/plugins/types.adapters.js";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
-import type { ExecApprovalResolved } from "./exec-approvals.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createChannelApprovalHandlerFromCapability } from "./approval-handler-runtime.js";
 import {
@@ -588,16 +587,9 @@ describe("createChannelNativeApprovalRuntime", () => {
     expect(resolvedCall.entries).toEqual([{ chatId: "owner", messageId: "m1" }]);
   });
 
-  it("falls back to finalizeResolved for a local timer expiry when no expiry hook is supplied", async () => {
+  it("keeps local timer expiry off the resolution callback when no expiry hook is supplied", async () => {
     vi.useFakeTimers();
-    type ExecResolvedWithRequest = ExecApprovalResolved & {
-      request: NonNullable<ExecApprovalResolved["request"]>;
-    };
-    const finalizeResolved = vi.fn(
-      async ({ resolved }: { resolved: ExecResolvedWithRequest }) => {
-        expect(resolved.request.command).toBe("echo hi");
-      },
-    );
+    const finalizeResolved = vi.fn().mockResolvedValue(undefined);
     const runtime = createChannelNativeApprovalRuntime({
       label: "test/native-runtime-timer-expiry-fallback",
       channel: "telegram",
@@ -634,18 +626,7 @@ describe("createChannelNativeApprovalRuntime", () => {
 
     await vi.advanceTimersByTimeAsync(60_000);
 
-    const resolvedCall = mockCallArg(finalizeResolved);
-    expect(requireRecord(resolvedCall.request).id).toBe("timer-expired");
-    expect(requireRecord(resolvedCall.resolved)).toEqual({
-      id: "timer-expired",
-      decision: "deny",
-      resolvedBy: null,
-      ts: expect.any(Number),
-      request: { command: "echo hi" },
-      terminalStatus: "expired",
-    });
-    expect(resolvedCall.entries).toEqual([{ chatId: "owner", messageId: "m1" }]);
-    expect(finalizeResolved).toHaveBeenCalledOnce();
+    expect(finalizeResolved).not.toHaveBeenCalled();
     vi.useRealTimers();
   });
 });

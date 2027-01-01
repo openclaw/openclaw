@@ -30,7 +30,6 @@ import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "./plugin-
 import {
   approvalDecisionLabel,
   buildPluginApprovalRequestMessage,
-  formatPluginApprovalExpiredMessage,
   type PluginApprovalRequest,
   type PluginApprovalResolved,
 } from "./plugin-approvals.js";
@@ -181,15 +180,7 @@ export function buildForwardedPluginResolvedPayload(params: {
   target: ExecApprovalForwardTarget;
 }): ReplyPayload {
   const render = resolveApprovalRenderer(params.target)?.plugin?.buildResolvedPayload;
-  return (
-    render?.(params) ??
-    buildPluginApprovalResolvedReplyPayload({
-      resolved: params.resolved,
-      ...(params.resolved.terminalStatus === "expired"
-        ? { text: formatPluginApprovalExpiredMessage(params.resolved.id) }
-        : {}),
-    })
-  );
+  return render?.(params) ?? buildPluginApprovalResolvedReplyPayload({ resolved: params.resolved });
 }
 
 export function buildForwardedSystemAgentPendingPayload(params: {
