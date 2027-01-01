@@ -122,6 +122,7 @@ export type ExecExitDelivery = Readonly<{
 }>;
 
 export type SessionEventOptions = {
+  visibleGatewayOwners?: readonly ReadonlySet<object>[];
   agentId: string;
   sessionKey: string;
   source:

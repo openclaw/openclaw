@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
+import type { InputProvenance } from "../../../sessions/input-provenance.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import type { AgentHarnessAttemptParamsV2 } from "../../agent-harness-runtime.js";
 import { SessionManager } from "../../agent-sessions.js";
@@ -48,10 +49,10 @@ export function createTurnHistoryHarness<T extends object, Options, Result>(
   afterEach(async () => {
     await state.cleanup();
   });
-  const recorder = (text: string, runId: string): Recorder =>
+  const recorder = (text: string, runId: string, provenance?: InputProvenance): Recorder =>
     createUserTurnTranscriptRecorder({
       target: { ...scope, sessionEntry: undefined },
-      input: { text, idempotencyKey: `${runId}:user` },
+      input: { text, idempotencyKey: `${runId}:user`, provenance },
     });
   const messages = async () =>
     (await readVisibleSessionTranscriptMessageEntries(scope)).map(({ message }) => message);
@@ -96,9 +97,9 @@ export function createTurnHistoryHarness<T extends object, Options, Result>(
             );
       });
     },
-    run: async (play: TurnHistoryPlay<T>, options?: Options) => {
+    run: async (play: TurnHistoryPlay<T>, options?: Options, provenance?: InputProvenance) => {
       const runId = "run-1";
-      const promptRecorder = recorder("PROMPT", runId);
+      const promptRecorder = recorder("PROMPT", runId, provenance);
       await promptRecorder.persistApproved();
       return await runTurn(
         {
@@ -107,7 +108,7 @@ export function createTurnHistoryHarness<T extends object, Options, Result>(
           runId,
           prompt: "PROMPT",
           promptRecorder,
-          steerRecorder: (text) => recorder(text, "run-steer"),
+          steerRecorder: (text) => recorder(text, `run-steer-${text}`),
         },
         play,
         options,
@@ -124,6 +125,7 @@ export function registerTurnHistoryContract<T extends object>(
       { terminal: { kind: string }; assistantTexts: string[] }
     >
   >,
+  { steering = true }: { steering?: boolean } = {},
 ) {
   it("saves every answer, tool call and steer once, in the order they happened", async () => {
     const beforeSteer = [
@@ -132,13 +134,15 @@ export function registerTurnHistoryContract<T extends object>(
       "call:1",
       "result:1",
       "assistant:LONG ANSWER",
-      "user:STEER",
+      ...(steering ? ["user:STEER"] : []),
     ];
     const result = await harness.run(async ({ say, tool, steer }) => {
       await say("LOOKING");
       await tool("t1");
       await say("LONG ANSWER");
-      await steer("STEER");
+      if (steering) {
+        await steer("STEER");
+      }
       expect(await harness.rows()).toEqual(beforeSteer);
       await tool("t2");
       await say("SHORT ANSWER");

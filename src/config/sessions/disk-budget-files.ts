@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import pMap from "p-map";
+import { isDoctorMigrationBackupPath } from "../../commands/doctor-migration-backup-names.js";
 import { resolveRealpathOrAbsolute as canonicalizePathForComparison } from "../../infra/boundary-path.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import { isMigrationArchiveArtifactName } from "./artifacts.js";
@@ -86,13 +87,9 @@ async function readSqliteDatabaseFiles(
   return files;
 }
 
-export async function readSessionPhysicalDiskUsage(
-  storePath: string,
-): Promise<SessionPhysicalDiskUsage> {
+export async function readSessionDiskBudgetFiles(storePath: string) {
   const sessionsDir = resolveSessionArtifactDirectory(storePath);
-  const sessionsDirFiles = await readSessionsDirFiles(sessionsDir);
-  const coldArchiveFiles = await readSessionsDirFiles(path.join(sessionsDir, "cold"));
-  const promptBlobFiles = await readSessionPromptBlobFiles(sessionsDir);
+  const entries = await readSessionsDirFiles(sessionsDir);
   const candidates = listSqliteTargetCandidatePathsForSessionStorePath(storePath);
   const trajectoryDatabases =
     candidates.length > 1
@@ -101,6 +98,28 @@ export async function readSessionPhysicalDiskUsage(
   const databasePaths = trajectoryDatabases
     ? [...new Set([candidates[0]!, ...trajectoryDatabases.map((target) => target.path)])]
     : candidates;
+  const backupSources = [
+    ...new Set(databasePaths.flatMap((file) => [file, canonicalizePathForComparison(file)])),
+  ];
+  const files = entries.filter(
+    (file) =>
+      !backupSources.some(
+        (source) =>
+          isDoctorMigrationBackupPath(source, file.path) ||
+          (file.canonicalPath !== file.path &&
+            isDoctorMigrationBackupPath(source, file.canonicalPath)),
+      ),
+  );
+  return { sessionsDir, files, databasePaths, trajectoryDatabases };
+}
+
+export async function readSessionPhysicalDiskUsage(
+  storePath: string,
+): Promise<SessionPhysicalDiskUsage> {
+  const { sessionsDir, files, databasePaths, trajectoryDatabases } =
+    await readSessionDiskBudgetFiles(storePath);
+  const coldArchiveFiles = await readSessionsDirFiles(path.join(sessionsDir, "cold"));
+  const promptBlobFiles = await readSessionPromptBlobFiles(sessionsDir);
   const databaseFiles = await readSqliteDatabaseFiles(databasePaths);
   const databaseMetadataPaths = new Set(
     databasePaths.flatMap((databasePath) =>
@@ -111,12 +130,7 @@ export async function readSessionPhysicalDiskUsage(
     databaseFiles.filter((file) => file.path.endsWith("-wal")).map((file) => file.canonicalPath),
   );
   const uniqueFiles = new Map<string, SessionsDirFileStat>();
-  for (const file of [
-    ...sessionsDirFiles,
-    ...coldArchiveFiles,
-    ...promptBlobFiles,
-    ...databaseFiles,
-  ]) {
+  for (const file of [...files, ...coldArchiveFiles, ...promptBlobFiles, ...databaseFiles]) {
     if (!databaseMetadataPaths.has(file.canonicalPath)) {
       uniqueFiles.set(file.canonicalPath, file);
     }

@@ -35,10 +35,7 @@ import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
-import {
-  appendSessionTranscriptMessagesByIdentity,
-  publishSessionTranscriptUpdateByIdentity,
-} from "openclaw/plugin-sdk/session-transcript-runtime";
+import { createSessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { consumeTurn } from "./src/events.js";
 import { MusePool, openMuseSession } from "./src/runtime.js";
@@ -211,6 +208,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
       let forceCloseTimer: ReturnType<typeof setTimeout> | undefined;
       let timedOut = false;
       let aborted = false;
+      const stopped = new AbortController();
       let abortPromise: Promise<void> | undefined;
       let failure: unknown;
       let activeAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
@@ -245,6 +243,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         }
       };
       const stop = async () => {
+        stopped.abort();
         if (!session || !turn) {
           return;
         }
@@ -476,39 +475,22 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         active.set(params.sessionId, abort);
         params.onExecutionStarted?.({ backend: "muse" });
         const nativeSessionId = session.sessionId;
+        const history = createSessionTurnHistory({
+          ...transcriptTarget,
+          runId: params.runId,
+          config: params.config,
+          signal: stopped.signal,
+        });
         const recordNativeGroup: Parameters<typeof consumeTurn>[2] = async (itemId, group) => {
-          const entries = group.map((message, index) => {
-            const idempotencyKey = `muse:${nativeSessionId}:${itemId}:${index}`;
-            if (message.role === "assistant" && message.stopReason !== "toolUse") {
-              finalKey = idempotencyKey;
-            }
-            return {
-              message: { ...message, idempotencyKey, __openclaw: { runId: params.runId } },
-              idempotencyLookup: "scan" as const,
-            };
-          });
+          const rows = group.map((message, index) => ({
+            ...message,
+            idempotencyKey: `muse:${nativeSessionId}:${itemId}:${index}`,
+          }));
           params.hostCapabilities.assertActive();
-          const written = await appendSessionTranscriptMessagesByIdentity({
-            ...transcriptTarget,
-            messages: entries,
-            config: params.config,
-          });
-          if (written.length !== entries.length) {
-            throw new Error("Muse transcript persistence rejected a native message group.");
-          }
-          const committed = written.at(-1);
-          if (committed) {
-            await publishSessionTranscriptUpdateByIdentity({
-              ...transcriptTarget,
-              update: {
-                message: committed.message,
-                messageId: committed.messageId,
-                ...(committed.anchor ? { anchor: committed.anchor } : {}),
-                runId: params.runId,
-                ...(committed.message.role === "assistant" ? { assistantItemIds: [itemId] } : {}),
-              },
-            });
-          }
+          await history.append(rows, { itemIds: [itemId] });
+          finalKey =
+            rows.findLast((row) => row.role === "assistant" && row.stopReason !== "toolUse")
+              ?.idempotencyKey ?? finalKey;
           messages.push(...group);
           assistantTranscriptOwned = finalKey !== undefined;
         };
@@ -549,7 +531,8 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         }
         lifecycle.emitLifecycleTerminal({ phase: "end" });
       } catch (error) {
-        if (signal?.aborted && !failure) {
+        nativeViewIncomplete ||= stopped.signal.aborted && turn !== undefined;
+        if ((signal?.aborted || stopped.signal.aborted) && !failure) {
           aborted = true;
         } else {
           failure ??= error;
