@@ -71,6 +71,7 @@ export type GuardedFetchOptions = {
         sensitiveRequestHeaderNames?: readonly string[];
       };
   maxRedirects?: number;
+  returnRedirectResponse?: boolean;
   allowCrossOriginUnsafeRedirectReplay?: boolean;
   rejectCrossOriginUnsafeRedirectReplay?: boolean;
   timeoutMs?: number;
@@ -670,7 +671,7 @@ async function fetchWithSsrFGuardInternal(
       params.onResponse?.(response.status);
       void captureAdmission.capture?.({ ...captureParams, response });
 
-      if (isRedirectStatus(response.status) && currentInit?.redirect !== "manual") {
+      if (isRedirectStatus(response.status) && !params.returnRedirectResponse) {
         redirectCount += 1;
         if (redirectCount > maxRedirects) {
           throw new GuardedFetchRedirectError({ status: response.status, maxRedirects });

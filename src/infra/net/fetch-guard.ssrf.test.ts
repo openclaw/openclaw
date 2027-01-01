@@ -339,7 +339,7 @@ describe("redirect boundaries", () => {
       });
       const fetchImpl = fetchSequence(response);
       const result = await guardedRequest(fetchImpl, {
-        init: { redirect: "manual" },
+        returnRedirectResponse: true,
         maxRedirects: 0,
       });
       try {

@@ -18,6 +18,7 @@ const MCP_HTTP_MAX_REDIRECTS = 20;
 type McpHttpFetchParams = {
   preserveHostHeader?: boolean;
   maxRedirects?: number;
+  returnRedirectResponse?: boolean;
   sslVerify?: boolean;
   clientCert?: string;
   clientKey?: string;
@@ -172,6 +173,7 @@ function buildMcpHttpFetchWithRedirectPolicy(
           progress.receivedResponse = true;
         }),
       maxRedirects: params.maxRedirects ?? MCP_HTTP_MAX_REDIRECTS,
+      returnRedirectResponse: params.returnRedirectResponse,
       ...(redirectPolicy === "reject"
         ? { rejectCrossOriginUnsafeRedirectReplay: true }
         : { allowCrossOriginUnsafeRedirectReplay: true }),

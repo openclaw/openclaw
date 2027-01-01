@@ -467,6 +467,7 @@ async function forward(
     clientKey: config.clientKey,
     requestTimeoutMs: config.requestTimeoutMs,
     maxRedirects: canRedirect ? MAX_REDIRECTS : 0,
+    returnRedirectResponse: manualRedirect,
     preserveHostHeader: true,
     beforeRequest: () => {
       admission.throwIfAborted();
@@ -482,7 +483,6 @@ async function forward(
     headers,
     signal,
     mode: "same-origin",
-    ...(manualRedirect ? { redirect: "manual" as const } : {}),
   });
   if (manualRedirect && [301, 302, 303, 307, 308].includes(response.status)) {
     if (!allowRedirect) {
