@@ -901,7 +901,17 @@ export async function runAcpHarnessAttempt(params: {
         if (options.media?.some((fact) => fact.unresolvedThisTurn)) {
           throw new Error("An inbound image could not be resolved for ACP steering");
         }
-        const loaded = await detectAndLoadAgentHarnessPromptImages({
+        const { abortSignal, withdrawalSignal, imageOrder = [] } = options;
+        const stop = AbortSignal.any(
+          [signal, abortSignal, withdrawalSignal, deadline].filter((s) => s !== undefined),
+        );
+        assertActive();
+        assertCurrent();
+        stop.throwIfAborted();
+        if (!canSteer()) {
+          throw new Error(`${params.label} is not accepting input for this turn`);
+        }
+        const loading = detectAndLoadAgentHarnessPromptImages({
           prompt: "",
           workspaceDir: input.workspaceDir,
           model: input.model,
@@ -921,13 +931,20 @@ export async function runAcpHarnessAttempt(params: {
           media: options.media,
           userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
         });
-        const expected = Math.max(
-          1,
-          options.images?.length ?? 0,
-          options.imageOrder?.length ?? 0,
-          options.media?.filter((fact) => hasPromptImageInput({ media: [fact] })).length ?? 0,
-        );
-        if (loaded.failedMediaCount || loaded.images.length < expected) {
+        const loaded = await racePromiseWithAbortSignal(loading, stop, (s) => s.reason);
+        assertCurrent();
+        const facts = options.media?.filter((fact) => hasPromptImageInput({ media: [fact] })) ?? [];
+        const offloaded = imageOrder.filter((kind) => kind === "offloaded").length;
+        const indexed = loaded.imageFactIndexes.filter((index) => index !== null).length;
+        // Every inline image survived, every "offloaded" entry was loaded from its file,
+        // and every image fact came back as an image.
+        if (
+          loaded.failedMediaCount ||
+          !loaded.images.length ||
+          loaded.images.length !== (options.images?.length ?? 0) + loaded.loadedCount ||
+          loaded.loadedCount < offloaded ||
+          indexed < facts.length
+        ) {
           throw new Error("Could not load all images for ACP steering");
         }
         images = loaded.images;

@@ -3478,7 +3478,11 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
       timeout: 10_000,
     });
     const injection = handle?.messageInjectionV2;
-    const send = (text: string, options: Record<string, unknown> = {}) => {
+    const send = (
+      text: string,
+      options: Record<string, unknown> = {},
+      assertCurrent = () => {},
+    ) => {
       const steered = makeRecorder();
       const onQueueAccepted = vi.fn();
       const onQueueSettled = vi.fn();
@@ -3487,7 +3491,7 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
           text,
           { userTurnTranscriptRecorder: steered, onQueueAccepted, onQueueSettled, ...options },
           {
-            assertCurrent: () => {},
+            assertCurrent,
             prepareCurrent: async () => {},
             compatAssertCurrent: () => {},
           },
@@ -3516,10 +3520,10 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
       reading.resolve();
       return release.promise;
     };
-    return { reading: reading.promise, release: release.resolve, recorder };
+    return { reading: reading.promise, release: release.resolve, fail: release.reject, recorder };
   }
 
-  it("keeps later text behind a loading image steer and sends each message once", async () => {
+  it.each([false, true])("orders image steers (withdrawn=%s)", async (withdrawn) => {
     const file = path.join(testState.workspaceDir, "picture.png");
     const red =
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
@@ -3527,7 +3531,8 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     const sessionId = "session-1";
     const identity = { sessionId, sessionKey: "agent:agent-1:session-1", agentId: "agent-1" };
     await withAdmittedSessionTurnForTest(identity, async (replyOperation) => {
-      const { reading, release, recorder } = holdImage();
+      const { reading, release, fail, recorder } = holdImage();
+      const source = new AbortController();
       const settled = Promise.withResolvers<void>();
       const runtime = Object.assign(makeRuntime(), {
         getCapabilities: async () => ({ controls: [], steer: true }),
@@ -3538,7 +3543,11 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
       streamMock.consume.mockImplementation(async ({ onPromptStarted }) => {
         onPromptStarted();
         const images = [png, { ...png, data: red }];
-        const first = { images, userTurnTranscriptRecorder: recorder };
+        const first = {
+          images,
+          userTurnTranscriptRecorder: recorder,
+          abortSignal: source.signal,
+        };
         expect(queueAgentHarnessMessage(sessionId, file, first)).toBe(true);
         await reading;
         expect(queueAgentHarnessMessage(sessionId, "later")).toBe(true);
@@ -3548,7 +3557,16 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
         expect(queueAgentHarnessMessage(sessionId, "channel", last)).toBe(true);
         await setImmediate();
         expect(runtime.steerTurn).not.toHaveBeenCalled();
-        release(undefined);
+        if (withdrawn) {
+          source.abort();
+          try {
+            await vi.waitFor(() => expect(runtime.steerTurn).toHaveBeenCalledTimes(3));
+          } finally {
+            fail(new Error("late read failure"));
+          }
+        } else {
+          release(undefined);
+        }
         await settled.promise;
         return { sawOutput: true, terminalStatus: "completed" };
       });
@@ -3556,7 +3574,7 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
       expect(result.terminal).toEqual({ kind: "ok" });
       const block = { data: png.data, mediaType: png.mimeType };
       expect(runtime.steerTurn.mock.calls).toMatchObject([
-        [{ text: file, attachments: [block, { ...block, data: red }] }],
+        ...(withdrawn ? [] : [[{ text: file, attachments: [block, { ...block, data: red }] }]]),
         [{ text: "later" }],
         [{ text: "", attachments: [block] }],
         [{ text: "channel", attachments: [{ ...block, data: red }] }],
@@ -3567,10 +3585,86 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
   const missing = { kind: "image" };
   const unresolved = { ...missing, hydrationSuppressed: true, unresolvedThisTurn: true };
 
+  it.each([
+    "withdrawn before",
+    "access lost before",
+    "withdrawn",
+    "access lost",
+    "stopped",
+    "deadline",
+  ])("rejects image steering: %s", async (exit) => {
+    const { capabilities, result, runtime, send, handle } = await startSteeringDuringStartup();
+    const { reading, release, recorder } = holdImage();
+    const read = vi.spyOn(recorder, "resolveMessage");
+    const source = new AbortController();
+    const deadline = new AbortController();
+    if (exit === "deadline") {
+      vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    }
+    const end = Promise.withResolvers<void>();
+    let allowed = true;
+    const sent = send(
+      "look",
+      {
+        images: [png],
+        userTurnTranscriptRecorder: recorder,
+        abortSignal: exit === "withdrawn before" ? source.signal : undefined,
+        withdrawalSignal: exit === "withdrawn" ? source.signal : undefined,
+        deliveryTimeoutMs: exit === "deadline" ? 100 : undefined,
+      },
+      () => assert(allowed, "access lost"),
+    );
+    streamMock.consume.mockImplementation(async ({ onPromptStarted }) => {
+      onPromptStarted();
+      if (exit === "withdrawn before") {
+        source.abort();
+      }
+      await end.promise;
+      return { sawOutput: true, terminalStatus: "completed" };
+    });
+    const before = exit.endsWith("before");
+    capabilities.resolve({ controls: [], steer: true });
+    try {
+      if (!before) {
+        await Promise.race([reading, sent.outcome]);
+        expect(read).toHaveBeenCalledOnce();
+      }
+      if (exit === "withdrawn") {
+        source.abort();
+      } else if (exit === "deadline") {
+        deadline.abort(new DOMException("Delivery deadline", "TimeoutError"));
+      } else if (exit.startsWith("access lost")) {
+        allowed = false;
+        release(undefined);
+      } else if (exit === "stopped") {
+        handle?.abort();
+      }
+      await vi.waitFor(() => expect(sent.onQueueSettled).toHaveBeenCalledOnce());
+      expect(read).toHaveBeenCalledTimes(before ? 0 : 1);
+      expect(await sent.outcome).toMatch(/^rejected:/);
+      expect(sent.onQueueAccepted).not.toHaveBeenCalled();
+      expect(runtime.steerTurn).not.toHaveBeenCalled();
+    } finally {
+      release(undefined);
+      end.resolve();
+      await result;
+    }
+  });
+
   it("rejects incomplete image steers and a turn that closes during loading", async () => {
     const { capabilities, result, runtime, send } = await startSteeringDuringStartup();
     const { reading, release, recorder } = holdImage();
+    const file = { ...missing, path: path.join(testState.workspaceDir, "readable.png") };
+    await fs.writeFile(file.path, Buffer.from(png.data, "base64"));
     const incomplete = [
+      { images: [png], imageOrder: ["inline"], media: [file, missing] },
+      { images: [png], imageOrder: ["offloaded"], media: [missing] },
+      { images: [{ ...png, data: "invalid" }], media: [file] },
+      {
+        images: [png],
+        imageOrder: ["inline"],
+        media: [file, { ...missing, url: "https://example.test/a.png" }],
+      },
       { images: [png], media: [missing, unresolved] },
       { media: [missing] },
       { images: [png], media: [missing, missing] },
