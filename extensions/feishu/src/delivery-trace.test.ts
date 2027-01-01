@@ -601,10 +601,12 @@ describe("feishu delivery trace goldens", () => {
     { preFinal: true, withPartials: true },
     { preFinal: false, withPartials: true },
     { preFinal: false, withPartials: true, silentContinuation: true },
+    { preFinal: false, withPartials: true, silentContinuation: true, completedBlocks: true },
   ])(
     "retains pre-tool prose in CardKit updates and close for %o",
-    async ({ preFinal, withPartials, silentContinuation }) => {
-      const expected = "I will check.\n\nFound the answer.";
+    async ({ preFinal, withPartials, silentContinuation, completedBlocks }) => {
+      const answer = completedBlocks ? "I will check." : "Found the answer.";
+      const expected = `I will check.\n\n${answer}`;
       const events = await runDeliveryTraceScenario({
         scenario: { name: "feishu-pre-tool-text", steps: [{ kind: "final" }] },
         setup: (recorder) => {
@@ -612,8 +614,14 @@ describe("feishu delivery trace goldens", () => {
           const created = createTraceDispatcher(undefined, { log: () => {}, error: () => {} });
           return async () => {
             await created.dispatcherOptions.onReplyStart?.();
-            created.replyOptions.onAssistantMessageStart?.(1);
+            created.replyOptions.onAssistantMessageStart?.(completedBlocks ? undefined : 1);
             created.replyOptions.onPartialReply?.({ text: "I will check." });
+            if (completedBlocks) {
+              await created.delivery.deliver(
+                { text: "I will check." },
+                { kind: "block", assistantMessageIndex: 1, completedReply: true },
+              );
+            }
             if (preFinal) {
               await created.delivery.deliver({ text: "I will check." }, { kind: "final" });
             }
@@ -624,16 +632,22 @@ describe("feishu delivery trace goldens", () => {
               phase: "end",
               status: "completed",
             });
-            created.replyOptions.onAssistantMessageStart?.(2);
+            created.replyOptions.onAssistantMessageStart?.(completedBlocks ? undefined : 2);
             if (withPartials) {
-              created.replyOptions.onPartialReply?.({ text: "Found" });
-              created.replyOptions.onPartialReply?.({ text: "Found the answer." });
+              created.replyOptions.onPartialReply?.({ text: answer.slice(0, 5) });
+              created.replyOptions.onPartialReply?.({ text: answer });
+            }
+            if (completedBlocks) {
+              await created.delivery.deliver(
+                { text: answer },
+                { kind: "block", assistantMessageIndex: 2, completedReply: true },
+              );
             }
             if (silentContinuation) {
-              created.replyOptions.onAssistantMessageStart?.(3);
+              created.replyOptions.onAssistantMessageStart?.(completedBlocks ? undefined : 3);
             }
             await created.delivery.deliver(
-              { text: "Found the answer." },
+              { text: answer },
               { kind: "final", assistantMessageIndex: 2 },
             );
             await created.dispatcherOptions.onIdle?.();
@@ -648,7 +662,7 @@ describe("feishu delivery trace goldens", () => {
             settings: {
               config: {
                 streaming_mode: false,
-                summary: { content: "I will check.  Found the answer." },
+                summary: { content: `I will check.  ${answer}` },
               },
             },
           },
@@ -667,6 +681,61 @@ describe("feishu delivery trace goldens", () => {
       expect(events.filter((event) => event.kind === "im.message.create")).toHaveLength(1);
     },
   );
+
+  it("withdraws a rejected card continuation before a rewrite arrives", async () => {
+    const accepted = "The report is ready.";
+    const rejected = "This continuation was rejected.";
+    const rewrite = "The rewrite is ready.";
+    const rejectedVisible = Promise.withResolvers<void>();
+    const withdrawn = Promise.withResolvers<void>();
+    const rewritten = Promise.withResolvers<void>();
+    const writes = new Map([
+      [`${accepted}\n\n${rejected}`, rejectedVisible],
+      [`${accepted}\n\n${rewrite}`, rewritten],
+    ]);
+    await runDeliveryTraceScenario({
+      scenario: { name: "feishu-rejected-continuation", steps: [{ kind: "final" }] },
+      setup: (recorder) => {
+        setupFeishuTrace(recorder, "final-only");
+        traceState.recordWireCall = (call) => {
+          recorder.recordWireCall(call);
+          for (const content of traceState.cardContents.values()) {
+            writes.get(content.trim())?.resolve();
+          }
+        };
+        const created = createTraceDispatcher(undefined, { log: () => {}, error: () => {} });
+        return async () => {
+          await created.dispatcherOptions.onReplyStart?.();
+          try {
+            created.replyOptions.onPartialReply?.({ text: accepted });
+            await created.delivery.deliver(
+              { text: accepted },
+              { kind: "block", assistantMessageIndex: 0, completedReply: true },
+            );
+            await created.replyOptions.onAssistantMessageStart?.();
+            created.replyOptions.onPartialReply?.({ text: rejected });
+            await rejectedVisible.promise;
+            writes.set(accepted, withdrawn);
+            await created.replyOptions.onPartialReply?.({ text: "", replace: true });
+            await withdrawn.promise;
+            expect([...traceState.cardContents.values()].map((text) => text.trim())).toEqual([
+              accepted,
+            ]);
+            created.replyOptions.onPartialReply?.({ text: rewrite });
+            await rewritten.promise;
+            await created.delivery.deliver(
+              { text: rewrite },
+              { kind: "final", assistantMessageIndex: 1 },
+            );
+          } finally {
+            await created.dispatcherOptions.onIdle?.();
+            created.dispatcherOptions.onCleanup?.();
+          }
+        };
+      },
+    });
+    expect([...traceState.cardContents.values()]).toEqual([`${accepted}\n\n${rewrite}`]);
+  });
 
   it("replaces cumulative finals within the same streaming card", async () => {
     const text = "First paragraph. Second paragraph.";

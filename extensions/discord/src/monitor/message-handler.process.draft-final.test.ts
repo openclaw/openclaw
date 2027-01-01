@@ -546,9 +546,14 @@ describe("processDiscordMessage draft streaming recovery", () => {
     });
   });
 
-  it.each([false, true])(
-    "retires the old block preview only after completed delivery (delivered=%s)",
-    async (delivered) => {
+  it.each([
+    { mode: "block", previewFirst: true, delivered: false },
+    { mode: "block", previewFirst: true, delivered: true },
+    { mode: "partial", previewFirst: true, delivered: true },
+    { mode: "block", previewFirst: false, delivered: true },
+  ] as const)(
+    "keeps live previews after completed delivery ($mode, preview=$previewFirst, delivered=$delivered)",
+    async ({ mode, previewFirst, delivered }, { onTestFinished }) => {
       const { createDiscordDraftStream: createRealDraft } =
         await vi.importActual<typeof import("../draft-stream.js")>("../draft-stream.js");
       const visible = new Map<string, string>();
@@ -611,7 +616,14 @@ describe("processDiscordMessage draft streaming recovery", () => {
         await rest.post(Routes.channelMessages("c1"), { body: { content: reply.text } });
         return { visibleReplySent: true };
       };
-      deliverDiscordReply.mockImplementationOnce(send).mockImplementationOnce(send);
+      const previousSend = deliverDiscordReply.getMockImplementation();
+      deliverDiscordReply.mockImplementation(send);
+      onTestFinished(() => {
+        deliverDiscordReply.mockReset();
+        if (previousSend) {
+          deliverDiscordReply.mockImplementation(previousSend);
+        }
+      });
       let originalId: string | undefined;
       mockDispatch(async (params) => {
         if (!stream) {
@@ -622,11 +634,13 @@ describe("processDiscordMessage draft streaming recovery", () => {
           throw new Error("Expected the Discord dispatch owner");
         }
         expect(params?.replyOptions?.disableBlockStreaming).toBe(true);
-        await params?.replyOptions?.onPartialReply?.({ text: first });
-        await stream.flush();
-        originalId = stream.messageId();
-        expect(originalId).toBeDefined();
-        expect(visible.get(originalId!)).toBe(first);
+        if (previewFirst) {
+          await params?.replyOptions?.onPartialReply?.({ text: first });
+          await stream.flush();
+          originalId = stream.messageId();
+          expect(originalId).toBeDefined();
+          expect(visible.get(originalId!)).toBe(first);
+        }
         await dispatch.dispatcherOptions.deliver(
           { text: first },
           { kind: "block", completedReply: true },
@@ -634,13 +648,16 @@ describe("processDiscordMessage draft streaming recovery", () => {
         await params?.replyOptions?.onAssistantMessageStart?.();
         await params?.replyOptions?.onPartialReply?.({ text: second });
         await stream.flush();
+        expect([...visible.values()].filter((text) => text === second)).toEqual([second]);
         await sendFinal(params, { text: second });
       });
       await runDraft({
         ...createDirectMessageContextOverrides(),
-        discordConfig: { streaming: { mode: "block", block: { enabled: false } } },
+        discordConfig: { streaming: { mode, block: { enabled: false } } },
       });
-      expect(visible.has(originalId!)).toBe(!delivered);
+      if (originalId !== undefined) {
+        expect(visible.has(originalId)).toBe(!delivered);
+      }
       expect([...visible.values()]).toEqual([first, second]);
     },
   );

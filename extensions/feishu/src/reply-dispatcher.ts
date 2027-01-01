@@ -321,7 +321,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   };
 
   const queueStreamingUpdate = (nextText: string, mode: "snapshot" | "delta") => {
-    if (!nextText || (mode === "snapshot" && nextText === lastPartial)) {
+    if ((mode === "delta" && !nextText) || (mode === "snapshot" && nextText === lastPartial)) {
       return;
     }
     if (mode === "delta") {
@@ -986,6 +986,12 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         text:
           payload.isReasoning && resolvedText ? formatReasoningMessage(resolvedText) : resolvedText,
       });
+      if (
+        assistantMessageIndex !== undefined &&
+        !snapshotPrefixLengths.has(assistantMessageIndex)
+      ) {
+        snapshotPrefixLengths.set(assistantMessageIndex, snapshotBaseText.length);
+      }
       const prefixLength =
         assistantMessageIndex === undefined
           ? undefined
@@ -1228,16 +1234,19 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       disableBlockStreaming: !coreBlockStreamingEnabled,
       preserveProgressCallbackStartOrder: previewStreamingEnabled ? true : undefined,
       onPartialReply: previewStreamingEnabled
-        ? (payload: ReplyPayload) => {
-            if (!payload.text) {
+        ? (payload: Parameters<NonNullable<GetReplyOptions["onPartialReply"]>>[0]) => {
+            if (!payload.text && !payload.replace) {
               return false;
             }
-            const cleaned = stripReasoningTagsFromText(payload.text, {
+            const cleaned = stripReasoningTagsFromText(payload.text ?? "", {
               mode: "strict",
               trim: "both",
             });
-            if (!cleaned) {
+            if (!cleaned && !payload.replace) {
               return false;
+            }
+            if (!cleaned && !buildCombinedStreamText(reasoningText, snapshotBaseText).trim()) {
+              return discardStreamingPreview().then(() => false);
             }
             startStreaming();
             queueStreamingUpdate(cleaned, "snapshot");
