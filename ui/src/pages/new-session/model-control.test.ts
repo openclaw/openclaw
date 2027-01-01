@@ -1311,6 +1311,13 @@ describe("Effort edits and the remembered model", () => {
         load();
         await control.metadataRead;
       },
+      reconnect: async (result: object) => {
+        const snapshot: { client: unknown } = state.context.gateway.snapshot;
+        snapshot.client = { request: state.request };
+        state.request.mockResolvedValue(result);
+        load();
+        await control.metadataRead;
+      },
       publish: async (result: object) => {
         const calls = state.request.mock.calls.length;
         state.request.mockResolvedValue(result);
@@ -1366,15 +1373,15 @@ describe("Effort edits and the remembered model", () => {
     ],
     [
       "keeps a picked model that a reconnect no longer lists",
-      rememberedHigh,
+      { thinkingLevel: "high" },
       async (draft) => {
         await draft.open(complete);
         draft.control.selectModel("remembered/a");
-        await draft.publish(partial);
-        draft.load();
+        expect(draft.store.main).toMatchObject(rememberedHigh);
+        await draft.reconnect(partial);
         draft.effort("low");
       },
-      { model: "remembered/a" },
+      rememberedHigh,
     ],
     [
       "settles on Default once the model is confirmed removed",
@@ -1383,8 +1390,65 @@ describe("Effort edits and the remembered model", () => {
         await draft.open(partial);
         draft.effort("low");
         await draft.publish(removed);
+        expect(draft.control.thinkingLevel).toBe("low");
       },
-      { model: "", thinkingLevel: "low" },
+      { model: "", thinkingLevel: "" },
+    ],
+    [
+      "drops a draft level that the confirmed Default no longer offers",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(partial);
+        draft.effort("xhigh");
+        await draft.publish({ models: [row("example", "default", ["low"])] });
+        expect(draft.control.thinkingLevel).toBe("");
+      },
+      { model: "", thinkingLevel: "" },
+    ],
+    [
+      "settles a removed model after a Speed change",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(partial);
+        draft.speed("on");
+        await draft.publish(removed);
+      },
+      { model: "", thinkingLevel: "" },
+    ],
+    [
+      "keeps a Default saved elsewhere when the removal is confirmed",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(partial);
+        draft.effort("low");
+        draft.store.main = { model: "", thinkingLevel: "high" };
+        await draft.publish(removed);
+      },
+      { model: "", thinkingLevel: "high" },
+    ],
+    [
+      "saves Effort on Default once the removal is settled",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(partial);
+        draft.effort("low");
+        await draft.publish(removed);
+        draft.effort("high");
+      },
+      { model: "", thinkingLevel: "high" },
+    ],
+    [
+      "keeps the level of the same model saved with another runtime",
+      { ...rememberedHigh, agentRuntime: "openclaw" },
+      async (draft) => {
+        const agentRuntime = { id: "openclaw", source: "model" };
+        await draft.open({ models: [fallback, { ...remembered, agentRuntime }] });
+        draft.effort("low");
+        expect(draft.store.main).toMatchObject({ agentRuntime: "openclaw", thinkingLevel: "low" });
+        draft.store.main = { ...rememberedHigh, agentRuntime: "codex" };
+        draft.effort("xhigh");
+      },
+      { ...rememberedHigh, agentRuntime: "codex" },
     ],
     [
       "saves Effort on Default after removal and a later partial reply",
@@ -1423,7 +1487,7 @@ describe("Effort edits and the remembered model", () => {
         await draft.publish(complete);
         draft.effort("xhigh");
       },
-      { model: "remembered/a", thinkingLevel: "xhigh" },
+      { model: "a", thinkingLevel: "xhigh" },
     ],
     [
       "saves Effort on the remembered model",

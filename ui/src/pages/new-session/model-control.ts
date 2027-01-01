@@ -31,7 +31,7 @@ import { CatalogTargetDiscovery } from "./catalog-target.ts";
 import { resolveHostedEnvironments, resolveHostEnvironmentChoice } from "./hosted-environments.ts";
 import {
   NewSessionModelSelection,
-  restoreSavedModelRef,
+  reconcilePreference,
   type ModelSelectionChange,
   type NewSessionModelLoadOptions,
   type SavedModelMatch,
@@ -135,13 +135,18 @@ export class NewSessionModelControl extends NewSessionModelSelection {
           if (this.ownsMetadata()) {
             this.assignMetadataCatalog(result);
             this.metadataState.accountSelection = result.accountSelection;
-            if (
-              !this.draftAccount &&
-              this.pendingSelectionGeneration === this.selectionGeneration
-            ) {
-              this.restorePreference();
+            if (!this.draftAccount) {
+              this.repairSavedPreference();
+              const draft = this.selected ? undefined : this.draftSelection(this.agentId);
+              if (this.pendingSelectionGeneration === this.selectionGeneration) {
+                this.restorePreference();
+              } else if (draft && this.canRepairPreference()) {
+                this.restoreModelPreference(
+                  { ...draft, fastMode: this.fastMode },
+                  this.reconcileOptions(),
+                );
+              }
             }
-            this.settleRemovedModel(this.savedPreference);
             this.initialModelPending = false;
             if (!this.draftAccount && result.modelSelectionPolicy?.restricted && this.selected) {
               const selection = reconcileDraftModelSelection({
@@ -410,9 +415,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         !this.draftAccount &&
         this.pendingSelectionGeneration === this.selectionGeneration
       ) {
+        this.repairSavedPreference();
         this.restorePreference();
       }
-      this.settleRemovedModel(this.savedPreference);
       this.restoringPreference = false;
       return;
     }
@@ -539,19 +544,27 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       !policy?.restricted && this.initialModel === this.pendingPreference?.model
         ? this.initialModel
         : undefined;
-    const changed = this.restoreModelPreference(
-      this.pendingPreference,
-      {
-        agent: this.pendingAgent,
-        defaults: this.pendingContext?.sessions.state.result?.defaults,
-        modelSelectionPolicy: policy,
-        catalog: this.catalog,
-        linkedModel,
-      },
-      !linkedModel && this.canRepairPreference(),
-    );
+    const changed = this.restoreModelPreference(this.pendingPreference, {
+      ...this.reconcileOptions(),
+      linkedModel,
+    });
     if (changed) {
       this.notify();
+    }
+  }
+
+  private reconcileOptions() {
+    return {
+      agent: this.pendingAgent,
+      defaults: this.pendingContext?.sessions.state.result?.defaults,
+      modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
+      catalog: this.catalog,
+    };
+  }
+
+  private repairSavedPreference() {
+    if (this.savedPreference && this.canRepairPreference()) {
+      this.savedPreference = this.repairPreference(this.savedPreference, this.reconcileOptions());
     }
   }
 
@@ -568,22 +581,20 @@ export class NewSessionModelControl extends NewSessionModelSelection {
 
   protected matchSavedModel(): SavedModelMatch {
     const { selected, catalog } = this;
+    const agentRuntime = this.agentRuntime ?? "";
     const confirmed =
       this.metadataState.status === "ready" &&
       !this.metadataState.displayOnly &&
       !this.draftAccount &&
       this.canRepairPreference();
     return (saved) => {
-      const model = saved?.model ?? "";
+      if (!saved?.model || !selected) {
+        return (saved?.model ?? "") === selected;
+      }
       return (
-        model === selected ||
-        (confirmed &&
-          reconcileDraftModelSelection({
-            model: restoreSavedModelRef(model, catalog),
-            agentRuntime: saved?.agentRuntime,
-            thinkingLevel: "",
-            catalog,
-          }).model === selected)
+        (saved.agentRuntime ?? "") === agentRuntime &&
+        (saved.model === selected ||
+          (confirmed && reconcilePreference(saved, { catalog }).model === selected))
       );
     };
   }

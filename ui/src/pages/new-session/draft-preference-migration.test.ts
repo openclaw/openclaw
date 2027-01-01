@@ -226,7 +226,13 @@ it.each([
     "openai/cached",
     "high",
   ],
-  ["Default", { thinkingLevel: "high" }, undefined, "low"],
+  ["Default with Fast", { thinkingLevel: "high", fastMode: true }, undefined, "low"],
+  [
+    "the cached model with another runtime",
+    { model: "openai/cached", agentRuntime: "codex", thinkingLevel: "high" },
+    "openai/cached",
+    "high",
+  ],
 ])(
   "applies an Effort edit made before the profile arrives only when it holds the same model: %s",
   async (_name, saved, cached, expected) => {
@@ -264,7 +270,7 @@ it.each([
     expect(control.thinkingLevel).toBe("low");
     release.resolve();
     await prefs.ready(draft);
-    await draft.gateway.persistModelPreference("main", { fastMode: true });
-    expect(prefs.stored()).toMatchObject({ ...saved, thinkingLevel: expected, fastMode: true });
+    await draft.gateway.persistModelPreference("main", {});
+    expect(prefs.stored()).toEqual({ ...saved, thinkingLevel: expected });
   },
 );

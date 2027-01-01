@@ -42,7 +42,7 @@ export type ModelSelectionChange = (
 
 export type SavedModelMatch = (saved: NewSessionPreference | null | undefined) => boolean;
 
-export function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): string {
+function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): string {
   const separator = model.indexOf("/");
   if (separator <= 0) {
     return model;
@@ -61,6 +61,23 @@ export function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]
     return model;
   }
   return buildQualifiedChatModelValue(legacy.id, legacy.provider);
+}
+
+export function reconcilePreference(
+  preference: NewSessionPreference,
+  options: Omit<
+    Parameters<typeof reconcileDraftModelSelection>[0],
+    "model" | "agentRuntime" | "thinkingLevel" | "fastMode"
+  >,
+) {
+  return reconcileDraftModelSelection({
+    model:
+      options.linkedModel ?? restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog),
+    agentRuntime: preference.agentRuntime,
+    thinkingLevel: preference.thinkingLevel ?? "",
+    fastMode: preference.fastMode,
+    ...options,
+  });
 }
 
 export abstract class NewSessionModelSelection {
@@ -149,7 +166,7 @@ export abstract class NewSessionModelSelection {
     this.restoringPreference = false;
     this.thinkingLevel = value;
     this.markExplicitSelection();
-    this.persistSelection(this.agentRuntime, this.matchSavedModel());
+    this.onSelectionChange({ thinkingLevel: value }, this.matchSavedModel());
     this.onDraftSelectionChange?.();
     this.notify();
   };
@@ -290,41 +307,44 @@ export abstract class NewSessionModelSelection {
 
   protected restoreModelPreference(
     preference: NewSessionPreference | null | undefined,
-    options: Omit<
-      Parameters<typeof reconcileDraftModelSelection>[0],
-      "model" | "agentRuntime" | "thinkingLevel" | "fastMode"
-    >,
-    persistRepair: boolean,
+    options: Parameters<typeof reconcilePreference>[1],
   ) {
     if (!preference) {
       return false;
     }
-    const selection = reconcileDraftModelSelection({
-      model:
-        options.linkedModel ??
-        restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog),
-      agentRuntime: preference.agentRuntime,
-      thinkingLevel: preference.thinkingLevel ?? "",
-      fastMode: preference.fastMode,
-      ...options,
-    });
+    const selection = reconcilePreference(preference, options);
     const accessChanged = this.cyberAccessProgram !== preference.cyberAccessProgram;
     this.cyberAccessProgram = preference.cyberAccessProgram;
-    const changed = this.applyModelSelection(selection) || accessChanged;
-    if (selection.repaired && persistRepair) {
-      this.persistSelection(
-        preference.agentRuntime ? (this.agentRuntime ?? "") : undefined,
-        this.matchSavedModel(),
-      );
-    }
-    return changed;
+    return this.applyModelSelection(selection) || accessChanged;
   }
 
-  protected settleRemovedModel(saved: NewSessionPreference | null | undefined) {
-    const match = this.matchSavedModel();
-    if (this.selectionOrigin === "explicit" && !this.selected && saved?.model && match(saved)) {
-      this.persistSelection(this.agentRuntime, match);
+  protected repairPreference(
+    saved: NewSessionPreference,
+    options: Parameters<typeof reconcilePreference>[1],
+  ): NewSessionPreference {
+    const { model, agentRuntime, thinkingLevel, fastMode, repaired } = reconcilePreference(
+      saved,
+      options,
+    );
+    if (!repaired) {
+      return saved;
     }
+    const patch = {
+      model,
+      ...(saved.agentRuntime ? { agentRuntime: agentRuntime ?? "" } : {}),
+      thinkingLevel,
+      fastMode,
+    };
+    this.onSelectionChange(
+      patch,
+      (current) =>
+        (current?.model ?? "") === (saved.model ?? "") &&
+        (current?.agentRuntime ?? "") === (saved.agentRuntime ?? "") &&
+        (Boolean(saved.model && !model) ||
+          ((current?.thinkingLevel ?? "") === (saved.thinkingLevel ?? "") &&
+            current?.fastMode === saved.fastMode)),
+    );
+    return { ...saved, ...patch };
   }
 
   protected selectModelIntent(
@@ -384,18 +404,15 @@ export abstract class NewSessionModelSelection {
     return { target, runtimeChanged };
   }
 
-  protected persistSelection(agentRuntime = this.agentRuntime, ...match: [SavedModelMatch?]) {
-    this.onSelectionChange(
-      {
-        model: this.selected,
-        ...(agentRuntime !== undefined ? { agentRuntime } : {}),
-        thinkingLevel: this.thinkingLevel,
-        fastMode: this.fastMode,
-        ...(this.cyberAccessProgram === undefined
-          ? {}
-          : { cyberAccessProgram: this.cyberAccessProgram }),
-      },
-      ...match,
-    );
+  protected persistSelection(agentRuntime = this.agentRuntime) {
+    this.onSelectionChange({
+      model: this.selected,
+      ...(agentRuntime !== undefined ? { agentRuntime } : {}),
+      thinkingLevel: this.thinkingLevel,
+      fastMode: this.fastMode,
+      ...(this.cyberAccessProgram === undefined
+        ? {}
+        : { cyberAccessProgram: this.cyberAccessProgram }),
+    });
   }
 }
