@@ -14,6 +14,15 @@ export async function agentsTeamCreateCommand(opts: {
   nonInteractive?: boolean;
   json?: boolean;
 }): Promise<void> {
+  for (const [flag, value] of [
+    ["--coordinator", opts.coordinator],
+    ["--prefix", opts.prefix],
+    ["--workspace-root", opts.workspaceRoot],
+  ] as const) {
+    if (value !== undefined && !value.trim()) {
+      throwExpectedCliError(`${flag} must not be blank`);
+    }
+  }
   const result = await runWithLocalStateOwner({
     method: "agents.team.create",
     params: {},
