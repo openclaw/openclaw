@@ -139,11 +139,22 @@ function mirrorTests(file: string, source: string) {
     }
     return origin;
   }
-  const written = new Set<Node>();
+  const writes = new Map<Node, { owner: Node; position: number }[]>();
+  function recordWrite(origin: Node, scope: Scope, node: Node) {
+    const fn = scope.getFunctionParent()?.path;
+    const registration = fn?.parentPath;
+    const setup =
+      registration?.isCallExpression() &&
+      /^(?:beforeEach|beforeAll)$/u.test(text(registration.node.callee));
+    const owner = setup ? registration.scope.getFunctionParent()?.block : fn?.node;
+    const entries = writes.get(origin) ?? [];
+    entries.push({ owner: owner ?? ast.program, position: setup ? -1 : (node.start ?? 0) });
+    writes.set(origin, entries);
+  }
   traverse(ast, {
     AssignmentExpression({ node, scope }) {
       if (node.left.type === "MemberExpression") {
-        written.add(originOf(node.left.object, scope));
+        recordWrite(originOf(node.left.object, scope), scope, node);
       }
     },
     CallExpression({ node, scope }) {
@@ -158,10 +169,42 @@ function mirrorTests(file: string, source: string) {
           callee.property.name,
         )
       ) {
-        written.add(receiver);
+        recordWrite(receiver, scope, node);
       }
     },
   });
+  function usesProfile(value: Node, scope: Scope, seen = new Set<Node>()): boolean {
+    if (seen.has(value)) {
+      return false;
+    }
+    seen.add(value);
+    let found = false;
+    traverseFast(value, (part) => {
+      if (found) {
+        return;
+      }
+      if (part.type === "CallExpression") {
+        const callee = part.callee;
+        const imported =
+          callee.type === "Identifier" ? scope.getBinding(callee.name)?.path.parentPath : undefined;
+        found =
+          parsesProfile(text(callee), part) ||
+          (imported?.isImportDeclaration() === true &&
+            /profile|model-catalog/iu.test(imported.node.source.value));
+      } else if (part.type === "Identifier") {
+        const binding = scope.getBinding(part.name);
+        if (binding?.path.isVariableDeclarator()) {
+          const loop = binding.path.parentPath.parentPath;
+          const input =
+            binding.path.node.init ?? (loop?.isForOfStatement() ? loop.node.right : undefined);
+          if (input) {
+            found = usesProfile(input, binding.path.scope, seen);
+          }
+        }
+      }
+    });
+    return found;
+  }
   function classIds(value: Node) {
     const ids = new Set<string>();
     traverseFast(value, (part) => {
@@ -225,8 +268,15 @@ function mirrorTests(file: string, source: string) {
           const parsed =
             origin.type === "CallExpression" && parsesProfile(text(origin.callee), origin);
           const profileField = /\.(?:spec|metadata|appliesTo)\b/u.test(text(actual));
-          if (written.has(origin) || exposed.has(origin) || (!parsed && !isLiteralData(origin))) {
-            observesResult = true;
+          const supplied = writes
+            .get(origin)
+            ?.some(
+              ({ owner, position }) =>
+                position < (call.start ?? 0) &&
+                Boolean(parentPath.findParent((ancestor) => ancestor.node === owner)),
+            );
+          if (supplied || exposed.has(origin) || (!parsed && !isLiteralData(origin))) {
+            observesResult ||= usesProfile(origin, scope);
           } else if (parsed || profileField) {
             readsYaml = true;
           } else if (matcher?.type === "CallExpression") {

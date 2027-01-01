@@ -300,6 +300,38 @@ it("tracks hook mutations across scopes without exempting unrelated reads", () =
   check(0);
 });
 
+it("only credits data reaching the assertion before teardown", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/lifecycle-model-profile.test.ts";
+  write(
+    file,
+    `const classes = ["openclaw:demo"];
+    afterEach(() => { classes.length = 0; });
+    it("checks a constant", () => expect(classes).toEqual(["openclaw:demo"]));
+    it("writes too late", () => {
+      expect(classes).toEqual(["openclaw:demo"]);
+      classes.push(...resolveModelProfileClasses(input));
+    });
+    it("checks an unrelated result", () => {
+      expect(parseYaml(input).spec).toEqual({});
+      expect(String(1)).toBe("1");
+    });`,
+  );
+  expect(check(1)).toContain("lifecycle-model-profile.test.ts: 3 > 0");
+  write(
+    file,
+    `import { publish } from "./model-catalog.js";
+    it("asserts independently loaded catalog defaults", () => {
+      expect(parseYaml(input).spec).toEqual({});
+      const catalog = publish();
+      for (const row of catalog.rows) {
+        expect(row.defaults).toEqual({});
+      }
+    });`,
+  );
+  check(0);
+});
+
 it("distinguishes frozen class literals from resolver members and aliases", () => {
   const { write, check } = repo();
   const file = "test/scripts/selection-profile.test.ts";
