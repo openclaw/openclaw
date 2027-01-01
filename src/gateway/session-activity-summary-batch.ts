@@ -168,6 +168,13 @@ export function selectActivitySummaryBatch(params: {
         break;
       }
     }
+    if (recovery.pending) {
+      // A byte-limited scan may stop before yielding the row that could resolve this failure.
+      verifiedRawSeq = Math.max(
+        verifiedRawSeq,
+        params.rawSeqAt?.(end - 1) ?? watermark.maxSeq ?? Number.MAX_SAFE_INTEGER,
+      );
+    }
   }
   const firstSeq = page.events[0]?.seq ?? 0;
   const current = recovery

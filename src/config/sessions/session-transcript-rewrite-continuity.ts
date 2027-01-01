@@ -1,10 +1,14 @@
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import { getSqliteDatabaseAdmissionIdentityForPath } from "../../infra/sqlite-database-admission.js";
 import {
   sessionChangeScopeAffectsStoredRows,
   sessionChanges,
 } from "../../sessions/session-row-changes.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import { readPreparedSessionTranscriptChange } from "./session-transcript-authority.js";
+import {
+  readCommittedTranscriptRewrite,
+  readPreparedSessionTranscriptChange,
+} from "./session-transcript-authority.js";
 
 export type TranscriptRewriteHop = {
   previousGeneration: string;
@@ -13,6 +17,7 @@ export type TranscriptRewriteHop = {
 };
 
 type RetainedRewriteHops = {
+  identity: string;
   sessionId: string;
   hops: TranscriptRewriteHop[];
 };
@@ -44,15 +49,16 @@ const retained = resolveGlobalSingleton(Symbol.for("openclaw.transcriptRewriteCo
       hops.delete(change.sessionKey);
       return;
     }
-    const { sessionId, generation, unchangedPrefix } = fact.value;
-    if (!unchangedPrefix || !generation) {
+    const committed = readCommittedTranscriptRewrite(change);
+    if (!committed || typeof committed.identity !== "string") {
       return;
     }
+    const { sessionId, generation, unchangedPrefix, identity } = committed;
     const current = hops.get(change.sessionKey);
     const next =
-      current?.sessionId === sessionId
+      current?.sessionId === sessionId && current.identity === identity
         ? current
-        : { sessionId, hops: [] as TranscriptRewriteHop[] };
+        : { identity, sessionId, hops: [] as TranscriptRewriteHop[] };
     next.hops.push({
       previousGeneration: unchangedPrefix.previousGeneration,
       generation,
@@ -69,14 +75,18 @@ const retained = resolveGlobalSingleton(Symbol.for("openclaw.transcriptRewriteCo
 });
 
 export function readTranscriptRewriteHops(scope: {
+  storePath?: string;
   sessionKey?: string;
   sessionId: string;
 }): readonly TranscriptRewriteHop[] {
-  if (!scope.sessionKey) {
+  if (!scope.sessionKey || !scope.storePath) {
     return [];
   }
   const current = retained.get(scope.sessionKey);
-  return current?.sessionId === scope.sessionId ? current.hops : [];
+  return current?.sessionId === scope.sessionId &&
+    getSqliteDatabaseAdmissionIdentityForPath(scope.storePath)?.key === "file:" + current.identity
+    ? current.hops
+    : [];
 }
 
 export function transcriptRewritePreservesCoveredPrefix(params: {

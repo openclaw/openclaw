@@ -188,43 +188,48 @@ it("resumes a partial recap when an uncovered later row is rewritten", async () 
   expect(source?.covered).toBe(64);
 });
 
-it("restarts a saved recap when a recovery-lookahead reply is rewritten", async () => {
-  await messages(63);
-  await persistSessionTranscriptTurn(scope, {
-    messages: [
-      transcriptMessage("message-63", "message-62", {
-        role: "assistant",
-        stopReason: "error",
-        content: STREAM_ERROR_FALLBACK_TEXT,
-      }),
-      transcriptMessage("message-64", "message-63", {
-        role: "assistant",
-        content: "Booking confirmed.",
-      }),
-    ],
-    touchSessionEntry: false,
-  });
-  await waitForSessionTranscriptProjection(scope);
-  const initial = await readActivitySummarySource({ scope: readScope(), assertCurrent() {} });
-  expect(initial?.covered).toBe(0);
-  expect(initial?.page.scannedMessages).toBe(64);
-  expect(initial?.notes.some((note) => note.includes("failed to reply"))).toBe(false);
-  const previous = savedRecap(64, initial!);
-  expect(previous.verifiedRawSeq).toBeGreaterThan(64);
+it.each([false, true])(
+  "restarts a saved recap when a recovery-lookahead reply is rewritten (initially oversized: %s)",
+  async (oversized) => {
+    await messages(63);
+    await persistSessionTranscriptTurn(scope, {
+      messages: [
+        transcriptMessage("message-63", "message-62", {
+          role: "assistant",
+          stopReason: "error",
+          content: STREAM_ERROR_FALLBACK_TEXT,
+        }),
+        transcriptMessage("message-64", "message-63", {
+          role: "assistant",
+          content: oversized ? "x".repeat(129 * 1024) : "Booking confirmed.",
+        }),
+      ],
+      touchSessionEntry: false,
+    });
+    await waitForSessionTranscriptProjection(scope);
+    const initial = await readActivitySummarySource({ scope: readScope(), assertCurrent() {} });
+    expect(initial?.covered).toBe(0);
+    expect(initial?.page.scannedMessages).toBe(64);
+    if (!oversized) {
+      expect(initial?.notes.some((note) => note.includes("failed to reply"))).toBe(false);
+    }
+    const previous = savedRecap(64, initial!);
+    expect(previous.verifiedRawSeq).toBeGreaterThan(64);
 
-  await rewriteMessage("message-64", (message) => ({
-    ...message,
-    content: "x".repeat(129 * 1024),
-  }));
+    await rewriteMessage("message-64", (message) => ({
+      ...message,
+      content: oversized ? "Booking confirmed." : "x".repeat(129 * 1024),
+    }));
 
-  for (const saved of [previous, { ...previous, verifiedRawSeq: undefined }]) {
-    const { worker, source } = await readBatches(saved);
-    expect(worker?.covered).toBe(0);
-    expect(worker?.previous).toBeUndefined();
-    expect(source?.covered).toBe(0);
-    expect(source?.previous).toBeUndefined();
-  }
-});
+    for (const saved of [previous, { ...previous, verifiedRawSeq: undefined }]) {
+      const { worker, source } = await readBatches(saved);
+      expect(worker?.covered).toBe(0);
+      expect(worker?.previous).toBeUndefined();
+      expect(source?.covered).toBe(0);
+      expect(source?.previous).toBeUndefined();
+    }
+  },
+);
 
 it("keeps rewrite receipts across an unrelated agent-runs notification", async () => {
   await messages(70);
@@ -234,9 +239,12 @@ it("keeps rewrite receipts across an unrelated agent-runs notification", async (
   await messages(1, 70);
   await waitForSessionTranscriptProjection(scope);
   await enrichLatestUserMessage("message-70");
-  expect(readTranscriptRewriteHops(scope).length).toBeGreaterThan(0);
+  expect(readTranscriptRewriteHops(readScope()).length).toBeGreaterThan(0);
+  expect(
+    readTranscriptRewriteHops({ ...readScope(), storePath: readScope().storePath + ".unrelated" }),
+  ).toEqual([]);
   sessionChanges.emit({ all: true, scope: "agent-runs" });
-  expect(readTranscriptRewriteHops(scope).length).toBeGreaterThan(0);
+  expect(readTranscriptRewriteHops(readScope()).length).toBeGreaterThan(0);
 
   const { worker, source } = await readBatches(previous);
   expect(worker?.covered).toBe(64);
