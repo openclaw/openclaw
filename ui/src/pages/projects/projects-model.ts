@@ -77,9 +77,13 @@ async function settleLostProjectWrite(
         message: t("projectsPage.actionErrors.checkoutUnchecked", {
           name: write.project.displayName,
         }),
-        description: t("projectsPage.actionErrors.checkoutUncheckedPath", {
-          path: write.project.repoRoot,
-        }),
+        ...(write.project.repoRoot
+          ? {
+              description: t("projectsPage.actionErrors.checkoutUncheckedPath", {
+                path: write.project.repoRoot,
+              }),
+            }
+          : {}),
       });
     }
     return;

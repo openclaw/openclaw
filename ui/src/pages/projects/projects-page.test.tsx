@@ -138,7 +138,9 @@ function createProjectsPage(
   );
   const element = document.createElement("div");
   const toastHost = document.createElement("openclaw-toast-host");
-  document.body.append(element, toastHost);
+  const shell = document.createElement("div");
+  shell.append(element, toastHost);
+  document.body.append(shell);
   mountSolid(
     () => {
       const { view } = projectCallbackOwner(
