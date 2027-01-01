@@ -6,7 +6,7 @@ const TERMINAL_SESSIONS_KEY = "openclaw.terminal.sessions.v1";
 const TERMINAL_ACTIONS_KEY = "openclaw.terminal.actions.v1";
 const TERMINAL_DETAILS_KEY = "openclaw.terminal.details.v1";
 
-export type TerminalSessionDetails = { id: string; name: string };
+export type TerminalSessionDetails = { id: string; name: string; inputUncertain: boolean };
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
@@ -87,7 +87,11 @@ export function loadTerminalSessionDetails(scope = ""): Map<string, TerminalSess
   const details = new Map<string, TerminalSessionDetails>();
   for (const value of loadPersistedArray(TERMINAL_DETAILS_KEY + scope, true)) {
     if (isRecord(value) && nonEmptyString(value.id) && nonEmptyString(value.name)) {
-      details.set(value.id, { id: value.id, name: value.name });
+      details.set(value.id, {
+        id: value.id,
+        name: value.name,
+        inputUncertain: value.inputUncertain === true,
+      });
     }
   }
   return details;

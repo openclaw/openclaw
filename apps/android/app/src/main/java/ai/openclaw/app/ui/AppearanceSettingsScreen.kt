@@ -1,19 +1,12 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.AppLanguage
 import ai.openclaw.app.AppearanceTextScale
 import ai.openclaw.app.AppearanceThemeFamily
 import ai.openclaw.app.AppearanceThemeMode
 import ai.openclaw.app.MainViewModel
-import ai.openclaw.app.appLanguageRowSubtitle
 import ai.openclaw.app.appearanceAccentPalette
 import ai.openclaw.app.appearanceAccentPreferenceValue
-import ai.openclaw.app.currentAppLanguage
-import ai.openclaw.app.currentSystemLanguageTag
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.setAppLanguage
-import ai.openclaw.app.ui.design.ClawIconBadge
-import ai.openclaw.app.ui.design.ClawListItem
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawSegmentedControl
 import ai.openclaw.app.ui.design.ClawTheme
@@ -30,27 +23,20 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -67,11 +53,8 @@ internal fun AppearanceSettingsScreen(
   val themeMode by viewModel.appearanceThemeMode.collectAsState()
   val themeFamily by viewModel.appearanceThemeFamily.collectAsState()
   val accentArgb by viewModel.appearanceAccentArgb.collectAsState()
-  val context = LocalContext.current
-  var appLanguage by remember { mutableStateOf(currentAppLanguage()) }
-  val systemLanguageTag = currentSystemLanguageTag(context)
 
-  SettingsDetailFrame(subtitle = nativeString("Theme and translated Android text."), route = SettingsRoute.Appearance, onBack = onBack) {
+  SettingsDetailFrame(subtitle = nativeString("Theme and text size."), route = SettingsRoute.Appearance, onBack = onBack) {
     ClawPanel(verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
       Text(text = nativeString("Theme family"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
       AppearanceThemeFamily.entries.chunked(2).forEach { rowFamilies ->
@@ -133,24 +116,6 @@ internal fun AppearanceSettingsScreen(
         maxOptionsPerRow = 3,
         optionLabel = { "${it.percent}%" },
       )
-    }
-    ClawPanel(
-      modifier = Modifier.selectableGroup(),
-      verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-      Text(text = nativeString("App language"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
-      AppLanguage.entries.forEachIndexed { index, language ->
-        if (index > 0) HorizontalDivider(color = ClawTheme.colors.border)
-        AppLanguageRow(
-          language = language,
-          selected = language == appLanguage,
-          systemLanguageTag = systemLanguageTag,
-          onClick = {
-            appLanguage = language
-            setAppLanguage(language)
-          },
-        )
-      }
     }
   }
 }
@@ -244,29 +209,6 @@ private fun AppearanceAccentSwatch(
     }
   }
 }
-
-@Composable
-private fun AppLanguageRow(
-  language: AppLanguage,
-  selected: Boolean,
-  systemLanguageTag: String,
-  onClick: () -> Unit,
-) {
-  ClawListItem(
-    title = appLanguageTitle(language),
-    modifier = Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
-    subtitle = appLanguageRowSubtitle(language = language, systemLanguageTag = systemLanguageTag),
-    leading = { ClawIconBadge(Icons.Default.Language) },
-    trailing =
-      if (selected) {
-        { Box(Modifier.clearAndSetSemantics {}) { SettingsSelectionCheck() } }
-      } else {
-        null
-      },
-  )
-}
-
-private fun appLanguageTitle(language: AppLanguage): String = if (language == AppLanguage.System) nativeString("System") else language.displayName
 
 // Literal lookups keep every mode visible to the phone localization extractor.
 internal fun appearanceThemeSummary(mode: AppearanceThemeMode): String =

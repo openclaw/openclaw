@@ -92,7 +92,6 @@ class ControlUiWebViewTest {
         Box(Modifier.height(height)) {
           ControlUiScreenFrame(
             title = "Desktop",
-            icon = SettingsRoute.Desktop.icon,
             onBack = {},
             compact = height < 240.dp,
           ) {

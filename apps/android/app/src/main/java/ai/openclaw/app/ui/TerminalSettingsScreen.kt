@@ -33,6 +33,7 @@ internal fun TerminalSettingsScreen(
   val controlPage by viewModel.gatewayControlPage.collectAsState()
   val gatewayName by viewModel.serverName.collectAsState()
   val currentBack by rememberUpdatedState(onBack)
+  val fileChooser = rememberTerminalFileChooser()
   var pageHasToolbar by remember { mutableStateOf(false) }
   val toolbar =
     remember {
@@ -40,16 +41,17 @@ internal fun TerminalSettingsScreen(
         gatewayName = { gatewayName.orEmpty() },
         onVisibleChange = { pageHasToolbar = it },
         onBack = { currentBack() },
+        fileChooser = fileChooser,
       )
     }
   val keyboardVisible = WindowInsets.isImeVisible
   SideEffect { toolbar.keyboardVisible = keyboardVisible }
   ControlUiScreenFrame(
     title = nativeString("Terminal"),
-    icon = SettingsRoute.Terminal.icon,
     onBack = onBack,
     modifier = Modifier.imePadding(),
     headerVisible = !pageHasToolbar,
+    fullWidthContent = pageHasToolbar,
   ) {
     val page = controlPage
     if (isConnected && page != null) {

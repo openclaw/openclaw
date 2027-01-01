@@ -504,6 +504,112 @@ it("keeps folder names stable and marks output until the session is visited", as
   panel.remove();
 });
 
+it("reconnects a paused shell and warns once about input that may have arrived", async () => {
+  localStorage.clear();
+  createGhosttyTerminalMock.mockImplementation(async () => {
+    const controller = createTerminalController();
+    controller.setReadOnly.mockImplementation((readOnly: boolean) => {
+      controller.readOnly = readOnly;
+    });
+    return controller;
+  });
+  const attaching = createDeferred();
+  let rejectInput = true;
+  const gateway = eventGateway(async (method) => {
+    if (method === "terminal.input" && rejectInput) {
+      throw new Error("connection lost");
+    }
+    if (method === "terminal.attach") {
+      await attaching.promise;
+    }
+    return method === "terminal.open"
+      ? terminalOpenResult("session-1")
+      : method === "terminal.attach"
+        ? { ...terminalOpenResult("session-1"), buffer: "", seq: 0 }
+        : method === "terminal.list"
+          ? { sessions: [{ ...terminalOpenResult("session-1"), attached: true, createdAtMs: 1 }] }
+          : { ok: true };
+  });
+  const onReconnect = vi.fn();
+  const toolbar = { back: vi.fn(), setVisible: vi.fn(), onHost: () => () => {} };
+  const panel = mountPanel(
+    tagName,
+    { client: gateway.client, available: true, fullscreen: true, toolbar, onReconnect },
+    false,
+  );
+  const type = (text: string) =>
+    createGhosttyTerminalMock.mock.calls[0]![0].onData?.(new TextEncoder().encode(text));
+  await waitForFast(() => expect(panel.querySelector(".tp-toolbar__light")).not.toBeNull());
+  type("deploy");
+  await waitForFast(() =>
+    expect(panel.textContent).toContain("Input may have reached the Gateway."),
+  );
+  panel.gatewayConnected = false;
+  await waitForFast(() => expect(panel.textContent).toContain("Terminal input paused"));
+  panel.querySelector<HTMLButtonElement>(".tp-strip__action")!.click();
+  expect(onReconnect).toHaveBeenCalledOnce();
+  type("dropped while paused");
+
+  rejectInput = false;
+  panel.gatewayConnected = true;
+  await waitForFast(() => expect(gateway.calls("terminal.attach")).toHaveLength(1));
+  type("dropped while reattaching");
+  expect(panel.querySelector(".tp-strip")?.textContent).toBe("Terminal input paused");
+  attaching.resolve();
+  await waitForFast(() => expect(panel.querySelector(".tp-strip")).toBeNull());
+  expect(panel.textContent).toContain("Input may have reached the Gateway.");
+  expect(gateway.calls("terminal.input")).toEqual([{ sessionId: "session-1", data: "deploy" }]);
+  document.documentElement.style.setProperty("--bg", "#0e1015");
+  const query = "\u001b]11;?\u0007";
+  gateway.emit("terminal.data", { sessionId: "session-1", seq: query.length, data: query });
+  await waitForFast(() => expect(gateway.calls("terminal.input")).toHaveLength(2));
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+  expect(panel.querySelector(".tp-toolbar__uncertain")).not.toBeNull();
+  type("status");
+  await waitForFast(() => expect(panel.querySelector(".tp-toolbar__uncertain")).toBeNull());
+
+  gateway.emit("terminal.data", { sessionId: "session-1", seq: 1000, data: "gap" });
+  type("refused while recovering");
+  await waitForFast(() => expect(panel.textContent).toContain("Terminal input is paused."));
+  await waitForFast(() => {
+    type("ready");
+    expect(panel.textContent).not.toContain("Terminal input is paused.");
+  });
+
+  const large = new File(["x"], "recording.mov");
+  Object.defineProperty(large, "size", { value: 64 * 1024 * 1024 });
+  const input = panel.querySelector<HTMLInputElement>(".tp-file-input")!;
+  Object.defineProperty(input, "files", { value: [large] });
+  input.dispatchEvent(new Event("change"));
+  await waitForFast(() =>
+    expect(panel.querySelector(".tp-strip__text")?.textContent).toBe(
+      "Couldn’t upload recording.mov. Choose a file no larger than 16 MiB.",
+    ),
+  );
+  const actions = panel.querySelectorAll<HTMLButtonElement>(".tp-strip__action");
+  expect([...actions].map((action) => action.textContent)).toEqual(["Dismiss"]);
+  actions[0]!.click();
+  await waitForFast(() => expect(panel.querySelector(".tp-strip")).toBeNull());
+
+  rejectInput = true;
+  type("deploy again");
+  await waitForFast(() => expect(panel.querySelector(".tp-toolbar__uncertain")).not.toBeNull());
+  panel.remove();
+  sessionStorage.clear();
+  const reopened = mountPanel(
+    tagName,
+    { client: gateway.client, available: true, fullscreen: true, toolbar, onReconnect },
+    false,
+  );
+  await waitForFast(() =>
+    expect(reopened.textContent).toContain("Input may have reached the Gateway."),
+  );
+  expect(gateway.calls("terminal.open")).toHaveLength(1);
+  reopened.remove();
+});
+
 describe("OpenClawTerminalPanel accessibility", () => {
   beforeEach(() => {
     vi.useFakeTimers();
