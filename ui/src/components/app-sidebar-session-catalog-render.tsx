@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, onSettled, Show } from "solid-js";
+import { createMemo, createProjection, For, onSettled, Show } from "solid-js";
 import type {
   SessionCatalog,
   SessionCatalogHost,
@@ -33,11 +33,15 @@ import { renderSessionTree as SessionTree } from "./app-sidebar-session-row-rend
 import { renderSidebarSessionSectionHeader as SessionSectionHeader } from "./app-sidebar-session-section-header.tsx";
 import { canWriteSidebarGroups } from "./app-sidebar-session-types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
-import { hasProviderBrandIcon } from "./provider-icon-data.ts";
+import { hasProviderBrandIcon, resolveProviderIconName } from "./provider-icon-data.ts";
 import { Icon } from "./solid/icon.tsx";
 import { renderNewSessionLink as NewSessionLink } from "./solid/new-session-link.tsx";
 import { ProviderBrandIcon } from "./solid/provider-icon.tsx";
-import { SessionGlyph, SessionRowBadges } from "./solid/session-presentation.tsx";
+import {
+  renderSessionSourceIcon,
+  SessionGlyph,
+  SessionRowBadges,
+} from "./solid/session-presentation.tsx";
 import { SidebarSessionActions } from "./solid/sidebar-session-actions.tsx";
 export { applySessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
 export {
@@ -75,6 +79,10 @@ function renderCatalogHostGroup(
   readLiveRowsByKey: () => ReadonlyMap<string, SidebarRecentSession>,
   params: SessionCatalogGroupsParams,
 ) {
+  const source = createProjection(() => {
+    const { id, label } = readCatalog();
+    return { label, artwork: id === "beam" ? id : (resolveProviderIconName(id) ?? undefined) };
+  });
   const identity = createMemo(() => ({ catalogId: readCatalog().id, hostId: readHost().hostId }));
   const errorHelp = createMemo(() => {
     const readHostValue = readHost();
@@ -233,7 +241,10 @@ function renderCatalogHostGroup(
               {running() ? <SessionGlyph content={undefined} running={running()} /> : undefined}
             </span>
             <span class="sidebar-recent-session__text">
-              <span class="sidebar-recent-session__title-row"> {marqueeLabel} </span>
+              <span class="sidebar-recent-session__title-row">
+                {renderSessionSourceIcon(params.host.sessionsShowSourceIcons, source)}
+                {marqueeLabel}
+              </span>
               <span class="sidebar-recent-session__details">
                 <span class="sidebar-recent-session__details-endcap">
                   {<SessionRowBadges pullRequest={readSession().pullRequest} />}
@@ -263,9 +274,14 @@ function renderCatalogHostGroup(
             host={params.host}
             session={liveRow()}
             display={{
-              catalogIdentityKey: identityKey(),
+              catalog: source,
+              get catalogIdentityKey() {
+                return identityKey();
+              },
               rowRef,
-              pullRequest: readSession().pullRequest,
+              get pullRequest() {
+                return readSession().pullRequest;
+              },
             }}
           />
         )}

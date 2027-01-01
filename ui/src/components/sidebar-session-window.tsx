@@ -5,6 +5,7 @@ import { createPendingFocus } from "../lib/reactive/pending-focus.ts";
 import { trackSidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import { visibleSessionChildren, type SidebarRecentSession } from "./app-sidebar-session-types.ts";
+import { resolveSidebarSessionRowSubtitle } from "./session-row-subtitle.ts";
 import { SidebarScrollContext } from "./sidebar-context-controller.ts";
 
 type WindowItem = { row: SidebarRecentSession; index: number; top: number; height: number };
@@ -35,8 +36,8 @@ export function createSidebarSessionWindow(
     row: SidebarRecentSession,
   ): { height: number; signature: GeometrySignature } => {
     const preview =
-      host().sessionsShowPreview &&
-      Boolean(row.snapshotSubtitle?.subtitle || row.lastMessagePreview || row.channelPresentation);
+      host().sidebarAgentsMode !== "roster" &&
+      Boolean(resolveSidebarSessionRowSubtitle(host(), row).subtitle);
     const ownHeight = Math.max(preview ? 44 : 32, rowFloor());
     if (!host().isSessionChildrenExpanded(row)) {
       return { height: ownHeight, signature: [preview] };

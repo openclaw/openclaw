@@ -42,6 +42,7 @@ export interface SessionOrganizerDependencies {
   isOrdinaryPinRoot(pin: SidebarRecentSession): boolean;
   sessionsShowCron: boolean;
   sessionsShowPreview: boolean;
+  sessionsShowSourceIcons: boolean;
   sessionsShowSystem: boolean;
   sessionsStatusFilter: SidebarSessionStatusFilter;
   clearSessionSelection(): void;

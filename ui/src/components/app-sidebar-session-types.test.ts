@@ -9,11 +9,13 @@ import {
   loadStoredSidebarSessionSortMode,
   loadStoredSidebarSessionStatusFilter,
   loadStoredSidebarSessionOwnerFilter,
+  loadStoredSidebarSessionsShowSourceIcons,
   loadStoredSidebarSessionsShowPreview,
   setStoredSessionCatalogHidden,
   storeSidebarSessionSortMode,
   storeSidebarSessionStatusFilter,
   storeSidebarSessionOwnerFilter,
+  storeSidebarSessionsShowSourceIcons,
   storeSidebarSessionsShowPreview,
 } from "./app-sidebar-session-types.ts";
 
@@ -101,14 +103,21 @@ describe("sidebar session preferences", () => {
     expect([...loadStoredCollapsedSessionSections()]).toEqual(["work"]);
   });
 
-  it("defaults to hiding previews and round-trips the stored choice", () => {
-    expect(loadStoredSidebarSessionsShowPreview()).toBe(false);
-
-    storeSidebarSessionsShowPreview(false);
-    expect(loadStoredSidebarSessionsShowPreview()).toBe(false);
-
-    storeSidebarSessionsShowPreview(true);
-    expect(loadStoredSidebarSessionsShowPreview()).toBe(true);
+  it.each([
+    ["show-preview", loadStoredSidebarSessionsShowPreview, storeSidebarSessionsShowPreview],
+    [
+      "show-source-icons",
+      loadStoredSidebarSessionsShowSourceIcons,
+      storeSidebarSessionsShowSourceIcons,
+    ],
+  ] as const)("requires explicit opt-in for %s", (key, read, store) => {
+    expect(read()).toBe(false);
+    localStorage.setItem(`openclaw:sidebar:sessions:${key}`, "1");
+    expect(read()).toBe(false);
+    store(true);
+    expect(read()).toBe(true);
+    store(false);
+    expect(read()).toBe(false);
   });
 
   it("round-trips catalog ids and reverses one hide at a time", () => {

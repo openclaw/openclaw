@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { Match, Show, Switch, createMemo } from "solid-js";
+import { Match, Show, Switch, createMemo, createSignal, lazyModule, onSettled } from "solid-js";
 import type {
   SessionParticipant,
   SessionParticipantIdentity,
@@ -8,9 +8,11 @@ import {
   SESSION_ICON_GLYPH_IDS,
   SESSION_ICON_SVG_DATA_URL_PREFIX,
 } from "../../../../packages/gateway-protocol/src/session-agent-status.js";
+import { ignoreOptionalImportFailure } from "../../app/stale-chunk-reload.ts";
 import { resolveToolDisplayIcon } from "../../lib/chat/tool-display-icon.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { SessionCreatedActor, SessionOwnerOption } from "../../lib/session-owner.ts";
+import type { CatalogBackingSessionDisplay } from "../app-sidebar-session-catalogs.ts";
 import {
   childShowsParentWorking,
   summarizeSidebarSessionAttention,
@@ -26,13 +28,13 @@ import {
   resolveSessionRowBadges,
   type SessionRowBadgesParams,
 } from "../session-row-badge-presentation.ts";
-import type { resolveSidebarSessionSubtitle } from "../session-row-subtitle.ts";
+import type { resolveSidebarSessionRowSubtitle } from "../session-row-subtitle.ts";
 import { ChannelAvatar } from "./channel-avatar.tsx";
 import "../tooltip.ts";
 import { Icon, sessionIcon, sessionIconMask } from "./icon.tsx";
 import { SessionOwnerAvatar, SessionOwnerChip } from "./session-owner-chip.tsx";
 
-function SessionAttentionIcon(props: { attention: SidebarSessionAttention; size: number }) {
+export function SessionAttentionIcon(props: { attention: SidebarSessionAttention; size: number }) {
   const parts = createMemo(() => sessionAttentionTooltipParts(props.attention, t));
   const label = () =>
     [parts().status, parts().preview, parts().more].filter(Boolean).join("\n") || undefined;
@@ -82,7 +84,105 @@ function SessionAttentionIcon(props: { attention: SidebarSessionAttention; size:
     </Show>
   );
 }
+
+const artworkChannels = new Set([
+  "clickclack",
+  "discord",
+  "feishu",
+  "googlechat",
+  "imessage",
+  "irc",
+  "line",
+  "matrix",
+  "mattermost",
+  "msteams",
+  "nextcloud-talk",
+  "nostr",
+  "signal",
+  "slack",
+  "sms",
+  "synology-chat",
+  "telegram",
+  "tlon",
+  "twitch",
+  "whatsapp",
+  "zalo",
+  "zalouser",
+]);
+
 const PAIR_TRACE_PATH = "M0 -9.165A10 10 0 1 1 0 9.165A10 10 0 1 1 0 -9.165Z";
+const loadArtwork = lazyModule(() => import("./session-source-icon.tsx"));
+const [artwork, setArtwork] = createSignal<Awaited<ReturnType<typeof loadArtwork>> | null>();
+let requested = false;
+
+function requestArtwork() {
+  if (!requested) {
+    requested = true;
+    void loadArtwork()
+      .then(setArtwork)
+      .catch((error: unknown) => {
+        ignoreOptionalImportFailure(error);
+        setArtwork(null);
+      });
+  }
+}
+
+export function retryFailedSessionSourceArtwork() {
+  const loaded = artwork();
+  if (loaded === null) {
+    requested = false;
+    setArtwork(undefined);
+  } else {
+    loaded?.retryFailedMasks();
+  }
+}
+
+export function sessionSourceLabel(
+  catalog: CatalogBackingSessionDisplay["catalog"] | undefined,
+  channel: SidebarRecentSession["channelPresentation"],
+  openClaw: boolean | undefined,
+) {
+  if (catalog?.artwork) {
+    return catalog.label;
+  }
+  return (
+    channel?.channelLabel ?? (openClaw && !catalog ? t("connection.workspace.header") : undefined)
+  );
+}
+
+export function renderSessionSourceIcon(
+  enabled: boolean,
+  catalog?: CatalogBackingSessionDisplay["catalog"],
+  channel?: SidebarRecentSession["channelPresentation"],
+  openClaw?: boolean,
+) {
+  const linked = () =>
+    channel && t("sessionHovercard.linkedChannel", { channel: channel.channelLabel });
+  const source = enabled && sessionSourceLabel(catalog, channel, openClaw);
+  if (!source) {
+    return channel && <span class="sr-only">{linked()}</span>;
+  }
+  const label = () =>
+    channel && catalog?.artwork ? `${source} · ${linked()}` : (linked() ?? source);
+  const id = catalog?.artwork ? undefined : channel?.channel;
+  const supported = !id || artworkChannels.has(id);
+  const cue = supported && <span>{catalog || channel ? source.charAt(0) : "·"}</span>;
+  if (supported && !requested) {
+    onSettled(requestArtwork);
+  }
+  return (
+    <span
+      class="session-source-icon"
+      title={label()}
+      role="img"
+      aria-label={label()}
+      aria-busy={supported && artwork() === undefined ? "true" : undefined}
+    >
+      {supported ? (artwork()?.renderSourceArtwork(catalog?.artwork, id, cue) ?? cue) : source}
+    </span>
+  );
+}
+
 export function SessionGlyph(props: {
   content: JSX.Element;
   running: boolean;
@@ -265,7 +365,7 @@ export function SessionRowBadges(props: SessionRowBadgesParams) {
   return <>{rendered().node}</>;
 }
 
-export function SidebarSessionSubtitle(props: ReturnType<typeof resolveSidebarSessionSubtitle>) {
+export function SidebarSessionSubtitle(props: ReturnType<typeof resolveSidebarSessionRowSubtitle>) {
   const label = () =>
     props.toolName ? `${t("chat.toolCards.tool")}: ${props.toolName}` : undefined;
   return (
@@ -341,94 +441,6 @@ export function summarizeTeamSessionSlots(
     failed ||= row.status === "failed" || row.status === "timeout";
   }
   return { attention, active, queued, unread, failed };
-}
-
-export type TeamSessionSlotsProps = {
-  rows: readonly SidebarRecentSession[];
-  includeChildren: boolean;
-  childCount: number;
-  groupConflicts?: number;
-  statusOnly?: boolean;
-};
-
-export function TeamSessionSlots(props: TeamSessionSlotsProps) {
-  const summary = createMemo(() => summarizeTeamSessionSlots(props.rows, props.includeChildren));
-  const hasState = createMemo(
-    () =>
-      summary().attention.kind !== "none" ||
-      summary().failed ||
-      Boolean(props.groupConflicts) ||
-      (!props.statusOnly && summary().active > 0),
-  );
-  return (
-    <Show
-      when={(!props.statusOnly && (props.childCount > 0 || summary().unread > 0)) || hasState()}
-    >
-      <span class="sidebar-session-team-state">
-        <Show when={!props.statusOnly && (props.childCount > 0 || summary().unread > 0)}>
-          <span class="sidebar-session-team-state__counts">
-            <Show when={props.childCount > 0}>
-              <span
-                class="sidebar-child-session-toggle__count"
-                role="img"
-                aria-label={t("sessionsView.childSessions") + ": " + props.childCount}
-              >
-                {sessionIcon("gitFork")}
-                {props.childCount}
-              </span>
-            </Show>
-            <Show when={summary().unread > 0}>
-              <span
-                class={
-                  summary().unread === 1 ? "session-unread-dot" : "sidebar-agent-roster__unread"
-                }
-                role="img"
-                aria-label={t("sessionsView.unread")}
-                title={t("sessionsView.unread")}
-              >
-                {summary().unread > 1 ? summary().unread : undefined}
-              </span>
-            </Show>
-          </span>
-        </Show>
-        <Show when={hasState()}>
-          <span class="sidebar-session-team-state__status">
-            <Switch>
-              <Match when={summary().attention.kind !== "none"}>
-                <SessionAttentionIcon attention={summary().attention} size={12} />
-              </Match>
-              <Match when={summary().failed}>
-                <span
-                  class="sidebar-session-team-state__failure"
-                  role="img"
-                  aria-label={t("sessionsView.statusFailed")}
-                >
-                  {sessionIcon("alertTriangle")}
-                </span>
-              </Match>
-              <Match when={props.groupConflicts}>
-                <span
-                  role="img"
-                  aria-label={t("sessionsView.cloudWorkerDescendantConflicts", {
-                    count: String(props.groupConflicts),
-                  })}
-                >
-                  {sessionIcon("globe")}
-                </span>
-              </Match>
-              <Match when={!props.statusOnly && summary().active > 0}>
-                <SessionGlyph
-                  content={undefined}
-                  running={true}
-                  queued={summary().active === summary().queued}
-                />
-              </Match>
-            </Switch>
-          </span>
-        </Show>
-      </span>
-    </Show>
-  );
 }
 
 export function SessionIcon(props: { icon: string; inlineGlyph?: boolean }) {

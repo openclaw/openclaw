@@ -28,6 +28,7 @@ import {
   setSessionsGrouping,
   setSessionsShowCron,
   setSessionsShowPreview,
+  setSessionsShowSourceIcons,
   setSessionsShowSystem,
   setSessionsStatusFilter,
 } from "./session-organizer-menu.runtime.ts";
@@ -38,6 +39,7 @@ import { Icon } from "./solid/icon.tsx";
 import { MenuHeading } from "./solid/menu-heading.tsx";
 import type { MenuEntry, MenuItem } from "./solid/menu.tsx";
 import { Picker } from "./solid/select-picker.tsx";
+import { retryFailedSessionSourceArtwork } from "./solid/session-presentation.tsx";
 import { SettingsSegmented } from "./solid/settings-ui.tsx";
 import {
   SidebarMenuRadioItem,
@@ -340,6 +342,7 @@ export function renderSidebarSessionSortMenuForMenus(
       host.sessionsShowCron ||
       host.sessionsShowSystem ||
       host.sessionsShowPreview ||
+      host.sessionsShowSourceIcons ||
       host.effectiveSessionSortMode() !== DEFAULT_SIDEBAR_SESSION_SORT_MODE ||
       (!rosterMode() &&
         (grouping() !== "category" || host.sessionsEmptyGroupsMode !== "filtering")),
@@ -428,6 +431,7 @@ export function renderSidebarSessionSortMenuForMenus(
                       setSessionsShowCron(host.sessionOrganizer, false);
                       setSessionsShowSystem(host.sessionOrganizer, false);
                       setSessionsShowPreview(host.sessionOrganizer, false);
+                      setSessionsShowSourceIcons(host.sessionOrganizer, false);
                       host.setSessionSortMode(DEFAULT_SIDEBAR_SESSION_SORT_MODE);
                       if (!rosterMode()) {
                         if (grouping() === "project") {
@@ -533,6 +537,17 @@ export function renderSidebarSessionSortMenuForMenus(
               () => t("sessionsView.showSessionPreview"),
               () => host.sessionsShowPreview,
               (show) => setSessionsShowPreview(host.sessionOrganizer, show),
+            )}
+            {switchItem(
+              "sidebar-sessions-source-icons",
+              () => t("sessionsView.showSourceIcons"),
+              () => host.sessionsShowSourceIcons,
+              (show) => {
+                if (show) {
+                  retryFailedSessionSourceArtwork();
+                }
+                setSessionsShowSourceIcons(host.sessionOrganizer, show);
+              },
             )}
           </section>
           <footer class="sidebar-session-menu-footer">

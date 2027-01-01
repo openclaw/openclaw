@@ -12,17 +12,6 @@ type SidebarSessionSubtitle = {
 };
 
 export function resolveSidebarSessionRowSubtitle(
-  host: Parameters<typeof sidebarSessionRowSubtitleParams>[0],
-  session: SidebarRecentSession,
-  display?: CatalogBackingSessionDisplay,
-) {
-  const params = sidebarSessionRowSubtitleParams(host, session, display);
-  return params
-    ? host.sessionProjection.resolveSubtitle(params)
-    : { subtitle: undefined, narration: undefined };
-}
-
-export function sidebarSessionRowSubtitleParams(
   host: {
     readonly sidebarAgentsMode?: "chip" | "roster";
     readonly sessionsShowPreview: boolean;
@@ -33,16 +22,19 @@ export function sidebarSessionRowSubtitleParams(
   session: SidebarRecentSession,
   display?: CatalogBackingSessionDisplay,
 ) {
+  if (session.snapshot && session.snapshotSubtitle) {
+    return session.snapshotSubtitle;
+  }
   const { sessionsShowPreview: showPreview, sidebarLiveActivity, sidebarAgentsMode } = host;
   if (sidebarAgentsMode !== "roster" && !showPreview) {
-    return null;
+    return { subtitle: undefined, narration: undefined };
   }
   const activity = host.narration?.read();
   const toolActivity =
     sidebarAgentsMode !== "roster" && session.hasActiveRun && sidebarLiveActivity
       ? activity?.tools.get(session.key)
       : undefined;
-  return {
+  return host.sessionProjection.resolveSubtitle({
     session,
     hasDisplay: display !== undefined,
     sidebarLiveActivity,
@@ -50,7 +42,7 @@ export function sidebarSessionRowSubtitleParams(
     narrationLine: activity?.lines.get(session.key),
     toolActivity,
     observerDigest: activity?.observerDigests.get(session.key) ?? null,
-  };
+  });
 }
 
 export function resolveSidebarSessionSubtitle(params: {

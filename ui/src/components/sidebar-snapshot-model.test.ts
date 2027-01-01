@@ -43,6 +43,39 @@ it("preserves a pinned session's snooze deadline through the saved sidebar snaps
   expect(restored.pinned).toBe(true);
 });
 
+it("restores source presentation without retaining delivery details or inferring a client", () => {
+  const linked = projectSidebarSession({
+    key: "agent:main:telegram:direct:123",
+    label: "Notes",
+    channel: "telegram",
+  });
+  const dashboard = projectSidebarSession({
+    key: "agent:main:dashboard:desk",
+    createdVia: "operator",
+  });
+  const rows = snapshotSessions([
+    {
+      ...linked,
+      channelPresentation: {
+        ...linked.channelPresentation!,
+        account: "private-account",
+        address: "private-address",
+        conversation: "private-room",
+      },
+    },
+    dashboard,
+    projectSidebarSession({ key: "agent:main:dashboard:unknown" }),
+  ]);
+  expect(JSON.stringify(rows)).not.toContain("private-");
+  const [chat, desk, unknown] = parse({ pinnedSessions: rows })!.pinnedSessions.map(
+    restoreSnapshotSession,
+  );
+  expect(chat!.channelPresentation).toEqual({ channel: "telegram", channelLabel: "Telegram" });
+  expect(desk!.openClawSession).toBe(true);
+  expect(unknown!.openClawSession).toBeUndefined();
+  expect(displayRow(dashboard.key, "Legacy").openClawSession).toBeUndefined();
+});
+
 it("retains pin action geometry without restoring mutation authority", () => {
   const rows = [
     { key: "agent:main:dashboard:root", parentSessionKey: "agent:main:main" },

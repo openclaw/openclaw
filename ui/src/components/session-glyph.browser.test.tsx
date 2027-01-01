@@ -1,19 +1,22 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { flush } from "solid-js";
-import { afterEach, describe, expect, it } from "vitest";
+import { createSignal, flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
+import { waitForSolid } from "../test-helpers/solid-settle.ts";
+import { projectSidebarSession } from "./app-sidebar-session-navigation.test-support.ts";
 import "../test-helpers/load-styles.ts";
 import "../styles/sidebar-rail.css";
 import "../styles/sidebar-agent-roster.css";
-import { projectSidebarSession } from "./app-sidebar-session-navigation.test-support.ts";
+import { TeamSessionSlots } from "./sidebar-agent-roster.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { SessionOwnerChip } from "./solid/session-owner-chip.tsx";
 import {
   SessionGlyph,
-  TeamSessionSlots,
   renderSessionLeadingState,
   renderSessionUnreadBadge,
 } from "./solid/session-presentation.tsx";
+import SessionSourceArtwork, { retryFailedMasks } from "./solid/session-source-icon.tsx";
 
 const hasBrowserLayout = !navigator.userAgent.toLowerCase().includes("jsdom");
 
@@ -188,5 +191,169 @@ describe.skipIf(!hasBrowserLayout)("sidebar glyph geometry", () => {
     const trace = container.querySelector(".session-glyph__trace")!;
     expect(trace.querySelector(".session-glyph__trace-run")).not.toBeNull();
     expect(trace.getAnimations({ subtree: true })).toEqual([]);
+  });
+});
+
+describe("external sidebar artwork lifetime", () => {
+  function mountMark(path: string) {
+    const view = mountSolid(() => <SessionSourceArtwork channelMark={path} fallback="S" />);
+    flush();
+    return {
+      remove: view.unmount,
+      text: () => view.container.textContent,
+      mask: () => view.container.querySelector<HTMLElement>(".session-css-icon")?.style.maskImage,
+    };
+  }
+  function asset() {
+    return new Response(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle cx="4" cy="4" r="4"/></svg>',
+      { headers: { "Content-Type": "image/svg+xml" } },
+    );
+  }
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  it("keeps shared masks live across staggered teardown and evicts only idle URLs", async () => {
+    const first = createDeferred<Response>();
+    const fetches = vi
+      .spyOn(window, "fetch")
+      .mockImplementation(async () => asset())
+      .mockReturnValueOnce(first.promise);
+    const revoke = vi.spyOn(URL, "revokeObjectURL");
+    const a = mountMark("/shared.svg");
+    const b = mountMark(new URL("/shared.svg", location.href).href);
+    expect(a.text()).toBe("S");
+    expect(fetches).toHaveBeenCalledTimes(1);
+    a.remove();
+    await Promise.resolve();
+    expect(fetches.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+    first.resolve(asset());
+    await waitForSolid(() => expect(b.mask()).toContain("blob:"));
+    const ready = b.mask();
+    const other = mountMark("/other.svg");
+    await waitForSolid(() => expect(other.mask()).toContain("blob:"));
+    expect(other.mask()).not.toBe(ready);
+    const idle = other.mask();
+    other.remove();
+    for (let i = 0; i < 17; i++) {
+      const temp = mountMark(`/mark-${i}.svg`);
+      await waitForSolid(() => expect(temp.mask()).toContain("blob:"));
+      temp.remove();
+    }
+    const revoked = revoke.mock.calls.map(([url]) => url);
+    expect(revoked.filter((url) => idle?.includes(url))).toHaveLength(1);
+    expect(revoked.some((url) => ready?.includes(url))).toBe(false);
+    b.remove();
+    const remount = mountMark("/shared.svg");
+    expect(remount.mask()).toBe(ready);
+    expect(fetches).toHaveBeenCalledTimes(19);
+    remount.remove();
+  });
+  it("discards a late decode without revoking its replacement", async () => {
+    const gate = createDeferred();
+    vi.spyOn(window, "fetch").mockImplementation(async () => asset());
+    const decode = vi.spyOn(HTMLImageElement.prototype, "decode").mockReturnValueOnce(gate.promise);
+    const create = vi.spyOn(URL, "createObjectURL");
+    const revoke = vi.spyOn(URL, "revokeObjectURL");
+    const first = mountMark("/late.svg");
+    await waitForSolid(() => expect(decode).toHaveBeenCalledOnce());
+    const stale = String(create.mock.results[0]?.value);
+    first.remove();
+    await Promise.resolve();
+    expect(revoke).toHaveBeenCalledWith(stale);
+    const second = mountMark("/late.svg");
+    await waitForSolid(() => expect(second.mask()).toContain("blob:"));
+    const current = second.mask();
+    gate.resolve();
+    await gate.promise;
+    flush();
+    expect(second.mask()).toBe(current);
+    expect(current).not.toContain(stale);
+    expect(revoke.mock.calls.filter(([url]) => url === stale)).toHaveLength(1);
+    expect(revoke.mock.calls.some(([url]) => current?.includes(url))).toBe(false);
+    second.remove();
+  });
+  it("holds the fallback across remounts after decode failure until explicit retry", async () => {
+    const fetches = vi.spyOn(window, "fetch").mockImplementation(async () => asset());
+    vi.spyOn(HTMLImageElement.prototype, "decode").mockRejectedValueOnce(new Error("invalid SVG"));
+    const revoke = vi.spyOn(URL, "revokeObjectURL");
+    const broken = mountMark("/retry.svg");
+    await waitForSolid(() => expect(revoke).toHaveBeenCalledOnce());
+    expect(broken.text()).toBe("S");
+    expect(fetches.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+    broken.remove();
+    expect(fetches.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    const held = mountMark("/retry.svg");
+    expect(held.text()).toBe("S");
+    expect(fetches).toHaveBeenCalledTimes(1);
+    held.remove();
+    retryFailedMasks();
+    const fresh = mountMark("/retry.svg");
+    await waitForSolid(() => expect(fresh.mask()).toContain("blob:"));
+    expect(fetches).toHaveBeenCalledTimes(2);
+    fresh.remove();
+  });
+  it("protects the oldest ready mask during a keyed replacement at capacity", async () => {
+    const fetches = vi.spyOn(window, "fetch").mockImplementation(async () => asset());
+    const create = vi.spyOn(URL, "createObjectURL");
+    const revoke = vi.spyOn(URL, "revokeObjectURL");
+    const path = (index: number) => `/capacity-${index}.svg`;
+    for (let i = 0; i < 16; i++) {
+      const idle = mountMark(path(i));
+      await waitForSolid(() => expect(idle.mask()).toContain("blob:"));
+      idle.remove();
+      await Promise.resolve();
+    }
+    const oldest = String(create.mock.results[0]?.value);
+    const [mark, setMark] = createSignal(path(16));
+    const view = mountSolid(() => <SessionSourceArtwork channelMark={mark()} fallback="S" />);
+    const cue = () => ({
+      mask: view.container.querySelector<HTMLElement>(".session-css-icon")?.style.maskImage,
+      text: view.container.textContent,
+    });
+    await waitForSolid(() => expect(cue().mask).toContain("blob:"));
+    expect(fetches).toHaveBeenCalledTimes(17);
+    expect(revoke).not.toHaveBeenCalledWith(oldest);
+    const held = createDeferred<Response>();
+    fetches.mockReturnValueOnce(held.promise);
+    setMark(path(0));
+    flush();
+    const immediate = cue();
+    await Promise.resolve();
+    flush();
+    const pending = cue();
+    const probe = new Image();
+    probe.src = oldest;
+    const live = await probe.decode().then(
+      () => probe.naturalWidth > 0,
+      () => false,
+    );
+    held.resolve(new Response(null, { status: 503 }));
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => resolve());
+    });
+    flush();
+    const ready = { mask: expect.stringContaining(oldest), text: "" };
+    expect({
+      immediate,
+      pending,
+      settled: cue(),
+      live,
+      fetches: fetches.mock.calls.length,
+      allocations: create.mock.calls.length,
+      revoked: revoke.mock.calls.some(([url]) => url === oldest),
+    }).toEqual({
+      immediate: ready,
+      pending: ready,
+      settled: ready,
+      live: true,
+      fetches: 17,
+      allocations: 17,
+      revoked: false,
+    });
+    view.unmount();
+    await Promise.resolve();
+    const allocated = new Set(create.mock.results.map((result) => result.value));
+    expect(revoke.mock.calls.filter(([url]) => allocated.has(url))).toHaveLength(1);
   });
 });

@@ -1,4 +1,5 @@
 import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key.js";
+import { formatSessionChannelLabel } from "../lib/session-display.ts";
 import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession, SidebarSessionAttention } from "./app-sidebar-session-types.ts";
 import { isIncognitoInboxEntry, type SidebarInboxEntry } from "./sidebar-attention-entries.ts";
@@ -72,6 +73,7 @@ export function snapshotSessions(
         ...(row.subagentSummary?.unreadHiddenRuns ?? []),
       ]);
       const display = presentation?.(row);
+      const channel = row.channelPresentation?.channel;
       const state = {
         pinnable: row.snapshot ? row.snapshot.pinnable : row.pinnable ? undefined : false,
         childCount: privateChildren
@@ -99,6 +101,8 @@ export function snapshotSessions(
       return {
         key: row.key,
         label: row.label,
+        channel: channel && /^[a-z0-9][a-z0-9._-]*$/u.test(channel) ? channel : undefined,
+        openClawSession: row.openClawSession || undefined,
         agentId: row.agentId,
         subtitle: row.subtitle,
         icon: row.icon,
@@ -161,6 +165,9 @@ export function restoreSnapshotSession(row: SidebarSnapshotSession): SidebarRece
     ...row,
     ...state,
     snapshot: state ?? {},
+    channelPresentation: row.channel
+      ? { channel: row.channel, channelLabel: formatSessionChannelLabel(row.channel) }
+      : undefined,
     renameValue: row.label,
     hasActiveRun: false,
     modelSelectionLocked: true,

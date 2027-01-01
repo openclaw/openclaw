@@ -655,3 +655,31 @@ it("updates a pinned session's resolved avatar without replacing its row", () =>
   expect(dom.text("[data-pinned-avatar]")).toBe("Ada");
   expect(dom.query(".sidebar-recent-session")).toBe(row);
 });
+
+it("keeps pending and settled titles flush for an adopted dashboard row without artwork", () => {
+  const { host, container } = createHost("chip");
+  host.sessionsShowSourceIcons = true;
+  const row = { key: "agent:main:dashboard:adopted", createdVia: "operator" as const };
+  const [current, setCurrent] = createSignal(projectSidebarSession({ ...row, titlePending: true }));
+  const update = mountObservedHost(host, container, (observedHost) => (
+    <SessionTree
+      host={observedHost}
+      session={current()}
+      display={{
+        catalogIdentityKey: "catalog:custom:gateway:adopted",
+        catalog: { label: "Custom", artwork: undefined },
+      }}
+    />
+  ));
+  const placeholder = container.querySelector<HTMLElement>(
+    ".sidebar-recent-session__title-skeleton",
+  )!;
+  expect(placeholder.style.insetInlineStart).toBe("");
+  setCurrent(projectSidebarSession({ ...row, titlePending: false, displayName: "Planning" }));
+  update();
+  expect(placeholder.isConnected).toBe(false);
+  expect(container.querySelector(".session-source-icon")).toBeNull();
+  expect(container.querySelector(".sidebar-recent-session__name")?.textContent).toContain(
+    "Planning",
+  );
+});
