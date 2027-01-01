@@ -143,7 +143,7 @@ function fixture() {
     expect(fs.readFileSync(path.join(baseline, script), "utf8")).toBe(original);
     for (const tree of [baseline, candidate]) {
       expect(fs.existsSync(path.join(tree, ".local", "lane2456", "qualifying-run"))).toBe(false);
-      expect(fs.readdirSync(path.join(tree, "scripts")).sort()).toEqual(["perf", "tsx.mjs"]);
+      expect(fs.readdirSync(path.join(tree, "scripts")).toSorted()).toEqual(["perf", "tsx.mjs"]);
     }
     return result;
   };

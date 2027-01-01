@@ -46,7 +46,7 @@ function cell(value) {
 export function readSchemaCrossingOutcomes(root) {
   const agents = path.join(root, "state", "agents");
   const outcomes = [];
-  for (const agent of fs.readdirSync(agents).sort()) {
+  for (const agent of fs.readdirSync(agents).toSorted()) {
     const file = path.join(agents, agent, "agent", "openclaw-agent.sqlite");
     if (!fs.existsSync(file)) {
       continue;
@@ -399,7 +399,7 @@ async function main() {
       throw error;
     } finally {
       if (cleanup.length) {
-        await Promise.all(cleanup.reverse().map(async (remove) => remove()));
+        await Promise.all(cleanup.toReversed().map(async (remove) => remove()));
         console.log("CLEANED", label);
       }
     }
