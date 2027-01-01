@@ -138,11 +138,7 @@ describe("run-node live Gateway dist fence", () => {
     expect(spawnCalls).toEqual([]);
   });
 
-  it.for([
-    ["qa", "discover"],
-    ["--profile", "ops", "qa", "discover"],
-    ["qa", "discover", "--profile", "ops"],
-  ])("runs %j from source when complete private QA dist is stale", async (args, { tmp }) => {
+  const setupStaleQaDist = async (tmp: string) => {
     await setupStampedProject(tmp, {
       files: {
         "extensions/qa-lab/src/cli.runtime.ts": "export {};\n",
@@ -150,6 +146,36 @@ describe("run-node live Gateway dist fence", () => {
         "dist/plugin-sdk/qa-runtime.js": "export {};\n",
       },
     });
+  };
+
+  it.for([
+    { args: ["qa", "discover"], env: { OPENCLAW_CONTAINER: "qa-target" } },
+    { args: ["--container", "qa-target", "qa", "discover"], env: {} },
+    { args: ["qa", "discover", "--container=qa-target"], env: {} },
+  ])("keeps container discovery on the normal CLI path: %j", async ({ args, env }, { tmp }) => {
+    await setupStaleQaDist(tmp);
+    const fence = refuseFence();
+    const { spawnCalls, spawn, spawnSync } = createCurrentGitSpawnRecorder({ gitHead: "def456\n" });
+    const exitCode = await runNodeCommand(tmp, {
+      args: [...args, "--e2e", "--json"],
+      env,
+      spawn,
+      spawnSync,
+    });
+    expect(exitCode).toBe(1);
+    expect(fence).toHaveBeenCalledOnce();
+    expect(spawnCalls).toEqual([]);
+  });
+
+  it.for([
+    ["qa", "discover"],
+    ["--no-color", "--log-level", "info", "--profile", "ops", "qa", "discover"],
+    ["qa", "discover", "--no-color", "--log-level=info", "--profile", "ops"],
+    ["qa", "--no-color", "discover", "--dev"],
+    ["--profile", "ops", "qa", "discover"],
+    ["qa", "discover", "--profile", "ops"],
+  ])("runs %j from source when complete private QA dist is stale", async (args, { tmp }) => {
+    await setupStaleQaDist(tmp);
     const fence = refuseFence();
     const { spawnCalls, spawn, spawnSync } = createCurrentGitSpawnRecorder({ gitHead: "def456\n" });
     const exitCode = await runNodeCommand(tmp, {

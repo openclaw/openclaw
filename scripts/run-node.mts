@@ -12,11 +12,15 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { isForegroundGatewayRunArgv } from "../gateway-run-argv.mjs";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../gateway-shutdown-budget.mjs";
+import { resolveCliContainerTarget } from "../src/cli/container-target.ts";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../src/cli/profile.ts";
+import { scanCliRootOptions } from "../src/cli/root-option-scan.ts";
+import { takeCliRootOptionValue } from "../src/cli/root-option-value.ts";
 import {
   getCommandArgsWithRootOptions,
   getRootOptionAwareCommandPath,
 } from "../src/infra/cli-root-options.ts";
+import { tryParseLogLevel } from "../src/logging/levels.ts";
 import {
   distArtifactEntryArgs,
   withDistArtifactOwnership,
@@ -1525,7 +1529,7 @@ const applyRunNodeCliProfile = (args: string[], env: NodeJS.ProcessEnv, execPath
   if (parsed.ok && parsed.profile) {
     applyCliProfileEnv({ profile: parsed.profile, env });
   }
-  return parsed.ok ? parsed.argv.slice(2) : null;
+  return parsed.ok ? parsed.argv : null;
 };
 
 const canUseStampedGatewayClientDist = (deps: RunNodeDeps) => {
@@ -1583,6 +1587,35 @@ const resolveQaReportSourceScript = (deps: RunNodeDeps, buildRequirement: BuildR
       : null;
 };
 
+const resolveLocalQaDiscoveryArgs = (deps: RunNodeDeps) => {
+  const argv = deps.profileArgv;
+  if (!argv || deps.env.OPENCLAW_FORCE_BUILD === "1") {
+    return null;
+  }
+  const [primary, secondary] = getRootOptionAwareCommandPath(argv, 2);
+  if (primary !== "qa" || secondary !== "discover" || resolveCliContainerTarget(argv, deps.env)) {
+    return null;
+  }
+  const scanned = scanCliRootOptions(argv, ({ arg, args, index }) => {
+    if (arg === "--no-color") {
+      return { kind: "handled" };
+    }
+    if (arg === "--log-level" || arg.startsWith("--log-level=")) {
+      const { value, consumedNext } = takeCliRootOptionValue(arg, args[index + 1]);
+      return value && tryParseLogLevel(value)
+        ? { kind: "handled", consumedNext }
+        : { kind: "error", error: "Invalid log level" };
+    }
+    return { kind: "pass" };
+  });
+  return scanned.ok
+    ? getCommandArgsWithRootOptions(scanned.argv, {
+        commandPath: ["qa", "discover"],
+        mode: "command-path",
+      })
+    : null;
+};
+
 const runQaReportFromSource = (
   deps: RunNodeDeps,
   script: QaReportScript,
@@ -1601,7 +1634,7 @@ function createRunNodeDeps(params: RunNodeMainParams) {
   const execPath = process.execPath;
   const env = params.env ? { ...params.env } : { ...process.env };
   env.OPENCLAW_DEV_SOURCE_ROOT ??= cwd;
-  const profileArgs = applyRunNodeCliProfile(args, env, execPath);
+  const profileArgv = applyRunNodeCliProfile(args, env, execPath);
   const mutableState: RunNodeMutableState = {
     outputTee: null,
     runNodeProgress: undefined,
@@ -1616,7 +1649,7 @@ function createRunNodeDeps(params: RunNodeMainParams) {
     execPath,
     cwd,
     args,
-    profileArgs,
+    profileArgv,
     env,
     platform: process.platform,
     runRuntimePostBuild: postbuild,
@@ -1696,16 +1729,9 @@ export async function runNodeMain(params: RunNodeMainParams = {}): Promise<RunNo
   try {
     releaseCleanup = await acquireManagedCleanup(deps.cancellation.signal);
     let exitCode: RunNodeExit = 1;
-    if (
-      deps.profileArgs?.[0] === "qa" &&
-      deps.profileArgs[1] === "discover" &&
-      deps.env.OPENCLAW_FORCE_BUILD !== "1"
-    ) {
-      exitCode = await runQaReportFromSource(
-        deps,
-        "qa/discover-native-e2e.mjs",
-        deps.profileArgs.slice(2),
-      );
+    const discoveryArgs = resolveLocalQaDiscoveryArgs(deps);
+    if (discoveryArgs) {
+      exitCode = await runQaReportFromSource(deps, "qa/discover-native-e2e.mjs", discoveryArgs);
       return await finishRun(exitCode);
     }
     if (shouldFastPathExistingDist(deps)) {
