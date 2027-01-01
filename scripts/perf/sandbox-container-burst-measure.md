@@ -70,9 +70,13 @@ Detached conmon/runtime cleanup is excluded. Bun reports command CPU in
 microseconds and peak RSS in bytes.
 The driver writes CPU in milliseconds, separates its own CPU, and records the
 largest child RSS in KiB across the run up to each timed interval's end.
-That peak includes earlier setup, validation and cleanup processes. Each create,
-inspect or start waits separately in the same queue. The per-session times include
-that wait. The per-command times exclude it.
+Treat `nativeCumulativeMaxRssKiB` as an upper bound. Linux can include the
+driver's resident pages at spawn in the child peak. Earlier setup, validation
+and cleanup processes also count. Use a separate memory profile to measure
+Podman itself.
+
+Each create, inspect or start waits separately in the same queue. The
+per-session times include that wait. The per-command times exclude it.
 
 This workload leaves out the agent database, JavaScript allocation, template
 preparation, registry admission, setup commands and full-Gateway contention.
