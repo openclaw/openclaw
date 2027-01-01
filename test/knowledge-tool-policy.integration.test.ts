@@ -1897,11 +1897,15 @@ it("persists observed listing activity through the plugin-harness tool surface",
     clearRuntimeConfigSnapshot();
   });
   const lesson = { excerpt: msgs[1]!.content, text: "Team chose glass.", kind: "decision" };
-  const open = async (runId: string, extra?: Record<string, unknown>) => {
+  const open = async (
+    runId: string,
+    extra?: Record<string, unknown>,
+    prompt = "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+  ) => {
     const { attempt } = await admittedAttempt(runId, {
       ...base,
       sessionKey: "agent:main:scribe",
-      prompt: "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+      prompt,
       toolBindings: { knowledge_scribe: "conversations" },
     });
     const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
@@ -1957,4 +1961,15 @@ it("persists observed listing activity through the plugin-harness tool surface",
     previousCursors: [{ sessionKey: src, through: 1003, recoverBoundary: true }],
   });
   await expect(fin(s3, [])).rejects.toThrow("No complete read");
+
+  const s4 = await open(
+    "codex-scribe-4",
+    undefined,
+    "- Conversations: active only, since 1970-01-01T00:00:01.000Z.\nUse knowledge_plan_conversations.",
+  );
+  expect(await plan(s4)).toMatchObject({ pending: [src], covered: [] });
+  await hist(s4, { offset: 0, limit: 1 });
+  await hist(s4, { offset: 1, limit: 1 });
+  await expect(fin(s4, [])).rejects.toThrow("source settings don't match a supported option");
+  expect(await plan(await open("codex-scribe-5"))).toMatchObject({ pending: [src], covered: [] });
 });

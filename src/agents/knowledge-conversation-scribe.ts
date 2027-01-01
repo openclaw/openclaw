@@ -1135,7 +1135,14 @@ export function createConversationScribeToolBindings(
     knowledge_conversation_required_after: () => getWork()?.requiredAfter(),
     knowledge_plan_conversations: (key: string, updatedAt: number) =>
       getWork()?.isListedAt(key, updatedAt) ?? true,
-    knowledge_finish_conversation: (key: string, through: number, partial?: boolean) =>
-      getWork()?.finishWindow(key, through, partial),
+    knowledge_finish_conversation: (key: string, through: number, partial?: boolean) => {
+      const work = getWork();
+      if (!work) {
+        throw new Error(
+          "This Scribe run's '- Conversations: …' source settings don't match a supported option, so nothing was published. Restore a supported settings line, such as '- Conversations: active only, from any time.', in the Scribe's source settings, then run it again.",
+        );
+      }
+      return work.finishWindow(key, through, partial);
+    },
   };
 }
