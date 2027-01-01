@@ -270,9 +270,11 @@ type MessagesRequestReceipt = Readonly<{
   canonicalProjection: boolean;
 }>;
 
-type SelectedProviderFailure = ApiRejection & {
-  [selectedRequestCredential]?: true;
-  [selectedMessagesRequest]?: MessagesRequestReceipt;
+type SelectedProviderFailure = ApiRejection & { [selectedRequestCredential]?: true };
+
+type LiveMessagesRequest = {
+  receipt: MessagesRequestReceipt;
+  origin: WeakRef<Error>;
 };
 
 export function recordSelectedProviderRequestCredential(headers: Headers): void {
@@ -360,6 +362,7 @@ function readProviderFailure(value: unknown, message: string): SelectedProviderF
 type ProviderFailureState = {
   projections: WeakMap<object, ProviderErrorProjection>;
   credentialSources: WeakMap<SelectedProviderFailure, WeakRef<object>>;
+  messagesRequests?: WeakMap<SelectedProviderFailure, LiveMessagesRequest>;
 };
 
 const providerFailureStateKey = Symbol.for("openclaw.ai.providerFailureState.v1");
@@ -375,19 +378,28 @@ function resolveProviderFailureState(): ProviderFailureState {
   });
 }
 
-function providerFailureReceiptAssociation(
-  selected: SelectedProviderFailure,
-  source: unknown,
-): "original" | "replay" | undefined {
+function isCredentialProjectionFrom(selected: SelectedProviderFailure, source: unknown): boolean {
   if (typeof source !== "object" || source === null) {
-    return undefined;
+    return false;
   }
   const { projections, credentialSources } = resolveProviderFailureState();
-  if (credentialSources.get(selected)?.deref() === source) {
-    return "original";
-  }
   const replayed = projections.get(source);
-  return replayed !== undefined && replayed === projections.get(selected) ? "replay" : undefined;
+  return (
+    credentialSources.get(selected)?.deref() === source ||
+    (replayed !== undefined && replayed === projections.get(selected))
+  );
+}
+
+function readLiveMessagesRequest(
+  source: unknown,
+  failure: SelectedProviderFailure,
+): LiveMessagesRequest | undefined {
+  const receipt = readFailureData(source, selectedMessagesRequest);
+  if (receipt === undefined) {
+    return undefined;
+  }
+  const recorded = resolveProviderFailureState().messagesRequests?.get(failure);
+  return recorded?.receipt === receipt ? recorded : undefined;
 }
 
 export function replayedProviderFailure(error: unknown) {
@@ -440,6 +452,12 @@ export function copyProviderFailure(target: { errorMessage?: string }, source: o
   if (failure) {
     Object.assign(target, { [selectedFailure]: failure });
   }
+  const messages = failure && readLiveMessagesRequest(source, failure);
+  if (messages) {
+    Object.assign(target, { [selectedMessagesRequest]: messages.receipt });
+  } else {
+    Reflect.deleteProperty(target, selectedMessagesRequest);
+  }
 }
 
 export function rememberProviderFailure(
@@ -486,29 +504,23 @@ export function rememberProviderFailure(
   const status = failure.status;
   // Plain-text failures can have a retry delay without a structured field.
   // Tie replay to the whole failure so it preserves those headers too.
-  const replayable: SelectedProviderFailure = Object.freeze({
+  const selected: SelectedProviderFailure = Object.freeze({
     message: target.errorMessage,
     ...(status === undefined ? {} : { status }),
     ...(rejection ? { rejection } : {}),
     ...(credentialSource ? { [selectedRequestCredential]: true as const } : {}),
   });
-  const selected = messagesRequest
-    ? Object.freeze({ ...replayable, [selectedMessagesRequest]: messagesRequest })
-    : replayable;
   Object.assign(target, { [selectedFailure]: selected });
-  const { projections, credentialSources } = resolveProviderFailureState();
-  const replayProjection = Object.freeze({ ...target, [selectedFailure]: replayable });
-  projections.set(selected, replayProjection);
-  if (replayable !== selected) {
-    projections.set(replayable, replayProjection);
+  const state = resolveProviderFailureState();
+  const { projections, credentialSources } = state;
+  projections.set(selected, Object.freeze({ ...target }));
+  if (credentialSource) {
+    credentialSources.set(selected, new WeakRef(credentialSource));
   }
-  const receiptSource = credentialSource ?? (messagesRequest ? messagesSource : undefined);
-  if (receiptSource) {
-    const reference = new WeakRef(receiptSource);
-    credentialSources.set(selected, reference);
-    if (credentialSource && replayable !== selected) {
-      credentialSources.set(replayable, reference);
-    }
+  if (messagesRequest && messagesSource) {
+    const requests = (state.messagesRequests ??= new WeakMap());
+    requests.set(selected, { receipt: messagesRequest, origin: new WeakRef(messagesSource) });
+    Object.assign(target, { [selectedMessagesRequest]: messagesRequest });
   }
   return target;
 }
@@ -549,26 +561,23 @@ export function captureApiRejection(
     }
   }
   if (saved) {
-    const hasCredentialReceipt = providerFailureUsesSelectedCredential(saved);
-    const hasMessagesReceipt = readFailureData(saved, selectedMessagesRequest) !== undefined;
-    if (projection && (hasCredentialReceipt || hasMessagesReceipt)) {
-      const association = providerFailureReceiptAssociation(saved, details);
-      const verifiedCredentialReceipt = hasCredentialReceipt && association === "replay";
-      if (association !== "original" && (hasMessagesReceipt || !verifiedCredentialReceipt)) {
-        const {
-          [selectedRequestCredential]: _credential,
-          [selectedMessagesRequest]: _messages,
-          ...unverified
-        } = saved;
-        return {
-          ...unverified,
-          ...result,
-          ...(verifiedCredentialReceipt && { [selectedRequestCredential]: true }),
-        };
-      }
+    if (
+      projection &&
+      providerFailureUsesSelectedCredential(saved) &&
+      !isCredentialProjectionFrom(saved, details)
+    ) {
+      const { [selectedRequestCredential]: _receipt, ...unverified } = saved;
+      return { ...unverified, ...result };
     }
     // Keep the caller's original text. The status belongs in its own field.
-    return Object.assign({ ...saved, ...result }, { [selectedFailure]: saved });
+    const messages = readLiveMessagesRequest(fields, saved);
+    return Object.assign(
+      { ...saved, ...result },
+      { [selectedFailure]: saved },
+      messages && (!projection || messages.origin.deref() === details)
+        ? { [selectedMessagesRequest]: messages.receipt }
+        : undefined,
+    );
   }
   if (
     !projection &&

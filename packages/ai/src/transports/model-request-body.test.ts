@@ -31,10 +31,8 @@ function readMessagesRequestReceipt(source: unknown): Record<string, unknown> | 
     return undefined;
   }
   const failure = asOptionalRecord(Reflect.get(record, selectedFailure));
-  return asOptionalRecord(
-    Reflect.get(record, selectedMessagesRequest) ??
-      (failure && Reflect.get(failure, selectedMessagesRequest)),
-  );
+  expect(failure && Reflect.get(failure, selectedMessagesRequest)).toBeUndefined();
+  return asOptionalRecord(Reflect.get(record, selectedMessagesRequest));
 }
 
 type Adapter = "managed" | "stock SDK" | "custom SDK";
@@ -484,7 +482,7 @@ it("binds an explicitly supplied Messages projection to the exact SDK error", as
 
 it("retains selected credential evidence for a linked generic replay without transferring Messages evidence", async () => {
   const original = await createSelectedMessagesError("high", true);
-  const projection = projectProviderError(original);
+  const projection = projectProviderError(original, undefined, 250);
   const markedCredential = Symbol.for("openclaw.ai.selectedProviderRequestCredential");
   const originalCapture = captureApiRejection(original.message, original, projection);
   expect(Reflect.get(originalCapture, markedCredential)).toBe(true);
@@ -493,6 +491,14 @@ it("retains selected credential evidence for a linked generic replay without tra
   const replayedCapture = captureApiRejection(linked.message, linked, projection);
   expect(Reflect.get(replayedCapture, markedCredential)).toBe(true);
   expect(readMessagesRequestReceipt(replayedCapture)).toBeUndefined();
+  const linkedAgain = rejectedModelRequestError(replayedCapture.message, replayedCapture);
+  const repeated = projectProviderError(linkedAgain);
+  expect(repeated.retryAfterMs).toBe(250);
+  expect(JSON.stringify(repeated)).toBe(JSON.stringify(projection));
+  const repeatedCapture = captureApiRejection(repeated.errorMessage, repeated);
+  expect(repeatedCapture.status).toBe(422);
+  expect(Reflect.get(repeatedCapture, markedCredential)).toBe(true);
+  expect(readMessagesRequestReceipt(repeatedCapture)).toBeUndefined();
 });
 
 it("keeps Messages dispatch receipts off replayed assistant output", async () => {
@@ -521,6 +527,10 @@ it("keeps Messages dispatch receipts off replayed assistant output", async () =>
   expect(replayCapture.status).toBe(422);
   expect(Reflect.get(replayCapture, markedCredential)).toBe(true);
   expect(readMessagesRequestReceipt(replayCapture)).toBeUndefined();
+  copyProviderFailure(freshCopy, replayOutput);
+  expect(
+    readMessagesRequestReceipt(captureApiRejection(freshCopy.errorMessage, freshCopy)),
+  ).toBeUndefined();
   for (const source of [original, linked]) {
     const explicit = captureApiRejection(source.message, source, replayProjection);
     expect(Reflect.get(explicit, markedCredential)).toBe(true);
