@@ -177,6 +177,13 @@ it("preserves stored Docker config but rejects command overrides before dispatch
   expect(mocks.spawnInputs).toHaveLength(1);
 });
 
+it("preserves an operator-stored rsync shell for Gateway execution", async () => {
+  await writeEntries({ RSYNC_RSH: "/operator/shell" });
+  await runGateway({ command: "echo ok" });
+  expect(mocks.spawnInputs).toHaveLength(1);
+  expect(mocks.spawnInputs[0]?.env?.RSYNC_RSH).toBe("/operator/shell");
+});
+
 it("rejects a requested rsync shell override before Gateway dispatch", async () => {
   await expect(
     runGateway({ command: "echo ok", env: { RSYNC_RSH: "/request/shell" } }),
