@@ -96,6 +96,7 @@ it.each<[string, AgentModelConfig | undefined]>([
 it.each([
   ["a failed connection", "Request timed out.", false, 2],
   ["a refused request", "400 summary refused", false, 1],
+  ["a retired account", "410 The account has been retired.", false, 1],
   ["a cancelled request", "Request timed out.", true, 1],
 ])("sends the summary request again only after %s", async (_name, message, cancel, calls) => {
   const controller = new AbortController();
