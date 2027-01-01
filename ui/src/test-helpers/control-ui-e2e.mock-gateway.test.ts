@@ -585,31 +585,39 @@ it("keeps separate raw and applied revisions after an unchanged preference", asy
   });
 });
 
-it("preserves effective values outside the edited preferences", async ({ gatewayPage }) => {
-  const authored = { ui: { seamColor: "${THEME_COLOR}" } };
-  const config = { ui: { seamColor: "#abcdef" } };
-  const snapshot = { raw: JSON.stringify(authored), config, runtimeConfig: config };
-  const script = createControlUiMockGatewayInitScript({
-    methodResponses: { "config.get": snapshot },
-  });
-  gatewayPage.execute(script);
-  const { request } = gatewayPage.connect();
-  await flushMockTimers();
-  const prefs = { themeMode: "dark" };
-  const saved = await request("edit", "config.patch", { raw: JSON.stringify({ ui: { prefs } }) });
-  expect(saved.config).toEqual({ ui: { ...authored.ui, prefs } });
-  const read = await request("read", "config.get", {});
-  const effective = { ui: { ...config.ui, prefs } };
-  expect(read.sourceConfig).toEqual(saved.config);
-  expect(read.config).toEqual(effective);
-  expect(read.runtimeConfig).toEqual(effective);
-  gatewayPage.execute(script);
-  const reloaded = gatewayPage.connect();
-  await flushMockTimers();
-  const latest = await reloaded.request("reload", "config.get", {});
-  expect(latest.sourceConfig).toEqual(saved.config);
-  expect(latest.config).toEqual(effective);
-});
+it.for(["absent", "null"] as const)(
+  "keeps authored and effective values separate with %s projections",
+  async (shape, { gatewayPage }) => {
+    const authored = { ui: { seamColor: "${THEME_COLOR}" } };
+    const config = { ui: { seamColor: "#abcdef" } };
+    const snapshot = {
+      raw: JSON.stringify(authored),
+      config,
+      runtimeConfig: config,
+      ...(shape === "null" ? { sourceConfig: null, resolved: null } : {}),
+    };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": snapshot },
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const prefs = { themeMode: "dark" };
+    const saved = await request("edit", "config.patch", { raw: JSON.stringify({ ui: { prefs } }) });
+    expect(saved.config).toEqual({ ui: { ...authored.ui, prefs } });
+    const read = await request("read", "config.get", {});
+    const effective = { ui: { ...config.ui, prefs } };
+    expect(read.sourceConfig).toEqual(saved.config);
+    expect(read.config).toEqual(effective);
+    expect(read.runtimeConfig).toEqual(effective);
+    gatewayPage.execute(script);
+    const reloaded = gatewayPage.connect();
+    await flushMockTimers();
+    const latest = await reloaded.request("reload", "config.get", {});
+    expect(latest.sourceConfig).toEqual(saved.config);
+    expect(latest.config).toEqual(effective);
+  },
+);
 
 it.for([
   ["config.set", "{"],
@@ -704,6 +712,11 @@ it.for(["config.set", "config.apply"] as const)(
     const saved = await request("save", "config.patch", { raw: JSON.stringify(config) });
     await request("rejected", method, { baseHash: saved.hash, raw: "{}" });
     expect(frames.find((frame) => frame.id === "rejected")).toMatchObject({ ok: false, error });
+    const declined = { ok: false, error };
+    getGateway(gatewayPage.window).setMethodResponse(method, declined);
+    expect(await request("declined", method, { baseHash: saved.hash, raw: "{}" })).toEqual(
+      declined,
+    );
     expect(await request("read", "config.get", {})).toMatchObject({
       config,
       hash: saved.hash,

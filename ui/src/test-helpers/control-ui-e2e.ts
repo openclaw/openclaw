@@ -1087,6 +1087,10 @@ function installControlUiMockGateway(
     isRecord,
   );
 
+  function fixtureRejected(response: unknown) {
+    return isRecord(response) && (Boolean(response["__mockError"]) || response.ok === false);
+  }
+
   function commitFixtureResponse(
     method: string,
     params: unknown,
@@ -1094,7 +1098,7 @@ function installControlUiMockGateway(
     socket?: MockWebSocket,
     preferenceScope: ControlUiMockPreferenceScope | null = socket?.preferenceScope ?? null,
   ): unknown {
-    if (isRecord(inputResponse) && (inputResponse["__mockError"] || inputResponse.ok === false)) {
+    if (fixtureRejected(inputResponse)) {
       return inputResponse;
     }
     const response = socket
@@ -1316,7 +1320,7 @@ function installControlUiMockGateway(
           ? value.appliedConfigHash
           : revision,
     };
-    if (!hasOwn(value, "sourceConfig") && !hasOwn(value, "resolved")) {
+    if (!isRecord(value.sourceConfig) && !isRecord(value.resolved)) {
       const source = mockConfigSource(snapshot);
       if (isRecord(source) && !preferenceFixtures.sameValue(source, snapshot.config)) {
         snapshot.sourceConfig = source;
@@ -1403,7 +1407,7 @@ function installControlUiMockGateway(
         }
         const configured = responseFixtures.select(method, params);
         const configuredAck = isRecord(configured.value) ? configured.value : {};
-        if (isRecord(configuredAck["__mockError"])) {
+        if (fixtureRejected(configuredAck)) {
           return configuredAck;
         }
         const raw = isRecord(params) ? params.raw : undefined;
