@@ -14,6 +14,7 @@ import {
 } from "../../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
 import { WEBCHAT_PROMPT_REACTIONS_CAPABILITY } from "./client-capabilities.js";
+import { buildConversationIdentity } from "./conversation-identity.js";
 import { resolveGroupSessionKey } from "./group.js";
 import {
   mergeSessionOrigin,
@@ -137,6 +138,24 @@ export function prepareSessionMetaPatch(params: {
   );
   const caps = params.ctx.GatewayClientCaps;
   const { ctx } = params;
+  const confirmedForumEdit =
+    params.keepDeliveryRoute &&
+    sourceChannel === "telegram" &&
+    ctx.ChatType === "group" &&
+    ctx.MessageThreadId != null &&
+    ctx.TopicName;
+  const expectedForum =
+    confirmedForumEdit && ctx.ConversationRouteThreadOwnerId !== undefined
+      ? buildConversationIdentity({
+          channel: sourceChannel,
+          kind: "group",
+          accountId: ctx.AccountId,
+          peerId: ctx.From,
+          deliveryTarget: ctx.From,
+          threadId: ctx.MessageThreadId,
+          metadata: { threadOwnerId: ctx.ConversationRouteThreadOwnerId },
+        })
+      : undefined;
   const titleAddress = {
     channel: sourceChannel,
     accountId: ctx.AccountId,
@@ -179,7 +198,8 @@ export function prepareSessionMetaPatch(params: {
             ]),
           ].toSorted()
         : undefined,
-    group: prepareGroupSessionPatch(params),
+    group: confirmedForumEdit && !expectedForum ? null : prepareGroupSessionPatch(params),
+    expectedForumRef: expectedForum?.conversationRef,
     privateThreadTitle: privateTitle,
     clearAvatar: params.ctx.ConversationAvatar === "",
     origin: params.keepDeliveryRoute

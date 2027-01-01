@@ -7,11 +7,12 @@ import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { sessionDeliveryOrigin } from "../../utils/delivery-context.read.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { importedForumThread } from "./conversation-delivery-store.test-support.js";
 import {
+  updateSessionLastRouteInScope,
   loadSessionEntry,
   recordInboundSessionMeta,
   replaceSessionEntry,
-  updateSessionLastRouteInScope,
 } from "./session-accessor.js";
 import { deliveryThreadTitleRoute } from "./thread-title.js";
 
@@ -67,6 +68,46 @@ it("shows an X root until the first addressed task, without replacing existing n
       );
     }
   }
+});
+
+it("only renames a forum session on the confirmed endpoint and address", async () => {
+  const { sessionKey, route } = importedForumThread("first");
+  const scope = {
+    storePath: path.join(tempDirs.make("forum-owner-"), "sessions.json"),
+    sessionKey,
+  };
+  await updateSessionLastRouteInScope(scope, {
+    ...route,
+    ctx: { ...route.ctx, TopicName: "Initial" },
+  });
+  const before = loadSessionEntry(scope);
+  expect(before?.topicName).toBe("Initial");
+  const rename = (owner: string | null, name: string, threadId = 82) =>
+    recordInboundSessionMeta(
+      {
+        ...scope,
+        createIfMissing: false,
+        ctx: {
+          Provider: "telegram",
+          AccountId: "work",
+          ChatType: "group",
+          MessageThreadId: threadId,
+          From: `telegram:group:-1007:topic:${threadId}`,
+          TopicName: name,
+          ConversationRouteThreadOwnerId: owner,
+        },
+      },
+      { keepDeliveryRoute: true },
+    );
+  await rename("second", "Wrong endpoint");
+  await rename(null, "Wrong default");
+  await rename("first", "Wrong topic", 83);
+  expect(loadSessionEntry(scope)).toEqual(before);
+  await rename("first", "Confirmed");
+  expect(loadSessionEntry(scope)).toMatchObject({
+    topicName: "Confirmed",
+    delivery: before?.delivery,
+  });
 });
 
 it("matches the private topic peer after a reply uses a topic-qualified address", async () => {

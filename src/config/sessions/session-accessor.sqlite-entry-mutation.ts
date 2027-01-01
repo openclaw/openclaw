@@ -99,7 +99,12 @@ export function writeSessionEntryPatchInDatabase(
       conversation,
     );
   }
-  if (!params.next) {
+  // A topic edit confirms a remote address, not the session that currently owns it.
+  if (
+    !params.next ||
+    (params.expectedForumRef &&
+      fresh[0]?.window?.row?.primary_conversation_id !== params.expectedForumRef)
+  ) {
     return { applied: false, entry: structuredClone(params.writeBase) };
   }
   const previous = new Map(fresh.map((row) => [row.sessionKey, row.entry]));

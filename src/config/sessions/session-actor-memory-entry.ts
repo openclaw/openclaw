@@ -287,6 +287,12 @@ export function executeSessionActorMemoryEntryCommand(
         preserveActivity: command.input.preserveActivity,
         replaceEntry: command.input.replaceEntry,
       });
+      if (
+        writeIntent.expectedForumRef &&
+        state.primaryConversationRef !== writeIntent.expectedForumRef
+      ) {
+        return state.hot.entry;
+      }
       if (next) {
         context.entryPatchThreadOwnerId = writeIntent.threadOwnerId;
       }

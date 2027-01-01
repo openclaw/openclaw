@@ -70,7 +70,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
   if (reply && replyCreated?.name && !historicalImplicit) {
     const creator = reply.from?.id;
     if (!current?.name || (current.creatorUserId === undefined && creator !== undefined)) {
-      await recordCreation(replyCreated, creator, msg.chat.type === "private");
+      await recordCreation(replyCreated, creator, true);
       topic = undefined;
     }
   }

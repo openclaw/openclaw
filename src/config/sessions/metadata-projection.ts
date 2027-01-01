@@ -52,6 +52,7 @@ type SessionMetaSource = Pick<
 >;
 
 export type PreparedSessionMetaPatch = {
+  expectedForumRef?: string;
   clientCapabilities?: string[];
   group: {
     resolution: GroupKeyResolution;

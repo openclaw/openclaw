@@ -160,6 +160,7 @@ export type SessionEntryPatchOperation =
   | { kind: "compound"; operations: readonly SessionEntryPatchStep[] };
 
 export type SessionEntryPatchWriteIntent = {
+  expectedForumRef?: string;
   threadOwnerId?: string | null;
   invalidateArchiveUndo?: true;
   shellCallMutation?: true;
@@ -236,6 +237,13 @@ export function projectSessionEntryPatch(
     // remote namespace changes. Relink without authorizing inbound routing.
     if (params.writeIntent && operation.kind === "last-route") {
       params.writeIntent.threadOwnerId = operation.threadOwnerId;
+    }
+    if (
+      params.writeIntent &&
+      operation.kind === "inbound-metadata" &&
+      operation.metadata.expectedForumRef
+    ) {
+      params.writeIntent.expectedForumRef = operation.metadata.expectedForumRef;
     }
     if (params.writeIntent && operation.kind === "shell-call") {
       params.writeIntent.shellCallMutation = true;
