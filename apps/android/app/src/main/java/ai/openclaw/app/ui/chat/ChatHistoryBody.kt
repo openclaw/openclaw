@@ -289,7 +289,9 @@ internal fun ChatMessageList(
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
     transcript = { dockGap ->
-      CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation) {
+      val readers = remember(fullMessageOwner, readerScroll.navigation) { ChatReaders(onRead = readerScroll.navigation::pause) }
+      CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation, LocalChatReaders provides readers) {
+        readers.Sheet()
         ChatMessageDisclosure(
           messages = messages,
           owner = fullMessageOwner,
