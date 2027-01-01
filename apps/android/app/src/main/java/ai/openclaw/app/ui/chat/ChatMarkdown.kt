@@ -151,14 +151,14 @@ fun ChatMarkdown(
       baseCallout = bodyStyle,
     )
 
-  val rendering = MarkdownRendering(textColor, inlineStyles, isStreaming, progressBars, if (LocalChatCodeReaderHandoff.current != null) "" else null)
+  val rendering = MarkdownRendering(textColor, inlineStyles, isStreaming, progressBars)
   Column {
     for ((index, block) in blocks.withIndex()) {
       if (index > 0) Spacer(Modifier.height(16.dp))
       when (block) {
         is ChatMarkdownSourceBlock.Markdown -> {
           val documentBlocks = remember(block.source) { parseChatMarkdownBlocks(block.source) }
-          rendering.at(index).RenderMarkdownBlocks(documentBlocks)
+          rendering.RenderMarkdownBlocks(documentBlocks)
         }
 
         is ChatMarkdownSourceBlock.Math -> {
@@ -178,12 +178,9 @@ private data class MarkdownRendering(
   val inlineStyles: InlineStyles,
   val isStreaming: Boolean,
   val progressBars: Boolean,
-  val fencePath: String?,
   val inDisclosure: Boolean = false,
   val inList: Boolean = false,
-) {
-  fun at(index: Int): MarkdownRendering = if (fencePath == null) this else copy(fencePath = "$fencePath/$index")
-}
+)
 
 @Composable
 private fun MarkdownRendering.RenderMarkdownBlocks(
@@ -194,7 +191,7 @@ private fun MarkdownRendering.RenderMarkdownBlocks(
     if (index > 0) Spacer(Modifier.height(gap ?: gapBetween(blocks[index - 1], block)))
     when (block) {
       is ChatMarkdownRenderBlock.CommonMark -> {
-        at(index).RenderCommonMarkBlock(block.node)
+        RenderCommonMarkBlock(block.node)
       }
 
       is ChatMarkdownRenderBlock.LiteralHtml -> {
@@ -202,7 +199,7 @@ private fun MarkdownRendering.RenderMarkdownBlocks(
       }
 
       is ChatMarkdownRenderBlock.Disclosure -> {
-        at(index).RenderMarkdownDisclosure(block)
+        RenderMarkdownDisclosure(block)
       }
     }
   }
@@ -262,7 +259,6 @@ private fun MarkdownRendering.RenderCommonMarkBlock(current: Node) {
           // Streaming fences remain plain until closed. Finalized messages may validly
           // end at EOF without a closing fence under CommonMark.
           isComplete = !isStreaming || current.closingFenceLength != null,
-          readerState = { rememberFenceScroll(fencePath, current.literal.orEmpty(), current.info, isStreaming) },
         )
       }
     }
@@ -441,7 +437,7 @@ private fun MarkdownRendering.RenderList(list: Node) {
   // Nested lists already sit inside their parent's content column.
   Column(verticalArrangement = Arrangement.spacedBy(if ((list as ListBlock).isTight) 0.dp else 12.dp)) {
     items.forEachIndexed { index, item ->
-      at(index).copy(inList = true).RenderListItem(item, markers[index], markerStyle, markerWidth)
+      copy(inList = true).RenderListItem(item, markers[index], markerStyle, markerWidth)
     }
   }
 }

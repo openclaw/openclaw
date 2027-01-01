@@ -17,6 +17,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** The one reading sheet open over a conversation. */
 internal class ChatReaders(
+  /** Adds quoted text to the draft of this conversation. Null where there is no draft. */
+  val quote: ((String) -> Unit)? = null,
   /** Keeps the conversation where it is while something from it is read. */
   private val onRead: () -> Unit = {},
 ) {

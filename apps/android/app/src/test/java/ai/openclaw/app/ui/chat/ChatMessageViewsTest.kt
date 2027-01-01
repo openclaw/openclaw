@@ -1135,7 +1135,6 @@ class ChatMessageViewsTest {
   @Test
   @Config(shadows = [HiddenMagnifier::class])
   fun holdingCodeOrALinkCopiesItWithoutOpeningTheMessageMenu() {
-    val pagedCode = (1..300).joinToString("\n") { "step $it" }
     val opened = mutableListOf<String>()
     val uriHandler =
       object : UriHandler {
@@ -1149,7 +1148,7 @@ class ChatMessageViewsTest {
         ClawDesignTheme {
           ChatMessageActionHost(text = "An answer", onReply = {}) {
             ChatMarkdown(
-              "[Release guide](https://example.com/guide)${streamed.value}\n\nRun this:\n\n```\nrestic backup photos\n```\n\nOr page through:\n\n```\n$pagedCode\n```",
+              "[Release guide](https://example.com/guide)${streamed.value}\n\nRun this:\n\n```\nrestic backup photos\n```",
               textColor = ClawTheme.colors.text,
             )
           }
@@ -1176,10 +1175,6 @@ class ChatMessageViewsTest {
     composeRule.onNodeWithText("restic backup photos", useUnmergedTree = true).performTouchInput { longClick(centerLeft + Offset(4f, 0f)) }
     composeRule.onNodeWithText("Select text").assertDoesNotExist()
     assertEquals("restic", copySelection())
-
-    composeRule.onNode(hasText("step 1\nstep 2", substring = true), useUnmergedTree = true).performTouchInput { longClick(topLeft + Offset(4f, 4f)) }
-    composeRule.onNodeWithText("Select text").assertDoesNotExist()
-    assertEquals("step", copySelection())
 
     composeRule.onNodeWithText("Run this:", useUnmergedTree = true).performTouchInput { longClick() }
     composeRule.onNodeWithText("Select text").assertExists()
