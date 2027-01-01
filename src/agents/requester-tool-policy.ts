@@ -105,6 +105,7 @@ export function isOwnerWebChatTurn(
 
 type RequesterToolPolicyParams = {
   runId?: string;
+  skipOwnRoom?: boolean;
   requesterOrigin?: RequesterOrigin;
   toolPolicyCeilingOrigin?: RequesterOrigin;
   conversationId?: string | null;
@@ -475,7 +476,8 @@ function readRoomKey(params: RequesterToolPolicyParams): string | undefined {
   }
   const entry = readPolicySessionEntry(params, params.sessionKey);
   const parentKey = resolveSessionLimitSource(entry).sessionKey;
-  return [parentKey, params.sessionKey].find((key) => resolveSessionKeyConversationScope(key));
+  const ownKey = params.skipOwnRoom ? undefined : params.sessionKey;
+  return [parentKey, ownKey].find((key) => resolveSessionKeyConversationScope(key));
 }
 
 /**
