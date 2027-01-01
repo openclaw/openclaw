@@ -4,6 +4,7 @@ import type { Browser, Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getPlaywrightCore } from "../playwright-core.runtime.js";
 import { dismissPanelPasskey, watchPanelPasskeys } from "../pw-panel-passkeys.js";
+import { readJpegDimensions } from "./jpeg-dimensions.js";
 import { attachBrowserScreencastViewer, stopBrowserScreencasts } from "./session.js";
 import { parseScreencastFrame, screencastParams, ScreencastViewer } from "./test-support.js";
 
@@ -119,6 +120,46 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SCREENCAST_E2E === "1")(
       await page.close();
       await expect.poll(() => viewer.close.mock.calls).toContainEqual([4004, "target_closed"]);
       console.log("Chromium screencast: page close -> 4004 target_closed");
+    });
+
+    it("sends a 2x settled JPEG to a HiDPI viewer without changing page CSS layout or DPR", async () => {
+      const hidpiPage = await browser.newPage({ viewport: { width: 629, height: 971 } });
+      const previousPage = state.page;
+      state.page = hidpiPage;
+      try {
+        await hidpiPage.setContent(
+          "<style>body{margin:0;height:3000px;font:14px sans-serif}</style><h1>HiDPI settled check</h1>",
+        );
+        const viewer = new ScreencastViewer();
+        attachBrowserScreencastViewer(
+          screencastParams({ targetId: "hidpi-target", maxWidth: 1258, maxHeight: 1942 }),
+          viewer as unknown as WebSocket,
+        );
+        await expect
+          .poll(
+            () => {
+              const latest = viewer.frames().at(-1);
+              return latest ? readJpegDimensions(parseScreencastFrame(latest).jpeg) : undefined;
+            },
+            { timeout: 5_000 },
+          )
+          .toEqual({ width: 1258, height: 1942 });
+        const settled = parseScreencastFrame(
+          expectDefined(viewer.frames().at(-1), "settled frame"),
+        );
+        expect(settled.header.cssWidth).toBe(629);
+        expect(settled.header.cssHeight).toBe(971);
+        const metrics = await hidpiPage.evaluate(() => [
+          window.innerWidth,
+          window.innerHeight,
+          window.devicePixelRatio,
+        ]);
+        expect(metrics).toEqual([629, 971, 1]);
+      } finally {
+        await stopBrowserScreencasts();
+        state.page = previousPage;
+        await hidpiPage.close();
+      }
     });
   },
 );

@@ -12,6 +12,20 @@ vi.mock("../pw-ai-module.js", () => ({
 }));
 
 const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+function sizedJpeg(width: number, height: number): Buffer {
+  const buf = Buffer.alloc(17);
+  buf[0] = 0xff;
+  buf[1] = 0xd8;
+  buf[2] = 0xff;
+  buf[3] = 0xc0;
+  buf.writeUInt16BE(11, 4);
+  buf[6] = 8;
+  buf.writeUInt16BE(height, 7);
+  buf.writeUInt16BE(width, 9);
+  buf[15] = 0xff;
+  buf[16] = 0xd9;
+  return buf;
+}
 const nextUrl = "https://example.test/next";
 const expectedFrame = (url = "https://example.test/") => ({
   header: { url, cssWidth: 800, cssHeight: 600, scrollX: 12, scrollY: 34, ts: 123 },
@@ -79,8 +93,8 @@ class FakePage extends EventEmitter {
     this.emit("framenavigated", this);
   }
 
-  paint(sessionId = 1): void {
-    this.capture?.paint(sessionId);
+  paint(sessionId = 1, data?: Buffer): void {
+    this.capture?.paint(sessionId, data);
   }
 }
 
@@ -367,5 +381,117 @@ describe("browser screencast sessions", () => {
       { type: "ready", targetId: "target-1", url: "https://example.test/", title: "Example" },
       { type: "meta", url: nextUrl, title: "Next", navigated: true },
     ]);
+  });
+
+  it("sends one high-DPI settled still to HiDPI viewers without sending extra traffic at 1x or idle", async () => {
+    const jpeg1x = sizedJpeg(800, 600);
+    const jpeg2x = sizedJpeg(1600, 1200);
+    const hidpi = await attach(
+      screencastParams({ checkNavigationAllowed: check, maxWidth: 1600, maxHeight: 1200 }),
+    );
+    const lowdpi = await attach(
+      screencastParams({ checkNavigationAllowed: check, maxWidth: 800, maxHeight: 600 }),
+    );
+    page.cdp.send.mockImplementation(async (method: string) =>
+      method === "Page.captureScreenshot" ? { data: jpeg2x.toString("base64") } : {},
+    );
+
+    page.paint(1, jpeg1x);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(hidpi.frames()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+
+    const captureCalls = page.cdp.send.mock.calls.filter(
+      ([method]) => method === "Page.captureScreenshot",
+    );
+    expect(captureCalls).toEqual([
+      [
+        "Page.captureScreenshot",
+        {
+          format: "jpeg",
+          quality: 85,
+          fromSurface: true,
+          clip: { x: 12, y: 34, width: 800, height: 600, scale: 2 },
+        },
+      ],
+    ]);
+    expect(hidpi.frames()).toHaveLength(2);
+    expect(parseScreencastFrame(hidpi.frames()[1]!)).toEqual({
+      header: {
+        url: "https://example.test/",
+        cssWidth: 800,
+        cssHeight: 600,
+        scrollX: 12,
+        scrollY: 34,
+        ts: 123,
+      },
+      jpeg: jpeg2x,
+    });
+    expect(lowdpi.frames()).toHaveLength(1);
+
+    page.paint(2, jpeg1x);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(hidpi.frames()).toHaveLength(2);
+
+    const realUpdate = sizedJpeg(800, 600);
+    realUpdate[6] = 9;
+    page.paint(3, realUpdate);
+    expect(hidpi.frames()).toHaveLength(3);
+    expect(parseScreencastFrame(hidpi.frames()[2]!).jpeg).toEqual(realUpdate);
+  });
+
+  it("skips settled still capture for 1x viewers or already-dense frames", async () => {
+    const jpeg1x = sizedJpeg(800, 600);
+    const jpeg2x = sizedJpeg(1600, 1200);
+    const viewer1x = await attach(
+      screencastParams({ checkNavigationAllowed: check, maxWidth: 800, maxHeight: 600 }),
+    );
+    page.paint(1, jpeg1x);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(
+      page.cdp.send.mock.calls.filter(([method]) => method === "Page.captureScreenshot"),
+    ).toHaveLength(0);
+    viewer1x.close();
+    await flush();
+
+    await attach(
+      screencastParams({ checkNavigationAllowed: check, maxWidth: 1600, maxHeight: 1200 }),
+    );
+    page.paint(2, jpeg2x);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(
+      page.cdp.send.mock.calls.filter(([method]) => method === "Page.captureScreenshot"),
+    ).toHaveLength(0);
+  });
+
+  it("drops a late settled still if a newer frame or navigation overtakes it and recovers on error", async () => {
+    const jpeg1x = sizedJpeg(800, 600);
+    const jpeg2x = sizedJpeg(1600, 1200);
+    const viewer = await attach(
+      screencastParams({ checkNavigationAllowed: check, maxWidth: 1600, maxHeight: 1200 }),
+    );
+    const pendingStill = Promise.withResolvers<{ data: string }>();
+    page.cdp.send.mockImplementation(async (method: string) =>
+      method === "Page.captureScreenshot" ? pendingStill.promise : {},
+    );
+
+    page.paint(1, jpeg1x);
+    await vi.advanceTimersByTimeAsync(200);
+    page.paint(2, jpeg1x);
+    pendingStill.resolve({ data: jpeg2x.toString("base64") });
+    await flush();
+    expect(viewer.frames()).toHaveLength(2);
+    expect(parseScreencastFrame(viewer.frames()[1]!).jpeg).toEqual(jpeg1x);
+
+    page.cdp.send.mockImplementation(async (method: string) => {
+      if (method === "Page.captureScreenshot") {
+        throw new Error("capture unavailable");
+      }
+      return {};
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(viewer.close).not.toHaveBeenCalled();
+    page.paint(3, jpeg1x);
+    expect(viewer.frames()).toHaveLength(3);
   });
 });
