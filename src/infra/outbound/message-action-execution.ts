@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { asOptionalRecord as asResultRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -81,10 +82,20 @@ export function captureMessageDeliveryAuthority(input: MessageActionInput): Sess
   );
 }
 
+export const messageActionProgress = new AsyncLocalStorage<{ acting: boolean }>();
+
+export function markMessageActing(): void {
+  const progress = messageActionProgress.getStore();
+  if (progress) {
+    progress.acting = true;
+  }
+}
+
 export async function beforeMessageDeliveryAttempt(
   input: MessageActionInput,
   phase: "send" | "lookup" | "after-lookup" = "send",
 ): Promise<void> {
+  markMessageActing();
   const deliveryAttempt = input.messageActionAuthorization?.deliveryAttempt;
   if (!deliveryAttempt) {
     return;

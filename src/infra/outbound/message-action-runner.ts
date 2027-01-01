@@ -53,6 +53,7 @@ import { MessageActionDeniedError } from "./message-action-denial.js";
 import {
   captureMessageDeliveryAuthority,
   beforeMessageDeliveryAttempt,
+  markMessageActing,
   executeMessagePlugin,
   executeMessagePoll,
   projectGatewayQueuedDeliveryResult,
@@ -738,6 +739,9 @@ export async function runMessageAction(
         },
         input.abortSignal,
       );
+      if (!context.dryRun) {
+        markMessageActing();
+      }
       if (!context.dryRun && !isFencedProviderReadAction(action)) {
         await beforeMessageDeliveryAttempt(context.input, offer === undefined ? "send" : "lookup");
         if (

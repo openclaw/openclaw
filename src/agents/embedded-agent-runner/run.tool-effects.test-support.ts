@@ -24,6 +24,11 @@ const calls: Array<{ state: string; call?: Call; reports: number }> = [
     reports: 0,
   },
   { state: "an open read", call: { tool: "message", args: { action: "read" } }, reports: 0 },
+  {
+    state: "a finished read that wrote a file",
+    call: { tool: "message", args: { action: "read", output: "file" }, finished: "success" },
+    reports: 1,
+  },
   { state: "an open send", call: { tool: "message", args: { action: "send" } }, reports: 1 },
   { state: "an open call without arguments", call: { tool: "read" }, reports: 1 },
   { state: "an open native search", call: { tool: "web_search", native: true }, reports: 0 },

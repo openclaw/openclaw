@@ -26,6 +26,8 @@ import {
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
 import {
   describeMessageActionPartialDelivery,
+  markMessageActing,
+  messageActionProgress,
   projectGatewayQueuedDeliveryResult,
 } from "../../infra/outbound/message-action-execution.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
@@ -48,7 +50,10 @@ import { isMessageToolConversationCreateActionName } from "../embedded-agent-mes
 import { collectMessagingMediaUrlsFromRecord } from "../embedded-agent-tool-media.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { writePrivateTempFile } from "../sessions/tools/private-temp-file.js";
-import { markToolCompletedWithoutEffect } from "../tool-effect-receipt.js";
+import {
+  markToolCompletedWithoutEffect,
+  markToolExecutionNotStarted,
+} from "../tool-effect-receipt.js";
 import { isToolResultError, readToolResultDetails } from "../tool-result-error.js";
 import { captureAgentWorkspaceReadiness } from "../workspace-readiness.js";
 import { type AnyAgentTool, jsonResult, readToolStringParam } from "./common.js";
@@ -415,6 +420,9 @@ function* createMessageToolSteps(
         const emoji = readToolStringParam(params, "emoji", { required: true });
         const remove = readBooleanParam(params, "remove") === true;
         const dryRun = readBooleanParam(params, "dryRun") === true;
+        if (!dryRun) {
+          markMessageActing();
+        }
         const result = await runWithAgentToolSourceExecutionScope(assertActionCurrent, () =>
           currentPromptReaction({
             emoji,
@@ -429,7 +437,7 @@ function* createMessageToolSteps(
         if (sourceReplyDelivered) {
           sourceReplyOperation?.markSourceReplyDelivered();
         }
-        const response = embeddedMessageDelivery.attachEmbeddedMessageDeliveryFact(
+        return embeddedMessageDelivery.attachEmbeddedMessageDeliveryFact(
           jsonResult({ ok: true, channel: "webchat", ...result, remove, dryRun }),
           {
             status: dryRun ? "dryRun" : "settled",
@@ -438,7 +446,6 @@ function* createMessageToolSteps(
             ...(sourceReplyDelivered ? { sourceReplyDelivered: true } : {}),
           },
         );
-        return dryRun ? markToolCompletedWithoutEffect(response) : response;
       }
 
       const gatewayContext = { ...options, messageActionTurnCapability: gatewayTurnCapability };
@@ -888,17 +895,26 @@ function* createMessageToolSteps(
           }
           const notice =
             result.kind === "send" && !result.dryRun ? result.normalization?.notice : undefined;
-          const delivered = embeddedMessageDelivery.attachEmbeddedMessageDeliveryFact(
+          return embeddedMessageDelivery.attachEmbeddedMessageDeliveryFact(
             notice
               ? { ...response, content: [...response.content, { type: "text", text: notice }] }
               : response,
             messageDelivery,
           );
-          return result.dryRun ? markToolCompletedWithoutEffect(delivered) : delivered;
         },
         signal,
       );
     },
+  };
+  const execute = tool.execute;
+  tool.execute = async (...call) => {
+    const progress = { acting: false };
+    try {
+      const result = await messageActionProgress.run(progress, () => execute(...call));
+      return progress.acting ? result : markToolCompletedWithoutEffect(result);
+    } catch (error) {
+      throw progress.acting || call[2]?.aborted ? error : markToolExecutionNotStarted(error);
+    }
   };
   return bindAgentToolAvailability(tool, {
     prepare(_preparedTool, callableTools) {

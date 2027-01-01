@@ -19,6 +19,7 @@ import type { RunModelWorkState } from "../embedded-agent-runner/run/retry-budge
 import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
 import {
   markToolCompletedWithoutEffect,
+  markToolExecutionNotStarted,
   markToolExecutionRefused,
 } from "../tool-effect-receipt.js";
 import type { AnyAgentTool } from "../tools/common.js";
@@ -512,6 +513,15 @@ describe("possible side effects", () => {
     },
     { state: "a send that only asked for a preview", args: { ...send, dryRun: true }, reports: 1 },
     { state: "a failed read", args: { action: "read" }, execute: fails, reports: 0 },
+    {
+      state: "a send the tool rejected before acting",
+      args: { ...send, output: "file" },
+      execute: async () => {
+        throw markToolExecutionNotStarted(new Error("invalid output"));
+      },
+      reports: 0,
+    },
+    { state: "a read that wrote a file", args: { action: "read", output: "file" }, reports: 1 },
     { state: "a failed send", args: send, execute: fails, reports: 1 },
     { state: "an open read", args: { action: "read" }, open: true, reports: 0 },
     { state: "an open send", args: send, open: true, reports: 1 },

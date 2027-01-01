@@ -145,3 +145,13 @@ it("preserves declared side effects for a computer observation", () => {
     buildToolMutationState("computer", { action: "list_windows" }, { ownerKey: "plugin-owner" }),
   ).toEqual({ mutatingAction: true, replaySafe: false });
 });
+
+it.each([
+  ["message", { action: "read" }, true],
+  ["message", { action: "read", output: "file" }, false],
+  ["message", { action: "channel-list", output: "file" }, false],
+  ["browser", { action: "snapshot" }, true],
+  ["browser", { action: "snapshot", labels: true }, false],
+])("classifies %s %o by what it writes", (name, args, safe) => {
+  expect(isReplaySafeToolCall(name, args)).toBe(safe);
+});
