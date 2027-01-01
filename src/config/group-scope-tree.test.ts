@@ -307,12 +307,20 @@ describe("resolveScopeToolsPolicy", () => {
     {
       name: "a base policy beside sender rules",
       room: { tools: { deny: ["exec"] }, toolsBySender: { "id:42": { allow: ["exec"] } } },
-      expected: {},
+      expected: { alsoAllow: [] },
+    },
+    {
+      name: "opted-in tools beside sender rules",
+      room: {
+        tools: { allow: ["read"], alsoAllow: ["llm-task"], deny: ["exec"] },
+        toolsBySender: { "id:42": { allow: ["exec"] } },
+      },
+      expected: { alsoAllow: ["read", "llm-task"] },
     },
     {
       name: "a sender rule that names the owner",
       room: { toolsBySender: { "id:owner": { deny: ["exec"] } } },
-      expected: {},
+      expected: { alsoAllow: [] },
     },
     {
       name: "only a base policy",

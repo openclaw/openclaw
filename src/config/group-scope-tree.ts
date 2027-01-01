@@ -116,7 +116,9 @@ export function resolveScopeToolsPolicy(
     path: params.path,
     resolveNode: (node) => {
       if (params.requesterIsOwner) {
-        return Object.keys(node.toolsBySender ?? {}).length > 0 ? {} : node.tools;
+        return Object.keys(node.toolsBySender ?? {}).length > 0
+          ? { alsoAllow: [...(node.tools?.allow ?? []), ...(node.tools?.alsoAllow ?? [])] }
+          : node.tools;
       }
       const senderPolicy =
         params.senderPolicyMode === "never"
