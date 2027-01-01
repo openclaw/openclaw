@@ -14,6 +14,7 @@ import {
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -307,53 +308,22 @@ describe.runIf(Boolean(bun))("rootless Podman burst", () => {
     }
   });
 
-  it("cleans up before a paused terminal resumes output", async () => {
-    const { spawn: openTerminal } = await import("@lydell/node-pty");
+  it("cleans up before a paused terminal resumes output", () => {
     const f = fixture(["--samples", "1", "--limits", "2"]);
-    const log = path.join(f.root, "log");
-    const terminal = openTerminal(
-      "/bin/sh",
-      [
-        "-c",
-        'set -eu; exec 2>"$ROOT/err"; /usr/bin/stty ixon -ixany -echo; echo ready; read answer; exec "$@"',
-        "sh",
-        f.bun,
-        ...f.args,
-      ],
-      { cwd: f.root, env: f.env },
+    const terminal = spawnSync(
+      resolveTestNodeExecPath(),
+      ["test/scripts/sandbox-container-burst-pty.mjs", f.bun, ...f.args],
+      {
+        env: f.env,
+        encoding: "utf8",
+        timeout: 12_000,
+      },
     );
-    let output = "";
-    let code: number | undefined;
-    const data = terminal.onData((chunk) => {
-      output += chunk;
-    });
-    const closed = new Promise<void>((resolve) => {
-      terminal.onExit(({ exitCode }) => {
-        code = exitCode;
-        resolve();
-      });
-    });
-    try {
-      await expect.poll(() => output).toContain("ready");
-      terminal.write("\x13\n");
-      await expect
-        .poll(() => existsSync(log) && readFileSync(log, "utf8").includes("inspect "), {
-          timeout: 4000,
-        })
-        .toBe(true);
-      expect(code).toBeUndefined();
-      terminal.kill("SIGINT");
-      await expect.poll(() => code, { timeout: 4000 }).toBe(1);
-      expect(output.trim()).toBe("ready");
-      expect(readFileSync(path.join(f.root, "err"), "utf8")).toContain("Received SIGINT");
-      expectPairRemoved(f.root);
-    } finally {
-      if (code === undefined) {
-        terminal.kill("SIGKILL");
-      }
-      await closed;
-      data.dispose();
-    }
+    expect(terminal.error).toBeUndefined();
+    expect(terminal.status, terminal.stderr).toBe(0);
+    expect(JSON.parse(terminal.stdout)).toMatchObject({ output: "ready", exitCode: 1, signal: 0 });
+    expect(readFileSync(path.join(f.root, "err"), "utf8")).toContain("Received SIGINT");
+    expectPairRemoved(f.root);
   });
 
   it("collects an in-flight create ID after a terminal interrupt", async () => {
