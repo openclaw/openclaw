@@ -238,6 +238,39 @@ it("requires a static origin and separates assertion bookkeeping from input pres
   expect(check(1)).toContain("origin-profile.test.ts: 3 > 0");
 });
 
+it("distinguishes writes into a constant binding from logging and unrelated assertions", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/writes-profile.test.ts";
+  write(
+    file,
+    `it('appends classes', () => {
+    const classes: string[] = [];
+    classes.push(...(resolveModelProfileClasses(input) ?? []));
+    expect(classes).toContain('openclaw:demo');
+  });
+  it('writes through an alias', () => {
+    const classes: string[] = [];
+    const alias = classes;
+    alias[0] = resolveModelProfileClasses(input)[0];
+    expect(classes).toEqual(['openclaw:demo']);
+  });`,
+  );
+  check(0);
+  write(
+    file,
+    `const classes = ['openclaw:demo'];
+    it('logs a literal', () => {
+      console.log(classes);
+      expect(classes).toEqual(['openclaw:demo']);
+    });
+    it('adds unrelated assertions', () => {
+      expect(true).toBe(true);
+      expect(classes).toEqual(['openclaw:demo']);
+    });`,
+  );
+  expect(check(1)).toContain("writes-profile.test.ts: 2 > 0");
+});
+
 it("distinguishes frozen class literals from resolver members and aliases", () => {
   const { write, check } = repo();
   const file = "test/scripts/selection-profile.test.ts";

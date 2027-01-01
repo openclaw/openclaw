@@ -152,8 +152,13 @@ function mirrorTests(file: string, source: string) {
       }
       let mirror = false;
       let behavior = false;
-      const passedValues = new Set<Node>();
+      const exposed = new Set<Node>();
       callback.traverse({
+        AssignmentExpression({ node, scope }) {
+          if (node.left.type === "MemberExpression") {
+            exposed.add(originOf(node.left.object, scope));
+          }
+        },
         CallExpression({ node: call, scope, parentPath }) {
           const name = text(call.callee);
           if (parsesProfile(name, call)) {
@@ -161,10 +166,17 @@ function mirrorTests(file: string, source: string) {
             return;
           }
           if (name !== "expect") {
-            if (!/^expect(?:\.|\()/u.test(name) && name !== "Object.freeze") {
+            if (call.callee.type === "MemberExpression") {
+              const receiver = call.callee.object;
+              if (receiver.type === "Identifier" && !scope.getBinding(receiver.name)) {
+                return;
+              }
+              exposed.add(originOf(receiver, scope));
+            }
+            if (!/^expect(?:\.|\()/u.test(name)) {
               for (const arg of call.arguments) {
                 if (arg.type === "Identifier") {
-                  passedValues.add(originOf(arg, scope));
+                  exposed.add(originOf(arg, scope));
                 }
               }
             }
@@ -182,13 +194,10 @@ function mirrorTests(file: string, source: string) {
           const parsed =
             origin.type === "CallExpression" && parsesProfile(text(origin.callee), origin);
           const profileField = /\.(?:spec|metadata|appliesTo)\b/u.test(text(actual));
-          if (
-            !passedValues.has(origin) &&
-            (parsed || (isLiteralData(origin) && (profileField || classAssertion)))
-          ) {
-            mirror = true;
-          } else {
+          if (exposed.has(origin) || (!parsed && !isLiteralData(origin))) {
             behavior = true;
+          } else if (parsed || profileField || classAssertion) {
+            mirror = true;
           }
         },
       });
