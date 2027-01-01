@@ -173,9 +173,10 @@ Managed Claude CLI turns use OpenClaw's `exec` and `process` for shell work; nat
 OpenClaw runs Claude Code, which manages login and subscriptions. Agent turns never read or forward tokens. [Usage tracking](/concepts/usage-tracking) polls separately.
 
 - **Version.** Requires Claude Code 2.1.299 or newer. Run `claude --version` and `claude update` on the execution host, then restart the Gateway.
-- **Capacity.** 16–64 sessions: the lower of two per CPU or one per 2 GiB. Above 16, users get one reserved slot.
-- **When busy.** User messages wait and start before internal turns, which wait [10 seconds](/gateway/configuration-reference#operation-timeouts) by default. **Stop** cancels. `agent` RPCs keep half the queue time for a configured fallback.
-- **Memory.** OpenClaw closes idle sessions to keep 1024 MiB free, plus 2 GiB per process starting above 16. Lowering `agents.defaults.cliLiveSessionMinFreeMiB` (`0` skips the check) risks running out.
+- **Capacity.** `agents.defaults.cliLiveSessionMax` (positive integer) overrides automatic sizing (16–64; 2/CPU, 1 per 2 GiB). Above 16, one slot is user-only.
+- **When busy.** Users queue first. [`agent.cli-session-slot-user`](/gateway/configuration-reference#operation-timeouts) defaults to unlimited; internal turns to 10s. **Stop** cancels. `agent` RPCs reserve half the wait for fallback.
+- **Memory.** Idle sessions close below `agents.defaults.cliLiveSessionMinFreeMiB` (default 1024). Lowering or disabling (`0`) risks exhaustion. Above 16, processes need 2 GiB beyond the floor.
+- **Linux only.** `agents.defaults.cliLiveSessionSwapWeight` (0–1, default `0`) credits available swap toward this floor. Swapping can slow turns.
 - **Tool names.** Claude Code sees OpenClaw tools as `mcp__openclaw__<name>` and can load a deferred one with `select:mcp__openclaw__<name>`.
 - **Permissions.** OpenClaw uses Claude Code's default permission mode and checks each native tool's availability, even when Claude settings preapprove it. Its exec policy does not gate Claude's own or third-party MCP tools.
 

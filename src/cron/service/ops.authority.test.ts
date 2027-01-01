@@ -30,6 +30,48 @@ function requireDeclarativeAddResult(result: CronAddResult) {
 }
 
 describe("scheduled tool policy provenance", () => {
+  it("checks a keyed match before reading its destination and again before saving", async () => {
+    const { storePath } = await makeStorePath();
+    const state = createOkIsolatedCronState({ storePath, now: Date.now() });
+    const webhook = { mode: "webhook", to: "https://example.test/alerts" } as const;
+    state.deps.cronConfig = { failureAlert: webhook };
+    const input = { ...jobInput, agentId: "main", declarationKey: "guarded-report" };
+    const job = await add(state, {
+      ...input,
+      delivery: { mode: "announce", failureDestination: webhook },
+    });
+    const before = await loadCronStore(storePath);
+    const origin = vi.fn(async () => ({ channel: "telegram" }));
+    const report = vi.fn(async () => ({ channel: "telegram", to: "123", accountId: "default" }));
+    state.deps.resolveOriginDeliveryContext = origin;
+    state.deps.resolveReportDestination = report;
+    const checkDeclarationMatch = vi.fn<NonNullable<CronAddOptions["checkDeclarationMatch"]>>(
+      () => {
+        throw new Error("not the automation owner");
+      },
+    );
+    const onPlanRejected = vi.fn();
+    const declare = () =>
+      add(
+        state,
+        {
+          ...input,
+          delivery: { mode: "announce", failureDestination: { mode: "announce" } },
+        },
+        { checkDeclarationMatch, onPlanRejected },
+      );
+    await expect(declare()).rejects.toThrow("not the automation owner");
+    expect(checkDeclarationMatch).toHaveBeenCalledWith(expect.objectContaining({ id: job.id }));
+    expect(onPlanRejected).toHaveBeenCalledOnce();
+    expect(origin).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
+    checkDeclarationMatch.mockImplementationOnce(() => undefined);
+    await expect(declare()).rejects.toThrow("not the automation owner");
+    expect(origin).toHaveBeenCalledOnce();
+    expect(report).toHaveBeenCalledOnce();
+    expect(await loadCronStore(storePath)).toStrictEqual(before);
+  });
+
   it("guards scratch and removal at their locked mutation owners", async () => {
     const { storePath } = await makeStorePath();
     const state = createOkIsolatedCronState({ storePath, now: Date.now() });

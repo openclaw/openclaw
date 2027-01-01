@@ -8,6 +8,7 @@ import {
   retainPreparedSessionSharingFacts,
   projectSessionSharingEntry,
 } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
+import { continuesAutomationStart } from "../config/sessions/session-automation-start.js";
 import { SessionCanonicalKeyMigrationRequiredError } from "../config/sessions/session-canonical-key-error.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
@@ -19,11 +20,9 @@ import {
 } from "../config/sessions/session-source-authority.js";
 import { isConfiguredSessionStoreAgentId } from "../config/sessions/targets-configured-agents.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
-import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
 import { SessionAccessRefusedError } from "../infra/operator-authority-error.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
-import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import {
   waitForAgentDatabaseWriteAdmission,
@@ -175,16 +174,6 @@ export async function prepareSessionSystemTurnAuthority(
     : undefined;
 }
 
-function continuesAutomationStart(entry: InternalSessionEntry | undefined): boolean {
-  const owner = entry?.owner;
-  return (
-    isCronRunSessionKey(entry?.$creatorSession?.sessionKey) &&
-    owner?.assignedBy?.type === "agent" &&
-    (owner.assignedAt ?? Infinity) <= (entry?.createdAt ?? 0) &&
-    !entry?.operatorSources?.[owner.actor.id ?? ""]
-  );
-}
-
 export async function prepareSessionPrincipalRunAuthority(
   params: SessionPrincipalRunParams,
 ): Promise<
@@ -227,12 +216,14 @@ export async function prepareSessionPrincipalRunAuthority(
     }
     const bindSessionScope = recap || admitted !== undefined;
     if (!admitted) {
-      const automation =
-        params.sessionPrincipal &&
-        continuesAutomationStart(await readSessionEntryReadOnlyInWorker(params, assertCurrent));
+      const entry = params.sessionPrincipal
+        ? await readSessionEntryReadOnlyInWorker(params, assertCurrent)
+        : undefined;
+      const automation = continuesAutomationStart(entry);
       const facts = {
         kind: "person",
         operation: params.operation ?? (automation ? "automation-chat" : undefined),
+        scopeLimit: automation ? entry?.$creatorSession?.scopeLimit : undefined,
         snapshot: { profileId: params.profileId },
         agentId: params.agentId,
       } as const;

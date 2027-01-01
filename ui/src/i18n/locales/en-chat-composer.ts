@@ -250,6 +250,7 @@ const catalog = {
       resumePaused: "Resume paused",
       clearPaused: "Clear paused",
       clearPausedQueue: "Clear paused messages",
+      notPaused: "Stopped. The waiting messages couldn’t be paused and will still run.",
       removeQueuedMessage: "Remove queued message",
       reorderQueuedMessage: "Reorder queued message with the arrow keys",
       reorderUnavailable: "This message holds its place and cannot be reordered",

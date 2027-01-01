@@ -80,6 +80,12 @@ type QueuedMessageEditResult = "started" | "unavailable";
 
 export const QUEUED_MESSAGE_EDIT_CONFLICT_ERROR =
   "A queued message is being edited in another pane. Finish or cancel that edit before editing it here.";
+export const QUEUED_MESSAGE_EDIT_COMMAND_ERROR =
+  "Queued-row edits cannot run commands. Cancel this edit and send the command from the composer.";
+export const QUEUED_MESSAGE_EDIT_GONE_ERROR =
+  "This message is no longer waiting. Your changes are still here, copy them into a new message.";
+export const QUEUED_MESSAGE_EDIT_UNSENT_ERROR =
+  "This edit wasn’t sent. The original message may already have run. Retry to send this one as well, or remove it.";
 export const QUEUED_MESSAGE_REMOVAL_CONFLICT_ERROR =
   "A queued message is being edited in another pane. Finish or cancel that edit before removing it.";
 export const QUEUED_MESSAGE_REORDER_CONFLICT_ERROR =
@@ -125,13 +131,14 @@ export function isQueuedMessageBeingEdited(
 export function beginQueuedMessageEdit(
   host: QueuedMessageEditHost,
   id: string,
+  gatewayItem?: ChatQueueItem,
 ): QueuedMessageEditResult {
   const owner = currentQueuedMessageEditOwner(host);
-  const item = locateVisibleQueuedMessage(host, id)?.item;
+  const item = gatewayItem ?? locateVisibleQueuedMessage(host, id)?.item;
   if (
     !owner ||
     !item ||
-    !isMovableChatQueueItem(item) ||
+    (!gatewayItem && !isMovableChatQueueItem(item)) ||
     Boolean(item.attachmentStorageError) ||
     Boolean(item.attachments?.some((attachment) => !getChatAttachmentDataUrl(attachment))) ||
     item.localCommandName ||

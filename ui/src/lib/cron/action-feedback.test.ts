@@ -52,6 +52,46 @@ it.each([
   expect(state.cronMutations.size).toBe(0);
 });
 
+it("keeps the warning about another person's change until the draft is saved", async () => {
+  let current = createCronJob("job", "Job", { configRevision: "first" });
+  let changed = true;
+  const request = vi.fn(async (method: string, params?: { patch?: object }) => {
+    if (method === "cron.update") {
+      if (changed) {
+        changed = false;
+        current = { ...current, configRevision: "second" };
+        throw Object.assign(new Error("changed"), { details: { code: "CRON_JOB_CHANGED" } });
+      }
+      current = { ...current, ...params?.patch, configRevision: `${current.configRevision}-next` };
+      return current;
+    }
+    return method === "cron.get"
+      ? current
+      : method === "cron.run"
+        ? { ok: true, enqueued: true, runId: "run-due" }
+        : {};
+  });
+  const state = createStateWithRequest(request);
+  state.cronJobs = [current];
+  cron.startCronEdit(state, current);
+  state.cronForm.name = "Draft";
+  state.cronFormEdited = true;
+  const warning = "except where they clash with yours.";
+  const notice = () => cron.getCronFeedback(state, "cronNotice");
+
+  await cron.addCronJob(state);
+  expect(notice()).toContain(warning);
+  expect(await cron.toggleCronJob(state, state.cronEditingJob!, false)).toBe(true);
+  expect(notice()).toContain(warning);
+  expect(state.cronForm.name).toBe("Draft");
+  await cron.runCronJob(state, "job");
+  expect(notice()).toContain(warning);
+  expect(notice()).toContain("Run queued.");
+
+  expect(await cron.addCronJob(state)).toMatchObject({ saved: true });
+  expect(notice() ?? "").not.toContain(warning);
+});
+
 const outcomes = [
   ["queued", "Run queued. Run ID: run-due", true, "cronNotice"],
   ["already-running", "This automation is already running.", false, "cronNotice"],
