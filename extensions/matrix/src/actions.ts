@@ -75,6 +75,7 @@ function resolveMatrixActionAccount(params: { cfg: CoreConfig; accountId?: strin
 function describeMatrixMessageTool(
   account: ResolvedMatrixAccount | null,
   senderIsOwner?: boolean,
+  currentChannelProvider?: string | null,
 ): ChannelMessageToolDiscovery {
   if (!account?.enabled || !account.configured) {
     return { actions: [], capabilities: [] };
@@ -126,7 +127,7 @@ function describeMatrixMessageTool(
       },
     });
   }
-  if (actions.has("send")) {
+  if (currentChannelProvider === "matrix" && actions.has("send")) {
     schema.push({
       actions: ["send"],
       properties: {
@@ -190,13 +191,14 @@ export const matrixMessageActions: ChannelMessageActionAdapter = {
     "channel-info",
   ],
   /** @deprecated Use describeMessageToolAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
-  describeMessageTool: ({ cfg, accountId, senderIsOwner }) => {
+  describeMessageTool: ({ cfg, accountId, senderIsOwner, currentChannelProvider }) => {
     return describeMatrixMessageTool(
       resolveMatrixActionAccount({ cfg: cfg as CoreConfig, accountId }),
       senderIsOwner,
+      currentChannelProvider,
     );
   },
-  describeMessageToolAsync: async ({ cfg, accountId, senderIsOwner }) => {
+  describeMessageToolAsync: async ({ cfg, accountId, senderIsOwner, currentChannelProvider }) => {
     // SAFETY: The host validates channels.matrix against this plugin's config schema.
     const resolvedCfg = cfg as CoreConfig;
     const account =
@@ -206,7 +208,7 @@ export const matrixMessageActions: ChannelMessageActionAdapter = {
             cfg: resolvedCfg,
             accountId: accountId ?? resolveDefaultMatrixAccountId(resolvedCfg),
           });
-    return describeMatrixMessageTool(account, senderIsOwner);
+    return describeMatrixMessageTool(account, senderIsOwner, currentChannelProvider);
   },
   supportsAction: ({ action }) => MATRIX_PLUGIN_HANDLED_ACTIONS.has(action),
   extractToolSend: ({ args }) => {

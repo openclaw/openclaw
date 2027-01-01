@@ -99,8 +99,13 @@ describe("matrixMessageActions", () => {
     }
   });
 
-  it("offers top-level sends only with the send action", () => {
-    expect(listSchemas(discover()?.schema)).toContainEqual({
+  it.each([
+    ["sync", matrixMessageActions.describeMessageTool],
+    ["async", matrixMessageActions.describeMessageToolAsync!],
+  ] as const)("gates topLevel on the current provider and send (%s)", async (_, describeTool) => {
+    const cfg = matrixConfig();
+    const enabled = await describeTool({ cfg, currentChannelProvider: "matrix" });
+    expect(listSchemas(enabled?.schema)).toContainEqual({
       actions: ["send"],
       properties: {
         topLevel: expect.objectContaining({
@@ -109,8 +114,16 @@ describe("matrixMessageActions", () => {
         }),
       },
     });
-    const disabled = listSchemas(discover({ actions: { messages: false } })?.schema);
-    expect(disabled.some((s) => "topLevel" in s.properties)).toBe(false);
+    const disabled = await describeTool({
+      cfg: matrixConfig({ actions: { messages: false } }),
+      currentChannelProvider: "matrix",
+    });
+    expect(listSchemas(disabled?.schema).some((s) => "topLevel" in s.properties)).toBe(false);
+    for (const currentChannelProvider of [undefined, "slack"]) {
+      const other = await describeTool({ cfg, currentChannelProvider });
+      expect(other?.actions).toContain("send");
+      expect(listSchemas(other?.schema).some((s) => "topLevel" in s.properties)).toBe(false);
+    }
   });
 
   it("hides actions until defaultAccount is set for ambiguous multi-account configs", () => {
