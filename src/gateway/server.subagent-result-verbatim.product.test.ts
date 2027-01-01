@@ -4,6 +4,7 @@ import { readRequestText } from "../../test/helpers/gateway-integration-fixtures
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import * as runtimeLoaders from "../agents/command/runtime-loaders.js";
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { GatewayChatRequests } from "../tui/gateway-chat-requests.js";
@@ -76,7 +77,7 @@ async function startModelServer(childReply: string) {
   };
 }
 
-async function relayChildAnswer(childReply: string) {
+async function relayChildAnswer(childReply: string, beforeClose = () => {}) {
   const model = await startModelServer(childReply);
   const state = await createOpenClawTestState({ label: "subagent-result-verbatim" });
   const gateway = await startGatewayWithClient({
@@ -116,6 +117,7 @@ async function relayChildAnswer(childReply: string) {
     );
     return { prompt, relayed };
   } finally {
+    beforeClose();
     history.stop();
     await disconnectGatewayClient(gateway.client);
     await gateway.server.close({ reason: "subagent result verbatim proof complete" });
@@ -142,4 +144,33 @@ it("keeps a child result from closing or reopening the requester's data block", 
   );
   const tags = prompt.match(/<\s*\/?\s*prompt-data\s*>/g) ?? [];
   expect(tags.filter((tag) => tag === "<prompt-data>")).toHaveLength(tags.length / 2);
+});
+
+it("relays a child's answer while the child's memory save is still running", async () => {
+  const memory = await runtimeLoaders.loadAgentRunnerMemoryRuntime();
+  const started = createDeferred();
+  const release = createDeferred();
+  let saving = false;
+  using loadMemory = vi.spyOn(runtimeLoaders, "loadAgentRunnerMemoryRuntime").mockResolvedValue({
+    ...memory,
+    runMemoryFlushIfNeeded: async (params) => {
+      if (params.backgroundMaintenance && params.sessionKey?.includes(":subagent:")) {
+        saving = true;
+        started.resolve();
+        await release.promise;
+        saving = false;
+      }
+      return await memory.runMemoryFlushIfNeeded(params);
+    },
+  });
+  let savingAtRelay = false;
+  const { relayed } = await relayChildAnswer(childAnswer, () => {
+    savingAtRelay = saving;
+    release.resolve();
+  });
+  await started.promise;
+
+  expect(loadMemory).toHaveBeenCalled();
+  expect(relayed).toBe(childAnswer);
+  expect(savingAtRelay).toBe(true);
 });
