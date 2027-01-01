@@ -141,9 +141,9 @@ it("verifies retained bytes without creating or repairing a generation", async (
   try {
     await expect(reuse()).resolves.toEqual(verified);
     expect(read).not.toHaveBeenCalled();
-    await fs.rm(path.join(directory, relative, "bin/node"));
+    await fs.rm(binary);
     await expect(reuse()).rejects.toThrow();
-    await fs.writeFile(binary, "node-tamper!");
+    await fs.writeFile(binary, "node-tamper!", { mode: 0o700 });
     await expect(reuse()).rejects.toThrow("bytes changed");
   } finally {
     read.mockRestore();
