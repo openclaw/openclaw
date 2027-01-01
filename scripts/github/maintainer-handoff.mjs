@@ -471,7 +471,13 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   ) {
     since = Math.min(since, assigned);
   }
-  since = Math.max(since, time(assignment.created_at), interruptedAt, required.since);
+  since = Math.max(
+    since,
+    time(assignment.created_at),
+    interruptedAt,
+    required.since,
+    snapshot.securityApprovalSince ?? 0,
+  );
   return { state: "ready", since };
 }
 

@@ -1001,6 +1001,7 @@ async function revalidateCapacityApprovals(snapshot, io, github, checksGithub, c
       ).data;
     },
   };
+  snapshot.securityApprovalSince = 0;
   for (const contract of [securityReviewContracts.dependency, securityReviewContracts.sensitive]) {
     const status = latest(contract.context);
     const created = time(status?.created_at);
@@ -1023,9 +1024,8 @@ async function revalidateCapacityApprovals(snapshot, io, github, checksGithub, c
     if (!decision) {
       throw new Error("Unknown security clearance decision");
     }
-    if (
-      decision.requiresApproval &&
-      !(await findMaintainerApproval({
+    if (decision.requiresApproval) {
+      const approval = await findMaintainerApproval({
         ...contract,
         ...context.repo,
         pullRequest: pr,
@@ -1033,9 +1033,18 @@ async function revalidateCapacityApprovals(snapshot, io, github, checksGithub, c
         issuePath,
         api,
         membershipApi,
-      }))
-    ) {
-      throw new Error("Security approval authority is no longer current");
+      });
+      if (!approval) {
+        throw new Error("Security approval authority is no longer current");
+      }
+      if (approval.kind === "comment") {
+        const comments = snapshot.comments.filter((comment) => comment.html_url === approval.url);
+        const approvedAt = time(comments[0]?.created_at);
+        if (comments.length !== 1 || !approvedAt || approvedAt > now) {
+          throw new Error("Current security approval time is unverified");
+        }
+        snapshot.securityApprovalSince = Math.max(snapshot.securityApprovalSince, approvedAt);
+      }
     }
   }
 }

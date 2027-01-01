@@ -886,11 +886,24 @@ describe("protected contributor capacity", () => {
         ...s.comments.at(-1),
         id: 9003,
         node_id: "alternate-approval",
+        html_url: "https://example.test/alternate-approval",
         user: alternate,
         created_at: "2026-12-19T01:00:00Z",
         updated_at: "2026-12-19T01:00:00Z",
       });
       assert.equal((await h.read()).status, "admit");
+      for (let number = 2; number <= 11; number++) {
+        h.state.set(number, entry(number, true));
+      }
+      assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      const replacement = s.comments.at(-1);
+      replacement.created_at = replacement.updated_at = "2026-12-21T00:00:00Z";
+      assert.deepEqual((await h.read()).protectedNumbers, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+      for (const invalidTime of ["invalid", new Date(NOW + 1000).toISOString()]) {
+        replacement.created_at = replacement.updated_at = invalidTime;
+        assert.equal((await h.read()).status, "reconcile");
+      }
+      replacement.created_at = replacement.updated_at = "2026-12-21T00:00:00Z";
       await h.run();
       assert.match(h.state.get(21).comments[0].body, / admitted -->/);
       s.comments.pop();
