@@ -364,7 +364,9 @@ Some targets behave differently:
 
 ### Read the result
 
-`status: "error"` may include a partial `reply` after an output-limit stop. Rejections can include `runId`.
+Look for `status: "accepted"` and `targetDisposition: "queued"`. Rejections can include `runId`.
+
+`status: "error"` may include a partial `reply` after an output-limit stop.
 
 | Field                | Meaning                                                                                                            |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------ |
