@@ -951,23 +951,46 @@ it("does not resend to a Gateway that cannot look up the reply", async () => {
   expect(mockMessages(runtime.error).join("\n")).toContain("may still be running");
 });
 
-it("stops waiting for the Gateway at --timeout", async () => {
-  vi.useFakeTimers();
-  const refused = createGatewayRefusedError();
-  callGateway
-    .mockRejectedValueOnce(
-      Object.assign(createGatewayNormalCloseError(), { code: 1006, requestDispatched: true }),
-    )
-    .mockRejectedValue(refused);
+it.each([
+  { timeout: undefined, secondLossAt: undefined, limit: 600 },
+  { timeout: undefined, secondLossAt: 300, limit: 900 },
+  { timeout: "30", secondLossAt: undefined, limit: 30 },
+  { timeout: "1200", secondLossAt: undefined, limit: 1_200 },
+])(
+  "gives up on a Gateway that stays away: timeout $timeout, second loss at $secondLossAt",
+  async ({ timeout, secondLossAt, limit }) => {
+    vi.useFakeTimers();
+    const startedAt = Date.now();
+    const elapsed = () => (Date.now() - startedAt) / 1_000;
+    const refused = createGatewayRefusedError();
+    const lost = Object.assign(createGatewayNormalCloseError(), {
+      code: 1012,
+      requestDispatched: true,
+    });
+    let losses = [0, secondLossAt ?? Infinity];
+    let lastLossAt = 0;
+    callGateway.mockImplementation(async () => {
+      if (elapsed() >= losses[0]!) {
+        losses = losses.slice(1);
+        lastLossAt = elapsed();
+        throw lost;
+      }
+      throw refused;
+    });
+    let gaveUpAt: number | undefined;
+    const run = runText({ sessionKey: "agent:main:restart", timeout }).catch((error: unknown) => {
+      gaveUpAt = elapsed();
+      return error;
+    });
+    await vi.advanceTimersByTimeAsync((limit + 60) * 1_000);
 
-  const rejection = expect(
-    runText({ sessionKey: "agent:main:restart", timeout: "30" }),
-  ).rejects.toBe(refused);
-  await vi.advanceTimersByTimeAsync(30_000);
-  await rejection;
-
-  expect(mockMessages(runtime.error).join("\n")).toContain("may still be running");
-});
+    expect(await run).toBe(refused);
+    expect(gaveUpAt).toBeCloseTo(secondLossAt ? lastLossAt + 600 : limit, 0);
+    const messages = mockMessages(runtime.error);
+    expect(messages.at(-1)).toContain("may still be running");
+    expect(messages.length).toBeLessThanOrEqual(limit / 60 + 3);
+  },
+);
 
 it("aborts while waiting for a transient gateway retry", async () => {
   vi.useFakeTimers();

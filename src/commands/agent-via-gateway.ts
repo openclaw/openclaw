@@ -73,6 +73,8 @@ import { readAgentMessageFile } from "./agent-message-input.js";
 const GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 15_000] as const;
 // Retries after 1, 2, 5 and 10 s cover a Gateway that is down for about 18 s, such as an update restart.
 const GATEWAY_UNAVAILABLE_CONNECT_RETRIES = 4;
+const GATEWAY_RETURN_WAIT_SECONDS = 600;
+const GATEWAY_RETURN_NOTICE_MS = 60_000;
 
 type AgentCliOpts = {
   message?: string;
@@ -763,6 +765,7 @@ async function agentViaGatewayCommandWithTransientRetries(
 ) {
   const runContext: AgentRunContext = {};
   let requestSent = false;
+  let nextNoticeAt = 0;
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await agentViaGatewayCommand(opts, runtime, signalBridge, runContext);
@@ -770,17 +773,17 @@ async function agentViaGatewayCommandWithTransientRetries(
       if (isAbortError(err)) {
         throw err;
       }
-      requestSent ||=
-        Boolean(runContext.accepted) ||
-        (isGatewayTransportError(err) && err.requestDispatched === true);
+      const dispatched = isGatewayTransportError(err) && err.requestDispatched === true;
+      requestSent ||= Boolean(runContext.accepted) || dispatched;
       const connectionLost = isGatewayRpcUnavailableError(err);
-      if (requestSent && connectionLost && isGatewayTransportError(err) && err.code) {
-        runContext.resendUntil ??=
+      if (dispatched && connectionLost && isGatewayTransportError(err) && err.code) {
+        runContext.resendUntil =
           Date.now() +
           resolveAgentTimeoutMs({
             cfg: runContext.config,
-            overrideSeconds: parseTimeoutSeconds(opts.timeout),
+            overrideSeconds: parseTimeoutSeconds(opts.timeout) ?? GATEWAY_RETURN_WAIT_SECONDS,
           });
+        nextNoticeAt = 0;
       }
       const resendWaitMs = (runContext.resendUntil ?? 0) - Date.now();
       const unavailableRetry =
@@ -817,11 +820,14 @@ async function agentViaGatewayCommandWithTransientRetries(
       }
       const delayMs = GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS[attempt] ?? 15_000;
       const retryDelayMs = runContext.resendUntil ? Math.min(delayMs, resendWaitMs) : delayMs;
-      runtime.error?.(
-        runContext.resendUntil
-          ? `${failure}; waiting for it to come back to get the reply. Next try in ${retryDelayMs}ms.`
-          : `${failure}; retrying in ${retryDelayMs}ms before failing.`,
-      );
+      if (!runContext.resendUntil) {
+        runtime.error?.(`${failure}; retrying in ${retryDelayMs}ms before failing.`);
+      } else if (Date.now() >= nextNoticeAt) {
+        runtime.error?.(
+          `${failure}; waiting up to ${Math.ceil(resendWaitMs / 1_000)}s for it to come back to get the reply.`,
+        );
+        nextNoticeAt = Date.now() + GATEWAY_RETURN_NOTICE_MS;
+      }
       await sleep(retryDelayMs, signalBridge.signal);
     }
   }
