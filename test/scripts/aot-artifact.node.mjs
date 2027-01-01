@@ -29,6 +29,8 @@ for (const options of [[], ["--timeout-ms", "150000"]]) {
       const env = {
         PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
         AOT_ROOT: root,
+        TEST_NODE: process.execPath,
+        TEST_VERIFY: verify,
         SOURCE_SHA: "a".repeat(40),
         OPENCLAW_BUILD_TIMESTAMP: "2026-12-01T00:00:00.000Z",
         OPENCLAW_MACOS_DEPLOYMENT_TARGET: "27.0",
@@ -57,6 +59,11 @@ for (const options of [[], ["--timeout-ms", "150000"]]) {
           "#!/bin/bash",
           "set -eu",
           'test "$1" = inspect-output',
+          'if [ -e "$AOT_ROOT/overlap" ]; then',
+          '  /bin/mv "$AOT_ROOT/overlap" "$AOT_ROOT/entered"',
+          '  if "$TEST_NODE" "$TEST_VERIFY" 2>"$AOT_ROOT/contender"; then exit 2; fi',
+          '  test -d "$AOT_ROOT/smoke-home"',
+          "fi",
           'echo \'{"minimumOperatingSystem":"27.0","sdk":"27.2"}\' > "$AOT_ROOT/evidence/output-mach-o.json"',
         ].join("\n") + "\n",
         { mode: 0o755 },
@@ -112,8 +119,10 @@ for (const options of [[], ["--timeout-ms", "150000"]]) {
       assert.equal(fs.existsSync(archive), false);
       fs.unlinkSync(join("delay"));
       assert.deepEqual(smokeHomes(), []);
+      fs.writeFileSync(join("overlap"), "");
       const result = launch(...options);
       assert.equal(result.status, 0, result.stderr);
+      assert.match(fs.readFileSync(join("contender"), "utf8"), /EEXIST.*smoke-home/u);
       assert.deepEqual(smokeHomes(), []);
       assert.equal(fs.readFileSync(join("evidence/smoke.log"), "utf8"), "--version\n--help\n");
       execFileSync("/usr/bin/tar", ["-xzf", archive, "-C", join("unpacked")]);

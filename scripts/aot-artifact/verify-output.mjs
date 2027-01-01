@@ -8,8 +8,7 @@ import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const archiveName = "openclaw-aot-js-darwin-arm64-macos27-only";
 
-function smoke(root, binary, timeout) {
-  const home = fs.mkdtempSync(path.join(root, "smoke-home-"));
+function smoke(root, home, binary, timeout) {
   const env = {
     HOME: home,
     PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
@@ -19,9 +18,8 @@ function smoke(root, binary, timeout) {
     OPENCLAW_NO_RESPAWN: "1",
   };
   const options = ["--version", "--help"];
-  let log;
+  const log = fs.openSync(path.join(root, "evidence/smoke.log"), "w");
   try {
-    log = fs.openSync(path.join(root, "evidence/smoke.log"), "w");
     for (const option of options) {
       execFileSync(binary, [option], {
         cwd: home,
@@ -32,19 +30,12 @@ function smoke(root, binary, timeout) {
       });
     }
   } finally {
-    try {
-      if (log !== undefined) {
-        fs.closeSync(log);
-      }
-    } finally {
-      fs.rmSync(home, { recursive: true, force: true });
-    }
+    fs.closeSync(log);
   }
   return options;
 }
 
-async function verify(root, timeout) {
-  assert(root && path.isAbsolute(root), "Set AOT_ROOT to the absolute workflow output directory");
+async function verify(root, home, timeout) {
   const archive = path.join(root, archiveName + ".tar.gz");
   assert(
     !fs.existsSync(archive) && !fs.existsSync(path.join(root, "evidence/output.json")),
@@ -83,7 +74,7 @@ async function verify(root, timeout) {
     profile: "emitted-js-standard",
     signed: false,
     notarized: false,
-    smoke: smoke(root, binary, timeout),
+    smoke: smoke(root, home, binary, timeout),
     qualification: "Experimental. Full runtime and distribution qualification remain separate.",
   };
   write("output/experimental-artifact.json", descriptor);
@@ -119,7 +110,15 @@ try {
     fallback: 120_000,
   });
   assert(timeout <= 2_147_483_647, "--timeout-ms must be at most 2147483647");
-  await verify(process.env.AOT_ROOT, timeout);
+  const root = process.env.AOT_ROOT;
+  assert(root && path.isAbsolute(root), "Set AOT_ROOT to the absolute workflow output directory");
+  const home = path.join(root, "smoke-home");
+  fs.mkdirSync(home, { mode: 0o700 });
+  try {
+    await verify(root, home, timeout);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 } catch (error) {
   console.error(error);
   console.error("[aot-artifact] FAILED (exit 1)");

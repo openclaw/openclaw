@@ -88,7 +88,9 @@ repeating the check on a prepared output directory, pass `--timeout-ms` to
 Use a whole number from 1 to 2147483647 milliseconds. A timeout stops the
 command and fails verification before archiving. You can retry after a smoke
 timeout in the same directory. Once an archive or success receipt exists, use
-a fresh `AOT_ROOT` to preserve the earlier run and its logs.
+a fresh `AOT_ROOT` to preserve the earlier run and its logs. Only one verifier
+can own the `smoke-home` directory at a time. If an interrupted run leaves
+that directory behind, use a fresh root.
 
 The `macos27-only` artifact name is intentional. Version/help smoke on the build
 host does not qualify other macOS versions or every native sidecar operation.
