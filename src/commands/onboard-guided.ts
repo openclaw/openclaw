@@ -524,7 +524,7 @@ async function runGuidedOnboardingFlow(
       });
     }
     const applyProgress = prompter.progress(t("wizard.guided.settingUp"));
-    let failureTitle = t("wizard.guided.setupFailed");
+    let setupFailureTitle: string | undefined;
     try {
       if (localSetup?.status === "pending") {
         const ownerSnapshot = await readConfigFileSnapshot();
@@ -566,7 +566,7 @@ async function runGuidedOnboardingFlow(
       applyProgress.stop();
       const gateway = applied.gateway;
       const notes =
-        opts.skipUi && gateway.status === "failed"
+        opts.skipUi && !teamCoordinatorId && gateway.status === "failed"
           ? applied.lines.filter((line) => line !== `Gateway service: ${gateway.error}`)
           : applied.lines;
       if (notes.length > 0) {
@@ -578,17 +578,17 @@ async function runGuidedOnboardingFlow(
         );
       }
       if (!applied.workspaceReady) {
-        failureTitle = t("wizard.guided.workspaceSetupFailed");
+        setupFailureTitle = t("wizard.guided.workspaceSetupFailed");
         const workspaceError =
           "The agent workspace could not be prepared. Retry onboarding to finish setup.";
         throw new Error(
-          opts.skipUi && gateway.status === "failed"
+          opts.skipUi && !teamCoordinatorId && gateway.status === "failed"
             ? `${workspaceError}\n${gateway.error}`
             : workspaceError,
         );
       }
       if (gateway.status === "failed") {
-        failureTitle = t("wizard.guided.gatewaySetupFailed");
+        setupFailureTitle = t("wizard.guided.gatewaySetupFailed");
         throw new Error(gateway.error);
       }
       gatewayReady = gateway.status === "ready" || gateway.reason === "external";
@@ -609,6 +609,7 @@ async function runGuidedOnboardingFlow(
       }
       persistedConfig = appliedSnapshot.sourceConfig ?? appliedSnapshot.config;
     } catch (error) {
+      const failureTitle = setupFailureTitle ?? t("wizard.guided.setupFailed");
       applyProgress.stop(failureTitle);
       if (teamCoordinatorId) {
         throw new Error(
@@ -617,6 +618,9 @@ async function runGuidedOnboardingFlow(
         );
       }
       if (opts.skipUi) {
+        if (setupFailureTitle === undefined) {
+          throw error;
+        }
         const retryCommand = await formatUserRecoveryCliCommand("onboard --skip-ui");
         throwExpectedCliError(
           `${formatErrorMessage(error)}\nAfter resolving the error, run \`${retryCommand}\` with your other setup options. Omit --reset and --reset-scope to resume setup.`,

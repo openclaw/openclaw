@@ -846,6 +846,65 @@ describe("runGuidedOnboarding", () => {
   const fixtureToken = "sk-abcdefghijklmnopqrstuv";
   const serviceError = `Gateway service install failed. Authorization: Bearer ${fixtureToken}`;
   const workspaceWarning = "EEXIST: sessions directory is blocked";
+  function useResolvedSnapshotPath() {
+    const readSnapshot = expectDefined(
+      readConfigFileSnapshot.getMockImplementation(),
+      "custodian config snapshot fixture",
+    );
+    readConfigFileSnapshot.mockImplementation(async () => {
+      const snapshot = await readSnapshot();
+      return { ...snapshot, path: resolveUserPath(snapshot.path) };
+    });
+  }
+
+  it("keeps the redacted Gateway restart note for team setup with --skip-ui", async () => {
+    useResolvedSnapshotPath();
+    const prompter = createWizardPrompter();
+    const failure = `Gateway restart failed. Authorization: Bearer ${fixtureToken}`;
+    const applySetup = vi.fn<NonNullable<GuidedOnboardingDeps["applySetup"]>>(async () => ({
+      ...setupApplyResult(),
+      lines: [`Gateway service: ${failure}`],
+      gateway: { status: "failed" as const, error: failure },
+    }));
+    const deps = setupDeps({ prompter, applySetup });
+    await expect(
+      runGuidedOnboarding(
+        { acceptRisk: true, team: true, workspace: "/tmp/work", skipUi: true },
+        makeRuntime(),
+        deps,
+      ),
+    ).rejects.toThrow("openclaw agents list");
+    const notes = JSON.stringify(vi.mocked(prompter.note).mock.calls);
+    expect(notes).toContain("Gateway restart failed.");
+    expect(notes).not.toContain(fixtureToken);
+    expect(deps.runSystemAgentChat).not.toHaveBeenCalled();
+  });
+
+  it("preserves unexpected setup errors for the --skip-ui debug renderer", async () => {
+    useResolvedSnapshotPath();
+    const failure = new Error("ENOSPC: config write failed");
+    failure.stack =
+      "Error: ENOSPC: config write failed\n    at writeConfigFixture (config.ts:20:3)";
+    const applySetup = vi
+      .fn<NonNullable<GuidedOnboardingDeps["applySetup"]>>()
+      .mockRejectedValue(failure);
+    const deps = setupDeps({ prompter: createWizardPrompter(), applySetup });
+    const error: unknown = await runGuidedOnboarding(
+      { acceptRisk: true, workspace: "/tmp/work", skipUi: true },
+      makeRuntime(),
+      deps,
+    ).catch((cause: unknown) => cause);
+    expect(error).toBe(failure);
+    const output = formatCliFailureLines({
+      title: "Onboarding failed",
+      error,
+      argv: ["node", "openclaw", "onboard", "--skip-ui"],
+      env: { OPENCLAW_DEBUG: "1" },
+    }).join("\n");
+    expect(output).toContain("writeConfigFixture");
+    expect(output).not.toContain("After resolving the error");
+  });
+
   it.each([
     {
       name: "workspace",
@@ -877,14 +936,7 @@ describe("runGuidedOnboarding", () => {
     },
   ])("returns a $name apply failure to the terminal with --skip-ui", async ({ result, detail }) => {
     const prompter = createWizardPrompter();
-    const readSnapshot = expectDefined(
-      readConfigFileSnapshot.getMockImplementation(),
-      "custodian config snapshot fixture",
-    );
-    readConfigFileSnapshot.mockImplementation(async () => {
-      const snapshot = await readSnapshot();
-      return { ...snapshot, path: resolveUserPath(snapshot.path) };
-    });
+    useResolvedSnapshotPath();
     const applySetup = vi.fn<NonNullable<GuidedOnboardingDeps["applySetup"]>>(async () => ({
       ...setupApplyResult(),
       ...result,
