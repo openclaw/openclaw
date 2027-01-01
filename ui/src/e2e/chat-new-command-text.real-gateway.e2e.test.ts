@@ -21,6 +21,7 @@ import {
   controlUiSessionUrl,
   navigateToControlUiSession,
 } from "../test-helpers/control-ui-e2e-session-urls.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { listenChatProvider, startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import { chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
 import { callGateway, createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
@@ -43,6 +44,7 @@ const boardWidget = "moving-board";
 let instance: OpenClawTestInstance;
 let providerPort: number;
 const userInputs: string[] = [];
+const imageInputs: string[] = [];
 const checklistPrompts = () => userInputs.filter((input) => input.includes(firstMessage));
 
 function screenshot(page: Page, name: string) {
@@ -85,6 +87,9 @@ const suite = createControlUiE2eSuite({
         }
         const { text: userInput, hasImage } = lastUserInput(body);
         userInputs.push(userInput);
+        if (hasImage) {
+          imageInputs.push(userInput);
+        }
         writeOpenAiResponsesText(response, {
           text: userInput.includes(imagePrompt)
             ? hasImage
@@ -180,6 +185,53 @@ suite.define(() => {
         retainedState: () => instance.stateDir,
         run: () =>
           suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+            await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+            const sends: Record<string, unknown>[] = [];
+            let holdReset = false;
+            const resetResponse = Promise.withResolvers<() => void>();
+            await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
+              const server = socket.connectToServer();
+              const observed = new ControlUiWebSocketFrames();
+              let resetId: string | undefined;
+              const held: (string | Buffer)[] = [];
+              socket.onMessage((message) => {
+                observed.sent(message);
+                const frame = JSON.parse(message.toString()) as {
+                  type?: string;
+                  id?: string;
+                  method?: string;
+                  params?: Record<string, unknown>;
+                };
+                if (
+                  frame.type === "req" &&
+                  frame.params?.sessionKey === boardSessionKey &&
+                  frame.method === "chat.send"
+                ) {
+                  sends.push(frame.params);
+                }
+                if (holdReset && frame.method === "sessions.reset") {
+                  resetId = frame.id;
+                  holdReset = false;
+                }
+                server.send(message);
+              });
+              server.onMessage((message) => {
+                const frame = observed.received(message);
+                if (resetId && frame?.responseId === resetId) {
+                  held.push(message);
+                  if (frame.complete) {
+                    resetResponse.resolve(() => {
+                      resetId = undefined;
+                      for (const part of held.splice(0)) {
+                        socket.send(part);
+                      }
+                    });
+                  }
+                  return;
+                }
+                socket.send(message);
+              });
+            });
             const boardWidgets = async () =>
               JSON.stringify(
                 JSON.parse(
@@ -251,6 +303,57 @@ suite.define(() => {
             expect(new URL(page.url()).pathname).toBe(boardPath);
             expect(await boardWidgets()).toContain(boardWidget);
             await shot("board-4-bare-reset-in-place");
+
+            const newerDraft = "Keep this newer draft for later.";
+            const newerPaste = `Private notes for a later message\n${"Do not send these notes with the checklist.\n".repeat(40)}`;
+            await pane.locator(".agent-chat__file-input").setInputFiles({
+              name: "moving-box.png",
+              mimeType: "image/png",
+              buffer: encodePngRgba(Buffer.from([200, 120, 40, 255]), 1, 1),
+            });
+            const sendCount = sends.length;
+            const inputCount = userInputs.length;
+            const imageInputCount = imageInputs.length;
+            holdReset = true;
+            await confirmReset(`/new ${firstMessage}`);
+            const releaseReset = await resetResponse.promise;
+            await composer.fill(newerDraft);
+            await page.evaluate((text) => navigator.clipboard.writeText(text), newerPaste);
+            await composer.focus();
+            await page.keyboard.press(process.platform === "darwin" ? "Meta+V" : "Control+V");
+            const pasteCards = pane.locator(".chat-attachments-preview openclaw-chat-pasted-text");
+            await pasteCards.waitFor();
+            expect(await composer.inputValue()).toBe(newerDraft);
+            await shot("board-race-1-reset-pending-newer-draft");
+            releaseReset();
+            await bubbles("Checklist ready.").last().waitFor({ timeout: 30_000 });
+            await shot("board-race-2-reset-finished-newer-draft");
+            const result = {
+              composer: await composer.inputValue(),
+              pasteCards: await pasteCards.count(),
+              gatewaySends: sends.slice(sendCount),
+              providerInputs: userInputs.slice(inputCount),
+              initialImageArrived: imageInputs
+                .slice(imageInputCount)
+                .some((input) => input.includes(firstMessage)),
+            };
+            expect(result.composer).toBe(newerDraft);
+            expect(result.pasteCards).toBe(1);
+            expect(result.gatewaySends).toHaveLength(1);
+            expect(result.gatewaySends[0]?.message).toBe(firstMessage);
+            expect(result.providerInputs).toHaveLength(1);
+            expect(result.providerInputs[0]).not.toContain("Private notes for a later message");
+            expect(result.providerInputs[0]).not.toContain(newerDraft);
+            expect(result.initialImageArrived).toBe(true);
+
+            await send.click();
+            await bubbles("Hello back.").last().waitFor({ timeout: 30_000 });
+            expect(sends.slice(sendCount)).toHaveLength(2);
+            expect(sends.at(-1)?.message).toBe(`${newerDraft}\n\n${newerPaste.trimEnd()}`);
+            expect(userInputs.slice(inputCount)).toHaveLength(2);
+            expect(userInputs.at(-1)).toContain(newerPaste.trimEnd());
+            expect(await composer.inputValue()).toBe("");
+            expect(await pasteCards.count()).toBe(0);
 
             await page.goto(
               controlUiSessionUrl(suite.server.baseUrl, boardSessionKey, "dashboard"),

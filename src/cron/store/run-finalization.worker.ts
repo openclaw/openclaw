@@ -23,7 +23,7 @@ import {
 } from "../service/failure-alerts.js";
 import {
   isJobEnabled,
-  isRecurringTimeSchedule,
+  isTimeScheduledJob,
   recomputeSingleJobForMaintenance,
   resolveCronRestartRetryAtMs,
 } from "../service/jobs-scheduling.js";
@@ -281,7 +281,7 @@ export function finalizeCronRunsInWorker(
                     !completed.request &&
                     currentJob.idleOnly &&
                     completed.admissionDeferredReason === "busy" &&
-                    isRecurringTimeSchedule(currentJob.schedule);
+                    isTimeScheduledJob(currentJob);
                   const delayMs = jitterBusyRetry
                     ? 240_000 + Math.floor(Math.random() * 60_000)
                     : Math.min(300_000, 30_000 * 2 ** Math.min(attempts - 1, 4));

@@ -319,10 +319,14 @@ function PromptBlock(
         ? t("cron.form.systemEventHelp")
         : t("cron.form.agentTurnHelp");
   const payloadError = () => props.fieldErrors.payloadText;
+  const unsavedName = () => {
+    const job = props.editingJob;
+    return job && props.form.name !== job.name && props.form.name !== job.displayName;
+  };
   return (
     <div class="cron-prompt cron-prompt--editing">
       <div class="cron-prompt__sheet">
-        <Show when={(props.mode === "job" && props.canManage) || props.cloning}>
+        <Show when={(props.mode === "job" && (props.canManage || unsavedName())) || props.cloning}>
           <textarea
             id={inputIdForField("name")}
             class="cron-prompt__name"
