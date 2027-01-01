@@ -1,15 +1,11 @@
 import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
-import {
-  DEFAULT_ACCOUNT_ID,
-  normalizeAccountId,
-  normalizeOptionalAccountId,
-} from "openclaw/plugin-sdk/account-resolution";
+import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
 import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { formatAllowFromLowercase } from "openclaw/plugin-sdk/allow-from";
 import { ToolAuthorizationError } from "openclaw/plugin-sdk/channel-actions";
 import {
   adaptScopedAccountAccessor,
-  createScopedChannelConfigAdapter,
+  createScopedAccountConfigAccessors,
 } from "openclaw/plugin-sdk/channel-config-helpers";
 import type {
   ChannelMessageActionContext,
@@ -114,13 +110,17 @@ import { collectFeishuSecurityAuditFindings } from "./security-audit.js";
 import { withFeishuRequestContext, withFeishuSendContext } from "./send-context.js";
 import { resolveFeishuSessionConversation } from "./session-conversation.js";
 import { resolveFeishuOutboundSessionRoute } from "./session-route.js";
-import { feishuSetupContract } from "./setup-core.js";
+import {
+  feishuSetupContract,
+  resolveFeishuMutationTarget,
+  setFeishuAccountEnabled,
+} from "./setup-core.js";
 import { feishuSetupWizard, runFeishuLogin } from "./setup-surface.js";
 import { resolveFeishuStickerSet, searchFeishuStickerSet } from "./sticker-catalog.js";
 import { looksLikeFeishuId, normalizeFeishuTarget, resolveReceiveIdType } from "./targets.js";
 import { getFeishuThreadBindingManager } from "./thread-bindings.js";
 import { feishuThreading } from "./threading.js";
-import type { FeishuConfig, FeishuProbeResult, ResolvedFeishuAccount } from "./types.js";
+import type { FeishuProbeResult, ResolvedFeishuAccount } from "./types.js";
 
 function resolveFeishuSendAttachmentMedia(params: Record<string, unknown>): string | undefined {
   const sourceKeys = ["media", "mediaUrl", "path", "filePath", "fileUrl", "image"];
@@ -365,33 +365,6 @@ const collectFeishuOpenGroupFindings = createConditionalWarningCollector.finding
   severity: "warn",
   title: "Feishu security warning",
 });
-
-const feishuConfigAdapter = createScopedChannelConfigAdapter<
-  ResolvedFeishuAccount,
-  ResolvedFeishuAccount
->({
-  sectionKey: "feishu",
-  listAccountIds: listFeishuAccountIds,
-  resolveAccount: adaptScopedAccountAccessor(resolveFeishuAccount),
-  defaultAccountId: resolveDefaultFeishuAccountId,
-  clearBaseFields: [],
-  resolveAllowFrom: (account) => account.config.allowFrom,
-  formatAllowFrom: (allowFrom) => formatAllowFromLowercase({ allowFrom }),
-});
-
-function resolveFeishuMutationTarget(section: FeishuConfig | undefined, accountId: string) {
-  const normalizedId = normalizeOptionalAccountId(accountId);
-  if (!normalizedId) {
-    throw new Error("Choose a valid Feishu account ID before changing an account.");
-  }
-  const matches = Object.keys(section?.accounts ?? {}).filter(
-    (key) => normalizeOptionalAccountId(key) === normalizedId,
-  );
-  if (matches.length > 1) {
-    throw new Error("Resolve duplicate Feishu account names before changing an account.");
-  }
-  return { normalizedId, storedKey: matches[0] };
-}
 
 function isSupportedFeishuDirectConversationId(conversationId: string): boolean {
   const trimmed = conversationId.trim();
@@ -723,28 +696,19 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
       doctor: feishuDoctor,
       configSchema: FeishuChannelConfigSchema,
       config: {
-        ...feishuConfigAdapter,
-        setAccountEnabled: ({ cfg, accountId, enabled }) => {
-          const section = cfg.channels?.feishu as FeishuConfig | undefined;
-          const { storedKey } = resolveFeishuMutationTarget(section, accountId);
-          if (!storedKey) {
-            return feishuConfigAdapter.setAccountEnabled!({ cfg, accountId, enabled });
-          }
-          return patchTopLevelChannelConfigSection({
-            cfg,
-            channel: "feishu",
-            patch: {
-              accounts: {
-                ...section?.accounts,
-                [storedKey]: { ...section?.accounts?.[storedKey], enabled },
-              },
-            },
-          });
-        },
+        listAccountIds: listFeishuAccountIds,
+        resolveAccount: adaptScopedAccountAccessor(resolveFeishuAccount),
+        defaultAccountId: resolveDefaultFeishuAccountId,
+        ...createScopedAccountConfigAccessors({
+          resolveAccount: resolveFeishuAccount,
+          resolveAllowFrom: (account) => account.config.allowFrom,
+          formatAllowFrom: (allowFrom) => formatAllowFromLowercase({ allowFrom }),
+        }),
+        setAccountEnabled: ({ cfg, accountId, enabled }) =>
+          setFeishuAccountEnabled(cfg, accountId, enabled),
         deleteAccount: ({ cfg, accountId }) => {
-          const section = cfg.channels?.feishu as FeishuConfig | undefined;
+          const { section, normalizedId, storedKey } = resolveFeishuMutationTarget(cfg, accountId);
           const accounts = { ...section?.accounts };
-          const { normalizedId, storedKey } = resolveFeishuMutationTarget(section, accountId);
           if (storedKey) {
             delete accounts[storedKey];
           }

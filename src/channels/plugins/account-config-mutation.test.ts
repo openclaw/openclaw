@@ -150,6 +150,21 @@ describe("Feishu account removal", () => {
   const groups = { oc_shared: { requireMention: false } };
   const other = { enabled: false };
 
+  async function addDefault(cfg: OpenClawConfig, requestedAccountId = "default") {
+    const prepared = await prepare(plugin, {}, { cfg, requestedAccountId });
+    assert(prepared.ok, "expected default Feishu setup to succeed");
+    const { nextConfig } = await applyPreparedChannelAccountConfiguration({
+      cfg,
+      runtime,
+      channel: "feishu",
+      prepared: prepared.value,
+    });
+    expect(nextConfig.channels?.other).toEqual(other);
+    expect(plugin.configSchema?.runtime?.safeParse(nextConfig.channels?.feishu).success).toBe(true);
+    expect(plugin.config.resolveAccount(nextConfig, "default")).toMatchObject({ enabled: true });
+    return nextConfig.channels?.feishu;
+  }
+
   async function remove(feishu: object, accountId: string, action: "delete" | "disable") {
     const cfg = structuredClone({ channels: { feishu, other } });
     const result = await applyChannelAccountRemoval({ cfg, plugin, runtime, accountId, action });
@@ -231,19 +246,79 @@ describe("Feishu account removal", () => {
     await expect(remove(cfg, "work", "disable")).rejects.toThrow("duplicate Feishu");
   });
 
+  it.each(["default", "Default"])(
+    "rejects an unconfigured %s before it can displace a named bot",
+    async (id) => {
+      const cfg = { channels: { feishu: { groups, accounts: { work, backup: primary } }, other } };
+      const before = structuredClone(cfg);
+      await expect(addDefault(cfg, id)).rejects.toThrow("Choose an existing Feishu account");
+      expect(cfg).toEqual(before);
+      expect(plugin.config.defaultAccountId?.(cfg)).toBe("backup");
+    },
+  );
+
+  it("restores a sole stored default disabled at channel level", async () => {
+    const accounts = { default: { ...primary, enabled: false } };
+    expect(await addDefault({ channels: { feishu: { enabled: false, accounts }, other } })).toEqual(
+      {
+        enabled: true,
+        accounts: { default: { ...primary, enabled: true } },
+      },
+    );
+  });
+
+  it("refuses to toggle a punctuation alias instead of the implicit default", async () => {
+    const cfg = { ...primary, accounts: { "default.": primary, work } };
+    await expect(remove(cfg, "default", "disable")).rejects.toThrow("duplicate Feishu");
+    await expect(addDefault({ channels: { feishu: cfg, other } })).rejects.toThrow(
+      "duplicate Feishu",
+    );
+  });
+
   it("removes the section for a lone implicit default", async () => {
     const next = await remove(primary, "default", "delete");
     expect(next.channels).toEqual({ other });
   });
 
-  it.each(["default", "Default"])("disables only the stored %s account", async (key) => {
-    const next = await remove({ accounts: { [key]: primary, work } }, "default", "disable");
+  it.each(["default", "Default", "default."])(
+    "disables and re-enables only the stored %s account",
+    async (key) => {
+      const next = await remove({ accounts: { [key]: primary, work } }, "default", "disable");
+      expect(next.channels?.feishu).toEqual({
+        accounts: { [key]: { ...primary, enabled: false }, work },
+      });
+      expect(plugin.config.resolveAccount(next, key)).toMatchObject({ enabled: false });
+      expect(plugin.config.resolveAccount(next, "work")).toMatchObject({ enabled: true });
+      expect(await addDefault(next)).toEqual({
+        accounts: { [key]: { ...primary, enabled: true }, work },
+      });
+    },
+  );
+
+  it("round-trips the implicit default beside a named bot", async () => {
+    const cfg = { ...primary, defaultAccount: "work", accounts: { work }, groups };
+    const next = await remove(cfg, "default", "disable");
     expect(next.channels?.feishu).toEqual({
-      accounts: { [key]: { ...primary, enabled: false }, work },
+      ...cfg,
+      accounts: { work, default: { enabled: false } },
     });
-    expect(plugin.config.resolveAccount(next, key)).toMatchObject({ enabled: false });
-    expect(plugin.config.resolveAccount(next, "work")).toMatchObject({ enabled: true });
+    expect(await addDefault(next)).toEqual({
+      ...cfg,
+      accounts: { work, default: { enabled: true } },
+    });
   });
+
+  it.each([{}, { accounts: {}, defaultAccount: "router-d" }])(
+    "keeps the lone default at channel scope for %j",
+    async (selection) => {
+      const cfg = { ...primary, ...selection };
+      expect(plugin.configSchema?.runtime?.safeParse(cfg).success).toBe(true);
+      const next = await remove(cfg, "default", "disable");
+      expect(plugin.configSchema?.runtime?.safeParse(next.channels?.feishu).success).toBe(true);
+      expect(next.channels?.feishu).toEqual({ ...cfg, enabled: false });
+      expect(await addDefault(next)).toEqual({ ...cfg, enabled: true });
+    },
+  );
 });
 
 describe("MSTeams account configuration", () => {
