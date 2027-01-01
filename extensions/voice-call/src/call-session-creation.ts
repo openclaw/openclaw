@@ -1,12 +1,74 @@
 import crypto from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveSandboxedSessionCreation } from "openclaw/plugin-sdk/realtime-voice";
-import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
+import { isIncognitoSessionKey, parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawPluginApi } from "../api.js";
-import type { CallRecord, CallSessionCreation } from "./types.js";
+import { VoiceCallCommandInputError } from "./command-service.js";
+import { resolveVoiceCallSessionKey, type VoiceCallConfig } from "./config.js";
+import type { CallRecord, CallSessionCreation, OutboundCallOptions } from "./types.js";
 
 type AgentRuntime = OpenClawPluginApi["runtime"]["agent"];
+
+export async function requireRequesterConsult(
+  params: Pick<OutboundCallOptions, "mode" | "agentId" | "placingCallId"> & {
+    config: VoiceCallConfig;
+    cfg: OpenClawConfig;
+    agentRuntime: AgentRuntime;
+    sessionKey?: string;
+    sessionId?: string;
+  },
+): Promise<string> {
+  const { config, cfg, agentId, sessionKey, sessionId, agentRuntime } = params;
+  const { realtime, outbound } = config;
+  if (
+    !realtime.allowRequesterConsult ||
+    !realtime.enabled ||
+    realtime.toolPolicy === "none" ||
+    (params.mode ?? outbound.defaultMode) !== "conversation" ||
+    params.placingCallId
+  ) {
+    throw new VoiceCallCommandInputError(
+      "Requester consults require an enabled realtime conversation and allowRequesterConsult.",
+    );
+  }
+  if (
+    !sessionId ||
+    !sessionKey ||
+    !agentId ||
+    parseAgentSessionKey(sessionKey)?.agentId !== agentId ||
+    isIncognitoSessionKey(sessionKey) ||
+    resolveVoiceCallSessionKey({
+      config: { ...config, agentId },
+      callId: "",
+      explicitSessionKey: sessionKey,
+      coreSession: cfg.session,
+    }) !== sessionKey
+  ) {
+    throw new VoiceCallCommandInputError(
+      "Requester consult requires the current agent's existing session.",
+    );
+  }
+  const entry = await agentRuntime.session.getSessionEntryAsync({
+    agentId,
+    sessionKey,
+    storePath: agentRuntime.session.resolveStorePath(cfg.session?.store, { agentId }),
+    readConsistency: "latest",
+  });
+  if (
+    entry?.sessionId !== sessionId ||
+    entry.archivedAt != null ||
+    entry.incognito ||
+    entry.initializationPending ||
+    entry.providerReview ||
+    entry.modelSelectionLocked
+  ) {
+    throw new VoiceCallCommandInputError(
+      "The requesting session is not available for consultation.",
+    );
+  }
+  return sessionId;
+}
 
 export async function resolveCallSessionCreation(params: {
   cfg: OpenClawConfig;

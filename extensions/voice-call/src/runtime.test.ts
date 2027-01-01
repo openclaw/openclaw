@@ -609,12 +609,15 @@ describe("createVoiceCallRuntime lifecycle", () => {
           toolPolicyCeilingSessionKey: key,
           deliver: false,
         });
+        expect(runtime.session.getSessionEntry({ sessionKey: key })).toMatchObject({
+          sessionId: "original",
+        });
       } else {
         expect(result).toHaveProperty("error");
         expect(run).not.toHaveBeenCalled();
+        expect(runtime.session.prepareSessionEntryPatch).not.toHaveBeenCalled();
       }
       expect(mocks.resolveRealtimeFastContextConsult).not.toHaveBeenCalled();
-      expect(runtime.session.prepareSessionEntryPatch).not.toHaveBeenCalled();
     },
   );
 
