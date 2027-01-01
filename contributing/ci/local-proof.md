@@ -315,7 +315,9 @@ hook still runs without matching files unless skipped. For regular workflow
 YAML files the checker applies all
 `types`, any nonempty `types_or` list, then `exclude_types`. The file tags
 include `file`, `text`, `yaml` and either `executable` or `non-executable`.
-The checker uses [Identify 2.6.20](https://github.com/pre-commit/identify/tree/v2.6.20)
+A symlink, directory or socket receives only its corresponding type, so a
+`types: [symlink]` hook can select a linked workflow without treating it as a
+regular file. The checker uses [Identify 2.6.20](https://github.com/pre-commit/identify/tree/v2.6.20)
 to define valid tags. The first recognized, case-sensitive part of a filename
 adds its tags. For example, `Dockerfile.yml` adds `dockerfile` and
 `README.Dockerfile.yml` adds `plain-text`. Unknown selector tags stop the
@@ -394,21 +396,27 @@ as `&` reach the hook intact. If the path to `pnpm.cmd` itself contains
 can then use the package's Node entry point directly. A lint failure stops
 the command.
 
-For zizmor hooks with `additional_dependencies`, restore a protected
-`PRE_COMMIT_HOME` containing a completed hook with the same revision, language
-version and ordered dependencies. For both scanners the checker compares the
-[recorded list](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L88-L96)
-when a hook requests extra packages. A comma inside a package name or URL can
-make two lists share the same cache key. The checker stops if the zizmor environment is
-unavailable. A standalone scanner cannot supply those dependencies.
+Both scanners compare the [recorded dependencies](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L88-L96)
+in order before using a completed hook. A comma inside a package name or URL can
+make two lists share the same cache key. A standalone scanner cannot supply extra
+dependencies.
+
+For a customized hook, install prek 0.6.2 or pre-commit. The checker uses that
+runner for explicit entry, language, serialization, verbosity or log overrides,
+zizmor `--fix`, and zizmor `additional_dependencies` with no matching installation.
+It passes one selected hook at a time and keeps a separate environment for each
+configuration. This preserves flags such as `zizmor --offline` and reports files
+changed by a fix even when the scanner exits successfully. Custom hooks can require
+their own language runtimes. The repository's standard checks need no Python.
 
 For ordinary zizmor hooks the command uses version 1.31.1 from PATH or a
 completed hook environment. On macOS Intel and Apple silicon, Linux x64/ARM64/ARMv7 with a
 matching glibc or musl 1.2+ ABI, and Windows x86/x64, it can also download the pinned
 upstream wheel and install its verified executable under
 `$XDG_CACHE_HOME/openclaw/check-workflows` (default
-`~/.cache/openclaw/check-workflows`). Use an executable filesystem for this
-cache. The command checks the wheel at installation and the executable against
+`~/.cache/openclaw/check-workflows`). If the cache cannot run executables, the checker
+stages the verified bytes in a private executable directory for that run, including
+on the first installation. The command checks the wheel at installation and the executable against
 its pinned SHA-256 on every use. Run the command once online to populate it.
 The downloader honors `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`.
 For a slow connection, set `npm_config_fetch_timeout` in milliseconds, for

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { accessSync, constants, type Dirent, readFileSync, readdirSync } from "node:fs";
 import { basename } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { createPCRE2, EXTRA_FLAGS, FLAGS, type PCRE2 } from "pcre2-wasm";
@@ -21,6 +21,7 @@ import {
   pinnedActionlintBuild,
   PREK_VERSION,
   stageZizmor,
+  prepareConfiguredHook,
   preparePrekConfig,
   ZIZMOR_VERSION,
   zizmorWheel,
@@ -112,9 +113,7 @@ const filters = z.object({ files: z.string().optional(), exclude: z.string().opt
 const workflowConfig = filters.extend({
   fail_fast: z.boolean().default(false),
   default_stages: z.array(z.string()).optional(),
-  default_language_version: z
-    .object({ python: z.string().optional(), golang: z.string().optional() })
-    .optional(),
+  default_language_version: z.record(z.string(), z.string()).optional(),
   repos: z.array(
     z.object({
       repo: z.string(),
@@ -123,6 +122,11 @@ const workflowConfig = filters.extend({
         filters.extend({
           id: z.string(),
           alias: z.string().optional(),
+          entry: z.string().optional(),
+          language: z.string().optional(),
+          require_serial: z.boolean().optional(),
+          verbose: z.boolean().optional(),
+          log_file: z.string().optional(),
           args: z.array(z.string()).optional(),
           pass_filenames: z.boolean().default(true),
           always_run: z.boolean().default(false),
@@ -193,7 +197,16 @@ function hookPattern(engine: PCRE2, source: string, files: string[]) {
   }
 }
 
-function workflowType(file: string, type: string) {
+function workflowType(file: string, entry: Dirent, type: string) {
+  if (entry.isSymbolicLink()) {
+    return type === "symlink";
+  }
+  if (entry.isDirectory()) {
+    return type === "directory";
+  }
+  if (entry.isSocket()) {
+    return type === "socket";
+  }
   if (type === "file" || type === "text" || type === "yaml") {
     return true;
   }
@@ -220,8 +233,9 @@ function selectPinnedHooks(
   repo: string,
   revision: string,
   id: "actionlint" | "zizmor",
-  files: string[],
+  entries: ReadonlyMap<string, Dirent>,
 ) {
+  const files = [...entries.keys()];
   const candidates = config.repos.flatMap((entry) =>
     entry.repo === repo
       ? entry.hooks.filter((hook) => hook.id === id).map((hook) => ({ hook, rev: entry.rev }))
@@ -261,7 +275,8 @@ function selectPinnedHooks(
       return [];
     }
     const selected = files.filter((name) => {
-      const matches = (type: string) => workflowType(name, type);
+      const entry = entries.get(name)!;
+      const matches = (type: string) => workflowType(name, entry, type);
       return (
         include.every((pattern) => pattern.has(name)) &&
         !exclude.some((pattern) => pattern.has(name)) &&
@@ -273,13 +288,22 @@ function selectPinnedHooks(
     const languageVersion =
       hook.language_version && hook.language_version !== "default"
         ? hook.language_version
-        : config.default_language_version?.[id === "zizmor" ? "python" : "golang"];
+        : config.default_language_version?.[
+            hook.language ?? (id === "zizmor" ? "python" : "golang")
+          ];
     if (!hook.always_run && !selected.length) {
       return [];
     }
     return [
       {
         failFast: config.fail_fast || hook.fail_fast,
+        overrides: {
+          entry: hook.entry,
+          language: hook.language,
+          require_serial: hook.require_serial,
+          verbose: hook.verbose,
+          log_file: hook.log_file,
+        },
         passFilenames: hook.pass_filenames,
         selected,
         filenames: hook.pass_filenames ? selected : [],
@@ -305,7 +329,15 @@ async function runHooks(
   let firstFailure: WorkflowFailure | undefined;
   for (const hook of hooks) {
     try {
-      await runHook(hook);
+      const customized = Object.values(hook.overrides).some((value) => value !== undefined);
+      const mutating =
+        hook.cache.tool === "zizmor" &&
+        hook.cache.args?.some((arg) => arg === "--fix" || arg.startsWith("--fix="));
+      if (customized || mutating) {
+        runManagedHook(hook, "configured");
+      } else {
+        await runHook(hook);
+      }
     } catch (error) {
       if (!(error instanceof WorkflowFailure) || error.message || hook.failFast) {
         throw error;
@@ -418,18 +450,26 @@ function runActionlint(hook: SelectedHook) {
   if (runCachedHook(cached, (command, env) => hookExit(lint(command, env)))) {
     return;
   }
-  const config = {
+  runManagedHook(hook, "go");
+}
+
+function runManagedHook(
+  { selected, cache, passFilenames, overrides }: SelectedHook,
+  mode: "go" | "configured",
+) {
+  const config = JSON.stringify({
     repos: [
       {
-        repo: ACTIONLINT_REPO,
-        rev: ACTIONLINT_REVISION,
+        repo: cache.repo,
+        rev: cache.revision,
         hooks: [
           {
-            id: "actionlint",
+            id: cache.tool,
+            ...overrides,
             files: "",
             types: [],
             always_run: true,
-            pass_filenames: hook.passFilenames,
+            pass_filenames: passFilenames && selected.length > 0,
             args: cache.args,
             language_version: cache.languageVersion,
             additional_dependencies: cache.dependencies,
@@ -437,13 +477,10 @@ function runActionlint(hook: SelectedHook) {
         ],
       },
     ],
-  };
-  runPrek(JSON.stringify(config), hook);
-}
-
-function runPrek(config: string, { selected, cache }: SelectedHook) {
-  const { home, file } = preparePrekConfig(config, cache);
-  const args = ["run", "--config", file, "actionlint", "--files0-from", "-"];
+  });
+  const { home, file } =
+    mode === "go" ? preparePrekConfig(config, cache) : prepareConfiguredHook(config);
+  const runnerArgs = ["run", "--config", file, cache.tool];
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     const name = process.platform === "win32" ? key.toUpperCase() : key;
@@ -453,6 +490,20 @@ function runPrek(config: string, { selected, cache }: SelectedHook) {
   }
   env.PREK_HOME = home;
   let local = installedPrek(env);
+  if (mode === "configured" && !local) {
+    env.PRE_COMMIT_HOME = home;
+    const inputs = selected.length ? selected : [configPath];
+    const failure = runChecked("pre-commit", [...runnerArgs, "--files", ...inputs], undefined, env);
+    if (failure?.message) {
+      const reason = cache.dependencies?.length ? "additional_dependencies" : "overrides";
+      throw new Error(
+        `${cache.tool} ${reason} need installed prek ${PREK_VERSION} or pre-commit. ${failure.message}`,
+      );
+    }
+    hookExit(failure);
+    return;
+  }
+  const args = [...runnerArgs, "--files0-from", "-"];
   if (!local && !hasPrekPackage()) {
     local = { command: cargoLintTool("prek", PREK_VERSION), args: [] };
   }
@@ -475,7 +526,7 @@ function runPrek(config: string, { selected, cache }: SelectedHook) {
         message:
           result.status === 1 && !result.error
             ? null
-            : `[check-workflows] pinned prek Go hook failed: ${result.error?.message ?? result.signal ?? result.status}`,
+            : `[check-workflows] pinned prek ${cache.tool} hook failed: ${result.error?.message ?? result.signal ?? result.status}`,
       });
     }
   } finally {
@@ -526,9 +577,8 @@ async function runZizmor(hook: SelectedHook) {
     return;
   }
   if (cache.dependencies?.length) {
-    throw new Error(
-      "zizmor additional_dependencies require a completed matching hook. Restore a protected PRE_COMMIT_HOME with these dependencies.",
-    );
+    runManagedHook(hook, "configured");
+    return;
   }
   const platform = zizmorWheel();
   const executable = platform
@@ -545,11 +595,12 @@ async function runZizmor(hook: SelectedHook) {
 
 try {
   const config = workflowConfig.parse(parse(readFileSync(configPath, "utf8")));
-  const workflows = readdirSync(WORKFLOW_DIR)
-    .filter((file) => /^.+\.ya?ml$/su.test(file))
-    .toSorted()
-    .map((file) => `${WORKFLOW_DIR}/${file}`)
-    .filter((file) => lstatSync(file).isFile());
+  const workflows = new Map(
+    readdirSync(WORKFLOW_DIR, { withFileTypes: true })
+      .filter((entry) => /\.ya?ml$/u.test(entry.name))
+      .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      .map((entry) => [`${WORKFLOW_DIR}/${entry.name}`, entry] as const),
+  );
   const engine = await createPCRE2();
   const actionlint = selectPinnedHooks(
     engine,

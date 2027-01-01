@@ -633,24 +633,32 @@ export function cargoLintTool(tool: "prek" | "zizmor", version: string) {
   );
 }
 
-function installExecutable(file: string, bytes: Buffer, digest: string) {
+function executableZizmor(file: string, bytes: Buffer) {
+  return (
+    tryToolInstall(() => {
+      accessSync(file, constants.X_OK);
+      return file;
+    }) ?? privateZizmor(file, bytes)
+  );
+}
+
+export function installZizmorBinary(file: string, bytes: Buffer, digest: string) {
   if (sha256(bytes) !== digest) {
     throw new Error(`SHA-256 mismatch for ${basename(file)}`);
   }
-  return (
-    tryToolInstall(() =>
-      cacheExecutable(
-        file,
-        `SHA-256 or ownership mismatch for ${basename(file)}`,
-        (exe) => sha256(readFileSync(exe)) === digest,
-        (stage) => {
-          const staged = join(stage, basename(file));
-          writeFileSync(staged, bytes, { mode: 0o700 });
-          return staged;
-        },
-      ),
-    ) ?? privateZizmor(file, bytes)
+  const installed = tryToolInstall(() =>
+    cacheExecutable(
+      file,
+      `SHA-256 or ownership mismatch for ${basename(file)}`,
+      (exe) => sha256(readFileSync(exe)) === digest,
+      (stage) => {
+        const staged = join(stage, basename(file));
+        writeFileSync(staged, bytes, { mode: 0o700 });
+        return staged;
+      },
+    ),
   );
+  return installed ? executableZizmor(installed, bytes) : privateZizmor(file, bytes);
 }
 
 const gitRepositoryLocalVariables = new Set([
@@ -1013,7 +1021,7 @@ function protectedPrekHome(dir: string, hook: GoHook) {
   return home;
 }
 
-function writePrekConfig(home: string, bytes: Buffer) {
+function writeHookConfig(home: string, bytes: Buffer) {
   const dir = join(home, "openclaw-" + sha256(bytes));
   const name = ".pre-commit-config.yaml";
   const file = join(dir, name);
@@ -1051,6 +1059,17 @@ function userHome() {
   }
 }
 
+/** Separate customized environments by the exact configuration, including ordered dependencies. */
+export function prepareConfiguredHook(contents: string) {
+  const root = ownCacheDirectory(join(workflowToolCache(), "configured"));
+  const file = writeHookConfig(root, Buffer.from(contents));
+  if (!file) {
+    throw new Error("Cannot stage the configured workflow hook in a private directory.");
+  }
+  const home = ownCacheDirectory(join(dirname(file), "environment"));
+  return { home, file };
+}
+
 function* prekHomes() {
   const configured = process.env.PREK_HOME;
   if (configured) {
@@ -1080,7 +1099,7 @@ function* prekHomes() {
 export function preparePrekConfig(contents: string, hook: GoHook) {
   for (const dir of prekHomes()) {
     const home = tryToolInstall(() => protectedPrekHome(dir, hook));
-    const file = home && tryToolInstall(() => writePrekConfig(home, Buffer.from(contents)));
+    const file = home && tryToolInstall(() => writeHookConfig(home, Buffer.from(contents)));
     if (home && file) {
       return { home, file };
     }
@@ -1289,16 +1308,9 @@ export async function stageZizmor(platform: WheelPlatform, downloadTimeoutMs: ()
     if (!bytes || sha256(bytes) !== digests.binary) {
       throw new Error(`SHA-256 or ownership mismatch for ${name}`);
     }
-    if (cachePathAllowed(installed, root)) {
-      const executable = tryToolInstall(() => {
-        accessSync(installed, constants.X_OK);
-        return installed;
-      });
-      if (executable) {
-        return executable;
-      }
-    }
-    return privateZizmor(installed, bytes);
+    return cachePathAllowed(installed, root)
+      ? executableZizmor(installed, bytes)
+      : privateZizmor(installed, bytes);
   }
   const cached = join(cache, filename);
   const cachedWheel = existsSync(cached);
@@ -1334,5 +1346,5 @@ export async function stageZizmor(platform: WheelPlatform, downloadTimeoutMs: ()
   if (!entry) {
     throw new Error(`Missing native executable in ${filename}`);
   }
-  return installExecutable(exe, await entry.async("nodebuffer"), digests.binary);
+  return installZizmorBinary(exe, await entry.async("nodebuffer"), digests.binary);
 }

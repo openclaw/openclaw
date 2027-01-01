@@ -424,6 +424,88 @@ describe("check-workflows", () => {
     expectContains(result.stderr, field, "[check-workflows] FAILED (exit 1)");
   });
 
+  it.skipIf(process.platform === "win32").each([
+    { override: { entry: "zizmor --offline" }, status: 0 },
+    { override: { args: ["--fix"] }, status: 1 },
+    { override: { args: ["--fix=safe"] }, status: 1 },
+    { override: { additional_dependencies: ["first", "second"] }, status: 0 },
+    { override: { entry: "custom-check", language: "system" }, status: 0 },
+  ])("delegates only the configured hook $override", ({ override, status }) => {
+    const { temp, configPath, config } = workflowFixture();
+    const settings = parse(config) as {
+      repos: { repo: string; hooks: Record<string, unknown>[] }[];
+    };
+    const repo = settings.repos.find((item) => item.repo.endsWith("/zizmor-pre-commit"))!;
+    repo.hooks = [
+      { id: "zizmor", ...override },
+      { id: "zizmor", args: ["--no-progress"] },
+    ];
+    writeFileSync(configPath, stringify(settings));
+    writeCommand(temp, "node", ["exit 0"]);
+    writeCommand(temp, "zizmor", [
+      'if [ "$1" = --version ]; then echo "zizmor 1.31.1"; exit 0; fi',
+      'echo "native $*" >> calls',
+    ]);
+    writeCommand(temp, "pre-commit", [
+      'test "$1" = run && test "$2" = --config && test "$4" = zizmor || exit 9',
+      'test -z "$SKIP" && test -n "$PRE_COMMIT_HOME" || exit 8',
+      'echo "configured $5 $6" >> calls',
+      'echo "$PRE_COMMIT_HOME" > home',
+      '/bin/cp "$3" selected',
+      "exit " + status,
+    ]);
+    const result = spawnSync(testNodeExecPath, [scriptPath], {
+      cwd: temp,
+      encoding: "utf8",
+      env: {
+        PATH: temp,
+        HOME: temp,
+        SKIP: "actionlint",
+        PRE_COMMIT_HOME: path.join(temp, "other"),
+      },
+    });
+    expect(result.status, result.stderr).toBe(status);
+    expect(readFileSync(path.join(temp, "calls"), "utf8").trim().split("\n")).toEqual([
+      "configured --files .github/workflows/a.yaml",
+      "native --no-progress .github/workflows/a.yaml",
+    ]);
+    const selected = parse(readFileSync(path.join(temp, "selected"), "utf8")) as {
+      repos: [{ hooks: unknown[] }];
+    };
+    expect(selected.repos).toHaveLength(1);
+    expect(selected.repos[0].hooks).toHaveLength(1);
+    expect(selected.repos[0].hooks[0]).toMatchObject({ id: "zizmor", ...override });
+    expect(readFileSync(path.join(temp, "home"), "utf8")).toContain("openclaw-");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps customized workflow stores distinct for comma-colliding dependencies",
+    () => {
+      const { temp, configPath, config } = workflowFixture();
+      writeCommand(temp, "node", ["exit 0"]);
+      writeCommand(temp, "pre-commit", ['echo "$PRE_COMMIT_HOME" >> homes']);
+      for (const dependencies of [["one", "two"], ["one,two"], ["one", "two"]]) {
+        writeFileSync(
+          configPath,
+          config.replace(
+            "- id: zizmor",
+            "- id: zizmor\n        additional_dependencies: " + JSON.stringify(dependencies),
+          ),
+        );
+        const result = spawnSync(testNodeExecPath, [scriptPath], {
+          cwd: temp,
+          encoding: "utf8",
+          env: { HOME: temp, PATH: temp, SKIP: "actionlint" },
+        });
+        expect(result.status, result.stderr).toBe(0);
+      }
+      const homes = readFileSync(path.join(temp, "homes"), "utf8").trim().split("\n");
+      expect(homes).toHaveLength(3);
+      expect(homes[0]).toBe(homes[2]);
+      expect(homes[0]).not.toBe(homes[1]);
+    },
+  );
+
   it.skipIf(!zizmorWheel()).each([
     [undefined, "deadline 120000"],
     ["50", "deadline 50"],
@@ -666,11 +748,17 @@ describe("check-workflows", () => {
       ],
       ["types: [yaml, json]", []],
       ["types: []\n        types_or: [json, executable]", ["run.yml"]],
+      ["types: [symlink]", ["link.yml"]],
+      ["types: []\n        types_or: [symlink, directory]", ["folder.yaml", "link.yml"]],
       ["types_or: [binary, python]", []],
       ["exclude_types: [yaml]", []],
       ["exclude_types: [non-executable]", ["run.yml"]],
     ] as const)("honors workflow hook filters %s", (filter, expected) => {
     const { temp, workflowDir, config, configPath } = workflowFixture();
+    if (filter.includes("symlink")) {
+      symlinkSync("a.yaml", path.join(workflowDir, "link.yml"));
+      mkdirSync(path.join(workflowDir, "folder.yaml"));
+    }
     if (filter.startsWith("files:")) {
       for (const name of [
         ...workflowNames([...whitespace, ...nonWhitespace]),
@@ -1845,6 +1933,49 @@ describe("check-workflows", () => {
       db.close();
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "stages the first verified zizmor installation outside a non-executable cache",
+    () => {
+      const temp = tempDirs.make("check-workflows-first-install-");
+      const result = spawnSync(
+        testNodeExecPath,
+        [
+          "--input-type=module",
+          "-e",
+          `import assert from "node:assert/strict";
+        import { createHash } from "node:crypto";
+        import fs from "node:fs";
+        import { syncBuiltinESMExports } from "node:module";
+        import path from "node:path";
+        import { installZizmorBinary } from "./scripts/lib/workflow-lint-tools.mts";
+        const file = path.join(fs.realpathSync(process.env.XDG_CACHE_HOME), "tools", "zizmor");
+        const bytes = Buffer.from("#!/bin/sh\\necho 'zizmor 1.31.1'\\n");
+        const access = fs.accessSync;
+        fs.accessSync = (name,mode) => {
+          if (name === file && mode === fs.constants.X_OK) {
+            throw Object.assign(new Error("non-executable cache"), { code:"EACCES" });
+          }
+          return access(name,mode);
+        };
+        syncBuiltinESMExports();
+        const run = installZizmorBinary(file, bytes, createHash("sha256").update(bytes).digest("hex"));
+        let staged;
+        assert.equal(run((command) => {
+          assert.equal(staged, undefined);
+          staged = command;
+          assert.notEqual(staged, file);
+          assert.deepEqual(fs.readFileSync(command), bytes);
+        }), true);
+        assert(staged);
+        assert(!fs.existsSync(staged));
+        assert.deepEqual(fs.readFileSync(file), bytes);`,
+        ],
+        { encoding: "utf8", env: { ...process.env, XDG_CACHE_HOME: temp, TMPDIR: temp } },
+      );
+      expect(result.status, result.stderr).toBe(0);
+    },
+  );
 
   it("refuses an altered offline wheel before creating an executable", async () => {
     const home = tempDirs.make("check-workflows-wheel-");
