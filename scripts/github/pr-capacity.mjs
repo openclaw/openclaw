@@ -255,7 +255,7 @@ async function authorInventory(io, context, author) {
   throw new Error("Author inventory pagination limit reached");
 }
 
-async function requiredCapacityChecks(io, github, branch) {
+async function requiredCapacityChecks(io, github, checksGithub, branch) {
   if (!branch) {
     throw new Error("Missing base branch for required checks");
   }
@@ -290,11 +290,25 @@ async function requiredCapacityChecks(io, github, branch) {
       checks.push({ context: check.context, integration_id: check.integration_id ?? null });
     }
   }
-  const response = await io.graphql(
-    `query($owner:String!,$repo:String!,$branch:String!){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){ref(qualifiedName:$branch){branchProtectionRule{requiresStatusChecks requiresStrictStatusChecks requiredStatusChecks{context app{databaseId}}}}}}`,
-    { branch: `refs/heads/${branch}` },
+  const { data: branchInfo } = await io.call(
+    checksGithub.rest.repos.getBranch,
+    { branch },
+    "checks",
   );
-  const classic = response.repository?.ref?.branchProtectionRule;
+  if (branchInfo.name !== branch || typeof branchInfo.protection?.enabled !== "boolean") {
+    throw new Error("Classic branch-protection visibility is unknown");
+  }
+  let classic = null;
+  if (branchInfo.protection.enabled) {
+    const response = await io.graphql(
+      `query($owner:String!,$repo:String!,$branch:String!){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){ref(qualifiedName:$branch){branchProtectionRule{requiresStatusChecks requiresStrictStatusChecks requiredStatusChecks{context app{databaseId}}}}}}`,
+      { branch: `refs/heads/${branch}` },
+    );
+    classic = response.repository?.ref?.branchProtectionRule;
+    if (classic == null) {
+      throw new Error("Enabled classic branch protection is not readable");
+    }
+  }
   if (
     classic !== null &&
     (typeof classic?.requiresStatusChecks !== "boolean" ||
@@ -559,7 +573,7 @@ export async function readContributorCapacity({
       if (PROTECTED_PR_LIMIT > 0 && !quotaIneligibility(snapshot.pr)) {
         const branch = snapshot.pr.base?.ref;
         if (!requirements.has(branch)) {
-          requirements.set(branch, await requiredCapacityChecks(io, github, branch));
+          requirements.set(branch, await requiredCapacityChecks(io, github, checksGithub, branch));
         }
         const policy = requirements.get(branch);
         snapshot.requiredChecks = policy.checks;
@@ -591,7 +605,8 @@ export async function readContributorCapacity({
     }
     for (const [branch, checks] of requirements) {
       if (
-        JSON.stringify(await requiredCapacityChecks(io, github, branch)) !== JSON.stringify(checks)
+        JSON.stringify(await requiredCapacityChecks(io, github, checksGithub, branch)) !==
+        JSON.stringify(checks)
       ) {
         throw new Error("Required-check policy changed during admission");
       }

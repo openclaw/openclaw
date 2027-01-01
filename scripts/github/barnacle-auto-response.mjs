@@ -1382,7 +1382,8 @@ async function applyCapacityAdmission({
         final.open !== decision.open ||
         final.active !== decision.active ||
         final.protected !== decision.protected ||
-        humanActivityAt(final.candidate) !== humanActivityAt(postNotice)
+        humanActivityAt(final.candidate) !== humanActivityAt(postNotice) ||
+        securityProtection(final.candidate.comments, final.candidate.pr)
       ) {
         await reconcile(
           "Capacity changed or could not be verified after the notice; closure withheld.",

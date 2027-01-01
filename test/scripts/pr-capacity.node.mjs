@@ -303,6 +303,8 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
         },
       },
       repos: {
+        getBranch: async ({ branch }) =>
+          data({ name: branch, protection: { enabled: h.classicProtection } }),
         getCollaboratorPermissionLevel: async () =>
           data({ permission: "read", role_name: "read", user: author }),
         listCommitStatusesForRef: async ({ ref }) =>
@@ -425,6 +427,7 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
     writes,
     messages,
     onComment: null,
+    classicProtection: false,
     run: () => runBarnacleAutoResponse({ github, context, core, expectedAppId: 2729701 }),
     label: () => reportContributorCapacity({ github, context, core }),
     read: () =>
@@ -686,29 +689,35 @@ describe("protected contributor capacity", () => {
     await assert.rejects(h.run(), /capacity changed before closure/);
     assert.deepEqual(closed(h), []);
   });
-  it("preserves a reply observed during the final post-notice inventory scan", async () => {
-    const h = harness(inventory(21));
-    const read = h.github.graphql;
-    let replied = false;
-    h.github.graphql = async (query, vars) => {
-      if (vars.login && !replied && h.writes.some((write) => write.method === "comment")) {
-        replied = true;
-        const created_at = new Date().toISOString();
-        h.state.get(21).comments.push({
-          id: 999,
-          node_id: "human-reply",
-          user: author,
-          created_at,
-          updated_at: created_at,
-          body: "Please keep this open.",
-        });
-      }
-      return read(query, vars);
-    };
-    await assert.rejects(h.run(), /capacity changed before closure/);
-    assert.ok(replied);
-    assert.deepEqual(closed(h), []);
-  });
+  for (const kind of ["human-reply", "security-marker"]) {
+    it(`preserves ${kind} observed during the final post-notice inventory scan`, async () => {
+      const h = harness(inventory(21));
+      const read = h.github.graphql;
+      let replied = false;
+      h.github.graphql = async (query, vars) => {
+        if (vars.login && !replied && h.writes.some((write) => write.method === "comment")) {
+          replied = true;
+          const created_at = new Date().toISOString();
+          h.state.get(21).comments.push({
+            id: 999,
+            node_id: "human-reply",
+            user: kind === "human-reply" ? author : sweeper,
+            performed_via_github_app: kind === "human-reply" ? undefined : { id: 3306130 },
+            created_at,
+            updated_at: created_at,
+            body:
+              kind === "human-reply"
+                ? "Please keep this open."
+                : `<!-- clawsweeper-security:security-sensitive item=21 sha=${h.state.get(21).pr.head.sha} -->`,
+          });
+        }
+        return read(query, vars);
+      };
+      await assert.rejects(h.run(), /capacity changed before closure/);
+      assert.ok(replied);
+      assert.deepEqual(closed(h), []);
+    });
+  }
 
   it("keeps uncertain inventories open with a visible reconciliation message", async () => {
     const h = harness(inventory(21));
@@ -1715,6 +1724,7 @@ describe("protected contributor capacity", () => {
           return response;
         };
       } else {
+        h.classicProtection = true;
         const read = h.github.graphql;
         h.github.graphql = async (query, vars) =>
           vars.branch
@@ -1806,8 +1816,32 @@ describe("protected contributor capacity", () => {
     }
   });
 
+  for (const visibility of ["absent", "hidden-null", "denied", "unknown"]) {
+    it(`distinguishes absent classic policy from unreadable policy: ${visibility}`, async () => {
+      const h = harness(inventory(21, 1));
+      h.classicProtection = visibility === "unknown" ? undefined : visibility !== "absent";
+      const read = h.github.graphql;
+      h.github.graphql = async (query, vars) => {
+        if (vars.branch) {
+          if (visibility !== "hidden-null") {
+            throw Object.assign(new Error("Classic details unavailable"), { status: 403 });
+          }
+          return {
+            rateLimit: { remaining: 5000, cost: 1 },
+            repository: { ref: { branchProtectionRule: null } },
+          };
+        }
+        return read(query, vars);
+      };
+      assert.equal((await h.read()).status, visibility === "absent" ? "admit" : "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+    });
+  }
+
   it("includes classic branch requirements and rechecks them before admission", async () => {
     const h = harness(inventory(21, 1));
+    h.classicProtection = true;
     const read = h.github.graphql;
     let rule = {
       requiresStatusChecks: true,
@@ -1874,6 +1908,7 @@ describe("protected contributor capacity", () => {
   ]) {
     it(`reconciles incomplete classic branch evidence: ${JSON.stringify(incomplete)}`, async () => {
       const h = harness(inventory(21, 1));
+      h.classicProtection = true;
       const read = h.github.graphql;
       h.github.graphql = async (query, vars) =>
         vars.branch
