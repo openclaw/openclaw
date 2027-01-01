@@ -602,6 +602,18 @@ export async function waitForSessionTranscriptProjection(
   );
 }
 
+export async function catchUpSessionTranscriptIndexes(
+  input: OpenClawAgentDatabaseOptions,
+  sessionIds: readonly string[],
+  signal: AbortSignal,
+): Promise<void> {
+  const params = prepareReconcileParams(input);
+  for (const sessionId of sessionIds) {
+    startSessionTranscriptIndexReconcile({ ...params, preferredSessionId: sessionId });
+    await waitForPreparedSessionTranscriptProjection(sessionId, params, signal);
+  }
+}
+
 export async function waitForPreparedSessionTranscriptProjection(
   sessionId: string,
   databaseOptions: PreparedReconcileParams,

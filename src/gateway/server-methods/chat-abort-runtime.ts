@@ -198,7 +198,7 @@ export function abortDormantSubagentSession(
             );
             return false;
           }
-          plan.abort();
+          await plan.stop();
           return plan.canCascade;
         },
       });
@@ -315,7 +315,7 @@ export async function abortChatRunsForSessionKeyWithPartials(
         assertCurrent: params.assertCurrent,
         stopParentAfterCapture: params.stopSource === "client-session" && !params.keepQueued,
         beforeKill: async () => {
-          plan.abort();
+          await plan.stop();
           return plan.canCascade;
         },
         stopSource: isExplicitRunStopSource(params.stopSource) ? params.stopSource : undefined,
@@ -337,7 +337,7 @@ export async function abortChatRunsForSessionKeyWithPartials(
             ]),
           )
         : undefined;
-      plan.abort();
+      await plan.stop();
       if (custody) {
         params.markPhase?.("descendants");
       }

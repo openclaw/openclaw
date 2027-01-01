@@ -1,4 +1,3 @@
-import type * as NodeZlib from "node:zlib";
 import { consumeResponseBytes } from "@openclaw/normalization-core";
 import {
   extractErrorCodeOrErrno,
@@ -60,6 +59,7 @@ import {
 } from "../utils/diagnostics.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { headersToRecord } from "../utils/headers.js";
+import { getNodeZstd } from "../utils/node-zstd.js";
 import { resolveOpenAICodexAccountId } from "../utils/oauth/openai-chatgpt-jwt.js";
 import { requireApiKey } from "../utils/required-api-key.js";
 import { WEBSOCKET_NON_RETRYABLE_CLOSE_ERROR_CODE } from "../utils/retryable-network-errors.js";
@@ -177,16 +177,9 @@ function formatRequestTimeoutError(timeoutMs: number, cause: unknown): Error {
   });
 }
 
-type ProcessWithZlibBuiltinModule = typeof process & {
-  getBuiltinModule?: (id: "node:zlib") => typeof NodeZlib;
-};
-
 function compressRequestBodyZstd(bodyJson: string): Uint8Array<ArrayBuffer> | null {
-  if (typeof process === "undefined" || !(process.versions?.node || process.versions?.bun)) {
-    return null;
-  }
-  const zlib = (process as ProcessWithZlibBuiltinModule).getBuiltinModule?.("node:zlib");
-  if (!zlib || typeof zlib.zstdCompressSync !== "function") {
+  const zlib = getNodeZstd();
+  if (!zlib) {
     return null;
   }
   try {

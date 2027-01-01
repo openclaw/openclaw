@@ -32,6 +32,7 @@ export type GatewayInjectedTranscriptAppendResult = {
   commandConflict?: true;
   skipped?: boolean;
   error?: string;
+  cause?: unknown;
 };
 
 export type GatewayInjectedTtsSupplementMarker = {
@@ -276,6 +277,6 @@ export async function appendInjectedAssistantMessageToTranscript(
       ...(appended.appended ? {} : { replayed: true as const }),
     };
   } catch (err) {
-    return { ok: false, error: formatErrorMessage(err) };
+    return { ok: false, error: formatErrorMessage(err), cause: err };
   }
 }

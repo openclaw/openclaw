@@ -43,7 +43,6 @@ import type {
 } from "./control-ui-readiness-solid.ts";
 import type { ControlUiReadiness } from "./control-ui-readiness.ts";
 import { availableLinkReaders, availableLinkPreviewReaders } from "./link-reader-routing.ts";
-import { nativeTerminalToolbar } from "./native-terminal-toolbar.ts";
 import {
   isNativeAndroidHost,
   isNativeWebChromeHost,
@@ -75,7 +74,7 @@ const FocusDashboard = lazy(() => import("./app-root-focus-view.tsx"), {
 });
 
 const TerminalPanel = lazy(() => import("../components/terminal/terminal-panel-registration.tsx"), {
-  export: "TerminalPanelHost",
+  export: "FocusTerminalPanel",
 });
 const DesktopPanel = lazy(() => import("../components/desktop/desktop-panel-solid.tsx"), {
   export: "DesktopPanel",
@@ -274,9 +273,6 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
     }
     const androidHost = isNativeAndroidHost();
     host.ownerDocument.documentElement.classList.toggle("openclaw-native-android", androidHost);
-    if (androidHost) {
-      void import("../styles/native-android.css");
-    }
     void import("../components/session-progress-hovercard-registration.ts");
     if (window) {
       Object.defineProperty(window, "openclawControlUi", {
@@ -496,8 +492,6 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
               available={available()}
               agentId={agentId()}
               themeMode={themeMode()}
-              fullscreen={true}
-              toolbar={nativeTerminalToolbar()}
             />
             <openclaw-toast-host />
           </Show>

@@ -40,12 +40,25 @@ export function legacyFingerprintUserMcpServersConfigPatch(
 
 export function fingerprintUserMcpServersConfigPatch(
   configPatch: JsonObject | undefined,
+  previousHeaders?: ReadonlyMap<string, string>,
 ): string | undefined {
-  return configPatch
-    ? hashCodexAppServerBindingFingerprint(
-        JSON.stringify(stabilizeFingerprintValue(configPatch, true)),
-      )
-    : undefined;
+  if (!configPatch) {
+    return undefined;
+  }
+  const stable = stabilizeFingerprintValue(configPatch, true);
+  if (previousHeaders && isJsonObject(stable) && isJsonObject(stable.mcp_servers)) {
+    for (const [name, digest] of previousHeaders) {
+      const server = stable.mcp_servers[name];
+      if (
+        isJsonObject(server) &&
+        isJsonObject(server.http_headers) &&
+        typeof server.http_headers.Authorization === "string"
+      ) {
+        server.http_headers.Authorization = "<redacted:sha256:" + digest + ">";
+      }
+    }
+  }
+  return hashCodexAppServerBindingFingerprint(JSON.stringify(stable));
 }
 
 function fingerprintUserMcpServersAuthorizationHeader(value: unknown): string {
