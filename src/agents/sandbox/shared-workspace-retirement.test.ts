@@ -358,7 +358,7 @@ it.each(["agent", "sandbox", "default", "implicit", "environment"] as const)(
   },
 );
 
-it("reserves former shared names in configured and resolved sandbox roots", async () => {
+it("reserves the shared directory and its filesystem aliases in configured and resolved roots", async () => {
   listed = false;
   const shared = path.join(root, "shared-a4d26868");
   const nested = path.join(shared, "nested-private");
@@ -374,12 +374,64 @@ it("reserves former shared names in configured and resolved sandbox roots", asyn
   for (const workspaceRoot of [
     alias,
     path.join(shared, "outside"),
-    path.join(root, "SHARED-A4D26868"),
-    path.join(root, "\u017Fhared-a4d26868"),
-    path.join(outside, "s\u200Dhared-a4d26868", "not-created"),
+    path.join(outside, "shared-a4d26868", "not-created"),
   ]) {
     sandbox.workspaceRoot = workspaceRoot;
     await expectSandboxWorkspaceRecovery(prepare(), /reserved shared workspace directory/u);
+  }
+  for (const [parent, spelling] of [
+    [root, "SHARED-A4D26868"],
+    [root, "\u017Fhared-a4d26868"],
+    [outside, "s\u200Dhared-a4d26868"],
+  ] as const) {
+    const candidate = path.join(parent, spelling);
+    await fs.mkdir(candidate, { recursive: true });
+    await fs.writeFile(path.join(candidate, "spelling-probe"), spelling);
+    const sameEntry =
+      (await fs
+        .readFile(path.join(parent, "shared-a4d26868", "spelling-probe"), "utf8")
+        .catch(() => undefined)) === spelling;
+    sandbox.workspaceRoot = candidate;
+    if (sameEntry) {
+      await expectSandboxWorkspaceRecovery(prepare(), /reserved shared workspace directory/u);
+      if (parent === root) {
+        sandbox.workspaceRoot = path.join(candidate, "outside");
+        await expectSandboxWorkspaceRecovery(prepare(), /reserved shared workspace directory/u);
+      }
+    } else {
+      const prepared = await prepare();
+      expect(path.dirname(prepared!.workspaceDir)).toBe(candidate);
+      await expect(fs.readFile(path.join(candidate, "spelling-probe"), "utf8")).resolves.toBe(
+        spelling,
+      );
+      if (parent === root) {
+        config.agents!.entries = {
+          main: {},
+          shared: { sandbox: { scope: "shared", workspaceRoot: parent } },
+        };
+        setRuntimeConfigSnapshot(config);
+        await expect(prepare("agent:shared:shared")).resolves.toMatchObject({
+          workspaceDir: shared,
+        });
+        delete config.agents!.entries;
+        setRuntimeConfigSnapshot(config);
+      }
+    }
+  }
+  const linkParent = path.join(state.root, "links");
+  const alternateLink = path.join(linkParent, "SHARED-A4D26868");
+  await fs.mkdir(linkParent);
+  await fs.symlink(outside, path.join(linkParent, "shared-a4d26868"), "dir");
+  const sameLink = await fs.readlink(alternateLink).then(
+    () => true,
+    () => false,
+  );
+  sandbox.workspaceRoot = alternateLink;
+  if (sameLink) {
+    await expectSandboxWorkspaceRecovery(prepare(), /reserved shared workspace directory/u);
+  } else {
+    await fs.symlink(outside, alternateLink, "dir");
+    await expect(prepare()).resolves.toBeDefined();
   }
   await expect(fs.readFile(marker, "utf8")).resolves.toBe("private");
   sandbox.workspaceRoot = outside;
@@ -403,14 +455,10 @@ it("reserves former shared names in configured and resolved sandbox roots", asyn
   if (sharedCaseAlias) {
     await expectSandboxWorkspaceRecovery(prepare(), /overlaps a sandbox workspace root/u);
     await expectSandboxWorkspaceRecovery(prepare(), /overlaps a sandbox workspace root/u);
-  } else {
-    await expect(prepare()).resolves.toBeDefined();
-  }
-  await expectSandboxWorkspaceRecovery(
-    prepare("agent:private:private"),
-    /reserved shared workspace directory/u,
-  );
-  if (sharedCaseAlias) {
+    await expectSandboxWorkspaceRecovery(
+      prepare("agent:private:private"),
+      /reserved shared workspace directory/u,
+    );
     await fs.rm(path.join(outside, "shared-a4d26868"), { recursive: true, force: true });
     config.agents!.entries!.private!.sandbox!.workspaceRoot = path.join(state.root, "separate");
     config.agents!.entries!.private!.workspace = path.join(
@@ -421,6 +469,9 @@ it("reserves former shared names in configured and resolved sandbox roots", asyn
     setRuntimeConfigSnapshot(config);
     await expectSandboxWorkspaceRecovery(prepare(), /overlaps an agent workspace/u);
     await expectSandboxWorkspaceRecovery(prepare(), /overlaps an agent workspace/u);
+  } else {
+    await expect(prepare()).resolves.toBeDefined();
+    await expect(prepare("agent:private:private")).resolves.toBeDefined();
   }
 });
 

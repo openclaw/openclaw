@@ -23,9 +23,11 @@ With `scope: "shared"` and `workspaceAccess: "none"` or `"ro"`, the workspace li
 `shared-a4d26868` under `sandbox.workspaceRoot`. Private agent and session workspaces have
 their own directories alongside it.
 Use separate sandbox roots outside any `shared-a4d26868` directory, including directories
-from earlier configurations. The name is reserved regardless of case. OpenClaw checks both
-the configured paths and where they resolve. Keep every symbolic link used to reach an agent
-workspace or sandbox root outside shared workspaces. A shared sandbox can redirect a link
+from earlier configurations. OpenClaw reserves that name and any spelling the filesystem
+treats as the same directory. A spelling such as `SHARED-A4D26868` can be used when it
+names a distinct directory. OpenClaw checks both the configured paths and where they resolve.
+Keep every symbolic link used to reach an agent workspace or sandbox root outside shared
+workspaces. A shared sandbox can redirect a link
 inside its writable workspace even when the link points outside it. If a configured sandbox
 root is inside the shared workspace, move any private files to a separate root before
 updating the configuration and using either workspace.

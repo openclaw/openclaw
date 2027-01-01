@@ -64,22 +64,42 @@ const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
 const sharedWorkspaceName = slugifySessionKey("shared");
 const sharedWorkspaceNamePattern = new RegExp(`^${sharedWorkspaceName}$`, "iu");
 
-function containsReservedSharedWorkspace(pathname: string): boolean {
-  return path
-    .resolve(pathname)
-    .split(path.sep)
-    .some((part) =>
-      sharedWorkspaceNamePattern.test(part.replace(/\p{Default_Ignorable_Code_Point}/gu, "")),
-    );
+function mayTraverseSharedWorkspace(pathname: string): boolean {
+  return (
+    process.platform === "win32" ||
+    path
+      .resolve(pathname)
+      .split(path.sep)
+      .some((part) =>
+        sharedWorkspaceNamePattern.test(part.replace(/\p{Default_Ignorable_Code_Point}/gu, "")),
+      )
+  );
 }
 
 async function canonicalPath(pathname: string): Promise<string> {
   return (await resolveAbsolutePathForRead(pathname, { symlinks: "follow" })).canonicalPath;
 }
 
-async function directoryIdentity(pathname: string, skipInaccessible = false) {
+async function existingCanonicalPath(pathname: string): Promise<string | undefined> {
+  try {
+    return await canonicalPath(pathname);
+  } catch (error) {
+    if (hasErrnoCode(error, "not-found")) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+async function directoryIdentity(
+  pathname: string,
+  mode?: "include-symlinks" | "skip-inaccessible",
+) {
   try {
     const stat = await fs.lstat(pathname, { bigint: true });
+    if (mode === "include-symlinks" && stat.isSymbolicLink()) {
+      return stat;
+    }
     if (!stat.isDirectory()) {
       return undefined;
     }
@@ -89,7 +109,8 @@ async function directoryIdentity(pathname: string, skipInaccessible = false) {
   } catch (error) {
     if (
       isMissingPathError(error) ||
-      (skipInaccessible && (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")))
+      (mode === "skip-inaccessible" &&
+        (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")))
     ) {
       return undefined;
     }
@@ -109,11 +130,22 @@ function* directoryAncestors(pathname: string): Generator<string> {
 }
 
 async function hasReservedDirectoryAlias(pathname: string): Promise<boolean> {
+  if (path.resolve(pathname).split(path.sep).includes(sharedWorkspaceName)) {
+    return true;
+  }
   for (const current of directoryAncestors(pathname)) {
-    const reserved = await directoryIdentity(path.join(path.dirname(current), sharedWorkspaceName));
+    const reserved = await directoryIdentity(
+      path.join(path.dirname(current), sharedWorkspaceName),
+      "include-symlinks",
+    );
     if (reserved) {
-      const actual = await directoryIdentity(current);
-      if (actual && sameFileIdentity(reserved, actual)) {
+      const actual = await directoryIdentity(current, "include-symlinks");
+      if (
+        actual &&
+        ("isSymbolicLink" in actual && actual.isSymbolicLink()) ===
+          ("isSymbolicLink" in reserved && reserved.isSymbolicLink()) &&
+        sameFileIdentity(reserved, actual)
+      ) {
         return true;
       }
     }
@@ -310,21 +342,17 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
     directories?.delete(params.workspaceDir);
     const assertRoot = async (resolved: string) => {
       if (
-        containsReservedSharedWorkspace(params.rootDir) ||
-        containsReservedSharedWorkspace(resolved) ||
-        (await hasReservedDirectoryAlias(resolved))
+        (await hasReservedDirectoryAlias(resolved)) ||
+        (resolved !== params.rootDir &&
+          mayTraverseSharedWorkspace(params.rootDir) &&
+          (await hasReservedDirectoryAlias(params.rootDir)))
       ) {
         throw new Error(
           `Sandbox workspace root ${params.rootDir} uses the reserved shared workspace directory ${sharedWorkspaceName}. Choose a separate sandbox workspace root.`,
         );
       }
     };
-    const existingRoot = await canonicalPath(params.rootDir).catch((error: unknown) => {
-      if (hasErrnoCode(error, "not-found")) {
-        return undefined;
-      }
-      throw error;
-    });
+    const existingRoot = await existingCanonicalPath(params.rootDir);
     await assertRoot(existingRoot ?? resolvePathViaExistingAncestorSync(params.rootDir));
     const existing = await fs
       .lstat(params.workspaceDir, { bigint: true })
@@ -346,38 +374,64 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
         identity = leafExists ? await readDirectoryIdentity(params.workspaceDir) : undefined;
         const leaf = identity?.realPath ?? resolvePathViaExistingAncestorSync(params.workspaceDir);
         const inspected = new Set<string>();
-        const contains = async (pathname: string) => {
-          if (isPathInside(params.workspaceDir, pathname)) {
-            return true;
-          }
-          const candidate = resolvePathViaExistingAncestorSync(pathname);
-          if (isPathInside(leaf, candidate)) {
-            return true;
-          }
+        const overlapsIdentity = async (route: string, strict: boolean) => {
           if (!identity) {
             return false;
           }
-          const routes = [candidate];
-          if (
-            candidate !== pathname &&
-            (containsReservedSharedWorkspace(pathname) ||
-              (process.platform === "win32" && pathname.includes("~")))
-          ) {
-            routes.push(pathname);
+          for (const ancestor of directoryAncestors(route)) {
+            if (!strict && inspected.has(ancestor)) {
+              break;
+            }
+            inspected.add(ancestor);
+            const observed = await directoryIdentity(
+              ancestor,
+              strict ? undefined : "skip-inaccessible",
+            );
+            if (observed && sameFileIdentity(identity, observed)) {
+              return true;
+            }
           }
-          for (const route of routes) {
-            for (const ancestor of directoryAncestors(route)) {
-              if (inspected.has(ancestor)) {
-                break;
-              }
-              inspected.add(ancestor);
-              const observed = await directoryIdentity(ancestor, true);
-              if (observed && sameFileIdentity(identity, observed)) {
+          return false;
+        };
+        const contains = async (pathname: string) => {
+          const requestedOverlap = isPathInside(params.workspaceDir, pathname);
+          if (requestedOverlap) {
+            if (
+              process.platform !== "win32" ||
+              pathname === params.workspaceDir ||
+              pathname.startsWith(params.workspaceDir + path.sep)
+            ) {
+              return true;
+            }
+            if (identity) {
+              const prefix = [...directoryAncestors(pathname)].find(
+                (ancestor) =>
+                  isPathInside(ancestor, params.workspaceDir) &&
+                  isPathInside(params.workspaceDir, ancestor),
+              );
+              const resolvedPrefix = prefix && (await existingCanonicalPath(prefix));
+              if (!prefix || (resolvedPrefix && (await overlapsIdentity(resolvedPrefix, true)))) {
                 return true;
               }
             }
           }
-          return false;
+          const candidate = resolvePathViaExistingAncestorSync(pathname);
+          const resolvedOverlap = isPathInside(leaf, candidate);
+          if (
+            resolvedOverlap &&
+            (process.platform !== "win32" ||
+              candidate === leaf ||
+              candidate.startsWith(leaf + path.sep))
+          ) {
+            return true;
+          }
+          const strict = requestedOverlap || resolvedOverlap;
+          return (
+            (await overlapsIdentity(candidate, strict)) ||
+            (candidate !== pathname &&
+              (strict || mayTraverseSharedWorkspace(pathname)) &&
+              (await overlapsIdentity(pathname, strict)))
+          );
         };
         for (const workspace of agentWorkspaces) {
           if (await contains(workspace)) {
