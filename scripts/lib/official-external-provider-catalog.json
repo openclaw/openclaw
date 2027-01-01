@@ -3069,10 +3069,10 @@
           "speechProviders": ["hips"]
         },
         "install": {
-          "clawhubSpec": "clawhub:@hips-ai/openclaw-provider-hips@0.1.1",
-          "npmSpec": "@hips-ai/openclaw-provider-hips@0.1.1",
+          "clawhubSpec": "clawhub:@hips-ai/openclaw-provider-hips@0.1.2",
+          "npmSpec": "@hips-ai/openclaw-provider-hips@0.1.2",
           "defaultChoice": "npm",
-          "expectedIntegrity": "sha512-f1pTNAObM27KqxMZlXG3UcjH7G8YAQqHlY9us7mBCa0pbv+jNLAvxwKErKuGeFoSg9/pN7lSV6HfdPiKcmjr4A==",
+          "expectedIntegrity": "sha512-CH48Dd1cD2bgfVSlkMZPsH0ICY8XeBVPqDfaaljwexG9k/7kFa/fzY2UNzySidjBrytsjbA/UDC0ewgpL/UrIg==",
           "minHostVersion": ">=2026.12.22"
         }
       }

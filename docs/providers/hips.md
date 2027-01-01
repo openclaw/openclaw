@@ -69,7 +69,7 @@ export HIPS_API_KEY=...
     openclaw models list --refresh --provider hips
     ```
 
-    With a key, the plugin reads the live `/models` list and drops models HIPS no longer serves. Models added to HIPS after a plugin release arrive with the next release.
+    The plugin reads the chat model list from HIPS while it runs, so new chat models appear without a plugin update. If that list cannot be read, the shipped one is used. Models your key cannot call are left out.
 
   </Step>
 </Steps>
