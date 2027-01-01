@@ -186,9 +186,24 @@ afterEach(async () => {
   clearRuntimeConfigSnapshot();
 });
 
+it("rejects a recording when a different assistant branch becomes active", async () => {
+  const reply = { role: "assistant", content: "Reply", timestamp: 101 };
+  await appendMessage(scope(), { eventId: "left", message: reply });
+  await appendMessage(scope(), {
+    parentId: null,
+    eventId: "right",
+    message: { ...reply, content: "Other" },
+  });
+  await expect(stage("clip", { recordingLeaf: "left" })).rejects.toThrow("active-leaf-changed");
+});
+
 it("checks the original recording leaf on both fresh writes but not an accepted replay", async () => {
   await append(message("initial"), { eventId: "original" });
   const target = { recordingLeaf: "original" };
+  await appendMessage(scope(), {
+    message: { role: "assistant", content: "Reply", timestamp: 101 },
+  });
+  const duringReply = await stage("during-reply", target);
   const first = await append(message("clip"), target);
   expect(first.appended).toBe(true);
   await expect(append(message("clip"), target)).resolves.toMatchObject({ appended: false });
@@ -196,7 +211,7 @@ it("checks the original recording leaf on both fresh writes but not an accepted 
   await expect(stage("queued", target)).rejects.toThrow("active-leaf-changed");
   await expect(stage("empty", { recordingLeaf: null })).rejects.toThrow("active-leaf-changed");
   const valid = await stage("queued", { recordingLeaf: first.messageId });
-  expect(await pendingInputs()).toMatchObject(pendingPage([valid]));
+  expect(await pendingInputs()).toMatchObject(pendingPage([duringReply, valid]));
 });
 
 it("keeps accepted input outside the active transcript and applies its hook once across replay and promotion", async () => {

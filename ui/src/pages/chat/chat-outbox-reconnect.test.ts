@@ -142,7 +142,7 @@ function subscribeWithPeer(host: ReturnType<typeof makeChatHost>) {
   return { owner, peer };
 }
 
-async function saveOfflineRecording(recordingTarget?: ChatAttachment["recordingTarget"]) {
+function syntheticRecording(recordingTarget?: ChatAttachment["recordingTarget"]) {
   const content = "UklGRiYAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQIAAAAAAA==";
   const attachments: ChatAttachment[] = [
     {
@@ -154,6 +154,35 @@ async function saveOfflineRecording(recordingTarget?: ChatAttachment["recordingT
       recordedAudio: true,
     },
   ];
+  return { attachments, content };
+}
+
+it("keeps the original target when a reply arrives during the first recording send", async () => {
+  const runId = crypto.randomUUID();
+  const { attachments, content } = syntheticRecording({
+    runId,
+    sessionId: "original",
+    leaf: "anchor",
+  });
+  const host = makeAnchoredHost({ "chat.send": ack("ok") });
+  host.chatAttachments = attachments;
+  await handleSendChat(host, undefined, {
+    onOutboxAdmitted: () => {
+      host.chatDisplayedLeafEntryId = "reply";
+    },
+  });
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    {
+      idempotencyKey: runId,
+      expectedLeafEntryId: "anchor",
+      expectedSessionId: "original",
+      attachments: [{ type: "native-audio", content }],
+    },
+  ]);
+});
+
+async function saveOfflineRecording(recordingTarget?: ChatAttachment["recordingTarget"]) {
+  const { attachments, content } = syntheticRecording(recordingTarget);
   const prior = makeChatHost({
     connected: false,
     currentSessionId: "original",

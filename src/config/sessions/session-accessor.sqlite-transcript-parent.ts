@@ -67,6 +67,21 @@ export function canRebasePreparedAssistantInTransaction(
   ) {
     return false;
   }
+  return checkTranscriptContinuation(database, sessionId, preparedParentId, {
+    admittedUserId,
+    questionAnswers,
+  });
+}
+
+function checkTranscriptContinuation(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  sessionId: string,
+  preparedParentId: string | null,
+  target:
+    | { recordingTail: string }
+    | { admittedUserId?: string; questionAnswers: readonly UserTurnTranscriptAdmissionReceipt[] },
+): boolean {
+  const admittedUserId = "recordingTail" in target ? undefined : target.admittedUserId;
   const db = getSessionKysely(database.db);
   const preparedParent =
     preparedParentId === null
@@ -93,7 +108,7 @@ export function canRebasePreparedAssistantInTransaction(
       (identity) => identity.event_type === "message" && identity.seq > (preparedParent?.seq ?? -1),
     )
   ) {
-    return !admittedIsNewer;
+    return !("recordingTail" in target) && !admittedIsNewer;
   }
   const newerMessageMetadata = Array.from(
     iterateSqliteQuerySync(
@@ -129,7 +144,7 @@ export function canRebasePreparedAssistantInTransaction(
     return false;
   }
   if (newerMessageMetadata.length === 0) {
-    return !admittedIsNewer;
+    return !("recordingTail" in target) && !admittedIsNewer;
   }
   const newerRoles = Array.from(
     iterateSqliteQuerySync(
@@ -211,8 +226,18 @@ export function canRebasePreparedAssistantInTransaction(
       provenance_source_channel: jsonScannedValue(source.get("sourceChannel")),
     };
   });
+  if ("recordingTail" in target) {
+    return (
+      newerFacts.at(-1)?.event_id === target.recordingTail &&
+      newerFacts.every(
+        (row, index) =>
+          (row.message_role === "assistant" || row.message_role === "toolResult") &&
+          row.parent_id === (index === 0 ? preparedParentId : newerFacts[index - 1]?.event_id),
+      )
+    );
+  }
   return preparedAssistantMessagesPreserveTurn(newerFacts, admittedUserId, (row) => {
-    const answer = questionAnswers.find((input) => input.entryId === row.event_id);
+    const answer = target.questionAnswers.find((input) => input.entryId === row.event_id);
     return (
       answer !== undefined &&
       answer.rawSeq === row.seq &&
@@ -427,7 +452,13 @@ export function assertRecordingLeaf(
   sessionId: string,
   leaf: string | null,
 ) {
-  if (readTranscriptVisibleTailEntryIdInTransaction(database, sessionId, leaf ?? "") !== leaf) {
+  const tail = readTranscriptVisibleTailEntryIdInTransaction(database, sessionId, leaf ?? "");
+  if (
+    tail !== leaf &&
+    (!leaf ||
+      !tail ||
+      !checkTranscriptContinuation(database, sessionId, leaf, { recordingTail: tail }))
+  ) {
     throw new Error("active-leaf-changed");
   }
 }

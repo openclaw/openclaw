@@ -311,10 +311,21 @@ export async function sendPreparedChatQueueItem(
       }
 
       const recording = recordingTarget(attachments);
+      const firstRecordingSend =
+        recording &&
+        options?.userInitiated &&
+        !prepared.sendAttempts &&
+        !prepared.offlineTarget &&
+        host.currentSessionId === recording.sessionId &&
+        recording.leaf !== null &&
+        options.expectedLeafEntryId === recording.leaf;
       if (
         recording &&
         (prepared.savedRecording ||
-          (isVisible() && !host.chatLoading && !currentRecordingTarget(host, recording)))
+          (!firstRecordingSend &&
+            isVisible() &&
+            !host.chatLoading &&
+            !currentRecordingTarget(host, recording)))
       ) {
         return updateQueuedSendItem(host, storageMode, id, (entry) => saveRecording(entry, "local"))
           ? "failed"
