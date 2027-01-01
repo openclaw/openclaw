@@ -15,6 +15,7 @@ export type ToastOptions = {
   severity: ToastSeverity | undefined;
   avatar?: AgentIdentity;
   actionLabel?: string;
+  actionAccessibleName?: string;
   actionHref?: string;
   actionPrimary?: boolean;
   onAction?: (event?: MouseEvent) => void;

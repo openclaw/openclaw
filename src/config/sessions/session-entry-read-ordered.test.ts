@@ -160,7 +160,7 @@ test("keeps an ordered read when another session is saved, and refuses lost memb
       ordered: true,
       prepareConsume: async () => change(),
     });
-  await read(() => other.replace());
+  await read(() => other.replace({ sessionId: "other" }));
   expect(consume).toHaveBeenCalledTimes(1);
   await expect(read(() => removeSessionMember(store.scope, "leaves"))).rejects.toThrow(
     "changed during read",

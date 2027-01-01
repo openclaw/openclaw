@@ -28,33 +28,23 @@ export async function pauseAutomation(
   client: GatewayBrowserClient,
   job: CronJob,
   current: () => boolean,
-) {
+): Promise<boolean | undefined> {
   const within = (timeoutMs: number) => ({ background: true, timeoutMs }) as const;
   for (let attempt = 0; attempt < 2 && current(); attempt++) {
     const saved = await patchCronJobDefinition(client, job, { enabled: false }, within(10_000))
       .catch(() => client.request<CronJob>("cron.get", { id: job.id }, within(5_000)))
       .catch(() => null);
-    if (saved?.id === job.id && !saved.enabled) {
+    if (!saved) {
+      return undefined;
+    }
+    if (saved.id === job.id && !saved.enabled) {
       return true;
     }
-    if (saved?.configRevision !== job.configRevision) {
+    if (saved.configRevision !== job.configRevision) {
       return false;
     }
   }
-  return false;
-}
-
-function warnWithRetry(
-  message: string,
-  retry?: () => void,
-  actionLabel = t("sessionsView.automationsTryAgain"),
-) {
-  showToast({
-    severity: "warning",
-    message,
-    durationMs: null,
-    ...(retry ? { actionLabel, onAction: retry } : {}),
-  });
+  return current() ? false : undefined;
 }
 
 export async function reportArchivedAutomations(
@@ -68,8 +58,37 @@ export async function reportArchivedAutomations(
   if (result?.status === "completed" || (!result && !linked)) {
     return;
   }
-  const again = (ids?: ReadonlySet<string>) => () =>
-    void reportArchivedAutomations(scope, targets, result, presentation, ids);
+  const warn = (
+    message: string,
+    retry?: { ids?: ReadonlySet<string>; names?: string },
+    actionLabel = t("sessionsView.automationsTryAgain"),
+  ) => {
+    const chat = targets.length === 1 ? targets[0]?.label : undefined;
+    const subject = [retry?.names, chat].filter(Boolean).join(", ");
+    showToast({
+      severity: "warning",
+      message,
+      description: chat,
+      durationMs: null,
+      dedupeKey: JSON.stringify([
+        message,
+        targets.map(({ key, sessionId }) => [key, sessionId]),
+        [...(retry?.ids ?? [])],
+      ]),
+      ...(retry
+        ? {
+            actionLabel,
+            actionAccessibleName: subject && `${actionLabel}: ${subject}`,
+            onAction: () =>
+              void reportArchivedAutomations(scope, targets, result, presentation, retry.ids),
+          }
+        : {}),
+    });
+  };
+  const describe = (group: readonly CronJob[]) => ({
+    names: group.map((job) => `“${job.displayName ?? job.name}”`).join(", "),
+    ids: new Set(group.map(({ id }) => id)),
+  });
   const client = liveClient(scope, presentation);
   const current = () => client !== null && liveClient(scope, presentation) === client;
   const read = async () => {
@@ -96,8 +115,12 @@ export async function reportArchivedAutomations(
   const jobs = await read().catch(() => null);
   const reviewed = (jobs ?? []).filter((job) => !chosen || chosen.has(job.id));
   const left: CronJob[] = [];
+  const unknown: CronJob[] = [];
   for (const job of reviewed.filter(({ enabled }) => enabled)) {
-    if (!chosen || !client || !(await pauseAutomation(client, job, current))) {
+    const paused = chosen && client ? await pauseAutomation(client, job, current) : false;
+    if (paused === undefined) {
+      unknown.push(job);
+    } else if (!paused) {
       left.push(job);
     }
   }
@@ -105,32 +128,36 @@ export async function reportArchivedAutomations(
     return;
   }
   if (!jobs) {
-    if (result?.reason !== "requires-admin") {
-      warnWithRetry(t("sessionsView.automationsUnchecked"), again(chosen));
+    if (chosen || result?.reason !== "requires-admin") {
+      warn(t("sessionsView.automationsUnchecked"), { ids: chosen });
     } else if (linked) {
-      warnWithRetry(t("sessionsView.archiveAutomationSkipped"));
+      warn(t("sessionsView.archiveAutomationSkipped"));
     }
     return;
   }
+  if (unknown.length) {
+    const { names, ids } = describe(unknown);
+    warn(t("sessionsView.automationsPauseUnknown", { names }), { ids, names });
+  }
   for (const own of [false, true]) {
     const group = left.filter((job) => canManageCronJob(scope.gateway, job) === own);
-    const names = group.map((job) => `“${job.displayName ?? job.name}”`).join(", ");
+    const { names, ids } = describe(group);
     if (names && own) {
-      warnWithRetry(
+      warn(
         t("sessionsView.automationsStillOn", { names }),
-        again(new Set(group.map(({ id }) => id))),
+        { ids, names },
         t("sessionsView.automationsPause"),
       );
     } else if (names) {
-      warnWithRetry(t("sessionsView.automationsAdminOnly", { names }));
+      warn(t("sessionsView.automationsAdminOnly", { names }));
     }
   }
-  if (chosen && reviewed.length && !left.length) {
+  if (chosen && reviewed.length && !left.length && !unknown.length) {
     showToast({ severity: "success", message: t("sessionsView.automationsPaused") });
   } else if (linked && !jobs.length && result?.reason === "requires-admin") {
-    warnWithRetry(t("sessionsView.archiveAutomationSkipped"));
+    warn(t("sessionsView.archiveAutomationSkipped"));
   } else if (!chosen && !left.length && result?.reason === "update" && result.failures.disabled) {
-    warnWithRetry(t("sessionsView.automationsNotUpdated"));
+    warn(t("sessionsView.automationsNotUpdated"));
   }
 }
 
