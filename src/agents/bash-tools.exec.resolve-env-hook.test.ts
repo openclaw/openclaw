@@ -367,6 +367,90 @@ it.each([
   }
 });
 
+it("does not seed a runtime-PATH sandbox with the Gateway PATH", async () => {
+  const buildExecSpec = vi.fn<NonNullable<BashSandboxConfig["buildExecSpec"]>>(async (params) =>
+    sandboxExecSpec(params.command),
+  );
+  const tool = backendTool({
+    preserveRuntimePath: true,
+    validateWorkdir: async (workdir) => workdir,
+    buildExecSpec,
+  });
+  await tool.execute("container-path", { command: "echo ok", workdir: "/remote/workspace" });
+  expect(buildExecSpec).toHaveBeenCalledTimes(1);
+  expect(buildExecSpec.mock.calls[0]?.[0]?.env.PATH).toBe("");
+
+  const explicit = backendTool({
+    preserveRuntimePath: true,
+    env: { PATH: "/opt/app/bin" },
+    validateWorkdir: async (workdir) => workdir,
+    buildExecSpec,
+  });
+  await explicit.execute("container-path-explicit", {
+    command: "echo ok",
+    workdir: "/remote/workspace",
+  });
+  expect(buildExecSpec).toHaveBeenCalledTimes(2);
+  expect(buildExecSpec.mock.calls[1]?.[0]?.env.PATH).toBe("/opt/app/bin");
+});
+
+it("keeps the default PATH for a sandbox without runtime-PATH preservation", async () => {
+  const buildExecSpec = vi.fn<NonNullable<BashSandboxConfig["buildExecSpec"]>>(async (params) =>
+    sandboxExecSpec(params.command),
+  );
+  const tool = backendTool({
+    validateWorkdir: async (workdir) => workdir,
+    buildExecSpec,
+  });
+  await tool.execute("replacement-path", { command: "echo ok", workdir: "/remote/workspace" });
+  expect(buildExecSpec).toHaveBeenCalledTimes(1);
+  expect(buildExecSpec.mock.calls[0]?.[0]?.env.PATH).not.toBe("");
+});
+
+it("preserves a configured prefix and omits automatic Gateway prefixes", async () => {
+  const buildExecSpec = vi.fn<NonNullable<BashSandboxConfig["buildExecSpec"]>>(async (params) =>
+    sandboxExecSpec(params.command),
+  );
+  const tool = backendTool(
+    {
+      preserveRuntimePath: true,
+      validateWorkdir: async (workdir) => workdir,
+      buildExecSpec,
+    },
+    {
+      pathPrepend: ["/gateway/agent-cli", "/srv/openclaw/tmp/agent-cli"],
+      configuredPathPrepend: ["/srv/openclaw/tmp/agent-cli"],
+    },
+  );
+  await tool.execute("configured-prefix", { command: "echo ok", workdir: "/remote/workspace" });
+  expect(buildExecSpec).toHaveBeenCalledTimes(1);
+  expect(buildExecSpec.mock.calls[0]?.[0]?.env.PATH).toBe("/srv/openclaw/tmp/agent-cli");
+});
+
+it("keeps placed-node PATH filtering instead of the configured-only list", async () => {
+  const buildExecSpec = vi.fn<NonNullable<BashSandboxConfig["buildExecSpec"]>>(async (params) =>
+    sandboxExecSpec(params.command),
+  );
+  const tool = backendTool(
+    {
+      placementNodeId: "node-1",
+      validateWorkdir: async (workdir) => workdir,
+      buildExecSpec,
+    },
+    {
+      pathPrepend: ["/opt/team/bin", "/opt/other/bin"],
+      configuredPathPrepend: ["/opt/other/bin"],
+    },
+  );
+  await tool.execute("placed-configured-prefix", {
+    command: "echo ok",
+    workdir: "/remote/workspace",
+  });
+  expect(buildExecSpec).toHaveBeenCalledTimes(1);
+  expect(buildExecSpec.mock.calls[0]?.[0]?.env.PATH).toContain("/opt/team/bin");
+  expect(buildExecSpec.mock.calls[0]?.[0]?.env.PATH).toContain("/opt/other/bin");
+});
+
 it("lets lazy before_tool_call see invalid workdirs before failing unchanged params", async () => {
   const hooks = installWrappedHooks(
     vi.fn(async () => undefined),

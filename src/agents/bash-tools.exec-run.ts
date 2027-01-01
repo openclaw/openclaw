@@ -151,6 +151,9 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
   const backgroundAvailable = defaults?.allowBackground !== false && processToolAvailable;
   const [defaultTimeoutSec, serviceTimeoutSec] = resolveExecTimeoutDefaults(defaults);
   const defaultPathPrepend = normalizePathPrepend(defaults?.pathPrepend);
+  const configuredPathPrepend = defaults?.configuredPathPrepend
+    ? normalizePathPrepend(defaults.configuredPathPrepend)
+    : undefined;
   let safeBinPolicy: ReturnType<typeof resolveExecSafeBinRuntimePolicy> | undefined;
   const {
     notifyOnExit,
@@ -493,6 +496,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           channelContext: defaults?.channelContext,
           subagentExecution,
           defaultPathPrepend,
+          configuredPathPrepend,
           pluginEnv: resolvedExecEnvState?.pluginEnv,
           storeEnv: host === "gateway" ? storeEnv.env : undefined,
           storeSecretEnv: useSecretEgress ? storeEnv.secretSentinels : undefined,

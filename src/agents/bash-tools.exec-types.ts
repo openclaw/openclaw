@@ -37,6 +37,7 @@ export type ExecToolDefaults = ExecToolRoutingDefaults & {
   bypassHostApprovalFloors?: boolean;
   trigger?: string;
   pathPrepend?: string[];
+  configuredPathPrepend?: string[];
   safeBins?: string[];
   strictInlineEval?: boolean;
   commandHighlighting?: boolean;
