@@ -1648,12 +1648,16 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     { text: "runtime -e 0", changed: "strictInlineEval" },
     { text: "LANG=C runtime report.js", changed: "login" },
     { text: "LANG=C command runtime report.js *.txt", changed: "login" },
+    { text: "gdb --batch -x report.js", changed: "login" },
+    { text: "lldb -b -s report.js", changed: "login" },
   ])(
     "rechecks the selected program before reusing a login for $text",
     async ({ text, changed }) => {
       const cwd = fixtureDir("login-reuse-");
       const bin = fixtureDir("login-bin-");
       fs.symlinkSync(executable(bin, "node"), path.join(bin, "runtime"));
+      executable(bin, "gdb");
+      executable(bin, "lldb");
       const script = path.join(cwd, "report.js");
       fs.writeFileSync(script, "console.log(1)");
       approvalsStore.saveExecApprovals(

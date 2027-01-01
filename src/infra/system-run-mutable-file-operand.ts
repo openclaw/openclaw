@@ -403,6 +403,10 @@ function resolveCommandBinding(
   return undefined;
 }
 
+function isDebugger(executable: string) {
+  return executable === "gdb" || executable === "lldb";
+}
+
 function resolveDebuggerInvocation(argv: string[], executable: string) {
   const lldb = executable === "lldb";
   let batch = false;
@@ -479,8 +483,7 @@ export function selectedInterpreter(realPath?: string): string | undefined {
       FIRST_ARGUMENT_INTERPRETERS.has(variant) ||
       variant === "julia" ||
       variant === "deno" ||
-      variant === "gdb" ||
-      variant === "lldb",
+      isDebugger(variant),
   );
   if (family) {
     return family;
@@ -555,7 +558,7 @@ export function interpreterReadsTerminalInput(
     const { interactive, inline, script } = resolveJuliaInvocation(argv);
     return interactive || (!inline && script === null && !isInformationalInvocation(argv));
   }
-  if (executable === "gdb" || executable === "lldb") {
+  if (isDebugger(executable)) {
     return resolveDebuggerInvocation(argv, executable).terminal;
   }
   if (executable === "deno" && argv[1] === "repl") {
@@ -1052,7 +1055,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   const program =
     executable === "php"
       ? runtimeFile
-      : executable === "gdb" || executable === "lldb"
+      : isDebugger(executable)
         ? resolveDebuggerInvocation(unwrapped.argv, executable).program
         : resolveProgramFile(unwrapped.argv, executable, {
             resolvedExecutable:
@@ -1081,7 +1084,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       ok: true,
       argvIndex: unwrapped.baseIndex + program.index,
       programFile: program.file,
-      scriptInterpreter: executable === "php" ? executable : undefined,
+      scriptInterpreter: executable === "php" || isDebugger(executable) ? executable : undefined,
     };
   }
   const argvIndex = await resolveMutableFileOperandIndex(

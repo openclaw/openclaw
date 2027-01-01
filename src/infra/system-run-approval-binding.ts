@@ -738,7 +738,7 @@ async function resolveLoginScript(command: string, cwd: string, env: NodeJS.Proc
     !isPosixScriptShell(name) &&
     !isLuaRuntime(name) &&
     name !== "julia" &&
-    name !== "php" &&
+    target.programFile === undefined &&
     name !== "jshell"
   ) {
     return undefined;

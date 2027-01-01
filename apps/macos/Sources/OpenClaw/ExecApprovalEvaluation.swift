@@ -412,8 +412,15 @@ enum ExecLoginApproval {
                   let hash = self.fileDigest(URL(fileURLWithPath: real)) else { return nil }
             return [NSNull(), real, hash]
         }
-        guard let scripts = loginScripts?.isEmpty == false ? loginScripts : self.localScripts(launchers)
-        else { return nil }
+        var supplied = loginScripts
+        if supplied?.count == 1, let last = launchers.last, let argv = last.argv,
+           let shell = self.shell(argv, selected: last.resolvedRealPath),
+           ExecInlineCommandParser.posixLoginStartup(shell, flags: ExecShellWrapperParser.posixInlineFlags)
+               .script != nil
+        {
+            supplied = nil
+        }
+        guard let scripts = supplied?.isEmpty == false ? supplied : self.localScripts(launchers) else { return nil }
         var previous = 0
         for script in scripts {
             guard launchers.indices.contains(script.launcher),

@@ -205,7 +205,7 @@ struct ExecHostRequestEvaluatorTests {
         default: ["/bin/bash", "-l", file.path]
         }
         let launchers = try #require(ExecLoginApproval.launchers(command: command, cwd: "/", env: [:]))
-        func operation() -> String? {
+        func operation(scripts: [ExecHostLoginScript]? = nil) -> String? {
             ExecLoginApproval.operation(
                 command: command,
                 launchers: launchers,
@@ -214,12 +214,15 @@ struct ExecHostRequestEvaluatorTests {
                 agentId: "main",
                 nodeId: "node-1",
                 loginScripts: mode == "nested-python" ? [ExecHostLoginScript(position: 2, launcher: 1, argument: 2)] :
-                    nil)
+                    scripts)
         }
         #expect(operation() == nil)
         try Data("echo first".utf8).write(to: file)
         let reviewed = try #require(operation())
         #expect(operation() == reviewed)
+        if mode == "nested-inline" {
+            #expect(operation(scripts: [ExecHostLoginScript(position: 2, launcher: 1, argument: 1)]) == reviewed)
+        }
         try Data("echo second".utf8).write(to: file)
         #expect(operation() != reviewed)
         if mode.contains("inline") || mode == "nested-dispatch" {
