@@ -185,13 +185,13 @@ export function createAgentsApiSession(options: {
     },
     async run(prompt: string, persistInput: () => Promise<void>, onSubmitted: () => void) {
       signal.throwIfAborted();
-      let joinsRunningTurn = false;
+      let joinedTurnId: string | undefined;
       if (!options.initialInputSubmitted) {
         const latest = (await client.turns(sessionId, signal, undefined, true))[0];
         assertCurrent();
         baselineTurnId = latest?.id;
         if (latest && !isAgentsApiTerminalTurn(latest.status)) {
-          joinsRunningTurn = true;
+          joinedTurnId = latest.id;
           const turns = await client.turns(sessionId, signal);
           assertCurrent();
           const latestIndex = turns.findIndex((turn) => turn.id === latest.id);
@@ -313,22 +313,19 @@ export function createAgentsApiSession(options: {
         onFirstEvent?.();
         onFirstEvent = undefined;
       };
-      const bufferedEvents: Array<{
-        event: AgentsApiEvent;
-        admission?: ReturnType<typeof admitEvent>;
-      }> = [];
+      const bufferedEvents: AgentsApiEvent[] = [];
       const readUntilSubmission = async () => {
         while (true) {
           const chunk = await events.next();
           if (chunk.done || submitted) {
             return chunk;
           }
-          bufferedEvents.push({ event: chunk.value });
+          bufferedEvents.push(chunk.value);
         }
       };
       let nextEvent = readUntilSubmission();
       void nextEvent.catch(() => {});
-      let missedEvents = Boolean(options.initialInputSubmitted) || joinsRunningTurn;
+      let missedEvents = Boolean(options.initialInputSubmitted || joinedTurnId);
       const reconnectEvents = async () => {
         reconciliationPending = true;
         missedEvents = true;
@@ -368,47 +365,102 @@ export function createAgentsApiSession(options: {
         }
         return { done: true, value: undefined };
       };
-      const hasNewSessionInput = async (readSignal: AbortSignal) => {
-        if (!baselineTurnId && !joinsRunningTurn) {
+      const eventIdentity = (event: AgentsApiEvent) => {
+        if (event.item && event.item_id && event.item.id !== event.item_id) {
+          throw new Error("Agents API event contains different item identities");
+        }
+        const itemId = event.item?.id ?? event.item_id;
+        const turnIds = new Set(
+          [
+            event.turn?.id,
+            event.turn_id,
+            event.item?.turn_id,
+            itemId ? itemTurnIds.get(itemId) : undefined,
+          ].filter((id): id is string => typeof id === "string" && id.length > 0),
+        );
+        if (turnIds.size > 1) {
+          throw new Error("Agents API event contains different turn identities");
+        }
+        return { itemId, turnId: turnIds.values().next().value };
+      };
+      const isNewInput = (item: AgentsApiItem) =>
+        item.type === "message" &&
+        item.role === "user" &&
+        item.id.length > 0 &&
+        !priorInputItemIds.has(item.id);
+      const hasNewSessionInput = async (readSignal: AbortSignal, event?: AgentsApiEvent) => {
+        const identity = event ? eventIdentity(event) : undefined;
+        let turnId = identity?.turnId;
+        if (turnId && excludedTurnIds.has(turnId)) {
+          return false;
+        }
+        if (turnId && turnId === joinedTurnId && event?.item && isNewInput(event.item)) {
           return true;
+        }
+        if (!identity && !baselineTurnId && !joinedTurnId) {
+          return true;
+        }
+        let items: AgentsApiItem[] | undefined;
+        if (!turnId && identity?.itemId) {
+          items = await client.items(sessionId, undefined, readSignal);
+          readSignal.throwIfAborted();
+          assertCurrent();
+          turnId = items.find((item) => item.id === identity.itemId)?.turn_id;
+          if (!turnId) {
+            return false;
+          }
         }
         const turns = await client.turns(sessionId, readSignal, baselineTurnId);
         readSignal.throwIfAborted();
         assertCurrent();
-        if (!joinsRunningTurn || turns.length !== 1) {
-          return turns.length > 0;
+        const turn = turnId ? turns.find((entry) => entry.id === turnId) : turns.at(-1);
+        if (!turn) {
+          return false;
         }
-        const items = await client.items(sessionId, turns[0]!.id, readSignal);
-        return items.some(
-          (item) =>
-            item.type === "message" && item.role === "user" && !priorInputItemIds.has(item.id),
-        );
+        if (turn.id !== joinedTurnId) {
+          return true;
+        }
+        items ??= await client.items(sessionId, turn.id, readSignal);
+        return items.some((item) => item.turn_id === turn.id && isNewInput(item));
       };
       const awaitReceipt = async (receipt: Promise<void>) => {
         const acknowledged = receipt.then(
           () => ({ kind: "acknowledged" as const }),
           (error: unknown) => ({ kind: "failed" as const, error }),
         );
-        let probe: AbortController | undefined;
-        let checking: Promise<void> | undefined;
-        let recheck = false;
-        const checkActivity = async (readSignal: AbortSignal) => {
-          do {
-            recheck = false;
-            const confirmed = await racePromiseWithAbortSignal(
-              () => hasNewSessionInput(readSignal),
-              readSignal,
-            ).catch(() => false);
-            if (readSignal.aborted || !onFirstEvent) {
-              return;
-            }
-            if (confirmed) {
-              markFirstEvent();
-              return;
-            }
-          } while (recheck);
-          checking = undefined;
+        const probe = new AbortController();
+        const readSignal = AbortSignal.any([signal, probe.signal]);
+        const observeActivity = async (event?: AgentsApiEvent) => {
+          const confirmed = await racePromiseWithAbortSignal(
+            () => hasNewSessionInput(readSignal, event),
+            readSignal,
+          ).catch(() => false);
+          if (confirmed && !readSignal.aborted && onFirstEvent) {
+            markFirstEvent();
+            probe.abort();
+          }
         };
+        const createActivityObserver = () => {
+          const pending: Array<AgentsApiEvent | undefined> = [];
+          let checking: Promise<void> | undefined;
+          const check = async () => {
+            while (pending.length && !readSignal.aborted) {
+              await observeActivity(pending.shift());
+            }
+            checking = undefined;
+          };
+          return (event?: AgentsApiEvent) => {
+            if (event || !pending.length) {
+              pending.push(event);
+            }
+            if (!checking) {
+              checking = check();
+              void checking.catch(() => {});
+            }
+          };
+        };
+        const checkStatus = createActivityObserver();
+        const checkTagged = createActivityObserver();
         try {
           while (true) {
             signal.throwIfAborted();
@@ -429,43 +481,24 @@ export function createAgentsApiSession(options: {
               continue;
             }
             const event = chunk.value;
-            const pending = submitted && onFirstEvent && event.type !== "agent.session.idle";
-            const admission =
-              pending && (event.turn || event.turn_id || event.item || event.item_id)
-                ? admitEvent(event, true)
-                : undefined;
-            bufferedEvents.push({ event, admission });
-            if (admission) {
-              const beforeReceipt = await Promise.race([
-                admittedSubmission.then(
-                  () => false,
-                  () => false,
-                ),
-                admission.then(Boolean, () => false),
-              ]);
-              if (beforeReceipt) {
-                probe?.abort();
-                markFirstEvent();
-              }
-            } else if (
-              pending &&
-              (event.type === "agent.session.in_progress" ||
-                event.type === "agent.session.requires_action")
-            ) {
-              if (checking) {
-                recheck = true;
-              } else {
-                probe ??= new AbortController();
-                checking = checkActivity(AbortSignal.any([signal, probe.signal]));
-                void checking.catch(() => {});
+            bufferedEvents.push(event);
+            if (submitted && onFirstEvent && event.type !== "agent.session.idle") {
+              if (event.item && isNewInput(event.item)) {
+                await Promise.race([acknowledged, observeActivity(event)]);
+              } else if (event.turn || event.turn_id || event.item || event.item_id) {
+                checkTagged(event);
+              } else if (
+                event.type === "agent.session.in_progress" ||
+                event.type === "agent.session.requires_action"
+              ) {
+                checkStatus();
               }
             }
             nextEvent = events.next();
             void nextEvent.catch(() => {});
           }
         } finally {
-          probe?.abort();
-          await checking;
+          probe.abort();
         }
       };
       const settleFromSavedState = async (recover = false): Promise<void> => {
@@ -504,23 +537,8 @@ export function createAgentsApiSession(options: {
           assertCurrent();
         }
       };
-      const admitEvent = async (event: AgentsApiEvent, pendingReceipt: boolean) => {
-        if (event.item && event.item_id && event.item.id !== event.item_id) {
-          throw new Error("Agents API event contains different item identities");
-        }
-        const itemId = event.item?.id ?? event.item_id;
-        const turnIds = new Set(
-          [
-            event.turn?.id,
-            event.turn_id,
-            event.item?.turn_id,
-            itemId ? itemTurnIds.get(itemId) : undefined,
-          ].filter((id): id is string => typeof id === "string" && id.length > 0),
-        );
-        if (turnIds.size > 1) {
-          throw new Error("Agents API event contains different turn identities");
-        }
-        const turnId = turnIds.values().next().value;
+      const admitEvent = async (event: AgentsApiEvent) => {
+        const { itemId, turnId } = eventIdentity(event);
         if (!turnId) {
           if (itemId) {
             if (excludedItemIds.has(itemId)) {
@@ -529,9 +547,7 @@ export function createAgentsApiSession(options: {
             const snapshot = await history.readSavedState(client, signal);
             assertCurrent();
             if (!itemTurnIds.has(itemId)) {
-              if (!pendingReceipt) {
-                excludedItemIds.add(itemId);
-              }
+              excludedItemIds.add(itemId);
               return false;
             }
             return snapshot;
@@ -551,11 +567,9 @@ export function createAgentsApiSession(options: {
           await readAdmittedTurns(client, signal);
           assertCurrent();
           if (!coordinatorTurnIds.has(turnId)) {
-            if (!pendingReceipt) {
-              excludedTurnIds.add(turnId);
-              if (itemId) {
-                excludedItemIds.add(itemId);
-              }
+            excludedTurnIds.add(turnId);
+            if (itemId) {
+              excludedItemIds.add(itemId);
             }
             return false;
           }
@@ -592,7 +606,7 @@ export function createAgentsApiSession(options: {
           const buffered = bufferedEvents.shift();
           try {
             if (buffered) {
-              chunk = { done: false, value: buffered.event };
+              chunk = { done: false, value: buffered };
             } else if (pendingHistory) {
               const next = await Promise.race([pendingHistory, nextEvent]);
               if (!next) {
@@ -624,8 +638,7 @@ export function createAgentsApiSession(options: {
             void nextEvent.catch(() => {});
           }
           assertCurrent();
-          const admission =
-            (buffered?.admission && (await buffered.admission)) || (await admitEvent(event, false));
+          const admission = await admitEvent(event);
           if (!admission) {
             continue;
           }
@@ -636,7 +649,7 @@ export function createAgentsApiSession(options: {
             signal.throwIfAborted();
             assertCurrent();
             if (missedEvents) {
-              bufferedEvents.unshift({ event });
+              bufferedEvents.unshift(event);
               continue;
             }
           }
@@ -647,7 +660,7 @@ export function createAgentsApiSession(options: {
           await options.onEvent(event);
           assertCurrent();
           if (
-            (joinsRunningTurn || reconciliationPending) &&
+            (joinedTurnId || reconciliationPending) &&
             event.type === "agent.session.turn.item.done" &&
             event.item?.type === "command_execution" &&
             event.item.output == null
@@ -663,10 +676,8 @@ export function createAgentsApiSession(options: {
           if (
             (event.type === "agent.session.turn.item.added" ||
               event.type === "agent.session.turn.item.done") &&
-            event.item?.type === "message" &&
-            event.item.role === "user" &&
-            event.item.id &&
-            !priorInputItemIds.has(event.item.id) &&
+            event.item &&
+            isNewInput(event.item) &&
             !observedInputItems.has(event.item.id)
           ) {
             observedInputItems.add(event.item.id);

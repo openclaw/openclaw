@@ -565,6 +565,191 @@ describe("Agents API native session receipts", () => {
     },
   );
 
+  function flushEvents() {
+    return new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  }
+
+  async function startPendingMessage() {
+    const posted = deferred<void>();
+    const receipt = deferred<Response>();
+    post = (type) => {
+      if (type === "agent.session.input.message") {
+        posted.resolve();
+        return receipt.promise;
+      }
+      return Response.json({});
+    };
+    const onFirstEvent = vi.fn();
+    const observed: string[] = [];
+    const { session, result } = startSession(
+      createSession({ onFirstEvent }, (event) => {
+        observed.push(event.type);
+        stream.observe(event);
+      }),
+    );
+    await posted.promise;
+    return { session, result, receipt, onFirstEvent, observed };
+  }
+
+  it.each(["turn", "item", "prior input", "session", "settled root"] as const)(
+    "requires new input for %s progress on a joined turn before the receipt",
+    async (source) => {
+      const previous = createTurn({ id: "previous" });
+      const joined = createTurn({ status: "in_progress", completed_at: null });
+      const priorInput = createInput("prior-input", joined.id);
+      const command: AgentsApiItem = {
+        type: "command_execution",
+        id: "prior-command",
+        turn_id: joined.id,
+      };
+      savedTurns = [previous, joined];
+      savedItems = [priorInput, command];
+      const { session, result, receipt, onFirstEvent, observed } = await startPendingMessage();
+      try {
+        if (source === "settled root") {
+          savedTurns = [previous, createTurn()];
+        }
+        const activity = {
+          turn: { type: "agent.session.turn.in_progress", turn_id: joined.id },
+          item: {
+            type: "agent.output.command_execution_output.delta",
+            item_id: command.id,
+            delta: "old",
+          },
+          "prior input": { type: "agent.session.turn.item.done", item: priorInput },
+          session: { type: "agent.session.in_progress" },
+          "settled root": { type: "agent.session.turn.completed", turn: createTurn() },
+        }[source];
+        void stream.send(activity);
+        await flushEvents();
+        expect(session.isAvailable()).toBe(true);
+        expect(onFirstEvent).not.toHaveBeenCalled();
+        savedItems.push(createInput("new-input", joined.id));
+        void stream.send(activity);
+        await vi.waitFor(() => expect(onFirstEvent).toHaveBeenCalledOnce());
+        expect(observed).toEqual([]);
+        savedTurns = [previous, createTurn()];
+        savedSession = createHostedSession("idle");
+        receipt.resolve(Response.json({}));
+        await expect(result).resolves.toMatchObject({ turn: { id: joined.id } });
+        expect(inputTypes).toEqual(["agent.session.input.message"]);
+        expect(onFirstEvent).toHaveBeenCalledOnce();
+      } finally {
+        receipt.resolve(Response.json({}));
+        await abortSession(session, result);
+      }
+    },
+  );
+
+  it.each(
+    ["turns", "items"].flatMap((resource) =>
+      [true, false].map((recovers) => ({ resource, recovers })),
+    ),
+  )(
+    "rechecks a tagged event after a preliminary $resource failure (recovers: $recovers)",
+    async ({ resource, recovers }) => {
+      const { session, result, receipt, onFirstEvent, observed } = await startPendingMessage();
+      try {
+        const current = createTurn({ status: "in_progress", completed_at: null });
+        savedTurns = [current];
+        const input = createInput("new-input", current.id);
+        const reply = createSavedMessage("reply", "assistant", "reply");
+        savedItems = [input, reply];
+        const failed = deferred<void>();
+        let attempts = 0;
+        read = (url) => {
+          if (new URL(url).pathname.endsWith("/" + resource)) {
+            attempts++;
+            failed.resolve();
+            if (attempts === 1 || !recovers) {
+              return Response.json(
+                {
+                  error: {
+                    message: attempts === 1 ? "preliminary failure" : "authoritative failure",
+                  },
+                },
+                { status: 503 },
+              );
+            }
+          }
+          return savedStateResponse(url);
+        };
+        const event =
+          resource === "turns"
+            ? { type: "agent.session.turn.in_progress", turn_id: current.id }
+            : { type: "agent.session.turn.output_text.done", item_id: reply.id, text: "reply" };
+        const delivered = stream.send(event);
+        await failed.promise;
+        await flushEvents();
+        expect(onFirstEvent).not.toHaveBeenCalled();
+        expect(observed).toEqual([]);
+        receipt.resolve(Response.json({}));
+        if (!recovers) {
+          await expect(result).rejects.toThrow("authoritative failure");
+          expect(observed).toEqual([]);
+          expect(inputTypes).toEqual(["agent.session.input.message"]);
+          return;
+        }
+        await Promise.race([result, delivered]);
+        expect(attempts).toBe(2);
+        expect(observed).toEqual([event.type]);
+        savedTurns = [createTurn()];
+        savedSession = createHostedSession("idle");
+        void stream.send({ type: "agent.session.idle" });
+        await expect(result).resolves.toMatchObject({ turn: { id: current.id } });
+        expect(observed).toEqual([event.type, "agent.session.idle"]);
+        expect(onFirstEvent).toHaveBeenCalledOnce();
+        expect(inputTypes).toEqual(["agent.session.input.message"]);
+      } finally {
+        read = savedStateResponse;
+        receipt.resolve(Response.json({}));
+        await abortSession(session, result);
+      }
+    },
+  );
+
+  it("recognizes streamed input while a joined turn lookup is blocked", async () => {
+    const joined = createTurn({ status: "in_progress", completed_at: null });
+    savedTurns = [joined];
+    const { session, result, receipt, onFirstEvent, observed } = await startPendingMessage();
+    const checking = deferred<AbortSignal>();
+    try {
+      read = (url, signal) => {
+        if (new URL(url).pathname.endsWith("/items") && signal) {
+          checking.resolve(signal);
+          return new Promise<never>((_, reject) => {
+            signal.addEventListener("abort", () => reject(new Error("Lookup cancelled")), {
+              once: true,
+            });
+          });
+        }
+        return savedStateResponse(url);
+      };
+      void stream.send({ type: "agent.session.turn.in_progress", turn_id: joined.id });
+      await flushEvents();
+      expect(onFirstEvent).not.toHaveBeenCalled();
+      const lookup = await checking.promise;
+      const input = createInput("current-input", joined.id);
+      void stream.send({ type: "agent.session.turn.item.added", item: input });
+      await vi.waitFor(() => expect(onFirstEvent).toHaveBeenCalledOnce());
+      expect(lookup.aborted).toBe(true);
+      expect(observed).toEqual([]);
+      read = savedStateResponse;
+      savedTurns = [createTurn()];
+      savedItems = [input];
+      savedSession = createHostedSession("idle");
+      receipt.resolve(Response.json({}));
+      await expect(result).resolves.toMatchObject({ turn: { id: joined.id } });
+      expect(inputTypes).toEqual(["agent.session.input.message"]);
+    } finally {
+      read = savedStateResponse;
+      receipt.resolve(Response.json({}));
+      await abortSession(session, result);
+    }
+  });
+
   it.each(["tagged progress", "action request"])(
     "observes %s while a submission receipt is pending without publishing it",
     async (mode) => {
