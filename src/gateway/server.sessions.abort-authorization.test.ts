@@ -17,6 +17,7 @@ import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import * as queueCleanup from "../auto-reply/reply/queue/cleanup.js";
 import { enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
 import { getExistingFollowupQueue } from "../auto-reply/reply/queue/state.js";
+import { loadExactSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { DEFAULT_WORKER_PENDING_TASKS } from "../infra/worker-task-capacity.js";
@@ -283,15 +284,26 @@ test("rejects a foreign write-only device without cancellation effects", async (
 });
 
 test("confirms Stop while ordinary session reads are still pending", async () => {
+  const { pool } = sessionStoreLane;
+  using setupReads = vi.spyOn(pool, "run");
   const owner = await openOperator("busy-owner");
   const foreign = await openOperator("busy-foreign");
   const run = await startNativeRun(owner, "busy");
   const held = createDeferred<never>();
-  const { pool } = sessionStoreLane;
-  const bulk = Promise.allSettled(
-    Array.from({ length: DEFAULT_WORKER_PENDING_TASKS }, () => pool.run(() => held.promise, {})),
-  );
+  const release = new Error("Released pending reads");
+  const bulk: Promise<unknown>[] = [];
   try {
+    await flushPendingSessionsChangedEvents();
+    for (const read of setupReads.mock.results) {
+      if (read.type === "return") {
+        await read.value;
+      }
+    }
+    setupReads.mockRestore();
+    expect(pool.getSnapshot().pendingTasks).toBe(0);
+    for (let i = 0; i < DEFAULT_WORKER_PENDING_TASKS; i++) {
+      bulk.push(pool.run(() => held.promise, {}).catch((error: unknown) => error));
+    }
     expect(pool.getSnapshot().pendingTasks).toBe(DEFAULT_WORKER_PENDING_TASKS);
     expect(await run.abort(foreign.ws, "chat.abort")).toMatchObject({
       ok: false,
@@ -302,6 +314,12 @@ test("confirms Stop while ordinary session reads are still pending", async () =>
       ok: true,
       payload: { aborted: true, runIds: [run.runId] },
     });
+    expect(loadExactSessionEntryReadOnly({ sessionKey: run.sessionKey })?.entry).toMatchObject({
+      sessionId: getRpcSourceIdentity(run.entry).sessionId,
+      lastRunId: run.runId,
+      status: "killed",
+      abortedLastRun: true,
+    });
     expect(await rpcReq(owner.ws, "sessions.abort", { key: run.sessionKey })).toMatchObject({
       ok: true,
       payload: { status: "no-active-run" },
@@ -309,9 +327,9 @@ test("confirms Stop while ordinary session reads are still pending", async () =>
     expect(run.nativeAbort).toHaveBeenCalledOnce();
     expect(pool.getSnapshot().pendingTasks).toBe(DEFAULT_WORKER_PENDING_TASKS);
   } finally {
-    held.reject(new Error("Released pending reads"));
-    await bulk;
+    held.reject(release);
     await finishRun(run, owner, foreign);
+    expect((await Promise.all(bulk)).every((result) => result === release)).toBe(true);
   }
 });
 

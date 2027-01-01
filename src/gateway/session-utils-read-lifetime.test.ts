@@ -2,7 +2,7 @@ import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
-import { setRuntimeConfigSnapshot } from "../config/config.js";
+import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { DEFAULT_WORKER_PENDING_TASKS } from "../infra/worker-task-capacity.js";
@@ -13,6 +13,7 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareGitHubPublicationSession } from "./github-publication-availability.js";
+import { prepareChatAbortSessionSnapshot } from "./server-methods/chat-aborted-partial.js";
 import { retainGatewaySessionEntryReadOnly as retainRead } from "./session-utils-read-lifetime.js";
 
 it.each(["alias replacement", "cold-store close", "same-file reopen"] as const)(
@@ -71,6 +72,20 @@ it.each(["alias replacement", "cold-store close", "same-file reopen"] as const)(
 );
 
 it.for([
+  {
+    reader: "stopped partial reply",
+    read: async (key: string) => {
+      const snapshot = await prepareChatAbortSessionSnapshot({
+        cfg: getRuntimeConfig(),
+        key,
+        agentId: "main",
+      });
+      if (!snapshot.ok) {
+        throw snapshot.error;
+      }
+      return snapshot.value.entry?.sessionId;
+    },
+  },
   {
     reader: "retained session entry",
     read: async (key: string) => {

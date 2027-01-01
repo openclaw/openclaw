@@ -922,6 +922,11 @@ it.each([
             stop.then(() => "response"),
           ]),
         ).toBe("cancelled");
+        if (kind === "withdrawal") {
+          expect(
+            await Promise.race([stop, store.blocked.then(() => "ordinary store")]),
+          ).toMatchObject({ ok: true });
+        }
         store.release();
       }
       expect(await stop).toMatchObject({

@@ -11,6 +11,7 @@ import {
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createSessionLifecyclePersistenceOwner } from "./session-lifecycle-persistence-owner.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 
 function fillSessionStoreQueue() {
@@ -75,6 +76,45 @@ function seedSubagentRun(name: string) {
     });
   return { target, runId, persist };
 }
+
+it("saves a start followed by Stop in order while ordinary reads are full", (test) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const target = { agentId: "main", sessionKey: "agent:main:busy-start" };
+    const sessionId = "busy-start-session";
+    const runId = "busy-start-run";
+    replaceSessionEntrySync(target, { sessionId, updatedAt: 1 });
+    const owner = createSessionLifecyclePersistenceOwner();
+    await using queue = fillSessionStoreQueue();
+    const start = owner.persist({
+      ...target,
+      event: { sessionId, runId, ts: 100, data: { phase: "start", startedAt: 100 } },
+    });
+    const stopped = owner.observe({
+      ...target,
+      event: {
+        sessionId,
+        runId,
+        seq: 2,
+        stream: "lifecycle",
+        ts: 200,
+        data: { phase: "end", status: "cancelled", aborted: true, endedAt: 200 },
+      },
+    });
+    try {
+      await withinTest(Promise.all([start, stopped]), test.signal);
+      expect(loadExactSessionEntry(target)?.entry).toMatchObject({
+        startedAt: 100,
+        endedAt: 200,
+        status: "killed",
+        lastRunId: runId,
+      });
+      expect(queue.pool.getSnapshot().pendingTasks).toBe(128);
+    } finally {
+      queue.release();
+      await owner.drain();
+    }
+  }));
 
 it("persists a subagent end once when the session read queue stays full past the read wait", (test) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
