@@ -17,7 +17,7 @@ type RegisterBridge = NonNullable<
 export type ChannelTurnBridge = Required<
   Pick<
     Parameters<RegisterBridge>[0],
-    "startChannelTurn" | "retryChannelTurn" | "hasRetainedDeliveryParent"
+    "startChannelTurn" | "retryChannelTurn" | "resolveDeliveryParent"
   >
 >;
 

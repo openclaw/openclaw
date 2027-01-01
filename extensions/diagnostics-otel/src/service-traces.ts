@@ -658,8 +658,16 @@ export function createDiagnosticsTraceRuntime(
     spanWithDuration,
     channelTurnBridge: {
       startChannelTurn,
-      hasRetainedDeliveryParent(scope) {
-        return Boolean(exportedContext(scope, undefined, undefined, true));
+      resolveDeliveryParent(scope) {
+        if (exportedContext(scope, undefined, undefined, true)) {
+          return "retained";
+        }
+        for (const id of [scope.spanId, scope.parentSpanId]) {
+          if (id && retainedChannelTurns.has(retainedTrustedSpanContextKey(scope.traceId, id))) {
+            return "invalidated";
+          }
+        }
+        return undefined;
       },
       retryChannelTurn(scope, state) {
         const span = scope.spanId && activeTrustedSpans.get(scope.spanId);

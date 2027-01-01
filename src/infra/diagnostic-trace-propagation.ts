@@ -46,7 +46,7 @@ export function isBackgroundCompletionPurpose(
 }
 
 export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
-  hasRetainedDeliveryParent?: (trace: DiagnosticTraceContext) => boolean;
+  resolveDeliveryParent?: (trace: DiagnosticTraceContext) => "retained" | "invalidated" | undefined;
   startChannelTurn?: (
     trace: DiagnosticTraceContext,
     channel: string,
@@ -452,14 +452,18 @@ export function runWithExportedDiagnosticTraceContext<T>(
     return runWithDiagnosticTraceContext(sender, run);
   }
   if (trace?.spanId && bridge) {
-    let available = Boolean(resolveExportedTraceContext(bridge, trace)?.spanId);
-    if (!available) {
-      try {
-        available = bridge.hasRetainedDeliveryParent?.(trace) === true;
-      } catch {}
-    }
-    if (available) {
+    if (resolveExportedTraceContext(bridge, trace)?.spanId) {
       return runWithDiagnosticTraceContext(trace, run);
+    }
+    let parent;
+    try {
+      parent = bridge.resolveDeliveryParent?.(trace);
+    } catch {}
+    if (parent === "retained") {
+      return runWithDiagnosticTraceContext(trace, run);
+    }
+    if (parent === "invalidated") {
+      return runWithDiagnosticTraceContext(createDiagnosticTraceContext(), run);
     }
   }
   return run();

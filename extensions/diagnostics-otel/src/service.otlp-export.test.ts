@@ -1597,6 +1597,38 @@ test.each(["active", "restored", "child"] as const)(
   },
 );
 
+test("does not restore a previous collector's deferred sender under another live run", async () => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const endpoint = "http://127.0.0.1:" + port;
+  const { service } = await startOtelService({ endpoint, traces: true });
+  const prior = { ...runBase, trace: createDiagnosticTraceContext() };
+  emit({ type: "run.started", ...prior });
+  emit({ type: "run.completed", ...prior, ...completed });
+  await waitForDiagnosticEventsDrained();
+  const next = createOtelContext(endpoint, { traces: true });
+  next.config.diagnostics!.otel!.headers = { "x-tenant": "second" };
+  await service.start(next);
+  const other = { ...runBase, runId: "other", trace: createDiagnosticTraceContext() };
+  emit({ type: "run.started", ...other });
+  await waitForDiagnosticEventsDrained();
+  await runWithDiagnosticTraceContext(other.trace, () => deliverAnnouncement(prior.trace));
+  await deliverAnnouncement(createChildDiagnosticTraceContext(prior.trace));
+  emit({ type: "run.completed", ...other, ...completed });
+  await waitForDiagnosticEventsDrained();
+  await service.stop?.(next);
+  const sent = receiver.capturedSpans.filter((s) => s.name === "openclaw.message.delivery");
+  expect(sent).toHaveLength(2);
+  for (const delivery of sent) {
+    expect(delivery).toMatchObject({
+      parent: false,
+      attributes: { "openclaw.parent_missing": true },
+    });
+  }
+});
+
 test.each(["settling", "offline"] as const)(
   "records the last rejection when the exporter reloads during attempt settlement: %s",
   async (mode) => {

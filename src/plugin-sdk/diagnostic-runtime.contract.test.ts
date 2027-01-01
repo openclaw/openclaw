@@ -27,7 +27,7 @@ it("connects channel lifecycle and deferred delivery through the service bridge"
     startChannelTurn: (trace, channel) =>
       trace.spanId === scope.spanId && channel === "discord" ? finish : undefined,
     retryChannelTurn: retry,
-    hasRetainedDeliveryParent: (trace) => trace.spanId === scope.spanId,
+    resolveDeliveryParent: (trace) => (trace.spanId === scope.spanId ? "retained" : undefined),
   });
   try {
     await runWithExportedDiagnosticTraceContext(scope, () =>
