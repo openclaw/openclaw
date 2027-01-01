@@ -55,7 +55,7 @@ export function createReferenceComposerBinding(
           reason,
           editing,
           previousInput,
-          pasteOrigin,
+          pasteOrigin?.hasUrl ? pasteOrigin : undefined,
         );
         if (editor) {
           entryHistory = previousInput = undefined;

@@ -502,6 +502,20 @@ describe.each(["chat", "new-session"] as const)(
       },
     );
 
+    it("does not replay a removed URL when a skill activates the editor", async () => {
+      const { f, input } = withSkill("Review");
+      focusComposerInput(input);
+      const url = "https://example.org/";
+      f.edit(url, { start: 0, end: 6, inputType: "insertFromPaste", data: url });
+      f.edit("draft", { start: 0, end: url.length, data: "draft" });
+      f.edit("draft $clawhub ", { start: 5, inputType: "insertText", data: " $clawhub " });
+      expect(readComposerEditor(input)).toBeUndefined();
+      await expect.poll(() => readComposerEditor(input)?.isAtomicRange(6, 14)).toBe(true);
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.refresh();
+      f.expectValue("draft");
+    });
+
     it("does not resurrect a replaced URL when typing a different link activates the editor", async () => {
       const f = composerFixture(kind, "Review", []);
       vi.useRealTimers();
