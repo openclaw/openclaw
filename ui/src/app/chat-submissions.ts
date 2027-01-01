@@ -33,6 +33,7 @@ export type PendingChatCreateDraft = Readonly<{
   close: () => void;
   unmounted: () => void;
   focus: { current?: () => void; mount: () => boolean };
+  sideChat?: { parentSessionKey: string; select: (sessionKey: string) => void };
 }>;
 
 type PendingChatCreate = Readonly<{

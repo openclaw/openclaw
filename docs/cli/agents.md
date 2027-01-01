@@ -16,7 +16,7 @@ Manage isolated agents. Each agent has its own workspace, credentials, and routi
 openclaw agents list
 openclaw agents list --bindings
 openclaw agents add work --workspace ~/.openclaw/workspace-work
-openclaw agents add work --workspace ~/.openclaw/workspace-work --bind telegram:*
+openclaw agents add work --workspace ~/.openclaw/workspace-work --bind "telegram:*"
 openclaw agents add ops --workspace ~/.openclaw/workspace-ops --bind telegram:ops --non-interactive
 openclaw agents add research --role researcher --non-interactive
 openclaw agents team create --non-interactive

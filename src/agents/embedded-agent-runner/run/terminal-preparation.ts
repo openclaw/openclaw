@@ -42,6 +42,7 @@ import {
   resolveExplicitFinalSourceReplyDeliveryEvidence,
   resolveSourceReplyDelivery,
 } from "../delivery-evidence.js";
+import { attachInputSends } from "../plugin-runtime-refresh.js";
 import { resolveEmbeddedRunTerminalToolFailure } from "../terminal-tool-failure.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "../types.js";
 import { buildRunToolSummary, type UsageAccumulator } from "../usage-accumulator.js";
@@ -360,6 +361,9 @@ export function prepareEmbeddedRunTerminal(input: {
           },
           runParams.admittedRunContext?.operationalRunInstance,
         );
+  if (runParams.sourceReplyDeliveryMode !== "message_tool_only") {
+    attachInputSends(payloadsWithToolMedia ?? [], attempt);
+  }
   const canRecoverCompletedAnswer =
     timedOutDuringPrompt ||
     (timedOutDuringCompaction && isEmbeddedRunTerminalTimeout(input.terminalState.outcome));

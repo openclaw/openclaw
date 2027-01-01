@@ -244,6 +244,7 @@ export const ChatFilesPanel = defineSolidBridge<Props, Methods>(
             <div class="side-panel__header-tabs">
               <openclaw-panel-tab-strip style={{ display: "contents" }}>
                 <PanelTabStrip
+                  ariaLabel={t("chat.sidePanel.files")}
                   focusOwner={tabFocus}
                   tabs={tabStripTabs()}
                   activeId={activeHostedTabId()}

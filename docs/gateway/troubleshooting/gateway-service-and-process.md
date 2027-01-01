@@ -263,6 +263,8 @@ Setting it in OpenClaw config or a `.env` file has no effect on a foreground Gat
 
 On Linux with glibc, managed services and the Docker image set `MALLOC_ARENA_MAX=2` to reduce memory use. To change it, set the variable in the service or container environment, for example `docker run -e MALLOC_ARENA_MAX=4 ...`, and restart the Gateway.
 
+A systemd service that OpenClaw installed before 2026.12.1 normally gets the variable at its first restart after an update. To opt out, set another value instead of removing the variable. If the Gateway still runs without it, for example from a unit you wrote yourself, add `Environment=MALLOC_ARENA_MAX=2` to the service's unit, reload systemd with `daemon-reload`, and restart the service.
+
 Related:
 
 - [Gateway health](/gateway/health)

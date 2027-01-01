@@ -250,14 +250,17 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(3);
   const checkpointId = result.items![0]!.id;
   expect((await f.record(checkpointId)).record?.body).toContain(input.sessionKey);
+  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => ({ through: input.through }) };
   const next = await f.service.finish_conversation(
-    { ...input, sessionKey: "agent:main:quiet", lessons: [] },
+    { ...input, sessionKey: "agent:main:quiet", through: updatedAt, lessons: [] },
     f.owner,
   );
+  expect(next.through).toBe(input.through);
+  f.owner.tool.toolBindings = {};
   expect(next.items?.map((item) => item.key)).toEqual(["checkpoint"]);
   const checkpoint = (await f.record(checkpointId)).record!.body;
   expect(checkpoint).toContain(input.sessionKey);
-  expect(checkpoint).toContain("agent:main:quiet");
+  expect(checkpoint).toContain(`agent:main:quiet\t${new Date(input.through).toISOString()}\t`);
   const chats = Array.from({ length: 18 }, (_, i) => ({
     sessionKey: `agent:main:batch-${i}`,
     createdAt: updatedAt + i,

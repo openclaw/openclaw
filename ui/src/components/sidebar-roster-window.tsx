@@ -1,6 +1,7 @@
 import {
   defaultRangeExtractor,
   elementScroll,
+  measureElement,
   observeElementOffset,
   observeElementRect,
   Virtualizer,
@@ -24,15 +25,25 @@ export function createSidebarRosterWindow<T extends { id: string }>(
       cards,
       height: () => undefined,
       position: (_id: string) => undefined,
+      index: (_id: string) => undefined,
+      measure: () => (_element: HTMLElement) => {},
       focus: (_id: string) => {},
     };
   }
   const viewport = () => scroll.element();
   const publish = () => setItemsInView(virtualizer.getVirtualItems());
-  const virtualizer = new Virtualizer<HTMLElement, HTMLDivElement>({
+  const virtualizer = new Virtualizer<HTMLElement, HTMLElement>({
     count: 0,
     getScrollElement: () => viewport() ?? null,
     estimateSize: () => 46,
+    measureElement: (element, entry, instance) => {
+      const height = measureElement(element, entry, instance);
+      const index = instance.indexFromElement(element);
+      return height > 0
+        ? height
+        : (instance.itemSizeCache.get(instance.options.getItemKey(index)) ??
+            instance.options.estimateSize(index));
+    },
     observeElementRect,
     observeElementOffset,
     scrollToFn: elementScroll,
@@ -84,7 +95,20 @@ export function createSidebarRosterWindow<T extends { id: string }>(
   return {
     bind: (element: HTMLDivElement) => (list = element),
     cards: () => cards().filter((card) => items().has(card.id)),
-    height: () => `${cards().length * 46}px`,
+    height: () => {
+      itemsInView();
+      return `${virtualizer.getTotalSize()}px`;
+    },
+    index: (id: string) => items().get(id)?.index,
+    measure: () => {
+      let element: HTMLElement;
+      onSettled(() => {
+        if (element.hasAttribute("data-index")) {
+          virtualizer.measureElement(element);
+        }
+      });
+      return (node: HTMLElement) => (element = node);
+    },
     position: (id: string) => {
       const item = items().get(id);
       return item ? `${item.start - virtualizer.options.scrollMargin}px` : undefined;

@@ -82,6 +82,8 @@ Preview again after cleanup. If a batch stops, keep the report. Retry only `not-
 
 `openclaw backup verify <archive>` checks the file list, paths, and every database in the archive. A database listed as `opaque` was copied but not checked. Archives from older releases report `sqliteInventoryVerified: false`.
 
+Verification rejects two file names that match after Unicode NFC normalization and lowercasing, even on a case-sensitive host. For example, `notes/A.txt` and `notes/a.txt` fail with `Archive contains a portable path collision: ... and ...`, which names both files. Keep both source files while you investigate. Restore runs the same check, so skipping `--verify` at creation does not make the archive restorable.
+
 To find a file, read `manifest.json` in the archive. Original paths such as `.openclaw/agents/` do not appear as they are.
 
 ## What gets backed up

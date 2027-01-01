@@ -70,6 +70,14 @@ export function resolveTelegramPrimaryMedia(
   return undefined;
 }
 
+export function isCaptionlessTelegramAudio(msg: Message): boolean {
+  const documentMime = msg.document?.mime_type?.split(";")[0]?.trim().toLowerCase();
+  return (
+    !getTelegramTextParts(msg).text.trim() &&
+    Boolean(msg.audio ?? msg.voice ?? documentMime?.startsWith("audio/"))
+  );
+}
+
 export function buildSenderLabel(msg: Message, senderId?: number | string) {
   const name = buildSenderName(msg);
   const username = msg.from?.username ? `@${msg.from.username}` : undefined;

@@ -32,7 +32,7 @@ import { isFailedOAuthRefreshFence } from "./auth-profiles/oauth-refresh-marker.
 import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
 import { resolveAuthStorePathForDisplayAsync } from "./auth-profiles/paths.js";
 import { catalogAuthProfileScope } from "./auth-profiles/runtime-scope.js";
-import { recordObservedProviderAuthResolution } from "./model-auth-failure-provenance.js";
+import { recordObservedProviderAuthResolution } from "./model-auth-failure-provenance-context.js";
 import { isNonSecretApiKeyMarker, resolveExplicitProviderNoAuth } from "./model-auth-markers.js";
 import { assertAuthModeAllowedForModel, isAuthModeAllowedForModel } from "./model-auth-policy.js";
 import { assertProviderAuthReady } from "./model-auth-provider-admission.js";

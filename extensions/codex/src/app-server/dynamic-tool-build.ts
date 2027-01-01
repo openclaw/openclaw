@@ -243,6 +243,7 @@ export async function buildDynamicTools(
       sessionId: params.sessionId,
       runId: params.runId,
       memoryAudience: params.memoryAudience,
+      conversationRecall: params.conversationRecall,
       agentDir,
       preparedModelRuntime: params.preparedModelRuntime,
       cwd: input.effectiveCwd ?? input.effectiveWorkspace,
@@ -273,6 +274,10 @@ export async function buildDynamicTools(
       webFetchHostnameAllowlistRef,
       hookChannelId: resolveCodexAppServerHookChannelId(params, input.sandboxSessionKey),
       modelHasVision,
+      ...(isCodexMemoryFlushRun(params) ||
+      isCodexDynamicToolExcluded(input.pluginConfig, ["computer"])
+        ? { computerTransport: null }
+        : {}),
       computerContextEpoch: input.computerContextEpoch,
       oneShotCliRun: params.oneShotCliRun,
       registerRunCleanup: input.registerRunCleanup,
