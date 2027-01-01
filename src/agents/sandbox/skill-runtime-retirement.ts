@@ -34,21 +34,18 @@ export async function retireUnusedSandboxSkillGenerations(params: {
     params.materializedScopeKey === undefined
       ? { workspaceDir: params.workspaceDir }
       : { scopeKey: params.materializedScopeKey };
-  const readConsumers = async () => {
-    try {
-      return (await readRegistry(filter)).entries;
-    } catch (error) {
-      const { isTransientSqliteError } = await import("../../infra/unhandled-rejections.js");
-      if (!isTransientSqliteError(error)) {
-        throw error;
-      }
-      return [];
+  const deferTransientRead = async (error: unknown) => {
+    const { isTransientSqliteError } = await import("../../infra/unhandled-rejections.js");
+    if (!isTransientSqliteError(error)) {
+      throw error;
     }
+    return undefined;
   };
+  const readConsumers = async () => (await readRegistry(filter).catch(deferTransientRead))?.entries;
   const entries = await readConsumers();
   assertCurrent();
   if (
-    !entries.length ||
+    !entries?.length ||
     entries.some(
       (entry) =>
         (entry.backendId && entry.backendId !== "docker" && entry.backendId !== "podman") ||
@@ -90,7 +87,7 @@ export async function retireUnusedSandboxSkillGenerations(params: {
           assertCurrent();
           assertUseCurrent();
           if (
-            current.length !== entries.length ||
+            current?.length !== entries.length ||
             current.some(
               (row, i) =>
                 !sameSandboxRegistryGeneration(row, entries[i]!) ||
@@ -109,11 +106,14 @@ export async function retireUnusedSandboxSkillGenerations(params: {
             }
           };
           for (const { containerName } of entries) {
-            if (await hasSandboxPersistentExecCustody({ containerName })) {
-              return;
-            }
+            const custody = await hasSandboxPersistentExecCustody({ containerName }).catch(
+              deferTransientRead,
+            );
             assertCurrent();
             assertExclusive();
+            if (custody !== false) {
+              return;
+            }
           }
           await run(assertExclusive);
         });

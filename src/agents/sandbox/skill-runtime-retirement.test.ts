@@ -23,6 +23,7 @@ it.for(
       "lease",
       "registry",
       "lifecycle",
+      "custody read",
       "initial read",
       "refresh",
     ] as const
@@ -133,7 +134,7 @@ it.for(
         }
         expect(custody).not.toHaveBeenCalled();
         await removeRegistryEntry(peer.containerName);
-      } else if (kind === "initial read" || kind === "refresh") {
+      } else if (kind === "initial read" || kind === "refresh" || kind === "custody read") {
         const manifest = path.join(directory, ".openclaw-sync.json");
         const before = await fs.readFile(manifest, "utf8");
         const original = registry.readRegistry;
@@ -143,17 +144,22 @@ it.for(
           errcode: 10,
         });
         const failRead = (error: Error, onRead?: () => void) => {
+          const fail = async () => {
+            onRead?.();
+            throw error;
+          };
+          if (kind === "custody read") {
+            custody.mockImplementationOnce(fail);
+            return;
+          }
           if (kind === "refresh") {
             reads.mockImplementationOnce(original);
           }
-          reads.mockImplementationOnce(async () => {
-            onRead?.();
-            throw error;
-          });
+          reads.mockImplementationOnce(fail);
         };
         failRead(unavailable);
         await retire();
-        expect(reads).toHaveBeenCalledTimes(kind === "refresh" ? 2 : 1);
+        expect(reads).toHaveBeenCalledTimes(kind === "initial read" ? 1 : 2);
         const denied = Object.assign(new Error("lost state owner"), {
           code: "GATEWAY_STATE_OWNER_REQUIRED",
         });
@@ -176,7 +182,7 @@ it.for(
             },
           }),
         ).rejects.toBe(denied);
-        expect(custody).not.toHaveBeenCalled();
+        expect(custody).toHaveBeenCalledTimes(kind === "custody read" ? 4 : 0);
         expect(await fs.readFile(manifest, "utf8")).toBe(before);
       } else {
         await retire();
