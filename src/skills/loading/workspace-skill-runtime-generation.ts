@@ -141,6 +141,10 @@ export function skillRetirementCandidates(runtime: SyncedSkillRuntime) {
   return candidates;
 }
 
+/**
+ * Keep one reference to the released helper for guests that have yet to select it.
+ * A departed guest can leave that reference but cannot qualify anyone else's replacement.
+ */
 export async function planSkillRetirement(
   directory: string,
   runtime: SyncedSkillRuntime,
@@ -185,42 +189,55 @@ export async function planSkillRetirement(
   const consumers = registeredConsumers && new Set(registeredConsumers);
   const confirmedByDestination = new Map<string, Set<string>>();
   const departed = new Map<string, string>();
-  const pending = runtime.legacyRetirements
-    ?.map((row) => ({ ...row }))
-    .filter((row) => {
-      const key = generationSlot(row);
-      const verifiedNow = row.replacement && verified.get(key)?.destination === row.replacement;
-      if (!consumers || !row.consumer) {
-        return !verifiedNow;
+  const pending: NonNullable<SyncedSkillRuntime["legacyRetirements"]> = [];
+  const unclaimed = new Map<string, (typeof pending)[number]>();
+  for (const previous of runtime.legacyRetirements ?? []) {
+    const row = { ...previous };
+    const key = generationSlot(row);
+    const verifiedNow = row.replacement && verified.get(key)?.destination === row.replacement;
+    if (!consumers) {
+      if (!verifiedNow) {
+        pending.push(row);
       }
-      if (!consumers.has(row.consumer)) {
+      continue;
+    }
+    if (!row.consumer || !consumers.has(row.consumer)) {
+      if (row.consumer) {
         departed.set(key, row.destination);
-        return false;
       }
-      if (
-        verifiedNow ||
-        (row.qualified && row.replacement && selected.get(key) === row.replacement)
-      ) {
-        row.qualified = true;
-        const ready = confirmedByDestination.get(row.destination) ?? new Set<string>();
-        ready.add(row.consumer);
-        confirmedByDestination.set(row.destination, ready);
-      } else {
-        delete row.qualified;
-      }
-      return true;
-    });
-  const legacyRetirements = pending?.filter(
+      delete row.qualified;
+      unclaimed.set(row.destination, row);
+      continue;
+    }
+    const ready = confirmedByDestination.get(row.destination) ?? new Set<string>();
+    confirmedByDestination.set(row.destination, ready);
+    if (
+      verifiedNow ||
+      (row.qualified && row.replacement && selected.get(key) === row.replacement)
+    ) {
+      row.qualified = true;
+      ready.add(row.consumer);
+    } else {
+      delete row.qualified;
+    }
+    pending.push(row);
+  }
+  const legacyRetirements = pending.filter(
     (row) =>
       !row.qualified || confirmedByDestination.get(row.destination)?.size !== consumers?.size,
   );
+  for (const [destination, row] of unclaimed) {
+    if (!confirmedByDestination.has(destination)) {
+      legacyRetirements.push(row);
+    }
+  }
   const selections = runtime.selections?.filter(
     (row) => row.destination !== departed.get(generationSlot(row)),
   );
   return {
     generations,
     ...(selections?.length ? { selections } : {}),
-    ...(legacyRetirements?.length ? { legacyRetirements } : {}),
+    ...(legacyRetirements.length ? { legacyRetirements } : {}),
   };
 }
 

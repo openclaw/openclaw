@@ -919,21 +919,27 @@ export async function syncWorkspaceSkills(params: {
         const predecessor = preservedLegacyDestinations.get(plan.identity);
         if (
           predecessor &&
-          (sandboxRuntime.backend || (admission && admission.kind !== "pending")) &&
-          !legacyRetirements.some(
+          (sandboxRuntime.backend || (admission && admission.kind !== "pending"))
+        ) {
+          const existing = legacyRetirements.find(
             (row) =>
               row.contextKey === sandboxRuntime.contextKey &&
               row.identity === plan.identity &&
               row.destination === predecessor,
-          )
-        ) {
-          legacyRetirements.push({
-            consumer: sandboxRuntime.backend && sha256Hex(sandboxRuntime.backend.runtimeId),
-            contextKey: sandboxRuntime.contextKey,
-            identity: plan.identity,
-            destination: predecessor,
-            skillName: plan.entry.skill.name,
-          });
+          );
+          const consumer = sandboxRuntime.backend && sha256Hex(sandboxRuntime.backend.runtimeId);
+          if (!existing) {
+            legacyRetirements.push({
+              consumer,
+              contextKey: sandboxRuntime.contextKey,
+              identity: plan.identity,
+              destination: predecessor,
+              skillName: plan.entry.skill.name,
+            });
+          } else if (consumer && existing.consumer !== consumer) {
+            existing.consumer = consumer;
+            delete existing.qualified;
+          }
         }
         if (!admission || admission.kind === "pending" || source.kind === "pending") {
           pendingRuntimePlans.add(plan.identity);
