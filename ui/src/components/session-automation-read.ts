@@ -13,6 +13,7 @@ export type SessionAutomationTarget = {
   sessionId?: string;
   agentId?: string;
   hasAutomation?: boolean;
+  label?: string;
 };
 
 export async function readSessionAutomations(
