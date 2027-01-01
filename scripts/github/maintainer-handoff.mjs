@@ -15,6 +15,7 @@ import {
   securityProtection,
   time,
 } from "./barnacle-state.mjs";
+import { securityReviewContracts } from "./guard-review.mjs";
 
 const QUOTA_BLOCKING_LABELS = new Set([
   WAITING,
@@ -253,6 +254,24 @@ export function isOwnedClawSweeperAcknowledgement(snapshot, comment) {
   );
 }
 
+function isOwnedSecurityReviewNotice(snapshot, comment) {
+  return (
+    snapshot.comments.includes(comment) &&
+    comment.user?.id === GITHUB_ACTIONS_BOT &&
+    comment.user.login === "github-actions[bot]" &&
+    comment.user.type === "Bot" &&
+    typeof comment.body === "string" &&
+    Array.isArray(snapshot.edits) &&
+    Object.values(securityReviewContracts).some(
+      (contract) =>
+        contract.commentMarker && comment.body.startsWith(`${contract.commentMarker}\n`),
+    ) &&
+    !snapshot.edits.some(
+      (edit) => edit.commentId === comment.id && edit.editor?.id !== GITHUB_ACTIONS_BOT,
+    )
+  );
+}
+
 export function quotaReadiness(snapshot, now = Date.now()) {
   const { pr } = snapshot;
   const no = (reason) => ({ state: "not-ready", reason });
@@ -363,6 +382,7 @@ export function quotaReadiness(snapshot, now = Date.now()) {
       .filter(
         (comment) =>
           !trustedClawSweeper(comment) &&
+          !isOwnedSecurityReviewNotice(snapshot, comment) &&
           time(comment.created_at) <= marker.at &&
           comment.created_at !== comment.updated_at,
       )

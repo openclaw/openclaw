@@ -1031,6 +1031,33 @@ describe("protected contributor capacity", () => {
         },
         { ...combined, id: 8002, created_at: "2026-12-21T00:01:00Z" },
       );
+      const notice = s.comments.find((comment) => comment.id === 9001);
+      notice.updated_at = "2026-12-21T00:01:00Z";
+      notice.body += "\nApproved: https://example.test/repeated-approval";
+      const noticeEdit = {
+        commentId: notice.id,
+        editedAt: notice.updated_at,
+        editor: { __typename: "Bot", id: 41898282 },
+      };
+      s.edits.push(noticeEdit);
+      assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      for (const fault of ["id", "login", "type", "marker", "editor"]) {
+        const original = structuredClone(notice);
+        if (fault === "id") {
+          notice.user.id = author.id;
+        } else if (fault === "login") {
+          notice.user.login = "unrelated-bot";
+        } else if (fault === "type") {
+          notice.user.type = "User";
+        } else if (fault === "marker") {
+          notice.body = notice.body.replace(contract.commentMarker, "<!-- unrelated-notice -->");
+        } else {
+          noticeEdit.editor = { __typename: "User", id: author.id };
+        }
+        assert.equal((await h.read()).status, "reconcile", fault);
+        Object.assign(notice, original);
+        noticeEdit.editor = { __typename: "Bot", id: 41898282 };
+      }
       assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       s.comments.pop();
       authority = "unavailable";
