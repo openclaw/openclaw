@@ -161,7 +161,7 @@ function skillYamlTags(tags) {
     if (pairSequenceTags.has(tag.tag)) return { ...tag, nodeClass: undefined, resolve: undefined };
     if (tag.tag === "tag:yaml.org,2002:null") return [tag, { ...tag, default: false }];
     if (tag.tag === "tag:yaml.org,2002:binary") return { ...tag, resolve: resolveBinary };
-    if (tag.tag === "tag:yaml.org,2002:merge") {
+    if (tag.tag === mergeTag) {
       // Resolve merge markers in value position too, so construction can reject them.
       return [
         { ...tag, default: true },
@@ -225,6 +225,7 @@ function skillYamlTags(tags) {
 }
 
 const yamlTag = (name) => "tag:yaml.org,2002:" + name;
+const mergeTag = yamlTag("merge");
 const valueTag = yamlTag("value");
 const pairSequenceTags = new Set(["pairs", "omap"].map(yamlTag));
 const projectionTags = new Set(["str", "null", "bool", "int", "float", "binary"].map(yamlTag));
@@ -253,7 +254,7 @@ function projectionText(map, targets, strings, flattened) {
 }
 
 function isMergeKey(node) {
-  return typeof node?.value === "symbol" && !!node.addToJSMap;
+  return node?.tag === mergeTag || (typeof node?.value === "symbol" && !!node.addToJSMap);
 }
 
 // Convert the entries selected during construction. Leave the parsed items
@@ -281,15 +282,18 @@ function constructedNodes(doc, targets, projected) {
       const pair = view.entries[index];
       const key = targets.get(pair.key) ?? pair.key;
       if (!isMergeKey(key)) {
-        if (valueKey(key)) strings.add(key);
+        // SafeLoader retags value keys before construction. Mapping-shaped
+        // keys then use the same scalar projection as an explicit !!str.
+        if (valueKey(key)) {
+          strings.add(key);
+          if (isMap(key)) projected.add(key);
+        }
         index++;
         continue;
       }
       // A recursive merge sees the remaining entries after the current key
       // has been removed. Keep the syntax tree intact for alias resolution.
       view.entries.splice(index, 1);
-      live.add(pair.key);
-      live.add(key);
       const operand = targets.get(pair.value) ?? pair.value;
       if (isMap(operand)) merged.push(flattenMapping(operand));
       else if (isSeq(operand)) {
@@ -332,6 +336,7 @@ function constructedNodes(doc, targets, projected) {
     if (!node || live.has(node)) return;
     live.add(node);
     if (isAlias(node)) return construct(targets.get(node));
+    if (valueKey(node) && !strings.has(node)) throw new Error("Value tag requires a mapping key");
     if (projected.has(node)) {
       const text = projectionText(node, targets, strings, flattened);
       const constructor = doc.schema.tags.find(
@@ -347,8 +352,6 @@ function constructedNodes(doc, targets, projected) {
             : value;
       };
     } else if (isCollection(node)) pending.push(node);
-    else if (valueKey(node) && !strings.has(node))
-      throw new Error("Value tag requires a mapping key");
   }
   construct(doc.contents);
   // SafeLoader creates containers first, then populates them in order. Each
@@ -462,7 +465,7 @@ function constructFields(doc, source) {
   }
   // Flattening consumed every real merge key. Explicit string keys named
   // "<<" must survive conversion as ordinary fields.
-  doc.schema.tags = doc.schema.tags.filter((tag) => tag.tag !== yamlTag("merge"));
+  doc.schema.tags = doc.schema.tags.filter((tag) => tag.tag !== mergeTag);
   return doc.toJS({ mapAsMap: true });
 }
 
