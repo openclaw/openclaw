@@ -69,6 +69,7 @@ import {
   preparePersistedCurrentUserTurn,
   reconcilePrePersistedCurrentUserTurn,
 } from "./pre-persisted-user-turn.js";
+import { buildSystemUpdateMessage } from "./runtime-context-prompt.js";
 import { resolveSessionBoundaryPromptCacheKey } from "./session-boundary-prompt-cache-key.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
@@ -454,8 +455,16 @@ export async function prepareEmbeddedAttemptSessionBoundary(
       }
     }
     const normalized = normalizeMessages(source, buildBoundaryOptions());
+    const request = replayCompletedMoves ? projectCompletedProjectMoves(normalized) : normalized;
+    const guidance = !preserveExactPrompt && input.getSpawnWorkspaceGuidance?.();
+    if (!guidance) {
+      return baseConvertToLlm(request);
+    }
+    const user = findActiveUserMessageIndex(request);
     return baseConvertToLlm(
-      replayCompletedMoves ? projectCompletedProjectMoves(normalized) : normalized,
+      user < 0
+        ? request
+        : request.toSpliced(user, 0, buildSystemUpdateMessage(guidance, "runtime-context", true)),
     );
   };
 

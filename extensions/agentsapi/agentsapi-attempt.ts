@@ -388,7 +388,6 @@ export async function runAgentsApiAttempt(
         controller.abort(firstProgressError);
       },
     });
-    let canSpawn = surface?.callableToolNames.includes("sessions_spawn") ?? false;
     if (!remoteSessionId) {
       remoteSessionId = await client.create(
         controller.signal,
@@ -414,14 +413,7 @@ export async function runAgentsApiAttempt(
         configFingerprint: fingerprint,
       });
     } else {
-      const retainedTools = await client.setReasoningEffort(
-        remoteSessionId,
-        reasoningEffort,
-        controller.signal,
-      );
-      canSpawn =
-        canSpawn &&
-        retainedTools.some((tool) => tool.type === "function" && tool.name === "sessions_spawn");
+      await client.setReasoningEffort(remoteSessionId, reasoningEffort, controller.signal);
     }
     assertCurrent();
     if (recorder && preparedHistory && !retainedMessages) {
@@ -540,19 +532,12 @@ export async function runAgentsApiAttempt(
       },
     });
     lifecycle.emitLifecycleStart({ provider: "openai", model: params.model.id });
-    const currentPrompt = buildCurrentInboundPrompt({
-      context:
-        params.spawnWorkspaceGuidance && canSpawn
-          ? { text: params.spawnWorkspaceGuidance }
-          : undefined,
-      prompt: promptBuild.prompt,
-    });
     const turnInput = await buildAgentsApiTurnInput(
       params,
       declarations,
       !creatingSession && historyContext
-        ? [historyContext, "Current user request:", currentPrompt].join("\n\n")
-        : currentPrompt,
+        ? [historyContext, "Current user request:", promptBuild.prompt].join("\n\n")
+        : promptBuild.prompt,
       inputs.mappingText,
       environment.type,
       assertCurrent,

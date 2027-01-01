@@ -529,7 +529,6 @@ export function buildCodexOpenClawPromptContext(params: {
   params: CodexRunAttemptParams;
   workspacePromptContext?: string;
   watchedSessionsContext?: string;
-  spawnWorkspaceGuidance?: string;
 }): string | undefined {
   if (!shouldIncludeAgentHarnessRuntimeContext(params.params)) {
     return undefined;
@@ -539,7 +538,6 @@ export function buildCodexOpenClawPromptContext(params: {
       ? ["## OpenClaw Workspace Context", "", params.workspacePromptContext.trim()].join("\n")
       : undefined,
     params.watchedSessionsContext?.trim() || undefined,
-    params.spawnWorkspaceGuidance,
   ].filter(isNonEmptyString);
   if (sections.length === 0) {
     return undefined;

@@ -265,7 +265,7 @@ export class AgentsApiClient {
     sessionId: string,
     effort: AgentReasoningParam["effort"],
     signal: AbortSignal,
-  ) {
+  ): Promise<void> {
     const session = await this.sessions.update(
       sessionId,
       {},
@@ -279,7 +279,6 @@ export class AgentsApiClient {
     if (session.id !== sessionId) {
       throw new Error("Agents API returned a different session");
     }
-    return session.agent?.tools ?? [];
   }
 
   async subscribe(sessionId: string, signal: AbortSignal) {

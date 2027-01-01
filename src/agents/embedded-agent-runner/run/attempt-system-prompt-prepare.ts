@@ -627,6 +627,14 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         }
       }
     },
+    getSpawnWorkspaceGuidance() {
+      return describeSpawnWorkspaceForTurn(
+        params.spawnWorkspacePolicy ?? "standard",
+        !params.isRawModelRun &&
+          !params.workerPlacement &&
+          params.capabilityToolNames.has("sessions_spawn"),
+      )[0]?.text;
+    },
     get runtimeContextFragments(): RuntimeContextFragment[] {
       const cacheReadFork =
         attempt.sessionForkRequest?.cachedReply === true ||
@@ -645,12 +653,6 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           messageToolFinalByDefault: attempt.messageToolFinalByDefault,
         }),
         ...turnInstructions,
-        ...describeSpawnWorkspaceForTurn(
-          params.spawnWorkspacePolicy ?? "standard",
-          !params.isRawModelRun &&
-            !params.workerPlacement &&
-            params.capabilityToolNames.has("sessions_spawn"),
-        ),
       );
       if (!params.isRawModelRun) {
         fragments.push({

@@ -41,8 +41,11 @@ import { REMINDER_OFFERS_OFF, REMINDER_OFFERS_ON } from "../../runtime-facts-pro
 import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import * as runtimePrompt from "../../runtime-prompt.js";
 import type { AgentTool } from "../../runtime/index.js";
+import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import { convertToLlm } from "../../sessions/messages.js";
+import { SessionManager } from "../../sessions/session-manager.js";
 import { buildSubagentSpawnEnvelope } from "../../subagents/spawn/subagent-system-prompt.js";
+import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { fakeTool } from "../../test-helpers/fake-tool.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import {
@@ -56,10 +59,18 @@ import {
   retainEmbeddedSessionPromptState,
 } from "../session-prompt-state.js";
 import { prepareEmbeddedAttemptPromptAssembly } from "./attempt-prompt-build.js";
+import {
+  createActiveSession,
+  createBoundaryInputDefaults,
+} from "./attempt-session-boundary.test-support.js";
+import { prepareEmbeddedAttemptSessionBoundary } from "./attempt-session-prepare.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
 import { createEmptyPromptBootstrap } from "./attempt-system-prompt.test-support.js";
 import { applyEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan.js";
-import { buildSystemUpdateMessage } from "./runtime-context-prompt.js";
+import {
+  buildRuntimeContextCustomMessage,
+  buildSystemUpdateMessage,
+} from "./runtime-context-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 const providerRegistryMocks = vi.hoisted(() => {
@@ -463,20 +474,68 @@ describe("buildAttemptSystemPrompt", () => {
       }),
   );
 
-  it("keeps the inherited helper workspace in current-turn facts and out of the reusable prompt", async () => {
-    const { prepared, capabilityToolNames } = await preparePermissionPrompt({
-      additionalToolNames: ["sessions_spawn"],
-      spawnWorkspacePolicy: "inherit-only",
-    });
+  it("sends helper workspace restrictions only to the current sender in a shared session", async () => {
+    const manager = guardSessionManager(SessionManager.inMemory("/tmp/openclaw"));
     const guide = "in the inherited workspace";
-    expect(
-      prepared.runtimeContextFragments?.some((fragment) => fragment.text.includes(guide)),
-    ).toBe(true);
-    expect(prepared.systemPromptText).not.toContain(guide);
-    capabilityToolNames.delete("sessions_spawn");
-    expect(
-      prepared.runtimeContextFragments?.some((fragment) => fragment.text.includes(guide)),
-    ).toBe(false);
+    for (const senderId of ["alice", "bob"]) {
+      const restricted = senderId === "alice";
+      const prompt = `Help ${senderId}`;
+      const { prepared, capabilityToolNames, effectiveTools, attempt } =
+        await preparePermissionPrompt({
+          additionalToolNames: ["sessions_spawn"],
+          spawnWorkspacePolicy: restricted ? "inherit-only" : "standard",
+          attemptOverrides: { prompt, senderId },
+        });
+      const { activeSession } = createActiveSession(manager.buildSessionContext().messages);
+      activeSession.agent.convertToLlm = convertToLlm;
+      await prepareEmbeddedAttemptSessionBoundary({
+        ...createBoundaryInputDefaults(),
+        activeSession,
+        sessionManager: manager,
+        attempt,
+        getUserTranscriptContexts: () => undefined,
+        getSpawnWorkspaceGuidance: prepared.getSpawnWorkspaceGuidance,
+      });
+      const fragments = prepared.runtimeContextFragments;
+      const context = buildRuntimeContextCustomMessage(
+        fragments?.map((fragment) => fragment.text).join("\n\n"),
+        fragments,
+      );
+      if (context) {
+        await manager.appendCustomMessageEntryAsync(
+          context.customType,
+          context.content,
+          context.display,
+          context.details,
+          context.timestamp,
+        );
+      }
+      await manager.appendMessageAsync({ role: "user", content: prompt, timestamp: Date.now() });
+      const history = manager.buildSessionContext().messages;
+      const messages = await activeSession.agent.convertToLlm(history);
+      const { payload } = await captureAnthropicRequest("transport", {
+        context: { systemPrompt: prepared.systemPromptText, tools: effectiveTools, messages },
+      });
+      expect(JSON.stringify(payload.messages)).toContain("Help alice");
+      expect(JSON.stringify(payload.messages)).toContain(prompt);
+      expect(JSON.stringify(payload.system)).not.toContain(guide);
+      expect(JSON.stringify(payload).split(guide)).toHaveLength(restricted ? 2 : 1);
+      expect(JSON.stringify(history)).not.toContain(guide);
+      if (restricted) {
+        capabilityToolNames.delete("sessions_spawn");
+        expect(JSON.stringify(await activeSession.agent.convertToLlm(history))).not.toContain(
+          guide,
+        );
+      }
+      await manager.appendMessageAsync(
+        makeAssistantMessageFixture({
+          content: [{ type: "text", text: "Done" }],
+          errorMessage: undefined,
+          stopReason: "stop",
+          timestamp: Date.now(),
+        }),
+      );
+    }
   });
 
   it("keeps watched membership and titles out of the system prefix across turns and refresh", async () => {

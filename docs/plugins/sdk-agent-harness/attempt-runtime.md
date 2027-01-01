@@ -145,11 +145,15 @@ first turn's context. Keep this context out of the original user transcript and 
 answers. It is model context, not tool authority.
 
 If the host supplies `spawnWorkspaceGuidance`, check the final callable tools after
-applying the harness's exclusions and run policy. Include the instruction once in
-the current model input only if `sessions_spawn` can run. On resume, both the
-native session's retained tools and the current host policy must allow the helper.
-Check again on each retry or fallback. Keep the instruction out of session instructions, saved prompt
-projections, user transcripts and steering messages. It grants no permissions.
+applying the harness's exclusions and run policy. Only show it for a callable
+`sessions_spawn`. Recheck each turn, retry and fallback. Use request-only context
+or a native application context that replaces the previous value when eligibility
+changes. Keep it out of session instructions, saved user messages, prompt
+projections and steering. It grants no permissions.
+
+If the provider only accepts persisted user messages on resume, omit the hint.
+Agents API uses the tool's structured workspace refusal in that case. It keeps
+the original session and tool declarations.
 
 `resolveAgentHarnessBeforePromptBuildResult` from
 `openclaw/plugin-sdk/agent-harness-runtime` runs prompt hooks:

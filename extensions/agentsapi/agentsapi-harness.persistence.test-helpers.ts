@@ -153,7 +153,7 @@ export function mockClient(sessionId: string) {
     .spyOn(AgentsApiClient.prototype, "session")
     .mockResolvedValue(createHostedSession("idle"));
   const create = vi.spyOn(AgentsApiClient.prototype, "create").mockResolvedValue(sessionId);
-  const update = vi.spyOn(AgentsApiClient.prototype, "setReasoningEffort").mockResolvedValue([]);
+  const update = vi.spyOn(AgentsApiClient.prototype, "setReasoningEffort").mockResolvedValue();
   const message = vi.spyOn(AgentsApiClient.prototype, "message").mockResolvedValue();
   vi.spyOn(AgentsApiClient.prototype, "items").mockResolvedValue([]);
   return { create, update, message, session };

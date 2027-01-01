@@ -138,7 +138,7 @@ import {
   refreshCodexThreadPolicy,
 } from "./thread-policy.js";
 import { resolveCodexToolAbortTerminalReason } from "./tool-abort-terminal-reason.js";
-import { buildCodexTemporalAdditionalContext } from "./turn-params.js";
+import { buildCodexBaseAdditionalContext } from "./turn-params.js";
 import type { CodexAppServerServerRequest, CodexThreadRouteScope } from "./turn-router.js";
 import { buildCodexUserInput } from "./user-input.js";
 import { resolveCodexWebSearchPlan, type CodexNativeWebSearchSupport } from "./web-search.js";
@@ -894,7 +894,7 @@ export async function runCodexAppServerSideQuestion(
               : {
                   threadId: sideThreadId,
                   input: buildCodexUserInput(params.question.trim(), params.images),
-                  additionalContext: buildCodexTemporalAdditionalContext(sideRunParams, {
+                  additionalContext: buildCodexBaseAdditionalContext(sideRunParams, {
                     sessionStatusAvailable: toolBridge.callableTools.some(
                       (tool) => tool.name === "session_status",
                     ),

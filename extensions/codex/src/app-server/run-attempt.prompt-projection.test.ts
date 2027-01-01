@@ -1,4 +1,5 @@
 import path from "node:path";
+import { gateAgentToolExecution } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import {
   createMockPluginRegistry,
@@ -97,13 +98,60 @@ it("freezes only the hook-enriched current user projection before native dispatc
   });
 });
 
+const guidance = "Omit workspace selectors for this helper.";
+const cleared = "Disregard earlier OpenClaw helper workspace guidance for this turn.";
+
+function expectTurnPolicy(
+  harness: ReturnType<typeof createInputRecordingHarness>,
+  threadId: string,
+  value: string,
+) {
+  expect(getRequestInputText(harness)).not.toContain(guidance);
+  expect(harness.requests.find(({ method }) => method === "turn/start")?.params).toMatchObject({
+    threadId,
+    additionalContext: { openclaw_spawn_workspace: { kind: "application", value } },
+  });
+}
+
+it("supersedes a sender's workspace rule on the same native thread without changing user input", async () => {
+  const params = createParams(path.join(tempDir, "senders.jsonl"), tempDir);
+  params.runtimePlan = createCodexRuntimePlanFixture();
+  setCodexTestModelSupportsTools(params, true);
+  params.trigger = "user";
+  for (const sender of ["restricted", "unrestricted", "blocked"]) {
+    const first = sender === "restricted";
+    params.senderId = sender;
+    params.runId = "run-" + sender;
+    params.prompt = "Check notes for " + sender;
+    params.spawnWorkspaceGuidance = sender === "unrestricted" ? undefined : guidance;
+    setCodexTestToolFactory(params, () => {
+      const tool = createRuntimeDynamicTool("sessions_spawn");
+      return [sender === "blocked" ? gateAgentToolExecution(tool, "Unavailable this turn") : tool];
+    });
+    const harness = createInputRecordingHarness(
+      async (method) => (method === "thread/resume" ? threadStartResult("thread-1") : undefined),
+      { persistedThreads: first ? [] : ["thread-1"] },
+    );
+    const run = runCodexAppServerAttempt(params);
+    await run.waitForTurnAccepted();
+    await harness.completeTurn();
+    const result = await run;
+    harness.close();
+    expect(result.terminal.kind).toBe("ok");
+    expect(
+      harness.requests.some(({ method }) => method === (first ? "thread/start" : "thread/resume")),
+    ).toBe(true);
+    expect(getRequestInputText(harness)).toContain(params.prompt);
+    expectTurnPolicy(harness, "thread-1", first ? guidance : cleared);
+  }
+});
+
 it.each([false, true])(
   "recomputes workspace guidance after a failed dispatch with a frozen prompt (excluded: %s)",
   async (excluded) => {
     const { params, recorder } = await createProjectionFixture("helper-" + excluded, {
       prependContext: "hook",
     });
-    const guidance = "Omit workspace selectors for this helper.";
     params.spawnWorkspaceGuidance = guidance;
     params.userTurnTranscriptRecorder = recorder;
     params.runtimePlan = createCodexRuntimePlanFixture();
@@ -132,7 +180,7 @@ it.each([false, true])(
       const sent = getRequestInputText(harness);
       harness.close();
       expect(sent).toContain("hello");
-      expect(sent.split(guidance).length - 1).toBe(retry && excluded ? 0 : 1);
+      expectTurnPolicy(harness, threadId, retry && excluded ? cleared : guidance);
       expect(recorder.getPersistedMessage?.()?.["__openclaw"]?.modelPromptProjection).toEqual({
         version: 1,
         text: "hook\n\nhello",

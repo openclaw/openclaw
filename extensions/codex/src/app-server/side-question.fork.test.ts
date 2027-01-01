@@ -169,6 +169,7 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
         },
         additionalContext: {
           parent_context: { kind: "application", value: "Unchanged parent context" },
+          openclaw_spawn_workspace: { kind: "application", value: "Parent-only helper rule" },
         },
       };
       const savedParentConfig = structuredClone(parentThread.config);
@@ -223,6 +224,13 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
         if (method === "turn/start") {
           expect(requestParams).toEqual({
             ...parentTurn,
+            additionalContext: {
+              ...parentTurn.additionalContext,
+              openclaw_spawn_workspace: {
+                kind: "application",
+                value: "Disregard earlier OpenClaw helper workspace guidance for this turn.",
+              },
+            },
             threadId: "side-thread",
             input: [{ type: "text", text: "What changed?", text_elements: [] }],
             environments: [],

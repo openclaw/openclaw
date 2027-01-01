@@ -242,11 +242,6 @@ export async function prepareCodexAttemptContext(
         ? workspaceBootstrapContext.promptContext
         : undefined,
       watchedSessionsContext,
-      spawnWorkspaceGuidance: toolBridge.callableTools.some(
-        (tool) => tool.name === "sessions_spawn",
-      )
-        ? params.spawnWorkspaceGuidance
-        : undefined,
     });
   const promptState: {
     promptText: string;

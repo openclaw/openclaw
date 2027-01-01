@@ -275,7 +275,14 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
       );
       expect(input).toContain("Current reply context");
       expect(input).toContain(params.prompt);
-      expect(input.split(guidance).length - 1).toBe(mode === "available" ? 1 : 0);
+      expect(input).not.toContain(guidance);
+      expect(turn.additionalContext?.openclaw_spawn_workspace).toEqual({
+        kind: "application",
+        value:
+          mode === "available"
+            ? guidance
+            : "Disregard earlier OpenClaw helper workspace guidance for this turn.",
+      });
       expect(JSON.stringify(start)).not.toContain(guidance);
     },
   );

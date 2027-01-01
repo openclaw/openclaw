@@ -186,34 +186,28 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it.each([
-  ["sessions_spawn", "sessions_spawn", 1, 1],
-  ["sessions_spawn", "read", 1, 0],
-  ["read", "sessions_spawn", 0, 0],
-  ["read", "read", 0, 0],
-] as const)(
-  "checks retained %s and current %s before guiding a resumed turn",
-  async (initial, current, firstCount, resumedCount) => {
-    const guidance = "Omit workspace selectors for this helper.";
-    const fixture = await createFixture({
-      spawnWorkspaceGuidance: guidance,
-      currentInboundContext: { text: "Current context" },
-    });
-    promptFixture.declarations = toolDeclarations(initial);
-    const binding = await fixture.run();
-    promptFixture.declarations = toolDeclarations(current);
-    await fixture.run(binding, { prompt: "Follow-up" });
-    expect(fixture.requests[0]?.agent.instructions).not.toContain(guidance);
-    expect(fixture.requests[0]?.agent.tools).toContainEqual(
-      expect.objectContaining({ type: "function", name: initial }),
-    );
-    expect(fixture.requests[1]?.agent.tools).toBeUndefined();
-    expect(promptFixture.turnInputs[0]?.split(guidance)).toHaveLength(firstCount + 1);
-    expect(promptFixture.turnInputs[0]).toContain("Current context");
-    expect(promptFixture.turnInputs[1]?.split(guidance)).toHaveLength(resumedCount + 1);
-    expect(promptFixture.turnInputs[1]).toContain("Follow-up");
-  },
-);
+it("keeps sender-specific workspace guidance out of native session history", async () => {
+  const guidance = "Omit workspace selectors for this helper.";
+  const fixture = await createFixture({
+    spawnWorkspaceGuidance: guidance,
+    currentInboundContext: { text: "Current context" },
+  });
+  promptFixture.declarations = toolDeclarations("sessions_spawn");
+  const binding = await fixture.run();
+  promptFixture.declarations = toolDeclarations("read");
+  await fixture.run(binding, { prompt: "Follow-up" });
+  expect(fixture.requests[0]?.agent.instructions).not.toContain(guidance);
+  expect(fixture.requests[0]?.agent.tools).toContainEqual(
+    expect.objectContaining({ type: "function", name: "sessions_spawn" }),
+  );
+  expect(fixture.requests[1]?.agent.tools).toBeUndefined();
+  expect(promptFixture.turnInputs[0]).toContain("Current context");
+  expect(promptFixture.turnInputs[1]).toContain("Follow-up");
+  expect(promptFixture.turnInputs).toHaveLength(2);
+  for (const input of promptFixture.turnInputs) {
+    expect(input).not.toContain(guidance);
+  }
+});
 
 it.each([
   {
@@ -641,10 +635,7 @@ async function createFixture(
       if (!pathname.endsWith("/events")) {
         requests.push(await new Request(request.url, request.init).json());
       }
-      response = Response.json({
-        id: "session-fixture",
-        agent: { tools: requests[0]?.agent.tools },
-      });
+      response = Response.json({ id: "session-fixture" });
     } else if (pathname.endsWith("/items")) {
       response = Response.json({ data: [], has_more: false });
     } else {
