@@ -439,6 +439,7 @@ function returnAfterSignalExit<T>(
 }
 
 type AgentRunContext = {
+  requestSent?: boolean;
   accepted?: ReturnType<typeof readAcceptedRunContext>;
   config?: OpenClawConfig;
   resendUntil?: number;
@@ -640,7 +641,7 @@ async function agentViaGatewayCommand(
           beforeDeviceIdentityLoad: prepareCliGatewayStateAccess,
           requiredCapabilities: [
             ...(deferSessionId ? [GATEWAY_SERVER_CAPS.AGENT_SESSION_ID_CREATE] : []),
-            ...(runContext.resendUntil ? [GATEWAY_SERVER_CAPS.AGENT_RESEND_REPLY] : []),
+            ...(runContext.requestSent ? [GATEWAY_SERVER_CAPS.AGENT_RESEND_REPLY] : []),
           ],
           params: turnParams,
           expectFinal: true,
@@ -721,7 +722,7 @@ async function agentViaGatewayCommand(
       if (
         isAbortError(err) &&
         !activeConnectionAbortSucceeded &&
-        (runContext.accepted || activeConnectionAbortAttempted)
+        (runContext.requestSent || runContext.accepted || activeConnectionAbortAttempted)
       ) {
         await abortGatewayRun((method, params, requestOpts) =>
           callGateway({
@@ -779,7 +780,6 @@ async function agentViaGatewayCommandWithTransientRetries(
   signalBridge: ReturnType<typeof createProcessSignalBridge>,
 ) {
   const runContext: AgentRunContext = {};
-  let requestSent = false;
   let nextNoticeAt = 0;
   for (let attempt = 0; ; attempt += 1) {
     try {
@@ -790,7 +790,7 @@ async function agentViaGatewayCommandWithTransientRetries(
       }
       const dispatched = isGatewayTransportError(err) && err.requestDispatched === true;
       const restarted = err instanceof GatewayTurnRestartedError;
-      requestSent ||= Boolean(runContext.accepted) || dispatched || restarted;
+      runContext.requestSent ||= Boolean(runContext.accepted) || dispatched || restarted;
       const connectionLost = isGatewayRpcUnavailableError(err);
       if (
         (dispatched && connectionLost && isGatewayTransportError(err) && err.code) ||
@@ -806,7 +806,8 @@ async function agentViaGatewayCommandWithTransientRetries(
       }
       const resendWaitMs = (runContext.resendUntil ?? 0) - Date.now();
       const unavailableRetry =
-        resendWaitMs > 0 || (attempt < GATEWAY_UNAVAILABLE_CONNECT_RETRIES && !requestSent);
+        resendWaitMs > 0 ||
+        (attempt < GATEWAY_UNAVAILABLE_CONNECT_RETRIES && !runContext.requestSent);
       const failure = isTransientGatewayAgentConnectClose(err)
         ? "Gateway agent connection closed during handshake"
         : unavailableRetry && isRefusedGatewayAgentConnect(err)
@@ -824,8 +825,9 @@ async function agentViaGatewayCommandWithTransientRetries(
           isRefusedGatewayAgentConnect(err) || isRestartingGatewayAgentUpgrade(err);
         if (
           restarted ||
-          ((isGatewayTransportError(err) || unavailable) && (requestSent || !unavailable)) ||
-          (runContext.resendUntil && err instanceof GatewayFeatureUnsupportedError)
+          ((isGatewayTransportError(err) || unavailable) &&
+            (runContext.requestSent || !unavailable)) ||
+          (runContext.requestSent && err instanceof GatewayFeatureUnsupportedError)
         ) {
           const timedOut = isGatewayTransportError(err) && err.kind === "timeout";
           const failureHint = timedOut ? "timed out" : "connection closed";
@@ -848,7 +850,11 @@ async function agentViaGatewayCommandWithTransientRetries(
         );
         nextNoticeAt = Date.now() + GATEWAY_RETURN_NOTICE_MS;
       }
-      await sleep(retryDelayMs, signalBridge.signal);
+      await sleep(retryDelayMs, signalBridge.signal).catch((cause: unknown) => {
+        if (!runContext.requestSent) {
+          throw cause;
+        }
+      });
     }
   }
 }

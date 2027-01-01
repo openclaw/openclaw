@@ -951,7 +951,7 @@ it("keeps waiting when the Gateway reports a turn stopped by its restart", async
   expect(calls[1].requiredCapabilities).toEqual([GATEWAY_SERVER_CAPS.AGENT_RESEND_REPLY]);
   expect(new Set(calls.map(({ params }) => params.idempotencyKey)).size).toBe(1);
   expect(runtime.log).toHaveBeenCalledWith("resumed reply");
-  expect(process.exitCode).toBeUndefined();
+  expect(process.exitCode).toBe(0);
 });
 
 it("stops waiting 10 minutes after a turn was stopped by a restart", async () => {
@@ -975,21 +975,55 @@ it("stops waiting 10 minutes after a turn was stopped by a restart", async () =>
   expect(mockMessages(runtime.error).join("\n")).toContain("may still be running");
 });
 
-it("does not resend to a Gateway that cannot look up the reply", async () => {
+it.each([1000, 1012])(
+  "does not resend to a Gateway that cannot look up the reply after close %i",
+  async (code) => {
+    vi.useFakeTimers();
+    const unsupported = new GatewayFeatureUnsupportedError("unsupported");
+    callGateway
+      .mockRejectedValueOnce(
+        Object.assign(createGatewayNormalCloseError(), { code, requestDispatched: true }),
+      )
+      .mockRejectedValueOnce(unsupported);
+
+    const rejection = expect(runText({ sessionKey: "agent:main:restart" })).rejects.toBe(
+      unsupported,
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    await rejection;
+
+    expect(callGateway).toHaveBeenCalledTimes(2);
+    expect(callGateway.mock.calls[1]?.[0].requiredCapabilities).toEqual([
+      GATEWAY_SERVER_CAPS.AGENT_RESEND_REPLY,
+    ]);
+    expect(mockMessages(runtime.error).join("\n")).toContain("may still be running");
+  },
+);
+
+it("stops the turn when interrupted while waiting for the Gateway to return", async () => {
   vi.useFakeTimers();
-  const unsupported = new GatewayFeatureUnsupportedError("unsupported");
-  callGateway
-    .mockRejectedValueOnce(
-      Object.assign(createGatewayNormalCloseError(), { code: 1012, requestDispatched: true }),
-    )
-    .mockRejectedValueOnce(unsupported);
+  const signals = captureAgentCliSignals();
+  callGateway.mockImplementation(async (request) => {
+    if (request.method === "chat.abort") {
+      return { ok: true, aborted: true, runIds: ["run-1"] };
+    }
+    if (request.signal?.aborted) {
+      throw Object.assign(new Error("gateway request aborted for agent"), { name: "AbortError" });
+    }
+    request.onAccepted?.({ status: "accepted", runId: "run-1", sessionKey: "agent:main:restart" });
+    throw Object.assign(createGatewayNormalCloseError(), { code: 1012, requestDispatched: true });
+  });
 
-  const rejection = expect(runText({ sessionKey: "agent:main:restart" })).rejects.toBe(unsupported);
-  await vi.advanceTimersByTimeAsync(60_000);
-  await rejection;
+  const run = runText({ sessionKey: "agent:main:restart" });
+  await vi.waitFor(() => expect(mockMessages(runtime.error).join("\n")).toContain("waiting up to"));
+  signals.emit("SIGINT");
+  await run;
 
-  expect(callGateway).toHaveBeenCalledTimes(2);
-  expect(mockMessages(runtime.error).join("\n")).toContain("may still be running");
+  const aborts = callGateway.mock.calls.filter(([request]) => request.method === "chat.abort");
+  expect(aborts.map(([request]) => request.params)).toEqual([
+    { sessionKey: "agent:main:restart", runId: "run-1" },
+  ]);
+  expect(runtime.exit).toHaveBeenCalledWith(130);
 });
 
 it.each([
