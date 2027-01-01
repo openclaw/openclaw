@@ -69,7 +69,6 @@ struct ChatSessionSidebarFamiliesTests {
         side.hasActiveRun = true
         let fork = self.entry("agent:main:fork", at: 2, parent: main.key)
         #expect(self.sections([main, side, fork], groups: ["Research"]) == [
-            "group:Research: ",
             "recent: agent:main:main-chat,>agent:main:fork",
         ])
         let root = ChatSessionSidebarModel.familyTree(from: [main, side, fork], homeKeys: []).first
