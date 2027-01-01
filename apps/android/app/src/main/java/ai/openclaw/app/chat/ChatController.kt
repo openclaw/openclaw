@@ -902,8 +902,11 @@ class ChatController internal constructor(
 
   private data class LiveRunTelemetryState(
     val highestSequence: Long,
+    // Assistant output may share a sequence with the lifecycle event that ends a run.
+    val retrySequence: Long = 0L,
     val outputTokens: Long? = null,
     val terminalAtHistoryRequest: Long? = null,
+    val retry: ChatRunRetry? = null,
   ) {
     val terminal: Boolean get() = terminalAtHistoryRequest != null
   }
@@ -3901,6 +3904,7 @@ class ChatController internal constructor(
           runId = selectedRunId,
           clockKey = clockKey,
           outputTokens = selectedRunId?.let { telemetry[it]?.outputTokens },
+          retry = selectedRunId?.let { telemetry[it]?.retry },
         )
     }
   }
@@ -3934,6 +3938,56 @@ class ChatController internal constructor(
     }
   }
 
+  private fun hasAssistantOutput(data: JsonObject): Boolean =
+    !data["text"].asStringOrNull().isNullOrEmpty() || !data["delta"].asStringOrNull().isNullOrEmpty()
+
+  private fun isFallbackSwitch(data: JsonObject): Boolean =
+    data.nonBlankString("phase") == "fallback_step" &&
+      data.nonBlankString("fallbackStepFinalOutcome") == "next_fallback"
+
+  private fun recordLiveRunStatus(
+    runId: String,
+    sequence: Long,
+    data: JsonObject,
+    fromHistory: Boolean = false,
+  ): Boolean {
+    val phase = data.nonBlankString("phase") ?: return false
+    // Older Gateways can retain a timed wait after suppressing starting_model behind a tool entry.
+    if (fromHistory && phase == "retrying" && data.nonBlankString("reason") == "rate_limit") {
+      val retryAt = data["retryAt"].asPositiveJsonLongOrNull()
+      val offset = gatewayClockSample?.takeIf { it.first == currentCacheScope() }?.second ?: 0L
+      if (retryAt != null && retryAt <= System.currentTimeMillis() - offset) {
+        return updateRunRetry(runId, sequence, null, expired = true)
+      }
+    }
+    val retry =
+      if (phase == "retrying") {
+        ChatRunRetry(
+          attempt = data["attempt"].asPositiveJsonLongOrNull(),
+          maxAttempts = data["maxAttempts"].asPositiveJsonLongOrNull(),
+          message = data.nonBlankString("message"),
+          reason = data.nonBlankString("reason"),
+        )
+      } else {
+        null
+      }
+    return updateRunRetry(runId, sequence, retry)
+  }
+
+  private fun updateRunRetry(
+    runId: String,
+    sequence: Long,
+    retry: ChatRunRetry?,
+    expired: Boolean = false,
+  ): Boolean {
+    return synchronized(liveRunTelemetryLock) {
+      val current = liveRunTelemetryByRunId[runId] ?: LiveRunTelemetryState(highestSequence = 0L)
+      if (current.terminal || sequence < current.retrySequence || (sequence == current.retrySequence && !expired)) return@synchronized false
+      liveRunTelemetryByRunId[runId] = current.copy(retrySequence = sequence, retry = retry)
+      current.retry != retry
+    }
+  }
+
   private fun recordLiveRunUsage(
     runId: String,
     sequence: Long,
@@ -3949,6 +4003,8 @@ class ChatController internal constructor(
         LiveRunTelemetryState(
           highestSequence = sequence,
           outputTokens = nextOutputTokens,
+          retrySequence = current?.retrySequence ?: 0L,
+          retry = current?.retry,
         )
       nextOutputTokens != current?.outputTokens
     }
@@ -3968,6 +4024,8 @@ class ChatController internal constructor(
             LiveRunTelemetryState(
               highestSequence = sequence,
               outputTokens = current?.outputTokens,
+              retrySequence = current?.retrySequence ?: 0L,
+              retry = current?.retry?.takeIf { !terminal && sequence < current.retrySequence },
               terminalAtHistoryRequest = if (terminal) historyRequestSequence.get() else null,
             )
           true
@@ -4009,6 +4067,8 @@ class ChatController internal constructor(
         } else {
           LiveRunTelemetryState(
             highestSequence = maxOf(old.highestSequence, existing.highestSequence),
+            retrySequence = maxOf(old.retrySequence, existing.retrySequence),
+            retry = if (old.retrySequence > existing.retrySequence) old.retry else existing.retry,
             outputTokens = listOfNotNull(old.outputTokens, existing.outputTokens).maxOrNull(),
             terminalAtHistoryRequest = listOfNotNull(old.terminalAtHistoryRequest, existing.terminalAtHistoryRequest).maxOrNull(),
           )
@@ -7799,6 +7859,12 @@ class ChatController internal constructor(
 
     val stream = payload["stream"].asStringOrNull()
     val data = payload["data"].asObjectOrNull()
+    if (stream == "run_status") {
+      val statusRunId = runId?.takeIf(::ownsLiveRunTelemetry) ?: return
+      val sequence = payload["seq"].asPositiveJsonLongOrNull() ?: return
+      if (recordLiveRunStatus(statusRunId, sequence, data ?: return)) publishRunPresentation()
+      return
+    }
     if (stream == "usage") {
       val usageRunId = runId?.takeIf(::ownsLiveRunTelemetry) ?: return
       val sequence = payload["seq"].asPositiveJsonLongOrNull() ?: return
@@ -7814,6 +7880,12 @@ class ChatController internal constructor(
       val lifecycleRunId = runId ?: locallyOwnedRunIds().singleOrNull() ?: return
       val sequence = payload["seq"].asPositiveJsonLongOrNull()
       when (phase) {
+        "fallback_step" -> {
+          if (sequence != null && data != null && isFallbackSwitch(data) && updateRunRetry(lifecycleRunId, sequence, null)) {
+            publishRunPresentation()
+          }
+        }
+
         "start" -> {
           val orderedSequence = sequence ?: return
           if (applyLiveRunLifecycle(lifecycleRunId, orderedSequence, terminal = false)) publishRunPresentation()
@@ -7838,6 +7910,12 @@ class ChatController internal constructor(
       return
     }
 
+    if (runId != null && data != null && (stream == "assistant" || stream == "tool" || stream == "item") && ownsLiveRunTelemetry(runId)) {
+      val sequence = payload["seq"].asPositiveJsonLongOrNull()
+      if (sequence != null && (stream != "assistant" || hasAssistantOutput(data)) && updateRunRetry(runId, sequence, null)) {
+        publishRunPresentation()
+      }
+    }
     if (runId != null && !isLocallyOwnedRun(runId)) return
     when (stream) {
       "assistant" -> {
@@ -8324,6 +8402,19 @@ class ChatController internal constructor(
     }
     runLifecycleOwner = currentChatComposerRoutingOwner()?.let { RunLifecycleOwner(ChatRunOwner(it, runId)) }
     armPendingRunTimeout(runId)
+    for (event in run.statusEvents) {
+      val sequence = event["seq"].asPositiveJsonLongOrNull() ?: continue
+      val data = event["data"].asObjectOrNull() ?: continue
+      val changed =
+        when (event.nonBlankString("stream")) {
+          "run_status" -> recordLiveRunStatus(runId, sequence, data, fromHistory = true)
+          "lifecycle" -> isFallbackSwitch(data) && updateRunRetry(runId, sequence, null)
+          // History stores assistant text on the run itself and leaves an empty progress marker.
+          "assistant", "tool", "item" -> updateRunRetry(runId, sequence, null)
+          else -> false
+        }
+      if (changed) publishRunPresentation()
+    }
     if (run.text.isNotEmpty()) {
       updateStreamingAssistantText(runId, run.text)
     }
@@ -9123,6 +9214,10 @@ class ChatController internal constructor(
     return ChatInFlightRun(
       runId = runId,
       text = obj["text"].asStringOrNull().orEmpty(),
+      statusEvents =
+        obj["events"].asArrayOrNull().orEmpty().filterIsInstance<JsonObject>().filter {
+          it.nonBlankString("runId") == runId && it.nonBlankString("stream") in setOf("run_status", "assistant", "tool", "item", "lifecycle")
+        },
     )
   }
 

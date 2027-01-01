@@ -433,7 +433,15 @@ internal val defaultChatThinkingLevelSelection =
     isGatewayProvided = false,
   )
 
+internal data class ChatRunRetry(
+  val attempt: Long?,
+  val maxAttempts: Long?,
+  val message: String?,
+  val reason: String? = null,
+)
+
 internal data class ChatActiveRunPresentation(
+  val retry: ChatRunRetry? = null,
   val count: Int = 0,
   val runId: String? = null,
   val clockKey: String? = null,
@@ -618,6 +626,7 @@ data class ChatCommandEntry(
 data class ChatInFlightRun(
   val runId: String,
   val text: String,
+  val statusEvents: List<JsonObject> = emptyList(),
 )
 
 /** Gateway placement for nested task activity; the physical cursor never uses display order. */

@@ -34,6 +34,7 @@ import ai.openclaw.app.chat.ChatProgressCard
 import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatReactionSummary
+import ai.openclaw.app.chat.ChatRunRetry
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatThinkingLevelOption
 import ai.openclaw.app.chat.ChatThinkingLevelSelection
@@ -1171,6 +1172,7 @@ internal fun ChatScreen(
     activeRunId = selectedActiveRun.runId,
     activeRunClockKey = selectedActiveRun.clockKey,
     activeRunOutputTokens = selectedActiveRun.outputTokens,
+    activeRunRetry = selectedActiveRun.retry,
     pendingToolCalls = pendingToolCalls,
     questions = sessionQuestions,
     streamingAssistant = streamingAssistant,
@@ -1988,6 +1990,7 @@ private fun ChatMessageList(
   activeRunId: String?,
   activeRunClockKey: String?,
   activeRunOutputTokens: Long?,
+  activeRunRetry: ChatRunRetry?,
   pendingToolCalls: List<ChatPendingToolCall>,
   questions: List<ChatQuestionPrompt>,
   streamingAssistant: ChatController.StreamingAssistant?,
@@ -2301,6 +2304,7 @@ private fun ChatMessageList(
                           runKey = run.clockKey,
                           observedAtElapsedMs = run.observedAtElapsedMs,
                           outputTokens = run.outputTokens,
+                          retry = activeRunRetry,
                         )
                       }
                     }
