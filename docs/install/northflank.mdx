@@ -36,6 +36,10 @@ An OpenClaw archive does not include settings stored only in Northflank.
 Keep required service variables in a secure store or provision replacements.
 Verify the replacement service can use them before retiring the original.
 
+For older templates, use a consistent snapshot or stop the service and
+all other writers before copying state. A live file copy can capture SQLite
+files at different points in time, even if the archive extracts successfully.
+
 If your archive includes PostgreSQL stores, use the [isolated restore drill](/gateway/postgresql#run-an-isolated-restore-drill)
 for testing. Point the restore at a staging database **before** running it:
 the import can write to production even if you never start the Gateway.

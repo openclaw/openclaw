@@ -17,7 +17,9 @@ self-managed installation, see [Linux server](/vps).
 In Railway, open your service's **Settings → Domains** and find its public
 address. Open `https://<your-railway-domain>/openclaw`. At the template's HTTP
 Basic Auth prompt, enter any username and the `SETUP_PASSWORD` value as the
-password. Check the service variables if you do not know the value.
+password. Railway hides [sealed variables](https://docs.railway.com/variables#sealed-variables).
+For a sealed password or Gateway token, use your secure copy or ask the service
+owner to rotate it and update affected clients.
 
 The Basic Auth password and the Gateway credential are separate admin secrets.
 If the Control UI asks for a token, check `OPENCLAW_GATEWAY_TOKEN`. The
@@ -51,8 +53,12 @@ Use the dashboard or Railway shell to [configure a channel](/channels).
 
 An OpenClaw archive does not include settings stored only in Railway.
 Keep required service variables in a secure store or provision replacements,
-including any [sealed variables](https://docs.railway.com/variables#sealed-variables).
+including any sealed variables.
 Verify the replacement service can use them before retiring the original.
+
+For older templates, use a consistent snapshot or stop the whole deployment and
+all other writers before copying state. A live file copy can capture SQLite
+files at different points in time, even if the archive extracts successfully.
 
 If your archive includes PostgreSQL stores, use the [isolated restore drill](/gateway/postgresql#run-an-isolated-restore-drill)
 for testing. Point the restore at a staging database **before** running it:
