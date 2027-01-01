@@ -1,22 +1,17 @@
 import { tryResolveAmbientOwnerAgentId } from "../../../agents/agent-scope-config.js";
-import { getRecord } from "../../../config/legacy.shared.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { tryResolveCronJobEffectiveAgentId } from "../../../cron/agent-id.js";
 import { resolveCronDeliveryAccountRoute } from "../../../cron/delivery-plan.js";
 import { readCronDeliveryTargetContexts } from "../../../cron/isolated-agent/delivery-target-context.js";
 import { resolveFailureAlert } from "../../../cron/service/failure-alerts.js";
 import { resolveCronDeliverySessionKey } from "../../../cron/session-target.js";
-import { loadCronJobsStoreWithConfigJobsReadOnly } from "../../../cron/store.js";
+import { loadCronJobsStore, saveCronJobsStoreChanges } from "../../../cron/store.js";
 import { requireCronStoreSelection } from "../../../cron/store/paths.js";
 import type { CronStoredJob } from "../../../cron/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { resolveSessionDeliveryTarget } from "../../../infra/outbound/targets-session.js";
-import type { PluginDoctorCronChange } from "../../../plugins/doctor-contract-module.js";
 import { resolveFirstBoundAccountId } from "../../../routing/bound-account-read.js";
-import { getOpenClawDatabaseMaintenanceScope } from "../../../state/openclaw-state-db-async-lifecycle.js";
-import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
 import { readCronStoreSelectionForDoctor } from "../cron/default-store-selection.js";
-import { inspectCronJobsForDoctor, repairCronJobsForDoctor } from "../cron/store-repair.js";
 import { namesQQBot } from "./legacy-config-migrations.qqbot-account.js";
 
 async function usesDefaultAccount(
@@ -40,112 +35,84 @@ async function usesDefaultAccount(
 
 async function nameDefaultAccount(
   cfg: OpenClawConfig,
-  job: CronStoredJob,
-  definition: Record<string, unknown>,
+  saved: CronStoredJob,
   accountId: string,
-): Promise<void> {
+): Promise<boolean> {
   const defaultAgentId = tryResolveAmbientOwnerAgentId(cfg);
-  const agentId = tryResolveCronJobEffectiveAgentId(job, defaultAgentId);
+  const agentId = tryResolveCronJobEffectiveAgentId(saved, defaultAgentId);
   if (!agentId) {
-    return;
+    return false;
   }
+  const job = structuredClone(saved);
   const { delivery, failureAlert } = job;
   for (const route of [delivery, delivery?.failureDestination, failureAlert || undefined]) {
     if (route?.to && namesQQBot(route.channel, route.to)) {
       route.channel = "qqbot";
     }
   }
-  const saved = getRecord(definition.delivery);
+  const unnamed = [];
   if (
     delivery?.to &&
     !delivery.accountId &&
-    saved &&
     resolveCronDeliveryAccountRoute(job)?.channel === "qqbot" &&
     (await usesDefaultAccount(cfg, agentId, job))
   ) {
     delivery.accountId = accountId;
-    saved.accountId = accountId;
+    unnamed.push(saved.delivery);
   }
-  const notices = [
-    [delivery?.failureDestination, getRecord(saved?.failureDestination), undefined],
-    [failureAlert || undefined, getRecord(definition.failureAlert), failureAlert],
-  ] as const;
-  for (const [route, savedRoute, jobAlert] of notices) {
-    if (!route?.to || !savedRoute) {
-      continue;
-    }
-    const alert = resolveFailureAlert(
-      { deps: { cronConfig: cfg.cron, defaultAgentId } },
-      { ...job, failureAlert: jobAlert },
-    );
-    if (
-      alert?.mode === "announce" &&
-      alert.channel === "qqbot" &&
-      !alert.accountId &&
-      (await usesDefaultAccount(cfg, agentId, { ...job, sourceConversation: undefined }))
-    ) {
-      route.accountId = accountId;
-      savedRoute.accountId = accountId;
-    }
+  const alert = resolveFailureAlert({ deps: { cronConfig: cfg.cron, defaultAgentId } }, job);
+  const notice =
+    saved.failureAlert && saved.failureAlert.to
+      ? saved.failureAlert
+      : saved.delivery?.failureDestination;
+  if (
+    notice?.to &&
+    alert?.mode === "announce" &&
+    alert.channel === "qqbot" &&
+    !alert.accountId &&
+    (await usesDefaultAccount(cfg, agentId, { ...job, sourceConversation: undefined }))
+  ) {
+    unnamed.push(notice);
   }
+  for (const route of unnamed) {
+    Object.assign(route ?? {}, { accountId });
+  }
+  return unnamed.length > 0;
 }
 
 export async function repairQQBotCronAccounts(params: {
   cfg: OpenClawConfig;
   accountId: string;
-  env?: NodeJS.ProcessEnv;
 }): Promise<{ changes: string[]; warnings: string[] }> {
   const { cfg, accountId } = params;
-  const env = params.env ?? process.env;
   const changes: string[] = [];
-  const warnings: string[] = [];
   const unresolved: string[] = [];
   try {
-    const selection = requireCronStoreSelection(await readCronStoreSelectionForDoctor(cfg, env));
-    const inventory = await inspectCronJobsForDoctor({ env });
-    const { store } = await loadCronJobsStoreWithConfigJobsReadOnly(selection.storePath, env);
-    const requested: PluginDoctorCronChange[] = [];
-    for (const job of store.jobs) {
-      const row = inventory.jobs.find(
-        ({ id, storeKey }) => id === job.id && storeKey === selection.storeKey,
-      );
-      const definition = structuredClone(row?.definition);
-      if (!row || !definition) {
-        continue;
-      }
+    const { storePath } = requireCronStoreSelection(await readCronStoreSelectionForDoctor(cfg));
+    const store = await loadCronJobsStore(storePath);
+    const repaired = structuredClone(store);
+    let changed = 0;
+    for (const job of repaired.jobs) {
       try {
-        await nameDefaultAccount(cfg, job, definition, accountId);
-        requested.push({ job: row, definition });
+        changed += Number(await nameDefaultAccount(cfg, job, accountId));
       } catch (error) {
         unresolved.push(`automation "${job.name}" (${formatErrorMessage(error)})`);
       }
     }
-    const assertCurrent = () => {
-      const maintenance = getOpenClawDatabaseMaintenanceScope();
-      if (!maintenance?.ownsSchemaMaintenance) {
-        throw new Error('Run "openclaw doctor --fix" while the Gateway is stopped.');
-      }
-      maintenance.assertDatabaseAccess(resolveOpenClawStateSqlitePath(env));
-    };
-    const result = await repairCronJobsForDoctor(
-      { env },
-      { assertCurrent, assertOwnedInTransaction: assertCurrent },
-      inventory,
-      requested,
-    );
-    warnings.push(...(result.warnings ?? []));
-    if (result.changed > 0) {
+    await saveCronJobsStoreChanges(storePath, store, repaired);
+    if (changed > 0) {
       changes.push(
-        `Set QQBot account "${accountId}" on ${result.changed} automation(s) that named no account, so they keep using the same bot.`,
+        `Set QQBot account "${accountId}" on ${changed} automation(s) that named no account, so they keep using the same bot.`,
       );
     }
   } catch (error) {
     unresolved.push(`saved automations (${formatErrorMessage(error)})`);
   }
-  if (unresolved.length > 0) {
-    warnings.push(
-      `QQBot automations that name no account may now use a different bot. To keep using "${accountId}", set it as the account in: ${unresolved.join(", ")}.`,
-    );
-  }
+  const warnings =
+    unresolved.length > 0
+      ? [
+          `QQBot automations that name no account may now use a different bot. To keep using "${accountId}", set it as the account in: ${unresolved.join(", ")}.`,
+        ]
+      : [];
   return { changes, warnings };
 }

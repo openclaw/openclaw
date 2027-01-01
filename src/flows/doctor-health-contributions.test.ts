@@ -1064,6 +1064,7 @@ describe("doctor health contributions", () => {
 
   it("carries automations it could not repair into the update result", async () => {
     const warning = "Name the QQBot account";
+    // mock-isolation: The warning must come from a repair that fails.
     vi.doMock("../commands/doctor/shared/qqbot-cron-accounts.js", () => ({
       repairQQBotCronAccounts: async () => ({ changes: [], warnings: [warning] }),
     }));

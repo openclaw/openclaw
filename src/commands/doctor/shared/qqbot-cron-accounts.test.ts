@@ -51,8 +51,27 @@ const jobs: Array<[id: string, before: Partial<CronJob>, after?: Partial<CronJob
       failureAlert: { channel: "qqbot", to: other },
     },
     {
-      delivery: { mode: "none", failureDestination: { channel: "qqbot", to, accountId: "work" } },
+      delivery: { mode: "none", failureDestination: { channel: "qqbot", to } },
+      failureAlert: { channel: "qqbot", to: other, accountId: "work" },
+    },
+  ],
+  [
+    "alert-inherits-named",
+    {
+      delivery: {
+        ...announce,
+        to: other,
+        accountId: "default",
+        failureDestination: { channel: "qqbot", to },
+      },
       failureAlert: { channel: "qqbot", to: other },
+    },
+  ],
+  [
+    "failure-destination",
+    { delivery: { mode: "none", failureDestination: { channel: "qqbot", to } } },
+    {
+      delivery: { mode: "none", failureDestination: { channel: "qqbot", to, accountId: "work" } },
     },
   ],
   [
@@ -168,6 +187,7 @@ it("keeps the previous default bot only for automations that relied on it", asyn
           const agentId = job.agentId ?? "main";
           const route = cronChatTarget(job, plan);
           const target = await resolveDeliveryTarget(cfg, agentId, route, { dryRun: true });
+          expect(target, job.id).toMatchObject({ ok: true, to: plan.to });
           bots.push(`${job.id}: ${target.accountId ?? "default"}`);
         }
       }
@@ -185,10 +205,10 @@ it("keeps the previous default bot only for automations that relied on it", asyn
     });
     try {
       await maintenance.run(async () => {
-        const repair = () => repairQQBotCronAccounts({ cfg, accountId: "work", env: state.env });
+        const repair = () => repairQQBotCronAccounts({ cfg, accountId: "work" });
         const first = await repair();
         expect(first.warnings).toEqual([expect.stringContaining('in: automation "Unreadable" (')]);
-        expect(first.changes).toEqual([expect.stringContaining("on 5 automation(s)")]);
+        expect(first.changes).toEqual([expect.stringContaining("on 6 automation(s)")]);
         const after = (await loadCronJobsStore(store)).jobs;
         expect(after).toEqual(
           before.map((job) => Object.assign({}, job, jobs.find(([id]) => id === job.id)?.[2])),
@@ -231,7 +251,12 @@ it("names what it could not repair", async () => {
       jobs: [makeCronJob({ agentId: "main", delivery: announce })],
     });
     const before = await loadCronJobsStore(store);
-    const result = await repairQQBotCronAccounts({ cfg, accountId: "work", env: state.env });
+    for (const operation of ["INSERT", "UPDATE"]) {
+      openOpenClawStateDatabase().db.exec(
+        `CREATE TRIGGER block_${operation} BEFORE ${operation} ON cron_jobs BEGIN SELECT RAISE(ABORT, 'blocked'); END`,
+      );
+    }
+    const result = await repairQQBotCronAccounts({ cfg, accountId: "work" });
     expect(result.changes).toEqual([]);
     expect(result.warnings).toEqual([expect.stringMatching(/"work".*in: saved automations \(/u)]);
     expect(await loadCronJobsStore(store)).toEqual(before);
