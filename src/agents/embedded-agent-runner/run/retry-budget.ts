@@ -36,6 +36,7 @@ export function recordRunRetry(budget: RunRetryBudget, kind: RunRetryKind): void
 type CronExecExitReceipt = { readonly succeeded: boolean };
 
 export type RunModelWorkState = {
+  toolRepeatRecovery?: { recoveriesUsed: number };
   conversationScribe?: ConversationScribeWork;
   hasModelWork: boolean;
   // Only a typed cron denial survives retries, not the attempt's other tool errors.

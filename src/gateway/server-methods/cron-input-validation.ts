@@ -12,6 +12,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   assertValidCronAnnounceDelivery,
   assertValidCronFailureAlert,
+  resolveCronFailureValidationRoute,
 } from "../../cron/delivery-channel-validation.js";
 import { resolveCronDeliveryDefaultsScope } from "../../cron/delivery-defaults.js";
 import {
@@ -19,6 +20,7 @@ import {
   resolveCronDeliveryPlan,
   withKnownLastChannel,
 } from "../../cron/delivery-plan.js";
+import { resolveCronReportDestination } from "../../cron/delivery-preview.js";
 import { assertCronDeliveryInputNonBlankFields } from "../../cron/delivery-target-validation.js";
 import {
   requiresExternalCronDelivery,
@@ -32,8 +34,14 @@ import {
 } from "../../cron/run-authority.js";
 import { assertCronScriptToolScopes } from "../../cron/script-activation.js";
 import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
-import { resolveFailureAlert, retargetFailureDelivery } from "../../cron/service/failure-alerts.js";
+import {
+  applyFailureReportSnapshot,
+  isFailureAlertEnabled,
+  resolveFailureReportSnapshotPlan,
+  retargetFailureDelivery,
+} from "../../cron/service/failure-alerts.js";
 import type { CronSaver } from "../../cron/service/job-options.types.js";
+import { assertFailureDestinationSupport } from "../../cron/service/jobs-validation.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import {
@@ -156,10 +164,14 @@ export async function assertValidCronUpdatePatch(params: {
   currentJob: CronStoredJob;
   patch: CronJobPatch;
   lastChannel?: string;
+  sourceConversation?: CronStoredJob["sourceConversation"];
   adoptPersonalOwner?: CronStoredJob["owner"];
   toolOptions?: Pick<CronUpdateOptions, "scheduledToolPolicy" | "toolsAllowExecTarget">;
 }) {
   const nextJob = structuredClone(params.currentJob);
+  if (params.sourceConversation) {
+    nextJob.sourceConversation = params.sourceConversation;
+  }
   if (params.adoptPersonalOwner) {
     nextJob.owner = params.adoptPersonalOwner;
   }
@@ -181,6 +193,24 @@ export async function assertValidCronUpdatePatch(params: {
     );
   }
   retargetFailureDelivery(alertDeps, previousJob, nextJob, params.patch);
+  const reportPlan = resolveFailureReportSnapshotPlan(
+    alertDeps,
+    previousJob,
+    nextJob,
+    params.patch,
+  );
+  if (reportPlan) {
+    applyFailureReportSnapshot(
+      nextJob,
+      await resolveCronReportDestination({
+        cfg: params.cfg,
+        defaultAgentId: params.defaultAgentId,
+        job: nextJob,
+        plan: reportPlan,
+      }),
+    );
+  }
+  assertFailureDestinationSupport(nextJob);
   if (
     "agentId" in params.patch ||
     "sessionTarget" in params.patch ||
@@ -204,26 +234,45 @@ export async function assertValidCronUpdatePatch(params: {
     await assertValidCronAnnounceDelivery({
       cfg: params.cfg,
       delivery: effectiveDelivery,
+      failureAlert: nextJob.failureAlert,
+      owner: nextJob,
+      defaultAgentId: params.defaultAgentId,
+      failureDestinationUnchanged: !Object.hasOwn(
+        params.patch.delivery ?? {},
+        "failureDestination",
+      ),
     });
   }
   const failureAlertPatch = params.patch.failureAlert;
   const failureAlertRoutingPatched =
     failureAlertPatch &&
     ("channel" in failureAlertPatch || "to" in failureAlertPatch || "mode" in failureAlertPatch);
-  const currentAlert = resolveFailureAlert(alertDeps, params.currentJob);
-  const nextAlert = resolveFailureAlert(alertDeps, { ...nextJob, delivery: effectiveDelivery });
-  const alertNewlyEnabled = currentAlert === null && nextAlert !== null;
+  const currentAlert = resolveCronFailureValidationRoute({
+    cfg: params.cfg,
+    owner: params.currentJob,
+    delivery: params.currentJob.delivery,
+    failureAlert: params.currentJob.failureAlert,
+    defaultAgentId: params.defaultAgentId,
+  });
+  const nextAlert = resolveCronFailureValidationRoute({
+    cfg: params.cfg,
+    owner: nextJob,
+    delivery: effectiveDelivery,
+    failureAlert: nextJob.failureAlert,
+    defaultAgentId: params.defaultAgentId,
+  });
+  const alertNewlyEnabled =
+    isFailureAlertEnabled(params.cfg.cron, nextJob.failureAlert) &&
+    (!isFailureAlertEnabled(params.cfg.cron, params.currentJob.failureAlert) ||
+      (currentAlert === null && nextAlert !== null));
   const alertRouteChanged =
     currentAlert?.mode !== nextAlert?.mode ||
     currentAlert?.channel !== nextAlert?.channel ||
     currentAlert?.to !== nextAlert?.to ||
     currentAlert?.accountId !== nextAlert?.accountId ||
-    currentAlert?.threadId !== nextAlert?.threadId;
-  if (
-    failureAlertRoutingPatched ||
-    alertNewlyEnabled ||
-    (alertRouteChanged && (params.patch.delivery !== undefined || failureAlertPatch === null))
-  ) {
+    currentAlert?.threadId !== nextAlert?.threadId ||
+    currentAlert?.alternateRoute !== nextAlert?.alternateRoute;
+  if (failureAlertRoutingPatched || alertNewlyEnabled || alertRouteChanged) {
     await assertValidCronFailureAlert({
       cfg: params.cfg,
       failureAlert: nextJob.failureAlert,

@@ -135,8 +135,8 @@ openclaw plugins reload <ids...> --json
 The Gateway must be running. You can reload up to 64 plugins at once. Rebuild first if the plugin runs from
 compiled output.
 
-- **Busy plugins:** without `--wait`, the reload waits 20 seconds for the plugin's work to finish. If that is not enough, the old version keeps running. Retry later or use `--wait`. With several plugins, the ready ones reload and the busy ones are listed in the warnings.
-- **Running turns:** plugins that declare `reload.turnHandover` switch at the turn's next model step. See [Reload-safe plugins](/plugins/sdk-runtime#reload-safe-plugins).
+- **Busy plugins:** without `--wait`, the default ordinary drain allows 20 seconds for the plugin's work to finish. If that is not enough, the old version keeps running. Retry later or use `--wait`. With several plugins, the ready ones reload and the busy ones are listed in the warnings.
+- **Running turns:** plugins that declare `reload.turnHandover` can switch embedded turns at their next model step. Native Codex can hand over after a nonterminal tool response; finished replies are not reopened. See [Reload-safe plugins](/plugins/sdk-runtime#reload-safe-plugins).
 - **From an agent:** do not use `--wait` in a turn that uses the plugin, because each waits for the other. Agents use the `plugins` tool with `action: "reloadAndResume"` and `pluginId`.
 - **Bundled plugins:** reload returns `restartRequired: true`. Restart the Gateway to load new bundled code.
 - **OpenClaw or SDK changes:** these also need a Gateway restart.
