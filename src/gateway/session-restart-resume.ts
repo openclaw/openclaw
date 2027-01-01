@@ -413,6 +413,8 @@ function registerPreparedRestartTurns(
       if (
         !session ||
         isRestartResumeEntryOutOfScope(entry) ||
+        (entry.resumeAfterRestart &&
+          isCompletedRestartResumeSelection(entry, entry.resumeAfterRestart)) ||
         (skip && skip !== "subagent") ||
         (!entry.resumeAfterRestart &&
           !entry.mainRestartRecovery &&
@@ -983,6 +985,7 @@ async function resumeRestartStore(
         } else {
           let failed = false;
           let stopped = false;
+          let shellAcknowledged = false;
           let pendingShellCalls: number | undefined;
           let replacement: Promise<unknown> | undefined;
           let browser = false;
@@ -1178,6 +1181,7 @@ async function resumeRestartStore(
                 },
                 transcriptOnly: browser || admissionStage !== "session-event",
               });
+              shellAcknowledged = pendingShellCalls > 0;
             }
             failed = true;
             if (!stopped) {
@@ -1224,17 +1228,15 @@ async function resumeRestartStore(
                 log.warn(`Could not settle restart recovery for ${sessionKey}: ${String(error)}`),
               );
           } else {
-            const acknowledged = await acknowledge();
+            const acknowledged = shellAcknowledged || (await acknowledge());
             if (failed && (!stopped || acknowledged)) {
               await settleRestartRetainedSubagentRun(sessionKey);
             }
-            if (stopped && acknowledged) {
-              return { queueSessionId: entry.sessionId };
+            if (failed && !acknowledged) {
+              return undefined;
             }
           }
-          if (!failed) {
-            return { queueSessionId: entry.sessionId };
-          }
+          return { queueSessionId: entry.sessionId };
         }
       } catch (error) {
         signal.throwIfAborted();
@@ -1572,6 +1574,7 @@ async function resumeRestartStore(
     const results = await Promise.allSettled(pending);
     summary.publish();
     for (const { own, session } of preparations.values()) {
+      signal.throwIfAborted();
       if (
         !skipResume.has(own) &&
         (!pendingTurns.get(session)?.stop.signal.aborted || preserved.has(own))

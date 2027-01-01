@@ -171,10 +171,14 @@ it.each([
             ? { ...target, sessionKey: "agent:main:dashboard:peer", sessionId: "peer-session" }
             : undefined;
         if (failedPeer) {
-          replaceSessionEntrySync(failedPeer, {
+          const peerEntry = {
             ...entry,
             sessionId: failedPeer.sessionId,
             lifecycleRevision: "peer-revision",
+          };
+          replaceSessionEntrySync(failedPeer, peerEntry);
+          replaceSessionEntrySync(failedPeer, {
+            ...peerEntry,
             resumeAfterRestart: {
               sourceRunId: "peer-interrupted",
               operatorSource: requesterOperatorSource,
@@ -505,12 +509,22 @@ it.each([
                   },
                   context.resolveGatewayContext,
                 );
+                expect(peer.turns).toHaveLength(1);
+                expect((await readSessionQueuedInputPage(failedPeer)).rows).toMatchObject([
+                  { input_id: "failed-input", state: "queued" },
+                ]);
                 using write = vi
                   .spyOn(pendingStore, "preparePendingInputStore")
                   .mockRejectedValueOnce(new Error("Queue storage unavailable"));
                 expect(peer.stop("clear")).toBe(true);
                 await expect(peer.settle()).rejects.toThrow("Queue storage unavailable");
-                expect(write).toHaveBeenCalledTimes(1);
+                expect(write).toHaveBeenCalledExactlyOnceWith(
+                  expect.objectContaining({
+                    sessionKey: failedPeer.sessionKey,
+                    sessionId: failedPeer.sessionId,
+                  }),
+                  expect.any(Function),
+                );
               }
               if (!accessRetry) {
                 expect(resume).not.toHaveBeenCalled();
@@ -520,11 +534,12 @@ it.each([
               if (accessRetry) {
                 lifetime.abort();
               }
-              if (failedPeer) {
-                await expect(recovery).rejects.toThrow("Queue storage unavailable");
-              } else {
-                await recovery;
-              }
+              await Promise.allSettled([recovery]);
+            }
+            if (failedPeer) {
+              await expect(recovery).rejects.toThrow("Queue storage unavailable");
+            } else {
+              await recovery;
             }
             expect((await readSessionQueuedInputPage(target)).rows).toEqual(clear ? [] : before);
             expect(resume.mock.calls.map(([resumed]) => resumed)).toEqual(

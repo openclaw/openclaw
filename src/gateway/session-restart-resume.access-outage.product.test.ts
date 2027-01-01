@@ -34,6 +34,7 @@ it.for([
   "failed stop",
   "handoff",
   "accepted clear",
+  "refused clear",
   "joined clear failure",
 ] as const)(
   "keeps an interrupted turn while access is unavailable after a restart (%s)",
@@ -88,7 +89,8 @@ it.for([
           using authority = vi.spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority");
           using handoff = vi.spyOn(sessionEventTarget, "prepareSessionEventTargetForHost");
           const retryStarted = createDeferred();
-          if (scenario === "joined clear failure") {
+          const joined = scenario === "joined clear failure";
+          if (joined) {
             authority.mockImplementation(async (params) => {
               if (authority.mock.calls.length > 1) {
                 retryStarted.resolve();
@@ -118,8 +120,10 @@ it.for([
           await withinTest(attempted.promise, signal);
 
           const { sessionId } = (await readSessionEntryReadOnlyInWorker(target))!;
-          if (scenario === "joined clear failure" || scenario === "accepted clear") {
-            if (scenario === "joined clear failure") {
+          const refused = scenario === "refused clear";
+          const settling = refused || scenario === "accepted clear";
+          if (joined || settling) {
+            if (joined) {
               await withinTest(retryStarted.promise, signal);
             }
             const scope = { ...target, sessionId };
@@ -128,29 +132,43 @@ it.for([
                 input.state === "queued" && JSON.stringify(input.message).includes(FOLLOW_UP),
             );
             expect(saved).toBeDefined();
-            if (scenario === "accepted clear") {
-              const accepted = createDeferred();
+            if (settling) {
+              const settlingMarker = createDeferred();
               using receipt = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
               const acknowledge = restartRecovery.acknowledgeRestartResumeMarker;
               using marker = vi
                 .spyOn(restartRecovery, "acknowledgeRestartResumeMarker")
                 .mockImplementationOnce(async (...args) => {
-                  accepted.resolve();
-                  await vi.waitFor(
-                    () =>
-                      expect(
-                        receipt.mock.calls.some(
-                          ([, options]) =>
-                            options.sessionKey === target.sessionKey &&
-                            options.abortSignal?.aborted,
+                  settlingMarker.resolve();
+                  if (refused) {
+                    const assertCurrent = authority.mock.lastCall?.[0].assertCurrent;
+                    await vi.waitFor(
+                      () =>
+                        expect(() => assertCurrent?.()).toThrow(
+                          "The interrupted turn was stopped.",
                         ),
-                      ).toBe(true),
-                    { timeout: 15_000 },
-                  );
+                      { timeout: 15_000 },
+                    );
+                  } else {
+                    await vi.waitFor(
+                      () =>
+                        expect(
+                          receipt.mock.calls.some(
+                            ([, options]) =>
+                              options.sessionKey === target.sessionKey &&
+                              options.abortSignal?.aborted,
+                          ),
+                        ).toBe(true),
+                      { timeout: 15_000 },
+                    );
+                  }
                   return await acknowledge(...args);
                 });
+              if (refused) {
+                authority.mockRejectedValueOnce(new Error("Restart admission refused"));
+              }
               available = true;
-              await withinTest(accepted.promise, signal);
+              await withinTest(settlingMarker.promise, signal);
               expect(
                 await fixture.client.request("sessions.abort", {
                   key: target.sessionKey,
@@ -159,6 +177,7 @@ it.for([
                 }),
               ).toMatchObject({ ok: true, status: "aborted" });
               expect(marker).toHaveBeenCalledOnce();
+              expect(marker.mock.calls[0]?.[4]).toBe(refused);
               expect((await readSessionPendingInput(scope, saved!.id))?.state).toBe("cancelled");
               await send(FRESH);
               const sent = (text: string) =>

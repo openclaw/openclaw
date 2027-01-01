@@ -147,13 +147,15 @@ it.each(["original", "captured before outage", "replacement", "replacement befor
       };
       const runId = "interrupted";
       const marker = { sourcePolicy: { context: "x".repeat(9000) } };
-      replaceSessionEntrySync(target, {
+      const running = {
         sessionId: target.sessionId,
         updatedAt: 1,
         lifecycleRunId: runId,
         activeWriterRunId: runId,
-        resumeAfterRestart: marker,
-      });
+      };
+      replaceSessionEntrySync(target, running);
+      replaceSessionEntrySync(target, { ...running, resumeAfterRestart: marker });
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(marker);
       const controller = new AbortController();
       const capture = () =>
         captureWaitingRestartTurns(
@@ -227,6 +229,18 @@ it("retires refused publication before stopping the same prepared turn on retry"
     const target = { agentId: "main", sessionKey: "agent:main:publication" };
     const sessionId = "publication";
     const runId = "saved-run";
+    const finished = { ...target, sessionKey: "agent:main:finished" };
+    const completed = {
+      sessionId: "finished",
+      updatedAt: 100,
+      status: "done",
+      lastRunId: "completed-run",
+    } as const;
+    replaceSessionEntrySync(finished, completed);
+    replaceSessionEntrySync(finished, {
+      ...completed,
+      resumeAfterRestart: { sourceRunId: completed.lastRunId },
+    });
     const requester = await createOperatorRecoveryFixture({
       stateDir,
       profileId: ensureProfileForEmail("publication@example.test").id,
@@ -271,6 +285,7 @@ it("retires refused publication before stopping the same prepared turn on retry"
         recordAgentDatabaseAdmissions(refusals, { source: "startup" });
         const owner = admission.adopt();
         let captured: ReturnType<typeof capture> | undefined;
+        let completedTurns: number | undefined;
         let stopped = false;
         try {
           admission.activate({
@@ -287,6 +302,10 @@ it("retires refused publication before stopping the same prepared turn on retry"
             }),
             publishAgent: async () => {
               captured = capture();
+              completedTurns = captureWaitingRestartTurns(
+                { sessionKeys: [finished.sessionKey], agentId: "main" },
+                context.resolveGatewayContext,
+              ).turns.length;
               if (refuse) {
                 throw new Error("Controlled publication refusal");
               }
@@ -297,6 +316,7 @@ it("retires refused publication before stopping the same prepared turn on retry"
             Promise.all([admission.pendingPreparation, resumeMarkedSessions(params)]),
             test.signal,
           );
+          expect(completedTurns).toBe(0);
           expect(
             captured?.runIds,
             JSON.stringify({ refuse, warnings: params.log.warn.mock.calls }),
