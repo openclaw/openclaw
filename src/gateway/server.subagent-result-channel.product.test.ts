@@ -27,6 +27,12 @@ import {
 } from "./generated-media-gateway.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 
+vi.mock("../plugins/prepared-message-tool-catalog.js", async (original) => ({
+  ...(await original<typeof import("../plugins/prepared-message-tool-catalog.js")>()),
+  getPreparedMessageToolCatalog: () => undefined,
+  getPreparedMessageToolCatalogForRegistry: () => undefined,
+}));
+
 const task = "Check the nightly build.";
 const childResult = "RAW_CHILD_RESULT_7d21";
 const parentAnswer = "The nightly build is green.";
@@ -41,6 +47,7 @@ it.for<{
   messages?: OpenClawConfig["messages"];
   toolsBySender?: NonNullable<OpenClawConfig["tools"]>["toolsBySender"];
   reads?: boolean;
+  sends?: boolean;
   spawn?: Record<string, unknown>;
   report?: string;
   yields?: boolean;
@@ -49,6 +56,12 @@ it.for<{
   movedTo?: string;
 }>([
   { parent: "answers in plain text", answer: parentAnswer, shown: [parentAnswer] },
+  {
+    parent: "answers with the message tool",
+    answer: "NO_REPLY",
+    shown: [parentAnswer],
+    sends: true,
+  },
   {
     parent: "skips the message tool and answers in plain text",
     answer: parentAnswer,
@@ -115,6 +128,7 @@ it.for<{
       shown,
       toolsBySender,
       reads,
+      sends = false,
       spawn,
       messages: messageSettings,
       report = childResult,
@@ -135,17 +149,26 @@ it.for<{
             {
               pluginId: "telegram",
               source: "test",
-              plugin: createOutboundTestPlugin({
-                id: "telegram",
-                outbound: {
-                  deliveryMode: "direct",
-                  sendText: async ({ text, to, threadId }) => {
-                    messages.push(text);
-                    places.push({ to, threadId: threadId?.toString() });
-                    return { channel: "telegram", messageId: `text-${messages.length}` };
+              plugin: {
+                ...createOutboundTestPlugin({
+                  id: "telegram",
+                  outbound: {
+                    deliveryMode: "direct",
+                    sendText: async ({ text, to, threadId }) => {
+                      messages.push(text);
+                      places.push({ to, threadId: threadId?.toString() });
+                      return { channel: "telegram", messageId: `text-${messages.length}` };
+                    },
                   },
-                },
-              }),
+                }),
+                ...(sends
+                  ? {
+                      config: { listAccountIds: () => ["default"], resolveAccount: () => ({}) },
+                      messaging: { targetResolver: { looksLikeId: () => true } },
+                      actions: { describeMessageTool: () => ({ actions: ["send" as const] }) },
+                    }
+                  : {}),
+              },
             },
           ]),
         );
@@ -171,6 +194,10 @@ it.for<{
             resultTurns += 1;
             if (reads !== undefined && resultTurns === 1) {
               writeToolCall(response, "read", { path: path.resolve("LICENSE") });
+              return;
+            }
+            if (sends && resultTurns === 1) {
+              writeToolCall(response, "message", { action: "send", message: parentAnswer });
               return;
             }
             didRead = reads === undefined ? undefined : body.includes("MIT License");

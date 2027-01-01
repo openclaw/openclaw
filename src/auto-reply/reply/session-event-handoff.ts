@@ -1222,6 +1222,7 @@ export function enqueueSessionEventForHost(
             if (
               outcome !== "aborted" &&
               !delivery.delivered &&
+              sourceReplyDelivery !== "delivered" &&
               deliveryEvidence?.meta?.terminalReply?.disposition === "empty" &&
               !deliveryEvidence.meta.yielded &&
               !deliveryEvidence.meta.continuationPending
