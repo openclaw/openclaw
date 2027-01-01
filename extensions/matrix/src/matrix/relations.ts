@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { RelationType, type MatrixRelation } from "./send/types.js";
+import { isMatrixEventId } from "./target-ids.js";
 
 type MatrixRelationContent = { "m.relates_to"?: unknown };
 
@@ -40,5 +41,5 @@ export function resolveMatrixThreadRootId(content: MatrixRelationContent): strin
   if (relation?.rel_type !== RelationType.Thread) {
     return undefined;
   }
-  return typeof relation.event_id === "string" ? relation.event_id : relatedReplyEventId(relation);
+  return isMatrixEventId(relation.event_id) ? relation.event_id : undefined;
 }

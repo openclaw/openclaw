@@ -15,7 +15,11 @@ import {
 } from "./delivery-plan.js";
 import { buildPollStartContent, ORG_POLL_START } from "./poll-types.js";
 import { buildMatrixReactionContent } from "./reaction-common.js";
-import { buildMatrixMessageRelation, resolveMatrixReplyToEventId } from "./relations.js";
+import {
+  buildMatrixMessageRelation,
+  resolveMatrixReplyToEventId,
+  resolveMatrixThreadRootId,
+} from "./relations.js";
 import type { MatrixClient, MatrixRawEvent } from "./sdk.js";
 import { chunkMatrixText, prepareMatrixSingleText } from "./send/chunking.js";
 import {
@@ -34,7 +38,7 @@ import {
 } from "./send/formatting.js";
 import { prepareImageInfo, uploadMediaWithEncryption } from "./send/media.js";
 import { createMatrixSendReceipt, type MatrixReceiptEvent } from "./send/receipt.js";
-import { normalizeThreadId, resolveMatrixRoomId } from "./send/targets.js";
+import { resolveMatrixRoomId } from "./send/targets.js";
 import {
   EventType,
   MSC4357_LIVE_KEY,
@@ -47,6 +51,7 @@ import {
   type MatrixSendResult,
   type MatrixTextMsgType,
 } from "./send/types.js";
+import { normalizeThreadId } from "./target-ids.js";
 
 export { chunkMatrixText, prepareMatrixSingleText } from "./send/chunking.js";
 export { resolveMatrixMentionsForBody } from "./send/formatting.js";
@@ -129,11 +134,7 @@ function resolveMediaPresentationDuration(format: IFormat): number | undefined {
 
 function resolvePreviousThreadId(previousEvent: unknown): string | undefined {
   const content = asOptionalObjectRecord(asOptionalObjectRecord(previousEvent)?.content);
-  const relation = asOptionalObjectRecord(content?.["m.relates_to"]);
-  if (relation?.rel_type !== RelationType.Thread || typeof relation.event_id !== "string") {
-    return undefined;
-  }
-  return normalizeThreadId(relation.event_id) ?? undefined;
+  return content ? resolveMatrixThreadRootId(content) : undefined;
 }
 
 function withMatrixExtraContentFields<T extends Record<string, unknown>>(
@@ -174,6 +175,7 @@ export async function sendMessageMatrix(
   if (!messageText.trim() && !opts.mediaUrl) {
     throw new Error("Matrix send requires text or media");
   }
+  const threadId = normalizeThreadId(opts.threadId);
   const durableIdentity = resolveMatrixDurableDeliveryIdentity({
     queueId: opts.deliveryQueueId,
     partIndex: opts.deliveryPartIndex,
@@ -192,7 +194,6 @@ export async function sendMessageMatrix(
       const roomId = await resolveMatrixRoomId(client, to);
       const wireEventType = await client.prepareRoomForMessageSend(roomId);
       const cfg = requireRuntimeConfig(opts.cfg, "Matrix send") as CoreConfig;
-      const threadId = normalizeThreadId(opts.threadId);
       const transactionScopeId = durableIdentity ? await client.getTransactionScopeId() : undefined;
       const storedPlan = durableIdentity
         ? await loadMatrixDeliveryPlan({
@@ -409,6 +410,7 @@ export async function sendPollMatrix(
   if (!poll.options?.length) {
     throw new Error("Matrix poll requires options");
   }
+  const threadId = normalizeThreadId(opts.threadId);
   return await withResolvedMatrixSendClient(
     {
       client: opts.client,
@@ -425,7 +427,6 @@ export async function sendPollMatrix(
         client,
         body: fallbackText,
       });
-      const threadId = normalizeThreadId(opts.threadId);
       const pollPayload: Record<string, unknown> = threadId
         ? { ...pollContent, "m.relates_to": buildMatrixMessageRelation({ threadId }) }
         : { ...pollContent };
@@ -481,6 +482,7 @@ export async function sendSingleTextMessageMatrix(
     live?: boolean;
   },
 ): Promise<MatrixSendResult> {
+  const normalizedThreadId = normalizeThreadId(opts.threadId);
   const {
     trimmedText,
     convertedText,
@@ -509,7 +511,6 @@ export async function sendSingleTextMessageMatrix(
     },
     async (client) => {
       const resolvedRoom = await resolveMatrixRoomId(client, roomId);
-      const normalizedThreadId = normalizeThreadId(opts.threadId);
       const relation = buildMatrixMessageRelation({ ...opts, threadId: normalizedThreadId });
       const content = withMatrixExtraContentFields(
         buildTextContent(convertedText, relation, {
@@ -563,6 +564,7 @@ export async function editMessageMatrix(
     live?: boolean;
   },
 ): Promise<string> {
+  const threadId = normalizeThreadId(opts.threadId);
   return await withResolvedMatrixSendClient(
     {
       client: opts.client,
@@ -591,7 +593,6 @@ export async function editMessageMatrix(
         includeMentions: opts.includeMentions,
         tableMode,
       });
-      const threadId = normalizeThreadId(opts.threadId);
       const previousEvent =
         opts.includeMentions !== false || threadId
           ? ((await client.getEvent(resolvedRoom, originalEventId)) as MatrixRawEvent)
