@@ -14,6 +14,12 @@ import { setupGuidedCustodianTestSuite } from "./onboard-guided.custodian.test-s
 const launchTuiCli = vi.hoisted(() => vi.fn(async (_opts: unknown) => undefined));
 vi.mock("../tui/tui-launch.js", () => ({ launchTuiCli }));
 
+const doctorRepairedFirstAnswers: OpenClawConfig = {
+  wizard: { securityAcknowledgedAt: "2026-01-01T00:00:00.000Z", accessMode: "full" },
+  agents: { defaults: { workspace: "/tmp/new-workspace" }, entries: { main: {} } },
+  gateway: { auth: { mode: "token", token: "synthetic-gateway-token" } },
+};
+
 describe("runGuidedOnboarding", () => {
   const {
     acceptGatewayService,
@@ -561,7 +567,24 @@ describe("runGuidedOnboarding", () => {
     });
   });
 
-  it("restarts an incomplete config with its completed receipt", async () => {
+  it("sets up the Gateway when Doctor added only its authentication", async () => {
+    localOnboarding.persisted.config = doctorRepairedFirstAnswers;
+    const deps = setupDeps({ prompter: createWizardPrompter() });
+
+    await runGuidedOnboarding(
+      { acceptRisk: true, workspace: "/tmp/new-workspace" },
+      makeRuntime(),
+      deps,
+    );
+
+    expect(localOnboarding.begin).toHaveBeenCalledOnce();
+    expect(deps.applySetup).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { name: "incomplete config", extra: {} },
+    { name: "first answers repaired by Doctor", extra: doctorRepairedFirstAnswers },
+  ])("restarts $name with its completed receipt", async ({ extra }) => {
     const securityAcknowledgedAt = "2026-01-01T00:00:00.000Z";
     const previous = pendingLocalSetup({
       runId: "completed-incomplete-run",
@@ -572,7 +595,7 @@ describe("runGuidedOnboarding", () => {
       status: "completed",
       completedAtMs: 2,
     });
-    localOnboarding.persisted.config = { wizard: { securityAcknowledgedAt } };
+    localOnboarding.persisted.config = { ...extra, wizard: { securityAcknowledgedAt } };
     const deps = setupDeps({ prompter: createWizardPrompter() });
 
     await runGuidedOnboarding(

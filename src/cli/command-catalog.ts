@@ -585,8 +585,13 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     exact: true,
     policy: {
       loadPlugins: "never",
-      configGuard: ({ argv, options }) =>
-        options?.reset === true || hasFlag(argv, "--reset") ? "defer" : "run",
+      configGuard: ({ argv, options }) => {
+        if (options?.status === true || hasFlag(argv, "--status")) {
+          return "skip";
+        }
+        return options?.reset === true || hasFlag(argv, "--reset") ? "defer" : "run";
+      },
+      networkProxy: ({ argv }) => (hasFlag(argv, "--status") ? "bypass" : "default"),
     },
   },
   ...[["recommendations"], ["recommendations", "acknowledge"], ["recommendations", "refresh"]].map(

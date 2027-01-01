@@ -11,6 +11,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { prepareCliDatabaseEngine } from "./database-engine-selection.js";
 import * as installation from "./install-completeness.js";
+import * as invalidConfigRecovery from "./invalid-config-recovery.js";
 
 beforeEach(() => {
   resetDatabaseEngineSelectionForTest();
@@ -61,6 +62,7 @@ describe("one-shot CLI engine selection", () => {
   it.each([
     ["models", "list"],
     ["onboard"],
+    ["onboard", "--status"],
     ["setup", "--wizard"],
     ["crestodian"],
     ["tui", "--local"],
@@ -279,6 +281,23 @@ describe("one-shot CLI engine selection", () => {
       await expectUnselected(state);
     });
   });
+
+  it.each(commands("onboard --status|onboard --status --json").map((args) => ({ args })))(
+    "reports malformed config without offering repair for $args",
+    async ({ args }) => {
+      await withState(async (state) => {
+        const raw = 'synthetic warning\n{"gateway":{"mode":"local"}}\n';
+        await fs.writeFile(state.configPath, raw);
+        const offerRepair = vi
+          .spyOn(invalidConfigRecovery, "offerInvalidConfigRecovery")
+          .mockResolvedValue(true);
+        await expect(prepare(...args)).rejects.toThrow("Invalid config");
+        expect(offerRepair).not.toHaveBeenCalled();
+        expect(await fs.readFile(state.configPath, "utf8")).toBe(raw);
+        await expectUnselected(state);
+      });
+    },
+  );
 
   it("preserves recoverable config when npx cannot run Doctor repair", async () => {
     await withState(async (state) => {

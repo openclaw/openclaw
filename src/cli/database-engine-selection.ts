@@ -98,7 +98,9 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
       : undefined;
   const isSetupInvocation =
     ["setup", "crestodian"].includes(invocation.primary ?? "") ||
-    (invocation.primary === "onboard" && onboardSubcommand !== "recommendations");
+    (invocation.primary === "onboard" &&
+      onboardSubcommand !== "recommendations" &&
+      !hasFlag(argv, "--status"));
   let command = invocation.hasHelpOrVersion
     ? "help"
     : resolveCliDatabaseProcessRole(argv) === "gateway"

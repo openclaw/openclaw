@@ -609,7 +609,7 @@ export async function runCli(
           try {
             const invokeCommand = () =>
               withGatewayServiceInstallation(serviceInstallation, () =>
-                withCliStateReadScope(originalInvocation.primary, () =>
+                withCliStateReadScope(originalArgv, originalInvocation.primary, () =>
                   runCliWithPreparedOutputMode(originalArgv, {
                     ...options,
                     runtimeRecoveryEnv,
@@ -651,12 +651,18 @@ export async function runCli(
 }
 
 async function withCliStateReadScope<T>(
+  argv: string[],
   primary: string | null | undefined,
   run: () => Promise<T>,
 ): Promise<T> {
   if (primary === "status") {
     const { withLiveStateReads } = await import("../state/artifact-preserving-state-reads.js");
     return withLiveStateReads(run);
+  }
+  if (primary === "onboard" && hasFlag(argv, "--status")) {
+    const { withArtifactPreservingStateReads } =
+      await import("../state/artifact-preserving-state-reads.js");
+    return withArtifactPreservingStateReads(run);
   }
   if (primary !== "doctor" && primary !== "update") {
     return run();

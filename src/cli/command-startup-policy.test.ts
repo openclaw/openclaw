@@ -29,6 +29,18 @@ it("leaves reset config and state preparation to onboarding", () => {
   }
 });
 
+it("leaves config and state alone for an onboarding status query", () => {
+  for (const params of [
+    { argv: ["node", "openclaw", "onboard", "--status", "--json"] },
+    { options: { status: true } },
+  ]) {
+    expect(resolvePolicy("onboard", params)).toMatchObject({
+      skipConfigGuard: true,
+      loadPlugins: false,
+    });
+  }
+});
+
 it("defers gateway installs with a runtime expectation", () => {
   expect(resolvePolicy("gateway install").skipConfigGuard).toBe(false);
   expect(
