@@ -1224,7 +1224,11 @@ class OpenShellSandboxBackendImpl {
       if (this.remoteWorkspaceReady) {
         return;
       }
+      const preparedEarlier = this.creationPromise !== null;
       await this.ensureSandboxCreated();
+      if (preparedEarlier || !this.remoteSeedPending) {
+        this.remoteSeedPending = await this.remoteManagedRootsEmpty();
+      }
       if (!(await this.maybeSeedRemoteWorkspace())) {
         await this.syncSkillsWorkspaceToRemote();
       }
@@ -1258,12 +1262,6 @@ class OpenShellSandboxBackendImpl {
         if (phase !== "Ready") {
           throw this.buildLegacyRuntimeUnavailableError(`OpenShell reports phase "${phase}".`);
         }
-      }
-      if (
-        this.params.execContext.config.mode === "remote" &&
-        (await this.remoteManagedRootsEmpty())
-      ) {
-        this.remoteSeedPending = true;
       }
       return;
     }

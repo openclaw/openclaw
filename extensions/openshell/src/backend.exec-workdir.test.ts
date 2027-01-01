@@ -779,11 +779,18 @@ it.skipIf(process.platform === "win32").each(["mirror", "remote"] as const)(
     expect(seedUploadCalls()).toHaveLength(0);
     expect(await fs.readFile(path.join(guest, lastGood), "utf8")).toBe("keep me");
     expect(sshCalls("exec /bin/sh -s")).toHaveLength(1);
+    const stagedHelpers: string[] = [];
+    cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
+      const source = args.at(-2);
+      if (args[1] === "upload" && source && path.basename(source) === "skills") {
+        expect(args.at(-1)).toBe("/sandbox/.openclaw/sandbox-skills/");
+        stagedHelpers.push(await fs.readFile(path.join(source, "demo", "helper.mjs"), "utf8"));
+      }
+      return cliResult();
+    });
     await writeFiles(skillsWorkspaceDir, { "skills/demo/helper.mjs": "current" });
     await withExec(backend, () => {
-      expect(seedUploadCalls().some(([{ args }]) => args.at(-2)?.endsWith("/helper.mjs"))).toBe(
-        true,
-      );
+      expect(stagedHelpers).toEqual(["current"]);
       expectRuntimeLookups(backend);
     });
   },
@@ -828,6 +835,29 @@ it("keeps publication metadata off the remote-mode initialization path", async (
   expect(publicationStore.lookupAttempts).toBe(0);
   expect(publicationStore.registerAttempts).toBe(0);
   expect(publicationStore.deleteAttempts).toBe(0);
+});
+
+it("rechecks the remote workspace when another handle seeds it after a runtime probe", async () => {
+  const skillsWorkspaceDir = await createWorkspace("concurrent-skills");
+  const probing = await createAdoptedRemoteBackend("0\n", skillsWorkspaceDir);
+  const publishing = await createAdoptedRemoteBackend("0\n");
+  let seeded = false;
+  sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) =>
+    sshResult(String(remoteCommand).includes("ls -A") ? (seeded ? "1\n" : "0\n") : ""),
+  );
+  cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
+    if (args[1] === "upload" && args.at(-2)?.endsWith("/seed.txt")) {
+      seeded = true;
+    }
+    return cliResult();
+  });
+  await probing.skillRuntimeTransport!.prepare();
+  await withExec(publishing);
+  expect(seeded).toBe(true);
+  await withExec(probing);
+  expect(seedUploadCalls().filter(([{ args }]) => args.at(-2)?.endsWith("/seed.txt"))).toHaveLength(
+    1,
+  );
 });
 
 it("serializes initial seed publication across handles without serializing later commands", async () => {

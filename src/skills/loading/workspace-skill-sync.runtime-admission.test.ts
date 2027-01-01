@@ -626,11 +626,15 @@ it("keeps a released remote helper until the guest can run the replacement", asy
   const f = await createFixture();
   f.admission.mockRestore();
   const { helper, revision, readPath } = await seedReleased(f);
-  const backend = guest("managed-guest");
-  backend.id = "managed";
+  const runShellCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>();
   const prepare = vi.fn(async () => {});
   const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>();
-  backend.skillRuntimeTransport = { prepare, runCommand };
+  const backend = {
+    ...guest("managed-guest"),
+    id: "managed",
+    runShellCommand,
+    skillRuntimeTransport: { prepare, runCommand },
+  };
   const sync = () => syncWorkspaceSkills({ ...f.syncOptions(), readOnlyTarget: false });
   await sync();
   expect(f.bound).toHaveBeenCalledWith("qualify");
@@ -650,7 +654,7 @@ it("keeps a released remote helper until the guest can run the replacement", asy
   expect(await sync()).toMatchObject([{ readPath, sourceRevision: revision }]);
   expect(f.pending).not.toHaveBeenCalled();
   expect(prepare).toHaveBeenCalledBefore(runCommand);
-  expect(backend.runShellCommand).not.toHaveBeenCalled();
+  expect(runShellCommand).not.toHaveBeenCalled();
   runCommand.mockResolvedValue({
     code: 0,
     stdout: Buffer.from(
@@ -667,7 +671,7 @@ it("keeps a released remote helper until the guest can run the replacement", asy
   expect(current?.sourceRevision).toBe(f.revision);
   expect(await fs.readFile(current!.readPath, "utf8")).toContain("'/usr/bin/node'");
   await fs.access(helper);
-  expect(backend.runShellCommand).not.toHaveBeenCalled();
+  expect(runShellCommand).not.toHaveBeenCalled();
 });
 
 describe("registered guests upgrading a released workspace", () => {
