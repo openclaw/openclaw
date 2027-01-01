@@ -218,6 +218,8 @@ it("executes the copied MDX checker and shared anchor runtime closures", () => {
         ]) {
           assert.deepEqual(redirect(source, destination), [{ source, destination }]);
         }
+        const localized = parseDocsDocument('---\nx-i18n: {}\n---\n<a id="one-click-deploy" />', undefined, { pageRoute: '/zh-CN/install/railway' });
+        assert.ok(localized.ids.includes('一键部署'));
         console.log(JSON.stringify(parseDocsDocument('## agents.defaults.cwd').ids));
         console.log(JSON.stringify(resolveRedirects({redirects: [], pages: [], localeCodes: ['en'], prefixes: [], publicPath: x => x}).length));
       `,
