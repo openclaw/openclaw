@@ -991,6 +991,7 @@ export function enqueueSessionEventForHost(
           },
         ),
         ...resolveSessionEventReplyOptions(options),
+        ...(options.execResultStored ? { runId: occurrenceId } : {}),
         disableBlockStreaming: exec.marked ? true : undefined,
         operatorAuthority,
         admittedSessionSettings: settings,

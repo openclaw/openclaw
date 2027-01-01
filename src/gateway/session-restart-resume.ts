@@ -744,7 +744,17 @@ async function resumeRestartStore(
                   ? retained
                   : undefined,
             });
-            const { orphanedRun, marker, reason } = resolved;
+            const { orphanedRun } = resolved;
+            const resultStillSaved =
+              !skip &&
+              !parked &&
+              resolved.marker?.sourceRunId !== undefined &&
+              (await shouldWake(
+                chatRef({ agentId, storePath: target.storePath, sessionKey }),
+                resolved.marker.sourceRunId,
+              ));
+            const marker = resultStillSaved ? undefined : resolved.marker;
+            const reason = resultStillSaved ? "result-still-saved" : resolved.reason;
             const childResume =
               skip === "subagent" && Boolean(parked || selected.resumeAfterRestart || orphanedRun);
             skipReason = reason ?? skipReason;

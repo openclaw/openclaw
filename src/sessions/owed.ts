@@ -266,7 +266,7 @@ export async function withhold(
   }
 }
 
-export async function shouldWake(chat: ChatRef): Promise<boolean> {
+export async function shouldWake(chat: ChatRef, takenByRunId?: string): Promise<boolean> {
   const entry = await readSessionEntryReadOnlyInWorker({ ...chat });
   if (!entry) {
     return false;
@@ -275,7 +275,13 @@ export async function shouldWake(chat: ChatRef): Promise<boolean> {
   let before: number | undefined;
   do {
     const page = await readSessionQueuedInputPage(scope, { before });
-    if (page.rows.some((row) => readOwedKind(row.message_json) !== undefined)) {
+    if (
+      page.rows.some(
+        (row) =>
+          readOwedKind(row.message_json) !== undefined &&
+          (!takenByRunId || row.run_id === takenByRunId),
+      )
+    ) {
       return true;
     }
     before = page.nextBefore;

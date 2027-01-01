@@ -14,6 +14,7 @@ import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { captureNodePairingGeneration } from "../infra/device-pairing-node-state.js";
 import { approveNodePairing, requestNodePairing } from "../infra/device-pairing-node.js";
 import { requestDevicePairing } from "../infra/device-pairing.js";
+import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { waitForSessionRunEnd } from "../sessions/session-controller.run-end.test-support.js";
 import { deleteTestEnvValue } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -29,10 +30,14 @@ import {
 import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
-it.for(["chat.send", "wake"] as const)(
-  "resumes a new %s turn in the visible task where it was running",
+it.for([
+  { method: "chat.send", earlierResult: "unread" },
+  { method: "chat.send", earlierResult: "read" },
+  { method: "wake", earlierResult: "read" },
+] as const)(
+  "resumes a new $method turn in the visible task where it was running, with its earlier result $earlierResult",
   { timeout: 90_000 },
-  async (method, { signal }) =>
+  async ({ method, earlierResult }, { signal }) =>
     withOpenClawTestState(kernelGatewayTestStateOptions("visible-chat-restart"), async () => {
       const target = {
         agentId: "main",
@@ -45,6 +50,11 @@ it.for(["chat.send", "wake"] as const)(
       const answer = "Remaining items accounted for.";
       const reached = createDeferred();
       const restartNotice = "The Gateway restarted while you were working.";
+      const helperResult = "This completion ends one child run";
+      const taskRequests = () =>
+        fixture.requests
+          .filter((body) => !body.includes(helperResult))
+          .map((body) => body.includes(restartNotice));
       const fixture = createChatFixture("visible-chat-restart", {
         configure: (cfg) => ({
           ...cfg,
@@ -53,6 +63,9 @@ it.for(["chat.send", "wake"] as const)(
           tools: { profile: "minimal" },
         }),
         async respond(body) {
+          if (body.includes(helperResult)) {
+            return isGatewayRestartDraining() ? undefined : "Noted.";
+          }
           if (body.includes(restartNotice)) {
             return answer;
           }
@@ -89,7 +102,9 @@ it.for(["chat.send", "wake"] as const)(
               requesterSessionKey: parent,
               requesterAgentId: target.agentId,
               endedAt: 1,
-              delivery: { status: "delivered", deliveredAt: 1 },
+              ...(earlierResult === "read"
+                ? { delivery: { status: "delivered", deliveredAt: 1 } }
+                : {}),
             }),
           );
           expect(
@@ -107,11 +122,7 @@ it.for(["chat.send", "wake"] as const)(
           await withinTest(reached.promise, signal);
           await fixture.restart();
           await vi.waitFor(
-            () =>
-              expect(
-                fixture.requests.map((body) => body.includes(restartNotice)),
-                "interrupted turn resumed",
-              ).toEqual([false, true]),
+            () => expect(taskRequests(), "interrupted turn resumed").toEqual([false, true]),
             { timeout: 20_000 },
           );
           const timeoutMs = 10_000;
@@ -156,13 +167,25 @@ it.for(["chat.send", "wake"] as const)(
           };
           const task = await readHistory("task", target.sessionKey);
           expect(JSON.stringify(task.messages).includes(answer), "reply in task chat").toBe(true);
-          expect(fixture.requests.map((body) => body.includes(restartNotice))).toEqual([
-            false,
-            true,
-          ]);
+          expect(taskRequests()).toEqual([false, true]);
           const parentHistory = await readHistory("parent", parent);
           expect(JSON.stringify(parentHistory.messages), "no reply in parent chat").not.toContain(
             answer,
+          );
+          await vi.waitFor(
+            async () => {
+              const { messages } = await fixture.client.request<{ messages: unknown[] }>(
+                "chat.history",
+                { sessionKey: parent },
+              );
+              if (earlierResult === "unread") {
+                expect(JSON.stringify(messages), "saved result read").toContain("Noted.");
+              }
+              expect(JSON.stringify(messages), "no failure for a saved result").not.toContain(
+                "did not resume this run",
+              );
+            },
+            { timeout: 20_000 },
           );
           expect(fixture.errors).toEqual([]);
         },
