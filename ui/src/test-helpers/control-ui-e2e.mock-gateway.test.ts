@@ -533,6 +533,20 @@ it("projects replaced preferences without losing runtime defaults", async ({ gat
   expect(refreshed.runtimeConfig).toEqual(defaults);
   expect(refreshed.sourceConfig).toEqual({});
   expect(refreshed.appliedConfigHash).toBe(applied.hash);
+
+  const change = (chatShowThinking: boolean | null) =>
+    JSON.stringify({ ui: { prefs: { chatShowThinking } } });
+  const disabled = await reloaded.request("disable", "config.patch", { raw: change(false) });
+  expect(disabled.config).toEqual({ ui: { prefs: { chatShowThinking: false } } });
+  gatewayPage.execute(script);
+  const resumed = gatewayPage.connect();
+  await flushMockTimers();
+  const reset = await resumed.request("reset", "config.patch", { raw: change(null) });
+  expect(reset.config).toEqual({ ui: { prefs: {} } });
+  const restored = await resumed.request("restored", "config.get", {});
+  expect(restored.config).toEqual(defaults);
+  expect(restored.runtimeConfig).toEqual(defaults);
+  expect(restored.sourceConfig).toEqual(reset.config);
 });
 
 it("keeps separate raw and applied revisions after an unchanged preference", async ({

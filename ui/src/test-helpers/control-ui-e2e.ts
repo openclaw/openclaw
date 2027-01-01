@@ -854,15 +854,16 @@ function installControlUiMockGateway(
     raw = JSON.stringify(config),
   ) {
     const hash = `mock-config-hash-${++configRevision}`;
-    const before = mockConfigSource(snapshot);
+    const fixture = readMockSnapshot(scenario.methodResponses["config.get"], true) ?? snapshot;
+    const before = mockConfigSource(fixture);
     const saved: MockConfigSnapshot = {
       ...snapshot,
       raw,
-      config: withFixtureDefaults(before, config, snapshot.config),
+      config: withFixtureDefaults(before, config, fixture.config),
       ...(isRecord(snapshot.sourceConfig) ? { sourceConfig: config } : {}),
       ...(isRecord(snapshot.resolved) ? { resolved: config } : {}),
       ...(isRecord(snapshot.runtimeConfig)
-        ? { runtimeConfig: withFixtureDefaults(before, config, snapshot.runtimeConfig) }
+        ? { runtimeConfig: withFixtureDefaults(before, config, fixture.runtimeConfig) }
         : {}),
       valid: true,
       issues: [],
