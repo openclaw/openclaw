@@ -809,6 +809,20 @@ describe("setOcPath", () => {
     );
   });
 
+  it("keeps an inline array with a leading block on the formatter path", () => {
+    const raw = ["{", '  "items": [ /* first */ 1, 2]', "}", ""].join("\n");
+    expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+0", "3").raw).toBe(
+      ["{", '  "items": [', "    3, /* first */", "    1,", "    2", "  ]", "}", ""].join("\n"),
+    );
+  });
+
+  it("puts a first item above an opening-bracket block that ends at the end of the file", () => {
+    const raw = ['{"items": [ /* default entry', "    continued */ 1]}"].join("\n");
+    expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+0", "3").raw).toBe(
+      ['{"items": [', "    3,", "    /* default entry", "    continued */ 1]}"].join("\n"),
+    );
+  });
+
   it("moves an attached separator comment group down with the next entry", () => {
     const wrap = (lines: readonly string[]) =>
       ["{", '  "items": [', ...lines, "  ]", "}", ""].join("\n");

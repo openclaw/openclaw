@@ -332,12 +332,12 @@ function insertEntryOnOwnLine(
       lineStart = lineStartBefore(raw, start);
     }
   }
-  const pastOpener = lineStart <= container.offset;
+  const pastOpener = anchorLine > container.offset && lineStart <= container.offset;
   const indentLine = pastOpener ? anchorLine : lineStart;
   const indent = /^[ \t]*/.exec(raw.slice(indentLine, anchor.offset))?.[0] ?? "";
   const anchorEnd = anchor.offset + anchor.length;
   const newline = raw.slice(anchorEnd).search(/[\r\n]/);
-  const eolAt = newline < 0 ? lineStart - 1 : anchorEnd + newline;
+  const eolAt = newline < 0 ? anchorLine - 1 : anchorEnd + newline;
   if (eolAt < 0) {
     return undefined;
   }
