@@ -287,7 +287,7 @@ test.each<Partial<SessionEventOutcome>>([
   { errorReason: "billing" },
   { errorReason: "auth_permanent" },
   { retryable: false },
-  { delivered: true },
+  { answered: true },
   { deliveryAmbiguous: true },
 ])("a failed turn is not repeated with %o", async (outcome) => {
   readsRowThenFails(outcome);

@@ -106,6 +106,7 @@ type Waiting = Omit<OwedWake, "admit"> & {
   taken?: boolean;
   cancelTurn?: () => boolean;
   saving?: Promise<void>;
+  outcome?: SessionEventOutcome;
 };
 
 /** The permissions one attempt holds. */
@@ -246,12 +247,23 @@ async function saveOwed(item: Waiting): Promise<void> {
   item.saving = undefined;
 }
 
+async function oweAgain(item: Waiting): Promise<boolean> {
+  const again = item.outcome && !isStopped(item) && afterFailedTurn(item.owed, item.outcome);
+  item.outcome = undefined;
+  if (!again) {
+    return false;
+  }
+  item.owed = again;
+  await saveOwed(item);
+  return true;
+}
+
 function afterFailedTurn(owed: Owed, outcome: SessionEventOutcome): Owed | undefined {
   const retry = Number(FAILED_TURN_RETRY_ID.exec(owed.id)?.[1] ?? 0) + 1;
   if (
     outcome.status !== "failed" ||
     outcome.retryable === false ||
-    outcome.delivered ||
+    outcome.answered ||
     outcome.deliveryAmbiguous === true ||
     outcome.interruptedByRestart === true ||
     outcome.errorReason === "auth_permanent" ||
@@ -265,7 +277,7 @@ function afterFailedTurn(owed: Owed, outcome: SessionEventOutcome): Owed | undef
     id: `${owed.id.replace(FAILED_TURN_RETRY_ID, "")}:retry-${retry}`,
     text:
       retry === 1
-        ? `Your last turn failed before it could answer. Check what it already did, then answer with this result.\n${owed.text}`
+        ? `Your last turn with this result failed. Check what it already did before you continue.\n${owed.text}`
         : owed.text,
   };
 }
@@ -299,15 +311,13 @@ async function wakeOnce(
     onHandedOver();
     const outcome = await turn;
     const stopping = await isShuttingDown(gateway);
-    const unread = stopping ? undefined : await readPendingOwed(head.owed);
-    const again =
-      stopping || unread || isStopped(head) ? undefined : afterFailedTurn(head.owed, outcome);
-    if (again) {
-      head.owed = again;
-      await saveOwed(head);
+    head.outcome = outcome;
+    const unread = await readPendingOwed(head.owed);
+    if (!unread && (await oweAgain(head))) {
       throw new Error(outcome.error ?? "the turn failed");
     }
-    if (!unread) {
+    head.outcome = undefined;
+    if (!unread || stopping) {
       return finish(waiting, head, outcome.status === "completed");
     }
     if (isStopped(head)) {
@@ -349,11 +359,11 @@ async function refresh(waiting: Waiting[], item: Waiting): Promise<boolean> {
     await saveOwed(item);
   }
   const stored = await readPendingOwed(item.owed);
-  if (!stored) {
+  if (!stored && !(await oweAgain(item))) {
     finish(waiting, item, false);
     return false;
   }
-  item.owed = stored;
+  item.owed = stored ?? item.owed;
   return true;
 }
 
@@ -493,6 +503,7 @@ export function enqueueOwedTurn(
             restartTraceparent: owed.restartTraceparent,
             mcpTask: owed.originFacts?.mcpTask,
             execResultStored: stored,
+            suppressErrorDelivery: FAILED_TURN_RETRY_ID.test(owed.id) || undefined,
             execDelivery: owed.originFacts?.execDelivery,
             contextKey: owed.id,
             sourceTurnId: owed.id,

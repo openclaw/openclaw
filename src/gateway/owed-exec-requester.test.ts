@@ -959,7 +959,7 @@ describe("configured channel owner's saved work after a restart", () => {
       await oweExec("exec:first", source);
       try {
         using saved = vi.spyOn(owedResults, "owe");
-        using _turns = vi
+        using turns = vi
           .spyOn(handoff, "enqueueSessionEventForHost")
           .mockImplementation((message, options) => ({
             id: "failed-turn",
@@ -986,6 +986,7 @@ describe("configured channel owner's saved work after a restart", () => {
         await scan(exec);
         await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce(), { timeout: 10_000 });
         await saved.mock.results[0]?.value;
+        expect(turns).toHaveBeenCalledOnce();
         gatewayWork.markGatewayRestartDraining();
         await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
       } finally {

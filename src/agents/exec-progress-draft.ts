@@ -24,7 +24,7 @@ export type ExecWakeProgress = {
 };
 
 const ENDING_TEXT = {
-  failed: "Couldn’t deliver the reply to this chat.",
+  failed: "Couldn’t answer with this result.",
   unclear: "The result may not have reached you. Send a message to ask for it again.",
 };
 

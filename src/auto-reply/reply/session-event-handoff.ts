@@ -664,6 +664,7 @@ export function enqueueSessionEventForHost(
         errorReason: status === "failed" ? errorReason : undefined,
         interruptedByRestart: terminalOutcome.stopReason === "restart",
         delivered: delivery.delivered,
+        answered,
         conversationResultCommitted,
         deliveryAttempted: delivery.deliveryAttempted,
         deliveryAmbiguous: delivery.deliveryAmbiguous,
@@ -1040,6 +1041,7 @@ export function enqueueSessionEventForHost(
           ...(options.source === "exec" && options.execResultStored !== undefined
             ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
             : {}),
+          suppressErrorNotice: options.execResultStored && options.suppressErrorDelivery,
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
           restartTraceparent:
             options.source === "restart" || options.source === "exec"
