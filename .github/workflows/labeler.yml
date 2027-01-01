@@ -82,8 +82,12 @@ jobs:
               issue_number: context.payload.pull_request.number,
               per_page: 100,
             });
-            const reserved = ["size", "maintainer", "beta-blocker", "active PR limit", "priority", "impact"];
-            const limit = Math.max(0, 100 - reserved.length - labels.length);
+            const workflowSlots = 4;
+            const intakeSlots = 2;
+            const prioritySlots = 1;
+            const impactSlots = 9;
+            const reserved = workflowSlots + intakeSlots + prioritySlots + impactSlots;
+            const limit = Math.max(0, 100 - reserved - labels.length);
             const rules = fs.readFileSync(".github/labeler.yml", "utf8");
             fs.writeFileSync(`${process.env.RUNNER_TEMP}/labeler.yml`, `changed-files-labels-limit: ${limit}\n${rules}`);
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
