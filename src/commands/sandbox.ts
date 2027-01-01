@@ -45,6 +45,10 @@ function formatRuntimeName({ runtimeLabel, containerName }: SandboxContainerInfo
     : containerName;
 }
 
+function formatRecreateRuntimeLabel(container: SandboxContainerInfo): string {
+  return `${formatRuntimeName(container)} [${container.backendId ?? "docker"}]`;
+}
+
 async function confirmRecreate(): Promise<boolean | symbol | undefined> {
   const input = process.stdin;
   if (input.readableEnded || input.destroyed) {
@@ -249,7 +253,7 @@ export async function sandboxRecreateCommand(
       for (const container of containers) {
         const label = selected.browser
           ? container.containerName
-          : `${formatRuntimeName(container)} [${container.backendId ?? "docker"}]`;
+          : formatRecreateRuntimeLabel(container);
         runtime.log(`  - ${label} (${container.running ? "running" : "stopped"})`);
       }
       runtime.log(`\nTotal: ${containers.length} runtime(s)`);
