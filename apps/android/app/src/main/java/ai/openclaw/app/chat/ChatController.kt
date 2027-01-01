@@ -421,6 +421,7 @@ class ChatController internal constructor(
         sidebarParentHidden = live.sidebarParentHidden,
         // Guards a move out of a hidden parent, so it must belong to the same row as the placement.
         updatedAtMs = live.updatedAtMs ?: read.updatedAtMs,
+        pinned = effectivePin(event.pinned ?: read.pinned, live.sidebarParentKey, live.sidebarParentHidden),
       )
     }
   }
@@ -5670,7 +5671,8 @@ class ChatController internal constructor(
         ) {
           return@publishGatewayState
         }
-        publishSessions(_sessions.value.map { if (it === current) current.copy(pinned = pin) else it }, invalidateBrowser = false)
+        val shownPin = effectivePin(pin, current.sidebarParentKey, current.sidebarParentHidden)
+        publishSessions(_sessions.value.map { if (it === current) current.copy(pinned = shownPin) else it }, invalidateBrowser = false)
       }
     }
   }
@@ -10719,6 +10721,16 @@ private fun mergeChatSessionSettings(
       },
   )
 
+/**
+ * The Gateway never ranks a filed chat as pinned, but its events leave out personal pins.
+ * Without this, a pin from before the move would keep the chat under "Pinned".
+ */
+private fun effectivePin(
+  pinned: Boolean?,
+  sidebarParentKey: String?,
+  sidebarParentHidden: Boolean?,
+): Boolean? = if (sidebarParentKey != null || sidebarParentHidden == true) pinned?.let { false } else pinned
+
 internal fun mergeChatSessionEntry(
   existing: ChatSessionEntry,
   next: ChatSessionEntry,
@@ -10746,6 +10758,9 @@ internal fun mergeChatSessionEntry(
       activeRunIds = activeRunIds,
       status = if (next.hasRunMetadata) next.status else existing.status,
     )
+  // Full rows always have sidebarRoot and leave out a missing group and a missing or hidden parent.
+  val sidebarParentKey = if (next.sidebarRoot != null) next.sidebarParentKey else existing.sidebarParentKey
+  val sidebarParentHidden = next.sidebarParentHidden ?: existing.sidebarParentHidden
   return mergeChatSessionSettings(existing, settings, authoritativeSessionSettings).copy(
     // Partial events may omit identity; retain the last observed occurrence until
     // an authoritative event supplies the replacement session ID.
@@ -10768,7 +10783,7 @@ internal fun mergeChatSessionEntry(
     // Omitted metadata preserves the tint; explicit null from another client clears it.
     color = if (next.hasColorMetadata) next.color else existing.color,
     hasColorMetadata = existing.hasColorMetadata || next.hasColorMetadata,
-    pinned = next.pinned ?: existing.pinned,
+    pinned = effectivePin(next.pinned ?: existing.pinned, sidebarParentKey, sidebarParentHidden),
     archived = next.archived ?: existing.archived,
     sharingRole = if (next.hasSharingRoleMetadata) next.sharingRole else existing.sharingRole,
     visibility = if (next.hasVisibilityMetadata) next.visibility else existing.visibility,
@@ -10833,9 +10848,8 @@ internal fun mergeChatSessionEntry(
       },
     parentSessionKey = next.parentSessionKey ?: existing.parentSessionKey,
     sidebarRoot = next.sidebarRoot ?: existing.sidebarRoot,
-    // Full rows always have sidebarRoot and leave out a missing group and a missing or hidden parent.
-    sidebarParentKey = if (next.sidebarRoot != null) next.sidebarParentKey else existing.sidebarParentKey,
-    sidebarParentHidden = next.sidebarParentHidden ?: existing.sidebarParentHidden,
+    sidebarParentKey = sidebarParentKey,
+    sidebarParentHidden = sidebarParentHidden,
     worktreeId = if (next.hasWorktreeMetadata) next.worktreeId else existing.worktreeId,
     hasWorktreeMetadata = next.hasWorktreeMetadata || existing.hasWorktreeMetadata,
     spawnDepth = next.spawnDepth ?: existing.spawnDepth,

@@ -1141,6 +1141,73 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
+  fun aPinnedChatFiledInTheWebLeavesThePinsBeforeAndAfterAHeldRoster() =
+    runTest {
+      fun tiles(
+        placement: String,
+        at: Int,
+      ) = """{"key":"agent:main:tiles","agentId":"main","sessionId":"session-tiles","snapshotAt":$at,"updatedAt":$at,$placement}"""
+      val root = """"sidebarRoot":true"""
+      for (filed in listOf(""""sidebarRoot":false,"sidebarParentKey":"agent:main:kitchen"""", """"sidebarRoot":false,"sidebarParentHidden":true""")) {
+        var release = CompletableDeferred(Unit)
+        var roster = tiles("""$root,"pinned":true""", 100)
+        val (controller, _) =
+          chatControllerTestSetup {
+            respond("sessions.list") {
+              val response = """{"sessions":[$roster]}"""
+              release.await()
+              response
+            }
+            respond("health", "{}")
+            respond("chat.history", """{"sessionId":"session-main","messages":[]}""")
+          }
+
+        fun chat() = controller.sessions.value.single { it.key == "agent:main:tiles" }
+
+        // The Gateway leaves personal pins out of its events.
+        fun changed(row: String) {
+          controller.handleGatewayEvent("sessions.changed", """{"reason":"patch","sessionKey":"agent:main:tiles","agentId":"main","session":$row}""")
+        }
+        controller.handleGatewayEvent("health", null)
+        controller.load("main")
+        controller.refreshSessions(limit = 50)
+        advanceUntilIdle()
+        assertEquals(true, chat().pinned)
+
+        // A move that keeps the chat at the top level keeps its pin.
+        changed(tiles("""$root,"category":"Work"""", 150))
+        runCurrent()
+        assertEquals(true, chat().pinned)
+
+        release = CompletableDeferred()
+        controller.refreshSessions(limit = 50)
+        runCurrent()
+        changed(tiles(filed, 200))
+        runCurrent()
+        assertEquals(false, chat().pinned)
+
+        // The held answer still has the old pin; the reads behind it stay open.
+        roster = tiles("""$filed,"pinned":false""", 300)
+        release.complete(Unit)
+        release = CompletableDeferred()
+        runCurrent()
+        assertEquals(false, chat().pinned)
+        assertTrue(chat().sidebarParentKey != null || chat().sidebarParentHidden == true)
+
+        release.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(false, chat().pinned)
+
+        // Back at the top level, the saved pin returns with the next roster.
+        roster = tiles("""$root,"pinned":true""", 400)
+        changed(tiles(root, 400))
+        controller.refreshSessions(limit = 50)
+        advanceUntilIdle()
+        assertEquals(true, chat().pinned)
+      }
+    }
+
+  @Test
   fun heldRosterIsReadAgainAfterSwitchingAgentsAndBack() =
     runTest {
       fun tiles(
