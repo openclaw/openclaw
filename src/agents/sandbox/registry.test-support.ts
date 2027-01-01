@@ -12,7 +12,10 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
-import { SandboxWorkspaceRecoveryError } from "./provisioning-error.js";
+import {
+  formatSandboxProvisioningMessage,
+  SandboxWorkspaceRecoveryError,
+} from "./provisioning-error.js";
 
 export async function expectSandboxWorkspaceRecovery(operation: Promise<unknown>, detail: RegExp) {
   const error = await operation.then(
@@ -28,7 +31,7 @@ export async function expectSandboxWorkspaceRecovery(operation: Promise<unknown>
       "This sandbox workspace needs attention. Ask a Gateway administrator to check Files or the Gateway log for recovery details.",
   });
   expect(formatErrorMessageWithCode(error)).not.toMatch(detail);
-  expect(String(recovery?.administratorError)).toMatch(detail);
+  expect(formatSandboxProvisioningMessage(recovery?.administratorError)).toMatch(detail);
   return error;
 }
 

@@ -90,6 +90,13 @@ function recovery(runtime: Runtime, cause: unknown, confirmPodmanStore = false):
   );
 }
 
+function selectedEngineError(backend: EngineId, cause: unknown): Error {
+  const connection = backend === "docker" ? "Docker daemon" : "Podman connection";
+  return new Error(`Could not check the selected ${connection}. Check the connection and retry.`, {
+    cause,
+  });
+}
+
 function recoveryNotice(
   errors: readonly unknown[],
   unpinned: Runtime[] = [],
@@ -99,12 +106,10 @@ function recoveryNotice(
     return errors[0];
   }
   const warning = `\n\n${previousWorkspaceWarning}`;
-  const messages: string[] = [];
+  const messages = new Set<string>();
   const causes = errors.map((error) => {
     const message = error instanceof Error ? error.message : String(error);
-    if (!messages.some((reported) => reported.includes(message))) {
-      messages.push(message);
-    }
+    messages.add(message);
     return error instanceof Error && message.includes(warning) && error.cause !== undefined
       ? error.cause
       : error;
@@ -113,7 +118,7 @@ function recoveryNotice(
     causes.unshift(...causes.splice(primaryFailureIndex, 1));
   }
   let warningIncluded = unpinned.length > 0;
-  let message = messages
+  let message = [...messages]
     .map((detail) => {
       if (warningIncluded) {
         return detail.replace(warning, "");
@@ -688,7 +693,7 @@ export async function retireLegacySharedSandboxes(
         add(bindPodmanSandboxEngine(target), target);
       }
     } catch (error) {
-      retainFailure(error, engine);
+      retainFailure(selectedEngineError(engine, error), engine);
     }
   }
   for (const runtime of runtimes) {
@@ -718,7 +723,8 @@ export async function retireLegacySharedSandboxes(
       }
       return await listSandboxScope(selected, signal);
     } catch (error) {
-      throw inventoryError(selected.engine.id, selected.owners.values(), error);
+      const detail = inventoryError(selected.engine.id, selected.owners.values(), error);
+      throw detail === error ? selectedEngineError(selected.engine.id, error) : detail;
     }
   };
   for (const runtime of runtimes) {
@@ -921,7 +927,9 @@ export async function retireLegacySharedSandboxes(
   if (unpinned.length) {
     if (!docker && !selectedEngines.includes("docker")) {
       try {
-        const current = await configuredDocker(signal);
+        const current = await configuredDocker(signal).catch((error: unknown) => {
+          throw selectedEngineError("docker", error);
+        });
         const selected = add(current.engine, current.target);
         const listed = await readInventory(selected);
         const scope = listed.some(hasPreviousStreamStore) ? await currentStreamScope() : undefined;

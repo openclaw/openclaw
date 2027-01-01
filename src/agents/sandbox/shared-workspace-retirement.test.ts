@@ -9,6 +9,7 @@ import * as localStateOwner from "../../cli/local-state-owner.js";
 import { sandboxRecreateCommand } from "../../commands/sandbox.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createAbortError } from "../../infra/abort-signal.js";
 import * as fsSafe from "../../infra/fs-safe.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-error.js";
@@ -1624,35 +1625,42 @@ it.each([
       prepare(),
       /old-shared.*original (?:Docker|Podman).*connection refused.*Until recovery finishes, an older sandbox/su,
     );
-    expect(administratorMessage(error).split("connection refused")).toHaveLength(2);
+    const detail = administratorMessage(error);
+    expect(detail.split("connection refused")).toHaveLength(2);
+    if (selection === "configured") {
+      expect(detail).toContain("selected Docker daemon");
+    }
     expect(await fs.readdir(root)).toEqual([]);
     reachable = true;
     await expect(prepare()).resolves.toBeDefined();
   },
 );
 
-it("reports only the selected Docker connection when the original daemon retires its runtime", async () => {
-  await updateRegistry(legacy());
-  const unavailable = "unix:///tmp/selected-unavailable.sock";
-  vi.stubEnv("DOCKER_HOST", unavailable);
-  const original = vi.mocked(execContainer).getMockImplementation()!;
-  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
-    if (engine.globalArgs?.[1] === unavailable) {
-      throw new Error("Selected Docker connection unavailable");
-    }
-    return original(engine, args, options);
-  });
-  const error = await expectSandboxWorkspaceRecovery(
-    prepare(),
-    /Selected Docker connection unavailable/u,
-  );
-  expect(administratorMessage(error)).not.toMatch(
-    /old-shared|original Docker daemon|Until recovery finishes/u,
-  );
-  expect({ running, restart }).toEqual({ running: false, restart: "no" });
-  vi.stubEnv("DOCKER_HOST", target.globalArgs[1]);
-  await expect(prepare()).resolves.toBeDefined();
-});
+it.each(["discovery", "inventory"] as const)(
+  "reports the selected Docker %s timeout when the original daemon retires its runtime",
+  async (stage) => {
+    await updateRegistry(legacy());
+    const unavailable = "unix:///tmp/selected-unavailable.sock";
+    vi.stubEnv("DOCKER_HOST", unavailable);
+    const original = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (engine.globalArgs?.[1] === unavailable) {
+        if (stage === "discovery" || args[0] === "ps") {
+          throw createAbortError("Aborted");
+        }
+        return result("selected");
+      }
+      return original(engine, args, options);
+    });
+    const error = await expectSandboxWorkspaceRecovery(prepare(), /selected Docker daemon/u);
+    const detail = administratorMessage(error);
+    expect(detail.split("Aborted")).toHaveLength(2);
+    expect(detail).not.toMatch(/old-shared|original Docker daemon|Until recovery finishes/u);
+    expect({ running, restart }).toEqual({ running: false, restart: "no" });
+    vi.stubEnv("DOCKER_HOST", target.globalArgs[1]);
+    await expect(prepare()).resolves.toBeDefined();
+  },
+);
 
 it.each([false, true])(
   "checks a previous Podman target without changing its runtime (running=%s)",
@@ -1830,6 +1838,7 @@ it("retires a recorded runtime independently of a previous browser with no recor
   let podmanInspectionFailure = false;
   let podmanNameConflict = false;
   let recordedDockerUnavailable = false;
+  let fallbackTimeout: "info" | "ps" | undefined;
   const original = vi.mocked(execContainer).getMockImplementation()!;
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
     if (engine.id === "podman") {
@@ -1856,6 +1865,9 @@ it("retires a recorded runtime independently of a previous browser with no recor
       return result(args[0] === "info" ? "false\tfalse\t\t5.0.0" : "");
     }
     if (engine.globalArgs?.[1] === "unix:///tmp/other-shared-test.sock") {
+      if (args[0] === fallbackTimeout) {
+        throw createAbortError("Aborted");
+      }
       if (args[0] === "info") {
         return result("other");
       }
@@ -1882,6 +1894,16 @@ it("retires a recorded runtime independently of a previous browser with no recor
     return original(engine, args, options);
   });
   await expectSandboxWorkspaceRecovery(prepare(), /owned-stream.*no matching registry owner/u);
+  for (const stage of ["info", "ps"] as const) {
+    fallbackTimeout = stage;
+    const error = await expectSandboxWorkspaceRecovery(prepare(), /selected Docker daemon/u);
+    const detail = administratorMessage(error);
+    expect(detail).toContain(
+      "--runtime old-browser-shared --browser --original-docker-daemon <id>",
+    );
+    expect(detail.split("Aborted")).toHaveLength(2);
+  }
+  fallbackTimeout = undefined;
   await updateRegistry({
     ...legacy(),
     containerName: "previous-podman",
