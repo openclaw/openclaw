@@ -1493,7 +1493,10 @@ test("parents only measured startup phases when other diagnostics overlap a boot
   await waitForDiagnosticEventsDrained();
 
   const spans = sdk.exporter.getFinishedSpans();
-  const name = (span: (typeof spans)[number]) => span.attributes["openclaw.phase"] ?? span.name;
+  const name = (span: (typeof spans)[number]) => {
+    const phase = span.attributes["openclaw.phase"];
+    return typeof phase === "string" ? phase : span.name;
+  };
   const roots = spans.filter((span) => !span.parentSpanContext);
   expect(roots.map(name).toSorted()).toEqual([
     "gateway.plugin_reload",

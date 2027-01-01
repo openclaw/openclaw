@@ -73,13 +73,13 @@ export function takeGatewayStartupDiagnostic(fallbackStartedAtMs: number) {
   const startedAt = startup?.startedAtMs ?? fallbackStartedAtMs;
   const { kind, previousExit, reason } = startup?.restart ?? {};
   let root: DiagnosticTraceContext | undefined;
-  let generation: symbol | undefined;
+  let exporterRegistration: symbol | undefined;
   let phases: DiagnosticPhaseSnapshot[] | undefined = [];
   let phasesDropped = 0;
   const syncExporter = () => {
     const current = getDiagnosticTraceGeneration();
-    if (current !== generation) {
-      generation = current;
+    if (current !== exporterRegistration) {
+      exporterRegistration = current;
       root = undefined;
       if (phases) {
         phases.length = 0;

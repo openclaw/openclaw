@@ -14,8 +14,8 @@ import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/ma
 import { captureWorkerStartObserver } from "../infra/worker-request-diagnostics.js";
 import {
   getDiagnosticStabilitySnapshot,
+  resetDiagnosticStabilityRecorderForTest,
   startDiagnosticStabilityRecorder,
-  stopDiagnosticStabilityRecorder,
 } from "../logging/diagnostic-stability.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -262,6 +262,7 @@ describe("gateway startup trace", () => {
         names.push(event.name);
       }
     });
+    resetDiagnosticStabilityRecorderForTest();
     startDiagnosticStabilityRecorder();
     const local = () =>
       getDiagnosticStabilitySnapshot({ type: "diagnostic.phase.completed" }).events.map(
@@ -282,7 +283,7 @@ describe("gateway startup trace", () => {
       ]);
     } finally {
       startup.close();
-      stopDiagnosticStabilityRecorder();
+      resetDiagnosticStabilityRecorderForTest();
       unsubscribe();
       detach();
     }
