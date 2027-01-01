@@ -499,6 +499,19 @@ it.for(
       gateway.setMethodResponse("config.get", { config: seed.config, hash });
       expect(await request(`parsed-${id}`, "config.get", {})).toMatchObject(expected);
     }
+    const staleStatus = {
+      config: {},
+      hash: "older",
+      configRevisionHash: saved.hash,
+      applyFailed: true,
+    };
+    gateway.setMethodResponse(
+      "config.get",
+      reply === "full" ? staleStatus : { sequence: [staleStatus] },
+    );
+    const stale = await request("stale-status", "config.get", {});
+    expect(stale).toMatchObject(expected);
+    expect(stale).not.toHaveProperty("applyFailed");
     const refresh = { ...seed, appliedConfigHash: "earlier", applyFailed: true };
     gateway.setMethodResponse("config.get", refresh);
     expect(await request("refresh", "config.get", {})).toMatchObject(expected);
@@ -896,12 +909,19 @@ it("merges preferences into the selected parsed file and preserves its withheld 
   const saved = await request("save", "config.patch", { raw: JSON.stringify(patch) });
   const expected = { ...config, ...patch };
   expect(saved).toMatchObject({ ok: true, config: expected });
-  expect(await request("again", "config.get", {})).toMatchObject({
+  const current = {
     raw: null,
     config: expected,
     parsed: expected,
     hash: saved.hash,
-  });
+  };
+  expect(await request("again", "config.get", {})).toMatchObject(current);
+  const gateway = getGateway(gatewayPage.window);
+  const limited = { config: {}, hash: saved.hash, parsed: null, raw: null };
+  gateway.setMethodResponse("config.get", limited);
+  expect(await request("limited", "config.get", {})).toEqual(limited);
+  gateway.setMethodResponse("config.get", selected);
+  expect(await request("restored", "config.get", {})).toMatchObject(current);
 });
 
 it.for(["config.set", "config.apply"] as const)(

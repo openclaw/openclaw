@@ -836,6 +836,12 @@ function installControlUiMockGateway(
     return isRecord(value) && typeof value.raw === "string";
   }
 
+  function hasFileContents(value: unknown) {
+    return (
+      hasRawConfig(value) || (isRecord(value) && isRecord(value.parsed) && isRecord(value.config))
+    );
+  }
+
   function sameConfigFile(view: unknown, file: unknown) {
     const hash = isRecord(view) && hasOwn(view, "raw") ? configHash(view) : null;
     return hash
@@ -853,8 +859,8 @@ function installControlUiMockGateway(
       isRecord(view) &&
       view.raw === null &&
       view.parsed === null &&
-      (hasRawConfig(file) ||
-        (hasRawConfig(configState) && !preferenceFixtures.sameValue(view, file)))
+      (hasFileContents(file) ||
+        (hasFileContents(configState) && !preferenceFixtures.sameValue(view, file)))
     );
   }
 
@@ -894,7 +900,8 @@ function installControlUiMockGateway(
       persistMockConfig();
       return;
     }
-    if (rawFileOnLoad && (!configHash(next) || !fullSaveFixture(next))) {
+    // A status reply can name a different revision without supplying a replacement file.
+    if (rawFileOnLoad && (!configHash(next) || !hasFileContents(next))) {
       return;
     }
     const sameConfiguredFile = sameConfigFile(next, configFixture);
