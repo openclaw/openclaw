@@ -21,8 +21,13 @@ internal class ChatReaders(
   private val onRead: () -> Unit = {},
 ) {
   private var reader by mutableStateOf<(@Composable (onDismiss: () -> Unit) -> Unit)?>(null)
+  private var reading = true
 
-  fun open(content: @Composable (onDismiss: () -> Unit) -> Unit) {
+  fun open(
+    reading: Boolean = true,
+    content: @Composable (onDismiss: () -> Unit) -> Unit,
+  ) {
+    this.reading = reading
     reader = content
   }
 
@@ -30,7 +35,7 @@ internal class ChatReaders(
   fun Sheet() {
     val sheet = reader ?: return
     if (!keyboardClosed()) return
-    LaunchedEffect(sheet) { onRead() }
+    LaunchedEffect(sheet) { if (reading) onRead() }
     sheet { reader = null }
   }
 }

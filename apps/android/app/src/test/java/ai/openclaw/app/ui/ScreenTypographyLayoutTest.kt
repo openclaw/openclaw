@@ -308,11 +308,11 @@ class ScreenTypographyLayoutTest {
     model.setAppearanceTextScale(AppearanceTextScale.Largest)
     showApp {
       ai.openclaw.app.ui.chat
-        .ChatTextReaderDialog("Reader body", "Native reader scale", "Done", {})
+        .ChatSelectTextSheet("Reader body", {}, {})
     }
     val layouts = mutableListOf<TextLayoutResult>()
     composeRule
-      .onNodeWithText("Native reader scale", useUnmergedTree = true)
+      .onNodeWithText("Select text", useUnmergedTree = true)
       .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
     assertEquals(
       1.4f,
