@@ -894,10 +894,9 @@ public final class OpenClawChatViewModel {
         self.diagnosticsLog = diagnosticsLog
         self.attachmentOwnerIsActive = attachmentOwnerIsActive
 
-        let transport = self.transport
-        self.eventTask = Task { [weak self, transport] in
-            let stream = transport.events()
-            for await evt in stream {
+        let events = self.transport.events()
+        self.eventTask = Task { [weak self] in
+            for await evt in events {
                 guard !Task.isCancelled else { return }
                 self?.handleTransportEvent(evt)
             }

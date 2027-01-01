@@ -39,6 +39,7 @@ export function createChatFixture(
       response: ServerResponse,
     ) => Promise<string | undefined>;
     reset?: () => void;
+    workerMessagesAsUser?: string;
     caps?: string[];
     onEvent?: Parameters<typeof startGatewayWithClient>[0]["onEvent"];
   } = {},
@@ -79,6 +80,7 @@ export function createChatFixture(
   const launch = async () => {
     const portClaim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
     gateway = await startGatewayWithClient({
+      dangerouslyAllowWorkerMessagesAsUser: options.workerMessagesAsUser,
       ...startup,
       onEvent: options.onEvent,
       caps: options.caps,

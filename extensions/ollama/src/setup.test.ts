@@ -1200,23 +1200,29 @@ describe("Ollama non-interactive onboarding", () => {
   );
 
   it.each([
-    { capped: [], primary: "qwen3:4b-instruct", expected: "llama3.2:latest", gemma: true },
+    { capped: [], primary: "ollama/qwen3:4b-instruct", expected: "llama3.2:latest", gemma: true },
     {
       capped: ["llama3.2:latest"],
-      primary: "qwen3:4b-instruct",
+      primary: "ollama/qwen3:4b-instruct",
       expected: "qwen3:4b-instruct",
       gemma: true,
     },
     ...[true, false].map((gemma) => ({
       capped: ["llama3.2:latest", "qwen3:4b-instruct", ...(gemma ? ["gemma4:latest"] : [])],
-      primary: gemma ? "plain-chat" : "fast",
+      primary: gemma ? "ollama/plain-chat" : "ollama/fast",
       expected: "plain-chat",
       gemma,
     })),
+    {
+      capped: ["llama3.2:latest", "qwen3:4b-instruct", "gemma4:latest"],
+      primary: "openai/gpt-4o",
+      expected: "plain-chat",
+      gemma: true,
+    },
   ])(
-    "selects a usable automatic default with $capped capped and gemma=$gemma",
+    "selects a usable automatic default from $primary with $capped capped and gemma=$gemma",
     async ({ capped, primary, expected, gemma }) => {
-      const previousConfig = createDefaultOllamaConfig(`ollama/${primary}`);
+      const previousConfig = createDefaultOllamaConfig(primary);
       const { fetchMock, configure } = startNonInteractive(
         {
           fallbackCapabilities: true,
