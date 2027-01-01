@@ -4,6 +4,8 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayRegistryEntry
+import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.node.ConnectionManager
@@ -252,8 +254,30 @@ class AppearancePreferenceRuntimeTest {
         assertEquals(AppearanceThemeFamily.Dash, prefs.appearanceThemeFamily.value)
         assertEquals(AppearanceThemeMode.Light, prefs.appearanceThemeMode.value)
         assertEquals(null, prefs.appearanceAccentArgb.value)
-        assertEquals(0xFF14B8A6L, runtime.gatewayAccentArgb.value)
+        assertEquals(0xFF14B8A6L, prefs.gatewayAccentArgb.value)
         assertEquals(null, runtime.appearancePreferenceScopeForEdit())
+
+        disconnect()
+        recreateOffline()
+        assertEquals("Reopening offline keeps the Gateway accent", 0xFF14B8A6L, prefs.gatewayAccentArgb.value)
+        config = """{"ui":{"prefs":{"accent":"#5A9BEF"}}}"""
+        connect(profileId = null)
+        assertEquals("Reconnecting picks up an accent changed while away", 0xFF5A9BEFL, prefs.gatewayAccentArgb.value)
+        runtime.prepareForGatewaySetup()
+        assertEquals("Opening setup keeps the selected Gateway's accent", 0xFF5A9BEFL, prefs.gatewayAccentArgb.value)
+        val other = GatewayRegistryEntry("manual|127.0.0.1|1", GatewayRegistryEntryKind.MANUAL, "Other", host = "127.0.0.1", port = 1, tls = false)
+        prefs.gatewayRegistry.upsert(other)
+        runtime.switchToGateway(other.stableId)
+        assertEquals(other.stableId, prefs.gatewayRegistry.activeStableId.value)
+        assertEquals("Another Gateway must not inherit the accent", null, prefs.gatewayAccentArgb.value)
+        recreateOffline()
+        assertEquals("The pending Gateway still has no accent after restart", null, prefs.gatewayAccentArgb.value)
+        prefs.gatewayRegistry.setActive(endpoint.stableId)
+        assertEquals("Failed setup keeps the original Gateway's accent", 0xFF5A9BEFL, prefs.gatewayAccentArgb.value)
+        assertTrue(prefs.gatewayRegistry.remove(endpoint.stableId))
+        assertEquals(null, prefs.gatewayAccentArgb.value)
+        recreateOffline()
+        assertEquals("Forgetting a Gateway removes its saved accent", null, prefs.gatewayAccentArgb.value)
       }
     }
 
@@ -296,7 +320,7 @@ class AppearancePreferenceRuntimeTest {
           assertEquals(AppearanceThemeFamily.Tide, prefs.appearanceThemeFamily.value)
           assertEquals(AppearanceThemeMode.Dark, prefs.appearanceThemeMode.value)
           assertEquals(0xFF5A9BEFL, prefs.appearanceAccentArgb.value)
-          assertEquals(0xFF14B8A6L, runtime.gatewayAccentArgb.value)
+          assertEquals(0xFF14B8A6L, prefs.gatewayAccentArgb.value)
         }
 
         setProfilePreferences("profile-b", """{"ui.theme":"rose","ui.themeMode":"light","ui.accent":"#E96CB7"}""")
@@ -311,7 +335,7 @@ class AppearancePreferenceRuntimeTest {
         assertEquals(AppearanceThemeFamily.Tide, prefs.appearanceThemeFamily.value)
         assertEquals(AppearanceThemeMode.Dark, prefs.appearanceThemeMode.value)
         assertEquals(0xFF5A9BEFL, prefs.appearanceAccentArgb.value)
-        assertEquals(0xFF14B8A6L, runtime.gatewayAccentArgb.value)
+        assertEquals(0xFF14B8A6L, prefs.gatewayAccentArgb.value)
         assertEquals(null, runtime.appearancePreferenceScopeForEdit())
       }
     }
@@ -399,7 +423,7 @@ class AppearancePreferenceRuntimeTest {
 
           assertEquals(AppearanceThemeFamily.Dash, prefs.appearanceThemeFamily.value)
           assertEquals(AppearanceThemeMode.Light, prefs.appearanceThemeMode.value)
-          assertEquals(0xFF14B8A6L, runtime.gatewayAccentArgb.value)
+          assertEquals(0xFF14B8A6L, prefs.gatewayAccentArgb.value)
           assertEquals(if (catalogOmitsMethod) 0 else 1, requests.count { it.method == "users.prefs.get" })
 
           for (readOnly in listOf(false, true)) {
@@ -425,7 +449,7 @@ class AppearancePreferenceRuntimeTest {
             setProfilePreferences("profile-a", """{"ui.accent":"#14B8A6"}""")
           }
           connect(scopes = listOf("operator.read"))
-          assertEquals(initialAccent, prefs.appearanceAccentArgb.value ?: runtime.gatewayAccentArgb.value)
+          assertEquals(initialAccent, prefs.appearanceAccentArgb.value ?: prefs.gatewayAccentArgb.value)
           val connection = requests.single { it.method == "config.get" }.connection
 
           config = """{"ui":{"prefs":{"accent":"#5A9BEF"}}}"""
@@ -438,12 +462,12 @@ class AppearancePreferenceRuntimeTest {
           assertEquals(
             if (profileOverride) 0xFFE96CB7L else 0xFF5A9BEFL,
             withTimeout(2_000) {
-              combine(prefs.appearanceAccentArgb, runtime.gatewayAccentArgb) { appearance, gateway ->
+              combine(prefs.appearanceAccentArgb, prefs.gatewayAccentArgb) { appearance, gateway ->
                 appearance ?: gateway
               }.first { it != initialAccent }
             },
           )
-          assertEquals(0xFF5A9BEFL, runtime.gatewayAccentArgb.value)
+          assertEquals(0xFF5A9BEFL, prefs.gatewayAccentArgb.value)
           assertEquals(listOf(connection, connection), requests.filter { it.method == "config.get" }.map { it.connection })
           assertTrue(writes.isEmpty())
         }
@@ -465,7 +489,7 @@ class AppearancePreferenceRuntimeTest {
           setProfilePreferences("profile-a", """{"ui.accent":"#E96CB7"}""")
           connect(scopes = listOf("operator.read"))
           val viewModel = viewModel()
-          assertEquals(0xFFE96CB7L, prefs.appearanceAccentArgb.value ?: runtime.gatewayAccentArgb.value)
+          assertEquals(0xFFE96CB7L, prefs.appearanceAccentArgb.value ?: prefs.gatewayAccentArgb.value)
 
           viewModel.setAppearanceAccentArgb(null)
 
@@ -473,14 +497,14 @@ class AppearancePreferenceRuntimeTest {
           assertEquals(
             "Default must reach the theme before any branding refresh",
             expectedAccent,
-            prefs.appearanceAccentArgb.value ?: runtime.gatewayAccentArgb.value,
+            prefs.appearanceAccentArgb.value ?: prefs.gatewayAccentArgb.value,
           )
           assertTrue(prefs.isAppearancePreferenceLocalOnly("ui.accent"))
           refresh()
           assertEquals(
             "A refresh must not restore the cleared profile accent",
             expectedAccent,
-            prefs.appearanceAccentArgb.value ?: runtime.gatewayAccentArgb.value,
+            prefs.appearanceAccentArgb.value ?: prefs.gatewayAccentArgb.value,
           )
           assertTrue(writes.isEmpty())
         }
@@ -771,7 +795,7 @@ class AppearancePreferenceRuntimeTest {
         connect()
 
         assertEquals(null, prefs.appearanceAccentArgb.value)
-        assertEquals(0xFF14B8A6L, runtime.gatewayAccentArgb.value)
+        assertEquals(0xFF14B8A6L, prefs.gatewayAccentArgb.value)
       }
     }
 
@@ -818,7 +842,7 @@ class AppearancePreferenceRuntimeTest {
 
           assertEquals(AppearanceThemeFamily.Dash, prefs.appearanceThemeFamily.value)
           assertEquals(AppearanceThemeMode.Dark, prefs.appearanceThemeMode.value)
-          assertEquals(0xFF5CCFA5L, runtime.gatewayAccentArgb.value)
+          assertEquals(0xFF5CCFA5L, prefs.gatewayAccentArgb.value)
         } finally {
           releaseFirstConfig.complete(Unit)
         }
