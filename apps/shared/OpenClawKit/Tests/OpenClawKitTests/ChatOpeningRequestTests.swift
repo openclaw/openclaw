@@ -3,10 +3,16 @@ import Testing
 @testable import OpenClawChatUI
 
 private final class OpeningRequestTransport: CancellingChatTransportStub {
-    let requested = DispatchSemaphore(value: 0)
+    let requested = ["main": DispatchSemaphore(value: 0), "other": DispatchSemaphore(value: 0)]
+    let listening = DispatchSemaphore(value: 0)
 
-    func subscribeWithOpeningPage(sessionKey _: String, cursor _: String?) async throws -> OpenClawChatOpeningPage? {
-        self.requested.signal()
+    func events() -> AsyncStream<OpenClawChatTransportEvent> {
+        self.listening.signal()
+        return AsyncStream { $0.finish() }
+    }
+
+    func subscribeWithOpeningPage(sessionKey: String, cursor _: String?) async throws -> OpenClawChatOpeningPage? {
+        self.requested[sessionKey]?.signal()
         return nil
     }
 }
@@ -15,12 +21,13 @@ private final class OpeningRequestTransport: CancellingChatTransportStub {
 struct ChatOpeningRequestTests {
     @Test
     @available(iOS 26, macOS 26, *)
-    func `opening a chat asks for its messages before the main thread is free to draw`() {
+    func `opening a chat listens and asks for its messages before the main thread is free to draw`() throws {
         let transport = OpeningRequestTransport()
         let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        #expect(transport.listening.wait(timeout: .now() + 5) == .success)
         model.load()
-        #expect(transport.requested.wait(timeout: .now() + 5) == .success)
+        #expect(try #require(transport.requested["main"]).wait(timeout: .now() + 5) == .success)
         model.switchSession(to: "other")
-        #expect(transport.requested.wait(timeout: .now() + 5) == .success)
+        #expect(try #require(transport.requested["other"]).wait(timeout: .now() + 5) == .success)
     }
 }

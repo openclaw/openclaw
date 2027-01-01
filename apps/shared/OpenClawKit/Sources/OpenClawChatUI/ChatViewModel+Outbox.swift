@@ -1458,8 +1458,11 @@ extension OpenClawChatViewModel {
         if initialCommands.contains(where: { $0.status != .failed && self.needsScopeReconciliation($0) }) {
             self.reconcilePendingOutboxBranchScopes()
         }
-        self.answeredOutboxCommandIDs.formIntersection(
-            initialCommands.lazy.filter { $0.status == .failed }.map(\.id))
+        let rechecksOpenChat = self.rechecksOpenChatCommands
+        self.rechecksOpenChatCommands = false
+        self.answeredOutboxCommandIDs.formIntersection(initialCommands.lazy.filter {
+            $0.status == .failed && !(rechecksOpenChat && self.commandMatchesTarget($0, session: visibleSession))
+        }.map(\.id))
         // Do not capability-gate ordinary live chat when no durable work
         // needs a replay lease (notably against older gateways).
         let sendable = initialCommands.filter {
