@@ -11,6 +11,8 @@ import type { PluginRegistry } from "../plugins/registry-types.js";
 import type { prepareGatewayLifecycle } from "./server-lifecycle.js";
 import type { GatewayReloadHandlerParams } from "./server-reload-contracts.js";
 
+const PER_INVOCATION_COMMAND_ADAPTERS = new Set(["discord", "mattermost", "slack", "telegram"]);
+
 type ChannelManager = Awaited<ReturnType<typeof prepareGatewayLifecycle>>["channelManager"];
 
 export function createPluginReloadChannels({
@@ -110,9 +112,8 @@ export function createPluginReloadChannels({
   const preparesCommandsPerInvocation = (pluginId: string) => {
     const record = previousRegistry.plugins.find((entry) => entry.id === pluginId);
     return (
-      record?.origin === "bundled" ||
-      (record?.trustedOfficialInstall === true &&
-        record.packageName?.startsWith("@openclaw/") === true)
+      PER_INVOCATION_COMMAND_ADAPTERS.has(pluginId) &&
+      (record?.origin === "bundled" || record?.trustedOfficialInstall === true)
     );
   };
   const readSkillSource = (metadata: PluginMetadataSnapshot, pluginId: string) => {
@@ -138,15 +139,15 @@ export function createPluginReloadChannels({
             readSkillSource(nextMetadata, id),
           )),
     );
-  const haveCommandsChanged = (nextRegistry: PluginRegistry) =>
-    previousRegistry.commands.some((entry) => !nextRegistry.commands.includes(entry)) ||
-    nextRegistry.commands.some((entry) => !previousRegistry.commands.includes(entry));
   const collectTargets = (
     nextRegistry: PluginRegistry,
     nextMetadata: PluginMetadataSnapshot,
     changedPluginIds: ReadonlySet<string>,
   ) => {
-    if (haveCommandsChanged(nextRegistry)) {
+    if (
+      previousRegistry.commands.some((entry) => !nextRegistry.commands.includes(entry)) ||
+      nextRegistry.commands.some((entry) => !previousRegistry.commands.includes(entry))
+    ) {
       for (const channel of previousRegistry.channels) {
         channelTargets.add(channel.plugin.id);
       }
@@ -168,7 +169,9 @@ export function createPluginReloadChannels({
     changedPluginIds: ReadonlySet<string>,
   ) => {
     const additionalChannels = new Set<ChannelId>();
-    const commandsChanged = haveCommandsChanged(nextRegistry);
+    const commandsChanged =
+      previousRegistry.commands.some((entry) => !nextRegistry.commands.includes(entry)) ||
+      nextRegistry.commands.some((entry) => !previousRegistry.commands.includes(entry));
     for (const { plugin, pluginId } of [...previousRegistry.channels, ...nextRegistry.channels]) {
       if ((commandsChanged || changedPluginIds.has(pluginId)) && !channelTargets.has(plugin.id)) {
         additionalChannels.add(plugin.id);
@@ -206,7 +209,6 @@ export function createPluginReloadChannels({
   };
   return {
     channelTargets,
-    haveCommandsChanged,
     stopPrevious,
     collectTargets,
     stopAdditional,

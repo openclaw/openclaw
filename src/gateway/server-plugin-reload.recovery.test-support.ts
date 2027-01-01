@@ -62,6 +62,7 @@ export async function createPluginReloadRecoveryFixture(
     config?: OpenClawConfig;
     generationOverlap?: boolean;
     primaryPluginId?: string;
+    siblingPluginId?: string;
     reloadGroups?: readonly (readonly string[])[];
     siblingOverlap?: boolean;
     pluginMetadataSnapshot?: PluginMetadataSnapshot;
@@ -93,8 +94,9 @@ export async function createPluginReloadRecoveryFixture(
   } = {},
 ) {
   const primary = options.primaryPluginId ?? "first";
-  const pluginId = (id: "first" | "sibling") => (id === "first" ? primary : id);
-  let config: OpenClawConfig = options.config ?? { plugins: { allow: [primary, "sibling"] } };
+  const siblingId = options.siblingPluginId ?? "sibling";
+  const pluginId = (id: "first" | "sibling") => (id === "first" ? primary : siblingId);
+  let config: OpenClawConfig = options.config ?? { plugins: { allow: [primary, siblingId] } };
   setRuntimeConfigSnapshot(config);
   const log = { ...createSubsystemLogger("gateway/plugins"), ...logMocks };
   const createBuilder = () =>
@@ -241,7 +243,7 @@ export async function createPluginReloadRecoveryFixture(
   }
   const snapshot =
     options.pluginMetadataSnapshot ??
-    createPluginMetadataSnapshotFixture({ plugins: [{ id: primary }, { id: "sibling" }] });
+    createPluginMetadataSnapshotFixture({ plugins: [{ id: primary }, { id: siblingId }] });
   metadata.publish(snapshot);
   const runtime = {
     scheduler,

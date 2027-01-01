@@ -784,17 +784,27 @@ it.each([
 });
 
 const bundled = { origin: "bundled" as const };
-const official = { origin: "global" as const, trustedOfficialInstall: true };
+const official = {
+  origin: "global" as const,
+  trustedOfficialInstall: true,
+  packageName: "@openclaw/chat",
+};
 it.each([
   { reload: "a plugin without skills", adapter: bundled, restarts: [] },
   {
     reload: "a plugin without skills (official install)",
-    adapter: { ...official, packageName: "@openclaw/chat" },
+    adapter: official,
     restarts: [],
   },
   {
-    reload: "a plugin without skills (vendor install)",
-    adapter: { ...official, packageName: "@vendor/chat" },
+    reload: "a plugin without skills (unlisted official adapter)",
+    adapterId: "new-chat",
+    adapter: official,
+    restarts: ["native"],
+  },
+  {
+    reload: "a plugin without skills (install that is not official)",
+    adapter: { origin: "global" as const },
     restarts: ["native"],
   },
   { reload: "a plugin with skills", adapter: bundled, skills: ["a", "a"], restarts: ["native"] },
@@ -860,35 +870,9 @@ it.each([
     restarts: ["native"],
   },
   {
-    reload: "an overlapping plugin that adds a command",
+    reload: "a plugin that adds a command",
     adapter: bundled,
-    overlap: true,
     addsCommand: true,
-    restarts: ["native", "plain"],
-  },
-  {
-    reload: "an overlapping plugin that adds a command and fails to start",
-    adapter: bundled,
-    overlap: true,
-    addsCommand: true,
-    failure: "candidate start failed",
-    restarts: ["native", "plain"],
-  },
-  {
-    reload: "a busy overlapping plugin that adds a command",
-    adapter: bundled,
-    overlap: true,
-    addsCommand: true,
-    holdsCall: true,
-    restarts: ["native", "plain"],
-  },
-  {
-    reload: "a busy overlapping plugin that adds a command and fails to start",
-    adapter: bundled,
-    overlap: true,
-    addsCommand: true,
-    holdsCall: true,
-    failure: "candidate start failed",
     restarts: ["native", "plain"],
   },
   {
@@ -899,7 +883,7 @@ it.each([
     restarts: [],
   },
 ])("restarts $restarts when reloading $reload", async (row) => {
-  const accountSignals: AbortSignal[] = [];
+  const adapterId = row.adapterId ?? "slack";
   const starts: string[] = [];
   const call = heldWork();
   let firstLoads = 0;
@@ -915,7 +899,7 @@ it.each([
     };
     const snapshot = createPluginMetadataSnapshotFixture({
       plugins: [
-        ...["first", "sibling"].filter((id) => id !== contributor.id).map((id) => ({ id })),
+        ...["first", adapterId].filter((id) => id !== contributor.id).map((id) => ({ id })),
         ...(contributor.id === "first" || skill || installedAt
           ? [
               installedAt
@@ -945,10 +929,10 @@ it.each([
   };
   mocks.resolveConfigWidePluginMetadataSnapshot.mockImplementation(() => makeSnapshot(1));
   const fixture = await createRecoveryFixture({
+    siblingPluginId: adapterId,
     pluginMetadataSnapshot: makeSnapshot(0),
     abortOnCandidateStart: false,
     generationOverlap: row.overlap,
-    candidateStart: row.failure ? () => assert.fail(row.failure) : undefined,
     register(api, owner, record) {
       const handler = async () => ({ text: "ok" });
       if (owner === "first") {
@@ -968,7 +952,6 @@ it.each([
         const capabilities = { chatTypes: ["direct" as const], nativeCommands: id === "native" };
         const startAccount = async ({ abortSignal }: { abortSignal: AbortSignal }) => {
           starts.push(id);
-          accountSignals.push(abortSignal);
           const candidate = createPluginCommandRuntime().listNativeCandidates(id)[0];
           const inStartupScope = AsyncLocalStorage.snapshot();
           prepareRetained = () =>
@@ -1002,27 +985,10 @@ it.each([
       await call.entered;
     }
     const preparedBefore = prepareRetained();
-    const reloading = fixture.reload(undefined, undefined, row.changedPaths);
-    if (held && row.addsCommand) {
-      const { state } = observeSettlement(reloading);
-      await vi.waitFor(() =>
-        expect(fixture.owner.getReloadStatus()?.deadlineAtMs).toBeGreaterThan(0),
-      );
-      expect(state.settled).toBe(false);
-      expect(starts).toHaveLength(2);
-      expect(accountSignals.map(({ aborted }) => aborted)).toEqual([false, false]);
-      await expect(preparedBefore()).resolves.toEqual({ text: "ok" });
-      call.release();
-    }
-    if (row.failure) {
-      await expect(reloading).rejects.toThrow(row.failure);
-      expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
-    } else {
-      await reloading;
-    }
+    await fixture.reload(undefined, undefined, row.changedPaths);
     expect(starts.slice(2).toSorted()).toEqual(row.restarts);
     await expect(runRetained()).resolves.toEqual({ text: "ok" });
-    if (held && !row.addsCommand) {
+    if (held) {
       await expect(preparedBefore()).resolves.toMatchObject({
         text: expect.stringContaining("registry changed"),
       });
@@ -1038,6 +1004,81 @@ it.each([
     await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
   }
 });
+
+it.each([
+  { reply: "holds the plugin", otherCommand: true, cleanupFails: false },
+  { reply: "does not hold the plugin", otherCommand: false, cleanupFails: false },
+  { reply: "does not hold the plugin", otherCommand: false, cleanupFails: true },
+])(
+  "delivers a reply that $reply when an overlapping reload adds a command (other command: $otherCommand, cleanup fails: $cleanupFails)",
+  async (row) => {
+    const work = heldWork();
+    const cleanupFailure = new Error("candidate cleanup failed");
+    const replies: Promise<string>[] = [];
+    let loads = 0;
+    const fixture = await createRecoveryFixture({
+      siblingPluginId: "slack",
+      generationOverlap: true,
+      abortOnCandidateStart: false,
+      candidateStart: () => assert.fail("candidate start failed"),
+      expectedMetadataCloseError: row.cleanupFails ? cleanupFailure : undefined,
+      register(api, owner, record) {
+        const handler = async () => ({ text: "ok" });
+        if (owner === "first") {
+          const load = ++loads;
+          api.registerGatewayMethod("first.answer", ({ respond }) => respond(true, { load }));
+          api.registerGatewayMethod("first.reply", async ({ respond }) => {
+            await work.run();
+            respond(true);
+          });
+          if (load > 1) {
+            api.registerCommand({ name: "added", description: "k", handler });
+            assert(api.lifecycle.onDispose);
+            api.lifecycle.onDispose(() => {
+              if (row.cleanupFails) {
+                throw cleanupFailure;
+              }
+            });
+          }
+          return;
+        }
+        Object.assign(record, bundled);
+        if (row.otherCommand) {
+          api.registerCommand({ name: "go", description: "k", handler });
+        }
+        const startAccount = async ({ abortSignal }: { abortSignal: AbortSignal }) => {
+          const answer =
+            row.reply === "holds the plugin"
+              ? invokeReloadMethod(fixture.previousRegistry, "first.reply")
+              : work.run();
+          const cancelled = waitForChannelAbort(abortSignal);
+          replies.push(
+            Promise.race([answer.then(() => "delivered"), cancelled.then(() => "cancelled")]),
+          );
+          await cancelled;
+        };
+        const capabilities = { chatTypes: ["direct" as const], nativeCommands: true };
+        const base = createChannelTestPluginBase({ id: "chat", capabilities });
+        api.registerChannel({ plugin: { ...base, gateway: { startAccount } } });
+      },
+    });
+    const manager = createRecoveryChannelManager(fixture);
+    fixture.runtime.channelManager = manager;
+    try {
+      await manager.startChannel("chat");
+      await work.entered;
+      const failure = await fixture.reload().catch((error: unknown) => error);
+      const answer = await invokeReloadMethod(fixture.registryOwner.registry, "first.answer");
+      expect(answer.mock.calls[0]?.slice(0, 2)).toEqual([true, { load: 1 }]);
+      work.release();
+      await expect(Promise.all(replies)).resolves.toEqual(["delivered"]);
+      expect(String(failure)).toContain("remove generationOverlap from its manifest");
+    } finally {
+      work.release();
+      await manager.stopChannel("chat");
+    }
+  },
+);
 
 it("keeps cold accounts isolated while replacing their plugin and healthy accounts", () =>
   verifyColdAccountReplacement(createRecoveryFixture));

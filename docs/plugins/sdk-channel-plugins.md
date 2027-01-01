@@ -520,7 +520,7 @@ Channels that publish native command catalogs use `openclaw/plugin-sdk/plugin-co
 2. Keep the winning candidate object in the registered handler. Use `{ kind: "non-plugin" }` for built-in and skill winners.
 3. On invocation, call `prepareDispatch(rawArgs)` on that winner, then `dispatch.execute(context)`.
 
-Do not serialize candidates or dispatches; send only their display fields to the provider. After a plugin reload, running accounts of channels with native commands restart. Channels bundled with OpenClaw and official `@openclaw/*` channel packages stay connected, unless the reload includes the channel's own plugin or changes plugin commands, skills or config. Manually stopped accounts stay stopped. A dispatch prepared before a reload is refused.
+Do not serialize candidates or dispatches; send only their display fields to the provider. After a plugin reload, running accounts of channels with native commands restart. OpenClaw's Discord, Mattermost, Slack and Telegram channels stay connected, unless the reload includes the channel's own plugin or changes plugin commands, skills or config. Manually stopped accounts stay stopped. A dispatch prepared before a reload is refused.
 
 `retainNativeCatalog(provider)` is deprecated since 2026.9.2 and will be removed in the next breaking SDK release.
 
