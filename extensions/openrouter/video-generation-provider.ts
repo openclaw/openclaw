@@ -328,23 +328,22 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
               defaultTimeoutMs: pollIntervalMs + 1,
             });
             if (remainingMs <= pollIntervalMs) {
-              throw Object.assign(createProviderOperationTimeoutError(pollDeadline), {
-                cause: lastFailure,
-              });
+              throw createProviderOperationTimeoutError(pollDeadline);
             }
             await waitProviderOperationPollInterval({ deadline: pollDeadline, pollIntervalMs });
           },
           read: async () => {
             const stillPending = { ...submitted, status: "pending" };
+            const timeoutMs = resolveProviderOperationTimeoutMs({
+              deadline: pollDeadline,
+              defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+            });
             lastFailure = undefined;
             const poll = await fetchOpenRouterVideoGet({
               url: pollingUrl,
               baseUrl,
               headers,
-              timeoutMs: resolveProviderOperationTimeoutMs({
-                deadline: pollDeadline,
-                defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
-              }),
+              timeoutMs,
               allowPrivateNetwork,
               dispatcherPolicy,
               auditContext: "openrouter-video-status",
@@ -394,6 +393,11 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
             }
           },
           isComplete: isOpenRouterVideoJobComplete,
+        }).catch((error: unknown) => {
+          if (lastFailure && error instanceof Error) {
+            error.cause ??= lastFailure;
+          }
+          throw error;
         });
       }
       const completedJobId = completed.id ?? jobId;
