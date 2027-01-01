@@ -3,6 +3,7 @@ import {
   resolveAdmittedRunActiveAssertion,
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
+import { resolveAgentEntry } from "../agents/agent-scope-config.js";
 import {
   resolveAgentConfig,
   resolveAgentDir,
@@ -60,6 +61,10 @@ import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-reque
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { isExactToolGrant, type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
+import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
+import { describeUnavailableCronAgent } from "./agent-availability.js";
+import { tryResolveCronJobEffectiveAgentId } from "./agent-id.js";
+import { CronDeliveryAuthorityError } from "./delivery-attempt-fence.js";
 import { readScheduledScriptSenderBit } from "./execution-context-registry.js";
 import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
@@ -148,6 +153,7 @@ type PrepareTriggerRuntime = (params: {
   agentId?: string;
   sessionKey?: string;
   sessionTarget?: CronScriptInvocation["job"]["sessionTarget"];
+  occurrenceAgentId?: string;
   toolsAllow?: ToolGrant;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   ownerSender?: ScheduledToolPolicyContext["ownerSender"];
@@ -184,12 +190,17 @@ type CachedTriggerRuntime = PreparedTriggerRuntime & {
 
 function resolveTriggerAgentId(
   config: OpenClawConfig,
-  job: Pick<Parameters<PrepareTriggerRuntime>[0], "agentId" | "sessionKey" | "sessionTarget">,
+  job: Pick<
+    Parameters<PrepareTriggerRuntime>[0],
+    "agentId" | "sessionKey" | "sessionTarget" | "occurrenceAgentId"
+  >,
 ): string {
   if (job.agentId?.trim()) {
     return normalizeAgentId(job.agentId);
   }
-  const systemAgentId = tryResolveAmbientOwnerAgentId(config);
+  const systemAgentId = job.occurrenceAgentId
+    ? normalizeAgentId(job.occurrenceAgentId)
+    : tryResolveAmbientOwnerAgentId(config);
   const namesAnotherAgent = [
     job.sessionKey,
     resolveCronSessionTargetSessionKey(job.sessionTarget),
@@ -537,6 +548,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         agentId: job.agentId,
         sessionKey: job.sessionKey,
         sessionTarget: job.sessionTarget,
+        occurrenceAgentId: params.occurrence.agentId,
         toolsAllow,
         scheduledToolPolicy: resolveCronScheduledToolPolicy({
           toolsAllow,
@@ -550,6 +562,33 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         execTarget: job.toolsAllowExecTarget,
         callerOrigin: job.toolsAllowProvenance?.callerOrigin,
       };
+      const occurrenceAgentId =
+        request.occurrenceAgentId && !job.agentId?.trim()
+          ? normalizeAgentId(request.occurrenceAgentId)
+          : undefined;
+      if (occurrenceAgentId) {
+        const fence = params.deliveryAttemptFence;
+        const receipt = fence?.standingGrantAuthority?.handle;
+        if (
+          fence &&
+          receipt &&
+          receipt.agentId !== tryResolveCronJobEffectiveAgentId(job, occurrenceAgentId)
+        ) {
+          throw new CronDeliveryAuthorityError(
+            receipt.receiptId,
+            "cron delivery owner retired",
+            job.id,
+            fence,
+          );
+        }
+        if (
+          readAgentDatabaseAdmissionRefusal(occurrenceAgentId) ||
+          (occurrenceAgentId !== tryResolveAmbientOwnerAgentId(request.runtimeConfig) &&
+            !resolveAgentEntry(request.runtimeConfig, occurrenceAgentId))
+        ) {
+          throw new Error(describeUnavailableCronAgent(occurrenceAgentId));
+        }
+      }
       const admitScript = async (
         run: Pick<PreparedTriggerRuntime["context"], "agentId" | "config" | "sessionKey">,
         beforePreparation?: true,

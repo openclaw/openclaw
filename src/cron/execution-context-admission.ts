@@ -272,6 +272,7 @@ export async function admitScheduledOccurrence(
     return admission;
   };
   return {
+    agentId: params.agentId,
     ...(pause ? { pause } : {}),
     ...(childParent ? { childParent } : {}),
     ownerSender: () => ownerSender,

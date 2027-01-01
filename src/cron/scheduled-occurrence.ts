@@ -50,6 +50,7 @@ export type MintedScheduledExecution = Readonly<{
 }>;
 
 export type ScheduledOccurrence = Readonly<{
+  agentId?: string;
   pause?: CronParentUnavailable;
   ownerSender?: () => ScheduledOwnerSender | undefined;
   childParent?: Readonly<{

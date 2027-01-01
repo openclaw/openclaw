@@ -22,6 +22,8 @@ import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-l
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginRegistryOwner } from "../plugins/runtime.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { recordAgentDatabaseAdmissions } from "../state/agent-database-admission.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { failedScheduledExecution } from "./scheduled-occurrence.js";
 import {
@@ -344,6 +346,59 @@ it("runs agent-less conditions and scripts as the system agent unless the sessio
   condition = false;
   await expectPayload(runtime.executePayload({ ...job, agentId: "other" }), ran);
   expect(model).toEqual(own);
+  const admitted = { agentId: "main", sessionKey: "agent:main:cron:agentless:trigger" };
+  expect(
+    await run({ occurrence: { ...TEST_SCHEDULED_OCCURRENCE, agentId: "main" } }),
+  ).toMatchObject([
+    { kind: "evaluated", state: { state: admitted } },
+    { kind: "completed", state: admitted },
+  ]);
+  const gone = refusal("cron job agent is unavailable: gone");
+  expect(
+    await run({ occurrence: { ...TEST_SCHEDULED_OCCURRENCE, agentId: "gone" } }),
+  ).toMatchObject([gone, gone]);
+  const admitRecorded = vi.fn(TEST_SCHEDULED_OCCURRENCE.mint);
+  const recorded = (agentId: string, admittedAs = "main") => ({
+    occurrence: { ...TEST_SCHEDULED_OCCURRENCE, agentId: admittedAs, mint: admitRecorded },
+    deliveryAttemptFence: {
+      assertCurrent() {},
+      beforeAttempt: async () => {},
+      standingGrantAuthority: {
+        context: captureOpenClawStateWorkerContext(),
+        handle: {
+          agentId,
+          configRevision: "r1",
+          jobId: "agentless",
+          ownerPid: process.pid,
+          ownerStartTime: 0,
+          receiptId: "receipt",
+          startedAtMs: 0,
+          storeKey: "store",
+        },
+        assertCurrent() {},
+      },
+    },
+  });
+  expect(await run(recorded("main"))).toMatchObject([
+    { kind: "evaluated", state: { state: admitted } },
+    { kind: "completed", state: admitted },
+  ]);
+  const retired = refusal("cron delivery owner retired");
+  admitRecorded.mockClear();
+  expect(await run(recorded("other"))).toMatchObject([retired, retired]);
+  expect(admitRecorded).not.toHaveBeenCalled();
+  expect(
+    await evaluate({ ...recorded("main", "other"), sessionKey: "agent:main:main" }),
+  ).toMatchObject(refusal("AGENT_SELECTION_REQUIRED"));
+  const heldDatabase = { agentId: "main", paths: [], reason: "main is held", repairHint: "wait" };
+  recordAgentDatabaseAdmissions([{ ...heldDatabase, code: "agent-database-held" }]);
+  try {
+    const refused = refusal("main is held");
+    expect(await run(recorded("main"))).toMatchObject([refused, refused]);
+    expect(admitRecorded).not.toHaveBeenCalled();
+  } finally {
+    recordAgentDatabaseAdmissions([]);
+  }
 });
 
 it.each(["gateway", "standalone"] as const)(
