@@ -51,6 +51,7 @@ import ai.openclaw.app.ui.GatewayProxyAuthAction
 import ai.openclaw.app.ui.GatewaySavedAuthAction
 import ai.openclaw.app.ui.LaunchBrowserSignIn
 import ai.openclaw.app.ui.SettingsRoute
+import ai.openclaw.app.ui.SetupMethodPage
 import ai.openclaw.app.ui.chat.CHAT_COMPOSER_MAX_ATTACHMENTS
 import ai.openclaw.app.ui.chat.ChatComposerSendStartResult
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
@@ -97,6 +98,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -337,15 +339,17 @@ class MainViewModel internal constructor(
   private val requestedSettingsRouteState = MutableStateFlow<SettingsRoute?>(null)
   internal val requestedSettingsRoute: StateFlow<SettingsRoute?> get() = requestedSettingsRouteState
 
-  internal class GatewayAdditionRequest {
+  internal class GatewayAdditionRequest(
+    val start: SetupMethodPage = SetupMethodPage.Methods,
+  ) {
     val proxySaveFailure = MutableStateFlow<GatewayProxySaveResult?>(null)
   }
 
   private val gatewayAdditionRequestState = MutableStateFlow<GatewayAdditionRequest?>(null)
   internal val gatewayAdditionRequest: StateFlow<GatewayAdditionRequest?> = gatewayAdditionRequestState
 
-  internal fun openGatewayAddition() {
-    gatewayAdditionRequestState.compareAndSet(null, GatewayAdditionRequest())
+  internal fun openGatewayAddition(start: SetupMethodPage = SetupMethodPage.Methods) {
+    gatewayAdditionRequestState.compareAndSet(null, GatewayAdditionRequest(start))
   }
 
   internal fun dismissGatewayAddition(request: GatewayAdditionRequest) {
@@ -1922,6 +1926,8 @@ class MainViewModel internal constructor(
     agentId: String?,
   ): SessionPageAccess = ensureRuntime().readSessionPageAccess(sessionKey, agentId)
 
+  internal suspend fun resolveSession(lookup: JsonObject): String? = ensureRuntime().resolveSession(lookup)
+
   suspend fun listWorkspaceFiles(
     path: String?,
     offset: Int? = null,
@@ -2143,6 +2149,8 @@ class MainViewModel internal constructor(
   }
 
   fun selectChatAgent(agentId: String): Unit = ensureRuntime().selectChatAgent(agentId)
+
+  fun openAgentHome(agentId: String): Unit = ensureRuntime().selectChatAgent(agentId, openMain = true)
 
   suspend fun fetchChatSessionList(
     search: String?,

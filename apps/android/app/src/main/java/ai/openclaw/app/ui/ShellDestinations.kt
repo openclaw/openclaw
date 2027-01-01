@@ -88,6 +88,24 @@ internal fun ShellDestination(
         )
       }
 
+      Tab.DashboardPages -> {
+        val hosted = nav.dashboardPage
+        if (hosted == null) {
+          DashboardPagesScreen(
+            onBack = nav::back,
+            onOpenPage = nav::openDashboardPage,
+            onOpenAutomations = { nav.openSettingsRoute(SettingsRoute.CronJobs) },
+          )
+        } else {
+          DashboardPageScreen(
+            viewModel = viewModel,
+            page = hosted,
+            onBack = nav::back,
+            onOpenChat = { nav.openDetailTab(Tab.Chat) },
+          )
+        }
+      }
+
       Tab.Settings -> {
         SettingsShellScreen(
           viewModel = viewModel,
@@ -95,7 +113,7 @@ internal fun ShellDestination(
           showSidebarButton = showSidebarButton,
           onOpenSidebar = onOpenSidebar,
           onRouteChange = nav::openNestedSettingsRoute,
-          onOpenTab = nav::openDetailTab,
+          onOpenTab = { tab -> if (tab == Tab.Dashboard) nav.openDashboardPages() else nav.openDetailTab(tab) },
           onBack = nav::back,
           onOpenCommand = onOpenCommand,
         )

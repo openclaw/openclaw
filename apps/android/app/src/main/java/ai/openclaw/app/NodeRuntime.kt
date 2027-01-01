@@ -6038,7 +6038,10 @@ class NodeRuntime internal constructor(
     chat.switchSession(sessionKey, ownerAgentId)
   }
 
-  fun selectChatAgent(agentId: String) {
+  fun selectChatAgent(
+    agentId: String,
+    openMain: Boolean = false,
+  ) {
     val normalizedAgentId = agentId.trim()
     if (normalizedAgentId.isEmpty()) return
     val selectionSequence: Long
@@ -6052,6 +6055,10 @@ class NodeRuntime internal constructor(
       selectedChatAgentId = normalizedAgentId
       prepareMainSessionKey(normalizedAgentId, MainSessionUpdate.Select)
       selectedMainSessionKey = mainSessionKey.value
+      if (openMain) {
+        chat.switchSession(chat.homeSessionKey(normalizedAgentId) ?: "agent:$normalizedAgentId:main", normalizedAgentId)
+        return
+      }
     }
     scope.launch {
       val selection = chat.resolveSessionSelection(selectionOwner, selectedMainSessionKey) ?: return@launch
@@ -7397,6 +7404,12 @@ class NodeRuntime internal constructor(
         agentId?.takeIf { it.isNotBlank() }?.let { put("agentId", JsonPrimitive(it)) }
       }
     return readSessionPageAccess { requestGatewayData(gatewayScope, GatewayMethod.SessionsDescribe.rawValue, params.toString()) }
+  }
+
+  /** Finds the one chat that [lookup] matches, or null when the Gateway has no single match. */
+  internal suspend fun resolveSession(lookup: JsonObject): String? {
+    val gatewayScope = captureGatewayDataScope() ?: return null
+    return requestGatewayObject(gatewayScope, "sessions.resolve", lookup.toString())?.get("key").asStringOrNull()
   }
 
   /** Lists one directory of the active agent's workspace (read-only RPC). */

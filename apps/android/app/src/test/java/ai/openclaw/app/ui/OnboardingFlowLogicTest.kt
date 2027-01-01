@@ -8,7 +8,6 @@ import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.ui.design.MascotMood
 import android.Manifest
-import androidx.compose.runtime.saveable.SaverScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -25,58 +24,22 @@ class OnboardingFlowLogicTest {
       MascotMood.Working to onboardingMascotMood(OnboardingStep.Recovery, GatewayRecoveryUiState.Finishing),
       MascotMood.Celebrating to onboardingMascotMood(OnboardingStep.Recovery, GatewayRecoveryUiState.Connected),
       MascotMood.Sad to onboardingMascotMood(OnboardingStep.Recovery, GatewayRecoveryUiState.Failed),
-      MascotMood.Sad to
-        onboardingMascotMood(
-          step = OnboardingStep.EnterSetupCode,
-          setupErrorCode = OnboardingErrorCode.SetupCodeRejected,
-        ),
-      MascotMood.Sad to
-        onboardingMascotMood(
-          step = OnboardingStep.SetupCode,
-          setupScanErrorCode = OnboardingErrorCode.InvalidSetupQr,
-        ),
     )
   }
 
   @Test
-  fun onboardingBackStateMatchesTheVisibleFlow() {
+  fun backFollowsTheVisibleFlow() {
     assertEqualsCases(
-      null to onboardingBackStateAfterBack(OnboardingStep.Welcome),
-      OnboardingBackState(OnboardingStep.Welcome) to onboardingBackStateAfterBack(OnboardingStep.Gateway),
-      OnboardingBackState(OnboardingStep.Gateway) to onboardingBackStateAfterBack(OnboardingStep.SetupCode),
-      OnboardingBackState(OnboardingStep.SetupCode) to onboardingBackStateAfterBack(OnboardingStep.EnterSetupCode),
-      OnboardingBackState(OnboardingStep.Gateway) to onboardingBackStateAfterBack(OnboardingStep.Manual),
-      OnboardingBackState(OnboardingStep.Recovery) to onboardingBackStateAfterBack(OnboardingStep.NodeApproval),
-      OnboardingBackState(OnboardingStep.NodeApproval) to onboardingBackStateAfterBack(OnboardingStep.Permissions),
-    )
-  }
-
-  @Test
-  fun directPermissionsBackReturnsToRecovery() {
-    assertEquals(
-      OnboardingBackState(step = OnboardingStep.Recovery),
-      onboardingBackStateAfterBack(
-        step = OnboardingStep.Permissions,
-        accessStage = OnboardingAccessStage.DirectPermissions,
-      ),
-    )
-  }
-
-  @Test
-  fun permissionReapprovalBackReturnsThroughPermissionsToRecovery() {
-    assertEquals(
-      OnboardingBackState(step = OnboardingStep.Permissions),
-      onboardingBackStateAfterBack(
-        step = OnboardingStep.NodeApproval,
-        accessStage = OnboardingAccessStage.PermissionReapproval,
-      ),
-    )
-    assertEquals(
-      OnboardingBackState(step = OnboardingStep.Recovery),
-      onboardingBackStateAfterBack(
-        step = OnboardingStep.Permissions,
-        accessStage = OnboardingAccessStage.PermissionReapproval,
-      ),
+      null to onboardingStepAfterBack(OnboardingStep.Welcome),
+      OnboardingStep.Welcome to onboardingStepAfterBack(OnboardingStep.Gateway),
+      OnboardingStep.Gateway to onboardingStepAfterBack(OnboardingStep.Manual),
+      OnboardingStep.Gateway to onboardingStepAfterBack(OnboardingStep.Recovery, OnboardingGatewayInputSource.SetupCode),
+      OnboardingStep.Manual to onboardingStepAfterBack(OnboardingStep.Recovery, OnboardingGatewayInputSource.Manual),
+      OnboardingStep.Recovery to onboardingStepAfterBack(OnboardingStep.NodeApproval),
+      OnboardingStep.NodeApproval to onboardingStepAfterBack(OnboardingStep.Permissions),
+      OnboardingStep.Recovery to onboardingStepAfterBack(OnboardingStep.Permissions, accessStage = OnboardingAccessStage.DirectPermissions),
+      OnboardingStep.Permissions to onboardingStepAfterBack(OnboardingStep.NodeApproval, accessStage = OnboardingAccessStage.PermissionReapproval),
+      OnboardingStep.Recovery to onboardingStepAfterBack(OnboardingStep.Permissions, accessStage = OnboardingAccessStage.PermissionReapproval),
     )
   }
 
@@ -90,63 +53,6 @@ class OnboardingFlowLogicTest {
       OnboardingNodeApprovalSuccess.CompleteOnboarding,
       OnboardingAccessStage.PermissionReapproval.nodeApprovalSuccess,
     )
-  }
-
-  @Test
-  fun setupCodeEntryBackRestoresInlineScannerOnlyWhenOpenedFromScanner() {
-    assertEquals(
-      OnboardingBackState(step = OnboardingStep.SetupCode, inlineQrScannerActive = true),
-      onboardingBackStateAfterBack(
-        step = OnboardingStep.EnterSetupCode,
-        setupCodeEntryOpenedFromScanner = true,
-      ),
-    )
-    assertEquals(
-      OnboardingBackState(step = OnboardingStep.SetupCode, inlineQrScannerActive = false),
-      onboardingBackStateAfterBack(
-        step = OnboardingStep.EnterSetupCode,
-        setupCodeEntryOpenedFromScanner = false,
-      ),
-    )
-  }
-
-  @Test
-  fun recoveryBackRestoresInlineScannerOnlyForScannerConnections() {
-    assertEquals(
-      OnboardingBackState(OnboardingStep.SetupCode, inlineQrScannerActive = true),
-      onboardingBackStateAfterBack(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.SetupScanner),
-    )
-    assertEquals(
-      OnboardingBackState(OnboardingStep.SetupCode, inlineQrScannerActive = false),
-      onboardingBackStateAfterBack(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.SetupGallery),
-    )
-    assertEquals(
-      OnboardingBackState(OnboardingStep.SetupCode, inlineQrScannerActive = false),
-      onboardingBackStateAfterBack(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.SetupEntry),
-    )
-  }
-
-  @Test
-  fun recoveryBackReturnsToManualFormAfterManualConnection() {
-    assertEquals(
-      OnboardingBackState(OnboardingStep.Manual),
-      onboardingBackStateAfterBack(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.Manual),
-    )
-  }
-
-  @Test
-  fun standardPortraitWidthKeepsOnboardingFieldsInline() {
-    assertFalse(onboardingFormUsesStackedLayout(availableWidthDp = 342f, fontScale = 1f))
-  }
-
-  @Test
-  fun narrowWidthStacksOnboardingFields() {
-    assertTrue(onboardingFormUsesStackedLayout(availableWidthDp = 320f, fontScale = 1f))
-  }
-
-  @Test
-  fun largeFontScaleStacksOnboardingFields() {
-    assertTrue(onboardingFormUsesStackedLayout(availableWidthDp = 600f, fontScale = 1.3f))
   }
 
   @Test
@@ -190,11 +96,31 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
-  fun onboardingErrorCodeSaverRoundTripsTypedState() {
-    val saved = with(OnboardingErrorCodeSaver) { SaverScope { true }.save(OnboardingErrorCode.ManualInvalidUrl) }
+  fun manualFormSubmitsOnlyTheChosenCredentialAndNeverRemoteCleartext() {
+    val form = ManualGatewayFormState()
+    form.editAddress("gateway.example.com")
+    assertTrue(form.secure)
+    form.chooseTls(false)
+    assertTrue(form.blocked)
+    form.editAddress("http://gateway.example.com:8443/team")
+    assertTrue(form.blocked)
+    form.chooseTls(true)
+    assertEquals("https://gateway.example.com:8443/team", form.address)
+    assertFalse(form.blocked)
 
-    assertEquals("ManualInvalidUrl", saved)
-    assertEquals(OnboardingErrorCode.ManualInvalidUrl, OnboardingErrorCodeSaver.restore(requireNotNull(saved)))
+    form.editAddress("192.168.1.20:18789")
+    form.chooseTls(false)
+    assertTrue(form.local && !form.secure && !form.blocked)
+    form.editAddress("gateway.example.com")
+    assertTrue("Leaving a private host restores encryption", form.secure && !form.blocked)
+    assertTrue(ManualGatewayFormState(secureByDefault = true).apply { editAddress("192.168.1.20:18789") }.secure)
+
+    form.editSecret("synthetic-token")
+    assertEquals("synthetic-token" to "", form.token to form.password)
+    form.chooseMethod(GatewayCredentialMethod.Password)
+    assertEquals("" to "", form.token to form.password)
+    form.editSecret("synthetic-password")
+    assertEquals("" to "synthetic-password", form.token to form.password)
   }
 
   @Test

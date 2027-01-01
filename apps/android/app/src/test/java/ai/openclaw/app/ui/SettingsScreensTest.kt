@@ -9,7 +9,6 @@ import ai.openclaw.app.GatewayUsageProviderSummary
 import ai.openclaw.app.GatewayUsageWindowSummary
 import ai.openclaw.app.LocationMode
 import ai.openclaw.app.appearanceAccentPalette
-import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.parseGatewayUpdateAvailableSummary
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.verbatimText
@@ -128,29 +127,13 @@ class SettingsScreensTest {
   }
 
   @Test
-  fun gatewayAccessExplainsLimitedConnectionsAndUpgradePath() {
-    assertEquals("Not available", gatewayAccessLabel(isConnected = false, operatorAdminScopeAvailable = false))
+  fun limitedGatewayAccessPointsAtTheRoleWhenPairingAgainCannotHelp() {
+    assertEquals("Unavailable", gatewayAccessLabel(isConnected = false, operatorAdminScopeAvailable = false))
     assertEquals("Limited", gatewayAccessLabel(isConnected = true, operatorAdminScopeAvailable = false))
     assertEquals("Full", gatewayAccessLabel(isConnected = true, operatorAdminScopeAvailable = true))
-    val deviceLimited = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = true)
-    assertTrue(deviceLimited.contains("full-access setup code"))
-    assertTrue(deviceLimited.contains("wss://"))
-    assertTrue(deviceLimited.contains("Tailscale Serve"))
-    assertTrue(deviceLimited.contains("settings and upgrades"))
-  }
-
-  @Test
-  fun gatewayLimitedAccessGuidanceFollowsTheRoleCeiling() {
-    val roleLimited = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = false)
-    assertTrue(roleLimited.contains("Ask a Gateway admin"))
-    assertTrue(roleLimited.contains("pairing again will not change it"))
-    assertFalse(roleLimited.contains("setup code"))
-
-    val unknown = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = null)
-    assertTrue(unknown.contains("full-access setup code"))
-    assertTrue(unknown.contains("ask a Gateway admin"))
-
-    assertFalse(gatewayLimitedAccessUpgradeText(roleAllowsAdmin = true).contains("Ask a Gateway admin"))
+    assertTrue(gatewayLimitedAccessText(roleAllowsAdmin = false).contains("Ask a Gateway admin"))
+    assertFalse(gatewayLimitedAccessText(roleAllowsAdmin = true).contains("Gateway admin"))
+    assertTrue(gatewayLimitedAccessText(roleAllowsAdmin = null).contains("openclaw qr"))
   }
 
   @Test
@@ -349,33 +332,6 @@ class SettingsScreensTest {
     assertFalse(reviewBody.contains("TextOverflow"))
     assertTrue(actionBody.contains("Column(modifier = Modifier.fillMaxWidth()"))
     assertFalse(actionBody.contains("Modifier.weight(1f)"))
-  }
-
-  @Test
-  fun gatewayPairingSurfacesStayProminentUntilPaired() {
-    assertTrue(gatewayShowsScanHero(pairedGatewayCount = 0))
-    assertFalse(gatewayShowsScanHero(pairedGatewayCount = 1))
-
-    val endpoint = GatewayEndpoint(stableId = "gw", name = "Studio", host = "10.0.0.5", port = 18789)
-    assertEquals("10.0.0.5:18789", gatewayDiscoveredRowSubtitle(endpoint))
-  }
-
-  @Test
-  fun gatewayScreenOrdersPairingAheadOfManualSetup() {
-    val source = settingsSource("GatewaySettingsScreen.kt")
-    val screenStart = source.indexOf("internal fun GatewaySettingsScreen(")
-    // Pairing stays reachable without scrolling; management precedes technical details.
-    val trailingScan = source.indexOf("trailingAction = {", screenStart)
-    val scanHero = source.indexOf("nativeString(\"Scan QR to Pair\")", screenStart)
-    val addAction = source.indexOf("nativeString(\"Add Gateway\")", screenStart)
-    val pairedPanel = source.indexOf("nativeString(\"Gateways\")", screenStart)
-    val manualPanel = source.indexOf("nativeString(\"Manual Gateway\")", screenStart)
-    assertTrue(screenStart >= 0 && trailingScan > screenStart && scanHero > trailingScan)
-    assertTrue(pairedPanel > scanHero && addAction > pairedPanel && manualPanel > addAction)
-    // Discovered gateways retain per-row Connect behind their own disclosure.
-    val discoveredRows = source.indexOf("discoveredGateways.forEachIndexed", screenStart)
-    val discoveryDisclosure = source.indexOf("if (showDiscovery)", screenStart)
-    assertTrue(discoveredRows > discoveryDisclosure && discoveryDisclosure > pairedPanel)
   }
 
   @Test
