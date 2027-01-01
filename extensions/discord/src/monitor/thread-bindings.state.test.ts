@@ -234,25 +234,36 @@ it.each(["resolve", "reject"] as const)(
   },
 );
 
-it.each(["startup", "write"])("keeps an in-memory fallback after failed %s", async (phase) => {
-  if (phase === "startup") {
-    stores.entries.mockRejectedValueOnce(new Error("state unavailable"));
-  } else {
-    stores.entries.mockResolvedValue([persistedBinding()]);
-    stores.register.mockRejectedValueOnce(new Error("persistence failed"));
-  }
-  const manager = await persistentManager();
-  if (phase === "startup") {
-    expect(manager.listBindings()).toEqual([]);
-  }
-  const targetSessionKey =
-    phase === "startup"
-      ? persistedBinding().value.targetSessionKey
-      : replacementTarget.targetSessionKey;
-  await manager.bindTarget({ ...replacementTarget, targetSessionKey });
-  expect(manager.getByThreadId("thread-1")).toMatchObject({ targetSessionKey });
+it("keeps an in-memory fallback after a failed write", async () => {
+  stores.register.mockRejectedValueOnce(new Error("persistence failed"));
+  const manager = await persistentManager([persistedBinding()]);
+  await manager.bindTarget(replacementTarget);
+  expect(manager.getByThreadId("thread-1")).toMatchObject({
+    targetSessionKey: replacementTarget.targetSessionKey,
+  });
   expect(stores.openSyncKeyedStore).not.toHaveBeenCalled();
 });
+
+it.each(["async", "sync"] as const)(
+  "routes nothing until an account start can read the saved bindings (first read: %s)",
+  async (first) => {
+    const saved = persistedBinding();
+    installCanonicalRows([saved]);
+    if (first === "sync") {
+      stores.syncEntries.mockImplementationOnce(() => {
+        throw new Error("state unavailable");
+      });
+      ensureBindingsLoaded();
+    }
+    stores.entries.mockRejectedValueOnce(new Error("state unavailable"));
+    await expect(persistentManager()).rejects.toThrow(
+      "Discord can't read its saved conversation routes",
+    );
+    expect(getThreadBindingManager("work")).toBeNull();
+    const manager = await persistentManager();
+    expect(manager.listBindings()).toEqual([saved.value]);
+  },
+);
 
 it.each(["bindingId", "targetSessionKey"] as const)(
   "keeps a binding whose queued removal by %s was revoked",
@@ -356,13 +367,6 @@ describe("when the caller requires a saved binding", () => {
       ]);
     },
   );
-
-  it("refuses to bind after the bindings could not be read at startup", async () => {
-    stores.entries.mockRejectedValueOnce(new Error("state unavailable"));
-    const manager = await persistentManager();
-    await expect(change.bind()).rejects.toThrow("restart the Gateway");
-    expect(manager.listBindings()).toEqual([]);
-  });
 });
 
 it.each([0, 1])(

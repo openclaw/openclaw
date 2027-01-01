@@ -351,14 +351,14 @@ export function ensureBindingsLoaded() {
   if (THREAD_BINDINGS_STATE.loadedBindings) {
     return;
   }
-  beginBindingsLoad();
   let entries: PluginStateEntry<ThreadBindingRecord>[];
   try {
     entries = openThreadBindingsStore().entries();
-  } catch {
-    THREAD_BINDINGS_STATE.persistenceAvailable = false;
+  } catch (error) {
+    logVerbose(`discord thread bindings could not be read: ${String(error)}`);
     return;
   }
+  beginBindingsLoad();
   restoreBindings(entries);
 }
 
@@ -366,11 +366,9 @@ async function loadBindingsAsync() {
   let entries: PluginStateEntry<ThreadBindingRecord>[];
   try {
     entries = await openThreadBindingsStoreAsync().entries();
-  } catch {
+  } catch (error) {
     if (!THREAD_BINDINGS_STATE.loadedBindings) {
-      beginBindingsLoad();
-      THREAD_BINDINGS_STATE.persistenceAvailable = false;
-      logVerbose("discord thread binding persistence unavailable; keeping bindings in memory");
+      throw new Error("Discord can't read its saved conversation routes", { cause: error });
     }
     return;
   }

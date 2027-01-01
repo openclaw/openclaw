@@ -318,6 +318,22 @@ describe("telegram thread bindings", () => {
     },
   );
 
+  it("routes nothing until an account start can read the saved bindings", async () => {
+    const accountId = "unread";
+    const first = await createManager({ accountId });
+    await bind(accountId, "agent:main:subagent:saved");
+    await first.stop();
+    vi.spyOn(fixture.store, "entries").mockRejectedValueOnce(new Error("state unavailable"));
+    await expect(createManager({ accountId })).rejects.toThrow(
+      "Telegram can't read its saved conversation routes",
+    );
+    expect(getTelegramThreadBindingManager(accountId)).toBeNull();
+    const manager = await createManager({ accountId });
+    expect(manager.listBindings()).toMatchObject([
+      { conversationId: "thread", targetSessionKey: "agent:main:subagent:saved" },
+    ]);
+  });
+
   it.each([
     { persist: true, durable: true },
     { persist: false, durable: undefined },
@@ -734,17 +750,6 @@ describe("telegram thread bindings", () => {
     for (const [key, value] of Object.entries(runtimeMetadata)) {
       expect(binding?.metadata?.[key]).toEqual(replace ? undefined : value);
     }
-  });
-
-  it("starts with empty bindings when the plugin-state store cannot be read", async () => {
-    installThreadBindingStore({
-      ...fixture.store,
-      entries() {
-        throw new Error("state unavailable");
-      },
-    });
-    const manager = await createManager({ accountId: "read-failure" });
-    expect(manager.listBindings()).toStrictEqual([]);
   });
 
   it.each([
