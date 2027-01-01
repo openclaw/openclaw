@@ -57,7 +57,6 @@ export function createContainerProcessCleanup(
         return verdict === "running";
       },
       terminate: async () => {
-        // Stop waits two seconds between signals, so a shorter scan budget must not cut it off.
         const result = await run(STRICT_TERMINATE, SCAN_TIMEOUT_MS);
         if (result.code === SCAN_UNSUPPORTED_EXIT_CODE) {
           await cleanup.terminate();

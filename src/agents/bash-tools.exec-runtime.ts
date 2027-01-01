@@ -474,7 +474,6 @@ export async function runExecProcess({
     sandboxTermination = runInProcessContext(async () => {
       try {
         await terminate().catch(async (error: unknown) => {
-          // An empty scan proves the processes exited, so only workspace settlement is left to retry.
           if ((await sandboxProbe?.catch(() => undefined)) !== false) {
             throw error;
           }
@@ -489,7 +488,6 @@ export async function runExecProcess({
   const adoptSandboxSurvivors = () => {
     const { probe, terminate, retain } = sandboxSurvivors!;
     sandboxGroup = adoptSandboxGroup(session, probe, terminate, retain?.());
-    // The group owns cleanup from here, including a Stop that arrives while artifacts settle.
     terminateSandboxProcess = undefined;
     unregisterSandboxStop?.();
     unregisterSandboxStop = undefined;

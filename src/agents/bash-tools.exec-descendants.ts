@@ -28,7 +28,6 @@ function withNote(
   return { ...outcome, aggregated: joinExecFailureOutput(outcome.aggregated, note) };
 }
 
-/** Opens a session only for processes a completed scan found. A Stop already under way keeps ownership. */
 export async function settleSandboxDescendants(
   session: ProcessSession,
   outcome: ExecProcessOutcome,
