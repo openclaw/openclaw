@@ -9626,14 +9626,14 @@ class ChatController internal constructor(
     }
   }
 
-  /** Whether this reader can still open the chat a message came from. */
-  internal suspend fun canReadSession(sessionKey: String): Boolean =
+  internal suspend fun describeChatOrigin(sessionKey: String): ChatSessionEntry? =
     try {
-      fetchSessionDescription(sessionKey) { method, params -> requestGateway(method, params) } != null
+      val session = fetchSessionDescription(sessionKey) { method, params -> requestGateway(method, params) }
+      parseSessionEntry(session, fallbackKey = sessionKey)?.takeIf { it.key == sessionKey }
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (_: Exception) {
-      false
+      null
     }
 
   private suspend fun fetchSessionDescription(

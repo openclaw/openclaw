@@ -7,6 +7,7 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageOrigin
 import ai.openclaw.app.chat.ChatPeer
+import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPersonMark
 import ai.openclaw.app.ui.design.ClawTextButton
@@ -31,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,19 +100,25 @@ internal fun rememberChatOriginNavigation(
   backEnabled: Boolean,
   onOpenAutomation: ((jobId: String) -> Unit)?,
 ): ChatOriginNavigation {
+  val selectionGeneration by viewModel.chatSelectionGeneration.collectAsState()
+  val connection by viewModel.gatewayConnectionDisplay.collectAsState()
+  val connected = connection.isConnected
   val sessions by viewModel.chatSessions.collectAsState()
   val jobs by viewModel.cronJobs.collectAsState()
   val agents by viewModel.gatewayAgents.collectAsState()
-  val scope = rememberCoroutineScope()
-  // Chats outside the loaded list need the Gateway's answer before they become a link.
-  val confirmed = remember(owner.gatewayStableId) { mutableStateMapOf<String, Boolean>() }
+  val scope = key(owner, selectionGeneration, connected) { rememberCoroutineScope() }
+  val confirmed = remember(owner, selectionGeneration, connected) { mutableStateMapOf<String, ChatSessionEntry?>() }
   var trail by remember(owner.gatewayStableId) { mutableStateOf(emptyList<Pair<String, ChatReturnPoint>>()) }
   var arriving by remember(owner.gatewayStableId) { mutableStateOf<ChatReturnPoint?>(null) }
-  val unlisted = origins.filter { !it.automation }.mapNotNull { it.sessionKey }.toSet() - sessions.map { it.key }.toSet()
-  LaunchedEffect(owner.gatewayStableId, unlisted) {
-    confirmed.keys.retainAll(unlisted)
-    unlisted.forEach { key -> if (key !in confirmed) confirmed[key] = viewModel.canReadChatSession(key) }
+  val sources = origins.filterNot { it.automation }.mapNotNull { it.sessionKey }.toSet() - owner.sessionKey
+  val unlisted = sources - sessions.map { it.key }.toSet()
+  LaunchedEffect(owner, selectionGeneration, connected, sources, unlisted) {
+    confirmed.keys.retainAll(sources)
+    if (connected) unlisted.forEach { key -> if (key !in confirmed) confirmed[key] = viewModel.describeChatOrigin(key) }
   }
+
+  fun source(key: String): ChatSessionEntry? = if (key in confirmed) confirmed[key] else sessions.firstOrNull { it.key == key }
+
   val needsJobs = onOpenAutomation != null && jobs.isEmpty() && origins.any { it.jobId != null }
   LaunchedEffect(owner.gatewayStableId, needsJobs) { if (needsJobs) viewModel.refreshCronJobs() }
   val back = trail.lastOrNull()?.takeIf { it.first == owner.sessionKey }?.second
@@ -128,12 +136,12 @@ internal fun rememberChatOriginNavigation(
     agentName = { id -> agents.firstOrNull { it.id == id }?.name?.takeIf(String::isNotBlank) ?: id ?: nativeString("OpenClaw") },
     chatTitle = chatTitle,
     automationName = { id -> jobs.firstOrNull { it.id == id }?.name },
-    sessionTitle = { key -> sessions.firstOrNull { it.key == key }?.let { sessionPresentationTitle(it) { "" } }?.takeIf(String::isNotBlank) },
+    sessionTitle = { key -> source(key)?.let { sessionPresentationTitle(it) { "" } }?.takeIf(String::isNotBlank) },
     readable = { origin ->
       when {
         origin.automation -> onOpenAutomation != null && jobs.any { it.id == origin.jobId }
         origin.sessionKey == null || origin.sessionKey == owner.sessionKey -> false
-        else -> sessions.any { it.key == origin.sessionKey } || confirmed[origin.sessionKey] == true
+        else -> connected && source(origin.sessionKey) != null
       }
     },
     onOpen = { origin, point ->
@@ -142,12 +150,12 @@ internal fun rememberChatOriginNavigation(
         origin.jobId?.let { onOpenAutomation?.invoke(it) }
       } else if (key != null) {
         scope.launch {
-          // Access can end after the row was drawn.
-          if (viewModel.canReadChatSession(key)) {
+          val session = viewModel.describeChatOrigin(key)
+          if (!viewModel.isCurrentChatSelection(owner, selectionGeneration) || !viewModel.gatewayConnectionDisplay.value.isConnected) return@launch
+          confirmed[key] = session
+          if (session != null) {
             trail = trail + (key to point)
-            viewModel.switchChatSession(key, origin.agentId)
-          } else {
-            confirmed[key] = false
+            viewModel.switchChatSession(key, session.ownerAgentId ?: origin.agentId)
           }
         }
       }

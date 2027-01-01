@@ -1854,7 +1854,7 @@ class MainViewModel internal constructor(
     }
   }
 
-  internal suspend fun canReadChatSession(sessionKey: String): Boolean = ensureRuntime().chat.canReadSession(sessionKey)
+  internal suspend fun describeChatOrigin(sessionKey: String): ChatSessionEntry? = ensureRuntime().chat.describeChatOrigin(sessionKey)
 
   suspend fun refreshChatSessionBranches(): Boolean = ensureRuntime().chat.refreshSessionBranches()
 

@@ -81,6 +81,29 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
+  fun returningFromASourceLoadsThePageContainingTheForwardedMessage() {
+    var messages by mutableStateOf((11..30).map { row(it) })
+    var point by mutableStateOf<ChatReturnPoint?>(ChatReturnPoint("session", "main", "entry-6", 0))
+    composeRule.setContent {
+      ClawDesignTheme {
+        val timeline = prepareChatHistory(messages, "session", "session").buildTimeline(0, emptyList(), null)
+        val reader =
+          rememberChatReaderScrollController(
+            "gateway|main|session",
+            timeline,
+            historyLoading = false,
+            historyPaging = ChatHistoryPaging(hasOlder = messages.size < 30),
+            arriving = point,
+            onArrived = { point = null },
+            onLoadOlderHistory = { messages = (1..30).map { row(it) } },
+          )
+        ReaderList(reader, Modifier.height(300.dp)) { messageRows(timeline) }
+      }
+    }
+    composeRule.onNodeWithText("Message 6").assertIsDisplayed()
+  }
+
+  @Test
   fun pausedViewportSurvivesOlderPageRemotePromptAndRecreation() {
     var messages by mutableStateOf((1..30).map { row(it) })
     lateinit var reader: ChatReaderScrollController

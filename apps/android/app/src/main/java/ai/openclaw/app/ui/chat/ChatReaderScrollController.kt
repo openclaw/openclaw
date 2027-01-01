@@ -260,9 +260,11 @@ internal fun rememberChatReaderScrollController(
       navigation.anchors.clearReading()
     }
   }
+  val cancelReturn by rememberUpdatedState(onArrived.takeIf { arriving != null })
   LaunchedEffect(navigation) {
     listState.interactionSource.interactions.collect { interaction ->
       if (interaction is DragInteraction.Start) {
+        cancelReturn?.invoke()
         navigation.pause()
         transcriptDrag = interaction
       } else if (interaction is DragInteraction.Cancel && interaction.start === transcriptDrag) {
@@ -346,13 +348,20 @@ internal fun rememberChatReaderScrollController(
     applyTransition(transition)
   }
 
-  // Coming back from a source chat returns to the row that opened it.
-  LaunchedEffect(sessionKey, timeline, historyLoading, arriving) {
+  LaunchedEffect(sessionKey, timeline, historyLoading, historyPaging, arriving) {
     val point = arriving ?: return@LaunchedEffect
-    if (timeline.items.isEmpty()) return@LaunchedEffect
-    val index = timeline.items.indexOfFirst { point.entryId != null && it.sourceEntryId == point.entryId }
-    if (index >= 0) navigation.launch(this) { listState.scrollToItem(index + currentItemIndexOffset, -point.offset) }.join()
-    if (index >= 0 || !historyLoading) onArrived()
+    val entry = point.entryId ?: return@LaunchedEffect onArrived()
+    val index = timeline.items.indexOfFirst { it.sourceEntryId == entry }
+    if (index >= 0) {
+      navigation.launch(this) { listState.scrollToItem(index + currentItemIndexOffset, -point.offset) }.join()
+    } else {
+      if (historyLoading || historyPaging.loading) return@LaunchedEffect
+      if (historyPaging.hasOlder && !historyPaging.failed) {
+        onLoadOlderHistory()
+        return@LaunchedEffect
+      }
+    }
+    onArrived()
   }
 
   LaunchedEffect(sessionKey) {
