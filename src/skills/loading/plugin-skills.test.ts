@@ -357,11 +357,6 @@ describe("resolvePluginSkillRoots", () => {
       skills: ["agents"],
     });
     register(plugin);
-    await fs.mkdir(path.join(f.p, ".claude-plugin"));
-    await fs.writeFile(
-      path.join(f.p, ".claude-plugin", "plugin.json"),
-      JSON.stringify({ name: "helper" }),
-    );
     await fs.mkdir(path.join(f.p, "commands"));
     await fs.writeFile(
       path.join(f.p, "commands", "reviewer.md"),
