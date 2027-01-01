@@ -395,7 +395,7 @@ export function createBackgroundCompactionHarness() {
       }
       if (fx.helpers > 0 && !body.includes(DELEGATE)) {
         const index = [1, 2].find((candidate) => body.includes(helperTask(candidate)));
-        if (index) {
+        if (index && toolSteps.length === 0) {
           helperReplies.set(index, () => write(response, helperResult(index), 1_000));
           return undefined;
         }
@@ -435,8 +435,12 @@ export function createBackgroundCompactionHarness() {
       await step?.before?.();
       if (step && !step.final) {
         write(response, "", step.size, undefined, {
-          name: "session_status",
-          input: { changesSince: answers.length },
+          ...(fx.helpers > 0
+            ? {
+                name: "read",
+                input: { path: path.resolve("package.json"), offset: answers.length, limit: 100 },
+              }
+            : { name: "session_status", input: { changesSince: answers.length } }),
           calls: step.calls,
         });
         return undefined;
