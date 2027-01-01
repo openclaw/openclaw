@@ -143,6 +143,7 @@ export async function handleAgentExecutionError(params: {
         runId: params.runId,
         sessionKey: turn.sessionKey,
         onTerminalEvent: run.internalEventExecution?.onTerminalEvent,
+        suppressErrorNotice: run.internalEventExecution?.suppressErrorNotice,
         startedAt: params.state.turnStartedAtMs,
         getLifecycleGeneration: () => params.state.lifecycleGeneration,
         resolveTerminationFields: (error) =>
