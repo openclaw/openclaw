@@ -20,9 +20,11 @@ import {
 } from "./chat-composer.test-support.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
+import { keepVolatileQueuedMessage, removeQueuedMessage } from "./chat-queue.ts";
 import { getChatComposerState as composer } from "./components/chat-composer-state.ts";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
 import { ComposerMicrophoneOwner } from "./composer-microphone-picker.ts";
+import { beginQueuedMessageEdit, cancelQueuedMessageEdit } from "./queued-message-edit.ts";
 import * as realtimeTalkInput from "./talk/input.ts";
 
 const discover = vi.fn();
@@ -473,6 +475,25 @@ it.each([
   expect(v.host.chatQueue.map((row) => row.sendState)).toEqual([head.sendState, sendState]);
 });
 
+it("offers Talk while another pane edits the first waiting follow-up", async () => {
+  const { props, mount } = scopedVoice();
+  const { state: editor } = createTestChatPane({ client: props.gatewayClient });
+  const row = keepVolatileQueuedMessage(editor, editor.sessionKey, {
+    id: "editing",
+    text: "Follow up",
+    createdAt: 1,
+    sendState: "waiting-idle",
+  });
+  onTestFinished(() => {
+    cancelQueuedMessageEdit(editor);
+    removeQueuedMessage(editor, row.id);
+  });
+  expect(beginQueuedMessageEdit(editor, row.id)).toBe("started");
+  const v = await mount({ queue: [row, { ...row, id: "next", createdAt: 2 }] });
+  await v.check(1, 2);
+  expect(editor.chatQueuedEdit?.id).toBe(row.id);
+});
+
 it("rechecks Talk with only paused follow-ups and leaves them paused", async () => {
   const row = { id: "first", text: "Next", createdAt: 1, sendState: "waiting-idle" } as const;
   const { host, mount } = scopedVoice();
@@ -611,7 +632,7 @@ it.each(["split", "realtime", "draft"])("renews aged Talk on idle return: %s", a
   v.hold();
   v.draw({ draft: "" });
   expect(v.request).toHaveBeenCalledTimes(2);
-  await v.check(0, 4);
+  await v.check(split ? 1 : 0, 4);
   await focusTwice();
   await focus();
   expect(v.methods()).toEqual(["talk.catalog", "talk.config", "talk.catalog", "talk.config"]);
@@ -628,20 +649,21 @@ it.each(["split", "realtime", "draft"])("renews aged Talk on idle return: %s", a
   await v.refocus(6);
 });
 
-it("keeps confirmed Talk when a deferred talk.config refresh fails", async () => {
+it("keeps confirmed Talk during and after a failed deferred talk.config refresh", async () => {
   const v = await scopedVoice().mount();
-  await vi.dynamicImportSettled();
+  await v.check(1, 2);
   v.draw({ draft: "Notes" });
   freeze(30_001);
   await focus();
   const ready = catalogClient(true, true).request;
-  v.request.mockImplementation(async (method) => {
-    if (method === "talk.config") {
-      throw new Error("Offline");
-    }
-    return ready(method);
-  });
+  v.request.mockImplementation((method) =>
+    method === "talk.config" ? v.read.promise : ready(method),
+  );
   v.draw({ draft: "" });
+  await v.check(1, 4, vi.dynamicImportSettled());
+  button(v.root, copy("realtimeTalkCapability")).click();
+  expect(v.props.onToggleRealtimeTalk).toHaveBeenCalledOnce();
+  v.read.reject(new Error("Offline"));
   await v.check(1, 4, vi.dynamicImportSettled());
 });
 

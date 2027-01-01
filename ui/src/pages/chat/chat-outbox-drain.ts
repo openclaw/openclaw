@@ -276,7 +276,7 @@ export function findAdvancingChatInput(host: ChatHost): ChatQueueItem | undefine
   return chatOutboxHead(host, host.chatQueue, (item) => {
     const { sendState: state = "waiting-idle", sessionKey = host.sessionKey, agentId } = item;
     const key = chatOutboxConversationKey(host, { sessionKey, agentId }, item);
-    if (state === "held" || state === "failed") {
+    if (state === "held" || state === "failed" || isQueuedMessageBeingEdited(host, item.id)) {
       blocked.add(key);
       return false;
     }

@@ -308,10 +308,10 @@ export class ComposerMicrophoneOwner extends EventTarget {
       this.realtimeStatus === "ready";
     const previousDictation = this.dictationStatus;
     const previousProviders = this.apiKeyProviders;
-    if (this.#refreshDue) {
+    if (this.#refreshDue && !preserveReady) {
       this.realtimeStatus = "unknown";
-      this.#refreshDue = false;
     }
+    this.#refreshDue = false;
     let cold = false;
     let share = false;
     readyVoice.delete(agentId);
@@ -392,7 +392,6 @@ export class ComposerMicrophoneOwner extends EventTarget {
         this.#failed = managed;
         this.setCatalogChecking(false);
         if (preserveReady && this.catalogRead !== null) {
-          this.realtimeStatus = "ready";
           this.dictationStatus = previousDictation;
           this.apiKeyProviders = previousProviders;
         }
