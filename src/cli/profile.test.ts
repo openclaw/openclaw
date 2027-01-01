@@ -1,11 +1,16 @@
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   formatCliCommand,
   formatRecoveryCommand,
   setRecoveryProfileReplay,
 } from "./command-format.js";
-import { applyCliProfileEnv, createRecoveryProfileReplay, parseCliProfileArgs } from "./profile.js";
+import {
+  applyCliProfileEnv,
+  createRecoveryProfileReplay,
+  getSelectedCliProfile,
+  parseCliProfileArgs,
+} from "./profile.js";
 
 function inheritedEnv(profile = "main", overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const stateDir = `/home/peter/.openclaw${profile === "default" ? "" : `-${profile}`}`;
@@ -92,6 +97,19 @@ describe("parseCliProfileArgs", () => {
 });
 
 describe("applyCliProfileEnv", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("remembers the profile selected for this process only", () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "exported");
+    vi.stubEnv("OPENCLAW_STATE_DIR", "/custom");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "/custom/openclaw.json");
+    const before = getSelectedCliProfile();
+    selectProfile({}, "other");
+    expect(getSelectedCliProfile()).toBe(before);
+    selectProfile(process.env);
+    expect(getSelectedCliProfile()).toBe("work");
+  });
+
   const workStateDir = path.join(path.resolve("/home/peter"), ".openclaw-work");
   it.each<[string, NodeJS.ProcessEnv, string, NodeJS.ProcessEnv]>([
     [
