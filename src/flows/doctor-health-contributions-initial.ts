@@ -562,11 +562,6 @@ export function resolveInitialDoctorHealthContributions(params: {
         await noteStateIntegrity(ctx.cfg, ctx.prompter, ctx.configPath, {
           stateDirExistedAtStart: ctx.stateDirExistedAtStart,
         });
-      },
-    }),
-    createDoctorHealthContribution("doctor:backup-history", "Backup history", {
-      updateWork: { kind: "standalone" },
-      async run(ctx) {
         await noteBackupDoctorHint(ctx.env ?? process.env, ctx.cfg);
         const { noteBackupScratchHealth } = await import("../commands/doctor-backup-scratch.js");
         await noteBackupScratchHealth(ctx.env ?? process.env, ctx.prompter.shouldRepair);

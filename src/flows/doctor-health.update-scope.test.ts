@@ -17,10 +17,6 @@ vi.mock("../agents/agent-scope.js", () => ({
 }));
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: obs.note }));
 vi.mock("../commands/backup-health.js", () => ({ noteBackupDoctorHint: () => {} }));
-// mock-isolation: observe folder checks without touching recorded backups.
-vi.mock("../commands/doctor-backup-scratch.js", () => ({
-  noteBackupScratchHealth: () => obs.record("backup-folders", undefined),
-}));
 vi.mock("../state/config-machine-state-write.js", () => ({ writeConfigMachineState: () => {} }));
 // mock-isolation: observe selection without accessing project repositories or leases.
 vi.mock("../commands/doctor-project-clone-shape.js", () => ({
@@ -87,7 +83,6 @@ it.each(["standalone", "post-core"])(
     const ids = new Set([
       "doctor:project-clone-shape",
       "doctor:db-bloat",
-      "doctor:backup-history",
       "doctor:codex-bwrap",
       "doctor:workspace-suggestions",
       "doctor:github-projects",
@@ -109,7 +104,6 @@ it.each(["standalone", "post-core"])(
         ? [
             "project-clones",
             "db-size-advice",
-            "backup-folders",
             "github-credential-advice",
             "bootstrap-size-advice",
             "workspace-suggestions",
