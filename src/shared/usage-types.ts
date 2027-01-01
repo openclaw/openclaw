@@ -132,6 +132,7 @@ export type UsageOverviewOptions = {
 export type SessionsUsageOverview = {
   creatorModelUsage?: UsageCreatorModel & {
     rows?: Array<{ key: string; tokens: number }>;
+    providers?: Array<{ provider: string; tokens: number }>;
     unavailable?: true;
   };
   total: number;

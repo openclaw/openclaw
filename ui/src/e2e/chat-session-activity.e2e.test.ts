@@ -271,6 +271,14 @@ suite.define(() => {
           expect(await buttons.count()).toBe(0);
         }
         await picture("deleted");
+        await gateway.setMethodResponse("sessions.get", {
+          ...second("consumed"),
+          sessionCreatedAt: 5_000,
+        });
+        await page.reload();
+        await cards.nth(3).waitFor();
+        await expect.poll(async () => (await labels())[3]).toMatch(/^Sent message/u);
+        await picture("sent-to-new-chat");
       },
     );
   });

@@ -117,7 +117,7 @@ function keptActor(facts: KeptFacts): SessionEntry["createdActor"] {
 
 type UsageOverviewSqlReport = {
   creatorScoped?: boolean;
-  creatorModelTokens?: Array<UsageOverviewSqlCreator & { tokens: number }>;
+  creatorModelTokens?: Array<UsageOverviewSqlCreator & { tokens: number; provider?: string }>;
   population: number;
   instances: number;
   pending: number;
@@ -976,14 +976,14 @@ UNION ALL SELECT ${columns({
   const modelGroup =
     pair && hasExactCreatorModelSelection(pair)
       ? sql`
-UNION ALL SELECT ${columns({ kind: "creator-model", k1: sql`a.creator_id`, num: sql`sum(m.total_tokens)` })}
+UNION ALL SELECT ${columns({ kind: "creator-model", k1: sql`a.creator_id`, k2: sql`m.provider`, num: sql`sum(m.total_tokens)` })}
   FROM pop JOIN rowattr a ON a.row_id = pop.row_id
   CROSS JOIN session_usage_models m ON m.source_id = pop.source_id
   WHERE pop.state < 2 AND ${reported(sql`m.quarter_time`)}
     ${pair.provider !== undefined ? sql`AND m.provider = ${pair.provider ?? ""}` : sql``}
     ${pair.model !== undefined ? sql`AND m.model = ${pair.model ?? ""}` : sql``}
     ${selectedDays ? sql`AND pop.row_id < ${keptStart} AND ${timedDay(sql`m.quarter_time`)} IN ${selectedDays}` : sql``}
-  GROUP BY a.creator_id`
+  GROUP BY a.creator_id, m.provider`
       : sql``;
   const attributionGroups = sql`${creatorTotals}${modelGroup}
 UNION ALL SELECT ${columns({
@@ -1398,7 +1398,10 @@ UNION ALL SELECT ${columns({
     ...(pair
       ? {
           creatorModelTokens: of("creator-model").map((row) =>
-            Object.assign({}, creatorOf(row), { tokens: Number(row.num) }),
+            Object.assign({}, creatorOf(row), {
+              provider: row.k2 ?? undefined,
+              tokens: Number(row.num),
+            }),
           ),
         }
       : {}),
