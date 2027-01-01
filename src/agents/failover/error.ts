@@ -58,6 +58,7 @@ export type FallbackAttemptRecord = {
   errorIsProviderDiagnostic?: true;
   timeout?: FailoverError["timeout"];
   cliTimeout?: CliTimeoutContext;
+  cliSessionBusy?: true;
   rateLimitProvider?: string;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;

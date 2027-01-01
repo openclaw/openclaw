@@ -106,6 +106,7 @@ export function resolveReplyFailoverFacts(
     rateLimitResetAt,
     specificProviderAccessFailure,
     requestedAttempt: route,
+    cliSessionBusy: described.cliSessionBusy,
     requestedAttemptObservation: route && {
       provider,
       model: route.model,

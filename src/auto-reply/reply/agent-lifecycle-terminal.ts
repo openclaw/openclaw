@@ -16,7 +16,7 @@ import {
 } from "../../agents/failover/error.js";
 import { isPlainRequestAbort } from "../../agents/failover/message-patterns.js";
 import { classifySpecificProviderAccessFailure } from "../../agents/failover/provider-access-failure.js";
-import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
+import { isCliSessionBusy, renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import {
   AgentHarnessModelRequestPolicyError,
   AgentHarnessRuntimeUpdateRequiredError,
@@ -232,7 +232,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
         renderFailoverCodeUserCopy(
           getFailoverErrorCode(terminalValue),
           isFailoverError(terminalValue) ? terminalValue.reason : undefined,
-          terminalValue,
+          isCliSessionBusy(terminalValue),
         ) ??
         (oauthFailure?.summary ? `⚠️ ${oauthFailure.summary}` : undefined) ??
         formatErrorMessage(terminalValue);

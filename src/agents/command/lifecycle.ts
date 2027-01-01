@@ -15,7 +15,7 @@ import { appendFailoverErrorDetail } from "../failover/assistant-request-failure
 import { isContextOverflowErrorFromTables } from "../failover/context-overflow-tables.js";
 import { getFailoverErrorCode } from "../failover/error.js";
 import { resolveReplyFailoverFacts } from "../failover/request-error-facts.js";
-import { renderFailoverCodeUserCopy } from "../failover/user-copy.js";
+import { isCliSessionBusy, renderFailoverCodeUserCopy } from "../failover/user-copy.js";
 import {
   AGENT_RUN_SUPERSEDED_STOP_REASON,
   resolveAgentRunAbortLifecycleFields,
@@ -35,7 +35,7 @@ const formatLifecycleError = (error: unknown): string => {
         renderFailoverCodeUserCopy(
           getFailoverErrorCode(error),
           isFailoverError(error) ? error.reason : undefined,
-          error,
+          isCliSessionBusy(error),
         ),
       );
 };

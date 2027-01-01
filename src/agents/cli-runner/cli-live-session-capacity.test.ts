@@ -244,6 +244,46 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
     }
   });
 
+  it.each([
+    { primaryBusy: true, fallbackBusy: true },
+    { primaryBusy: true, fallbackBusy: false },
+    { primaryBusy: false, fallbackBusy: true },
+  ])(
+    "keeps the requested CLI outcome after fallback (busy: $primaryBusy then $fallbackBusy)",
+    async ({ primaryBusy, fallbackBusy }) => {
+      const busyText =
+        "⚠️ All CLI sessions are busy. Try again after another conversation finishes.";
+      const tried: string[] = [];
+      const failure = await runWithModelFallback({
+        cfg: {},
+        provider: "claude-cli",
+        model: "claude-sonnet-4-6",
+        fallbacksOverride: ["claude-cli/claude-opus-4-6"],
+        manifestPlugins: [],
+        skipAuthProfileRuntime: true,
+        run: async (provider, model) => {
+          tried.push(model);
+          const busy = tried.length === 1 ? primaryBusy : fallbackBusy;
+          throw new FailoverError("Too many CLI live sessions are active.", {
+            provider,
+            model,
+            reason: "overloaded",
+            code: "cli_live_session_limit",
+            ...(busy && { userMessage: busyText }),
+          });
+        },
+      }).catch((error: unknown) => error);
+      expect(tried).toEqual(["claude-sonnet-4-6", "claude-opus-4-6"]);
+      const expected = primaryBusy ? busyText : LIVE_SESSION_LIMIT_COPY;
+      for (const controlUi of [true, false]) {
+        expect(await presentFailure(failure, controlUi)).toEqual({
+          message: expected,
+          notice: expected,
+        });
+      }
+    },
+  );
+
   it("limits a final CLI slot refusal to that attempt after an earlier provider failure", ({
     onTestFinished,
   }) => {

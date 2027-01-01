@@ -66,16 +66,20 @@ export const TLS_CERTIFICATE_ERROR_USER_TEXT =
   "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
 export const ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT =
   "This model can't use this chat's Daybreak setting. Turn Daybreak off for this chat, or choose another model.";
+export function isCliSessionBusy(error: unknown): boolean {
+  if (!isFailoverError(error) || error.code !== CLI_LIVE_SESSION_LIMIT_ERROR_CODE) {
+    return false;
+  }
+  const last = error.attempts?.at(-1);
+  return last ? last.cliSessionBusy === true : error.userMessage === CLI_LIVE_SESSION_BUSY_TEXT;
+}
+
 export function renderFailoverCodeUserCopy(
   code: unknown,
   reason?: FailoverReason,
-  error?: unknown,
+  cliSessionBusy = false,
 ) {
-  if (
-    code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE &&
-    isFailoverError(error) &&
-    error.userMessage === CLI_LIVE_SESSION_BUSY_TEXT
-  ) {
+  if (code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE && cliSessionBusy) {
     return CLI_LIVE_SESSION_BUSY_TEXT;
   }
   return code === "model_chat_unsupported"
@@ -555,7 +559,13 @@ export function renderRateLimitReplyCopy(
   }
   const code = requested ? requested.code : (params.code ?? attempts.at(-1)?.code);
   const codeCopy =
-    code === AUTH_PROFILE_COOLDOWN_ERROR_CODE ? undefined : renderFailoverCodeUserCopy(code);
+    code === AUTH_PROFILE_COOLDOWN_ERROR_CODE
+      ? undefined
+      : renderFailoverCodeUserCopy(
+          code,
+          params.reason,
+          (requested ?? attempts.at(-1))?.cliSessionBusy,
+        );
   if (codeCopy) {
     return codeCopy;
   }

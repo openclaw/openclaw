@@ -148,7 +148,7 @@ export function resolveReplyFailureSummary(params: {
           })
         : kind === "overloaded"
           ? (code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
-              renderFailoverCodeUserCopy(code, kind, params.error)) ||
+              renderFailoverCodeUserCopy(code, kind, facts.cliSessionBusy)) ||
             facts.requestFailureText ||
             renderRateLimitOrOverloadedCopy({ reason: kind, raw: params.message })
           : renderRateLimitReplyCopy({
@@ -366,7 +366,11 @@ export function buildExternalRunFailureReply(
     resolveReplyFailoverFacts(error ?? normalizedMessage, normalizedMessage);
   const failoverCodeCopy =
     options?.failureSummary?.kind !== "billing" && failoverFacts.rateLimitResetAt === undefined
-      ? renderFailoverCodeUserCopy(failoverFacts.code, failoverFacts.reason, error)
+      ? renderFailoverCodeUserCopy(
+          failoverFacts.code,
+          failoverFacts.reason,
+          failoverFacts.cliSessionBusy,
+        )
       : undefined;
   if (failoverCodeCopy) {
     return {
