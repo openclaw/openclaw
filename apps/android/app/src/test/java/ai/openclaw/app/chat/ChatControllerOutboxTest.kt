@@ -586,6 +586,47 @@ class ChatControllerOutboxTest {
     }
 
   @Test
+  fun offlineMessagesFollowTheConfirmedTurnAfterReceiptSupportChanges() =
+    outboxTest {
+      val key = "agent:main:main"
+
+      fun history(
+        leaf: String,
+        message: String,
+      ) {
+        gateway.sessionSettings["main" to key] = buildJsonObject { put("activeLeafEntryId", JsonPrimitive(leaf)) }
+        gateway.branchesJson = """[{"leafEntryId":"$leaf","headline":"Current","messageCount":1,"active":true}]"""
+        gateway.historyMessagesJson = message
+      }
+
+      gateway.online = true
+      gateway.inputCustody = true
+      gateway.echoDeliveredSendsInHistory = false
+      history("old-tip", "[]")
+      val chat = controller()
+      chat.load(key)
+      runCurrent()
+      chat.sendMessageAwaitAcceptance("first", "off", emptyList())
+      gateway.consumedRunId = gateway.sentIdempotencyKeys.single()
+      history("earlier-event", "[]")
+      chat.handleGatewayEvent("session.message", """{"sessionKey":"$key","agentId":"main","phase":"message"}""")
+      runCurrent()
+      assertTrue(outbox.rows().isEmpty())
+      gateway.online = false
+      chat.onDisconnected("Offline")
+      for (text in listOf("second", "third")) chat.sendMessageAwaitAcceptance(text, "off", emptyList())
+      val ids = outbox.rows().values.map { it.id }
+      assertEquals(2, ids.size)
+      gateway.inputCustody = false
+      gateway.online = true
+      history("reply", """[{"role":"user","content":"first","timestamp":1,"__openclaw":{"id":"earlier-event"}}]""")
+      chat.handleGatewayEvent("health", null)
+      runCurrent()
+      assertEquals(listOf("first", "second", "third"), gateway.sentMessages)
+      assertEquals(ids, gateway.sentIdempotencyKeys.drop(1))
+    }
+
+  @Test
   fun reconnectFlushWaitsForPendingSessionSettings() =
     outboxTest {
       val chat = controller()

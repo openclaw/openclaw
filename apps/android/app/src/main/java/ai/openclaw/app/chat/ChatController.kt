@@ -5635,6 +5635,13 @@ class ChatController internal constructor(
   ): ChatOutboxBranchState? {
     val tip = if (history.hasActiveLeafEntryId) history.activeLeafEntryId else history.messages.asReversed().firstNotNullOfOrNull { it.entryId }
     if (previousState.switchPendingSinceMs != null || (tip == null && history.messages.isNotEmpty())) return previousState
+    if (previousState.lastActiveLeafEntryId != null && previousState.hadPendingCommands && tip != null && tip in history.consumedInputEntries.values) {
+      val delivered =
+        commandOutbox.load(gatewayId).filter {
+          it.outboxScope() == branchScope && it.branchEpoch == previousState.epoch && history.consumedEntry(it) == tip
+        }
+      if (delivered.isNotEmpty()) confirmDeliveredOutboxAttempts(delivered.associate { it.id to it.attemptVersion })
+    }
     val firstRows =
       if (previousState.lastActiveLeafEntryId == null) {
         commandOutbox.load(gatewayId).filter { it.outboxScope() == branchScope && it.branchEpoch == previousState.epoch }
