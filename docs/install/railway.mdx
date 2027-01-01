@@ -22,10 +22,11 @@ password. Check the service variables if you do not know the value.
 The Basic Auth password and the Gateway credential are separate admin secrets.
 If the Control UI requests a Gateway credential, use the configured
 `OPENCLAW_GATEWAY_TOKEN`, or the Gateway password if you changed to password
-authentication. When the token variable is unset, the
+authentication. Older deployments may instead use `CLAWDBOT_GATEWAY_TOKEN`;
+check that variable if `OPENCLAW_GATEWAY_TOKEN` is unset. If neither is set, the
 [template](https://github.com/vignesh07/clawdbot-railway-template#how-it-works-high-level)
 may instead generate a token in `gateway.token` within `OPENCLAW_STATE_DIR`
-(default `~/.openclaw`). Access the running service using
+(or the legacy `CLAWDBOT_STATE_DIR`, default `~/.openclaw`). Access the running service using
 [Railway SSH](https://docs.railway.com/cli/ssh) to read that file privately.
 Do not share either credential or place it in public logs. See
 [signing in and pairing a browser](/web/control-ui#open-it).
@@ -57,7 +58,15 @@ replacement.
 
 Back up the state and workspace off the host and note the current image or build
 ref before updating. The original template builds OpenClaw into its image, so an
-in-container update alone can be lost at the next redeploy. For a source-built
+in-container update alone can be lost at the next redeploy. Before changing the
+build ref, check the target release's [Node requirements](/install/node) and
+verify that both the build and runtime stages use a compatible Node version.
+The original template uses Node 22 in both stages; changing the ref does not
+change those images. Update both stages or use a compatible template image, and
+verify the build and startup in isolation before stopping the existing Gateway.
+Do not attach its live state volume to two running Gateways.
+
+For a source-built
 service whose Dockerfile declares `OPENCLAW_GIT_REF`, set that build-time
 variable to the intended release in [Railway service variables](https://docs.railway.com/builds/dockerfiles#using-variables-at-build-time),
 then rebuild and deploy. For an image-based service, use a compatible updated

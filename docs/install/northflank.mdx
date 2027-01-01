@@ -34,7 +34,15 @@ Use the dashboard or the service shell to [configure a channel](/channels).
 
 Back up the state and workspace off the host and note the current image or build
 ref before updating. The original template builds OpenClaw into its image, so an
-in-container update alone can be lost at the next redeploy. For a source-built
+in-container update alone can be lost at the next redeploy. Before changing the
+build ref, check the target release's [Node requirements](/install/node) and
+verify that both the build and runtime stages use a compatible Node version.
+The original template uses Node 22 in both stages; changing the ref does not
+change those images. Update both stages or use a compatible template image, and
+verify the build and startup in isolation before stopping the existing Gateway.
+Do not attach its live state volume to two running Gateways.
+
+For a source-built
 service whose Dockerfile declares `OPENCLAW_GIT_REF`, set that
 [build argument](https://northflank.com/docs/v1/application/build/inject-build-arguments)
 to the intended release, then rebuild and deploy. For an image-based service,

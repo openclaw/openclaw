@@ -11,9 +11,12 @@ Run OpenClaw in Docker on a Hostinger VPS you administer yourself.
 <a id="option-a%3A-1-click-openclaw" />
 <a id="option-a-1-click-openclaw" />
 <a id="purchase-and-launch" />
+<a id="select-a-messaging-channel" />
+<a id="complete-installation" />
 
 If Hostinger manages the app for you, open it under **Managed apps** or
-**AI agents** in your Hostinger dashboard instead. The steps below are for a VPS.
+**AI agents** in your Hostinger dashboard instead. Existing installations may
+show the dashboard under **OpenClaw Overview** in hPanel. The steps below are for a VPS.
 
 <a id="purchase-a-vps" />
 
@@ -81,9 +84,6 @@ tunnel reaches the right Gateway.
    Then disable public access to the dashboard route.
 4. Recheck the dashboard through the tunnel. From outside the VPS, confirm that
    neither the public IP and mapped port nor the public HTTPS hostname opens it.
-
-<a id="complete-installation" />
-<a id="select-a-messaging-channel" />
 
 ## Verify your setup
 
