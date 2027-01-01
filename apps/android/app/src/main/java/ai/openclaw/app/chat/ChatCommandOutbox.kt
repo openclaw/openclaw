@@ -29,6 +29,7 @@ internal const val OUTBOX_EXPIRED_ERROR = "expired"
 
 /** Delivery is ambiguous after dispatch without an acknowledgement; retry needs explicit intent. */
 internal const val OUTBOX_DELIVERY_UNCONFIRMED_ERROR = "delivery unconfirmed; retry manually"
+internal const val OUTBOX_MAX_AUTOMATIC_RESENDS = 5
 internal const val OUTBOX_TOO_LARGE_ERROR = "too large to send; delete it and send a smaller file"
 
 /** Legacy persisted reason for commands parked by earlier app versions. */
@@ -136,8 +137,11 @@ data class ChatOutboxItem(
   val parkedWasAccepted: Boolean = false,
   /** Preserves ambiguous transport evidence across later branch parking. */
   val hadUnacknowledgedSend: Boolean = false,
+  val mentions: List<ChatHumanMention> = emptyList(),
+  val sentSessionId: String? = null,
 ) {
   internal val canRetry: Boolean get() = status.canRetry(lastError)
+  internal val canResend: Boolean get() = sentSessionId != null && retryCount < OUTBOX_MAX_AUTOMATIC_RESENDS
 }
 
 // Gateway webchat normalizes the first line of /name, accepting whitespace or a colon before
@@ -259,6 +263,7 @@ interface ChatCommandOutbox {
     gatedEpoch: Long? = null,
     ownerAgentId: String,
     idempotencyKey: String? = null,
+    mentions: List<ChatHumanMention> = emptyList(),
   ): ChatOutboxEnqueueResult
 
   /** Re-assembles the attachment bytes for one command, in stable position order. */
@@ -288,6 +293,7 @@ interface ChatCommandOutbox {
     retryCount: Int,
     lastError: String?,
     dispatchEpoch: Long? = null,
+    sentSessionId: String? = null,
   ): Int
 
   /**
@@ -664,6 +670,8 @@ class RoomChatCommandOutbox internal constructor(
     val branchEpoch: Int,
     val parkedWasAccepted: Boolean,
     val hadUnacknowledgedSend: Boolean,
+    val mentions: List<ChatHumanMention> = emptyList(),
+    val sentSessionId: String? = null,
   )
 
   override suspend fun load(gatewayId: String): List<ChatOutboxItem> {
@@ -683,6 +691,7 @@ class RoomChatCommandOutbox internal constructor(
           attachments = attachmentsByCommand[row.id].orEmpty(),
           deliveryState = delivery,
           scopeBranchEpoch = checkNotNull(branch).epoch,
+          sentSessionId = delivery.sentSessionId,
         )
       }
     }
@@ -704,6 +713,7 @@ class RoomChatCommandOutbox internal constructor(
     gatedEpoch: Long?,
     ownerAgentId: String,
     idempotencyKey: String?,
+    mentions: List<ChatHumanMention>,
   ): ChatOutboxEnqueueResult {
     val database = openDatabase()
     val gateway = scopedGatewayId(gatewayId) ?: return ChatOutboxEnqueueResult.Unavailable
@@ -765,7 +775,7 @@ class RoomChatCommandOutbox internal constructor(
       val scope = ChatOutboxScope(sessionKey = key, ownerAgentId = owner)
       ensureBranchScopeLocked(gateway, scope)
       val branchEpoch = checkNotNull(readBranchStateLocked(gateway, scope)).epoch
-      val delivery = DeliveryState(1, branchEpoch, parkedWasAccepted = false, hadUnacknowledgedSend = false)
+      val delivery = DeliveryState(1, branchEpoch, parkedWasAccepted = false, hadUnacknowledgedSend = false, mentions = mentions)
       insertDeliveryStateLocked(entity.id, delivery)
       val storedAttachments =
         attachments.mapIndexed { position, payload ->
@@ -860,6 +870,7 @@ class RoomChatCommandOutbox internal constructor(
     retryCount: Int,
     lastError: String?,
     dispatchEpoch: Long?,
+    sentSessionId: String?,
   ): Int {
     val database = openDatabase()
     return database.withOutboxTransaction {
@@ -873,12 +884,19 @@ class RoomChatCommandOutbox internal constructor(
       if (branch.switchPendingSinceMs != null || branch.needsReconciliation || delivery.branchEpoch != branch.epoch) {
         return@withOutboxTransaction 0
       }
-      dao.claimQueuedForSending(
-        id = id,
-        retryCount = retryCount,
-        lastError = lastError,
-        gatedEpoch = row.gatedEpoch?.let { dispatchEpoch ?: it },
-      )
+      val isResend = retryCount == row.retryCount + 1 && sentSessionId != null && sentSessionId == delivery.sentSessionId
+      if (isResend && row.status == ChatOutboxStatus.Accepted.dbValue) {
+        dao.updateStatus(id, ChatOutboxStatus.Queued.dbValue, retryCount, null)
+      }
+      val claimed =
+        dao.claimQueuedForSending(
+          id = id,
+          retryCount = retryCount,
+          lastError = lastError,
+          gatedEpoch = row.gatedEpoch?.let { dispatchEpoch ?: it },
+        )
+      if (claimed > 0) writeSentSessionLocked(id, sentSessionId)
+      claimed
     }
   }
 
@@ -970,6 +988,7 @@ class RoomChatCommandOutbox internal constructor(
             branchEpoch = branchEpoch,
             parkedWasAccepted = false,
             hadUnacknowledgedSend = false,
+            mentions = delivery.mentions,
           ),
       )
       1
@@ -978,16 +997,16 @@ class RoomChatCommandOutbox internal constructor(
 
   override suspend fun delete(id: String) {
     val database = openDatabase()
-    database.withWriteTransaction {
+    database.withOutboxTransaction {
       deleteCommandRowLocked(id, database.outboxDao())
     }
   }
 
   override suspend fun deleteIfQueued(id: String): Boolean {
     val database = openDatabase()
-    return database.withWriteTransaction {
+    return database.withOutboxTransaction {
       val dao = database.outboxDao()
-      if (dao.status(id) != ChatOutboxStatus.Queued.dbValue) return@withWriteTransaction false
+      if (dao.status(id) != ChatOutboxStatus.Queued.dbValue) return@withOutboxTransaction false
       val deleted = deleteCommandRowLocked(id, dao) > 0
       if (deleted) dao.deleteAdmissionReceipt(id)
       deleted
@@ -1224,6 +1243,15 @@ class RoomChatCommandOutbox internal constructor(
         statement.bindText(1, ChatOutboxStatus.Sending.dbValue)
         statement.step()
       }
+      usePrepared(
+        "UPDATE outbox_commands SET status = ?, lastError = NULL WHERE status = ? AND retryCount < ? AND id IN " +
+          "(SELECT commandId FROM outbox_sent_sessions)",
+      ) { statement ->
+        statement.bindText(1, ChatOutboxStatus.Accepted.dbValue)
+        statement.bindText(2, ChatOutboxStatus.Sending.dbValue)
+        statement.bindInt(3, OUTBOX_MAX_AUTOMATIC_RESENDS)
+        statement.step()
+      }
       database.outboxDao().failAllSending(OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
     }
   }
@@ -1236,7 +1264,7 @@ class RoomChatCommandOutbox internal constructor(
     val gateway = scopedGatewayId(gatewayId) ?: return
     val dao = database.outboxDao()
     val cutoff = nowMs - OUTBOX_EXPIRY_MS
-    database.withWriteTransaction {
+    database.withOutboxTransaction {
       // Accepted rows need manual review when history never confirms them.
       for ((status, error) in listOf(
         ChatOutboxStatus.Queued to OUTBOX_EXPIRED_ERROR,
@@ -1253,7 +1281,7 @@ class RoomChatCommandOutbox internal constructor(
   }
 
   // Attachment chunk and metadata rows must die with their command row in the same
-  // transaction; callers wrap this in database.withWriteTransaction.
+  // transaction; callers wrap this in withOutboxTransaction.
   private suspend fun PooledConnection.deleteCommandRowLocked(
     id: String,
     dao: ChatOutboxDao,
@@ -1280,6 +1308,10 @@ class RoomChatCommandOutbox internal constructor(
         "commandId TEXT NOT NULL PRIMARY KEY, attemptVersion INTEGER NOT NULL DEFAULT 1, " +
         "branchEpoch INTEGER NOT NULL DEFAULT 0, parkedWasAccepted INTEGER NOT NULL DEFAULT 0, " +
         "hadUnacknowledgedSend INTEGER NOT NULL DEFAULT 0)",
+    )
+    executeSQL("CREATE TABLE IF NOT EXISTS outbox_mentions (commandId TEXT NOT NULL PRIMARY KEY, mentions TEXT NOT NULL)")
+    executeSQL(
+      "CREATE TABLE IF NOT EXISTS outbox_sent_sessions (commandId TEXT NOT NULL PRIMARY KEY, sessionId TEXT NOT NULL)",
     )
   }
 
@@ -1362,12 +1394,21 @@ class RoomChatCommandOutbox internal constructor(
       statement.bindBoolean(5, state.hadUnacknowledgedSend)
       statement.step()
     }
+    if (state.mentions.isEmpty()) return
+    usePrepared("INSERT OR REPLACE INTO outbox_mentions(commandId, mentions) VALUES (?, ?)") { statement ->
+      statement.bindText(1, commandId)
+      statement.bindText(2, encodeChatHumanMentions(state.mentions))
+      statement.step()
+    }
   }
 
   private suspend fun PooledConnection.readDeliveryStateLocked(commandId: String): DeliveryState? =
     usePrepared(
-      "SELECT attemptVersion, branchEpoch, parkedWasAccepted, hadUnacknowledgedSend " +
-        "FROM outbox_delivery_state WHERE commandId = ?",
+      "SELECT state.attemptVersion, state.branchEpoch, state.parkedWasAccepted, state.hadUnacknowledgedSend, mentions.mentions, sent.sessionId " +
+        "FROM outbox_delivery_state state " +
+        "LEFT JOIN outbox_mentions mentions ON mentions.commandId = state.commandId " +
+        "LEFT JOIN outbox_sent_sessions sent ON sent.commandId = state.commandId " +
+        "WHERE state.commandId = ?",
     ) { statement ->
       statement.bindText(1, commandId)
       if (!statement.step()) return@usePrepared null
@@ -1376,13 +1417,33 @@ class RoomChatCommandOutbox internal constructor(
         branchEpoch = statement.getInt(1),
         parkedWasAccepted = statement.getBoolean(2),
         hadUnacknowledgedSend = statement.getBoolean(3),
+        mentions = if (statement.isNull(4)) emptyList() else decodeChatHumanMentions(statement.getText(4)),
+        sentSessionId = if (statement.isNull(5)) null else statement.getText(5),
       )
     }
 
-  private suspend fun PooledConnection.deleteDeliveryStateLocked(commandId: String) {
-    usePrepared("DELETE FROM outbox_delivery_state WHERE commandId = ?") { statement ->
+  private suspend fun PooledConnection.writeSentSessionLocked(
+    commandId: String,
+    sessionId: String?,
+  ) {
+    usePrepared("DELETE FROM outbox_sent_sessions WHERE commandId = ?") { statement ->
       statement.bindText(1, commandId)
       statement.step()
+    }
+    if (sessionId == null) return
+    usePrepared("INSERT INTO outbox_sent_sessions(commandId, sessionId) VALUES (?, ?)") { statement ->
+      statement.bindText(1, commandId)
+      statement.bindText(2, sessionId)
+      statement.step()
+    }
+  }
+
+  private suspend fun PooledConnection.deleteDeliveryStateLocked(commandId: String) {
+    for (table in listOf("outbox_delivery_state", "outbox_mentions", "outbox_sent_sessions")) {
+      usePrepared("DELETE FROM $table WHERE commandId = ?") { statement ->
+        statement.bindText(1, commandId)
+        statement.step()
+      }
     }
   }
 
@@ -1590,6 +1651,7 @@ private fun OutboxCommandEntity.toItem(
   attachments: List<OutboxAttachmentEntity>,
   deliveryState: RoomChatCommandOutbox.DeliveryState,
   scopeBranchEpoch: Int,
+  sentSessionId: String? = null,
 ): ChatOutboxItem =
   ChatOutboxItem(
     id = id,
@@ -1608,6 +1670,8 @@ private fun OutboxCommandEntity.toItem(
     scopeBranchEpoch = scopeBranchEpoch,
     parkedWasAccepted = deliveryState.parkedWasAccepted,
     hadUnacknowledgedSend = deliveryState.hadUnacknowledgedSend,
+    mentions = deliveryState.mentions,
+    sentSessionId = sentSessionId,
   )
 
 private fun OutboxAttachmentEntity.toAttachment(): ChatOutboxAttachment =

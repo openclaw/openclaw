@@ -220,7 +220,12 @@ export function resolveDeliveryState(params: {
   deliveryAttempted?: boolean;
   error?: string;
   deliverySuppressionReason?: CronResolvedDeliveryState["deliverySuppressionReason"];
+  deliveryNotStarted?: boolean;
 }): CronResolvedDeliveryState {
+  const failedBeforeSend =
+    params.runStatus === "error" &&
+    params.deliveryNotStarted === true &&
+    (params.job.payload.kind === "agentTurn" || params.job.payload.kind === "systemEvent");
   const noFailureNotification = { status: "not-requested" as const };
   const verifiedDelivery =
     params.delivered === true &&
@@ -256,7 +261,7 @@ export function resolveDeliveryState(params: {
     };
   }
   if (params.runStatus === "error") {
-    if (params.delivered !== undefined) {
+    if (params.delivered !== undefined || failedBeforeSend) {
       return {
         delivered: false,
         status: "not-delivered",

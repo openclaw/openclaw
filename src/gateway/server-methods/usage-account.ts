@@ -98,7 +98,18 @@ export const accountUsageHandler: GatewayRequestHandler = async (options) => {
     const { displayName, windows, summary, plan, billing, costHistory } = snapshot;
     respond(true, {
       updatedAt,
-      providers: [{ provider, displayName, windows, summary, plan, billing, costHistory }],
+      providers: [
+        {
+          provider,
+          displayName,
+          windows,
+          summary,
+          plan,
+          billing,
+          costHistory,
+          updatedAt: snapshot.updatedAt,
+        },
+      ],
     });
   } catch (error) {
     if (error instanceof SessionMutationAuthorizationChangedError) {

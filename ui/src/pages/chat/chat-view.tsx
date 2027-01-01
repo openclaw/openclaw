@@ -53,6 +53,7 @@ import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { ChatComposer } from "./components/chat-composer.tsx";
 import { ChatConversationHistoryError } from "./components/chat-conversation-history-error.tsx";
 import { ChatConversationMobile } from "./components/chat-conversation-presentation.ts";
+import { handoffRetiringChatHistoryAction } from "./components/chat-history-focus.ts";
 import { isImageLightboxEvent, openInlineChatImage } from "./components/chat-image-lightbox.ts";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import { hasChatPullRequests } from "./components/chat-pull-requests.ts";
@@ -219,6 +220,7 @@ function ChatComposerView(input: ChatViewInput) {
       progressCard={showProgress() ? input.props.progressCard : null}
       progressCardInitialLoading={showProgress() && input.props.progressCardInitialLoading}
       displayQueue={input.frame.displayQueue}
+      hiddenPausedCount={input.frame.hiddenPausedCount}
       onSteerNow={input.frame.onSteerNow}
       footerContent={
         <ChatFooterContent
@@ -448,55 +450,54 @@ function ChatContent(input: {
   };
   const retryControl = connectedElementRef<HTMLButtonElement>();
   const conversationFrame = connectedElementRef<HTMLDivElement>();
-  const retryHistory = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+  const readRetryFocusTarget = () => {
+    const transcript = getTranscriptElement();
+    return retryControl.read() ?? (transcript?.role === "log" ? transcript : null);
+  };
+  const retiredRetryTarget = (sessionKey: string) => {
     const state = input.props.historyState;
-    if (!state || getChatHistoryLoadState(state).phase !== "failed") {
-      return;
-    }
-    const action = event.currentTarget;
-    const document = action.ownerDocument;
-    const wasFocused = document.activeElement === action;
-    const sessionKey = input.props.sessionKey;
-    const cold = frame().transcriptEmpty;
-    const read = input.props.onRefresh();
-    if (!read || !wasFocused) {
-      return;
-    }
-    const view = document.defaultView;
     const isCurrent = () => presented() && input.props.sessionKey === sessionKey;
-    const focusConversation = () => {
-      const transcript = getTranscriptElement();
-      const target = retryControl.read() ?? (transcript?.role === "log" ? transcript : null);
-      target?.focus({ preventScroll: true });
-    };
-    let interim: HTMLDivElement | null = null;
-    let settled = false;
+    if (!state || !isCurrent()) {
+      return null;
+    }
+    const load = getChatHistoryLoadState(state);
+    const target =
+      load.phase !== "in-flight" || !frame().transcriptEmpty ? readRetryFocusTarget() : null;
+    const interim = conversationFrame.read();
+    if (target || !interim) {
+      return target;
+    }
+    interim.setAttribute("tabindex", "-1");
     const finishHandoff = () => {
-      if (settled && interim && document.activeElement === interim && isCurrent()) {
-        focusConversation();
-      }
-    };
-    view?.requestAnimationFrame(() => {
-      if (action.isConnected || document.activeElement !== document.body || !isCurrent()) {
+      if (interim.ownerDocument.activeElement !== interim || !isCurrent()) {
         return;
       }
-      if (!cold || settled) {
-        focusConversation();
+      const current = getChatHistoryLoadState(state);
+      if (current.phase === "in-flight") {
+        const next = () => requestAnimationFrame(finishHandoff);
+        void current.promise.then(next, next);
+      } else {
+        readRetryFocusTarget()?.focus({ preventScroll: true });
       }
-      if (document.activeElement === document.body) {
-        interim = conversationFrame.read();
-        interim?.setAttribute("tabindex", "-1");
-        interim?.focus({ preventScroll: true });
-        if (interim && document.activeElement === interim) {
-          handoffRetryFocus = finishHandoff;
-        }
-      }
-    });
-    const settle = () => {
-      settled = true;
-      view?.requestAnimationFrame(finishHandoff);
     };
-    void read.then(settle, settle);
+    handoffRetryFocus = finishHandoff;
+    queueMicrotask(finishHandoff);
+    return interim;
+  };
+  const bindRetry = (button: HTMLButtonElement) => {
+    const sessionKey = input.props.sessionKey;
+    const release = retryControl.bind(button);
+    const handoff = handoffRetiringChatHistoryAction(button, () => retiredRetryTarget(sessionKey));
+    return () => {
+      handoff();
+      release();
+    };
+  };
+  const retryHistory = () => {
+    const state = input.props.historyState;
+    if (state && getChatHistoryLoadState(state).phase === "failed") {
+      void input.props.onRefresh();
+    }
   };
   const forwardWheel = (event: WheelEvent) =>
     forwardChatWheelToTranscript(event, input.props.transcript.scrollElement);
@@ -512,7 +513,7 @@ function ChatContent(input: {
           <button
             class="btn btn--sm"
             type="button"
-            ref={[elementRef(retryControl.bind)]}
+            ref={[elementRef(bindRetry)]}
             onClick={retryHistory}
           >
             {t("common.retry")}
@@ -522,7 +523,7 @@ function ChatContent(input: {
         <ChatConversationHistoryError
           message={historyMessage()}
           onRetry={retryHistory}
-          bindRetry={retryControl.bind}
+          bindRetry={bindRetry}
         />
       )}
     </div>

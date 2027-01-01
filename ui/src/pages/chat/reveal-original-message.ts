@@ -56,18 +56,38 @@ export async function revealOriginalMessage(
   state: ChatPageHost,
   messageId: string,
   route: URL | undefined,
-  ownsNavigation: () => boolean,
+  ownsNavigation: (destination?: URL) => boolean,
   loadOlder: () => Promise<boolean>,
 ) {
-  const current = () =>
-    ownsNavigation() &&
-    (!route ||
-      (pane.active &&
-        pane.presented &&
-        pane.routeMessageId === messageId &&
-        window.location.href === route.href));
+  const transcript = route?.searchParams.get("transcript");
+  const current = () => {
+    if (!route) {
+      return ownsNavigation();
+    }
+    if (!pane.active || !pane.presented || pane.routeMessageId !== messageId) {
+      return false;
+    }
+    if (route.href === window.location.href) {
+      return ownsNavigation();
+    }
+    const next = new URL(window.location.href);
+    if (
+      next.hash !== route.hash ||
+      next.searchParams.get("message") !== messageId ||
+      next.searchParams.get("transcript") !== transcript ||
+      !ownsNavigation(next)
+    ) {
+      return false;
+    }
+    route.href = next.href;
+    return true;
+  };
   const currentPassage = () => {
-    if (route && window.location.hash.startsWith("#hit=")) {
+    if (
+      route &&
+      (window.location.hash.startsWith("#hit=") ||
+        (route.hash.startsWith("#hit=") && !window.location.hash))
+    ) {
       route.hash = window.location.hash;
     }
     return current();
@@ -75,7 +95,6 @@ export async function revealOriginalMessage(
   if (!currentPassage() || (route && route.searchParams.get("message") !== messageId)) {
     return;
   }
-  const transcript = route?.searchParams.get("transcript");
   const currentTranscript = !transcript || transcript === state.currentSessionId;
   let waitingForHistoryRetry = false;
   try {
@@ -98,9 +117,7 @@ export async function revealOriginalMessage(
           return;
         }
         waitingForHistoryRetry = Boolean(transcript && pane.history.olderError?.retryMessage);
-        if (waitingForHistoryRetry) {
-          pane.revealHistoryRetry();
-        } else if (route && !state.lastError) {
+        if (!waitingForHistoryRetry && route && !state.lastError) {
           state.lastError = t("chat.messages.originalUnavailable");
         }
         return;

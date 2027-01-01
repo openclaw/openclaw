@@ -215,7 +215,10 @@ export function describeEndedTaskCommands(
           heading,
           ...rows
             .slice(0, MAX_ENDED_TASK_COMMANDS)
-            .map((session) => `- ${formatProcessListLabel(session.command)} (${detail(session)})`),
+            .map(
+              (session) =>
+                `- ${formatProcessListLabel(session.command, session)} (${detail(session)})`,
+            ),
           ...(rows.length > MAX_ENDED_TASK_COMMANDS
             ? [`- ${rows.length - MAX_ENDED_TASK_COMMANDS} more not shown`]
             : []),

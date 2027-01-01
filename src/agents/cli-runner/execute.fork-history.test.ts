@@ -102,6 +102,10 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
   const native = {
     sessionId: "native-parent",
     resumeCheckpointId: trailingThinking ? "held-thinking" : "completed-checkpoint",
+    transcriptCursor:
+      checkpoint === "compaction summary"
+        ? { localSessionId: "parent", entryId: null, runId: "completed-parent" }
+        : undefined,
   };
   const parent = {
     agentId: "main",
@@ -279,7 +283,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
   const target = { ...parent, sessionKey, sessionId: fork.transcript.sessionId };
   await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
   await appendUser("parent only after fork");
-  const binding = forkCliSessionBindings(parentEntry, () => true)?.["claude-cli"];
+  const binding = forkCliSessionBindings(parentEntry, () => true, target.sessionId)?.["claude-cli"];
   assert(binding?.forkNextResume);
   context.params = {
     ...context.params,
