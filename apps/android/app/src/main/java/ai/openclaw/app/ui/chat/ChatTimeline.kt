@@ -4,6 +4,7 @@ import ai.openclaw.app.chat.ChatConnectorSignInRequest
 import ai.openclaw.app.chat.ChatDeliveryMirror
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatMessageOrigin
 import ai.openclaw.app.chat.ChatNodePermission
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
@@ -66,6 +67,15 @@ internal sealed class ChatTimelineItem {
     /** The run is still inside this stretch, so its line replaces the working indicator. */
     val live: Boolean = false,
   ) : ChatTimelineItem()
+
+  /** Messages that arrived in a row from the same chat, oldest first. */
+  data class IncomingMessages(
+    val origin: ChatMessageOrigin,
+    val messages: List<Message>,
+  ) : ChatTimelineItem() {
+    /** The first message keeps its row, so a second one never moves the line being read. */
+    val key: String get() = chatTimelineItemKey(messages.first())
+  }
 
   data class QuestionPrompt(
     val prompt: ChatQuestionPrompt,
@@ -253,7 +263,7 @@ internal fun PreparedChatHistory.buildTimeline(
     }
   // A queued message already answers the refusal, so it retires the notice before the Gateway accepts it.
   val permissionNotice = nodePermission?.takeIf { outboxItems.isEmpty() }?.let(ChatTimelineItem::NodePermission)
-  val items = listOfNotNull(permissionNotice) + projectToolActivity(sourceItems, pendingToolCalls).withLiveActivity().withCatalogLimits()
+  val items = listOfNotNull(permissionNotice) + projectToolActivity(sourceItems, pendingToolCalls).withLiveActivity().withIncomingGroups().withCatalogLimits()
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
   val latestContentIndex = 0.takeIf { items.isNotEmpty() }
   // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable
@@ -294,6 +304,32 @@ private fun List<ChatTimelineItem>.withLiveActivity(): List<ChatTimelineItem> {
       else -> item
     }
   }
+}
+
+/** Only the source session joins messages: two chats can share one title. */
+private fun List<ChatTimelineItem>.withIncomingGroups(): List<ChatTimelineItem> {
+  fun source(item: ChatTimelineItem?) =
+    (item as? ChatTimelineItem.Message)
+      ?.message
+      ?.origin
+      ?.takeIf { !it.automation }
+      ?.sessionKey
+  if (indices.none { source(this[it]) != null && source(getOrNull(it + 1)) == source(this[it]) }) return this
+  val result = mutableListOf<ChatTimelineItem>()
+  var index = 0
+  while (index < size) {
+    val key = source(this[index])
+    var end = index + 1
+    while (key != null && end < size && source(this[end]) == key) end++
+    if (end - index > 1) {
+      val messages = subList(index, end).asReversed().map { it as ChatTimelineItem.Message }
+      result += ChatTimelineItem.IncomingMessages(checkNotNull(messages.first().message.origin), messages)
+    } else {
+      result += this[index]
+    }
+    index = end
+  }
+  return result
 }
 
 private fun List<ChatTimelineItem>.withCatalogLimits(): List<ChatTimelineItem> =
@@ -550,6 +586,7 @@ private fun latestContentVersion(
 internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
   when (item) {
     is ChatTimelineItem.Message -> "message:${item.message.id}"
+    is ChatTimelineItem.IncomingMessages -> item.key
     is ChatTimelineItem.OutboxCommand -> "outbox:${item.item.id}"
     is ChatTimelineItem.RecoveryOutboxCommand -> "outbox-recovery:${item.item.id}"
     is ChatTimelineItem.OutboxRecoveryHeader -> "outbox-recovery-header"

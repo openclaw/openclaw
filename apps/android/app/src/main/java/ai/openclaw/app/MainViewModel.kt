@@ -1967,6 +1967,8 @@ class MainViewModel internal constructor(
     }
   }
 
+  internal suspend fun describeChatOrigin(sessionKey: String): ChatSessionEntry? = ensureRuntime().chat.describeChatOrigin(sessionKey)
+
   suspend fun refreshChatSessionBranches(): Boolean = ensureRuntime().chat.refreshSessionBranches()
 
   suspend fun switchChatSessionBranch(leafEntryId: String): Boolean = ensureRuntime().switchChatSessionBranch(leafEntryId)

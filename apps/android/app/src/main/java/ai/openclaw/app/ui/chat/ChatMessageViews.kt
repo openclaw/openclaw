@@ -64,6 +64,7 @@ internal fun ChatBubbleContainer(
   user: Boolean,
   speaker: String,
   separateContent: Boolean = false,
+  peer: Boolean = false,
   messageActions: @Composable (Modifier, @Composable () -> Unit) -> Unit = { modifier, body ->
     Box(modifier = modifier) { body() }
   },
@@ -72,7 +73,7 @@ internal fun ChatBubbleContainer(
 ) {
   Row(
     modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = if (user) Arrangement.End else Arrangement.Start,
+    horizontalArrangement = if (user && !peer) Arrangement.End else Arrangement.Start,
   ) {
     // Measure the action host around actual content, never the empty row gutter.
     // Text keeps its own width budget; media can use a wider wrapping envelope.
@@ -81,13 +82,13 @@ internal fun ChatBubbleContainer(
         .semantics(mergeDescendants = true) { contentDescription = speaker },
     ) {
       if (separateContent) {
-        val alignment = if (user) Alignment.End else Alignment.Start
+        val alignment = if (user && !peer) Alignment.End else Alignment.Start
         Column(horizontalAlignment = alignment) {
           Column(horizontalAlignment = alignment, verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
           footer?.let { Column(Modifier.spaceAboveContent(8.dp), horizontalAlignment = alignment, verticalArrangement = Arrangement.spacedBy(4.dp), content = it) }
         }
       } else {
-        ChatMessageTextSurface(user, content)
+        ChatMessageTextSurface(user, peer, content)
       }
     }
   }
@@ -96,6 +97,7 @@ internal fun ChatBubbleContainer(
 @Composable
 internal fun ChatMessageTextSurface(
   user: Boolean,
+  peer: Boolean = false,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   Surface(
@@ -104,7 +106,14 @@ internal fun ChatMessageTextSurface(
         val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = (constraints.maxWidth * chatBubbleWidthFraction(user, wide = constraints.maxWidth >= CHAT_WIDE_COLUMN.roundToPx())).roundToInt()))
         layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
       },
-    shape = if (user) userBubbleShape else RectangleShape,
+    shape =
+      if (peer) {
+        peerBubbleShape
+      } else if (user) {
+        userBubbleShape
+      } else {
+        RectangleShape
+      },
     color = if (user) ClawTheme.colors.userMessageSurface else Color.Transparent,
     contentColor = if (user) ClawTheme.colors.selectedText else ClawTheme.colors.text,
     tonalElevation = 0.dp,
@@ -132,6 +141,7 @@ internal fun chatBubbleWidthFraction(
 private val CHAT_WIDE_COLUMN = 564.dp
 
 private val userBubbleShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomEnd = 6.dp, bottomStart = 22.dp)
+private val peerBubbleShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomEnd = 22.dp, bottomStart = 6.dp)
 
 /** An empty footer must not leave a gap under the message. */
 private fun Modifier.spaceAboveContent(space: Dp): Modifier =

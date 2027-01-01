@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatPeer
 import ai.openclaw.app.chat.ChatReactionSummary
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.MessageSpeechState
@@ -104,9 +105,10 @@ internal fun ChatBubble(
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   inboundMediaBasePath: String? = null,
   embedScriptsAllowed: Boolean = false,
-  senderLabel: String? = null,
   agentName: String = nativeString("OpenClaw"),
   details: ChatMessageDetails? = null,
+  /** Set when someone else wrote this request. */
+  peer: ChatPeer? = null,
   interrupted: Boolean = false,
   reactions: List<ChatReactionSummary> = emptyList(),
   reactionViewerId: String? = null,
@@ -119,19 +121,13 @@ internal fun ChatBubble(
 ) {
   val normalizedRole = role.trim().lowercase(Locale.US)
   val isUser = normalizedRole == "user"
-  val peerSenderLabel = senderLabel?.trim()?.takeIf { isUser && it.isNotEmpty() }
   val speaker =
     when {
-      isUser -> peerSenderLabel ?: nativeString("You")
+      isUser -> if (peer == null) nativeString("You") else peer.name ?: nativeString("Unknown sender")
       normalizedRole == "system" -> nativeString("System")
       else -> nativeString("OpenClaw")
     }
-  val caption =
-    when {
-      normalizedRole == "system" -> nativeString("System")
-      peerSenderLabel != null -> peerSenderLabel
-      else -> null
-    }
+  val caption = if (normalizedRole == "system") nativeString("System") else null
   val shownContent = remember(content, normalizedRole) { if (normalizedRole == "assistant") projectYouTubeEmbeds(content) else content }
   val visibleContent =
     shownContent.filter { part ->
@@ -183,6 +179,7 @@ internal fun ChatBubble(
     user = isUser,
     speaker = speaker,
     separateContent = true,
+    peer = peer != null,
     messageActions = { modifier, body ->
       ChatMessageActionHost(
         text = actionText,
@@ -191,7 +188,8 @@ internal fun ChatBubble(
         author = if (normalizedRole == "assistant") agentName else speaker,
         photo = heldPhoto?.let { photo -> { ChatExcerptPhoto(photo, loadImageArtifact) } },
         details = details,
-        showSessionActions = isUser && entryId != null && sessionActionsEnabled,
+        showSessionActions = isUser && peer == null && entryId != null && sessionActionsEnabled,
+        peer = peer != null,
         onRewind = entryId?.let { value -> { onRewindMessage(value) } },
         onFork = entryId?.let { value -> { onForkMessage(value) } },
         enabled = !live,
@@ -240,7 +238,7 @@ internal fun ChatBubble(
       if (parts.first().isDetachedChatAttachment()) {
         ChatMessageAttachmentGroup(
           parts = parts,
-          user = isUser,
+          user = isUser && peer == null,
           resolverReady = inlineWidgetResolverReady,
           inboundMediaBasePath = inboundMediaBasePath,
           loadImage = loadImageArtifact,
@@ -248,7 +246,7 @@ internal fun ChatBubble(
           photoSlots = photoSlots,
         )
       } else {
-        ChatMessageTextSurface(isUser) {
+        ChatMessageTextSurface(isUser, peer != null) {
           if (collapsibleUserText && messageText.isNotBlank()) {
             ChatUserMessageText(
               textParts = displayableContent.mapNotNull { it.text },
@@ -317,7 +315,7 @@ internal fun ChatBubble(
       }
     }
     if (transcript != null && !transcriptShown) {
-      ChatMessageTextSurface(isUser) {
+      ChatMessageTextSurface(isUser, peer != null) {
         ChatVoiceTranscriptBlock(transcript = transcript, stateKey = messageId)
       }
     }
