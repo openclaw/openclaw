@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
   errorShape,
@@ -83,7 +82,6 @@ import {
 } from "./session-create-initial-turn.js";
 import {
   normalizeSessionProjectGitUrl,
-  prepareSessionWorkspaceForRun,
   resolveRequestedSessionProject,
   resolveSessionRepositoryCreation,
   validateSessionProjectPreparation,
@@ -449,21 +447,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       p.worktree = true;
     }
     const deferWorktree =
-      p.worktree === true &&
-      !emptyWorkspace &&
-      !existingTargetEntry &&
-      (hasInitialTurn ||
-        (Boolean(requestedProjectId || requestedProjectGitUrl) &&
-          !requiredProfile &&
-          !parentSessionKey &&
-          !p.incognito &&
-          !catalogTarget &&
-          !agentCreated &&
-          !normalizeOptionalString(p.worktreeName) &&
-          preparedCreation.via === "operator" &&
-          client?.connect.role === "operator" &&
-          client.connect.client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
-          !isSyntheticGatewayCaller(client)));
+      p.worktree === true && !emptyWorkspace && hasInitialTurn && !existingTargetEntry;
     if (repository) {
       sessionKey ??= buildDashboardSessionKey(sessionAgentId, { incognito: p.incognito });
     }
@@ -797,39 +781,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         );
         if (!hasInitialTurn) {
           scheduleCreatedDashboardSessionTitle(session, cfg, context, p.titleSource);
-          if (session.isNew && preparedWorktree?.pendingWorktree) {
-            const resolvedWorktreeBase = preparedWorktree.pendingWorktree.baseCommit;
-            const release = assertSessionCreateCurrent.retain?.();
-            const authority = (await operatorCapture.preparation)?.authority;
-            const releaseOperator = authority?.retain?.();
-            const warmWorkspace = async () => {
-              using lifetime = new DisposableStack();
-              if (release) {
-                lifetime.defer(release);
-              }
-              if (releaseOperator) {
-                lifetime.defer(releaseOperator);
-              }
-              await prepareSessionWorkspaceForRun({
-                cfg,
-                context,
-                agentId: session.agentId,
-                sessionKey: session.key,
-                storePath: session.storePath,
-                entry: { ...session.entry },
-                resolvedWorktreeBase,
-                assertCurrent: assertSessionCreateCurrent,
-                signal: AbortSignal.any(
-                  [signal, client?.connectionSignal, authority?.signal].filter(
-                    (source): source is AbortSignal => source !== undefined,
-                  ),
-                ),
-              });
-            };
-            void warmWorkspace().catch((error: unknown) => {
-              sessionLog.warn(`worktree preparation failed: ${formatErrorMessage(error)}`);
-            });
-          }
           return;
         }
         await dispatchSessionCreateInitialTurn(options, {
