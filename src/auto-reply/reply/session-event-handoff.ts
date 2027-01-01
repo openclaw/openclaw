@@ -30,8 +30,18 @@ import { SessionWorkStartChangedError } from "../../config/sessions/work-start-e
 import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
+import { setReplyOperationVisibleGatewayOwners } from "../../gateway/session-runtime-scope.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
+import {
+  createDiagnosticTraceContextFromActiveScope,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../../infra/diagnostic-trace-context.js";
+import {
+  hasDiagnosticTracePropagationConsumer,
+  noteCronAttemptTrace,
+} from "../../infra/diagnostic-trace-propagation.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   hasUnansweredUserReplyExecRequestOwner,
@@ -918,12 +928,20 @@ export function enqueueSessionEventForHost(
         : undefined;
     const permissionCeiling = readSessionEventTargetPermissionCeiling(target);
     const requesterGateway = operatorAuthority && getGatewayContextResolver(target);
-    const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) =>
-      requesterGateway
-        ? withPluginRuntimeGatewayContextResolver(requesterGateway, () =>
-            dispatchInboundMessageWithRoutedChannelDispatcher(params),
-          )
-        : dispatchInboundMessageWithRoutedChannelDispatcher(params);
+    const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) => {
+      const dispatch = () => {
+        if (automationJob) {
+          noteCronAttemptTrace(getActiveDiagnosticTraceContext(), automationJob.id);
+        }
+        return dispatchInboundMessageWithRoutedChannelDispatcher(params);
+      };
+      const run = requesterGateway
+        ? () => withPluginRuntimeGatewayContextResolver(requesterGateway, dispatch)
+        : dispatch;
+      return hasDiagnosticTracePropagationConsumer() && !getActiveDiagnosticTraceContext()?.spanId
+        ? runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), run)
+        : run();
+    };
     const result = await dispatchTurn({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,
@@ -988,18 +1006,25 @@ export function enqueueSessionEventForHost(
           ? () => prepareCurrent("rotation-only")
           : undefined,
         onReplyOperationOwned: (owned) => {
+          setReplyOperationVisibleGatewayOwners(owned, options.visibleGatewayOwners);
           ownedSignal = owned.abortSignal;
         },
         onReplyOperationAdmitted: (owned) => {
+          setReplyOperationVisibleGatewayOwners(owned, options.visibleGatewayOwners);
           operation = owned;
         },
         internalEventExecution: {
           ...interactionExecution,
+          isInputPaused: options.isInputPaused,
           handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
           ...(options.source === "exec" && options.execResultStored !== undefined
             ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
             : {}),
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
+          restartTraceparent:
+            options.source === "restart" || options.source === "exec"
+              ? options.restartTraceparent
+              : undefined,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           privateParentCompletion: exec.parent ? true : undefined,

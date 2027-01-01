@@ -5,9 +5,10 @@ import { markdownHighlightingPending } from "./markdown-code-blocks.ts";
 import {
   MARKDOWN_PARSE_LIMIT,
   normalizeMarkdownRenderOptions,
+  type MarkdownRenderEnv,
   type MarkdownRenderOptions,
 } from "./markdown-render-options.ts";
-import { streamingMarkdownState } from "./markdown-streaming-state.ts";
+import { streamingMarkdownState, type StreamingMarkdownTable } from "./markdown-streaming-state.ts";
 import {
   hasStreamingMarkdownHtml,
   repairStreamingMarkdownTail,
@@ -44,6 +45,137 @@ function normalizeStreamingMarkdownInput(markdownLocal: string, streamKey?: stri
     state.input = source.length <= MARKDOWN_CHAR_LIMIT ? { source, normalized } : undefined;
   }
   return normalized;
+}
+
+function renderTableTail(
+  input: string,
+  env: MarkdownRenderEnv,
+  options: string,
+  initialMath: number,
+  state: { table?: StreamingMarkdownTable },
+): MarkdownContent | undefined {
+  const cached = state.table;
+  state.table = undefined;
+  const previous =
+    cached?.options === options &&
+    cached.initialMath === initialMath &&
+    input.startsWith(cached.markdown)
+      ? cached
+      : undefined;
+  const end = input.lastIndexOf("\n") + 1;
+  const first = input.indexOf("\n");
+  if (first < 0 || !input.slice(0, first).includes("|")) {
+    return undefined;
+  }
+  const headerEnd = input.indexOf("\n", first + 1) + 1;
+  if (
+    !headerEnd ||
+    end <= headerEnd ||
+    !/^[ |:\t-]+$/u.test(input.slice(first + 1, headerEnd - 1))
+  ) {
+    return undefined;
+  }
+  const header = previous?.header ?? input.slice(0, headerEnd);
+  const offset = previous?.markdown.length ?? headerEnd;
+  const delta = input.slice(offset);
+  if (
+    /[<\0]|#[\da-f]{6}/iu.test(previous ? delta : input) ||
+    (delta && /^[^|\n]*$/mu.test(delta.trimEnd()))
+  ) {
+    return undefined;
+  }
+  const chunks: MarkdownContent[] = [];
+  let table = previous;
+  let activeHtml = "";
+  for (const rows of [input.slice(offset, end), input.slice(end)]) {
+    if (!rows) {
+      continue;
+    }
+    const mathBudget = { rendered: table?.math ?? initialMath };
+    let cells = table?.cells ?? 0;
+    let valid = false;
+    let columns = 0;
+    const content = renderSanitizedMarkdown(
+      (table?.header ?? header) + rows,
+      { ...env, mathBudget },
+      false,
+      (tokens, ...args) => {
+        const lines = tokens[0]?.map?.[1];
+        if (
+          tokens[0]?.type !== "table_open" ||
+          tokens.at(-1)?.type !== "table_close" ||
+          lines !== 2 + rows.trimEnd().split("\n").length
+        ) {
+          return null;
+        }
+        for (const token of tokens) {
+          if (token.type === "tbody_open") {
+            break;
+          }
+          if (token.type === "th_open") {
+            columns++;
+          }
+        }
+        cells += columns * (lines - 2);
+        valid = cells <= 65_536;
+        return table && !table.direct ? null : renderMarkdownTokens(tokens, ...args);
+      },
+    );
+    const direct = typeof content !== "string";
+    const rendered = markdownContentHtml(content);
+    const start = rendered.indexOf("<tbody>\n");
+    const close = rendered.lastIndexOf("</tbody>");
+    if (
+      !valid ||
+      start < 0 ||
+      close < start ||
+      (table && table.direct !== direct) ||
+      (env.fileLinks && rendered.includes("markdown-file-link"))
+    ) {
+      return undefined;
+    }
+    chunks.push(content);
+    const body = rendered.slice(start + "<tbody>\n".length, close);
+    if (rows.endsWith("\n")) {
+      table = {
+        options,
+        initialMath,
+        math: mathBudget.rendered,
+        markdown: input.slice(0, end),
+        header: table?.header ?? `|${"x|".repeat(columns)}\n${header.slice(first + 1)}`,
+        prefix: table ? table.prefix + body : rendered.slice(0, close),
+        suffix: rendered.slice(close),
+        direct,
+        version: Symbol("streaming-markdown-table"),
+        cells,
+      };
+    } else {
+      activeHtml = body;
+    }
+  }
+  if (!table) {
+    return undefined;
+  }
+  state.table = table;
+  return {
+    html: table.prefix + activeHtml + table.suffix,
+    fragment: undefined,
+    table: {
+      base: previous?.version,
+      version: table.version,
+      active: end < input.length,
+      chunks,
+      full: () =>
+        !previous && chunks.length === 1
+          ? chunks[0]!
+          : renderSanitizedMarkdown(
+              input,
+              { ...env, mathBudget: { rendered: initialMath } },
+              false,
+              renderMarkdownTokens,
+            ),
+    },
+  };
 }
 
 export function toStreamingMarkdownDomParts(
@@ -140,17 +272,22 @@ export function toStreamingMarkdownDomParts(
   if (!streamingTail.trim()) {
     return [stableHtml, ""];
   }
-  const tailHtml = renderSanitizedMarkdown(
+  const tail =
     tailRepairStart === null
       ? streamingTail
-      : repairStreamingMarkdownTail(streamingTail, tailRepairStart - boundary),
-    {
-      ...renderOptions,
-      mathBudget: { rendered: mathBudget.rendered },
-      streamingOpenFence: tailRepairStart === null,
-    },
-    false,
-    renderMarkdownTokens,
-  );
+      : repairStreamingMarkdownTail(streamingTail, tailRepairStart - boundary);
+  const env = { ...renderOptions, streamingOpenFence: tailRepairStart === null };
+  const table =
+    state && tailRepairStart !== null && tail.length <= MARKDOWN_PARSE_LIMIT
+      ? renderTableTail(tail, env, renderKey, mathBudget.rendered, state)
+      : undefined;
+  const tailHtml =
+    table ??
+    renderSanitizedMarkdown(
+      tail,
+      { ...env, mathBudget: { rendered: mathBudget.rendered } },
+      false,
+      renderMarkdownTokens,
+    );
   return [stableHtml, tailHtml];
 }

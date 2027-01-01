@@ -99,12 +99,31 @@ const PROVIDER_PROMPT_SIZE_ERROR_PARSE_MAX_LENGTH = 16_384;
 const NON_ERROR_PROVIDER_PAYLOAD_MAX_LENGTH = 16_384;
 const NON_ERROR_PROVIDER_PAYLOAD_PREFIX_RE = /^codex\s*error(?:\s+\d{3})?[:\s-]+/i;
 
+const RETRY_DELAY_SECONDS_RE =
+  /\b((?:retry in|retry[- ]after:?|try again in|resets? in)\s+)(\d+(?:\.\d+)?)\s*(?:seconds?|secs?|s)\b/iu;
+
+function formatLongRetryDelay(message: string): string {
+  return message.replace(RETRY_DELAY_SECONDS_RE, (match, prefix: string, seconds: string) => {
+    const delay = Number(seconds);
+    if (!Number.isSafeInteger(Math.ceil(delay)) || delay < 60) {
+      return match;
+    }
+    const unit = delay >= 86_400 ? "day" : delay >= 3_600 ? "hour" : "minute";
+    const secondsPerUnit = unit === "day" ? 86_400 : unit === "hour" ? 3_600 : 60;
+    const count = Math.round(delay / secondsPerUnit);
+    return `${prefix}about ${count} ${unit}${count === 1 ? "" : "s"}`;
+  });
+}
+
 function extractProviderRateLimitMessage(raw: string): string | undefined {
   const withoutPrefix = raw.replace(ERROR_PREFIX_RE, "").trim();
   const info = parseApiErrorInfo(raw) ?? parseApiErrorInfo(withoutPrefix);
   const candidate =
     info?.message ?? (extractLeadingHttpStatus(withoutPrefix)?.rest || withoutPrefix);
-  if (!candidate || !RATE_LIMIT_SPECIFIC_HINT_RE.test(candidate)) {
+  if (
+    !candidate ||
+    (!RATE_LIMIT_SPECIFIC_HINT_RE.test(candidate) && !RETRY_DELAY_SECONDS_RE.test(candidate))
+  ) {
     return undefined;
   }
   if (isCloudflareOrHtmlErrorPage(withoutPrefix)) {
@@ -118,7 +137,7 @@ function extractProviderRateLimitMessage(raw: string): string | undefined {
   ) {
     return undefined;
   }
-  return `⚠️ ${trimmed}`;
+  return `⚠️ ${formatLongRetryDelay(trimmed)}`;
 }
 
 function renderProviderPromptSizeLimitCopy(raw: string): string | undefined {
@@ -613,7 +632,14 @@ export function renderRateLimitReplyCopy(
         params.sanitizeText?.(providerMessage) ?? providerMessage,
         { errorContext: true },
       );
-      return copy.startsWith("⚠️") ? copy : `⚠️ ${copy}`;
+      const formatted = formatLongRetryDelay(copy);
+      return formatted.startsWith("⚠️") ? formatted : `⚠️ ${formatted}`;
+    }
+    if (params.reason === "rate_limit" && RETRY_DELAY_SECONDS_RE.test(providerMessage)) {
+      const hint = extractProviderRateLimitMessage(providerMessage);
+      if (hint) {
+        return params.sanitizeText?.(hint) ?? hint;
+      }
     }
     return RATE_LIMIT_ERROR_USER_MESSAGE;
   }
