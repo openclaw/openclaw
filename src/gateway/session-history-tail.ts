@@ -146,16 +146,17 @@ export function orderCliRestartRows<T>(
   locate: (row: T) => { run: string; stream: number; anchor?: number } | number | null | undefined,
 ) {
   const slots: number[] = [];
-  const runs = new Map<string, { row: T; anchor?: number }[]>();
+  type Run = { before: number; rows: { row: T; anchor?: number }[] };
+  const runs = new Map<string, Run>();
   const imported: typeof rows = [];
   rows.forEach((row, slot) => {
     const local = locate(row);
     if (local && typeof local !== "number") {
-      const run = runs.get(local.run) ?? [];
-      if (run[local.stream] !== undefined) {
+      const run = runs.get(local.run) ?? { before: imported.length - 1, rows: [] };
+      if (run.rows[local.stream]) {
         return;
       }
-      run[local.stream] = { row, anchor: local.anchor };
+      run.rows[local.stream] = { row, anchor: local.anchor };
       runs.set(local.run, run);
     } else if (typeof local === "number") {
       imported[local] = row;
@@ -175,8 +176,9 @@ export function orderCliRestartRows<T>(
     }
   };
   for (const run of runs.values()) {
-    run.forEach(({ row, anchor }) => {
-      emit(anchor ?? -1);
+    run.rows.forEach(({ row, anchor }) => {
+      emit(anchor ?? run.before);
+      run.before = -1;
       rows[slots[slot++]!] = row;
     });
   }

@@ -10,6 +10,7 @@ type RestartRow = {
   text: string;
   restartPosition: number;
   restartSessionId?: string;
+  restartToolId?: string;
   restartPreviousId?: string;
   phase?: "commentary";
   sourceReplyCheckpointKey?: string;
@@ -30,9 +31,11 @@ export function resolveCliRestartRows(
     }));
   }
   const rows: RestartRow[] = [];
+  let previousTool: string | undefined;
   for (const block of output.restartBlocks) {
     const restartPosition = block.position;
     if (block.kind === "tool") {
+      previousTool = block.native?.externalId;
       const checkpoint = output.deliveryCheckpoints?.find(
         ({ nativeIdentity: id }) =>
           id.cliToolUseId === block.toolUseId &&
@@ -51,11 +54,13 @@ export function resolveCliRestartRows(
         restartPosition,
         restartSessionId: output.sessionId,
         restartPreviousId: block.previousId,
+        restartToolId: block.native ? undefined : previousTool,
         text,
         phase: block.phase,
         nativeIdentity: block.native,
       });
     }
+    previousTool = undefined;
   }
   return rows;
 }

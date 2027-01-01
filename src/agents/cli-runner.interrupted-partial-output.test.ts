@@ -10,6 +10,7 @@ import * as cliPreparation from "./cli-runner/prepare.runtime.js";
 import * as cliTranscript from "./command/attempt-execution.helpers.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "./failover/error.js";
 import {
+  createAgentRunDeadlineError,
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
   createAgentRunSupersededAbortError,
@@ -42,7 +43,12 @@ beforeEach(() => {
   getGlobalHookRunnerMock.mockReset();
 });
 
-const modes = ["restart", "stop", "signal only", "short delta"] as const;
+const otherStops = new Map<string, Error>([
+  ["stop", createAgentRunDirectAbortError("rpc")],
+  ["timeout", createAgentRunDeadlineError()],
+  ["superseded", createAgentRunSupersededAbortError()],
+]);
+const modes = ["restart", "stop", "signal only", "short delta", "timeout", "superseded"] as const;
 async function interrupt(
   mode: (typeof modes)[number] | "pending" | "finished",
   ...frames: unknown[]
@@ -58,15 +64,10 @@ async function interrupt(
   using append = vi
     .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
     .mockResolvedValue({ ok: true, target, messageId: "saved" });
-  const reason =
-    mode === "stop" ? createAgentRunDirectAbortError("rpc") : createAgentRunRestartAbortError();
+  const reason = otherStops.get(mode) ?? createAgentRunRestartAbortError();
   const note = vi.fn();
   executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
-    const hooks =
-      mode === "pending"
-        ? { onNativeReply: options?.onNativeReply }
-        : { ...options, onCommentaryText: note };
-    const parser = stream.createClaudeParser(hooks);
+    const parser = stream.createClaudeParser({ ...options, onCommentaryText: note });
     stream.finishCliFrames(parser, ...frames);
     if (mode !== "pending" && mode !== "finished") {
       expect(note.mock.calls).toEqual([["Checking."]]);
@@ -94,7 +95,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       stream.claudeTextDelta(mode === "short delta" ? "Re" : "Ready.", 2),
       String.raw`{"type":"assistant","uuid":"native","message":{"id":"message","role":"assistant","stop_reason":null,"content":[{"type":"text","text":"Checking."},{"type":"tool_use","id":"call","name":"Read","input":{}},{"type":"text","text":"Ready."}]}}`,
     );
-    if (mode === "stop") {
+    if (otherStops.has(mode)) {
       expect(rows).toEqual([]);
       return;
     }
@@ -135,11 +136,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     const message = { id: "complete", role: "assistant", content };
     const native = { type: "assistant", session_id: sessionId, uuid: "done", message };
     const last = { type: "result", result: "Done." };
-    const done = {
-      stopReason: "aborted",
-      __openclaw: { externalId: "done" },
-      content: [{ text: "Done." }],
-    };
+    const done = { stopReason: "aborted", __openclaw: { externalId: "done" }, content };
     expect(await interrupt("finished", native, last)).toMatchObject([done]);
     const interim = { type: "result", result: "First.", openclaw_interim_result: true };
     const rows = await interrupt("finished", interim, native, last);

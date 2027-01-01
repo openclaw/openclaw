@@ -251,10 +251,8 @@ describe("CLI execution cancellation", () => {
             yield record("found", [found], "user");
             yield* reply("now", now);
           } else {
-            for (const [id, value] of Object.entries({
-              earlier: "Delivered.",
-              middle: "Checking.",
-            })) {
+            const replies = { earlier: "Delivered.", middle: "Checking." };
+            for (const [id, value] of Object.entries(replies)) {
               yield* reply(id, value);
               yield { type: "result", result: value, openclaw_interim_result: true };
             }
@@ -306,13 +304,7 @@ describe("CLI execution cancellation", () => {
         await fs.mkdir(dir);
         const log = frames.map((frame) => JSON.stringify(frame)).join("\n");
         await fs.writeFile(path.join(dir, cliId + ".jsonl"), log);
-        const request = {
-          provider: "claude-cli",
-          entry,
-          sessionId,
-          storePath,
-          cliHistoryProjectsDir: root,
-        };
+        const request = { ...target, provider: "claude-cli", entry, cliHistoryProjectsDir: root };
         const owner = { sessionAgentId: target.agentId, canonicalKey: target.sessionKey };
         const limits = { max: 25, maxHistoryBytes: 65536, effectiveMaxChars: 4096 };
         const params = { ...request, ...owner, ...limits, offset: undefined, messageId: undefined };
@@ -326,12 +318,8 @@ describe("CLI execution cancellation", () => {
         return;
       }
       await expect(run).rejects.toBe(reason);
-      const ids = {
-        cliSessionId: cliId,
-        externalId: "receipt",
-        cliToolUseId: "send-1",
-        cliAssistantId: "send",
-      };
+      const receipt = { cliSessionId: cliId, externalId: "receipt" };
+      const ids = { ...receipt, cliToolUseId: "send-1", cliAssistantId: "send" };
       const content = [{ text: "Delivered." }];
       const mirror = { idempotencyKey: "sent", content };
       expect(bind).toHaveBeenCalledOnce();

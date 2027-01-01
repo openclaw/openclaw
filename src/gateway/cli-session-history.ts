@@ -211,22 +211,22 @@ function nativeAnswerCoverage(session: string) {
       const meta = asOptionalRecord(row["__openclaw"]);
       const key = resolveImportedExternalIdentityKey(meta);
       if (meta?.importedFrom === "claude-cli" && typeof meta.cliStreamPosition === "number") {
-        if (
-          meta.cliSessionId !== session ||
-          meta.cliRestart !== true ||
-          typeof meta.runId !== "string"
-        ) {
+        if (meta.cliRestart !== true || typeof meta.runId !== "string") {
           return;
         }
-        const anchor =
-          positionOf(meta.externalId) ??
-          positionOf(meta.cliAssistantId) ??
-          positionOf(meta.cliPreviousId);
-        if (anchor === undefined && !meta.externalId && meta.cliPreviousId) {
+        const place = { run: meta.runId, stream: meta.cliStreamPosition };
+        if (meta.cliSessionId !== session) {
+          restored.set(localId, place);
+          return;
+        }
+        const parent = positionOf(meta.cliPreviousId);
+        if (parent === undefined && !meta.externalId && meta.cliPreviousId) {
           sessionLog.debug("CLI restart history: unresolved parents", { unresolvedParents: 1 });
-          return;
         }
-        restored.set(localId, { run: meta.runId, stream: meta.cliStreamPosition, anchor });
+        const call = positionOf(meta.cliAssistantId);
+        const anchor =
+          positionOf(meta.externalId) ?? (meta.externalId ? (call ?? parent) : (parent ?? call));
+        restored.set(localId, { ...place, anchor });
         if (key && typeof meta.cliBlockIndex === "number" && Array.isArray(meta.cliToolUseIds)) {
           const before: unknown[] = [];
           const after: unknown[] = [];

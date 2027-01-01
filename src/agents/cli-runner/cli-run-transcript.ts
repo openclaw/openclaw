@@ -277,6 +277,7 @@ export async function persistCliAssistantTranscript(params: {
   narrationOffset?: number;
   restartPosition?: number;
   restartSessionId?: string;
+  restartToolId?: string;
   restartPreviousId?: string;
   modelId: string;
   usage?: Usage;
@@ -314,10 +315,11 @@ export async function persistCliAssistantTranscript(params: {
   const restart = params.restartPosition !== undefined && {
     cliSessionId,
     cliStreamPosition: params.restartPosition,
-    ...(params.stopReason === "aborted" && { cliRestart: true }),
+    cliRestart: true,
+    cliAssistantId: params.restartToolId,
     cliPreviousId:
       params.restartPreviousId ??
-      (!params.nativeIdentity && binding?.sessionId === cliSessionId
+      (params.restartPosition === 0 && binding?.sessionId === cliSessionId
         ? binding?.resumeCheckpointId
         : undefined),
   };
@@ -386,15 +388,17 @@ export async function persistCliAssistantTranscript(params: {
   ) {
     return noReply;
   }
-  const idempotencyKey = usageOnly
+  const baseKey = usageOnly
     ? cliUsageItemId(runParams.runId)
-    : params.restartPosition !== undefined
-      ? `${cliAssistantItemId(runParams.runId)}:restart:${params.restartPosition}`
-      : params.narrationOffset !== undefined
-        ? `${cliAssistantItemId(runParams.runId)}:narration:${params.narrationOffset}`
-        : params.interim && params.nativeIdentity
-          ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
-          : cliAssistantItemId(runParams.runId);
+    : params.narrationOffset !== undefined
+      ? `${cliAssistantItemId(runParams.runId)}:narration:${params.narrationOffset}`
+      : params.interim && params.nativeIdentity
+        ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
+        : cliAssistantItemId(runParams.runId);
+  const idempotencyKey =
+    !usageOnly && params.restartPosition !== undefined
+      ? `${baseKey}:restart:${params.restartPosition}`
+      : baseKey;
   const narration =
     params.narrationOffset !== undefined ||
     (params.restartPosition !== undefined && params.phase === "commentary")
