@@ -33,7 +33,7 @@ import { jsonResult } from "./tool-results.js";
 
 const SESSIONS_SEND_UNREAD_WAIT_MS = 30_000;
 const SESSIONS_SEND_UNREAD_NOTE =
-  "Queued in the running turn, not read yet. Do not send it again. sessions_history may not show it yet. If that turn ends first, it normally starts its own turn.";
+  "Queued in the running turn, not read yet. Do not send it again while that turn is active. sessions_history may not show it yet. If that turn ends first, it normally starts its own turn; check the chat before sending it again.";
 
 export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgentTool {
   const ownerMode =

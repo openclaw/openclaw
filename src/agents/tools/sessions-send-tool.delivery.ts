@@ -600,13 +600,14 @@ export async function trySessionsSendActiveRunDelivery(
                     }
                   }
                   await noticeUndeliveredSend(context, receiver, {
-                    provenance: access
-                      ? {
-                          kind: "inter_session",
-                          sourceSessionKey: caller?.sessionKey,
-                          sourceTool: "sessions_send",
-                        }
-                      : inputProvenance,
+                    provenance:
+                      access || inputProvenance.kind === "external_user"
+                        ? {
+                            kind: "inter_session",
+                            sourceSessionKey: caller?.sessionKey,
+                            sourceTool: "sessions_send",
+                          }
+                        : inputProvenance,
                     turnStopped: !restarted,
                     unconfirmed,
                     sourceAgentId: caller?.agentId,
