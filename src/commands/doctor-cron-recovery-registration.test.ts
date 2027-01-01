@@ -89,7 +89,9 @@ it.each(["owner", "legacy"] as const)(
         );
         const refs = inventory().references.get(backups[0]!)!;
         expect(refs).toHaveLength(1);
-        expect(refs[0]!.move.artifact?.classification).toBe("repair-original");
+        expect(refs[0]!.move.artifact?.classification).toBe("protected");
+        expect(refs[0]!.target.plannedMoves[0]?.artifact?.classification).toBe("protected");
+        expect(refs[0]!.target.completedMoves[0]?.artifact?.classification).toBe("protected");
         expect(refs[0]!.run.manifest.completedAt).toBeDefined();
         expect(refs[0]!.target.validationBeforeArchive).toBe("passed");
         await repair();
@@ -307,7 +309,7 @@ it.each(["env", "trial", "standalone"] as const)(
         );
       }
       try {
-        await withDoctorConfigMaintenance(async () => {
+        const runRepair = async () => {
           const inspected = await loadLegacyCronRepairState({
             cfg,
             storePath,
@@ -317,7 +319,19 @@ it.each(["env", "trial", "standalone"] as const)(
           expect(inspected).not.toBeNull();
           const result = await applyLegacyCronStoreRepair({ cfg, state: inspected! });
           expect(result.warnings).toEqual([]);
-        });
+        };
+        if (mode === "trial") {
+          const { withAgentDatabaseStartupAdmission } =
+            await import("../state/agent-database-startup.js");
+          await withAgentDatabaseStartupAdmission(
+            async () => {
+              await withDoctorConfigMaintenance(runRepair);
+            },
+            { updateCanary: true },
+          );
+        } else {
+          await withDoctorConfigMaintenance(runRepair);
+        }
       } finally {
         vi.unstubAllEnvs();
       }

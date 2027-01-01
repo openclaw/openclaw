@@ -227,7 +227,11 @@ export function completeDoctorMigrationRepairBackup(
     canonicalMigrationFilePath(target.plannedMoves[0]!.archivePath) !== archivePath ||
     canonicalMigrationFilePath(move.archivePath) !== archivePath ||
     move.kind !== "database-backup" ||
-    move.artifact?.classification !== "repair-original" ||
+    (move.artifact?.classification !== "repair-original" &&
+      !(
+        move.artifact?.classification === "protected" &&
+        move.artifact.reason === "pre-cron-repair-backup"
+      )) ||
     (move.artifact.reason !== "pre-startup-migration-backup" &&
       move.artifact.reason !== "pre-cron-repair-backup") ||
     move.artifact.disposal.state !== "retained"
@@ -258,6 +262,10 @@ export function completeDoctorMigrationRepairBackup(
     // Standalone hold in a form shipped cleanup readers already honor;
     // the candidate reader releases it after a later successful update.
     move.artifact.classification = "protected";
+    const plannedArtifact = target.plannedMoves[0]?.artifact;
+    if (plannedArtifact) {
+      plannedArtifact.classification = "protected";
+    }
   }
   target.validationBeforeArchive = "passed";
   manifest.completedAt = new Date().toISOString();
