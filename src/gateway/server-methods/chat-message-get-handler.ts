@@ -1,6 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { isControlUiClient } from "../../../packages/gateway-protocol/src/client-info.js";
+import {
+  isAndroidAppClient,
+  isControlUiClient,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import { validateChatMessageGetParams } from "../../../packages/gateway-protocol/src/index.js";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { getCliSessionBinding } from "../../config/sessions/cli-session-binding.js";
@@ -9,6 +12,7 @@ import { isPendingInputVisibleToProfile } from "../../config/sessions/session-pe
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { createChannelMentionProjector } from "../chat-display-projection.channel-mentions.js";
 import { prepareForwardedMessageCronJobNameResolver } from "../chat-display-projection.cron.js";
+import { anchorAndroidInterruptedLabels } from "../chat-display-projection.helpers.js";
 import {
   augmentChatHistoryWithCanvasBlocks,
   projectChatDisplayMessage,
@@ -173,7 +177,12 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
           const projected = projectedMessage
             ? augmentChatHistoryWithCanvasBlocks([projectedMessage])[0]
             : undefined;
-          respondMessage(projected, true);
+          respondMessage(
+            isAndroidAppClient(client?.connect.client)
+              ? anchorAndroidInterruptedLabels([projected])[0]
+              : projected,
+            true,
+          );
         });
       } finally {
         selection.release();

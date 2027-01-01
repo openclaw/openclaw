@@ -295,18 +295,16 @@ export function droppedCoveredAggregateIds(params: {
   return dropped;
 }
 
-export function uncoveredStoppedText<T extends CliAssistantSegment>(
+export function uncoveredStoppedText(
   text: string,
-  segments: readonly T[],
-): { rest: string; lastMatched?: T } | undefined {
+  segments: readonly CliAssistantSegment[],
+): string | undefined {
   const words = [...text.matchAll(/\S+/gu)];
   let next = 0;
-  let lastMatched: T | undefined;
   for (const segment of segments) {
-    const expected = segment.text.split(" ");
+    const expected = segment.text.split(" ").slice(0, words.length - next);
     if (expected.every((word, index) => words[next + index]?.[0] === word)) {
       next += expected.length;
-      lastMatched = segment;
     }
   }
   if (next === 0) {
@@ -317,7 +315,7 @@ export function uncoveredStoppedText<T extends CliAssistantSegment>(
   const separator = /^\s*/u.exec(rest)?.[0] ?? "";
   const lastNewline = separator.lastIndexOf("\n");
   const cut = lastNewline >= 0 ? lastNewline + 1 : separator.length;
-  return { rest: rest.slice(cut).trimEnd(), lastMatched };
+  return rest.slice(cut).trimEnd();
 }
 
 export function createCliAssistantCoverage(): {

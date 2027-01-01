@@ -834,4 +834,11 @@ class ChatMessageContentParsingTest {
     assertEquals("voice.m4a", content[2].fileName)
     assertEquals(5_000L, content[2].durationMs)
   }
+
+  @Test
+  fun dropsTheGatewayAnchorOfACoveredStop() {
+    val content = parseChatMessageContent(Json.parseToJsonElement("""{"type":"text","text":"\u200b"}"""))
+
+    assertNull(content?.text)
+  }
 }

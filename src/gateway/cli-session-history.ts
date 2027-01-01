@@ -20,6 +20,7 @@ import { createTranscriptDisplaySource } from "../sessions/transcript-display-po
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { resolveAnsweringRunId } from "../shared/session-send-input.js";
 import {
   dropPreSessionStartAnnouncePairs,
   isPreSessionStartAssistantMessage,
@@ -32,7 +33,6 @@ import {
   type CliHistoryIndex,
   type HistoryRow,
 } from "./cli-session-history-index-policy.js";
-import { toCliCoverageUserTurn } from "./cli-session-history-index.coverage.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import {
   resolveClaudeCliHistorySource,
@@ -197,7 +197,7 @@ export async function prepareCliSessionHistoryReader(
   }
 }
 
-async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
+async function resolveHistoryImport(params: ChatHistoryPageParams, readers: Readers) {
   if (params.ignoreCliSessionImports) {
     return undefined;
   }
@@ -205,8 +205,6 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
   if (!binding || !params.sessionId || !params.storePath) {
     return undefined;
   }
-  const readRevision = readers.readHistoryRevision;
-  const revision = await readRevision?.();
   const scope = {
     agentId: params.sessionAgentId,
     sessionId: params.sessionId,
@@ -237,6 +235,17 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
     projectsDir: params.cliHistoryProjectsDir,
     localSessionId: params.sessionId,
   };
+  return { native, scope };
+}
+
+async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
+  const readRevision = readers.readHistoryRevision;
+  const revision = await readRevision?.();
+  const resolved = await resolveHistoryImport(params, readers);
+  if (!resolved) {
+    return undefined;
+  }
+  const { native, scope } = resolved;
   const identity = JSON.stringify([params.storePath, params.sessionAgentId, params.sessionId]);
   const source = await resolveClaudeCliHistorySource(native);
   if (!source) {
@@ -324,7 +333,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
         });
         await assertCurrent();
         if (page.windowReset) {
-          throw new SessionTranscriptProjectionUnavailableError(params.sessionId, "window-changed");
+          throw new SessionTranscriptProjectionUnavailableError(scope.sessionId, "window-changed");
         }
         if (beforeSeq === undefined) {
           readWindow = page.readWindow;
@@ -332,7 +341,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
           activeSource = page.transcriptSource === "active";
           leafEventId = page.activeLeafEntryId ?? null;
         } else if (page.displaySource !== displaySource) {
-          throw new SessionTranscriptProjectionUnavailableError(params.sessionId, "window-changed");
+          throw new SessionTranscriptProjectionUnavailableError(scope.sessionId, "window-changed");
         }
         if (!page.messages.length) {
           break;
@@ -598,9 +607,10 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
   prepared.readers.readSessionMessagesByIdsAsync = async (readScope, batch, signal) => {
     const results = await readers.readSessionMessagesByIdsAsync(readScope, batch, signal);
     for (const [offset, local] of results.entries()) {
-      if (needsImportedMessage(local)) {
+      const messageId = batch.messageIds[offset]!;
+      if (needsImportedMessage(local) && readUncoveredText(index, messageId) !== "") {
         results[offset] = projectReplyPreview(
-          await readImportedMessage(local, readScope, batch.messageIds[offset]!, batch.options),
+          await readImportedMessage(local, readScope, messageId, batch.options),
           batch,
           prepared.readers,
         );
@@ -618,14 +628,18 @@ function needsImportedMessage(local: ReadSessionMessageByIdResult) {
   );
 }
 
+function readUncoveredText(index: CliHistoryIndex, messageId: string): string | undefined {
+  const ordinal = index.ordinal(messageId);
+  const row = ordinal === undefined ? undefined : index.rows(ordinal, ordinal + 1)[0];
+  return row && index.uncoveredText(row.id);
+}
+
 function withUncoveredText(
   local: ReadSessionMessageByIdResult,
   index: CliHistoryIndex,
   messageId: string,
 ): ReadSessionMessageByIdResult {
-  const ordinal = index.ordinal(messageId);
-  const row = ordinal === undefined ? undefined : index.rows(ordinal, ordinal + 1)[0];
-  const uncovered = row && index.uncoveredText(row.id);
+  const uncovered = readUncoveredText(index, messageId);
   if (uncovered === undefined) {
     return local;
   }
@@ -652,28 +666,14 @@ const BOUNDED_STOPPED_NATIVE_TAIL_BYTES = 8 * 1024 * 1024;
 async function readBoundedIncognitoStoppedMessage(
   params: ChatHistoryMessageParams,
   readers: CliHistoryReaders,
-  scope: {
-    agentId: string;
-    sessionId: string;
-    sessionKey: string;
-    storePath: string | undefined;
-    sessionEntry: ChatHistoryMessageParams["entry"];
-  },
   missing: ReadSessionMessageByIdResult,
 ): Promise<ReadSessionMessageByIdResult | undefined> {
   const runId = readStoppedRunId(missing.message);
-  if (!runId || missing.seq === undefined || !params.storePath) {
+  const resolved = await resolveHistoryImport(params, readers);
+  if (!runId || missing.seq === undefined || !resolved) {
     return undefined;
   }
-  const binding = resolveClaudeCliHistoryBinding(params.entry);
-  if (!binding) {
-    return undefined;
-  }
-  const native = {
-    ...binding,
-    projectsDir: params.cliHistoryProjectsDir,
-    localSessionId: params.sessionId,
-  };
+  const { native, scope } = resolved;
   const source = await resolveClaudeCliHistorySource(native);
   if (!source) {
     return undefined;
@@ -693,13 +693,13 @@ async function readBoundedIncognitoStoppedMessage(
   }));
   const rows = locals.map(({ message, seq }) => createCliHistoryRow(message, seq, seq));
   const prompts = rows.filter((row) => row.role === "user" && row.id <= missing.seq!);
-  const promptByRun = new Map(
-    prompts.flatMap((row) => {
-      const turnRun = toCliCoverageUserTurn(row).runId;
-      return turnRun ? [[turnRun, row] as const] : [];
-    }),
+  const promptByStartedRun = new Map(
+    prompts.map((row) => [
+      resolveAnsweringRunId(undefined, JSON.parse(row.metadata ?? "{}").idempotencyKey),
+      row,
+    ]),
   );
-  const prompt = promptByRun.get(runId);
+  const prompt = promptByStartedRun.get(runId);
   const isPast = (row: HistoryRow, direction: 1 | -1) =>
     typeof prompt?.timestamp === "number" &&
     row.timestamp !== null &&
@@ -797,7 +797,7 @@ export async function readChatHistoryMessageFromReaders(
     return local;
   }
   if (local.found && params.entry?.incognito === true) {
-    const bounded = await readBoundedIncognitoStoppedMessage(params, readers, scope, local);
+    const bounded = await readBoundedIncognitoStoppedMessage(params, readers, local);
     if (bounded) {
       return bounded;
     }

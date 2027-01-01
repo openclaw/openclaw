@@ -9851,7 +9851,7 @@ internal fun parseChatMessageContent(el: JsonElement): ChatMessageContent? {
     "text", "input_text", "output_text" -> {
       ChatMessageContent(
         type = "text",
-        text = obj["text"].asStringOrNull() ?: obj["content"].asStringOrNull(),
+        text = (obj["text"].asStringOrNull() ?: obj["content"].asStringOrNull())?.takeUnless { it == "\u200B" },
       )
     }
 

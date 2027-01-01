@@ -792,8 +792,8 @@ describe.each([
     [
       "every message",
       "Checking orders.\n\nChecking status.",
-      ["Checking orders."],
-      ["Checking status."],
+      ["Checking orders.", "Checking status."],
+      [],
     ],
     [
       "all but the unfinished message",
@@ -865,10 +865,11 @@ describe.each([
             });
             const quotedText = JSON.stringify(quoted?.message ?? null);
             expect(quoted?.found).toBe(true);
-            for (const text of stoppedTexts) {
+            const covered = stoppedTexts.length === 0;
+            for (const text of covered ? nativeTexts : stoppedTexts) {
               expect(quotedText).toContain(text.trim());
             }
-            for (const text of nativeTexts) {
+            for (const text of covered ? [] : nativeTexts) {
               expect(quotedText).not.toContain(text);
             }
             return readPreparedPage(params, cli);
@@ -1348,7 +1349,7 @@ it.each([
 
 it("keeps a completed aggregate on its nearest turn instead of walking back through a steer", () => {
   const result = selectCliAggregateCoverage({
-    userTurns: [{ id: 1 }, { id: 3, steerTargetRunId: "run-1" }],
+    userTurns: [{ id: 1 }, { id: 3, runId: "run-1" }],
     aggregateIds: [4],
     segments: [{ import_id: 10, turn: 1 }],
     readStoppedTexts: () => new Map(),
@@ -1358,11 +1359,11 @@ it("keeps a completed aggregate on its nearest turn instead of walking back thro
   expect(result.dropped).toEqual(new Set());
 });
 
-it("groups a stopped reply by its recorded run and keeps the last finished line", () => {
+it("groups a stopped reply by its recorded run and leaves its native rows alone", () => {
   const result = selectCliAggregateCoverage({
     userTurns: [
       { id: 1, runId: "run-1" },
-      { id: 3, steerTargetRunId: "run-1" },
+      { id: 3, runId: "run-1" },
     ],
     aggregateIds: [4],
     aggregateRunIds: new Map([[4, "run-1"]]),
@@ -1378,8 +1379,7 @@ it("groups a stopped reply by its recorded run and keeps the last finished line"
         [11, "Checking status."],
       ]),
   });
-  expect(result.uncovered).toEqual(new Map([[4, "Checking status."]]));
-  expect(result.omittedSegments).toEqual(new Set([11]));
+  expect(result.uncovered).toEqual(new Map([[4, ""]]));
 });
 
 it.each([
@@ -1402,7 +1402,7 @@ it.each([
               message: {
                 ...second.message,
                 __openclaw: {
-                  ...second.message.__openclaw,
+                  ...second.message["__openclaw"],
                   recordTimestampMs: item.recordedAt,
                 },
               },
@@ -1440,3 +1440,202 @@ it.each([
     });
   },
 );
+
+type NativeBlock = Record<string, unknown>;
+const toolUse = (id: string): NativeBlock => ({
+  type: "tool_use",
+  id,
+  name: "Bash",
+  input: { command: id },
+});
+const textBlock = (text: string): NativeBlock => ({ type: "text", text });
+const COVERED = "";
+const CODE = "```sh\necho one\n  echo two\n```";
+
+const stopShapes: Array<{
+  name: string;
+  stop: string;
+  blocks: NativeBlock[];
+  tail: string;
+}> = [
+  {
+    name: "during text",
+    stop: "Checking orders.\n\nExample Noo",
+    blocks: [textBlock("Checking orders."), toolUse("orders")],
+    tail: "Example Noo",
+  },
+  {
+    name: "during a command",
+    stop: "Checking orders.\n\nChecking status.",
+    blocks: [
+      textBlock("Checking orders."),
+      toolUse("orders"),
+      textBlock("Checking status."),
+      toolUse("status"),
+    ],
+    tail: COVERED,
+  },
+  {
+    name: "between blocks",
+    stop: "Checking orders.",
+    blocks: [textBlock("Checking orders.")],
+    tail: COVERED,
+  },
+  {
+    name: "covered code block",
+    stop: `Checking orders.\n\n${CODE}`,
+    blocks: [textBlock("Checking orders."), textBlock(CODE)],
+    tail: COVERED,
+  },
+  {
+    name: "extended native block",
+    stop: "Checking orders.",
+    blocks: [textBlock("Checking orders. Checking status."), toolUse("status")],
+    tail: COVERED,
+  },
+  {
+    name: "extended last block",
+    stop: "Checking orders.\n\nChecking",
+    blocks: [textBlock("Checking orders."), toolUse("orders"), textBlock("Checking status.")],
+    tail: COVERED,
+  },
+  {
+    name: "partly matching word",
+    stop: "Checking ord",
+    blocks: [textBlock("Checking orders.")],
+    tail: "Checking ord",
+  },
+  { name: "nothing native", stop: "Checking orders.", blocks: [], tail: "Checking orders." },
+];
+const stopContexts = ["plain", "two steers", "provider switch", "compaction"] as const;
+
+const stopMatrix = stopShapes.flatMap((shape) =>
+  [false, true].flatMap((joined) =>
+    [false, true].flatMap((incognito) =>
+      stopContexts.map((context) => ({
+        shape,
+        joined,
+        incognito,
+        context,
+        label: `${shape.name}, ${joined ? "one record" : "one record per block"}, ${
+          incognito ? "incognito" : "saved"
+        }, ${context}`,
+      })),
+    ),
+  ),
+);
+
+it.each(stopMatrix)("keeps native rows in place for a stop: $label", async (item) => {
+  await withPagingHistory("cli-stop-matrix", async (fixture) => {
+    const { scope, entry, readers, filePath, homeDir } = fixture;
+    const { shape, joined, context } = item;
+    const steered = context === "two steers";
+    const switched = context === "provider switch";
+    const steers = steered ? ["steer-1", "steer-2"] : [];
+    const at = (step: number) => 100_000 + step * 1_000;
+    await fixture.setEvents([
+      promptLocal("question", null, "Check the orders.", at(0), "run-1"),
+      ...steers.map((id, index) => {
+        const row = promptLocal(id, steers[index - 1] ?? "question", id, at(10 + index), id);
+        return {
+          ...row,
+          message: {
+            ...row.message,
+            __openclaw: { ...row.message["__openclaw"], steerTargetRunId: "run-1" },
+          },
+        };
+      }),
+      stoppedLocal("stopped", steers.at(-1) ?? "question", shape.stop, at(20), "run-1"),
+      promptLocal("next", "stopped", "Thanks.", at(30), "run-2"),
+    ]);
+    const records =
+      joined && shape.blocks.length ? [shape.blocks] : shape.blocks.map((block) => [block]);
+    const assistants = records.map((content, index) =>
+      JSON.stringify({
+        type: "assistant",
+        uuid: `native-${index}`,
+        timestamp: new Date(at(index + 1)).toISOString(),
+        message: { role: "assistant", content },
+      }),
+    );
+    await fs.writeFile(
+      filePath,
+      [
+        ...(context === "compaction"
+          ? [
+              JSON.stringify({
+                type: "user",
+                uuid: "summary",
+                isCompactSummary: true,
+                timestamp: new Date(at(-5)).toISOString(),
+                message: { role: "user", content: "Summary: Checking orders." },
+              }),
+            ]
+          : []),
+        native("native-question", "Check the orders.", at(0) + 1, "user"),
+        ...assistants,
+        ...steers.map((id, index) => native(`native-${id}`, id, at(10 + index) + 1, "user")),
+      ].join("\n"),
+    );
+    await fixture.owner.run(fixture.target.database, async () => {
+      const params = {
+        ...historyParams({ scope, entry }, homeDir, 50),
+        ...(switched ? { provider: "openai" } : {}),
+        entry: { ...entry, ...(item.incognito ? { incognito: true as const } : {}) },
+      };
+      const expectedTail = switched ? shape.stop : shape.tail;
+      const textOf = (message: unknown) =>
+        readAssistantDisplayContent(asOptionalRecord(message)).map((block) => block.text);
+      const direct = await readChatHistoryMessageFromReaders(
+        { ...params, sessionId: scope.sessionId, messageId: "stopped" },
+        item.incognito ? { ...readers, readHistoryRevision: undefined } : readers,
+      );
+      expect(textOf(direct.message)).toEqual(expectedTail ? [expectedTail] : []);
+      const cli = await prepareCliSessionHistoryReader(params, readers);
+      if (switched) {
+        expect(cli).toBeUndefined();
+        return;
+      }
+      try {
+        const { messages } = await readPreparedPage(params, cli!);
+        const rows = messages.map((message) => asOptionalRecord(message)!);
+        const imported = rows.filter(
+          (row) => row.role === "assistant" && readChatHistoryMessageId(row)?.startsWith("native-"),
+        );
+        expect(
+          imported.map((row) =>
+            (Array.isArray(row.content) ? row.content : []).map((block) => {
+              const value = asOptionalRecord(block)!;
+              return typeof value.text === "string" ? value.text : value.id;
+            }),
+          ),
+        ).toEqual(records.map((record) => record.map((block) => block.text ?? block.id)));
+        expect(imported.map(readChatHistoryMessageId)).toEqual(
+          records.map((_record, index) => `native-${index}`),
+        );
+        const ids = rows.map(readChatHistoryMessageId);
+        expect(ids.indexOf("stopped")).toBe(ids.indexOf("next") - 1);
+        expect(ids.indexOf("stopped")).toBeGreaterThan(ids.indexOf(`native-${records.length - 1}`));
+        const labels = rows.filter((row) => row.openclawAbort);
+        expect(labels.map(textOf)).toEqual([shape.tail ? [shape.tail] : []]);
+        for (const id of ["stopped", ...records.map((_record, index) => `native-${index}`)]) {
+          const around = await cli!.readers.readSessionMessagesAroundIdWithStatsAsync(scope, {
+            messageId: id,
+            maxMessages: 4,
+          });
+          expect(around.messages.map(readChatHistoryMessageId)).toContain(id);
+        }
+        const [quote] = await cli!.readers.readSessionMessagesByIdsAsync(scope, {
+          messageIds: ["stopped"],
+          options: { historyVisibility: {} },
+          replyPreview: {},
+        });
+        expect(textOf(quote?.message).map((text) => String(text).trim())).toEqual([
+          shape.tail === COVERED ? shape.stop : shape.tail,
+        ]);
+      } finally {
+        cli?.dispose();
+      }
+    });
+  });
+});

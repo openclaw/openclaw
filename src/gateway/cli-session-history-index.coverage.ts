@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { resolveAnsweringRunId } from "../shared/session-send-input.js";
 import type { HistoryMatch, HistoryRow } from "./cli-session-history-index-policy.js";
 import {
   droppedCoveredAggregateIds,
@@ -155,12 +156,10 @@ export function readCliHistoryCoverageUsers(database: DatabaseSync): LocalCovera
 type CliAggregateCoverage = {
   dropped: Set<number>;
   uncovered: Map<number, string>;
-  omittedSegments: Set<number>;
 };
 
 export type CliCoverageUserTurn = {
   id: number;
-  steerTargetRunId?: string;
   runId?: string;
 };
 
@@ -169,12 +168,7 @@ export function toCliCoverageUserTurn(row: {
   metadata: string | null;
 }): CliCoverageUserTurn {
   const meta = row.metadata ? asOptionalRecord(JSON.parse(row.metadata)) : undefined;
-  const idempotencyKey = normalizeOptionalString(meta?.idempotencyKey);
-  return {
-    id: row.id,
-    steerTargetRunId: normalizeOptionalString(meta?.steerTargetRunId),
-    runId: idempotencyKey?.endsWith(":user") ? idempotencyKey.slice(0, -":user".length) : undefined,
-  };
+  return { id: row.id, runId: resolveAnsweringRunId(meta) };
 }
 
 export function readCliAggregateCoverage(database: DatabaseSync): CliAggregateCoverage {
@@ -247,9 +241,8 @@ export function selectCliAggregateCoverage(params: {
   const userIds = userTurns.map((turn) => turn.id);
   const dropped = new Set<number>();
   const uncovered = new Map<number, string>();
-  const omittedSegments = new Set<number>();
   if (aggregateIds.length === 0 || segmentRows.length === 0) {
-    return { dropped, uncovered, omittedSegments };
+    return { dropped, uncovered };
   }
   const segmentsByTurn = new Map<number, number[]>();
   for (const row of segmentRows) {
@@ -262,13 +255,12 @@ export function selectCliAggregateCoverage(params: {
   }
   const turnsByRunId = new Map<string, number[]>();
   for (const turn of userTurns) {
-    const answeringRunId = turn.steerTargetRunId ?? turn.runId;
-    if (answeringRunId) {
-      const existing = turnsByRunId.get(answeringRunId);
+    if (turn.runId) {
+      const existing = turnsByRunId.get(turn.runId);
       if (existing) {
         existing.push(turn.id);
       } else {
-        turnsByRunId.set(answeringRunId, [turn.id]);
+        turnsByRunId.set(turn.runId, [turn.id]);
       }
     }
   }
@@ -313,20 +305,14 @@ export function selectCliAggregateCoverage(params: {
         .flatMap((turn) => segmentsByTurn.get(turn) ?? [])
         .flatMap((id) => {
           const text = segmentTexts.get(id);
-          return text ? [{ id, text }] : [];
+          return text ? [{ text }] : [];
         });
       const aggregates = group.aggregateIds.flatMap((id) => {
         const stoppedText = stoppedTexts.get(id);
         if (stoppedText !== undefined) {
-          const coverage = uncoveredStoppedText(stoppedText, segments);
-          if (coverage !== undefined) {
-            const last = coverage.lastMatched;
-            if (coverage.rest === "" && last && !omittedSegments.has(last.id)) {
-              omittedSegments.add(last.id);
-              uncovered.set(id, last.text);
-            } else {
-              uncovered.set(id, coverage.rest);
-            }
+          const rest = uncoveredStoppedText(stoppedText, segments);
+          if (rest !== undefined) {
+            uncovered.set(id, rest);
           }
           return [];
         }
@@ -338,5 +324,5 @@ export function selectCliAggregateCoverage(params: {
       }
     }
   }
-  return { dropped, uncovered, omittedSegments };
+  return { dropped, uncovered };
 }

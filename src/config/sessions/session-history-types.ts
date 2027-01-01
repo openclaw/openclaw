@@ -107,6 +107,7 @@ export type ChatHistoryPageParams = {
   encodeResponse?: boolean;
   deflateResponse?: boolean;
   includePluginSteering?: boolean;
+  anchorAndroidInterruptedLabels?: boolean;
   includeCommentaryLineRanges?: boolean;
   includeSilentReply?: boolean;
   compactionMetrics?: LegacyCompactionMetrics;

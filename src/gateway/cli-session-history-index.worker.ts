@@ -520,7 +520,7 @@ export class CliSessionHistoryIndex {
         .orderBy("id"),
     ).rows;
     if (this.hasAggregates) {
-      const { dropped, uncovered, omittedSegments } = readCliAggregateCoverage(this.database);
+      const { dropped, uncovered } = readCliAggregateCoverage(this.database);
       this.uncoveredTexts = uncovered;
       executeSqliteQuerySync(
         this.database,
@@ -543,12 +543,8 @@ export class CliSessionHistoryIndex {
           .set({ stopped_text: null })
           .where("stopped_text", "is not", null),
       );
-      if (dropped.size > 0 || omittedSegments.size > 0) {
-        selected = selected.filter(
-          (row) =>
-            !dropped.has(row.id) &&
-            (row.import_ref === null || !omittedSegments.has(row.import_ref)),
-        );
+      if (dropped.size > 0) {
+        selected = selected.filter((row) => !dropped.has(row.id));
       }
     }
     const order = this.expanded ? orderCliHistoryRows(selected) : selected;
