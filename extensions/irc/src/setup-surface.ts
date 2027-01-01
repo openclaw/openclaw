@@ -81,7 +81,6 @@ function ircAllowlistHelpLines(): string[] {
   return [
     t("wizard.irc.allowlistIntro"),
     t("wizard.irc.examples"),
-    "- alice",
     "- alice!ident@example.org",
     t("wizard.irc.multipleEntries"),
   ];
@@ -92,7 +91,7 @@ const promptIrcAllowFrom = createPromptParsedAllowFromForAccount<CoreConfig>({
   noteTitle: t("wizard.irc.allowlistTitle"),
   noteLines: ircAllowlistHelpLines(),
   message: t("wizard.irc.allowFromPrompt"),
-  placeholder: "alice, bob!ident@example.org",
+  placeholder: "alice!ident@example.org, bob!ident@example.org",
   parseEntries: (raw) => ({
     entries: normalizeStringEntries(splitSetupEntries(raw).map(normalizeIrcAllowEntry)),
   }),
@@ -273,7 +272,7 @@ export const ircSetupWizard: ChannelSetupWizard = {
     helpTitle: t("wizard.irc.allowlistTitle"),
     helpLines: ircAllowlistHelpLines(),
     message: t("wizard.irc.allowFromPrompt"),
-    placeholder: "alice, bob!ident@example.org",
+    placeholder: "alice!ident@example.org, bob!ident@example.org",
     invalidWithoutCredentialNote: t("wizard.irc.allowFromInvalid"),
     parseId: (raw) => {
       const normalized = normalizeIrcAllowEntry(raw);

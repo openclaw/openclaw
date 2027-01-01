@@ -34,7 +34,7 @@ type GoogleChatTextInput = NonNullable<ChannelSetupWizard["textInputs"]>[number]
 const promptAllowFrom = createPromptParsedAllowFromForAccount({
   defaultAccountId: resolveDefaultGoogleChatAccountId,
   message: t("wizard.googlechat.allowFromPrompt"),
-  placeholder: "users/123456789, name@example.com",
+  placeholder: "users/123456789, users/987654321",
   parseEntries: (raw) => ({
     entries: mergeAllowFromEntries(undefined, splitSetupEntries(raw)),
   }),

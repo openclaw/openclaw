@@ -758,7 +758,7 @@ export const zh_CN = {
       tokenKeepPrompt: "Discord token 已配置。保留当前值？",
     },
     googlechat: {
-      allowFromPrompt: "Google Chat allowFrom（users/<id> 或原始邮箱；避免 users/<email>）",
+      allowFromPrompt: "Google Chat allowFrom（users/<id>；避免 users/<email>）",
       appUrl: "App URL",
       appUrlRecommended: "App URL（推荐）",
       authMethod: "Google Chat 认证方式",
@@ -957,8 +957,8 @@ export const zh_CN = {
       setupTitle: "Nostr 设置",
     },
     irc: {
-      allowFromInvalid: "请输入 IRC nick 或 nick!user@host 条目。",
-      allowFromPrompt: "IRC allowFrom（nick 或 nick!user@host）",
+      allowFromInvalid: "请输入 IRC nick!user@host 条目。",
+      allowFromPrompt: "IRC allowFrom（nick!user@host）",
       allowlistIntro: "按发送者为 IRC DM 设置允许列表。",
       allowlistTitle: "IRC 允许列表",
       autoJoinPrompt: "自动加入 IRC 频道（可选，逗号分隔）",
