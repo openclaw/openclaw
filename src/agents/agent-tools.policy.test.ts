@@ -1,7 +1,9 @@
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import type { ChannelGroupContext } from "../channels/plugins/types.core.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { resolveChannelGroupToolsPolicy } from "../config/group-policy.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { WhatsAppConfig } from "../config/types.whatsapp.js";
@@ -29,13 +31,24 @@ vi.mock("../channels/plugins/session-conversation.js", () => ({
   }),
 }));
 vi.mock("../channels/plugins/index.js", () => ({
-  getLoadedChannelPlugin: () => ({
+  getLoadedChannelPlugin: (channel: string) => ({
     config: {
       listAccountIds: (config: OpenClawConfig) => [
         "default",
         ...Object.keys(config.channels?.whatsapp?.accounts ?? {}),
       ],
     },
+    groups:
+      channel === "irc"
+        ? {
+            resolveToolPolicy: (context: ChannelGroupContext) =>
+              resolveChannelGroupToolsPolicy({
+                ...context,
+                channel: "irc",
+                groupIdCaseInsensitive: true,
+              }),
+          }
+        : undefined,
   }),
 }));
 
@@ -193,6 +206,28 @@ describe("resolveGroupToolPolicy group context validation", () => {
         messageProvider: "feishu",
       }),
     ).toEqual({ allow: ["read"] });
+  });
+
+  it("keeps an owner's exemption when only the channel plugin matches the group name", () => {
+    const policy = resolveGroupToolPolicy({
+      config: {
+        channels: {
+          irc: {
+            groups: {
+              "#Ops": {
+                tools: { deny: ["browser"] },
+                toolsBySender: { "id:42": { allow: ["browser"] } },
+              },
+              "*": { tools: { deny: ["web_search"] } },
+            },
+          },
+        },
+      } as OpenClawConfig,
+      sessionKey: "agent:main:irc:group:#ops",
+      requesterIsOwner: true,
+    });
+    expect(isToolAllowedByPolicyName("web_search", policy)).toBe(true);
+    expect(isToolAllowedByPolicyName("browser", policy)).toBe(true);
   });
 
   it("trusts the session channel, not the caller", () => {

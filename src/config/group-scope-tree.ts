@@ -121,7 +121,7 @@ export function resolveScopeToolsPolicy(
         Object.keys(node.toolsBySender ?? {}).length > 0 || (node.tools ? false : undefined),
     });
     return hasSenderRules
-      ? { alsoAllow: [...(base?.allow ?? []), ...(base?.alsoAllow ?? [])] }
+      ? { alsoAllow: [...(base?.allow ?? []), ...(base?.alsoAllow ?? [])], deny: [] }
       : base;
   }
   return resolveFromScopes({
