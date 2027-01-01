@@ -4,7 +4,7 @@ import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "../types.js";
 import type { RetryLimitFailoverDecision } from "./failover-policy.js";
 
 export const SILENT_MODEL_TEXT =
-  "The AI service did not answer, so this reply is not finished. Everything done so far is saved. Ask again to continue.";
+  "The AI service did not answer, so this reply is not finished. Ask again to continue.";
 
 export function handleRetryLimitExhaustion(params: {
   message: string;
@@ -25,9 +25,7 @@ export function handleRetryLimitExhaustion(params: {
       status: resolveFailoverStatus(params.decision.reason),
     });
   }
-  const text =
-    "This reply could not be finished after many tries. " +
-    "Everything done so far is saved. Ask again to continue.";
+  const text = "This reply could not be finished after many tries. Ask again to continue.";
 
   return {
     payloads: [
