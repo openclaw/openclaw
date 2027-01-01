@@ -52,6 +52,11 @@ export type PromptCacheRequestObservation = {
   };
 };
 
+export function formatPromptCacheDropReason(observation: PromptCacheRequestObservation) {
+  const changes = observation.changes?.map(({ code, detail }) => `${code}(${detail})`).join(", ");
+  return [observation.dropCause, changes].filter(Boolean).join("; ");
+}
+
 export function shouldWarnPromptCacheDrop(observation: PromptCacheRequestObservation): boolean {
   return (
     !observation.dropCause?.startsWith("unattributed:") ||

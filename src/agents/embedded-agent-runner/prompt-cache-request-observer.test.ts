@@ -15,6 +15,7 @@ import { deriveSessionTotalTokens, normalizeUsage } from "../usage.js";
 import { declarePromptHistoryRewrite } from "./prompt-cache-observability.js";
 import {
   createPromptCacheRequestObserver,
+  formatPromptCacheDropReason,
   shouldWarnPromptCacheDrop,
 } from "./prompt-cache-request-observer.js";
 import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
@@ -83,17 +84,22 @@ describe("prompt cache request observer", () => {
       await observer.onModelRequest(model, { messages: [message] });
       const input = [{ type: "function_call", call_id: wireId, name: "lookup", arguments: "{}" }];
       observer.onModelUsage({ input: 100, cacheRead }, fingerprint({ input }));
-      return observer.getObservation();
+      const observation = observer.getObservation()!;
+      return { ...observation, reason: formatPromptCacheDropReason(observation) };
     };
     await request("call_a|item_1", "call_a", 20_000);
     expect(await request("call_a|item_2", "call_a", 8_000)).toMatchObject({
       changes: [{ code: "historyRewrite", detail: expect.stringContaining("content[0].id") }],
       providerPrefix: "prefix-match",
+      reason: expect.stringMatching(
+        /provider-cache-reuse-lost:unchanged-prefix.*historyRewrite\(.*content\[0\]\.id/,
+      ),
       dropCause: "provider-cache-reuse-lost:unchanged-prefix",
     });
     expect(await request("call_b|item_3", "call_b", 0)).toMatchObject({
       changes: [{ code: "historyRewrite" }],
       providerPrefix: "message:0.call_id",
+      reason: expect.stringMatching(/tracked-input-change.*historyRewrite\(/),
       dropCause: "tracked-input-change",
     });
   });
