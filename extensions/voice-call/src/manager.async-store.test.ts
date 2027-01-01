@@ -396,6 +396,27 @@ it("preserves the confirmed carrier result while cleanup is in flight", async ()
   expect(updates).toHaveBeenCalledOnce();
   expect(await store.read("race")).toMatchObject({ state: "completed", endedAt: timestamp });
 });
+it("keeps a different carrier's requester leg pending even on a matching event", async () => {
+  const store = await createDelayedStore({
+    initialize: false,
+    provider: new FakeProvider("telnyx"),
+  });
+  await store.persist("held", "sid", { provider: "twilio", metadata: { requesterConsult: true } });
+  const lookup = vi.spyOn(store.provider, "getCallStatus");
+  await store.initialize();
+  await store.manager.processEvent({
+    type: "call.ended",
+    callId: "held",
+    providerCallId: "sid",
+    id: "foreign",
+    reason: "completed",
+    timestamp: Date.now(),
+  });
+  expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
+  expect(lookup).not.toHaveBeenCalled();
+  expect(store.provider.hangupCalls).toHaveLength(0);
+  expect((await store.read("held"))?.endedAt).toBeUndefined();
+});
 it("reconciles a transient status failure on the next dial", async () => {
   const store = await createDelayedStore({ initialize: false });
   await store.persist("stale-leg", "provider-stale", { metadata: { requesterConsult: true } });

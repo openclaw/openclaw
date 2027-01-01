@@ -233,10 +233,10 @@ async function processEventInQueue(
           retained.metadata?.requesterConsult === true &&
           !TerminalStates.has(retained.state) &&
           ctx.pendingCallAdmissions.has(retained.callId) &&
+          retained.provider === ctx.provider?.name &&
           providerCallId &&
           (providerCallId === retained.providerCallId ||
             (!retained.providerCallId &&
-              retained.provider === ctx.provider?.name &&
               event.callId === retained.callId &&
               event.direction !== "inbound" &&
               !ctx.providerCallIdMap.has(providerCallId)))

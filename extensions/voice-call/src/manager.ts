@@ -332,6 +332,12 @@ export class CallManager {
     for (const call of persisted.activeCalls.values()) {
       if (call.direction === "outbound" && call.metadata?.requesterConsult === true) {
         this.pendingCallAdmissions.add(call.callId);
+        if (provider.name !== call.provider) {
+          console.warn(
+            `[voice-call] Interrupted call pending; restore ${call.provider} to reconcile it.`,
+          );
+          continue;
+        }
         this.trackCallWork(this.settleInterruptedRequester(provider, call));
       }
     }
