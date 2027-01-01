@@ -84,6 +84,13 @@ func TestMeasurement(t *testing.T) {
 }
 
 func TestInterrupt(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
+		t.Run(sig.String(), func(t *testing.T) { checkInterrupt(t, sig) })
+	}
+}
+
+func checkInterrupt(t *testing.T, sig syscall.Signal) {
+	t.Helper()
 	cmd, root := measurement(t, `trap '' TERM; echo "$$" > "$AOT_ROOT/child"; exec /bin/sleep 120`)
 	must(t, cmd.Start())
 	done := make(chan error, 1)
@@ -108,13 +115,13 @@ func TestInterrupt(t *testing.T) {
 		case <-time.After(30 * time.Millisecond):
 		}
 	}
-	must(t, cmd.Process.Signal(syscall.SIGTERM))
+	must(t, cmd.Process.Signal(sig))
 	if err := <-done; err == nil || pid <= 0 {
 		t.Fatalf("expected interruption after child launch: pid=%d err=%v", pid, err)
 	}
 	r := readReceipt(t, root)
-	if r.Failure == nil || !strings.Contains(*r.Failure, "SIGTERM") {
-		t.Fatal("missing SIGTERM receipt")
+	if r.Failure == nil || !strings.Contains(*r.Failure, sig.String()) {
+		t.Fatalf("missing %s receipt: %+v", sig, r)
 	}
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {

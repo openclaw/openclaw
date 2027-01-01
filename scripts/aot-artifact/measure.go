@@ -88,14 +88,14 @@ func observe(ctx context.Context, cmd *exec.Cmd, peak *int64) error {
 		rss, err := treeRSS(ctx, pid)
 		*peak = max(*peak, rss)
 		if ctx.Err() != nil {
-			err = errors.New("measurement received SIGTERM")
+			err = context.Cause(ctx)
 		}
 		if err != nil {
 			return errors.Join(err, stopGroup(pid, done))
 		}
 		select {
 		case <-ctx.Done():
-			return errors.Join(errors.New("measurement received SIGTERM"), stopGroup(pid, done))
+			return errors.Join(context.Cause(ctx), stopGroup(pid, done))
 		case err := <-done:
 			if err != nil {
 				return errors.Join(err, stopGroup(pid, nil))
@@ -118,7 +118,7 @@ func exitCode(proc *os.ProcessState) any {
 
 func measure(root, phase string, command []string) (err error) {
 	start := time.Now()
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	prefix := filepath.Join(root, "evidence", phase)
 	cmd := exec.Command("nice", append([]string{"-n", "10", "/usr/bin/time", "-l"}, command...)...)
