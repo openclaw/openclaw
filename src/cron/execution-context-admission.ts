@@ -318,6 +318,9 @@ export async function admitScheduledOccurrence(
             runSessionKey: run.runSessionKey,
             toolsAllow: run.toolsAllow,
             creatorActor: await resolveCronCreatorActor(run.cfg, job, cronExecutionActor(job)),
+            ...(requesterAdmission?.sandboxRequired
+              ? { creatorRoleSandbox: "required" as const }
+              : {}),
           },
           parentRow,
           requesterAdmission?.grant.owner,

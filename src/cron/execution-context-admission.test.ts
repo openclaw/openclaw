@@ -312,6 +312,38 @@ describe("admitScheduledOccurrence", () => {
           occurrence.release();
         }
       }
+      setRuntimeConfigSnapshot(cfg);
+      const preparing = await admitScheduledOccurrence({
+        cfg,
+        job: stored,
+        agentId: "main",
+        trigger: "cron",
+      });
+      try {
+        const early = await preparing.mint({ ...RUN, cfg, beforePreparation: true });
+        early.release();
+        expect(early.result).toMatchObject({
+          status: "ready",
+          facts: { resources: { sandbox: { required: false } } },
+        });
+        setRuntimeConfigSnapshot({
+          gateway: {
+            roles: {
+              ...cfg.gateway.roles,
+              definitions: {
+                ...cfg.gateway.roles.definitions,
+                member: { ...cfg.gateway.roles.definitions.member, sandbox: "required" },
+              },
+            },
+          },
+        });
+        expect((await preparing.mint({ ...RUN, cfg })).result).toMatchObject({
+          status: "ready",
+          facts: { resources: { sandbox: { required: true, basis: ["creator-role"] } } },
+        });
+      } finally {
+        preparing.release();
+      }
     }));
 
   it("limits a run to the tools of the owner it is admitted as", () =>
