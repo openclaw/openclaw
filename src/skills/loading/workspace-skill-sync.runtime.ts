@@ -6,6 +6,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSandboxPath } from "../../agents/sandbox-paths.js";
 import {
   admitSandboxSkillRuntime,
+  canRunReleasedSkill,
   createSkillRuntimeBudget,
   type SkillRuntimeBudget,
 } from "../../agents/sandbox/skill-runtime.js";
@@ -714,6 +715,7 @@ export async function syncWorkspaceSkills(params: {
             : undefined,
       }).catch(admissionFailure);
     const verifiedOffline = new Set<LinuxNodeRuntimeArch>();
+    let releasedRuntimeReady: boolean | undefined;
     const retainPredecessor = async (
       plan: (typeof plans)[number],
       source: BundledSandboxSkillSource,
@@ -752,6 +754,20 @@ export async function syncWorkspaceSkills(params: {
       }
       if (!source.predecessors.includes(revision)) {
         return false;
+      }
+      if (sandboxRuntime.backend) {
+        releasedRuntimeReady ??= await canRunReleasedSkill(
+          sandboxRuntime.backend,
+          sandboxRuntime.signal,
+        ).catch((error: unknown) => {
+          admissionFailure(error);
+          return false;
+        });
+        assertCurrent?.();
+        sandboxRuntime.signal?.throwIfAborted();
+        if (!releasedRuntimeReady) {
+          return false;
+        }
       }
       plan.destinationPath = folder;
       selectedRuntime.delete(plan.identity);

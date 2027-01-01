@@ -13,7 +13,11 @@ import { projectSandboxSkillFiles } from "../../skills/loading/workspace-skill-r
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import * as engine from "./container-engine.js";
 import * as mounts from "./mount-plan.js";
-import { admitSandboxSkillRuntime, bindSandboxSkillRuntimeOwner } from "./skill-runtime.js";
+import {
+  admitSandboxSkillRuntime,
+  bindSandboxSkillRuntimeOwner,
+  canRunReleasedSkill,
+} from "./skill-runtime.js";
 
 afterEach(() => vi.restoreAllMocks());
 afterEach(() => vi.unstubAllEnvs());
@@ -112,6 +116,45 @@ it.each([
       { signal: expect.any(AbortSignal), timeoutMs },
       "original",
     );
+  },
+);
+
+it("accepts only a live released interpreter in the same running guest", async () => {
+  const { input, run, exec } = setup();
+  expect(await canRunReleasedSkill(input.backend)).toBe(false);
+  run.mockResolvedValue({ code: 0, stdout: Buffer.from("unexpected"), stderr: Buffer.alloc(0) });
+  expect(await canRunReleasedSkill(input.backend)).toBe(false);
+  run.mockResolvedValue({ code: 0, stdout: Buffer.from("ready"), stderr: Buffer.alloc(0) });
+  expect(await canRunReleasedSkill(input.backend)).toBe(true);
+  exec.mockResolvedValueOnce({ code: 0, stdout: "b".repeat(64) + " true false", stderr: "" });
+  expect(await canRunReleasedSkill(input.backend)).toBe(false);
+  const stop = new AbortController();
+  const error = new Error("cancelled fallback");
+  run.mockImplementationOnce(async () => {
+    stop.abort(error);
+    return { code: 0, stdout: Buffer.from("ready"), stderr: Buffer.alloc(0) };
+  });
+  await expect(canRunReleasedSkill(input.backend, stop.signal)).rejects.toBe(error);
+});
+
+it.skipIf(process.platform === "win32")(
+  "checks both documented Python names only on the command PATH",
+  async () => {
+    const { input, run } = setup();
+    const bin = temps.make("released-skill-env-");
+    const install = (name: string, body: string) =>
+      fs.writeFile(path.join(bin, name), "#!/bin/sh\n" + body + "\n", { mode: 0o755 });
+    run.mockReset().mockImplementation(async ({ script }) => {
+      const { status, stdout, stderr } = spawnSync("/bin/sh", ["-c", script], {
+        env: { PATH: bin },
+      });
+      return { code: status ?? -1, stdout, stderr };
+    });
+    expect(await canRunReleasedSkill(input.backend)).toBe(false);
+    await install("python3", "echo 0");
+    expect(await canRunReleasedSkill(input.backend)).toBe(false);
+    await install("python", '[ "$1" = -I ] && [ "$2" = -B ] && [ "$3" = -c ] && echo 1');
+    expect(await canRunReleasedSkill(input.backend)).toBe(true);
   },
 );
 

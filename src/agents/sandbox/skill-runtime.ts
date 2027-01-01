@@ -156,6 +156,54 @@ exit 3`
   return undefined;
 }
 
+async function inspectRuntimeImage(owner: ContainerSkillRuntimeOwner, signal: AbortSignal) {
+  owner.assertCurrent();
+  const reply = await execContainer(
+    owner.engine,
+    ["inspect", "--format", "{{.Image}} {{.State.Running}} {{.State.Paused}}", owner.containerId],
+    { signal, assertCurrent: owner.assertCurrent },
+  );
+  const [image, running, paused] = reply.stdout.trim().split(/\s+/u);
+  if (
+    !image ||
+    !/^(sha256:)?[a-f0-9]{64}$/u.test(image) ||
+    running !== "true" ||
+    paused !== "false"
+  ) {
+    throw new Error("Sandbox runtime admission lost the running container identity.");
+  }
+  signal.throwIfAborted();
+  owner.assertCurrent();
+  return image;
+}
+
+export async function canRunReleasedSkill(
+  backend: SandboxBackendHandle,
+  parent?: AbortSignal,
+): Promise<boolean> {
+  parent?.throwIfAborted();
+  const owner = runtimeOwners.get(backend);
+  if (!owner) {
+    return false;
+  }
+  const { signal } = createSkillRuntimeBudget(parent);
+  const image = "engine" in owner ? await inspectRuntimeImage(owner, signal) : undefined;
+  const result = await owner.runRuntimeProbe({
+    script: `for name in python3 python; do
+  reply=$("$name" -I -B -c 'import argparse, dataclasses, json, pathlib, subprocess, sys, tempfile, zipfile; print(int(sys.version_info >= (3, 9)))' 2>/dev/null) || continue
+  [ "$reply" = 1 ] && { printf ready; exit 0; }
+done
+exit 3`,
+    allowFailure: true,
+    signal,
+  });
+  signal.throwIfAborted();
+  if (result.code !== 0 || result.stdout.toString("utf8") !== "ready") {
+    return false;
+  }
+  return !("engine" in owner) || (await inspectRuntimeImage(owner, signal)) === image;
+}
+
 export async function admitSandboxSkillRuntime(params: {
   backend?: SandboxBackendHandle;
   guestSkillsDir: string;
@@ -229,30 +277,12 @@ export async function admitSandboxSkillRuntime(params: {
       return { kind: "pending", reason: RUNTIME_PENDING };
     }
   }
-  const inspectImage = async () => {
-    owner.assertCurrent();
-    const reply = await execContainer(
-      owner.engine,
-      ["inspect", "--format", "{{.Image}} {{.State.Running}} {{.State.Paused}}", owner.containerId],
-      { signal, assertCurrent: owner.assertCurrent },
-    );
-    const [image, running, paused] = reply.stdout.trim().split(/\s+/u);
-    if (
-      !image ||
-      !/^(sha256:)?[a-f0-9]{64}$/u.test(image) ||
-      running !== "true" ||
-      paused !== "false"
-    ) {
-      throw new Error("Sandbox runtime admission lost the running container identity.");
-    }
-    return image;
-  };
-  const image = await inspectImage();
+  const image = await inspectRuntimeImage(owner, signal);
   if (params.requiredRuntime?.kind !== "bundled") {
     const installed = await probeInstalledRuntime(owner, signal, params.requiredRuntime);
     owner.assertCurrent();
     if (installed) {
-      if ((await inspectImage()) !== image) {
+      if ((await inspectRuntimeImage(owner, signal)) !== image) {
         throw new Error("Sandbox image changed during runtime admission.");
       }
       return { kind: "installed", image, container: owner.containerId, ...installed };
@@ -338,7 +368,7 @@ export async function admitSandboxSkillRuntime(params: {
     actual.arch !== arch ||
     actual.version !== NODE_RUNTIME_VERSION ||
     actual.sha256 !== LINUX_NODE_RUNTIME_TARGETS[arch].executableSha256 ||
-    (await inspectImage()) !== image ||
+    (await inspectRuntimeImage(owner, signal)) !== image ||
     (await compareSandboxMountPlan({
       engine: owner.engine,
       containerName: owner.containerId,

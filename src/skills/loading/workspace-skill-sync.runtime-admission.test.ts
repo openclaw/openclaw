@@ -516,8 +516,22 @@ it("selects only a matching released helper until the guest can run its replacem
   expect(updated?.sourceRevision).toBe(f.revision);
   expect(await fs.readFile(updated!.readPath, "utf8")).toContain("'/usr/bin/node'");
   f.admission.mockResolvedValue({ kind: "pending", reason: "Runtime unavailable." });
+  expect(await f.sync()).toEqual([]);
+  expect(f.pending).toHaveBeenCalledWith("Runtime unavailable.", "demo");
+  const probe = vi
+    .fn<SandboxBackendHandle["runShellCommand"]>()
+    .mockResolvedValueOnce({ code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) })
+    .mockResolvedValue({ code: 0, stdout: Buffer.from("ready"), stderr: Buffer.alloc(0) });
+  runtimeAdmission.bindSandboxSkillRuntimeOwner(f.selection.backend, { runRuntimeProbe: probe });
+  f.pending.mockClear();
+  expect(await f.sync()).toEqual([]);
+  expect(f.pending).toHaveBeenCalledWith("Runtime unavailable.", "demo");
+  expect(await fs.readFile(helper)).toEqual(released);
+  await fs.access(updated!.readPath);
+  f.pending.mockClear();
   expect(await f.sync()).toEqual([original]);
   expect(f.pending).not.toHaveBeenCalled();
+  expect(probe).toHaveBeenCalledTimes(2);
   await fs.access(updated!.readPath);
   f.config.skills!.allowBundled = [];
   expect(await f.sync()).toEqual([]);
