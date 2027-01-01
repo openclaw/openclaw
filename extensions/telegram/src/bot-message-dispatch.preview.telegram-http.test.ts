@@ -432,50 +432,65 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     },
   );
 
-  it("retires a stopped progress preview after a refused edit", async () => {
-    const createStream = draftStreams.createTelegramDraftStream;
-    const streams: ReturnType<typeof createStream>[] = [];
-    const capture = vi
-      .spyOn(draftStreams, "createTelegramDraftStream")
-      .mockImplementation((params) => {
-        const stream = createStream(params);
-        streams.push(stream);
-        return stream;
-      });
-    const finalText = "The ordinary reply is complete.";
-    let progressId: number | undefined;
-    let rejected = false;
-    http.respondToCall = (call) => {
-      if (
-        call.method === "editMessageText" &&
-        Number(call.fields.message_id) === progressId &&
-        !rejected
-      ) {
-        rejected = true;
-        return { error_code: 400, description: "Bad Request: synthetic progress edit refusal" };
+  it.each(["progress", "partial"] as const)(
+    "retires a stopped unfinished %s preview after a refused edit",
+    async (mode) => {
+      const createStream = draftStreams.createTelegramDraftStream;
+      const streams: ReturnType<typeof createStream>[] = [];
+      const capture = vi
+        .spyOn(draftStreams, "createTelegramDraftStream")
+        .mockImplementation((params) => {
+          const stream = createStream(params);
+          streams.push(stream);
+          return stream;
+        });
+      const initialText = "An unfinished answer remains visible while more work is still required.";
+      const finalText = "The ordinary reply is complete.";
+      let previewId: number | undefined;
+      let rejected = false;
+      http.respondToCall = (call) => {
+        if (
+          call.method === "editMessageText" &&
+          Number(call.fields.message_id) === previewId &&
+          !rejected
+        ) {
+          rejected = true;
+          return { error_code: 400, description: "Bad Request: synthetic preview edit refusal" };
+        }
+        return undefined;
+      };
+      try {
+        await runTurn(
+          async (options) => {
+            if (mode === "progress") {
+              await tool(options, "exec", "first-tool", "start", { command: "printf first-check" });
+            } else {
+              await options?.onPartialReply?.({ text: initialText });
+            }
+            await http.waitForContaining(
+              mode === "progress" ? "first-check" : initialText,
+              "sendMessage",
+            );
+            previewId = [...visibleMessages.keys()][0];
+            if (mode === "progress") {
+              await tool(options, "exec", "second-tool", "start", { command: "printf next-check" });
+            } else {
+              await options?.onPartialReply?.({ text: `${initialText} Another detail is ready.` });
+            }
+            await vi.waitFor(() => expect(streams.some((stream) => stream.isStopped())).toBe(true));
+            expect(rejected).toBe(true);
+            expect(visibleMessages.has(previewId!)).toBe(true);
+            await options?.onAssistantMessageStart?.();
+          },
+          { mode, toolProgress: mode === "progress", finalReply: { text: finalText } },
+        );
+        expect(visibleMessages.has(previewId!)).toBe(false);
+        expect(http.texts()).toEqual([finalText]);
+      } finally {
+        capture.mockRestore();
       }
-      return undefined;
-    };
-    try {
-      await runTurn(
-        async (options) => {
-          await tool(options, "exec", "first-tool", "start", { command: "printf first-check" });
-          await http.waitForContaining("first-check", "sendMessage");
-          progressId = [...visibleMessages.keys()][0];
-          await tool(options, "exec", "second-tool", "start", { command: "printf next-check" });
-          await vi.waitFor(() => expect(streams.some((stream) => stream.isStopped())).toBe(true));
-          expect(rejected).toBe(true);
-          expect(visibleMessages.has(progressId!)).toBe(true);
-          await options?.onAssistantMessageStart?.();
-        },
-        { mode: "progress", toolProgress: true, finalReply: { text: finalText } },
-      );
-      expect(visibleMessages.has(progressId!)).toBe(false);
-      expect(http.texts()).toEqual([finalText]);
-    } finally {
-      capture.mockRestore();
-    }
-  });
+    },
+  );
 
   it("keeps the same preview after one HTTP 502 edit failure", async () => {
     const initial = "The initial answer is visible while the remaining work completes.";
