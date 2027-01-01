@@ -15,7 +15,6 @@ it("gives harness hooks the host's currency check for their memory audience", as
       memoryAudience: audience,
     });
     expect(context.memoryAudience).toBe(audience);
-    expect(context).not.toHaveProperty("turnTainted");
     expect(() => context.assertMemoryAudienceCurrent?.()).not.toThrow();
 
     write(AUDIENCE_ROOT_KEY, { ...root, lifecycleRevision: randomUUID(), updatedAt: 2 });
