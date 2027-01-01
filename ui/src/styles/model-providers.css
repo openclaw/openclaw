@@ -10,6 +10,10 @@
   flex-basis: 100%;
 }
 
+.content.content--model-providers-first-run {
+  overflow-y: scroll;
+}
+
 .model-provider-flow {
   --openclaw-modal-width: 760px;
   --openclaw-modal-max-height: min(800px, calc(100dvh - 48px));

@@ -518,12 +518,13 @@ function ProviderAccess(props: ModelProvidersViewProps) {
 }
 
 export function renderModelProvidersPageShell(props: {
+  firstRun?: boolean;
   body: JSX.Element;
   login: JSX.Element;
   loginMessage?: ModelProviderRowMessage;
 }): JSX.Element {
   return (
-    <ShellLayoutBoundary traits={{ settingsPage: true }}>
+    <ShellLayoutBoundary traits={{ settingsPage: true, modelProvidersFirstRun: props.firstRun }}>
       <SettingsPageHeader
         title={t("routeTitles.modelProviders")}
         subtitle={

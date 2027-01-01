@@ -208,6 +208,7 @@ export function ModelProvidersContent(props: {
     dialogs?: () => JSX.Element;
   }) => (
     <ModelProvidersPageShell
+      firstRun={props.firstRun}
       body={
         <ModelProviders
           {...current().props}
