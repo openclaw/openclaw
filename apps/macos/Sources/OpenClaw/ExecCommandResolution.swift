@@ -279,6 +279,7 @@ struct ExecCommandResolution {
         for command in commands {
             var current = command
             var transparent: [ExecCommandResolution] = []
+            var changedLookup = false
             var retained = resolutions.first?.retainsInvocation == true
             for _ in 0..<ExecEnvInvocationUnwrapper.maxWrapperDepth {
                 var profile: String?
@@ -292,6 +293,13 @@ struct ExecCommandResolution {
                 {
                     break
                 }
+                if mode == .login, name == "env" {
+                    let modifiers = current[1..<index]
+                    changedLookup = changedLookup || modifiers.contains {
+                        $0.hasPrefix("PATH=") || ($0.hasPrefix("-") && $0 != "--")
+                    }
+                }
+                if changedLookup, !current[index].hasPrefix("/") { return [] }
                 if let profile, bindProfiles {
                     let root = cwd ?? FileManager.default.currentDirectoryPath
                     launcher.sandboxProfile = SandboxProfile(profile.hasPrefix("/") ? profile : "\(root)/\(profile)")
@@ -309,7 +317,12 @@ struct ExecCommandResolution {
                 current = Array(current[index...])
             }
             guard var resolution = self.resolveInvocation(current, cwd: cwd, env: env) else { return [] }
-            if mode == .login, resolution.rawExecutable != current.first { return [] }
+            if mode == .login {
+                guard resolution.rawExecutable == current.first else { return [] }
+                if ExecCommandToken.basenameLower(resolution.rawExecutable) == "env", current.count > 1 {
+                    return []
+                }
+            }
             resolution.transparentLaunchers = transparent
             resolution.retainsInvocation = retained
             resolutions.append(resolution)
@@ -508,7 +521,12 @@ struct ExecCommandResolution {
         while let name = words.first, name == "command" || name == "exec" {
             words = words.dropFirst()
             if name == "command" { words = words.drop(while: { $0 == "-p" }) }
-            if words.first == "--" { words = words.dropFirst() }
+            if name == "exec", words.first == "-a" { words = words.dropFirst(2) }
+            if words.first == "--" {
+                words = words.dropFirst()
+            } else if words.first?.hasPrefix("-") == true {
+                return []
+            }
             if name == "exec" { break }
         }
         return Array(words)
@@ -531,7 +549,8 @@ struct ExecCommandResolution {
                       }) else { return nil }
             }
             let argv = self.unwrappingShellDispatch(Array(words.dropFirst(prefix.count)))
-            guard let first = argv.first, !first.isEmpty else { return nil }
+            guard let first = argv.first, !first.isEmpty, !["source", ".", "builtin", "eval"].contains(first)
+            else { return nil }
             let literal = self.isStaticShellPayload(step)
             guard literal || (argv == words && step.hasPrefix(first + " ") && self.isStaticShellPayload(first))
             else { return nil }
@@ -549,7 +568,7 @@ struct ExecCommandResolution {
         guard let executable = words.first,
               ExecShellMultiplexer.posixShellNames.contains(ExecShellMultiplexer.normalizedExecutable(executable))
         else { return nil }
-        return ExecInlineCommandParser.posixLoginStartup(words, flags: flags).script == nil ? nil : words
+        return ExecInlineCommandParser.posixLoginStartup(words, flags: flags).scriptIndex == nil ? nil : words
     }
 
     private static func isStaticShellPayload(_ payload: String) -> Bool {

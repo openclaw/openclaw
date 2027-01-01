@@ -1646,6 +1646,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
 
   it.skipIf(process.platform === "win32").each([
     { text: "./bash -W ignore report.js", changed: "login" },
+    { text: "luajit -j off report.js", changed: "login" },
     { text: "runtime -e 0", changed: "strictInlineEval" },
     { text: "LANG=C runtime report.js", changed: "login" },
     { text: "LANG=C command runtime report.js *.txt", changed: "login" },
@@ -1659,6 +1660,10 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const bin = fixtureDir("login-bin-");
       fs.symlinkSync(executable(bin, "node"), path.join(bin, "runtime"));
       executable(bin, "gdb");
+      if (text.startsWith("luajit ")) {
+        executable(bin, "luajit");
+        fs.writeFileSync(path.join(cwd, "off"), "decoy");
+      }
       if (text.startsWith("./bash ")) {
         fs.symlinkSync(executable(bin, "python3"), path.join(cwd, "bash"));
         fs.writeFileSync(path.join(cwd, "ignore"), "decoy");

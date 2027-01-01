@@ -375,6 +375,7 @@ function isInformationalInvocation(argv: string[]): boolean {
 function resolveCommandBinding(
   argv: string[],
   executable: string,
+  invocation: ReturnType<typeof resolveScriptInvocation>,
 ): SystemRunBindingFailure["commandBinding"] {
   if (
     POSIX_SHELL_WRAPPERS.has(executable) ||
@@ -394,8 +395,7 @@ function resolveCommandBinding(
   }
   if (
     (executable === "deno" && (argv[1] === "eval" || argv[1] === "repl")) ||
-    (PYTHON_EXECUTABLE.test(executable) && resolvePythonInvocation(argv).script === null) ||
-    (isLuaRuntime(executable) && resolveLuaInvocation(argv).script === null) ||
+    invocation?.script === null ||
     (argv.length === 1 && isInterpreterLikeSafeBin(executable))
   ) {
     return "login";
@@ -517,13 +517,34 @@ export function selectedInterpreter(realPath?: string): string | undefined {
     : undefined;
 }
 
-function resolveLuaInvocation(argv: string[]) {
+function resolveScriptInvocation(argv: string[], executable: string, pythonInspect = false) {
+  if (PYTHON_EXECUTABLE.test(executable)) {
+    return resolvePythonInvocation(argv, pythonInspect);
+  }
+  if (isLuaRuntime(executable)) {
+    return resolveLuaInvocation(argv, executable);
+  }
+  if (interpreterNameVariants(executable).includes("irb")) {
+    const options: string[] = [];
+    const index = resolveOptionFilteredPositionalIndex({ argv, startIndex: 1, options });
+    if (index === null && isInformationalInvocation(argv)) {
+      return { script: null, terminal: false };
+    }
+    const script = options.every((option) => option === "-f") ? index : ("unbound" as const);
+    return { script, terminal: typeof script !== "number" };
+  }
+  return null;
+}
+
+function resolveLuaInvocation(argv: string[], executable: string) {
   const options: string[] = [];
   const index = resolveOptionFilteredPositionalIndex({
     argv,
     startIndex: 1,
     options,
     optionsWithValue: LUA_VALUE_OPTIONS,
+    takesValue: (option) =>
+      option === "-j" && interpreterNameVariants(executable).includes("luajit"),
   });
   const stdin = index !== null && argv[index] === "-" && argv[index - 1] !== "--";
   return {
@@ -565,11 +586,9 @@ export function interpreterReadsTerminalInput(
         : sourceIndices.length === 0 && !isInformationalInvocation(argv))
     );
   }
-  if (PYTHON_EXECUTABLE.test(executable)) {
-    return resolvePythonInvocation(argv, pythonInspect).terminal;
-  }
-  if (isLuaRuntime(executable)) {
-    return resolveLuaInvocation(argv).terminal;
+  const invocation = resolveScriptInvocation(argv, executable, pythonInspect);
+  if (invocation) {
+    return invocation.terminal;
   }
   if (executable === "jshell") {
     return resolveJShellInvocation(argv).terminal;
@@ -580,9 +599,6 @@ export function interpreterReadsTerminalInput(
   }
   if (isDebugger(executable)) {
     return resolveDebuggerInvocation(argv, executable).terminal;
-  }
-  if (interpreterNameVariants(executable).includes("irb")) {
-    return !isInformationalInvocation(argv) && (!argv[1] || argv[1].startsWith("-"));
   }
   if (executable === "deno" && argv[1] === "repl") {
     return true;
@@ -635,6 +651,7 @@ async function resolveMutableFileOperandIndex(
   cwd: string | undefined,
   unwrapped = unwrapArgvForMutableOperand(argv),
   executable = normalizeExecutableToken(unwrapped.argv[0] ?? ""),
+  invocation = resolveScriptInvocation(unwrapped.argv, executable),
 ): Promise<number | null | "unbound"> {
   if (!executable) {
     return null;
@@ -660,13 +677,9 @@ async function resolveMutableFileOperandIndex(
       ? unwrapped.baseIndex + position
       : null;
   }
-  if (PYTHON_EXECUTABLE.test(executable)) {
-    const { script } = resolvePythonInvocation(unwrapped.argv);
+  if (invocation) {
+    const { script } = invocation;
     return typeof script === "number" ? unwrapped.baseIndex + script : script;
-  }
-  if (isLuaRuntime(executable)) {
-    const { script } = resolveLuaInvocation(unwrapped.argv);
-    return script === null ? null : unwrapped.baseIndex + script;
   }
   if (executable === "jshell") {
     const { script, extra } = resolveJShellInvocation(unwrapped.argv);
@@ -1112,11 +1125,13 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       scriptInterpreter: executable === "php" || isDebugger(executable) ? executable : undefined,
     };
   }
+  const invocation = resolveScriptInvocation(unwrapped.argv, executable);
   const argvIndex = await resolveMutableFileOperandIndex(
     params.argv,
     params.cwd,
     unwrapped,
     executable,
+    invocation,
   );
   if (argvIndex === "unbound" || (argvIndex !== null && argvIndex < unwrapped.splitTail)) {
     return { ...UNBOUND_INTERPRETER, unboundScript: true };
@@ -1131,7 +1146,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       return {
         ok: false,
         reason: "unsupported-command-shape",
-        commandBinding: resolveCommandBinding(unwrapped.argv, executable),
+        commandBinding: resolveCommandBinding(unwrapped.argv, executable, invocation),
         message:
           "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command. Retry the executable directly by absolute path with an explicit working directory.",
       };

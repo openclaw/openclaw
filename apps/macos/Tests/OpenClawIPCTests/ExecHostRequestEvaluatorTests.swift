@@ -261,6 +261,10 @@ struct ExecHostRequestEvaluatorTests {
         #expect(operation("PATH=./bin sh first.sh") == nil)
         #expect(operation(#""MODE=weekly" /bin/sh first.sh"#) == nil)
         #expect(operation(#"/bin/sh "fi\rst.sh""#) == nil)
+        #expect(operation("/usr/bin/env PATH=./bin:/bin echo ok") == nil)
+        #expect(operation("/usr/bin/env PATH=./bin:/bin /bin/echo ok") != nil)
+        #expect(operation("source first.sh") == nil)
+        #expect(operation("command . first.sh") == nil)
         let chain = "/bin/sh first.sh && /bin/sh second.sh"
         let reviewed = try #require(operation(chain))
         for file in files {
@@ -271,8 +275,15 @@ struct ExecHostRequestEvaluatorTests {
         }
         #expect(operation("/bin/sh first.sh && cd sub && /bin/sh second.sh") == nil)
         #expect(operation("cd sub && /bin/echo ok") != nil)
-        for name in ["report", "env", "php", "gdb", "lldb"] {
+        for name in ["report", "env", "php", "gdb", "lldb", "irb"] {
             try FileManager.default.copyItem(atPath: "/bin/echo", toPath: dir.appendingPathComponent(name).path)
+        }
+        for payload in ["exec -a worker /bin/sh first.sh", "./irb first.sh", "./irb -f first.sh"] {
+            let before = try #require(operation(payload))
+            try Data("echo changed".utf8).write(to: files[0])
+            #expect(operation(payload) != before)
+            try original.write(to: files[0])
+            #expect(operation(payload) == before)
         }
         #expect(operation("cd sub && ./report") == nil)
         #expect(operation("cd sub && /bin/sh -c './report'") == nil)
@@ -305,17 +316,18 @@ struct ExecHostRequestEvaluatorTests {
         let dir = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: dir) }
         let flags = ExecShellWrapperParser.posixInlineFlags
-        #expect(ExecInlineCommandParser.posixLoginStartup(["sh", "-", "-c", "-i"], flags: flags).script == "-c")
-        #expect(ExecInlineCommandParser.posixLoginStartup(["sh", "-"], flags: flags).script == nil)
+        #expect(ExecInlineCommandParser.posixLoginStartup(["sh", "-", "-c", "-i"], flags: flags).scriptIndex == 2)
+        #expect(ExecInlineCommandParser.posixLoginStartup(["sh", "-"], flags: flags).scriptIndex == nil)
         #expect(ExecInlineCommandParser.extractInlineCommand(
             ["bash", "-o", "nounset", "-c", "echo ok", "-"], flags: flags, allowCombinedC: true) == "echo ok")
-        let script = dir.appendingPathComponent("-x")
         let data = dir.appendingPathComponent("report")
         for command in [
             ["/bin/bash", "-l", "-", "-x", "report"],
+            ["/bin/bash", "-l", " -x", "report"],
             ["/bin/sh", "-c", "/bin/bash -lc '/bin/sh - -x report'"],
             ["/bin/sh", "-c", "/bin/bash -lc '/bin/sh -- -x report'"],
         ] {
+            let script = dir.appendingPathComponent(command.contains(" -x") ? " -x" : "-x")
             let launchers = try #require(ExecLoginApproval.launchers(command: command, cwd: dir.path, env: [:]))
             func operation() -> String? {
                 ExecLoginApproval.operation(

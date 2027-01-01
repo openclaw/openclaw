@@ -753,6 +753,7 @@ export async function resolveMutableFileOperandSnapshot(params: {
   cwd: string | undefined;
   shellCommand: string | null;
   expansions?: ReadonlySet<number>;
+  changedDirectory?: boolean;
   separateExecutableBinding?: boolean;
   execution?: ExecutableResolution;
 }): Promise<
@@ -790,15 +791,16 @@ export async function resolveMutableFileOperandSnapshot(params: {
       ? { ok: true, snapshot: null, ...(target.shellArgv ? { shellArgv: target.shellArgv } : {}) }
       : target;
   }
+  const selectedFile = target.powerShellFile ?? target.programFile ?? params.argv[target.argvIndex];
+  if (params.changedDirectory && !path.isAbsolute(selectedFile ?? "")) {
+    return { ok: false, message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE };
+  }
   const filePath =
     (params.expansions?.values().next().value ?? Infinity) <= target.argvIndex
       ? undefined
       : target.powerShellFile
         ? path.resolve(params.cwd ?? process.cwd(), target.powerShellFile)
-        : await resolveShellScriptPath(
-            target.programFile ?? params.argv[target.argvIndex],
-            params.cwd,
-          );
+        : await resolveShellScriptPath(selectedFile, params.cwd);
   if (!filePath) {
     return {
       ok: false,
@@ -1292,6 +1294,7 @@ async function prepareMutableFileBindingsForArgv(params: {
           env: params.env,
           cwd: params.cwd,
           shellCommand: nestedCommand,
+          changedDirectory,
           expansions:
             step.firstExpansion === undefined ? undefined : new Set([step.firstExpansion - offset]),
         });
@@ -1310,9 +1313,6 @@ async function prepareMutableFileBindingsForArgv(params: {
         changedDirectory ||= SHELL_CWD_MUTATORS.has(executable);
         if (!file.snapshot) {
           continue;
-        }
-        if (changedDirectory && !path.isAbsolute(policyArgv[file.snapshot.argvIndex] ?? "")) {
-          return { ok: false, message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE };
         }
         if (step.shellBinding) {
           return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };

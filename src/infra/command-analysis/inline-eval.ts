@@ -649,18 +649,41 @@ export function resolveOptionFilteredPositionalIndex(params: {
 
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
 
-export function resolvePythonInvocation(argv: string[], pythonInspect = false) {
-  let inspect = pythonInspect;
+const PROFILE_VALUE_OPTIONS = new Set(["-o", "--outfile", "-s", "--sort"]);
+
+function pythonModuleScript(argv: string[], name: string | undefined, startIndex: number) {
+  if (name === "timeit" || name === "code" || name === "asyncio" || startIndex >= argv.length) {
+    return null;
+  }
+  if (name !== "cProfile" && name !== "profile" && name !== "pdb") {
+    return "unbound" as const;
+  }
   const options: string[] = [];
   const index = resolveOptionFilteredPositionalIndex({
     argv,
-    startIndex: 1,
+    startIndex,
     options,
+    optionsWithValue: name === "pdb" ? new Set(["-c", "--command"]) : PROFILE_VALUE_OPTIONS,
+  });
+  const supported =
+    name === "pdb" ? /^(?:-c|--command(?:=|$))/u : /^(?:-[os]|--(?:outfile|sort)(?:=|$))/u;
+  return options.every((option) => supported.test(option)) ? index : ("unbound" as const);
+}
+
+export function resolvePythonInvocation(argv: string[], pythonInspect = false) {
+  let inspect = pythonInspect;
+  const options: [string, number][] = [];
+  const index = resolveOptionFilteredPositionalIndex({
+    argv,
+    startIndex: 1,
     optionsWithValue: PYTHON_VALUE_OPTIONS,
-    takesValue: (token) => /^-[^WmXc-]+[WX]$/u.test(token),
+    takesValue(token, position) {
+      options.push([token, position]);
+      return /^-[^WmXc-]+[WX]$/u.test(token);
+    },
   });
   let interactive = false;
-  for (const option of options) {
+  for (const [option, position] of options) {
     if (option === "--check-hash-based-pycs") {
       continue;
     }
@@ -678,9 +701,9 @@ export function resolvePythonInvocation(argv: string[], pythonInspect = false) {
     interactive ||= flags.includes("i");
     inspect &&= !/[EI]/u.test(flags);
     if (mode === "c" || mode === "m") {
-      const name = value || (index === null ? undefined : argv[index]);
+      const name = value || argv[position + 1];
       return {
-        script: null,
+        script: mode === "m" ? pythonModuleScript(argv, name, position + (value ? 1 : 2)) : null,
         inline: mode === "c",
         terminal:
           interactive ||

@@ -435,16 +435,27 @@ enum ExecLoginApproval {
         if let shell = self.shell(argv, selected: selected) {
             guard ExecShellMultiplexer.posixShellNames.contains(ExecShellMultiplexer.normalizedExecutable(selected))
             else { return nil }
-            guard let script = ExecInlineCommandParser.posixLoginStartup(
-                shell, flags: ExecShellWrapperParser.posixInlineFlags).script else { return .absent }
-            guard let index = argv.dropFirst().firstIndex(of: script) else { return nil }
-            return .file(index, script)
+            guard let index = ExecInlineCommandParser.posixLoginStartup(
+                shell, flags: ExecShellWrapperParser.posixInlineFlags).scriptIndex else { return .absent }
+            return .file(index, argv[index])
         }
         let name = ExecCommandToken.basenameLower(selected).replacingOccurrences(
             of: #"-?\d+(?:\.\d+)*t?$"#, with: "", options: .regularExpression)
         if name == "php" { return self.phpProgram(argv) }
         if ["gdb", "gdb-multiarch", "lldb"].contains(name) {
             return self.debuggerProgram(argv, lldb: name == "lldb")
+        }
+        if name == "irb" {
+            var index = 1
+            while argv.indices.contains(index), argv[index] == "-f" {
+                index += 1
+            }
+            if argv.indices.contains(index), argv[index] == "--" {
+                index += 1
+            } else if argv.indices.contains(index), argv[index].hasPrefix("-") {
+                return ["-v", "-h", "--version", "--help"].contains(argv[index]) ? .absent : nil
+            }
+            return argv.indices.contains(index) ? .file(index, argv[index]) : .absent
         }
         if let supplied, supplied > 0, argv.indices.contains(supplied) { return .file(supplied, argv[supplied]) }
         let python = name == "python" || name == "pypy"
@@ -502,7 +513,7 @@ enum ExecLoginApproval {
         if supplied?.count == 1, let last = launchers.last, let argv = last.argv,
            let shell = self.shell(argv, selected: last.resolvedRealPath),
            ExecInlineCommandParser.posixLoginStartup(shell, flags: ExecShellWrapperParser.posixInlineFlags)
-               .script != nil
+               .scriptIndex != nil
         {
             supplied = nil
         }

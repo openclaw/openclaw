@@ -1525,17 +1525,22 @@ describe("mutable file operand binding", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "binds the Lua program independently of expression, library and data arguments",
+    "binds the selected program independently of option values and data arguments",
     async () => {
       await withTempDir("lua-operand-", async (dir) => {
         const cwd = fs.realpathSync(dir);
-        for (const name of ["math", "a=1", "report.lua", "input", "-"]) {
+        for (const name of ["math", "a=1", "report.lua", "input", "off", "-", "script"]) {
           fs.writeFileSync(path.join(cwd, name), "print(1)");
         }
         for (const [runtime, args, file] of [
           ["lua", "-e a=1 -l math report.lua input", "report.lua"],
           ["lua-5.4", "-lmath -ea=1 -- report.lua -i", "report.lua"],
           ["lua5.4", "-- -", "-"],
+          ["luajit", "-j off script input", "script"],
+          ["python3", "-m cProfile script input", "script"],
+          ["python3", "-umcProfile -o off script", "script"],
+          ["python3", "-m profile -s time script input", "script"],
+          ["irb", "-f script input", "script"],
         ] as const) {
           const argv = [runtime, ...args.split(" ")];
           const binding = await bind({ kind: "argv", argv }, cwd);
@@ -1575,6 +1580,12 @@ describe("mutable file operand binding", () => {
           expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok, payload).toBe(
             false,
           );
+        }
+        for (const runtime of ["gdb --batch --command=", "php --file="]) {
+          const absolute = await bind(login(`cd other && ${runtime}${first}`), cwd);
+          expect(scriptPaths(absolute)).toContain(first);
+          const command = login(`cd other && ${runtime}report.py`);
+          expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
         }
         for (const next of [
           "command -- /usr/bin/python3 -u other/report.py",
@@ -1834,6 +1845,8 @@ describe("mutable file operand binding", () => {
         "dispatch cwd options. Retry the executable directly by absolute path with an explicit working directory.";
       const cases: Array<[input: string | string[], message: string | null, startupEnv?: boolean]> =
         [
+          [["python3", "-m", "cProfile", "-m", "loader", "job.sh"], null],
+          [["python3", "-m", "runner", "job.sh"], null],
           [["sh", "-s", "job.sh"], startup],
           [["zsh", "-o", "SHIN_STDIN", "-", "job.sh"], startup],
           [["zsh", "+o", "NO_STDIN", "--", "job.sh"], startup],

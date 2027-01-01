@@ -67,7 +67,7 @@ enum ExecInlineCommandParser {
         guard shell == "bash" || shell == "sh" else { return 1 }
         var index = 1
         while index < argv.count {
-            let token = argv[index].trimmingCharacters(in: .whitespacesAndNewlines)
+            let token = argv[index]
             let name = token.hasPrefix("--") ? String(token.dropFirst(2)) :
                 token.hasPrefix("-") ? String(token.dropFirst()) : ""
             guard self.bashLongOptions.contains(name) else { break }
@@ -76,7 +76,7 @@ enum ExecInlineCommandParser {
         return index
     }
 
-    static func posixLoginStartup(_ argv: [String], flags: Set<String>) -> (applies: Bool, script: String?) {
+    static func posixLoginStartup(_ argv: [String], flags: Set<String>) -> (applies: Bool, scriptIndex: Int?) {
         let shell = ExecShellMultiplexer.normalizedExecutable(argv.first ?? "")
         var login = false
         var noProfile = false
@@ -106,7 +106,7 @@ enum ExecInlineCommandParser {
             login = login || named == "--login" || self.isPosixShortOption(switches, containing: "l")
             interactive = interactive || named == "--interactive" || self.isPosixShortOption(switches, containing: "i")
         }
-        let script = scriptIndex.flatMap { argv.indices.contains($0) ? argv[$0] : nil }
+        let script = scriptIndex.flatMap { argv.indices.contains($0) ? $0 : nil }
         return (login && !interactive && !noProfile, match == nil ? script : nil)
     }
 
@@ -172,10 +172,10 @@ enum ExecInlineCommandParser {
         let longOptionPrefixEnd = allowCombinedC ? self.bashLongOptionPrefixEnd(argv) : 1
         var idx = 1
         while idx < argv.count {
-            let rawToken = argv[idx].trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawToken = allowCombinedC ? argv[idx] : argv[idx].trimmingCharacters(in: .whitespacesAndNewlines)
             let token = idx < longOptionPrefixEnd && rawToken.hasPrefix("-") && !rawToken.hasPrefix("--")
                 ? "-" + rawToken : rawToken
-            if token.isEmpty {
+            if !allowCombinedC, token.isEmpty {
                 idx += 1
                 continue
             }
