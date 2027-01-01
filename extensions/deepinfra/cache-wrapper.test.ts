@@ -229,6 +229,38 @@ describe("registered DeepInfra request wrapper", () => {
   );
 
   it.each([
+    [NEMOTRON, undefined, "openai-completions", false],
+    [NEMOTRON, "off", "openai-completions", true],
+    [NEMOTRON.toLowerCase(), "off", "openai-completions", true],
+    [`${NEMOTRON}-preview`, "off", "openai-completions", false],
+    ["nvidia/NVIDIA-Nemotron-3-Super-120B-A12B", "off", "openai-completions", false],
+    [NEMOTRON, "off", "anthropic-messages", false],
+    [NEMOTRON, "off", "openai-responses", false],
+  ] as const)(
+    "scopes Nemotron overrides to the dispatched model %s, level %s and API %s",
+    async (id, level, api, disabled) => {
+      const request = { reasoning: { effort: "low" }, marker: "input" };
+      const replacement = { reasoning: { effort: "low" }, marker: "replacement" };
+      const base = vi.fn<StreamFn>(async (model, _context, options) => {
+        const result = await options?.onPayload?.(request, model);
+        expect(result).toBe(replacement);
+        return createAssistantMessageEventStream();
+      });
+      // Keep the wrapper's initial selection fixed. A dispatched sibling must retain its own policy.
+      const wrapped = await registeredWrapper(base, NEMOTRON, undefined, level);
+      await wrapped(
+        { ...makeModel(id), api },
+        { messages: [] },
+        { onPayload: async () => replacement },
+      );
+      const reasoning = disabled ? { enabled: false } : { effort: "low" };
+      expect(base).toHaveBeenCalledOnce();
+      expect(request).toStrictEqual({ reasoning, marker: "input" });
+      expect(replacement).toStrictEqual({ reasoning, marker: "replacement" });
+    },
+  );
+
+  it.each([
     [ANTHROPIC, undefined, "none", false, undefined, undefined, undefined, false],
     [ANTHROPIC, undefined, "short", true, undefined, undefined, undefined, false],
     [NEMOTRON, "off", undefined, false, undefined, { enabled: false }, undefined, false],

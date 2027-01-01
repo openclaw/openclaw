@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { createHash, generateKeyPairSync } from "node:crypto";
 import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,14 +11,12 @@ import { parseArgs } from "node:util";
 import { buildDeviceAuthPayloadV3 } from "../../packages/gateway-client/src/device-auth.ts";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.ts";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
-import {
-  publicKeyRawBase64UrlFromEd25519Pem,
-  signEd25519Payload,
-} from "../../src/infra/ed25519-signature.ts";
+import { signEd25519Payload } from "../../src/infra/ed25519-signature.ts";
 import { stopChild } from "../lib/gateway-bench-child.ts";
 import { buildGatewayBenchChildArgs, createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
+import { createSyntheticDevice } from "./synthetic-gateway-device.ts";
 
 const { values } = parseArgs({
   options: {
@@ -56,17 +53,7 @@ const token = "synthetic-approval-replay-burst-token";
 const sessionKey = (index: number) => `agent:main:team-shape-session-${index}`;
 const approvalId = (index: number) => `synthetic-approval-${String(index).padStart(8, "0")}`;
 const command = (index: number) => `printf synthetic-approval-${index}`;
-const devices = Array.from({ length: clientCount + 1 }, () => {
-  const keys = generateKeyPairSync("ed25519");
-  const publicKey = publicKeyRawBase64UrlFromEd25519Pem(
-    keys.publicKey.export({ type: "spki", format: "pem" }),
-  );
-  return {
-    id: createHash("sha256").update(Buffer.from(publicKey, "base64url")).digest("hex"),
-    publicKey,
-    privateKey: keys.privateKey.export({ type: "pkcs8", format: "pem" }),
-  };
-});
+const devices = Array.from({ length: clientCount + 1 }, createSyntheticDevice);
 type Client = ReturnType<typeof createGatewayWsClient>;
 type ExpectedApproval = { id: string; createdAtMs: number; expiresAtMs: number; command: string };
 type Arm = {

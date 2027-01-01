@@ -19,6 +19,7 @@ export function runReplyDispatchHook(
   const { hookRunner, params } = state;
   if (
     !state.allowInboundHandlers ||
+    params.replyOptions?.exactToolGrant !== undefined ||
     admittedSessionSettingsRestrictRuntime(params.replyOptions?.admittedSessionSettings) ||
     !hookRunner?.hasHooks("reply_dispatch", { dispatchKind: state.dispatchKind })
   ) {
@@ -35,7 +36,7 @@ export function runReplyDispatchHook(
             createReplyDispatchEvent({
               ctx: state.ctx,
               runId: params.replyOptions?.runId,
-              sessionKey: state.acpDispatchSessionKey,
+              sessionKey: state.hookSessionKey,
               toolsAllow: params.replyOptions?.toolsAllow,
               images: params.replyOptions?.images,
               inboundAudio: state.inboundAudio,

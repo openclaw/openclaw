@@ -4,6 +4,7 @@ import {
   type ChatCompletionStreamRequest,
 } from "@mistralai/mistralai/models/components";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { collect } from "../../../../test/helpers/async-iterable.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { configureAiTransportHost } from "../host.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
@@ -181,6 +182,23 @@ function makeMistralToolResultContext(
 }
 
 describe("Mistral provider", () => {
+  it("marks serialized argument objects but not wire fragments as buffered", async () => {
+    const call = (args: unknown, id: string) =>
+      parseMistralToolCall({ id, type: "function", function: { name: "lookup", arguments: args } });
+    mistralMockState.streamResult = mistralToolStream("arguments", [
+      call({ key: "one" }, "one"),
+      call('{"key":"two"}', "two"),
+    ]);
+    const events = await collect(
+      streamMistral(makeMistralModel(), context, { apiKey: crypto.randomUUID() }),
+    );
+    const deltas = events.filter((event) => event.type === "toolcall_delta");
+    expect(deltas).toMatchObject([
+      { delta: '{"key":"one"}', buffered: true },
+      { delta: '{"key":"two"}' },
+    ]);
+    expect(deltas[1]).not.toHaveProperty("buffered");
+  });
   it("exposes cumulative tool input before the provider completes the call", async ({
     onTestFinished,
   }) => {
@@ -305,19 +323,42 @@ describe("Mistral provider", () => {
   );
 
   it.each([
+    ["mistral-small-latest", undefined, "reasoningEffort", undefined, "promptMode"],
+    ["mistral-small-latest", "off", "reasoningEffort", undefined, "promptMode"],
+    ["mistral-small-latest", "minimal", "reasoningEffort", "none", "promptMode"],
+    ["mistral-small-latest", "high", "reasoningEffort", "high", "promptMode"],
+    ["mistral-small-2603", undefined, "reasoningEffort", undefined, "promptMode"],
+    ["mistral-small-2603", "off", "reasoningEffort", undefined, "promptMode"],
+    ["mistral-small-2603", "minimal", "reasoningEffort", "none", "promptMode"],
+    ["mistral-small-2603", "high", "reasoningEffort", "high", "promptMode"],
     ["mistral-medium-3-5", "minimal", "reasoningEffort", "none", "promptMode"],
     ["mistral-medium-3-5", "high", "reasoningEffort", "high", "promptMode"],
+    ["mistral-large-latest", undefined, "promptMode", undefined, "reasoningEffort"],
+    ["mistral-large-latest", "off", "promptMode", undefined, "reasoningEffort"],
+    ["mistral-large-latest", "low", "promptMode", "reasoning", "reasoningEffort"],
+    ["mistral-large-latest", "high", "promptMode", "reasoning", "reasoningEffort"],
+    ["mistral-large-4", undefined, "promptMode", undefined, "reasoningEffort"],
+    ["mistral-large-4", "off", "promptMode", undefined, "reasoningEffort"],
+    ["mistral-large-4", "low", "promptMode", "reasoning", "reasoningEffort"],
+    ["mistral-large-4", "high", "promptMode", "reasoning", "reasoningEffort"],
+    ["mistral-large-4-0", undefined, "promptMode", undefined, "reasoningEffort"],
+    ["mistral-large-4-0", "off", "promptMode", undefined, "reasoningEffort"],
+    ["mistral-large-4-0", "low", "promptMode", "reasoning", "reasoningEffort"],
+    ["mistral-large-4-0", "high", "promptMode", "reasoning", "reasoningEffort"],
     ["magistral-small", "off", "promptMode", undefined, "reasoningEffort"],
     ["magistral-small", "high", "promptMode", "reasoning", "reasoningEffort"],
   ] as const)(
     "%s maps %s thinking through %s",
     async (modelId, reasoning, key, value, absentKey) => {
-      await runSimpleMistralFixture(
-        context,
-        { reasoning },
-        { ...makeMistralModel(), id: modelId, reasoning: true },
-      );
+      await runSimpleMistralFixture(context, reasoning === undefined ? {} : { reasoning }, {
+        ...makeMistralModel(),
+        id: modelId,
+        reasoning: true,
+      });
       expect(payload()[key]).toBe(value);
+      if (value === undefined) {
+        expect(payload()).not.toHaveProperty(key);
+      }
       expect(payload()).not.toHaveProperty(absentKey);
     },
   );
@@ -592,5 +633,50 @@ describe("Mistral provider", () => {
     );
 
     expect(toolMessage()?.content).toEqual([{ type: "text", text: "(no tool output)" }]);
+  });
+
+  it("serializes Mistral AudioChunk input_audio only when audio input is admitted", async () => {
+    const { PROVIDER_CONTEXT_HANDOFF, PROVIDER_MODEL_INPUT } = await import("../provider-types.js");
+    const handoff = vi.fn(async () => ({
+      messages: [
+        {
+          role: "user" as const,
+          content: [
+            { type: "text" as const, text: "transcribe this" },
+            { type: "audio" as const, mimeType: "audio/wav", data: "UklGRg==" },
+            { type: "audio" as const, mimeType: "audio/ogg", data: "T2dnUw==" },
+          ],
+          timestamp: 1,
+        },
+      ],
+    }));
+
+    await runMistralFixture(context, {
+      apiKey: "fake",
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: handoff,
+    } as Parameters<typeof runMistralFixture>[1]);
+
+    expect(handoff).toHaveBeenCalledTimes(1);
+    expect(payload().messages).toEqual([
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "transcribe this" },
+          { type: "input_audio", inputAudio: "UklGRg==" },
+          { type: "text", text: "(audio omitted: expected WAV or MP3 audio)" },
+        ],
+      },
+    ]);
+
+    mistralMockState.payloads.length = 0;
+    handoff.mockClear();
+    await runMistralFixture(context, {
+      apiKey: "fake",
+      [PROVIDER_MODEL_INPUT]: ["text"],
+      [PROVIDER_CONTEXT_HANDOFF]: handoff,
+    } as Parameters<typeof runMistralFixture>[1]);
+    expect(handoff).not.toHaveBeenCalled();
+    expect(payload().messages).toEqual([{ role: "user", content: "hello" }]);
   });
 });

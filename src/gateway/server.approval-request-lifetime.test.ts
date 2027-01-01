@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { getOperatorApprovalDetailed } from "./operator-approval-store.js";
 import * as approvalShared from "./server-methods/approval-shared.js";
@@ -220,8 +221,7 @@ describe("public Gateway close approval lifetime", () => {
       await using fixture = lifetimeResources(signal);
       const pendingId = randomUUID();
       const committedId = randomUUID();
-      const handoffEntered = createDeferredCore();
-      const releaseHandoff = createDeferredCore();
+      const handoffGate = createEnteredGate();
       const decisions: unknown[] = [];
       const observations: {
         commit?: () => Promise<boolean>;
@@ -249,8 +249,7 @@ describe("public Gateway close approval lifetime", () => {
                 return;
               }
               decisions.push(decision);
-              handoffEntered.resolve();
-              await releaseHandoff.promise;
+              await handoffGate.hold();
               observations.bindingRetained = params.manager.getLiveSnapshot(id) !== null;
               if (decision === "allow-once") {
                 observations.consumed = await params.manager.consumeAllowOnce(
@@ -263,7 +262,7 @@ describe("public Gateway close approval lifetime", () => {
           };
         },
       );
-      fixture.unblocks.push(() => releaseHandoff.resolve());
+      fixture.unblocks.push(() => handoffGate.release());
       await fixture.start();
       const ws = await fixture.open();
       for (const id of [pendingId, committedId]) {
@@ -275,12 +274,12 @@ describe("public Gateway close approval lifetime", () => {
       const closing = fixture.close("committed approval handoff proof").then(() => {
         observations.closed = true;
       });
-      await handoffEntered.promise;
+      await handoffGate.entered;
       await nextTurn();
       expect(decisions).toEqual([terminal === "allow-once" ? "allow-once" : null]);
       expect(fixture.outcomes.get(pendingId)).toBe("rejected");
       expect(observations).toMatchObject({ handoffFinished: false, closed: false });
-      releaseHandoff.resolve();
+      handoffGate.release();
       await closing;
       expect(fixture.emergency).toBe(false);
       expect(fixture.outcomes.get(committedId)).toBe("fulfilled");

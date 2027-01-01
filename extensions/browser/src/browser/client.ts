@@ -235,6 +235,7 @@ export async function browserOpenTab(
     timeoutMs?: number;
     signal?: AbortSignal;
     managedOnly?: boolean;
+    muted?: true;
     requestTimeoutMs?: number;
   },
 ): Promise<BrowserOpenResult> {
@@ -246,6 +247,7 @@ export async function browserOpenTab(
     {
       url,
       ...(opts?.label ? { label: opts.label } : {}),
+      ...(opts?.muted && { muted: true }),
       ...(opts?.managedOnly ? { managedOnly: true } : {}),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
     },

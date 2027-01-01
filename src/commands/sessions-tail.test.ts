@@ -9,8 +9,14 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import {
+  createGatewayCloseTransportError,
+  createGatewayTimeoutTransportError,
+  createGatewayUnreachableTransportError,
+} from "../gateway/transport-error.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
+import { restoreTimersAndEnvs } from "../test-utils/mock-cleanup.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { appendSqliteTrajectoryRuntimeEvents } from "../trajectory/runtime-store.test-support.js";
 import type { TrajectoryEvent } from "../trajectory/types.js";
@@ -74,7 +80,7 @@ describe("sessionsTailCommand", () => {
 
   let tmpDir: string;
   let storePath: string;
-  const explicitTail = (options: Parameters<typeof sessionsTailCommand>[0] = {}) =>
+  const explicitTail = (options: Parameters<typeof sessionsTailCommand>[0]) =>
     tail({ agent: "main", store: storePath, sessionKey, ...options });
   const listeners = () => [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
 
@@ -91,10 +97,7 @@ describe("sessionsTailCommand", () => {
     storePath = path.join(tmpDir, "sessions.sqlite");
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersAndEnvs);
 
   async function writeSessionEntry(
     key = sessionKey,
@@ -291,6 +294,26 @@ describe("sessionsTailCommand", () => {
   it.each<[string, string[], string?]>([
     ["reachable", ["older", "concurrent"]],
     ["unreachable", ["latest"], "Gateway unreachable: showing the most recently active session"],
+    [
+      "sent timeout",
+      ["latest"],
+      "Gateway request was sent but no response arrived within 30000ms: showing the most recently active session",
+    ],
+    [
+      "connect timeout",
+      ["latest"],
+      "gateway timeout after 30000ms: showing the most recently active session",
+    ],
+    [
+      "sent close",
+      ["latest"],
+      "gateway closed (1006 abnormal closure (no close frame)): connection lost: showing the most recently active session",
+    ],
+    [
+      "legacy timeout",
+      ["latest"],
+      "gateway timeout after 30000ms: showing the most recently active session",
+    ],
     ["explicit store", ["latest"], "explicit store: ordered by activity"],
     ["explicit key", ["older"]],
     ["different session id", ["latest"]],
@@ -326,9 +349,39 @@ describe("sessionsTailCommand", () => {
           status: entry.label === "queued" ? "queued" : "running",
         })),
     });
+    const connectionDetails = {
+      url: "ws://127.0.0.1:18789",
+      urlSource: "local loopback",
+      message: "Gateway target: ws://127.0.0.1:18789",
+    };
     if (mode === "unreachable") {
       mocks.callGatewayFromCliWithTransport.mockRejectedValue(
-        new Error("gateway closed (1006): connection refused"),
+        createGatewayUnreachableTransportError({
+          cause: Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" }),
+          connectionDetails,
+          requestDispatched: false,
+        }),
+      );
+    } else if (mode === "sent timeout" || mode === "connect timeout") {
+      mocks.callGatewayFromCliWithTransport.mockRejectedValue(
+        createGatewayTimeoutTransportError({
+          timeoutMs: 30_000,
+          connectionDetails,
+          requestDispatched: mode === "sent timeout",
+        }),
+      );
+    } else if (mode === "sent close") {
+      mocks.callGatewayFromCliWithTransport.mockRejectedValue(
+        createGatewayCloseTransportError({
+          code: 1006,
+          reason: "connection lost",
+          connectionDetails,
+          requestDispatched: true,
+        }),
+      );
+    } else if (mode === "legacy timeout") {
+      mocks.callGatewayFromCliWithTransport.mockRejectedValue(
+        new Error("gateway timeout after 30000ms"),
       );
     } else if (mode === "rejected") {
       mocks.callGatewayFromCliWithTransport.mockRejectedValue(new Error("missing scope"));
@@ -385,7 +438,7 @@ describe("sessionsTailCommand", () => {
     for (const entry of entries) {
       expect(output.includes(`${entry.label} ok`)).toBe(expected.includes(entry.label));
     }
-    const notices = output.match(/^(Gateway unreachable|explicit store):.*$/gm) ?? [];
+    const notices = output.match(/^(?:[Gg]ateway|explicit store).*$/gm) ?? [];
     expect(notices).toEqual(notice ? [notice] : []);
     if (mode === "explicit store" || mode === "explicit key") {
       expect(mocks.callGatewayFromCliWithTransport).not.toHaveBeenCalled();

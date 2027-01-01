@@ -189,7 +189,7 @@ export function createChatPanelScenarios(): readonly EngineScenario[] {
           return (
             cells.length === 2 &&
             [...cells].every((cell) => {
-              const rows = cell.querySelector<HTMLElement>(".chat-thread-inner--virtual");
+              const rows = cell.querySelector<HTMLElement>(".chat-thread-inner");
               return (
                 rows &&
                 getComputedStyle(rows).visibility === "visible" &&

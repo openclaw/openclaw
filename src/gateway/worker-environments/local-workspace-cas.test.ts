@@ -151,7 +151,12 @@ it.each(["inline", "CAS"] as const)(
   "preserves %s source admission across prepared manifest updates and conversion",
   async (storage) => {
     using database = new DatabaseSync(":memory:");
-    const sourcePaths = JSON.stringify(["src/retained.ts", "build/retained-input.bin"]);
+    const sourcePaths = JSON.stringify([
+      "src/retained.ts",
+      "build/retained-input.bin",
+      "src/café.ts",
+      ...Array.from({ length: 1024 }, (_, index) => `src/module-${index}/index.ts`),
+    ]);
     const paths = prepareLocalWorkspaceSourcePathSet(sourcePaths);
     const records = createLocalWorkspaceManifestTree([]);
     const baselineRef = localWorkspaceManifestRootReference(records, "a".repeat(40));
@@ -225,7 +230,14 @@ it.each(["inline", "CAS"] as const)(
       revision,
       action,
     });
-    const converted = await executeLocalWorkspaceManifestRead(captured, action);
+    const payload = serialize(captured);
+    if (storage === "CAS") {
+      expect(payload.byteLength).toBeLessThan(Buffer.byteLength(sourcePaths));
+    }
+    const converted = await executeLocalWorkspaceManifestRead(
+      deserialize(payload) as typeof captured,
+      action,
+    );
     assert(converted.kind === "replace");
     expect(converted.update.patch.source_paths_json).toBe(sourcePaths);
   },

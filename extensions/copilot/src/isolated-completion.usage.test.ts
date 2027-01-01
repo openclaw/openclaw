@@ -17,11 +17,11 @@ it("preserves usage reported separately from an isolated assistant message", asy
   try {
     const result = await fixture.complete();
     expect(result?.assistant.usage).toMatchObject({
-      input: 100,
+      input: 55,
       output: 12,
       cacheRead: 40,
       cacheWrite: 5,
-      totalTokens: 157,
+      totalTokens: 112,
     });
   } finally {
     await fixture.harness.dispose?.();

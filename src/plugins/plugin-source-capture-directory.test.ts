@@ -9,7 +9,6 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { cleanupStartupPluginSourceCaptures } from "../commands/startup-plugin-source-captures.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
-import * as census from "../infra/openclaw-process-census.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { acquireSqliteStagingToken } from "../infra/sqlite-staging-token.js";
@@ -103,6 +102,27 @@ function captureFixture() {
   fs.writeFileSync(payload, capturedSource);
   return { instance, capture, root, payload };
 }
+
+it("keeps a capture claimed while its last owner retires", async () => {
+  let onRollback = () => {};
+  const open = nodeSqlite.openNodeSqliteDatabase;
+  vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementationOnce((...args) => {
+    const db = open(...args);
+    const exec = db.exec.bind(db);
+    vi.spyOn(db, "exec").mockImplementation((sql) => {
+      exec(sql);
+      if (sql === "ROLLBACK") {
+        onRollback();
+      }
+    });
+    return db;
+  });
+  const { instance, root } = captureFixture();
+  // Let a real reclaimer take any gap between the creator's transactions.
+  onRollback = () => cleanups.push(acquireSqliteStagingToken(root, "reclaim"));
+  await instance.releaseAsync();
+  exists(root);
+});
 
 it("keeps update source copies in TMPDIR without relocating retained native captures", () => {
   vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
@@ -569,8 +589,7 @@ async function startCliCapture(worker: boolean, legacy = false, signal = false) 
   }
 }
 
-it("metadata boot preserves recent and other producers' legacy captures", async () => {
-  vi.spyOn(census, "inspectOtherOpenClawProcesses").mockReturnValue({ pids: [12345] });
+it("metadata boot reclaims old captures and preserves recent and legacy files", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   const active = artifactFixture();
   cleanups.unshift(() => sweepPluginSourceCapturesForTest(stateDir));

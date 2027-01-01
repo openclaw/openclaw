@@ -1,4 +1,6 @@
 import { normalizeCronJobCreate, normalizeCronJobPatch } from "../cron/normalize.js";
+import { readCronOwnerApprovedAccount } from "../cron/owner-account.js";
+import { refuseCronOwnerAccountRun } from "../gateway/operator-refusal.js";
 import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
 import type { GatewayCronServiceContract } from "../gateway/server-cron-contract.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
@@ -18,6 +20,7 @@ export type PluginServiceCronHost = Pick<
   | "readEventSources"
   | "runEvent"
   | "getJob"
+  | "readJob"
 >;
 
 export function createPluginServiceCronGetter(params: {
@@ -85,6 +88,12 @@ export function createPluginServiceCronGetter(params: {
         return await runScheduled(() => cron.runEvent(id, { ...event, commitGuard: assertSource }));
       },
       enqueueRun: async (id, mode) => {
+        commitGuard();
+        const job = await cron.readJob(id);
+        commitGuard();
+        if (job && (await readCronOwnerApprovedAccount(job))) {
+          throw refuseCronOwnerAccountRun();
+        }
         commitGuard();
         return await runScheduled(() => cron.enqueueRun(id, mode, { commitGuard }));
       },

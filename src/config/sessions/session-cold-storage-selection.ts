@@ -2,7 +2,6 @@ import type { Expression, ExpressionBuilder, NotNull } from "kysely";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   prepareSqliteQueryIterator,
   prepareSqliteQueryTakeFirstSync,
@@ -11,6 +10,7 @@ import {
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { supportsSqliteSubqueryOrderReuse } from "../../infra/sqlite-native-runtime.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import { readSqliteFreePageCount } from "../../infra/sqlite-wal-reclamation.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
@@ -29,7 +29,10 @@ import {
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 import { readSessionColdNodeProtection } from "./session-cold-storage-eligibility.js";
 import { sessionColdArchiveMetadataColumns } from "./session-cold-storage-state.js";
-import { SESSION_DETACH_BATCH_SIZE } from "./session-cold-storage.types.js";
+import {
+  SESSION_DETACH_BATCH_SIZE,
+  type SessionColdBatchOptions,
+} from "./session-cold-storage.types.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
@@ -38,6 +41,7 @@ import {
   prepareColdTranscriptPayload,
   readTranscriptPayload,
 } from "./transcript-payload.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export type SessionDetachmentCursor = { archived_at: number; session_key: string };
 
@@ -47,7 +51,7 @@ export function selectArchivedSessionDetachmentCandidates(
   limit: number,
   cursor?: SessionDetachmentCursor,
 ) {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   return executeSqliteQuerySync(
     database.db,
     db
@@ -95,26 +99,74 @@ export function sessionDetachmentHasAdmission(
   return false;
 }
 
+function hasOldWindow(database: Pick<OpenClawAgentDatabase, "db">, beforeMs: number) {
+  return Boolean(
+    executeSqliteQueryTakeFirstSync(
+      database.db,
+      getTranscriptKysely<DB>(database.db)
+        .selectFrom("session_windows")
+        .select("session_id")
+        .where("updated_at", "<", beforeMs)
+        .where("transcript_updated_at", "<", beforeMs)
+        .where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("session_transcript_cold_archives as cold")
+                .select("cold.session_id")
+                .whereRef("cold.session_id", "=", "session_windows.session_id"),
+            ),
+          ),
+        )
+        .limit(1),
+    ),
+  );
+}
+
+export function isColdStoreIdle(
+  options: SessionColdBatchInput["databaseOptions"],
+  input: Pick<SessionColdBatchOptions, "beforeMs" | "deferIdlePageReclamation"> &
+    Pick<SessionColdBatchInput, "cleanupIdleFingerprint">,
+  assertCurrent: () => void,
+) {
+  const result = withOpenClawAgentDatabaseReadOnly(
+    (database) =>
+      runSqliteReadSnapshotSync(
+        database.db,
+        () => {
+          const cleanupIdle =
+            input.cleanupIdleFingerprint !== undefined &&
+            input.cleanupIdleFingerprint === readSessionColdCleanupFingerprint(database);
+          return (
+            !isPostgresSqlConnection(database.db) &&
+            !executeSqliteQueryTakeFirstSync(
+              database.db,
+              getTranscriptKysely<DB>(database.db)
+                .selectFrom("session_transcript_cold_archives")
+                .select("session_id")
+                .$if(cleanupIdle, (query) => query.where("storage", "!=", "file"))
+                .limit(1),
+            ) &&
+            (input.deferIdlePageReclamation || readSqliteFreePageCount(database.db) === 0) &&
+            selectColdWindows(database, input, 1, [], assertCurrent).length === 0
+          );
+        },
+        { databaseLabel: database.path, operationLabel: "cold transcript idle check" },
+      ),
+    options,
+  );
+  return result.found && result.value;
+}
+
 function selectColdWindows(
   database: Pick<OpenClawAgentDatabase, "db">,
-  input: SessionColdBatchInput,
+  input: { beforeMs: number; liveSessionKeys?: string[] },
   slots: number,
   excluded: string[],
   assertCurrent?: () => void,
 ) {
-  const db = getNodeSqliteKysely<DB>(database.db);
-  if (
-    slots <= 0 ||
-    !executeSqliteQuerySync(
-      database.db,
-      db
-        .selectFrom("session_windows")
-        .select("session_id")
-        .where("updated_at", "<", input.beforeMs)
-        .where("transcript_updated_at", "<", input.beforeMs)
-        .limit(1),
-    ).rows.length
-  ) {
+  const db = getTranscriptKysely<DB>(database.db);
+  if (slots <= 0 || !hasOldWindow(database, input.beforeMs)) {
     return [];
   }
   const candidates: { session_id: string }[] = [];
@@ -251,7 +303,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
       runSqliteReadSnapshotSync(
         database.db,
         () => {
-          const db = getNodeSqliteKysely<DB>(database.db);
+          const db = getTranscriptKysely<DB>(database.db);
           const admissions = collectSessionAdmissionReferences({
             database,
             admissionIdentities: [...input.admissionIdentities, ...input.liveSessionKeys],
@@ -298,10 +350,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
             plans.length + externalizations.length === 0 &&
             !isPostgresSqlConnection(database.db)
           ) {
-            freePages = Number(
-              // sqlite-allow-raw -- Physical maintenance is needed only when SQLite owns free pages.
-              database.db.prepare("PRAGMA freelist_count").get()?.freelist_count ?? 0,
-            );
+            freePages = readSqliteFreePageCount(database.db);
           }
           const cleanupFingerprint = readSessionColdCleanupFingerprint(database);
           const cleanup: SessionColdCleanupSelection & { cleanupSkipped?: boolean } =
@@ -384,7 +433,7 @@ function projectColdCleanupCandidate(eb: ExpressionBuilder<DB, "transcript_event
 function readSessionColdCleanupFingerprint(database: Pick<OpenClawAgentDatabase, "db">): string {
   const row = executeSqliteQuerySync(
     database.db,
-    getNodeSqliteKysely<DB>(database.db)
+    getTranscriptKysely<DB>(database.db)
       .selectFrom("session_transcript_cold_archives")
       .where("storage", "=", "file")
       .select(({ fn }) => [
@@ -400,7 +449,7 @@ function selectSessionColdCleanupSessions(
   limit: number,
   cursor?: SessionColdCleanupCursor,
 ): SessionColdCleanupSelection {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   const postgres = isPostgresSqlConnection(database.db);
   const marks = !postgres && tableExists(database.db, SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE);
   const now = Date.now();
@@ -649,7 +698,7 @@ function readSessionColdMaxSeq(
   return (
     executeSqliteQueryTakeFirstSync(
       database.db,
-      getNodeSqliteKysely<DB>(database.db)
+      getTranscriptKysely<DB>(database.db)
         .selectFrom("transcript_events")
         .select(({ fn }) => fn.max<number | null>("seq").as("maxSeq"))
         .where("session_id", "=", sessionId),
@@ -669,7 +718,7 @@ export function readSessionAdmissionProtectionKeys(
   }
   const selectedIds = [...selected];
   const postgres = isPostgresSqlConnection(database.db);
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   for (const row of iterateSqliteQuerySync(
     database.db,
     db

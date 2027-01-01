@@ -49,6 +49,7 @@ export async function runGatewayHealthJsonRoute(
       config: rpc.config ?? (await readNonObservingHealthConfig()),
       runtime,
       timeoutMs: Number(rpc.timeout ?? "10000"),
+      ...(rpc.url ? { url: rpc.url } : {}),
       token: rpc.token,
       password: rpc.password,
       localPortOverride: rpc.localPortOverride,

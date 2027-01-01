@@ -47,6 +47,7 @@ export type WhatsAppIngressMetadata = {
 };
 
 export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission"> & {
+  acceptMedia?: () => void;
   groupHistory?: {
     ingressId: string;
     restoredIngressIds?: readonly string[];
@@ -198,6 +199,7 @@ export function createWhatsAppIngressMonitor(params: {
               (!batchIds &&
                 !snapshot.entries.length &&
                 !snapshot.truncated &&
+                !snapshot.replyTarget &&
                 !metadata.groupHistory?.[sessionKey])
             ) {
               return pending;

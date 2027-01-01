@@ -178,7 +178,7 @@ describe("tool media and operation receipts", () => {
             row.item.kind === "agent-run-frame" &&
             row.item.runId === "media-run",
         );
-        expect(rows).toHaveLength(earlierTurns ? 3 : 1);
+        expect(rows).toHaveLength(3);
       }
     },
   );
@@ -294,15 +294,9 @@ describe("PR preparation handoff", () => {
       expect(chain.transcriptItems.map((item) => item.kind)).toEqual([
         "group",
         "agent-run-frame",
-        "notice",
         "agent-run-frame",
       ]);
-      expect(chain.transcriptItems[2]).toMatchObject({
-        label: "System",
-        startsTurn: true,
-        timestamp: 3_000,
-        text: 'PR preparation result: {"status":"prepared","url":"https://github.com/example/app/pull/1"}',
-      });
+      expect(JSON.stringify(chain.transcriptItems)).not.toContain("PR preparation result:");
       if (showToolCalls) {
         expect(JSON.stringify(frames[0])).toContain("prepare_pr");
         expect(JSON.stringify(frames[0])).toContain("https://github.com/example/app/pull/1");

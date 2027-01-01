@@ -34,9 +34,11 @@ import type {
   SenderFacts,
   SupplementalContextFacts,
 } from "../turn/types.js";
+import type { BuiltChannelInboundEventContext } from "./context.types.js";
 import { createHostChannelInboundEventContextBuilder } from "./host-context-builder.js";
-import type { InboundEventKind } from "./kind.js";
 import { buildChannelInboundMediaPayload } from "./media.js";
+
+export type { BuiltChannelInboundEventContext };
 
 type MaybePromise<T> = T | Promise<T>;
 type ChannelInboundSupplementalMediaResolver = () => MaybePromise<
@@ -114,19 +116,6 @@ export type BuildChannelInboundEventContextAsyncParams = BuildChannelInboundEven
   ChannelInboundSupplementalResolutionOptions;
 
 type ChannelStructuredContextEntries = NonNullable<FinalizedMsgContext["ChannelStructuredContext"]>;
-export type BuiltChannelInboundEventContext = FinalizedMsgContext & {
-  Body: string;
-  BodyForAgent: string;
-  BodyForCommands: string;
-  ChatType: ConversationFacts["kind"];
-  CommandAuthorized: boolean;
-  CommandBody: string;
-  From: string;
-  RawBody: string;
-  SessionKey: string;
-  To: string;
-  InboundEventKind: InboundEventKind;
-};
 type FinalizeInboundContextFn = (
   ctx: Record<string, unknown>,
   opts?: FinalizeInboundContextOptions,

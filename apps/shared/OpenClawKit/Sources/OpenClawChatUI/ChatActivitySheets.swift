@@ -659,15 +659,7 @@ private struct ChatActivityProgressPage: View {
     @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
 
     var body: some View {
-        let card = self.viewModel.progressCard
-        let plan = card.map {
-            ChatActivityPlan(
-                steps: $0.steps ?? [],
-                note: $0.markdown,
-                runActive: self.viewModel.hasBlockingRunActivity,
-                sessionStatus: self.viewModel.currentSessionEntry()?.status,
-                refreshPending: self.viewModel.progressCardRefreshPending)
-        }
+        let plan = self.viewModel.progressCard.map(self.viewModel.progressPlan)
         List {
             if let plan {
                 if !plan.steps.isEmpty {
@@ -676,7 +668,7 @@ private struct ChatActivityProgressPage: View {
                             ChatActivityStepRow(
                                 step: step,
                                 isCurrent: index == plan.currentIndex && !plan.isComplete,
-                                isRunning: plan.runActive)
+                                isRunning: plan.runActive || plan.helperActive)
                         }
                     } header: {
                         self.ending(plan)
@@ -719,6 +711,9 @@ private struct ChatActivityProgressPage: View {
                 .accessibilityIdentifier("chat-activity-progress-empty")
             }
         }
+        #if os(iOS)
+        .modifier(ChatBlockReaderPresenter())
+        #endif
         .navigationTitle(Text("Task progress"))
         .modifier(ChatActivityProgressSubtitle(text: plan.flatMap(Self.count)))
         // The Goal sheet's floating actions: the destructive one alone on the leading side, the rest trailing.
@@ -863,7 +858,7 @@ private struct ChatActivityStepRow: View {
                 .frame(width: 16, height: 16)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
         case .inProgress:
-            Image(systemName: "circle.circle").foregroundStyle(.primary)
+            Image(systemName: "pause.circle").foregroundStyle(.secondary)
         default:
             Image(systemName: "circle").foregroundStyle(.tertiary)
         }
@@ -872,6 +867,7 @@ private struct ChatActivityStepRow: View {
     private var stateName: String {
         switch self.step.status {
         case .completed: String(localized: "Completed")
+        case .inProgress where !self.isRunning: String(localized: "Paused")
         case .inProgress where self.isCurrent: String(localized: "Current step")
         case .inProgress: String(localized: "In progress")
         default: String(localized: "Pending")
@@ -1100,7 +1096,7 @@ private struct ChatActivityChildRow: View {
         let mark = model == nil ? nil : self.markAsset
         return HStack(spacing: 0) {
             if showsStatus {
-                let status = Text(verbatim: ChatActivityChildFacts.stateName(self.child.state))
+                let status = Text(verbatim: ChatActivityChildFacts.stateName(self.child))
                 (self.child.state == .failed ? status.foregroundStyle(Color(uiColor: .systemRed)) : status)
                     + Text(verbatim: facts.isEmpty ? "" : " · ")
             }
@@ -1113,7 +1109,7 @@ private struct ChatActivityChildRow: View {
                     .padding(.trailing, self.markGap)
                     .accessibilityHidden(true)
             }
-            Text(verbatim: facts).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
+            Text(verbatim: facts).lineLimit(1).truncationMode(.middle).layoutPriority(-1)
         }
         .lineLimit(1)
         .font(OpenClawChatTypography.settingsFootnote)
@@ -1128,16 +1124,17 @@ extension OpenClawChatViewModel {
         guard let row = self.sessions.first(where: { $0.key == key }),
               let child = ChatActivityChild.roster([row]).first,
               child.state != .working, child.state != .waiting, child.state != .done else { return nil }
-        return [ChatActivityChildFacts.stateName(child.state), ChatActivityChildFacts.duration(child)]
+        return [ChatActivityChildFacts.stateName(child), ChatActivityChildFacts.duration(child)]
             .compactMap(\.self).joined(separator: " · ")
     }
 }
 
 enum ChatActivityChildFacts {
-    static func stateName(_ state: ChatActivityChild.State) -> String {
-        switch state {
+    static func stateName(_ child: ChatActivityChild) -> String {
+        switch child.state {
         case .working: String(localized: "Working")
         case .queued: String(localized: "Queued")
+        case .waiting where child.runsCommand: String(localized: "Running in background")
         case .waiting: String(localized: "Waiting")
         case .done: String(localized: "Done")
         case .failed: String(localized: "Failed")

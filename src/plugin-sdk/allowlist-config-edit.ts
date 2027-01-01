@@ -4,9 +4,9 @@ import type { ChannelAllowlistAdapter } from "../channels/plugins/types.adapters
 import type { ChannelId } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
-import { resolveChannelAccountKey } from "../routing/account-lookup.js";
+import { resolveAccountKey, resolveChannelAccountKeyPolicy } from "../routing/account-lookup.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/session-key.js";
-import { readObjectPath } from "../shared/dot-path.js";
+import { formatConcreteConfigPath, readObjectPath } from "../shared/dot-path.js";
 import { isRecord } from "../utils.js";
 
 type AllowlistConfigPaths = {
@@ -171,14 +171,19 @@ function resolveAccountScopedWriteTarget(
   ) {
     return {
       target: channel,
-      pathPrefix: `channels.${channelId}`,
+      path: ["channels", channelId],
       writeTarget: { kind: "channel", scope: { channelId } } as const satisfies ConfigWriteTarget,
     };
   }
   const accounts = (channel.accounts ??= {}) as Record<string, unknown>;
+  const policy = resolveChannelAccountKeyPolicy(channelId);
   const accountKey =
-    resolveChannelAccountKey(accounts, normalizedAccountId, channelId, (id) => id) ??
-    normalizedAccountId;
+    resolveAccountKey(
+      accounts,
+      normalizedAccountId,
+      policy?.canonicalAliases === "always" ? undefined : (id) => id,
+      policy,
+    ) ?? normalizedAccountId;
   const existingAccount = accounts[accountKey];
   if (!existingAccount || typeof existingAccount !== "object") {
     accounts[accountKey] = {};
@@ -186,7 +191,7 @@ function resolveAccountScopedWriteTarget(
   const account = accounts[accountKey] as Record<string, unknown>;
   return {
     target: account,
-    pathPrefix: `channels.${channelId}.accounts.${accountKey}`,
+    path: ["channels", channelId, "accounts", accountKey],
     writeTarget: {
       kind: "account",
       scope: { channelId, accountId: normalizedAccountId },
@@ -291,7 +296,7 @@ function applyAccountScopedAllowlistConfigEdit(params: {
   return {
     kind: "ok",
     changed,
-    pathLabel: `${resolvedTarget.pathPrefix}.${params.paths.writePath.join(".")}`,
+    pathLabel: formatConcreteConfigPath([...resolvedTarget.path, ...params.paths.writePath]),
     writeTarget: resolvedTarget.writeTarget,
   };
 }

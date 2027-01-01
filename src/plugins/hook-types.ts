@@ -115,6 +115,7 @@ export type PluginHookName = keyof PluginHookHandlerMap;
 
 type PluginHookMetadata = {
   conversationAccess?: boolean;
+  conversationContent?: boolean;
   promptInjection?: boolean;
   voidTimeoutMs?: number;
   modifyingTimeoutMs?: number;
@@ -132,9 +133,9 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
   before_agent_reply: { conversationAccess: true },
   before_agent_finalize: { conversationAccess: true, modifyingTimeoutMs: 15_000 },
   agent_end: { conversationAccess: true, voidTimeoutMs: 30_000 },
-  before_compaction: { voidTimeoutMs: 30_000 },
+  before_compaction: { conversationContent: true, voidTimeoutMs: 30_000 },
   after_compaction: { voidTimeoutMs: 30_000 },
-  before_reset: {},
+  before_reset: { conversationContent: true },
   before_channel_ingress: { conversationAccess: true, modifyingTimeoutMs: 15_000 },
   inbound_claim: {},
   channel_pairing_requested: { voidTimeoutMs: 2_000 },
@@ -146,8 +147,10 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
   after_tool_call: {},
   tool_result_persist: {},
   before_message_write: {},
+  public_session_published: { voidTimeoutMs: 100 },
+  public_session_card_media: { modifyingTimeoutMs: 100 },
   session_start: {},
-  session_end: {},
+  session_end: { conversationContent: true },
   run_stopped: {},
   subagent_delivery_target: {},
   subagent_spawned: {},
@@ -218,7 +221,13 @@ export type PluginHookRegistrationOptions<K extends PluginHookName> = {
 
 type PluginHookUsage = Pick<
   NormalizedUsage,
-  "input" | "output" | "cacheRead" | "cacheWrite" | "total"
+  | "input"
+  | "output"
+  | "cacheRead"
+  | "cacheWrite"
+  | "cacheTelemetry"
+  | "cacheUnmeasuredInput"
+  | "total"
 >;
 
 export type PluginHookBeforeAgentReplyEvent = {
@@ -723,6 +732,24 @@ export type PluginHookHandlerMap = RuntimeHooks & {
     event: PluginHookBeforeMessageWriteEvent,
     ctx: { agentId?: string; sessionKey?: string },
   ) => PluginHookBeforeMessageWriteResult | void;
+  public_session_published: AsyncPluginHook<
+    { publicationId: string; title: string },
+    { agentId: string }
+  >;
+  public_session_card_media: AsyncPluginHook<
+    { publicationId: string; title: string; revision?: string },
+    { agentId: string },
+    {
+      revision: string;
+      video: Uint8Array;
+      poster: Uint8Array;
+      width: number;
+      height: number;
+      site?: string;
+      title?: string;
+      pending?: boolean;
+    }
+  >;
   session_start: AsyncPluginHook<PluginHookSessionStartEvent, PluginHookSessionContext>;
   session_end: AsyncPluginHook<PluginHookSessionEndEvent, PluginHookSessionContext>;
   run_stopped: PluginHookRunStoppedHandler;

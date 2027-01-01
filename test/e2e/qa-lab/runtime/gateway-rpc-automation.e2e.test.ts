@@ -4,7 +4,6 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { withFastReplyConfig } from "../../../../src/auto-reply/reply/get-reply-fast-path.test-support.js";
 import {
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
   getRuntimeConfigSnapshot,
 } from "../../../../src/config/config.js";
@@ -38,7 +37,6 @@ function nextId(prefix: string): string {
 function resetGatewayState(): void {
   resetConfigOverrides();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   clearSessionStoreCacheForTest();
   resetAgentEventsForTest({ preserveListeners: true });
   resetSystemEventsForTest();

@@ -1,6 +1,9 @@
+import type { SpawnSyncOptions } from "node:child_process";
 import nodeProcess from "node:process";
 import { afterEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const originalArgs = nodeProcess.argv;
 const spawn = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", () => ({ spawnSync: spawn }));
@@ -20,8 +23,12 @@ afterEach(() => {
   vi.resetModules();
 });
 
-function pairing(destination: "direct" | "success" | "offline" | "noIntro") {
+function pairing(
+  destination: "direct" | "success" | "offline" | "noIntro" | "typeError" | "rawOutput" | "qrError",
+  userTemp = "/var/folders/test/T/",
+) {
   vi.stubEnv("IOS_SIM", undefined);
+  vi.stubEnv("MOBILEBUILDMCP_SOCKET", undefined);
   nodeProcess.argv = ["node", "pair", "--app", "."];
   vi.spyOn(process, "exit").mockImplementation(() => {
     throw new Error("pair failed");
@@ -37,8 +44,20 @@ function pairing(destination: "direct" | "success" | "offline" | "noIntro") {
     state: { enabled: true },
   });
   const ok = (stdout = "") => ({ status: 0, stdout });
-  spawn.mockImplementation((command: string, args: string[]) => {
+  const uiTmpDirs = new Set<string | undefined>();
+  spawn.mockImplementation((command: string, args: string[], opts?: SpawnSyncOptions) => {
+    if (command === "/usr/bin/getconf") {
+      return ok(`${userTemp}\n`);
+    }
     if (command === "node") {
+      if (args.includes("qr") && destination === "qrError") {
+        return {
+          status: 1,
+          stdout: "private-fixture",
+          stderr:
+            'Pairing setup requires gateway.auth.mode "token" or "password"; current mode is "none".',
+        };
+      }
       return ok(args.includes("qr") ? "private-fixture" : "19031");
     }
     if (command === "xcrun" && args[1] === "create") {
@@ -46,6 +65,16 @@ function pairing(destination: "direct" | "success" | "offline" | "noIntro") {
     }
     if (command !== "mobilebuildmcp" || args[0] !== "ui-automation") {
       return ok();
+    }
+    uiTmpDirs.add((opts?.env ?? process.env).TMPDIR);
+    if (args[1] === "wait-for-ui" && destination === "rawOutput") {
+      return { status: 1, stderr: JSON.stringify({ data: { capture: "private-screen" } }) };
+    }
+    if (args[1] === "type-text" && destination === "typeError") {
+      return {
+        status: 1,
+        stderr: `Error: Cannot type ${args[args.indexOf("--text") + 1]}\nprivate-screen`,
+      };
     }
     if (args[1] === "tap") {
       const ref = args[args.indexOf("--element-ref") + 1];
@@ -99,11 +128,18 @@ function pairing(destination: "direct" | "success" | "offline" | "noIntro") {
       (e) => "label" in e && e.label === args[args.indexOf("--label") + 1],
     );
     if (args[1] === "wait-for-ui" && matches.length !== 1) {
-      return { status: 1, stderr: "private-fixture" };
+      return {
+        status: 1,
+        stdout: JSON.stringify({
+          didError: true,
+          error: "Daemon auto-start failed: connect EINVAL",
+          data: { capture: "private-screen" },
+        }),
+      };
     }
     return ok(JSON.stringify({ data: { capture: { elements }, waitMatch: { matches } } }));
   });
-  return { taps, log, error, run: () => import("../../scripts/ios-sim-pair.mts") };
+  return { taps, log, error, uiTmpDirs, run: () => import("../../scripts/ios-sim-pair.mts") };
 }
 
 it.each(["direct", "success"] as const)(
@@ -122,6 +158,18 @@ it.each(["direct", "success"] as const)(
   },
 );
 
+it.each([
+  ["/tmp/short", "/tmp/short"],
+  [`/tmp/${"é".repeat(40)}`, "/var/folders/test/T/"],
+])("keeps the daemon socket within the macOS byte limit for %s", async (tmpdir, expected) => {
+  vi.stubEnv("TMPDIR", tmpdir);
+  vi.stubEnv("TEMP", tmpdir);
+  const pair = pairing("direct");
+  await pair.run();
+  expect([...pair.uiTmpDirs]).toEqual([expected]);
+  expect(process.env.TMPDIR).toBe(tmpdir);
+});
+
 it("fails instead of accepting a disabled composer behind onboarding", async () => {
   const pair = pairing("offline");
   let now = 0;
@@ -132,11 +180,67 @@ it("fails instead of accepting a disabled composer behind onboarding", async () 
   expect(pair.log).not.toHaveBeenCalled();
 });
 
-it("names the failed step without echoing UI output and deletes its own simulator", async () => {
+it("reports the step and daemon error without echoing UI output and deletes its simulator", async () => {
+  vi.stubEnv("TMPDIR", `/tmp/${"a".repeat(90)}`);
+  vi.stubEnv("TEMP", process.env.TMPDIR);
   const pair = pairing("noIntro");
   await expect(pair.run()).rejects.toThrow("pair failed");
   expect(pair.error).toHaveBeenCalledWith(
-    "ios:sim:pair: mobilebuildmcp ui-automation wait-for-ui failed at Continue",
+    'ios:sim:pair: mobilebuildmcp ui-automation wait-for-ui failed at Continue: Daemon auto-start failed: connect EINVAL\nTry: TMPDIR="$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)" mobilebuildmcp daemon start',
   );
   expect(spawn).toHaveBeenCalledWith("xcrun", ["simctl", "delete", "sim"]);
+});
+
+it("redacts the setup code from a tool error", async () => {
+  const pair = pairing("typeError");
+  await expect(pair.run()).rejects.toThrow("pair failed");
+  expect(pair.error).toHaveBeenCalledWith(
+    "ios:sim:pair: mobilebuildmcp ui-automation type-text failed at Enter setup code: Cannot type [redacted]",
+  );
+});
+
+it("keeps an unrecognized one-line snapshot out of the failed step", async () => {
+  const pair = pairing("rawOutput");
+  await expect(pair.run()).rejects.toThrow("pair failed");
+  expect(pair.error).toHaveBeenCalledWith(
+    "ios:sim:pair: mobilebuildmcp ui-automation wait-for-ui failed at Continue: exit 1",
+  );
+});
+
+it.each(["", `/tmp/${"a".repeat(90)}`])(
+  "stops before pairing when the macOS temporary directory is unusable: %s",
+  async (dir) => {
+    vi.stubEnv("TMPDIR", `/tmp/${"a".repeat(90)}`);
+    vi.stubEnv("TEMP", process.env.TMPDIR);
+    const pair = pairing("direct", dir);
+    await expect(pair.run()).rejects.toThrow("short private temporary directory");
+    expect(pair.uiTmpDirs.size).toBe(0);
+  },
+);
+
+it("preserves the QR command's plain auth diagnostic without its stdout", async () => {
+  const pair = pairing("qrError");
+  await expect(pair.run()).rejects.toThrow("pair failed");
+  expect(pair.error).toHaveBeenCalledWith(
+    'ios:sim:pair: node openclaw.mjs --profile failed at setup code: Pairing setup requires gateway.auth.mode "token" or "password"; current mode is "none".',
+  );
+});
+
+it("sets up the behavior profile without looking up a daemon directory", async () => {
+  const dir = tempDirs.make(`ios-behavior-${"a".repeat(70)}-`);
+  vi.stubEnv("TMPDIR", dir);
+  vi.stubEnv("TEMP", dir);
+  vi.stubEnv("MOBILEBUILDMCP_SOCKET", undefined);
+  nodeProcess.argv = ["node", "behavior", "--setup"];
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(process, "exit").mockImplementation((code) => {
+    throw new Error(`exit ${code}`);
+  });
+  spawn.mockReset().mockReturnValue({ status: 0, stdout: "" });
+  await expect(import("../../scripts/ios-behavior.mts")).rejects.toThrow("exit 0");
+  expect(spawn).toHaveBeenCalledExactlyOnceWith(
+    "node",
+    ["openclaw.mjs", "--profile", "ios-ux", "config", "set", "--batch-file", expect.any(String)],
+    expect.anything(),
+  );
 });

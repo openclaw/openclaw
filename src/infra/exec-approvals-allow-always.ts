@@ -4,7 +4,10 @@ import {
   canonicalizeExecApprovalPolicyRules,
 } from "./exec-approval-policy-snapshot.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
-import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
+import {
+  trustedCwdSegmentCount,
+  resolveAllowAlwaysPatternEntries,
+} from "./exec-approvals-allowlist.js";
 import { LEGACY_DEFAULT_EXEC_APPROVALS_AGENT_ERROR } from "./exec-approvals-config.js";
 import type {
   AllowAlwaysPersistenceDecision,
@@ -14,7 +17,10 @@ import type { ExecApprovalsFile } from "./exec-approvals-core.js";
 import { resolveExecApprovalsFromFileInternal } from "./exec-approvals-resolver.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
 import type { ExecAuthorizationPlan } from "./exec-authorization-plan.js";
-import { isCwdBoundHashedArgPattern } from "./exec-command-resolution.js";
+import {
+  isCwdBoundHashedArgPattern,
+  requiresExecApprovalRenewal,
+} from "./exec-command-resolution.js";
 import {
   extractBindableShellWrapperInlineCommand,
   isShellWrapperInvocation,
@@ -23,6 +29,8 @@ import {
   hasPosixInteractiveStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeInlineCommand,
   POSIX_INLINE_COMMAND_FLAGS,
+  canUsePowerShellScriptRule,
+  resolvePowerShellFileOperand,
 } from "./shell-inline-command.js";
 
 export function hasDurableExecApproval(params: {
@@ -152,9 +160,11 @@ export function isExecApprovalPolicySnapshotCurrent(
       if (currentRuleKeys.has(key)) {
         return true;
       }
+      const promoted = { ...rule, source: "allow-always" as const };
       return (
         rule.source === undefined &&
-        currentRuleKeys.has(buildExecApprovalPolicyRuleKey({ ...rule, source: "allow-always" }))
+        !requiresExecApprovalRenewal(promoted) &&
+        currentRuleKeys.has(buildExecApprovalPolicyRuleKey(promoted))
       );
     })
   );
@@ -163,24 +173,32 @@ export function isExecApprovalPolicySnapshotCurrent(
 export async function resolveAllowAlwaysPatternCoverage(
   params: Parameters<typeof resolveAllowAlwaysPatternEntries>[0],
 ) {
+  if (trustedCwdSegmentCount(params.segments) < params.segments.length) {
+    return { complete: false, patterns: [] };
+  }
   const byKey = new Map<
     string,
     Awaited<ReturnType<typeof resolveAllowAlwaysPatternEntries>>[number]
   >();
   let representedSegmentCount = 0;
   for (const segment of params.segments) {
-    const shellWrapper = isShellWrapperInvocation(segment.argv);
     const segmentPatterns = await resolveAllowAlwaysPatternEntries({
+      ...params,
       segments: [segment],
-      cwd: params.cwd,
-      env: params.env,
-      platform: params.platform,
-      strictInlineEval: params.strictInlineEval,
     });
     if (segmentPatterns.length === 0) {
       continue;
     }
-    if (!shellWrapper) {
+    if (
+      !isShellWrapperInvocation(segment.argv) ||
+      canUsePowerShellScriptRule(
+        resolvePowerShellFileOperand(
+          segment.resolution?.effectiveArgv ?? segment.argv,
+          params.platform,
+        ),
+        params.cwd,
+      )
+    ) {
       representedSegmentCount += 1;
     }
     for (const pattern of segmentPatterns) {
@@ -249,11 +267,16 @@ export async function resolveAllowAlwaysPersistenceDecision(
     commandText?: string | null;
     authorizationPlan?: ExecAuthorizationPlan;
     runtimePayload?: boolean;
+    uncertainCwd?: boolean;
     preparedCoverage?: Awaited<ReturnType<typeof resolveAllowAlwaysPatternCoverage>> | null;
+    unverifiedCompanion?: boolean;
   },
 ): Promise<AllowAlwaysPersistenceDecision> {
   if (params.agentId === "default") {
     return { kind: "one-shot", reasons: ["prompt-only"] };
+  }
+  if (params.uncertainCwd || trustedCwdSegmentCount(params.segments) < params.segments.length) {
+    return { kind: "one-shot", reasons: ["no-reusable-pattern"] };
   }
   const planPersistence = resolvePlanPersistenceState(params.authorizationPlan);
   const reasons = new Set<AllowAlwaysPersistenceReason>(planPersistence.reasons);
@@ -266,6 +289,16 @@ export async function resolveAllowAlwaysPersistenceDecision(
     return { kind: "one-shot", reasons: hardReasons };
   }
 
+  if (params.unverifiedCompanion) {
+    return { kind: "one-shot", reasons: ["companion-upgrade-required"] };
+  }
+  if (
+    params.preparedCoverage?.patterns.some((pattern) =>
+      requiresExecApprovalRenewal({ ...pattern, source: "allow-always" }, params.platform),
+    )
+  ) {
+    return { kind: "one-shot", reasons: ["node-upgrade-required"] };
+  }
   if (params.preparedCoverage?.complete === true && params.preparedCoverage.patterns.length > 0) {
     return {
       kind: "patterns",
@@ -275,13 +308,7 @@ export async function resolveAllowAlwaysPersistenceDecision(
   }
 
   if (planPersistence.reusablePatternsAllowed) {
-    const coverage = await resolveAllowAlwaysPatternCoverage({
-      segments: params.segments,
-      cwd: params.cwd,
-      env: params.env,
-      platform: params.platform,
-      strictInlineEval: params.strictInlineEval,
-    });
+    const coverage = await resolveAllowAlwaysPatternCoverage(params);
     if (coverage.patterns.length > 0) {
       return {
         kind: "patterns",

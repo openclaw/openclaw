@@ -26,7 +26,10 @@ export type BlockReplyPipeline = {
   stop: () => void;
   hasBuffered: () => boolean;
   didStream: () => boolean;
-  didStreamTerminalReply?: (minimumAssistantMessageIndex?: number) => boolean;
+  didStreamTerminalReply?: (
+    minimumAssistantMessageIndex?: number,
+    refusedAssistantMessageIndex?: number,
+  ) => boolean;
   isAborted: () => boolean;
   hasSentPayload: (payload: ReplyPayload) => boolean;
   getSourceRecovery?: (payload: ReplyPayload) => readonly BlockReplySource[] | undefined;
@@ -34,7 +37,10 @@ export type BlockReplyPipeline = {
   isFinalPayloadRetryBlocked?: (payload: ReplyPayload) => boolean;
   getSentMediaUrls: () => readonly string[];
   getRetryBlockedMediaUrls?: () => readonly string[];
-  hasRetryBlockedTerminalDelivery?: (minimumAssistantMessageIndex?: number) => boolean;
+  hasRetryBlockedTerminalDelivery?: (
+    minimumAssistantMessageIndex?: number,
+    refusedAssistantMessageIndex?: number,
+  ) => boolean;
   hasRetryBlockedDelivery: () => boolean;
 };
 
@@ -532,11 +538,13 @@ export function createBlockReplyPipeline(params: {
   const hasAttempt = (
     predicate: (attempt: BlockAttempt) => boolean,
     minimumAssistantMessageIndex?: number,
+    refusedAssistantMessageIndex = Infinity,
   ) => {
     for (const [index, attempts] of blockAttemptsByMessage) {
       if (
         (minimumAssistantMessageIndex === undefined ||
           (index ?? 0) >= minimumAssistantMessageIndex) &&
+        (index ?? 0) < refusedAssistantMessageIndex &&
         attempts.some(predicate)
       ) {
         return true;
@@ -551,10 +559,11 @@ export function createBlockReplyPipeline(params: {
     stop: () => coalescer?.stop(),
     hasBuffered: () => coalescer?.hasBuffered() || bufferedPayloads.length > 0,
     didStream: () => didStream,
-    didStreamTerminalReply: (minimumAssistantMessageIndex = 0) =>
+    didStreamTerminalReply: (minimumAssistantMessageIndex, refusedAssistantMessageIndex) =>
       hasAttempt(
         (attempt) => attempt.terminalDeliveryConfirmed === true,
         minimumAssistantMessageIndex,
+        refusedAssistantMessageIndex,
       ),
     isAborted: () => aborted,
     hasSentExactPayload: (payload) =>
@@ -620,10 +629,11 @@ export function createBlockReplyPipeline(params: {
     },
     getSentMediaUrls: () => Array.from(sentMediaUrls),
     hasRetryBlockedDelivery: () => hasAttempt(hasBlockReplyDeliveryCustody),
-    hasRetryBlockedTerminalDelivery: (minimumAssistantMessageIndex = 0) =>
+    hasRetryBlockedTerminalDelivery: (minimumAssistantMessageIndex, refusedAssistantMessageIndex) =>
       hasAttempt(
         (attempt) => attempt.terminal && hasBlockReplyDeliveryCustody(attempt),
         minimumAssistantMessageIndex,
+        refusedAssistantMessageIndex,
       ),
     getRetryBlockedMediaUrls: () =>
       Array.from(

@@ -50,8 +50,14 @@ it("removes cron.runLog while preserving current cron config", () => {
 it("collapses split spawn flags per scope and resolves conflicts conservatively", () => {
   const bindings = { spawnSubagentSessions: true, spawnAcpSessions: true };
   const res = migratePaths({
+    "session.threadBindings": { spawnAcpSessions: true },
     "channels.discord.threadBindings": { enabled: true, ...bindings },
     "channels.discord.accounts.work.threadBindings": { ...bindings, spawnAcpSessions: false },
+    "channels.discord.accounts.other.threadBindings": { ...bindings, spawnSessions: false },
+  });
+  expect(res.config).toHaveProperty("session.threadBindings", { spawnSessions: true });
+  expect(res.config).toHaveProperty("channels.discord.accounts.other.threadBindings", {
+    spawnSessions: false,
   });
   expect(res.config).toHaveProperty("channels.discord.threadBindings", {
     enabled: true,
@@ -60,6 +66,7 @@ it("collapses split spawn flags per scope and resolves conflicts conservatively"
   expect(res.config).toHaveProperty("channels.discord.accounts.work.threadBindings", {
     spawnSessions: false,
   });
+  expect(migrate(res.config)).toEqual({ config: null, changes: [] });
 });
 
 it("strips explicit bundled discovery mode after machine-state capture", () => {
@@ -531,6 +538,22 @@ describe("legacy migrate audio transcription", () => {
     ]);
     const res = migrate(raw);
     expect(res.config).toEqual({});
+  });
+
+  it("keeps an existing audio model and preferences over a legacy command", () => {
+    const media = {
+      models: [{ type: "cli", command: "current-cli", capabilities: ["audio"] }],
+      audio: { enabled: false, preferredModel: "cli:current-cli" },
+    };
+    const result = migrate({
+      audio: { transcription: { command: ["whisper-cli", "{input}"], timeoutSeconds: 30 } },
+      tools: { media },
+    });
+    expect(result.config).toEqual({ tools: { media } });
+    expect(result.changes).toContain(
+      "Removed audio.transcription (tools.media.models already set).",
+    );
+    expect(migrate(result.config)).toEqual({ config: null, changes: [] });
   });
 
   it("rewrites legacy audio {input} placeholders to media templates", () => {

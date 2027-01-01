@@ -1,6 +1,7 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import {
   isAgentRunDirectAbortReason,
+  isAgentRunResetAbortReason,
   isAgentRunRestartAbortReason,
 } from "../agents/run-termination.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
@@ -59,7 +60,9 @@ export type ExecRequestOwner = {
   readonly controller: AbortController;
   readonly signal: AbortSignal;
   readonly pendingProcesses: Map<Promise<void>, Promise<void>>;
+  restartResults?: Set<WaitingResult>;
   cleanupUncertain: boolean;
+  unansweredUserReply: boolean;
 };
 
 type ExecRequestTurn = {
@@ -68,9 +71,12 @@ type ExecRequestTurn = {
   continues: boolean;
 };
 
+type WaitingResult = { owners: readonly ExecRequestOwner[]; withhold: () => Promise<void> };
+
 const state = resolveGlobalSingleton(Symbol.for("openclaw.execRequestContext"), () => ({
   context: new AsyncContext<ExecRequestTurn>(Symbol.for("openclaw.execRequestContext.turn")),
   turns: new Set<ExecRequestTurn>(),
+  waitingResults: new Set<WaitingResult>(),
 }));
 const EVENT_OWNERS = Symbol.for("openclaw.execRequestEventOwners");
 type OwnedEvent = { [EVENT_OWNERS]?: readonly ExecRequestOwner[] };
@@ -125,7 +131,7 @@ export function bindExecRequestTurn(
 
 export type ExecRequestCustody = Readonly<OwnedEvent>;
 
-function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner {
+export function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner {
   const controller = new AbortController();
   return {
     identity: Object.freeze({ ...identity }),
@@ -134,7 +140,34 @@ function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner
     signal: controller.signal,
     pendingProcesses: new Map(),
     cleanupUncertain: false,
+    unansweredUserReply: false,
   };
+}
+
+export function captureCurrentExecRequestOwners(): readonly ExecRequestOwner[] | undefined {
+  return state.context.getStore()?.owners;
+}
+
+export function setExecRequestOwnersUnansweredUserReply(
+  owners: readonly ExecRequestOwner[] | undefined,
+  unanswered: boolean,
+): void {
+  if (!owners?.length) {
+    return;
+  }
+  for (const owner of owners) {
+    owner.unansweredUserReply = unanswered;
+  }
+}
+
+export function setCurrentExecRequestUnansweredUserReply(unanswered: boolean): void {
+  setExecRequestOwnersUnansweredUserReply(captureCurrentExecRequestOwners(), unanswered);
+}
+
+export function hasUnansweredUserReplyExecRequestOwner(
+  owners: readonly ExecRequestOwner[] | undefined,
+): boolean {
+  return owners?.some((owner) => owner.unansweredUserReply) === true;
 }
 
 function forkExecRequestOwners(
@@ -158,6 +191,7 @@ export function captureExecRequestProcessOwnership(source?: ExecRequestIdentity)
     });
   return (independentService: boolean) => ({
     requestOwners: independentService ? undefined : requestOwners,
+    wakeOwners: independentService ? requestOwners : undefined,
     independentService,
     accessLossOwners: independentService ? forkExecRequestOwners(requestOwners) : undefined,
   });
@@ -223,10 +257,44 @@ export function captureExecRequestCustodySelection(
     ) === true;
 }
 
-export type ExecRequestSelection = ExecRequestIdentity & { includeUnboundActions?: boolean };
+/** Keeps a request stoppable while a result waits for its turn; the process record may be gone. */
+export function holdExecRequestOwners(
+  owners: readonly ExecRequestOwner[],
+  withhold: () => Promise<void>,
+  restart?: AbortSignal,
+): () => void {
+  const result = { owners, withhold };
+  state.waitingResults.add(result);
+  return () => {
+    state.waitingResults.delete(result);
+    if (restart?.aborted) {
+      for (const owner of owners) {
+        owner.restartResults ??= new Set();
+        owner.restartResults.add(result);
+      }
+    }
+  };
+}
+
+export function waitingExecRequestOwners(): ExecRequestOwner[] {
+  return [...state.waitingResults].flatMap(({ owners }) => owners);
+}
+
+/** Saves the Stop on each waiting result, so that a restart cannot bring it back. */
+export function withholdWaitingResults(stopped: ReadonlySet<ExecRequestOwner>): Promise<void>[] {
+  const results = new Set(state.waitingResults);
+  for (const owner of stopped) {
+    for (const result of owner.restartResults ?? []) {
+      results.add(result);
+    }
+  }
+  return [...results]
+    .filter(({ owners }) => owners.some((owner) => stopped.has(owner)))
+    .map(({ withhold }) => withhold());
+}
 
 export function activeExecRequestOwners(
-  target: ExecRequestSelection,
+  target: ExecRequestIdentity,
   accept: (identity: ExecRequestIdentity) => boolean,
 ): ExecRequestOwner[] {
   return Array.from(
@@ -234,14 +302,7 @@ export function activeExecRequestOwners(
       [...state.turns].flatMap(({ identity, owners }) => {
         const active =
           (target.runId === undefined || identity.runId === target.runId) &&
-          matchesExecRequestSession(
-            identity,
-            target.includeUnboundActions &&
-              identity.sessionAction &&
-              identity.sessionId === undefined
-              ? { ...target, sessionId: undefined }
-              : target,
-          );
+          matchesExecRequestSession(identity, target);
         const hasBoundActor = Boolean(
           identity.ownerConnId?.trim() || identity.ownerDeviceId?.trim(),
         );
@@ -363,6 +424,9 @@ export async function withExecRequestTurn<T>(
   };
   const stop = () => {
     const reason: unknown = params.abortSignal?.reason;
+    if (isAgentRunResetAbortReason(reason)) {
+      return;
+    }
     if (isAgentRunRestartAbortReason(reason)) {
       cancelExecRequestOwners(owners, reason);
     } else if (isAgentRunDirectAbortReason(reason)) {

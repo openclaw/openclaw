@@ -64,6 +64,8 @@ export function markInterruptedStartupRun(params: {
   job.state.lastRunStatus = "error";
   job.state.lastStatus = "error";
   job.state.lastError = STARTUP_INTERRUPTED_ERROR;
+  job.state.lastDiagnostics = undefined;
+  job.state.lastDiagnosticSummary = undefined;
   delete job.state.unreadNoticeThroughMs;
   if (job.schedule.kind === "at" && canReceiveDeferredSessionEvents(job)) {
     job.state.exposedNoticeThroughMs = runningAtMs;
@@ -212,6 +214,9 @@ export function restoreFinalizedStartupRun(params: {
       (lastAlert === undefined || lastAlert < endedAt || lastAlert > state.deps.nowMs())
     ) {
       job.state.lastFailureAlertAtMs = endedAt;
+      if (entry.status === "skipped") {
+        job.state.failureAlertIncident = { scope: "run" };
+      }
     }
   }
   if (params.triggerEval) {

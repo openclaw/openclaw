@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { isPersonalAutomationAction } from "../agents/tools/automations-tool-name.js";
 import {
@@ -137,6 +138,10 @@ export function captureOperatorToolGatewayContinuationContextInternal(
   if (!getInProcessGatewayRequestContext(resolveGatewayContext)) {
     return undefined;
   }
+  // The returned closures can outlive the caller's turn. Referencing `caller` in them would retain
+  // its tools, session and last model request, so copy only what they need.
+  const runtimePolicySessionKey = caller?.runtimePolicySessionKey;
+  let approvalSignals = caller?.approvalSignals;
   const method = options?.request?.method ?? "agent";
   if (options?.request && method !== "plugins.reload") {
     throw new Error("Request-bound continuation only supports plugin reload");
@@ -161,15 +166,22 @@ export function captureOperatorToolGatewayContinuationContextInternal(
     try {
       resolved.assertContextCurrent();
       resolved.assertInvocationCurrent();
-      for (const signal of caller?.approvalSignals ?? []) {
+      for (const signal of approvalSignals ?? []) {
         signal.throwIfAborted();
       }
+      approvalSignals = undefined;
       const continuationScope = runWithOperatorToolGatewayCleanupContext(() => ({
         ...getPluginRuntimeGatewayRequestScope(),
         client: captured
           ? mergePluginRuntimeClientInternal(
               resolved.client,
-              { operatorRunAuthority: captured.authority },
+              {
+                operatorRunAuthority: captured.authority,
+                operatorRoleActor: resolveGatewayOperatorRoleActor(resolved.client) ?? {
+                  kind: "operator",
+                  profileId: captured.authority.profileId,
+                },
+              },
               intersectOperatorScopes(
                 resolved.client.connect.scopes ?? [],
                 captured.authority.scopes,
@@ -227,9 +239,7 @@ export function captureOperatorToolGatewayContinuationContextInternal(
         scopes: resolved.client.connect.scopes,
         requesterOrigin: requester?.origin,
         ...(requester?.cwd ? { requesterCwd: requester.cwd } : {}),
-        ...(caller?.runtimePolicySessionKey !== undefined
-          ? { runtimePolicySessionKey: caller.runtimePolicySessionKey }
-          : {}),
+        ...(runtimePolicySessionKey !== undefined ? { runtimePolicySessionKey } : {}),
         signal: lifetime.signal,
         release,
         run: runInScope,
@@ -595,6 +605,9 @@ export function resolveInProcessGatewayDispatch(
     ...(options?.sessionCreation ? { sessionCreation: options.sessionCreation } : {}),
     scopes: requestScopes,
   });
+  if (method === "chat.history") {
+    baseSyntheticClient.connect.caps = [GATEWAY_CLIENT_CAPS.CHAT_HISTORY_QUEUE_OBSERVATION];
+  }
   const scopedStreamClient = options?.nodeInvokeStream ? scope?.client : undefined;
   const syntheticClient = projectPluginRuntimeClientExecution({
     client: baseSyntheticClient,

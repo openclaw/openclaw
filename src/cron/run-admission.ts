@@ -1,6 +1,7 @@
 import {
   type AdmittedRunContext,
   type AdmittedRunOperatorAuthority,
+  type ExecutionGrant,
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
   resolveAdmittedRunActiveAssertion,
@@ -29,6 +30,7 @@ import {
   bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import { bindDashboardDiscordRead } from "./discord-read-account.js";
 import { resolveScheduledSenderBit } from "./execution-context-registry.js";
@@ -51,17 +53,19 @@ export function prepareCronRunAdmission(params: {
   jobId: string;
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   channelRequester?: CronAuthenticatedChannelRequester;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   executionIdentity?: CronExecutionIdentityAdmission;
   ingressBoundary?: "cron.isolated-agent" | "cron.session-agent" | "cron.script";
   onAdmitted?: (context: AdmittedRunContext) => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  executionGrant?: ExecutionGrant;
   resolveGatewayContext?: GatewayContextResolver;
   scheduledExecution: MintedScheduledExecution;
 }) {
   const { runId, scheduledToolPolicy } = params;
   const { result } = params.scheduledExecution;
+  const operatorAuthority = params.operatorAuthority ?? params.scheduledExecution.operatorAuthority;
   if (result.status !== "ready") {
     throw new Error(result.status === "fail" ? result.error : SCHEDULED_PARENT_UNAVAILABLE_ERROR);
   }
@@ -79,7 +83,8 @@ export function prepareCronRunAdmission(params: {
     operationalRunInstance,
     admissionSource: params.admissionSource,
     assertSourceCurrent: params.assertSourceCurrent,
-    operatorAuthority: params.operatorAuthority,
+    operatorAuthority,
+    executionGrant: params.executionGrant,
     cfg: params.cfg,
     facts: {
       runId,
@@ -127,6 +132,7 @@ export function prepareCronRunAdmission(params: {
             ? scheduledToolPolicy.ownerAccountId
             : undefined,
         deliveryAttempt: {
+          prepare: deliveryAttemptFence.prepare,
           beforeAttempt: () => deliveryAttemptFence.beforeAttempt(),
           assertCurrent: composeSessionSourceAssertion([
             assertAdmittedRun,
@@ -137,12 +143,10 @@ export function prepareCronRunAdmission(params: {
           ? {
               scheduled: {
                 policy: scheduledToolPolicy,
-                discordReadAccountFor: bindDashboardDiscordRead(
-                  params.cfg,
-                  params.agentId,
-                  scheduledToolPolicy,
-                  params.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui",
-                ),
+                discordReadAccountFor:
+                  params.channelRequester || operatorAuthority?.participationCeiling
+                    ? undefined
+                    : bindDashboardDiscordRead(params.cfg, params.agentId, scheduledToolPolicy),
                 assertCurrent: assertRunCurrent,
                 assertSourceCurrent: assertRunCurrent,
                 ...(params.channelRequester ? { channelRequester: params.channelRequester } : {}),

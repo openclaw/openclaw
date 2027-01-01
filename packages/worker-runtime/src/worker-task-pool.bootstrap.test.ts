@@ -442,9 +442,9 @@ async function expectOverload(result: Promise<string>) {
 }
 
 async function expectCapacity(result: Promise<string>) {
-  const { capacityAvailable } = await expectOverload(result);
+  const { capacityAvailable, recheckCapacity } = await expectOverload(result);
   assert(capacityAvailable, "Expected an overload readiness signal");
-  return { capacityAvailable };
+  return { capacityAvailable, recheckCapacity };
 }
 
 it.each([false, true])("publishes before successor dispatch (retry=%s)", async (retry) => {
@@ -725,6 +725,15 @@ it.each([true, false])("waits for both capacities (local first=%s)", async (loca
   second.workers[0]!.reply();
   await Promise.all([localWork, sharedWork, overload.capacityAvailable]);
   expect(ready).toBe(true);
+
+  const competing = other.pool.run("competing", { inputBytes: DEFAULT_WORKER_PENDING_BYTES });
+  const next = overload.recheckCapacity?.();
+  expect(next?.message).toContain("shared compute pending bytes");
+  expect(next?.capacityAvailable).toBeDefined();
+  expect(next?.capacityAvailable).not.toBe(overload.capacityAvailable);
+  other.workers[0]!.reply();
+  await Promise.all([competing, next?.capacityAvailable]);
+  expect(overload.recheckCapacity?.()).toBeUndefined();
   const retry = local.pool.run("retry", { inputBytes: 16 });
   local.workers[0]!.reply();
   await expect(retry).resolves.toBe("retry");
@@ -738,6 +747,7 @@ it("wakes an overloaded caller on close and rejects its retry as unavailable", a
   const overload = await expectCapacity(pool.run("retry", {}));
   await pool.close();
   await overload.capacityAvailable;
+  expect(overload.recheckCapacity?.()).toBeUndefined();
   expect(await heldOutcome).toMatchObject([{ status: "rejected" }]);
   await expect(pool.run("retry", {})).rejects.toMatchObject(unavailable);
 });

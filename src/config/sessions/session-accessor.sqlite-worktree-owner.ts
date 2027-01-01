@@ -1,10 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { jsonScannedValue } from "../../infra/database-engine/json-values.js";
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  sqliteStringSet,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import {
   readJsonPredicateScalar,
   scanJsonObjectFields,
@@ -16,6 +12,7 @@ import {
   assertCanonicalSessionKeyWrite,
   canonicalSessionKeyMigrationRequiredError,
 } from "./session-canonical-row.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 import { isTerminalSessionStatus, type SessionEntry } from "./types.js";
 
 function readWorktree(value: string): NonNullable<SessionEntry["worktree"]> {
@@ -41,16 +38,19 @@ function readWorktree(value: string): NonNullable<SessionEntry["worktree"]> {
   };
 }
 
+const terminalActivityFields = ["endedAt", "lastActivityAt", "sessionStartedAt"] as const;
+
 export function readSessionWorktreeOwnerFactsInDatabase(
   database: Pick<OpenClawAgentReadOnlyDatabase, "db">,
   sessionKeys: readonly string[],
+  includeTerminalActivity = false,
 ): SessionEntrySummary[] {
   if (sessionKeys.length === 0) {
     return [];
   }
   const rows = executeSqliteQuerySync(
     database.db,
-    getNodeSqliteKysely<DB>(database.db)
+    getTranscriptKysely<DB>(database.db)
       .selectFrom("session_nodes as node")
       .leftJoin("session_windows as window", (join) =>
         join
@@ -78,6 +78,17 @@ export function readSessionWorktreeOwnerFactsInDatabase(
       ])
       .where("node.session_key", "in", sqliteStringSet(sessionKeys)),
   ).rows;
+  const keys = [
+    "updatedAt",
+    "archivedAt",
+    "lastInteractionAt",
+    "lifecycleRevision",
+    "worktree",
+    "status",
+  ];
+  if (includeTerminalActivity) {
+    keys.push(...terminalActivityFields);
+  }
   return rows.flatMap((row) => {
     assertCanonicalSessionKeyWrite(row.session_key);
     if (
@@ -87,14 +98,7 @@ export function readSessionWorktreeOwnerFactsInDatabase(
     ) {
       return [];
     }
-    const fields = scanJsonObjectFields(row.metadata_json, [
-      "updatedAt",
-      "archivedAt",
-      "lastInteractionAt",
-      "lifecycleRevision",
-      "worktree",
-      "status",
-    ]);
+    const fields = scanJsonObjectFields(row.metadata_json, keys);
     const revision = fields.first.get("lifecycleRevision");
     const worktree = fields.first.get("worktree");
     const invalidOptionalNumber = (key: "archivedAt" | "lastInteractionAt") => {
@@ -121,6 +125,22 @@ export function readSessionWorktreeOwnerFactsInDatabase(
     }
     const lifecycleRevision = readJsonPredicateScalar(revision);
     const status = readJsonPredicateScalar(fields.first.get("status"));
+    const activity: Pick<SessionEntry, (typeof terminalActivityFields)[number]> = {};
+    if (includeTerminalActivity) {
+      for (const key of terminalActivityFields) {
+        const token = fields.first.get(key);
+        if (!token) {
+          continue;
+        }
+        const value = readJsonPredicateScalar(token);
+        if (typeof value !== "number" || !Number.isFinite(value)) {
+          throw canonicalSessionKeyMigrationRequiredError(
+            `invalid persisted session row requires repair for ${row.session_key}`,
+          );
+        }
+        activity[key] = value;
+      }
+    }
     if (lifecycleRevision !== undefined && typeof lifecycleRevision !== "string") {
       throw new Error("Session lifecycle revision metadata requires repair");
     }
@@ -131,6 +151,7 @@ export function readSessionWorktreeOwnerFactsInDatabase(
           sessionId: row.current_session_id,
           updatedAt: row.updated_at,
           ...(isTerminalSessionStatus(status) ? { status } : {}),
+          ...activity,
           ...(row.archived_at === null ? {} : { archivedAt: row.archived_at }),
           ...(row.last_interaction_at === null
             ? {}

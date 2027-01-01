@@ -8,6 +8,7 @@ import type { InternalSessionEntry as SessionEntry } from "../../config/sessions
 import type { InternalHookEvent } from "../../hooks/internal-hooks.js";
 import { resetSystemEventsForTest } from "../../infra/system-events.js";
 import type { HookRunner } from "../../plugins/hooks.js";
+import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { flushPendingSessionsChangedEvents } from "../server-methods/session-change-event.js";
@@ -249,9 +250,8 @@ function createGatewaySessionsTestHarness(startServer: boolean, setup?: GatewayS
   let sessionStoreCaseSeq = 0;
 
   beforeEach(async () => {
-    const { clearConfigCache, clearRuntimeConfigSnapshot } = await getGatewayConfigModule();
+    const { clearRuntimeConfigSnapshot } = await getGatewayConfigModule();
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     sessionCleanupMocks.clearSessionQueues.mockClear();
     sessionCleanupMocks.stopSessionResetSubagents.mockClear();
     sessionHookMocks.hasInternalHookListeners.mockReset().mockReturnValue(true);
@@ -387,13 +387,10 @@ function createGatewaySessionsTestHarness(startServer: boolean, setup?: GatewayS
       )}\n`,
       "utf-8",
     );
-    const { clearConfigCache, clearRuntimeConfigSnapshot, getRuntimeConfig } =
-      await getGatewayConfigModule();
+    const { clearRuntimeConfigSnapshot, getRuntimeConfig } = await getGatewayConfigModule();
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
 
     return {
-      clearConfigCache,
       clearRuntimeConfigSnapshot,
       configPath,
       getRuntimeConfig,
@@ -403,18 +400,16 @@ function createGatewaySessionsTestHarness(startServer: boolean, setup?: GatewayS
   }
 
   async function resetConfiguredGlobalAgentSessionStore({
-    clearConfigCache,
     clearRuntimeConfigSnapshot,
     configPath,
   }: Pick<
     Awaited<ReturnType<typeof createConfiguredGlobalAgentSessionStore>>,
-    "clearConfigCache" | "clearRuntimeConfigSnapshot" | "configPath"
+    "clearRuntimeConfigSnapshot" | "configPath"
   >) {
     testState.sessionStorePath = undefined;
     testState.sessionConfig = undefined;
     await fs.writeFile(configPath, "{}\n", "utf-8");
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
   }
 
   async function seedActiveMainSession() {
@@ -503,6 +498,7 @@ export async function directSessionReq<TPayload = unknown>(
   params: Record<string, unknown>,
   opts?: {
     context?: Record<string, unknown>;
+    gatewayScope?: boolean;
     client?: SessionsHandlerOptions["client"];
     isWebchatConnect?: SessionsHandlerOptions["isWebchatConnect"];
     sessionMutationAuthorization?: SessionsHandlerOptions["sessionMutationAuthorization"];
@@ -550,8 +546,10 @@ export async function directSessionReq<TPayload = unknown>(
   ) {
     await initializeSessionReadContext(context);
   }
-  await handler({
-    req: {} as never,
+  const client = opts?.client ?? null;
+  const isWebchatConnect = opts?.isWebchatConnect ?? (() => false);
+  const request: SessionsHandlerOptions = {
+    req: { type: "req", id: "direct", method },
     params,
     respond: (ok, payload, error) => {
       result = {
@@ -567,11 +565,20 @@ export async function directSessionReq<TPayload = unknown>(
       opts?.onResponse?.(result);
     },
     context,
-    client: opts?.client ?? null,
-    isWebchatConnect: opts?.isWebchatConnect ?? (() => false),
+    client,
+    isWebchatConnect,
     sessionMutationAuthorization: opts?.sessionMutationAuthorization,
     hasCurrentClientAuthority: opts?.hasCurrentClientAuthority,
-  });
+  };
+  if (opts?.gatewayScope) {
+    const resolveGatewayContext = (context.resolveGatewayContext ??= () => context);
+    await withPluginRuntimeGatewayRequestScope(
+      { context, resolveGatewayContext, client: client ?? undefined, isWebchatConnect },
+      () => handler(request),
+    );
+  } else {
+    await handler(request);
+  }
   await flushPendingSessionsChangedEvents(context);
   if (!result) {
     throw new Error(`${method} did not respond`);

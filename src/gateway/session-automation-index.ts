@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { registerSessionMaintenancePreserveKeysProvider } from "../config/sessions/store-maintenance-preserve.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
@@ -17,13 +18,18 @@ let source: SessionAutomationSource | null = null;
 let awaitingSource = false;
 let loadFailureReported = false;
 
+type AutomationKeys = ReadonlyMap<string, true | ReadonlySet<string>>;
+function generation(entry: { sessionId: string; lifecycleRevision?: string }) {
+  return JSON.stringify([entry.sessionId, entry.lifecycleRevision]);
+}
+
 let memo: {
   jobs: readonly CronStoredJob[] | undefined;
   defaultAgentId: string | undefined;
   cfg: OpenClawConfig;
-  keys: ReadonlySet<string>;
+  keys: AutomationKeys;
 } | null = null;
-let publishedKeys: ReadonlySet<string> | undefined;
+let publishedKeys: AutomationKeys | undefined;
 
 export function registerSessionAutomationSource(next: SessionAutomationSource | null): void {
   source = next;
@@ -75,11 +81,11 @@ export function invalidateSessionAutomationIndex(): void {
   publishAutomationKeys(refreshAutomationKeys(memo.cfg).keys);
 }
 
-function publishAutomationKeys(current: ReadonlySet<string>) {
-  const previous = publishedKeys ?? new Set<string>();
+function publishAutomationKeys(current: AutomationKeys) {
+  const previous = publishedKeys ?? new Map();
   publishedKeys = current;
-  for (const identity of new Set([...previous, ...current])) {
-    if (previous.has(identity) === current.has(identity)) {
+  for (const identity of new Set([...previous.keys(), ...current.keys()])) {
+    if (isDeepStrictEqual(previous.get(identity), current.get(identity))) {
       continue;
     }
     const separator = identity.indexOf("\0");
@@ -96,17 +102,30 @@ function buildAutomationKeys(
   jobs: readonly CronStoredJob[],
   cfg: OpenClawConfig,
   defaultAgentId: string | undefined,
-): ReadonlySet<string> {
-  const keys = new Set<string>();
+): AutomationKeys {
+  const keys = new Map<string, true | Set<string>>();
   for (const job of jobs) {
     if (!job.enabled) {
+      const creator = job.sourceConversation?.sessionKey;
+      if (
+        job.lifetime === "temporary" &&
+        job.state?.retiredAtMs === undefined &&
+        creator &&
+        parseAgentSessionKey(creator)
+      ) {
+        const owners = keys.get(creator) ?? new Set<string>();
+        if (owners !== true && job.sourceConversation?.sessionId) {
+          owners.add(generation(job.sourceConversation));
+          keys.set(creator, owners);
+        }
+      }
       continue;
     }
     for (const [key, agentId] of resolveCronJobSessionBindings(job, { cfg, defaultAgentId })) {
       if (parseAgentSessionKey(key)) {
-        keys.add(key);
+        keys.set(key, true);
       } else {
-        keys.add(`${agentId}\0${key}`);
+        keys.set(`${agentId}\0${key}`, true);
       }
     }
   }
@@ -153,6 +172,7 @@ export function sessionHasAutomation(
   sessionKey: string,
   cfg: OpenClawConfig,
   agentId?: string,
+  entry?: { sessionId: string; lifecycleRevision?: string },
 ): boolean {
   const jobs = source?.getJobs();
   const defaultAgentId = source?.getDefaultAgentId();
@@ -169,5 +189,6 @@ export function sessionHasAutomation(
     : agentId
       ? `${normalizeAgentId(agentId)}\0${sessionKey}`
       : undefined;
-  return identity ? current.keys.has(identity) : false;
+  const owners = identity ? current.keys.get(identity) : undefined;
+  return owners === true || Boolean(owners && entry && owners.has(generation(entry)));
 }

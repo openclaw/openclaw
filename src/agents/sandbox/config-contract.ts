@@ -1,4 +1,21 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SandboxDockerConfig, SandboxScope } from "./types.js";
+
+export const CORE_SANDBOX_BACKEND_IDS: ReadonlySet<string> = new Set(["docker", "podman", "ssh"]);
+
+export function resolveSandboxBackendId(params: {
+  agentBackend?: string;
+  globalBackend?: string;
+}): string {
+  const configured =
+    normalizeOptionalString(params.agentBackend) ??
+    normalizeOptionalString(params.globalBackend) ??
+    "docker";
+  const lowercase = configured.toLowerCase();
+  // Custom ids are durable reservation keys (sandbox_registry_entries.backend_id) written
+  // with the configured spelling; only builtin ids normalize so plugin generations replay.
+  return CORE_SANDBOX_BACKEND_IDS.has(lowercase) ? lowercase : configured;
+}
 
 export function resolveSandboxDependencyStore(docker: SandboxDockerConfig): SandboxDockerConfig {
   const storeDir =
@@ -23,6 +40,20 @@ export function resolveSandboxDependencyStore(docker: SandboxDockerConfig): Sand
 
 export function resolveSandboxScope(params: { scope?: SandboxScope }): SandboxScope {
   return params.scope ?? "agent";
+}
+
+function normalizeDockerLimit(value?: string | number) {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : undefined;
+  }
+  return normalizeOptionalString(value);
+}
+
+export function resolveSandboxMemoryFlags(docker: SandboxDockerConfig) {
+  return {
+    memory: normalizeDockerLimit(docker.memory) ?? null,
+    memorySwap: normalizeDockerLimit(docker.memorySwap) ?? null,
+  };
 }
 
 export function resolveSandboxDockerEnv(params: {

@@ -1,4 +1,6 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import { EXEC_HOST_INVOKE_GRACE_MS, NODE_INVOKE_GRACE_MS } from "../infra/exec-host-timeout.js";
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
 import { resolveRequestedExecTarget } from "./bash-tools.exec-target.js";
@@ -52,17 +54,34 @@ export function resolveExecLifetime<D extends number | null>(
   return { killAfterSec: timeoutSec };
 }
 
+export function resolveNodePrepareTimeoutMs(): number {
+  return resolveTimeoutMs("exec.node-prepare", 15_000);
+}
+
 export function resolveNodeExecTimeouts(
   timeoutSec: number | null | undefined,
   defaultTimeoutSec: number,
-): { runTimeoutMs: number; invokeDeadlineMs: number; invokeWaitMs: number } {
+  execHost?: "app",
+  companionProbeMs = 0,
+): {
+  runTimeoutMs: number;
+  invokeDeadlineMs: number;
+  invokeWaitMs: number;
+  companionInvokeReserveMs?: number;
+} {
   const runTimeoutSec = resolveExecLifetime(timeoutSec, defaultTimeoutSec, false).killAfterSec;
   const baseTimeoutSec =
     Number.isFinite(runTimeoutSec) && runTimeoutSec > 0 ? runTimeoutSec : defaultTimeoutSec;
-  const invokeDeadlineMs =
+  const invokeGraceMs =
+    execHost === "app" && runTimeoutSec > 0 ? EXEC_HOST_INVOKE_GRACE_MS : NODE_INVOKE_GRACE_MS;
+  const baseInvokeMs =
     !Number.isFinite(baseTimeoutSec) || baseTimeoutSec <= 0
       ? 10_000
-      : Math.max(10_000, addSafeTimeoutDelayGraceMs(baseTimeoutSec * 1000, 5_000));
+      : Math.max(10_000, addSafeTimeoutDelayGraceMs(baseTimeoutSec * 1000, invokeGraceMs));
+  const recheck = execHost === "app" && companionProbeMs > 0;
+  const invokeDeadlineMs = recheck
+    ? addSafeTimeoutDelayGraceMs(baseInvokeMs, companionProbeMs)
+    : baseInvokeMs;
   return {
     runTimeoutMs:
       Number.isFinite(runTimeoutSec) && runTimeoutSec > 0
@@ -70,6 +89,7 @@ export function resolveNodeExecTimeouts(
         : 0,
     invokeDeadlineMs,
     invokeWaitMs: addSafeTimeoutDelayGraceMs(invokeDeadlineMs, 5_000),
+    ...(recheck && runTimeoutSec <= 0 ? { companionInvokeReserveMs: baseInvokeMs } : {}),
   };
 }
 
@@ -85,9 +105,13 @@ export function createExecToolExecutionTimeoutResolver(
     if (host !== "node") {
       return undefined;
     }
-    return resolveNodeExecTimeouts(
+    const prepareTimeoutMs = resolveNodePrepareTimeoutMs();
+    const { invokeWaitMs } = resolveNodeExecTimeouts(
       typeof params.timeoutSeconds === "number" ? params.timeoutSeconds : undefined,
       defaultTimeoutSec,
-    ).invokeWaitMs;
+      "app",
+      prepareTimeoutMs,
+    );
+    return addSafeTimeoutDelayGraceMs(invokeWaitMs, prepareTimeoutMs);
   };
 }

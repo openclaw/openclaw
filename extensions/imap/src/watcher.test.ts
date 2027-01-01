@@ -16,8 +16,8 @@ import {
 } from "./watcher.test-support.js";
 
 type Watcher = Awaited<ReturnType<typeof startWatcher>>;
-const startPollingWatcher = () =>
-  startWatcher({ account: { watch: { mode: "auto", pollSeconds: 0.02 } } });
+const startPollingWatcher = (allowedSenders?: string[]) =>
+  startWatcher({ account: { watch: { mode: "auto", pollSeconds: 0.02 }, allowedSenders } });
 function expectDispatch(dispatch: Watcher["dispatch"], count: number, sessionKey: string) {
   expect(dispatch).toHaveBeenCalledTimes(count);
   expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ sessionKey }));
@@ -438,6 +438,7 @@ describe("IMAP watcher protocol boundary", () => {
   it.each([
     "mx.example.com (Postfix)",
     String.raw`(receiving MTA) mx.example.com (nested (note); escaped \) delimiter) 1`,
+    "MX.EXAMPLE.COM (Postfix)",
   ])("admits trusted authserv-id CFWS through the watcher: %s", (id) =>
     checkAdmission({
       auth: "none",
@@ -684,24 +685,24 @@ describe("IMAP watcher protocol boundary", () => {
     },
   );
 
+  async function createMailSigner() {
+    const { authenticate: realAuthenticate, dkimSign } =
+      await vi.importActual<typeof import("mailauth")>("mailauth");
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const pem = privateKey.export({ type: "pkcs8", format: "pem" });
+    const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    const sign = (raw: string, signingDomain: string) =>
+      dkimSign(raw, { signatureData: [{ signingDomain, selector: "test", privateKey: pem }] });
+    return { realAuthenticate, sign, key };
+  }
+
   it.each(["ETIMEOUT", "ESERVFAIL"])(
     "reauthenticates signed mail after DKIM DNS %s before dispatch",
     async (code) => {
-      const { authenticate: realAuthenticate, dkimSign } =
-        await vi.importActual<typeof import("mailauth")>("mailauth");
-      const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+      const { realAuthenticate, sign, key } = await createMailSigner();
       const unsigned = mailText("DNS recovery");
-      const signed = await dkimSign(unsigned, {
-        signatureData: [
-          {
-            signingDomain: "example.com",
-            selector: "test",
-            privateKey: privateKey.export({ type: "pkcs8", format: "pem" }),
-          },
-        ],
-      });
+      const signed = await sign(unsigned, "example.com");
       expect(signed.errors).toEqual([]);
-      const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
       const retry = createDeferred<void>();
       let lookups = 0;
       vi.spyOn(Resolver.prototype, "resolveTxt").mockImplementation(async (domain) => {
@@ -746,13 +747,27 @@ describe("IMAP watcher protocol boundary", () => {
     },
   );
 
+  async function startSignedMailWatcher(domains: string[], allowedSenders?: string[]) {
+    const { realAuthenticate, sign, key } = await createMailSigner();
+    vi.spyOn(Resolver.prototype, "resolveTxt").mockImplementation(async (domain) => {
+      if (domains.some((name) => domain === `_dmarc.${name}`)) {
+        return [["v=DMARC1; p=none"]];
+      }
+      if (domains.some((name) => domain === `test._domainkey.${name}`)) {
+        return [[`v=DKIM1; k=rsa; p=${key}`]];
+      }
+      return [];
+    });
+    const watcher = await startPollingWatcher(allowedSenders);
+    watcher.authenticator.mockImplementation(realAuthenticate);
+    const appendSigned = async (raw: string, signingDomain: string) => {
+      const signed = await sign(raw, signingDomain);
+      watcher.server.append(signed.signatures + raw);
+    };
+    return { ...watcher, appendSigned };
+  }
+
   it("rejects a From header only the lenient parser reads as the allowlisted sender", async () => {
-    const { authenticate: realAuthenticate, dkimSign } =
-      await vi.importActual<typeof import("mailauth")>("mailauth");
-    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    const pem = privateKey.export({ type: "pkcs8", format: "pem" });
-    const sign = (raw: string, signingDomain: string) =>
-      dkimSign(raw, { signatureData: [{ signingDomain, selector: "test", privateKey: pem }] });
     const spoofed = [
       "From\r\n",
       ": attacker@evil.example\r\n",
@@ -762,27 +777,12 @@ describe("IMAP watcher protocol boundary", () => {
       "Spoofed body",
     ].join("");
     const reply = mailText("Re: Payroll", "Mail", "In-Reply-To: <payroll@example.com>\r\n");
-    vi.spyOn(Resolver.prototype, "resolveTxt").mockImplementation(async (domain) => {
-      if (domain === "_dmarc.example.com" || domain === "_dmarc.evil.example") {
-        return [["v=DMARC1; p=none"]];
-      }
-      if (domain === "test._domainkey.example.com" || domain === "test._domainkey.evil.example") {
-        return [
-          [
-            `v=DKIM1; k=rsa; p=${publicKey.export({ type: "spki", format: "der" }).toString("base64")}`,
-          ],
-        ];
-      }
-      return [];
-    });
-    const { server, context, authenticator, dispatch, waitForCursor } = await startPollingWatcher();
-    authenticator.mockImplementation(realAuthenticate);
-    server.append(
-      (await sign(mailText("Payroll"), "example.com")).signatures + mailText("Payroll"),
-    );
-    server.append((await sign(spoofed, "evil.example")).signatures + spoofed);
+    const { server, context, authenticator, dispatch, waitForCursor, appendSigned } =
+      await startSignedMailWatcher(["example.com", "evil.example"]);
+    await appendSigned(mailText("Payroll"), "example.com");
+    await appendSigned(spoofed, "evil.example");
     server.append("From: unknown@stranger.example\r\nSubject: Unknown\r\n\r\nHello");
-    server.append((await sign(reply, "example.com")).signatures + reply);
+    await appendSigned(reply, "example.com");
     await waitForCursor(5);
     expect(dispatch.mock.calls.map(([params]) => params.sessionKey)).toEqual([
       "hook:imap:inbox:17:2",
@@ -803,116 +803,43 @@ describe("IMAP watcher protocol boundary", () => {
     });
   });
 
-  it("matches an allowlisted IDN sender whose header spells the punycode domain", async () => {
-    const { authenticate: realAuthenticate, dkimSign } =
-      await vi.importActual<typeof import("mailauth")>("mailauth");
-    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
-    const legit = "From: trusted@xn--exmple-cua.com\r\nSubject: Payroll\r\n\r\nMail";
-    vi.spyOn(Resolver.prototype, "resolveTxt").mockImplementation(async (domain) => {
-      if (domain === "_dmarc.xn--exmple-cua.com") {
-        return [["v=DMARC1; p=none"]];
-      }
-      if (domain === "test._domainkey.xn--exmple-cua.com") {
-        return [[`v=DKIM1; k=rsa; p=${key}`]];
-      }
-      return [];
-    });
-    const { server, context, authenticator, dispatch, waitForCursor } = await startWatcher({
-      account: {
-        watch: { mode: "auto", pollSeconds: 0.02 },
-        allowedSenders: ["trusted@ex\u00e4mple.com"],
-      },
-    });
-    authenticator.mockImplementation(realAuthenticate);
-    const signed = await dkimSign(legit, {
-      signatureData: [
-        {
-          signingDomain: "xn--exmple-cua.com",
-          selector: "test",
-          privateKey: privateKey.export({ type: "pkcs8", format: "pem" }),
-        },
-      ],
-    });
-    server.append(signed.signatures + legit);
+  async function checkSignedSender(raw: string, domain: string, allowedSenders?: string[]) {
+    const { appendSigned, context, dispatch, waitForCursor } = await startSignedMailWatcher(
+      [domain],
+      allowedSenders,
+    );
+    await appendSigned(raw, domain);
     await waitForCursor(2);
     expect(dispatch.mock.calls.map(([params]) => params.sessionKey)).toEqual([
       "hook:imap:inbox:17:2",
     ]);
+    return context;
+  }
+
+  it("matches an allowlisted IDN sender whose header spells the punycode domain", async () => {
+    const context = await checkSignedSender(
+      "From: trusted@xn--exmple-cua.com\r\nSubject: Payroll\r\n\r\nMail",
+      "xn--exmple-cua.com",
+      ["trusted@ex\u00e4mple.com"],
+    );
     expect(context.logger.info).toHaveBeenCalledWith(
       "imap: account=inbox uid=2 domain=ex\u00e4mple.com strength=verified run=mail-run",
     );
   });
 
   it("matches a sender whose From local part is quoted", async () => {
-    const { authenticate: realAuthenticate, dkimSign } =
-      await vi.importActual<typeof import("mailauth")>("mailauth");
-    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
-    const legit = 'From: "trusted"@example.com\r\nSubject: Payroll\r\n\r\nMail';
-    vi.spyOn(Resolver.prototype, "resolveTxt").mockImplementation(async (domain) => {
-      if (domain === "_dmarc.example.com") {
-        return [["v=DMARC1; p=none"]];
-      }
-      if (domain === "test._domainkey.example.com") {
-        return [[`v=DKIM1; k=rsa; p=${key}`]];
-      }
-      return [];
-    });
-    const { server, authenticator, dispatch, waitForCursor } = await startPollingWatcher();
-    authenticator.mockImplementation(realAuthenticate);
-    const signed = await dkimSign(legit, {
-      signatureData: [
-        {
-          signingDomain: "example.com",
-          selector: "test",
-          privateKey: privateKey.export({ type: "pkcs8", format: "pem" }),
-        },
-      ],
-    });
-    server.append(signed.signatures + legit);
-    await waitForCursor(2);
-    expect(dispatch.mock.calls.map(([params]) => params.sessionKey)).toEqual([
-      "hook:imap:inbox:17:2",
-    ]);
+    await checkSignedSender(
+      'From: "trusted"@example.com\r\nSubject: Payroll\r\n\r\nMail',
+      "example.com",
+    );
   });
 
   it("matches an SMTPUTF8 sender whose From local part is quoted", async () => {
-    const { authenticate: realAuthenticate, dkimSign } =
-      await vi.importActual<typeof import("mailauth")>("mailauth");
-    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
-    const legit = 'From: "tr\u00fcst\u00e9d"@example.com\r\nSubject: SMTPUTF8\r\n\r\nMail';
-    vi.spyOn(Resolver.prototype, "resolveTxt").mockImplementation(async (domain) => {
-      if (domain === "_dmarc.example.com") {
-        return [["v=DMARC1; p=none"]];
-      }
-      if (domain === "test._domainkey.example.com") {
-        return [[`v=DKIM1; k=rsa; p=${key}`]];
-      }
-      return [];
-    });
-    const { server, authenticator, dispatch, waitForCursor } = await startWatcher({
-      account: {
-        watch: { mode: "auto", pollSeconds: 0.02 },
-        allowedSenders: ["tr\u00fcst\u00e9d@example.com"],
-      },
-    });
-    authenticator.mockImplementation(realAuthenticate);
-    const signed = await dkimSign(legit, {
-      signatureData: [
-        {
-          signingDomain: "example.com",
-          selector: "test",
-          privateKey: privateKey.export({ type: "pkcs8", format: "pem" }),
-        },
-      ],
-    });
-    server.append(signed.signatures + legit);
-    await waitForCursor(2);
-    expect(dispatch.mock.calls.map(([params]) => params.sessionKey)).toEqual([
-      "hook:imap:inbox:17:2",
-    ]);
+    await checkSignedSender(
+      'From: "tr\u00fcst\u00e9d"@example.com\r\nSubject: SMTPUTF8\r\n\r\nMail',
+      "example.com",
+      ["tr\u00fcst\u00e9d@example.com"],
+    );
   });
 
   it("records exhausted admission retries and continues to the next mail", async () => {

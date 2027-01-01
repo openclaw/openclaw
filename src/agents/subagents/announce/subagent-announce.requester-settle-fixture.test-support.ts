@@ -47,7 +47,13 @@ const { registryRuntimeMock, findTranscriptEventMock, readDescendantFacts } = vi
   >(async () => undefined),
   registryRuntimeMock: {
     getLatestLiveSubagentRunByChildSessionKey: vi.fn<FindRun>(() => undefined),
-    listSubagentRunsForRequester: vi.fn((_requesterSessionKey: string): SubagentRunRecord[] => []),
+    listSubagentRunsForRequester: vi.fn(
+      (
+        _requesterSessionKey: string,
+        _options?: unknown,
+        _runIds?: readonly string[],
+      ): SubagentRunRecord[] => [],
+    ),
   },
 }));
 

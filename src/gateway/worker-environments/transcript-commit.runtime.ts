@@ -313,6 +313,7 @@ async function publishWorkerTranscriptCommit(
       message: message.message,
       messageId: message.messageId,
       messageSeq: message.messageSeq,
+      ...(message.anchor ? { anchor: message.anchor } : {}),
       ...(itemId ? { assistantItemIds: [itemId] } : {}),
       ...(runId ? { runId } : {}),
     });

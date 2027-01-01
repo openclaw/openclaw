@@ -47,21 +47,43 @@ export function assistantReportUpdate(
 type ReportNavigationEntry = SessionNavigationEntry & {
   seq: number;
   customType?: string;
+  customRunId?: string;
   assistantResponseId?: string;
   assistantRunId?: string;
 };
 
 export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNavigationEntry> {
-  constructor(rows: Iterable<{ seq: number; facts: SessionTranscriptReportFacts }>) {
+  constructor(
+    rows: Iterable<{ seq: number; facts: SessionTranscriptReportFacts; event?: unknown }>,
+    purpose: "report" | "custom-branch" = "report",
+  ) {
     super();
-    for (const { seq, facts } of rows) {
+    for (const { seq, facts, event } of rows) {
       switch (facts.kind) {
-        case "canonical":
+        case "canonical": {
+          // Custom branch replay uses only the ancestry, entry type and sequence.
+          // Labels still need their target to resolve orphaned entries.
+          if (purpose === "custom-branch" && facts.entry.type !== "label") {
+            const { id, parentId, type, appendMode } = facts.entry;
+            this.appendCanonicalNavigationEntry(
+              { id, parentId: parentId ?? null, type, appendMode, seq },
+              facts.hasParentId,
+            );
+            break;
+          }
+          const customRunId =
+            facts.entry.type === "custom_message" ? readCustomReportRunId(event) : undefined;
           this.appendCanonicalNavigationEntry(
-            { ...facts.entry, parentId: facts.entry.parentId ?? null, seq },
+            {
+              ...facts.entry,
+              parentId: facts.entry.parentId ?? null,
+              seq,
+              ...(customRunId === undefined ? {} : { customRunId }),
+            },
             facts.hasParentId,
           );
           break;
+        }
         case "leaf":
           this.appendOpaqueNavigationRecord({ ...facts.entry, type: "leaf" });
           break;
@@ -89,14 +111,9 @@ export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNav
     if (!this.byId.has(leafEntryId)) {
       return undefined;
     }
-    const branch = this.getBranch(leafEntryId);
-    return (function* () {
-      for (const entry of branch) {
-        if (entry.type === "custom" && (!candidates || candidates.has(entry.seq))) {
-          yield entry.seq;
-        }
-      }
-    })();
+    return this.projectBranch(leafEntryId, (entry) =>
+      entry.type === "custom" && (!candidates || candidates.has(entry.seq)) ? entry.seq : undefined,
+    );
   }
 
   readCustomBranch(
@@ -122,22 +139,33 @@ export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNav
   }
 }
 
-function latestCustomReport(
-  branch: ReturnType<TranscriptReportNavigation["facts"]>,
+export function readCustomReportRunId(event: unknown): string | undefined {
+  const runId = asOptionalRecord(asOptionalRecord(event)?.details)?.runId;
+  return typeof runId === "string" ? runId : undefined;
+}
+
+export function findLatestCustomReport(
+  newestFirst: Iterable<Pick<ReportNavigationEntry, "seq" | "customType" | "customRunId">>,
   readEvent: (seq: number) => Record<string, unknown> | undefined,
-  customTypes: readonly string[],
-): CustomMessageReport | undefined {
-  for (const entry of branch.path.toReversed()) {
+  selection: Extract<TranscriptReportSelection, { kind: "custom" }>,
+): { seq: number; report: CustomMessageReport } | undefined {
+  for (const { seq, customType, customRunId } of newestFirst) {
     if (
-      entry.type !== "custom_message" ||
-      entry.customType === undefined ||
-      !customTypes.includes(entry.customType)
+      customType === undefined ||
+      !selection.customTypes.includes(customType) ||
+      (selection.customRunId !== undefined &&
+        customRunId !== undefined &&
+        customRunId !== selection.customRunId)
     ) {
       continue;
     }
-    const record = readEvent(entry.seq);
-    if (record) {
-      return { customType: entry.customType, content: record.content, details: record.details };
+    const record = readEvent(seq);
+    if (
+      record &&
+      (selection.customRunId === undefined ||
+        readCustomReportRunId(record) === selection.customRunId)
+    ) {
+      return { seq, report: { customType, content: record.content, details: record.details } };
     }
   }
   return undefined;
@@ -156,7 +184,11 @@ export function selectTranscriptReport(
     suppressed,
     latest:
       selection.kind === "custom" && !suppressed
-        ? latestCustomReport(branch, readEvent, selection.customTypes)
+        ? findLatestCustomReport(
+            branch.path.filter((entry) => entry.type === "custom_message").toReversed(),
+            readEvent,
+            selection,
+          )?.report
         : undefined,
   };
 }

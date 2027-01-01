@@ -13,10 +13,11 @@ import {
   type SessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import { recordGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
-import { AGENT_SESSION_RESET_COMMAND_RE } from "../agent-command-policy.js";
+import { matchAgentSessionResetCommand } from "../agent-command-policy.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { retainGatewayOperatorRun } from "../operator-run-cancellation.js";
+import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "../server-methods/gateway-personal-caller.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
@@ -246,6 +247,11 @@ export function registerAgentTurnRunAbort(
   });
   source.onRegistered(registration);
   if (registration.entry) {
+    const queued = readQueuedChatInputAdmission(runId);
+    registration.entry.adapter.stopQueuedInput = queued?.stopQueuedInput;
+    if (queued?.recoverQueuedInput) {
+      registration.entry.adapter.initiatingPersonalOperator = queued.operatorAuthority;
+    }
     source.io.emitStartOwner?.(runId, registration.entry);
   }
 }
@@ -263,7 +269,14 @@ export async function registerAgentTurnSourceAdmission({
   assertRequestCurrent: () => void;
   onRegistered: (registration: ReturnType<typeof registerChatAbortController>) => void;
 }) {
-  if (!sessionKey || AGENT_SESSION_RESET_COMMAND_RE.test(source.preflight.request.message ?? "")) {
+  if (
+    !sessionKey ||
+    matchAgentSessionResetCommand(
+      source.preflight.request.message,
+      source.preflight.runId,
+      principal,
+    )
+  ) {
     return undefined;
   }
   const loaded = await loadGatewaySessionEntryReadOnlyInWorker({

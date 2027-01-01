@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { handleMarkdownTableInteraction, releaseMarkdownTables } from "./markdown-tables.ts";
 import { htmlFragment, toStreamingMarkdownParts } from "./markdown.test-support.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
@@ -88,6 +88,7 @@ describe("Markdown hex colors", () => {
     });
     owner.addEventListener("click", handleMarkdownTableInteraction);
     owner.querySelector<HTMLButtonElement>(".markdown-table__expand")!.click();
+    await vi.dynamicImportSettled();
     await expect
       .poll(() =>
         owner
