@@ -13,7 +13,10 @@ import {
   resolveScheduledCodexAppCreatorCaptureDecision,
 } from "./scheduled-app-authority.js";
 import { scheduledAppApprovalPolicyCases } from "./scheduled-app-authority.test-support.js";
-import { readCodexManagedRequirementsFingerprint } from "./thread-requests.js";
+import {
+  buildCodexRuntimeThreadConfigForRun,
+  readCodexManagedRequirementsFingerprint,
+} from "./thread-requests.js";
 
 function appPolicy(
   appName: string,
@@ -624,6 +627,30 @@ describe("scheduled Codex app authority", () => {
       "Scheduled Codex apps are unavailable under the current policy or account: calendar. Restore access or reauthorize the automation from a fresh authenticated Codex owner turn.",
     );
   });
+
+  it.each([
+    [false, true],
+    [true, false],
+  ])(
+    "withholds saved apps when the owner's own limits restrict the run (limited: %s)",
+    (limited, appsEnabled) => {
+      const config = buildCodexRuntimeThreadConfigForRun(
+        {
+          modelId: "fixture-model",
+          trigger: "cron",
+          scheduledRuntimeAuthority: authority(),
+          pluginHarnessToolPolicyRestricted: true,
+          scheduledOwnerToolPolicyRestricted: limited,
+        },
+        undefined,
+      );
+
+      expect(config).toMatchObject({
+        "features.apps": appsEnabled,
+        "orchestrator.mcp.enabled": appsEnabled,
+      });
+    },
+  );
 
   it("gives legacy scheduled caps a bounded operator recovery instruction", () => {
     const prompt = buildLegacyScheduledCodexAppRecoveryPrompt({

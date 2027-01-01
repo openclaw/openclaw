@@ -12,6 +12,8 @@ OpenClaw reads usage and quota directly from each provider's usage endpoint: pla
 
 Quota windows show as `X% left`. Providers without resettable windows show a summary instead, such as a balance. Provider usage is cached for 60 seconds; set `models.usage.cacheTtlMs` to change this (`0` disables reuse).
 
+When the current pace would use up a Claude or Codex quota window before it resets, the context ring and the provider cards also show roughly when it runs out, such as **Runs out ~1:10 PM**. The estimate is the average pace since the window opened, so heavy early use followed by a pause gives an earlier time than you'll actually reach. It appears once a tenth of the window, and at least an hour, has passed. It disappears when that time passes.
+
 ## Where it shows up
 
 | Surface                             | Shows                                                                                                                                                                              |
@@ -38,6 +40,10 @@ automatically. Use **Refresh** to update the readings. You don't need to run
 **Limits for one account** means the provider reported a single reading.
 Organization costs cover the organization. Multiple saved keys can share the
 same billing account, so don't add their balances together.
+
+In chat, `/status` looks up quota for the saved account shown under **Auth**.
+Another account may have handled the last reply during failover. The **today**
+line totals this session's activity across models and accounts.
 
 The chat composer shows quota only for the session's selected auth profile. When the
 account is selected automatically, unattributed, or conflicting, it shows **Quota

@@ -245,6 +245,11 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
       res.status(413).json({ error: "Payload too large" });
       return;
     }
+    if (err && typeof err === "object" && "type" in err && err.type === "entity.parse.failed") {
+      log.warn?.("Teams webhook rejected invalid JSON");
+      res.sendStatus(400);
+      return;
+    }
     next(err);
   });
 

@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
-import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import {
   requiresCronRecreation,
   suspendedCronProfile,
@@ -170,34 +169,27 @@ export const cronReauthorizeHandler: GatewayRequestHandler = async (request) => 
             next,
             undefined,
             {
-              ...request,
-              onOperatorAuthority: ({ signal }) => {
-                if (signal) {
-                  sources.add(signal);
-                }
-              },
-              captureIndependentOperatorSource: true,
-              captureNativeStreamSource: job.schedule.kind === "stream" ? true : undefined,
+              client,
+              context,
+              hasCurrentClientAuthority: request.hasCurrentClientAuthority,
             },
             cfg,
           );
-          if (capture.disposeOperatorSource) {
-            release.push(capture.disposeOperatorSource);
+          if (capture.release) {
+            release.push(capture.release);
           }
-          if (!capture.operatorSource || capture.operatorSource.snapshot.profileId !== profileId) {
+          if (capture.operatorAuthority?.signal) {
+            sources.add(capture.operatorAuthority.signal);
+          }
+          if (capture.saver?.profileId !== profileId) {
             skipped.push({ id, reason: "unavailable" });
             continue;
-          }
-          if (capture.sourceConversation) {
-            next.sourceConversation = capture.sourceConversation;
           }
           prepared.push({
             id,
             revision,
-            operatorSource: capture.operatorSource,
-            operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(next),
+            saver: capture.saver,
             sourceConversation: capture.sourceConversation,
-            streamOperatorSource: capture.streamOperatorSource,
           });
         } catch (error) {
           if (

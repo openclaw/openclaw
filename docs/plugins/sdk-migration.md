@@ -10,7 +10,7 @@ read_when:
 
 OpenClaw plugins import small, focused SDK subpaths. If your plugin predates that layout, this guide moves it to the current contracts.
 
-For synchronous SQLite APIs, use the [complete async migration guide](/plugins/sdk-migration/sqlite-async). The final compatibility day is **2026-12-31**. Removal ships in the **first January 2027 stable release**, without a Plugin SDK major version.
+For synchronous SQLite APIs, use the [complete async migration guide](/plugins/sdk-migration/sqlite-async). The synchronous APIs still work after their **2026-12-31** review date. Removal is pending until published plugins have migrated.
 
 ## What changed
 
@@ -69,9 +69,12 @@ The plugin boundary keeps MCP SDK v1 result shapes for one stable release: the f
 
 This affects `SessionMcpRuntime.callTool`, `listTools`, `listResourceTemplates`, and `getPrompt` from `openclaw/plugin-sdk/agent-harness-runtime`, its `prepareHarnessNativeMcpAppPreview.toolResult` input, and the runtime accepted by `openclaw/plugin-sdk/codex-mcp-projection`. Keep the v1 types in these adapters during the window. Plugins that only register tools or MCP connection resolvers need no new dependency.
 
-A result that v1 cannot represent throws an error with `code: "MCP_SDK_RESULT_UNREPRESENTABLE"` and the MCP method name. Examples are non-object `structuredContent`, output schemas without `type: "object"`, non-object `properties` or non-string-array `required` in an output schema, and scalar or null values in schema `properties`.
+Results from MCP servers are fitted to the v1 types where that keeps what the server said:
 
-**Narrow exception (string mimeType on text content):** Some MCP servers (e.g. AWeber) send a `mimeType` field on text content blocks (e.g. `"text/markdown"`). Neither v1 nor v2 TextContent Zod schemas declare `mimeType`. The exception applies only at MCP wire ingress — `mcpCallToolResultSchema` tolerates a **string** `mimeType` on `type: "text"` content blocks by stripping it before validation. Once validated, the result is handed to the strict v1 converter (`toLegacyMcpCallToolResult`), which rejects fields the v1 schema cannot represent losslessly (such as an unnormalized `mimeType` on text content, non-object `structuredContent`, or other fields the v1 schema would strip). A non-string `mimeType` or any other unknown field on a text content block still throws `McpSdkCompatibilityError`.
+- **Fields that MCP does not define** inside a content block, its `annotations`, a tool, a resource template, or a prompt message are dropped. Put custom data in `_meta` or `structuredContent` to keep it.
+- **`structuredContent` that is not an object**, such as a list, is delivered as JSON in a text block. If a text block already has the same JSON, nothing is added.
+
+A result that still does not fit throws an error with `code: "MCP_SDK_RESULT_UNREPRESENTABLE"` and the MCP method name. Examples are output schemas without `type: "object"`, non-object `properties` or non-string-array `required` in an output schema, and scalar or null values in schema `properties`.
 
 When v2 types ship, import result and client types from `@modelcontextprotocol/client`, schema validators from `@modelcontextprotocol/core`, and the AJV adapter from `@modelcontextprotocol/client/validators/ajv`. Treat `structuredContent` as `unknown` and narrow it first:
 
@@ -139,7 +142,7 @@ Await these instead of their synchronous counterparts. Missing entries are `unde
 
 ### ACP sessions (bundled integrations)
 
-`openclaw/plugin-sdk/acp-runtime` is a JavaScript compatibility facade, not typed public SDK. Await `readAcpSessionEntryAsync` and `getAcpSessionManager().resolveSessionAsync()`. The synchronous `readAcpSessionEntry` and `resolveSession()` still work for durable sessions through 2026-12-31 and are removed in the first January 2027 stable release.
+`openclaw/plugin-sdk/acp-runtime` is a JavaScript compatibility facade, not typed public SDK. Await `readAcpSessionEntryAsync` and `getAcpSessionManager().resolveSessionAsync()`. The synchronous `readAcpSessionEntry` and `resolveSession()` still work for durable sessions while removal is pending.
 
 - `storeReadFailed` means the store was unreadable, not that the session is missing. Keep bindings when it is set. Do not treat worker failures as an absent session.
 - Incognito targets reject synchronous access with `IncognitoSessionSyncAccessError`. Let it and `IncognitoSessionEndedError` propagate: call `rethrowIncognitoSessionError(error)` before you handle other failures. For incognito startup cleanup, use `prepareAcpSessionEntryRead`.
@@ -153,7 +156,7 @@ Deprecated: `createNativeSessionBindingAuthority`, `combineNativeSessionBindingA
 
 ### Exec approval reads
 
-Use `openclaw/plugin-sdk/exec-approvals-runtime`. The synchronous `loadExecApprovals` and `readExecApprovalsSnapshot` are supported through 2026-12-31 and removed in the first January 2027 stable release.
+Use `openclaw/plugin-sdk/exec-approvals-runtime`. The synchronous `loadExecApprovals` and `readExecApprovalsSnapshot` are deprecated, with removal pending.
 
 | Replacement                      | Result                                                                           |
 | -------------------------------- | -------------------------------------------------------------------------------- |
@@ -172,7 +175,7 @@ Remove `mirror` from calls to `sendDurableMessageBatch` and `withDurableMessageS
 
 ### Session reset freshness
 
-Await `runtime.channel.session.resolveEntryResetFreshnessAsync(...)` to decide whether a session needs reset. The synchronous `resolveEntryResetFreshness(...)` is deprecated and removed in the first January 2027 stable release. The reset policy is unchanged.
+Await `runtime.channel.session.resolveEntryResetFreshnessAsync(...)` to decide whether a session needs reset. The synchronous `resolveEntryResetFreshness(...)` is deprecated, with removal pending. The reset policy is unchanged.
 
 <a id="why" />
 

@@ -16,6 +16,7 @@ import {
 
 export { applyEmbeddedToolGrant, createExactToolMatcher };
 export type { ToolGrantOptions } from "../shared/tool-grant.js";
+export { isScheduledOwnerToolPolicyRestricted } from "../agents/harness/scheduled-owner-tool-policy-scope.js";
 export { resolveHostToolConstructionPlan } from "../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 export { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 export { normalizeAgentToolResultMiddlewareRuntimeIds } from "../plugins/agent-tool-result-middleware.js";
@@ -33,6 +34,7 @@ export {
   collectAgentHarnessMessagingMediaUrls,
   mapAgentHarnessMessagingMediaValues,
 } from "../agents/harness/messaging-media.js";
+export { createDeliveredMediaContentMatcher } from "../media/sent-media-digests.js";
 export { readAutomationToolCreation } from "../chat/automation-job-result.js";
 export { getCoreTtsToolResultMediaUrls } from "../agents/tools/tts-tool-result-provenance.js";
 export {
@@ -53,6 +55,10 @@ export {
 } from "../agents/gateway-tool-policy.js";
 export { runAgentHarnessToolInvocation } from "../agents/harness/tool-invocation.js";
 export { boundToolResult as boundAgentHarnessToolResult } from "../agents/embedded-agent-runner/tool-result-bound.js";
+export {
+  presentToolError as presentAgentHarnessToolError,
+  presentToolErrorResult as presentAgentHarnessToolErrorResult,
+} from "../agents/tool-error-text.js";
 export { runWithToolExecutionValidation } from "../agents/agent-tools.execution-validation.js";
 export {
   createAgentHarnessToolExecutionRegistry,

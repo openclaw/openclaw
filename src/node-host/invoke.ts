@@ -19,7 +19,9 @@ import {
   analyzeArgvCommand,
   createExecApprovalPolicySnapshot,
   ensureExecApprovalsSnapshot,
+  evaluateShellAllowlistWithAuthorization,
   getLegacyExecApprovalsAgentError,
+  matchesWindowsPowerShellScriptRule,
   minSecurity,
   maxAsk,
   normalizeExecApprovals,
@@ -29,12 +31,14 @@ import {
   resolveExecApprovalsFromFile,
   updateExecApprovals,
   type ExecAsk,
+  type ExecAllowlistEntry,
   type ExecCommandSegment,
   type ExecApprovalsFile,
   type ExecApprovalsSnapshot,
   type ExecSecurity,
 } from "../infra/exec-approvals.js";
 import { planShellAuthorization } from "../infra/exec-authorization-plan.js";
+import { supportsExecHostApprovalFormat } from "../infra/exec-host.js";
 import { extractShellWrapperCommand } from "../infra/exec-wrapper-resolution.js";
 import { isExecutableFile } from "../infra/executable-path.js";
 import { listHostDirectories } from "../infra/host-directory-listing.js";
@@ -47,6 +51,8 @@ import {
   NODE_TERMINAL_UPLOAD_COMMAND,
   NODE_WORKER_DESKTOP_COMPUTER_COMMAND,
 } from "../infra/node-commands.js";
+import { buildNodeShellCommand } from "../infra/node-shell.js";
+import { requiresFullPowerShellArgv } from "../infra/system-run-command.js";
 import { stageTerminalUpload } from "../infra/terminal-file-upload.js";
 import { logWarn } from "../logger.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../shared/node-desktop-stream.js";
@@ -117,17 +123,60 @@ function resolveNodeSkillCwdParam<T extends { cwd?: unknown }>(params: T, nodeId
 
 async function buildSystemRunAllowAlwaysCoverage(params: {
   argv: string[];
+  allowlist: ExecAllowlistEntry[];
   rawCommand?: string | null;
   cwd: string | null | undefined;
   env: Record<string, string> | undefined;
   strictInlineEval?: boolean;
 }) {
   const cwd = params.cwd ?? undefined;
-  const shellWrapper = extractShellWrapperCommand(params.argv, params.rawCommand);
+  const shellWrapper = requiresFullPowerShellArgv(params.argv)
+    ? undefined
+    : extractShellWrapperCommand(params.argv, params.rawCommand);
   let segments: ExecCommandSegment[];
   let complete = true;
-  if (shellWrapper.isWrapper) {
+  if (shellWrapper?.isWrapper) {
     if (!shellWrapper.command) {
+      return { complete: false, patterns: [] };
+    }
+    if (process.platform === "win32") {
+      const transport = buildNodeShellCommand(shellWrapper.command, process.platform);
+      if (
+        !params.allowlist.some((rule) => rule.source === "allow-always") ||
+        transport.length !== params.argv.length ||
+        transport.some((arg, index) => arg !== params.argv[index])
+      ) {
+        return { complete: false, patterns: [] };
+      }
+      const evaluation = await evaluateShellAllowlistWithAuthorization({
+        command: shellWrapper.command,
+        transportArgv: params.argv,
+        allowlist: params.allowlist,
+        safeBins: new Set(),
+        cwd,
+        env: params.env,
+        platform: process.platform,
+      });
+      const rule = evaluation.segmentAllowlistEntries[0];
+      const { windowsScriptBinding } = evaluation;
+      if (
+        evaluation.allowlistSatisfied &&
+        rule?.source === "allow-always" &&
+        windowsScriptBinding &&
+        matchesWindowsPowerShellScriptRule(
+          evaluation.segments,
+          cwd,
+          rule,
+          transport,
+          windowsScriptBinding,
+        )
+      ) {
+        return {
+          complete: true,
+          windowsScriptBinding,
+          patterns: [{ pattern: rule.pattern, argPattern: rule.argPattern }],
+        };
+      }
       return { complete: false, patterns: [] };
     }
     const authorizationPlan = await planShellAuthorization({
@@ -152,6 +201,7 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
     segments = analysis.segments;
   }
   const coverage = await resolveAllowAlwaysPatternCoverage({
+    directNodeAllowlist: shellWrapper?.isWrapper ? undefined : params.allowlist,
     segments,
     cwd,
     env: params.env,
@@ -274,6 +324,10 @@ export async function handleInvoke(
   const invocationClient = createNodeHostInvocationClient(client, runtime.signal);
   try {
     const command = frame.command ?? "";
+    const deadline =
+      frame.timeoutMs && frame.timeoutMs > 0
+        ? { at: performance.now() + frame.timeoutMs, timeoutMs: frame.timeoutMs }
+        : undefined;
     const response = createNodeInvokeResponder(invocationClient, frame);
     if (
       (command === NODE_WORKER_DESKTOP_COMPUTER_COMMAND && !runtime.workerComputer) ||
@@ -593,7 +647,18 @@ export async function handleInvoke(
         };
         await response.json({
           plan,
-          ...(preferMacAppExecHost ? { execHost: "app" } : {}),
+          ...(preferMacAppExecHost
+            ? {
+                execHost: "app",
+                appSupportsCwdArgvV2:
+                  bindApproval &&
+                  (await supportsExecHostApprovalFormat(
+                    execPolicy.approvals,
+                    runtime.signal,
+                    deadline,
+                  )),
+              }
+            : {}),
           execPolicy: {
             security: execPolicy.security,
             ask: execPolicy.ask,
@@ -601,6 +666,8 @@ export async function handleInvoke(
           allowAlwaysCoverage: bindApproval
             ? await buildSystemRunAllowAlwaysCoverage({
                 argv: prepared.plan.argv,
+                allowlist:
+                  execPolicy.security === "allowlist" ? execPolicy.approvals.allowlist : [],
                 rawCommand: typeof params.rawCommand === "string" ? params.rawCommand : null,
                 cwd: prepared.plan.cwd,
                 env: prepared.env,
@@ -641,6 +708,7 @@ export async function handleInvoke(
     await handleSystemRunInvoke({
       params,
       skillBins,
+      deadline,
       signal: runtime.signal,
       runCommand,
       sendNodeEvent: async (event, payload) => {

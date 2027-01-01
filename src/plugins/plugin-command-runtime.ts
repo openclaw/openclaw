@@ -36,6 +36,7 @@ export type PluginCommandDispatchContext = Readonly<{
   sessionKey?: PluginCommandContext["sessionKey"];
   sessionId?: PluginCommandContext["sessionId"];
   sessionTarget?: PluginCommandContext["sessionTarget"];
+  sessionMutationSignal?: AbortSignal;
   sessionFile?: PluginCommandContext["sessionFile"];
   authProfileId?: string;
   commandBody: string;

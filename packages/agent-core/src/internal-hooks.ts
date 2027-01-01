@@ -144,6 +144,7 @@ const syncSteeringGetterByCallback = new WeakMap<
 export type InternalSteeringQueueObserver = {
   peek: () => readonly AgentMessage[];
   hasPendingInput?: () => boolean;
+  interruptsStep?: () => boolean;
   drainContext?: () => AgentMessage[];
   reserve: (messages: readonly AgentMessage[], claimed?: boolean) => () => void;
   onChange?: () => void;

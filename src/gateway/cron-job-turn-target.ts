@@ -1,7 +1,7 @@
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
-import { resolveScheduledRequester } from "../cron/execution-context.js";
+import { checksCronOwnerAtStart, resolveScheduledRequester } from "../cron/execution-context.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
@@ -11,7 +11,7 @@ export async function captureCronJobTurnTarget(params: {
   agentId: string;
   sessionKey: string;
   context: GatewayRequestContext;
-  purpose: "followup" | "notice";
+  purpose: "followup" | "notice" | "repair";
 }): Promise<SessionEventTarget> {
   const { job, agentId, sessionKey, context } = params;
   const assertJobCurrent = () => {
@@ -23,7 +23,7 @@ export async function captureCronJobTurnTarget(params: {
     const target = await captureSessionEventTargetForHost(agentId, sessionKey, {
       ...options,
       assertCaptureCurrent: assertJobCurrent,
-      ...(params.purpose === "notice" ? { assertCurrent: assertJobCurrent } : {}),
+      ...(params.purpose === "followup" ? {} : { assertCurrent: assertJobCurrent }),
     });
     bindGatewayContextResolver(target, context.resolveGatewayContext ?? (() => context));
     if (
@@ -46,15 +46,13 @@ export async function captureCronJobTurnTarget(params: {
   if (requester.kind === "unknown") {
     return await capture();
   }
-  if (requester.kind !== "operator-source") {
-    return await capture({ scheduledRequester: requester });
+  if (job.guestLimit) {
+    return await capture({
+      scheduledGuest: { ceiling: job.guestLimit, scopeLimit: job.scopeLimit },
+    });
   }
-  const { source } = requester;
-  if (
-    source.agentId !== agentId ||
-    (source.kind !== "gateway" && source.sessionKey !== sessionKey)
-  ) {
-    throw new Error("Automation operator source names another conversation");
-  }
-  return await capture({ operatorSource: source });
+  return await capture({
+    scheduledRequester: requester,
+    ...(params.purpose === "notice" ? {} : { scheduledFollowup: checksCronOwnerAtStart(job) }),
+  });
 }

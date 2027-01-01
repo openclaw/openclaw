@@ -16,7 +16,11 @@ import {
   resolveTelegramPrivateProductionBot,
 } from "./private-production.runtime.js";
 import { usesOnlyPrimaryTelegramFixture } from "./scenario-selection.js";
-import { buildTelegramQaConfig, waitForTelegramChannelRunning } from "./telegram-api.runtime.js";
+import {
+  buildTelegramQaConfig,
+  describeTelegramBotGroupAccess,
+  waitForTelegramChannelRunning,
+} from "./telegram-api.runtime.js";
 import { TelegramUserbotDriver, type TelegramUserbotUpdate } from "./userbot-driver.runtime.js";
 import {
   loadTelegramUserbotSkillRuntime,
@@ -177,6 +181,7 @@ export async function createTelegramQaTransportAdapter(
   let stateRoot: string | undefined;
   let apiProxy: Awaited<ReturnType<TelegramUserbotSkillRuntime["startApiProxy"]>> | undefined;
   let userbot: TelegramUserbotDriver | undefined;
+  let botGroupAccess: string | undefined;
   let participants: TelegramRuntimeParticipant[] = [];
   const drivers: TelegramUserbotDriver[] = [];
   const assertTransportHealthy = () => {
@@ -334,6 +339,14 @@ export async function createTelegramQaTransportAdapter(
       );
       apiProxy = await skillRuntime!.startApiProxy(leaseHealth);
       await apiProxy.drainUpdates(credential.sutToken);
+      if (!directMessageOnly) {
+        botGroupAccess = await describeTelegramBotGroupAccess({
+          apiRoot: apiProxy.apiRoot,
+          botId: credential.sutBotId,
+          groupId: credential.groupId,
+          token: credential.sutToken,
+        });
+      }
       userbot = await TelegramUserbotDriver.start({
         role: "primary",
         chatId: directMessageOnly ? `@${credential.sutUsername}` : restored.groupId,
@@ -417,6 +430,30 @@ export async function createTelegramQaTransportAdapter(
       return undefined;
     }
   };
+  const diagnosticPolls = () => {
+    try {
+      return activeApiProxy?.pollingCounts();
+    } catch {
+      return undefined;
+    }
+  };
+  let pollBaseline = diagnosticPolls();
+  const describePolls = () => {
+    const baseline = pollBaseline;
+    const current = diagnosticPolls();
+    if (!baseline || !current) {
+      return "unavailable";
+    }
+    const fields = [];
+    for (const [key, start] of Object.entries(baseline)) {
+      const end = current[key];
+      if (end === undefined || end < start) {
+        return "unavailable";
+      }
+      fields.push(`${key}=${renderTelegramQaDiagnosticCount(end - start)}`);
+    }
+    return fields.join(", ");
+  };
   const activeStateRoot = stateRoot;
   let observerStopped = false;
   let apiProxyClosed = false;
@@ -428,7 +465,11 @@ export async function createTelegramQaTransportAdapter(
     supportedActions: [],
     assertTransportHealthy,
     describeTransportState: () =>
-      describeTelegramQaObserverState(observerState, diagnosticWrites()),
+      [
+        describeTelegramQaObserverState(observerState, diagnosticWrites()),
+        `proxy getUpdates=[${describePolls()}]`,
+        ...(botGroupAccess ? [botGroupAccess] : []),
+      ].join("; "),
     async sendInbound(input) {
       leasedRuntime?.heartbeat.throwIfFailed();
       let observer = participants.findIndex(
@@ -590,6 +631,7 @@ export async function createTelegramQaTransportAdapter(
         primaryAlias = undefined;
         deferredReplies = [];
         observerState = createTelegramQaObserverState(diagnosticWrites()?.length);
+        pollBaseline = diagnosticPolls();
       } finally {
         resetting = false;
       }

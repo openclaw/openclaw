@@ -12,21 +12,15 @@ export function chatHistoryRequestParams(
   inputRunIds: string[] = [],
   historyState?: ChatHistoryState,
   compactOpening?: boolean,
+  commandRevision?: string,
 ) {
-  const knownState =
-    cursor !== undefined && historyState
-      ? {
-          ...(historyState.pendingInputs
-            ? { pendingInputs: historyState.stateRevision.pendingInputs }
-            : {}),
-          ...(historyState.sessionInfo
-            ? { sessionInfo: historyState.stateRevision.sessionInfo }
-            : {}),
-          ...(method === "chat.startup" && historyState.commands
-            ? { commands: historyState.stateRevision.commands }
-            : {}),
-        }
-      : {};
+  const retained = cursor !== undefined ? historyState : undefined;
+  const commands = retained?.commands ? retained.stateRevision.commands : commandRevision;
+  const knownState = {
+    ...(retained?.pendingInputs ? { pendingInputs: retained.stateRevision.pendingInputs } : {}),
+    ...(retained?.sessionInfo ? { sessionInfo: retained.stateRevision.sessionInfo } : {}),
+    ...(method === "chat.startup" && commands ? { commands } : {}),
+  };
   const compactPage = compactOpening && cursor === undefined;
   return {
     sessionKey,

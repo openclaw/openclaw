@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   isOpenAIGpt56Model,
   resolveOpenAIReasoningEffortForModel,
+  resolveOpenAIReasoningEffortMapping,
   resolveOpenAISupportedReasoningEfforts,
   supportsOpenAIReasoningEffort,
 } from "./openai-reasoning-effort.js";
@@ -86,5 +87,31 @@ describe("OpenAI reasoning effort support", () => {
 
     expect(resolveOpenAISupportedReasoningEfforts(model)).toEqual([]);
     expect(resolveOpenAIReasoningEffortForModel({ model, effort: "high" })).toBeUndefined();
+  });
+
+  it.each(["toString", "constructor", "valueOf"])(
+    "ignores inherited Object.prototype key %s in reasoning effort maps",
+    (effort) => {
+      const fallbackMap = { high: "High" };
+      const model = { compat: { supportedReasoningEfforts: ["Low", "High"] } };
+      const disabled = { compat: { supportsReasoningEffort: false } };
+      expect(resolveOpenAIReasoningEffortForModel({ model, effort, fallbackMap })).toBe("Low");
+      expect(
+        resolveOpenAIReasoningEffortForModel({ model: disabled, effort, fallbackMap }),
+      ).toBeUndefined();
+      expect(resolveOpenAIReasoningEffortMapping(effort, fallbackMap)).toBeUndefined();
+    },
+  );
+
+  it("keeps own keys and null-prototype maps working", () => {
+    const model = { compat: { supportedReasoningEfforts: ["Low", "High"] } };
+    const fallbackMap = { toString: "High" };
+    const nullMap: Record<string, string> = Object.assign(Object.create(null), fallbackMap);
+    expect(resolveOpenAIReasoningEffortMapping("toString", fallbackMap)).toBe("High");
+    expect(resolveOpenAIReasoningEffortMapping("toString", nullMap)).toBe("High");
+    expect(resolveOpenAIReasoningEffortMapping("constructor", nullMap)).toBeUndefined();
+    expect(resolveOpenAIReasoningEffortForModel({ model, effort: "toString", fallbackMap })).toBe(
+      "High",
+    );
   });
 });

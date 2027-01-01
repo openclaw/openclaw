@@ -722,6 +722,67 @@ it("restarts a third-party adapter that keeps a prepared command when an unrelat
   await expect(runRetained()).resolves.toEqual({ text: "ok" });
 });
 
+async function reloadWithChatPlugin(
+  plugins: NonNullable<OpenClawConfig["plugins"]>,
+  installedBefore = false,
+) {
+  const chatPlugin = (id: string, channel: string) => ({
+    id,
+    origin: "global" as const,
+    channels: [channel],
+    enabledByDefault: false,
+  });
+  const metadata = (withChat: boolean) =>
+    Object.assign(
+      createPluginMetadataSnapshotFixture({
+        plugins: [
+          { id: "first" },
+          { id: "sibling" },
+          chatPlugin("old-plugin", "old-chat"),
+          ...(withChat ? [chatPlugin("chat-plugin", "new-chat")] : []),
+        ],
+      }),
+      { discovery: { candidates: [], diagnostics: [] } },
+    );
+  mocks.resolveConfigWidePluginMetadataSnapshot.mockImplementation(() => metadata(true));
+  const fixture = await createRecoveryFixture({
+    abortOnCandidateStart: false,
+    config: {
+      channels: { "new-chat": { enabled: true }, "old-chat": { enabled: true } },
+      plugins,
+    },
+    pluginMetadataSnapshot: metadata(installedBefore),
+  });
+  await fixture.reload();
+  await fixture.reload();
+  return mocks.log.warn.mock.calls
+    .flat()
+    .filter((message) => String(message).includes("configured channel warning"));
+}
+
+it.each([
+  {
+    state: "is not enabled",
+    plugins: {},
+    fix: "Add plugins.entries.chat-plugin.enabled=true.",
+  },
+  {
+    state: "is missing from plugins.allow",
+    plugins: { allow: ["first", "sibling"] },
+    fix: 'Include "chat-plugin" in plugins.allow.',
+  },
+])("says once how to turn on a new channel plugin that $state", async ({ plugins, fix }) => {
+  expect(await reloadWithChatPlugin(plugins)).toEqual([expect.stringContaining(fix)]);
+});
+
+it.each([
+  { state: "is disabled", plugins: { entries: { "chat-plugin": { enabled: false } } } },
+  { state: "is denied", plugins: { deny: ["chat-plugin"] } },
+  { state: "was installed before", plugins: {}, installedBefore: true },
+])("adds no advice for a channel plugin that $state", async ({ plugins, installedBefore }) => {
+  expect(await reloadWithChatPlugin(plugins, installedBefore)).toEqual([]);
+});
+
 const bundled = { origin: "bundled" as const };
 const official = { origin: "global" as const, trustedOfficialInstall: true };
 it.each([
@@ -838,6 +899,7 @@ it.each([
     restarts: [],
   },
 ])("restarts $restarts when reloading $reload", async (row) => {
+  const accountSignals: AbortSignal[] = [];
   const starts: string[] = [];
   const call = heldWork();
   let firstLoads = 0;
@@ -906,6 +968,7 @@ it.each([
         const capabilities = { chatTypes: ["direct" as const], nativeCommands: id === "native" };
         const startAccount = async ({ abortSignal }: { abortSignal: AbortSignal }) => {
           starts.push(id);
+          accountSignals.push(abortSignal);
           const candidate = createPluginCommandRuntime().listNativeCandidates(id)[0];
           const inStartupScope = AsyncLocalStorage.snapshot();
           prepareRetained = () =>
@@ -947,6 +1010,7 @@ it.each([
       );
       expect(state.settled).toBe(false);
       expect(starts).toHaveLength(2);
+      expect(accountSignals.map(({ aborted }) => aborted)).toEqual([false, false]);
       await expect(preparedBefore()).resolves.toEqual({ text: "ok" });
       call.release();
     }

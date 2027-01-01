@@ -29,8 +29,10 @@ first-run failures see
   </Accordion>
 
   <Accordion title="Is AWS Bedrock supported?">
-    Yes, with the bundled **Amazon Bedrock (Converse)** provider. It turns on by itself when
-    `AWS_ACCESS_KEY_ID`, `AWS_PROFILE`, or `AWS_BEARER_TOKEN_BEDROCK` is set. Otherwise set
+    Yes, with the **Amazon Bedrock (Converse)** provider.
+    [Install its plugin](/providers/bedrock#install-plugin) first.
+    Model discovery then turns on by itself when `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY`,
+    `AWS_PROFILE`, or `AWS_BEARER_TOKEN_BEDROCK` is set. Otherwise set
     `plugins.entries.amazon-bedrock.config.discovery.enabled: true` or add a provider entry.
     See [Amazon Bedrock](/providers/bedrock).
   </Accordion>
