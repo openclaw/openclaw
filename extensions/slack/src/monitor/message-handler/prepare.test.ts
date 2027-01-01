@@ -38,6 +38,8 @@ import type { SlackFile, SlackMessageEvent } from "../../types.js";
 import type { SlackMonitorContext } from "../context.js";
 import type { SlackEventScope } from "../event-scope.js";
 import { slackInboundLog } from "../inbound-log.js";
+import type { SlackMediaPreparation } from "../media-types.js";
+import * as mediaRuntime from "../media.runtime.js";
 import { resolveSlackMessageContent } from "./prepare-content.js";
 import { resolveSlackRoutingContext } from "./prepare-routing.js";
 import { prepareSlackMessage } from "./prepare.js";
@@ -234,6 +236,50 @@ describe("slack prepareSlackMessage inbound contract", () => {
   ) {
     return createInboundSlackTestContext({ cfg: slackConfig(), ...params });
   }
+
+  it.each(["direct file", "forwarded file", "forwarded image"] as const)(
+    "stops the %s download when Slack withdraws the turn",
+    async (kind) => {
+      const ctx = createInboundSlackCtx({
+        cfg: slackConfig({}, { timeouts: { "plugin.slack.media.download": 180_000 } }),
+      });
+      const file = slackFile("withdrawn.png", "image/png", { id: "F123" });
+      const message =
+        kind === "direct file"
+          ? { files: [file] }
+          : {
+              attachments: [
+                {
+                  is_share: true,
+                  ...(kind === "forwarded file"
+                    ? { files: [file] }
+                    : { image_url: file.url_private_download }),
+                },
+              ],
+            };
+      const held = createDeferred<never>();
+      const save = vi.spyOn(mediaRuntime, "saveRemoteMedia").mockReturnValue(held.promise);
+      const controller = new AbortController();
+      const reason = new Error("Slack batch withdrawn");
+      const preparedMedia: SlackMediaPreparation = new Map();
+      const pending = prepareInbound(ctx, message, createSlackAccount(), {
+        source: "message",
+        abortSignal: controller.signal,
+        preparedMedia,
+      });
+      try {
+        await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+        controller.abort(reason);
+        expect(save.mock.calls[0]?.[0].requestInit?.signal?.aborted).toBe(true);
+        await expect(pending).rejects.toBe(reason);
+        expect(preparedMedia.size).toBe(0);
+      } finally {
+        held.reject(reason);
+        await pending.catch(() => undefined);
+        save.mockRestore();
+      }
+    },
+  );
 
   function createLookupApp(
     fetch: NonNullable<WebClientOptions["fetch"]>,

@@ -12,7 +12,11 @@ import {
   normalizeOptionalString,
   normalizeOptionalLowercaseString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import {
+  racePromiseWithAbortSignal,
+  raceWithTimeout,
+  resolveTimeoutMs,
+} from "openclaw/plugin-sdk/time-runtime";
 import { formatSlackFileReference } from "../file-reference.js";
 import type { SlackAttachment, SlackFile } from "../types.js";
 import { formatSlackForwardedMessage } from "./block-text.js";
@@ -122,11 +126,13 @@ async function saveSlackMedia(
     file?: SlackFile;
   },
 ): ReturnType<typeof saveRemoteMedia> {
+  const { abortSignal } = params;
+  abortSignal?.throwIfAborted();
   const url = assertSlackFileUrl(params.url, params.govSlack).href;
   const totalTimeoutMs =
     params.totalTimeoutMs ?? resolveTimeoutMs("plugin.slack.media.download", 120_000, params.cfg);
   const timeoutAbortController = totalTimeoutMs ? new AbortController() : undefined;
-  const abortSignals = [params.abortSignal, timeoutAbortController?.signal].filter(
+  const abortSignals = [abortSignal, timeoutAbortController?.signal].filter(
     (signal): signal is AbortSignal => Boolean(signal),
   );
   const signal = abortSignals.length > 1 ? AbortSignal.any(abortSignals) : abortSignals[0];
@@ -134,7 +140,7 @@ async function saveSlackMedia(
     url,
     fetchImpl: createSlackMediaFetch(params.govSlack, params.assertReadAuthority),
     beforeRequest: params.assertReadAuthority,
-    assertCurrent: params.assertCurrent,
+    assertCurrent: params.assertCurrent ?? abortSignal?.throwIfAborted.bind(abortSignal),
     requestInit: {
       headers: { Authorization: `Bearer ${params.token}` },
       ...(signal ? { signal } : {}),
@@ -153,7 +159,7 @@ async function saveSlackMedia(
   });
 
   if (!totalTimeoutMs) {
-    return await savePromise;
+    return await racePromiseWithAbortSignal(savePromise, abortSignal);
   }
   return await raceWithTimeout(
     savePromise,
@@ -162,7 +168,7 @@ async function saveSlackMedia(
       timeoutAbortController?.abort();
       throw new Error(`slack media download timed out after ${totalTimeoutMs}ms`);
     },
-    { ref: false },
+    { ref: false, signal: abortSignal },
   );
 }
 
@@ -285,7 +291,10 @@ export async function resolveSlackMedia(params: {
     const assertRefreshCurrent = captureSlackMediaReadGuard(params);
     try {
       assertRefreshCurrent?.();
-      const info = await client.files.info({ file: file.id });
+      const info = await racePromiseWithAbortSignal(
+        client.files.info({ file: file.id }),
+        params.abortSignal,
+      );
       assertRefreshCurrent?.();
       const freshFile = info.file as SlackFile | undefined;
       if (freshFile && isRefreshedFileAllowed?.(freshFile) === false) {
@@ -327,9 +336,11 @@ export async function resolveSlackMedia(params: {
       for (let attempt = 0; url && attempt < 2; attempt += 1) {
         try {
           const media = await downloadSlackMediaFile({ ...params, file, url, govSlack });
+          assertCurrent?.();
           params.preparedMedia?.set(key, { media });
           return media;
         } catch (error) {
+          assertCurrent?.();
           const overLimit = resolveOverLimitReason(error, params.overLimitReason);
           if (overLimit) {
             reason = overLimit;
@@ -339,9 +350,9 @@ export async function resolveSlackMedia(params: {
             .replace(/\s+/g, " ")
             .slice(0, 200);
         }
-        assertCurrent?.();
         url = attempt === 0 && eventUrl ? await refreshFileUrl(file) : null;
       }
+      assertCurrent?.();
       params.unavailableFiles?.set(file, reason);
       params.preparedMedia?.set(key, { media: null, reason });
       slackMediaLog.warn("slack: file unavailable", {
@@ -484,10 +495,12 @@ export async function resolveSlackAttachmentContent(params: {
                   },
                 };
               } catch (error) {
+                params.abortSignal?.throwIfAborted();
                 const overLimit = resolveOverLimitReason(error, params.overLimitReason);
                 prepared = { media: null, ...(overLimit ? { reason: overLimit } : {}) };
                 slackMediaLog.warn("slack: forwarded image unavailable");
               }
+              params.abortSignal?.throwIfAborted();
               params.preparedMedia?.set(att, prepared);
             }
             if (prepared.media) {

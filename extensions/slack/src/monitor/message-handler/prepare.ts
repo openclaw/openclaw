@@ -611,6 +611,7 @@ export async function prepareSlackMessage(params: {
   ) =>
     resolveSlackMessageContent({
       cfg: ctx.cfg,
+      abortSignal,
       message: contentMessage,
       isThreadReply: routing.isThreadReply,
       threadStarter,

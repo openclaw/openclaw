@@ -69,6 +69,7 @@ type ResolveUserName = (userId: string) => Promise<{ name?: string }>;
 
 export async function resolveSlackMessageContent(params: {
   cfg?: OpenClawConfig;
+  abortSignal?: AbortSignal;
   message: SlackMessageEvent;
   isThreadReply: boolean;
   threadStarter: SlackThreadStarter | null;
@@ -93,6 +94,7 @@ export async function resolveSlackMessageContent(params: {
       ? await loadSlackMediaModule().then(({ resolveSlackAttachmentContent }) =>
           resolveSlackAttachmentContent({
             cfg: params.cfg,
+            abortSignal: params.abortSignal,
             files: ownFiles,
             attachments: params.message.attachments,
             client: params.client,
