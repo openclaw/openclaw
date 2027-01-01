@@ -1,5 +1,6 @@
 import type { Key } from "node:readline";
-import { confirm as clackConfirm, isCancel } from "@clack/prompts";
+import { isatty } from "node:tty";
+import { confirm as clackConfirm, isCancel, text as clackText } from "@clack/prompts";
 import {
   listSandboxBrowsers,
   listSandboxContainers,
@@ -9,7 +10,7 @@ import {
 } from "../agents/sandbox/manage.js";
 import { createSandboxScopeMatcher, removeSandboxRuntimes } from "../agents/sandbox/recreate.js";
 import { formatCliCommand } from "../cli/command-format.js";
-import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
+import { holdsOfflineLocalState, runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
@@ -180,6 +181,135 @@ export async function sandboxListCommand(
     );
     runtime.log(`   Run '${command}' to update all runtimes.`);
   }
+}
+
+export async function sandboxRetireOrphanCommand(
+  opts: { runtime: string; browser: boolean },
+  runtime: RuntimeEnv,
+): Promise<void> {
+  const name = opts.runtime;
+  const kind = opts.browser ? "browser" : "container";
+  const method = "sandbox.retire-orphan";
+  const requireTerminal = () => {
+    if (
+      !isatty(0) ||
+      !isatty(1) ||
+      process.env.OPENCLAW_SHELL ||
+      process.env.OPENCLAW_SUBAGENT_EXEC ||
+      process.env.OPENCLAW_CHANNEL_CONTEXT
+    ) {
+      throw new Error(
+        "Run this command as the host administrator in a local terminal with the Gateway stopped.",
+      );
+    }
+  };
+  requireTerminal();
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(name)) {
+    throw new Error("Select one exact shared Docker registration by name.");
+  }
+  await runWithLocalStateOwner({
+    method,
+    params: {},
+    target: name,
+    onForeignOwner: "refuse",
+    runLocal: async ({ localGatewayAbsent, assertCurrent, signal }) => {
+      const assertOwner = () => {
+        assertCurrent();
+        requireTerminal();
+        if (!localGatewayAbsent || !holdsOfflineLocalState([method])) {
+          throw new Error("Stop the Gateway and acquire exclusive local state ownership first.");
+        }
+      };
+      assertOwner();
+      const {
+        readSharedSandboxMounts,
+        withSandboxRegistryEntryLock,
+        removeSandboxRegistryGeneration,
+        assertSandboxRegistryRetirementCurrent,
+      } = await import("../agents/sandbox/registry.js");
+      const selected = (await readSharedSandboxMounts()).find(
+        (row) => row.kind === kind && row.entry.containerName === name,
+      );
+      if (
+        !selected ||
+        (selected.kind === "container" &&
+          (selected.entry.backendId !== "docker" ||
+            (selected.entry.runtimeState && selected.entry.runtimeState !== "ready"))) ||
+        selected.entry.backendTarget ||
+        selected.entry.dockerDaemonId ||
+        selected.entry.instanceId
+      ) {
+        throw new Error(
+          "Select an orphaned legacy shared Docker registration without a recorded origin. Use ordinary recreation for a known runtime.",
+        );
+      }
+      const { entry } = selected;
+      const { withSandboxRuntimePrune } = await import("../agents/sandbox/registry-lifecycle.js");
+      const { hasActiveContainerUsage } = await import("../agents/sandbox/container-usage.js");
+      const { hasSandboxPersistentExecCustody } =
+        await import("../agents/sandbox/persistent-exec.js");
+      const { BROWSER_BRIDGES } = await import("../agents/sandbox/browser-bridges.js");
+      const { containerState } = await import("../agents/sandbox/container-inspect.js");
+      const { DOCKER_SANDBOX_ENGINE } = await import("../agents/sandbox/container-engine.js");
+      const { sandboxInspectionSignal } =
+        await import("../agents/sandbox/docker-persistent-target.js");
+      assertOwner();
+      const phrase = `retired ${kind} ${name} ${entry.createdAtMs}`;
+      runtime.log(
+        `Shared Docker ${kind} ${name}, created ${new Date(entry.createdAtMs).toISOString()}`,
+      );
+      runtime.log(
+        "This removes only the local registration. You must ensure the original runtime can never access these workspaces again, even if its host or daemon is restored. Use ordinary recreation if the original is available.",
+      );
+      const answer = await clackText({
+        message: "To attest that this exact runtime is permanently retired, type " + phrase,
+        signal,
+      });
+      if (answer !== phrase) {
+        throw new Error("Retirement was not acknowledged. The registration was kept.");
+      }
+      let retired = false;
+      await withSandboxRuntimePrune(entry, async (assertIdle) => {
+        await withSandboxRegistryEntryLock(entry, async () => {
+          const check = () => {
+            assertOwner();
+            assertIdle();
+            assertSandboxRegistryRetirementCurrent(kind, entry);
+            if (
+              hasActiveContainerUsage(entry) ||
+              [...BROWSER_BRIDGES.values()].some((bridge) => bridge.containerName === name)
+            ) {
+              throw new Error("The sandbox still has active work.");
+            }
+          };
+          check();
+          if (await hasSandboxPersistentExecCustody({ containerName: name })) {
+            throw new Error(
+              "Finish the persistent sandbox commands before retiring this registration.",
+            );
+          }
+          const state = await containerState(DOCKER_SANDBOX_ENGINE, name, {
+            strict: true,
+            signal: sandboxInspectionSignal(signal),
+          });
+          if (state.exists) {
+            throw new Error(
+              "A container with this name still exists. Verify its owner and use ordinary recreation.",
+            );
+          }
+          check();
+          await removeSandboxRegistryGeneration(kind, entry, check, { requireUnchangedUse: true });
+          retired = true;
+        });
+      });
+      if (!retired) {
+        throw new Error("The sandbox has active work. Try again after it finishes.");
+      }
+      runtime.log(
+        `Retired the local registration for ${name}. Files and Docker containers were left in place.`,
+      );
+    },
+  });
 }
 
 export async function sandboxRecreateCommand(

@@ -16,6 +16,7 @@ import { getSandboxHostPathPolicyKey } from "./host-paths.js";
 import type { SandboxMountPlan, SandboxMountPlanInput } from "./mount-plan.prepare.js";
 import { isPathInsideContainerRoot } from "./path-utils.js";
 import { readPrivateSandboxRoots } from "./registry.js";
+import { resolveSandboxWorkspaceDir } from "./shared.js";
 import { normalizeMountContainerPath } from "./workspace-mounts.js";
 
 export type { SandboxMountPlan } from "./mount-plan.prepare.js";
@@ -33,6 +34,19 @@ export async function prepareSandboxMountPlan(
     { ...input, namespace },
     assertCurrent,
     engine.stateGuard?.stateOwnerPath,
+  );
+}
+
+export async function sharedSandboxSourcesOverlapPrivateRoots(
+  sources: readonly string[],
+  cfg: { workspaceRoot: string; additionalWorkspaceRoots?: readonly string[] },
+) {
+  return sharedSourcesOverlapWorkspace(
+    sources,
+    resolveSandboxWorkspaceDir(cfg.workspaceRoot, "shared"),
+    true,
+    "local",
+    await readPrivateSandboxRoots(cfg.additionalWorkspaceRoots),
   );
 }
 
@@ -62,7 +76,7 @@ export async function assertSharedSandboxMountPlan(
       sources,
       params.workspaceDir,
       true,
-      await resolveDockerSourceNamespace(engine),
+      (await resolveDockerSourceNamespace(engine)) ?? "local",
       await readPrivateSandboxRoots(params.cfg.additionalWorkspaceRoots),
     )
   ) {

@@ -29,6 +29,7 @@ import { handleHotSandboxConfigMismatch } from "./current-config.js";
 import type { InspectedSandboxMount } from "./docker-mount-source.js";
 import { throwAfterPartialSandboxCleanup } from "./docker-partial-cleanup.js";
 import {
+  sandboxInspectionSignal,
   verifyDockerDaemon,
   dockerPersistentTargetFromEngineTarget,
   dockerPersistentTargetToEngineTarget,
@@ -307,21 +308,25 @@ async function ensureSandboxContainerLifecycle<T>(
     existingRegistryEntry?.runtimeState === "pending";
   phases.mark("attempt.setup.sandbox.backend.container_inspect");
   const sharedWorkspace = params.scopeKey === "shared" && params.cfg.workspaceAccess !== "rw";
+  const sharedDocker = params.scopeKey === "shared" && engine.id === "docker";
+  const inspection = sharedDocker
+    ? sandboxInspectionSignal(params.operatorAuthority?.signal)
+    : undefined;
   const state = await containerState(engine, containerName, {
     strict: needsSetupReservation || params.scopeKey === "shared",
+    signal: inspection,
   });
-  const sharedDocker = params.scopeKey === "shared" && engine.id === "docker";
-  const checkDaemon = async () => {
+  const checkDaemon = async (signal?: AbortSignal) => {
     const daemonId = params.dockerTarget?.daemonId ?? params.dockerDaemonId;
     if (sharedDocker && daemonId) {
-      await verifyDockerDaemon(engine, daemonId);
+      await verifyDockerDaemon(engine, daemonId, signal);
       params.assertCurrent?.();
     }
   };
   if (sharedDocker && !state.exists) {
-    await assertSharedDockerAbsent(engine, existingRegistryEntry?.instanceId);
+    await assertSharedDockerAbsent(engine, existingRegistryEntry?.instanceId, inspection);
   }
-  await checkDaemon();
+  await checkDaemon(inspection);
   await assertSharedSandboxMountPlan(
     params,
     engine,
@@ -479,13 +484,22 @@ async function ensureSandboxContainerLifecycle<T>(
     return prepare ? await prepare(allocation) : allocation;
   };
   if (!hasContainer) {
+    let previous = registryEntry;
+    const publishAllocation = async () => {
+      const entry = needsSetupReservation
+        ? { ...readyEntry, runtimeState: "pending" as const }
+        : { ...readyEntry };
+      if (sharedDocker) {
+        await updateRegistry(entry, stateGuard, previous);
+        previous = entry;
+      } else {
+        await updateRegistry(entry, stateGuard);
+      }
+    };
     if (params.workspaceSource === "managed-worktree" || needsSetupReservation) {
       params.assertCurrent?.();
       phases.mark("attempt.setup.sandbox.backend.registry_reserve");
-      await updateRegistry(
-        needsSetupReservation ? { ...readyEntry, runtimeState: "pending" } : readyEntry,
-        stateGuard,
-      );
+      await publishAllocation();
     }
     let allocated = false;
     try {
@@ -509,6 +523,8 @@ async function ensureSandboxContainerLifecycle<T>(
       allocated = true;
       if (sharedDocker) {
         readyEntry.instanceId = containerId;
+        readyEntry.lastUsedAtMs = Date.now();
+        await publishAllocation();
         await checkDaemon();
       }
       if (source) {
@@ -532,8 +548,8 @@ async function ensureSandboxContainerLifecycle<T>(
       phases.mark("attempt.setup.sandbox.backend.registry_publish");
       if (needsSetupReservation) {
         await completeSandboxRegistryReservation(readyEntry, false, stateGuard);
-      } else {
-        await updateRegistry(readyEntry, stateGuard);
+      } else if (!sharedDocker || params.workspaceSource === "managed-worktree") {
+        await publishAllocation();
       }
       params.assertCurrent?.();
       return await complete(expectedHash, true);
@@ -542,7 +558,11 @@ async function ensureSandboxContainerLifecycle<T>(
         throw creationError;
       }
       if (params.operatorAuthority?.signal?.aborted) {
-        if (params.workspaceSource !== "managed-worktree" && !needsSetupReservation) {
+        if (
+          !sharedDocker &&
+          params.workspaceSource !== "managed-worktree" &&
+          !needsSetupReservation
+        ) {
           phases.mark("attempt.setup.sandbox.backend.cancelled_registry_publish");
           await updateRegistry(readyEntry, stateGuard);
         }

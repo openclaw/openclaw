@@ -39,6 +39,7 @@ import { assertSharedDockerIdentity, assertSharedDockerAbsent } from "./containe
 import { handleHotSandboxConfigMismatch } from "./current-config.js";
 import {
   bindSelectedDockerDaemon,
+  sandboxInspectionSignal,
   verifyDockerDaemon,
   captureDockerPersistentTarget,
   bindDockerPersistentTarget,
@@ -261,9 +262,12 @@ async function ensureSandboxBrowserContainer(
   const previous = shared
     ? (await readBrowserRegistry()).entries.find((entry) => entry.containerName === containerName)
     : undefined;
-  const target = shared ? await captureDockerPersistentTarget() : undefined;
+  const inspection = shared ? sandboxInspectionSignal() : undefined;
+  const target = shared ? await captureDockerPersistentTarget(inspection) : undefined;
   const selected =
-    shared && !target ? await bindSelectedDockerDaemon(previous?.dockerDaemonId) : undefined;
+    shared && !target
+      ? await bindSelectedDockerDaemon(previous?.dockerDaemonId, inspection)
+      : undefined;
   if (previous) {
     const recorded =
       previous.backendTarget && dockerPersistentTargetFromEngineTarget(previous.backendTarget);
@@ -294,20 +298,20 @@ async function ensureSandboxBrowserContainer(
     }
   }
   let existing = BROWSER_BRIDGES.get(bridgeKey);
-  const state = await dockerContainerState(containerName, bound);
+  const state = await dockerContainerState(containerName, bound, inspection);
   params.assertCurrent?.();
   let runtimeId = shared && state.exists ? state.id : containerName;
-  const checkDaemon = async () => {
+  const checkDaemon = async (signal?: AbortSignal) => {
     const id = target?.daemonId ?? selected?.dockerDaemonId;
     if (bound && id) {
-      await verifyDockerDaemon(bound, id);
+      await verifyDockerDaemon(bound, id, signal);
       params.assertCurrent?.();
     }
   };
   if (bound && !state.exists) {
-    await assertSharedDockerAbsent(bound, previous?.instanceId);
+    await assertSharedDockerAbsent(bound, previous?.instanceId, inspection);
   }
-  await checkDaemon();
+  await checkDaemon(inspection);
   if (shared && state.exists) {
     assertSharedDockerIdentity(state, previous, true);
   }

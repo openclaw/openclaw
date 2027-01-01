@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
   DOCKER_SANDBOX_ENGINE,
@@ -54,10 +55,15 @@ export function bindDockerPersistentTarget(
   return { ...DOCKER_SANDBOX_ENGINE, globalArgs: ["--host", parsed.endpoint], baseEnv };
 }
 
+export function sandboxInspectionSignal(caller?: AbortSignal) {
+  const deadline = AbortSignal.timeout(resolveTimeoutMs("sandbox.inspect", 30_000));
+  return caller ? AbortSignal.any([caller, deadline]) : deadline;
+}
+
 export async function verifyDockerDaemon(
   engine: SandboxContainerEngine,
   expected: string,
-  signal = AbortSignal.timeout(30_000),
+  signal = sandboxInspectionSignal(),
 ) {
   const info = await execContainer(engine, ["info", "--format", "{{.ID}}"], { signal });
   if (!expected || info.stdout.trim() !== expected) {
@@ -67,10 +73,12 @@ export async function verifyDockerDaemon(
   }
 }
 
-export async function bindSelectedDockerDaemon(expected?: string) {
+export async function bindSelectedDockerDaemon(
+  expected?: string,
+  signal = sandboxInspectionSignal(),
+) {
   const baseEnv = { ...process.env };
   const engine: SandboxContainerEngine = { ...DOCKER_SANDBOX_ENGINE, baseEnv };
-  const signal = AbortSignal.timeout(30_000);
   if (!baseEnv.DOCKER_CONTEXT?.trim() && !baseEnv.DOCKER_HOST?.trim()) {
     const selected = await execContainer(engine, ["context", "show"], { signal });
     baseEnv.DOCKER_CONTEXT = selected.stdout.trim();
@@ -88,11 +96,10 @@ export async function bindSelectedDockerDaemon(expected?: string) {
   return { engine, dockerDaemonId };
 }
 
-export async function captureDockerPersistentTarget(): Promise<
-  DockerPersistentExecTarget | undefined
-> {
+export async function captureDockerPersistentTarget(
+  signal = sandboxInspectionSignal(),
+): Promise<DockerPersistentExecTarget | undefined> {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.docker_context");
-  const signal = AbortSignal.timeout(30_000);
   const context = process.env.DOCKER_CONTEXT?.trim();
   let endpoint = context ? undefined : process.env.DOCKER_HOST?.trim();
   if (!endpoint) {

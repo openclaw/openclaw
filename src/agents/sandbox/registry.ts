@@ -175,7 +175,7 @@ export async function readRegisteredSandboxRuntimeIds(params: {
 export async function updateRegistry(
   entry: SandboxRegistryEntry,
   guard?: WorkspaceStateGuard,
-  replaced?: SandboxRegistryEntry,
+  replaced?: SandboxRegistryEntry | null,
 ) {
   await writeRegistry({ operation: "update", entry, replaced }, guard);
 }
@@ -470,11 +470,16 @@ export async function removeSandboxRegistryGeneration(
   kind: SandboxRegistryKind,
   entry: SandboxRegistryEntry | SandboxBrowserRegistryEntry,
   assertCurrent?: () => void,
-  options: { path?: string; env?: NodeJS.ProcessEnv } = {},
+  options: { path?: string; env?: NodeJS.ProcessEnv; requireUnchangedUse?: boolean } = {},
   guard?: WorkspaceStateGuard,
 ): Promise<void> {
   await writeRegistry(
-    { operation: "removeGeneration", kind, entry },
+    {
+      operation: "removeGeneration",
+      kind,
+      entry,
+      requireUnchangedUse: options.requireUnchangedUse,
+    },
     guard,
     assertCurrent,
     captureOpenClawStateWorkerContext(options),

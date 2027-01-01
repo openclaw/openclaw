@@ -71,7 +71,7 @@ export const sandboxRegistryOperations = {
       (db) => {
         if (
           input.operation === "removeGeneration" &&
-          input.kind === "container" &&
+          (input.kind === "container" || input.requireUnchangedUse) &&
           input.entry.sessionKey === "shared" &&
           readSandboxPersistentExecsInDatabase(db, { containerName: input.entry.containerName })
             .length

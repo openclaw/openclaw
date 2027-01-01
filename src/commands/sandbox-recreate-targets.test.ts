@@ -8,6 +8,18 @@ vi.mock("../process/exec.js", async (importOriginal) => ({
   spawnCommand,
 }));
 
+const terminal = vi.hoisted(() => vi.fn());
+vi.mock("node:tty", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:tty")>()),
+  isatty: terminal,
+}));
+
+const acknowledge = vi.hoisted(() => vi.fn());
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  text: acknowledge,
+}));
+
 beforeEach(() => {
   vi.resetModules();
 });
@@ -15,6 +27,109 @@ afterEach(async () => {
   const { clearRuntimeConfigSnapshot } = await import("../config/config.js");
   clearRuntimeConfigSnapshot();
 });
+
+it.each(["container", "browser"] as const)(
+  "retains an orphaned shared %s until the local owner attests to that exact registration",
+  async (kind) => {
+    const { withOpenClawTestState } = await import("../test-utils/openclaw-test-state.js");
+    const { sandboxRetireOrphanCommand } = await import("./sandbox.js");
+    const { createThrowingTestRuntime } = await import("./test-runtime-config-helpers.js");
+    const { readSharedSandboxMounts, updateRegistry, updateBrowserRegistry } =
+      await import("../agents/sandbox/registry.js");
+    const { retainSandboxContainerUsage } = await import("../agents/sandbox/container-usage.js");
+    const persistent = await import("../agents/sandbox/persistent-exec.js");
+    const fs = await import("node:fs/promises");
+    await withOpenClawTestState(
+      { label: "shared-orphan", layout: "state-only", env: { OPENCLAW_SHELL: undefined } },
+      async (state) => {
+        const browser = kind === "browser";
+        const entry = {
+          containerName: "old-shared",
+          sessionKey: "shared",
+          workspaceDir: state.path("legacy"),
+          image: "test",
+          configHash: "saved",
+          createdAtMs: 123,
+          lastUsedAtMs: 456,
+        };
+        await fs.mkdir(entry.workspaceDir);
+        const marker = state.path("legacy", "team.txt");
+        await fs.writeFile(marker, "team");
+        const put = async (lastUsedAtMs: number) =>
+          browser
+            ? updateBrowserRegistry({ ...entry, cdpPort: 9011, lastUsedAtMs })
+            : updateRegistry({ ...entry, backendId: "docker", lastUsedAtMs });
+        await put(456);
+        await updateRegistry({
+          ...entry,
+          containerName: "unrelated",
+          backendId: "docker",
+          dockerDaemonId: "known",
+        });
+        const run = (runtime = entry.containerName) =>
+          sandboxRetireOrphanCommand({ runtime, browser }, createThrowingTestRuntime());
+        terminal.mockReturnValue(false);
+        await expect(run()).rejects.toThrow(/terminal/i);
+        terminal.mockReturnValue(true);
+        vi.stubEnv("OPENCLAW_SHELL", "exec");
+        try {
+          await expect(run()).rejects.toThrow(/terminal/i);
+        } finally {
+          vi.unstubAllEnvs();
+        }
+        await expect(run("unknown")).rejects.toThrow(/registration/i);
+        if (!browser) {
+          await expect(run("unrelated")).rejects.toThrow(/known runtime/i);
+        }
+        const confirmation = "retired " + kind + " old-shared 123";
+        acknowledge.mockResolvedValueOnce("yes");
+        await expect(run()).rejects.toThrow(/acknowledg/i);
+        acknowledge.mockResolvedValue(confirmation);
+        using inspect = vi
+          .spyOn(await import("../agents/sandbox/container-inspect.js"), "containerState")
+          .mockResolvedValue({ exists: false, running: false });
+        const release = retainSandboxContainerUsage("shared");
+        try {
+          await expect(run()).rejects.toThrow(/active/i);
+        } finally {
+          release();
+        }
+        using custody = vi
+          .spyOn(persistent, "hasSandboxPersistentExecCustody")
+          .mockResolvedValue(true);
+        await expect(run()).rejects.toThrow(/persistent/i);
+        custody.mockResolvedValue(false);
+        inspect.mockRejectedValueOnce(new Error("engine unavailable"));
+        await expect(run()).rejects.toThrow(/engine unavailable/i);
+        inspect.mockResolvedValueOnce({
+          exists: true,
+          running: true,
+          id: "a".repeat(64),
+          shared: true,
+          sandbox: true,
+          browser,
+          readOnlyRoot: false,
+          configHash: "saved",
+          mounts: [],
+        });
+        await expect(run()).rejects.toThrow(/exists/i);
+        acknowledge.mockImplementationOnce(async () => {
+          await put(789);
+          return confirmation;
+        });
+        await expect(run()).rejects.toThrow(/changed/i);
+        expect(
+          (await readSharedSandboxMounts()).map((row) => row.entry.containerName).toSorted(),
+        ).toEqual(["old-shared", "unrelated"]);
+        await run();
+        expect((await readSharedSandboxMounts()).map((row) => row.entry.containerName)).toEqual([
+          "unrelated",
+        ]);
+        expect(await fs.readFile(marker, "utf8")).toBe("team");
+      },
+    );
+  },
+);
 
 it.each([
   { browser: false, scope: "session", mismatchedTarget: false },

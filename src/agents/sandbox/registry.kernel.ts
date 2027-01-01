@@ -38,11 +38,12 @@ export type SandboxRegistryOperations = {
   };
 };
 export type SandboxRegistryWrite =
-  | { operation: "update"; entry: SandboxRegistryEntry; replaced?: SandboxRegistryEntry }
+  | { operation: "update"; entry: SandboxRegistryEntry; replaced?: SandboxRegistryEntry | null }
   | { operation: "updateBrowser"; entry: SandboxBrowserRegistryEntry }
   | { operation: "removeBrowser"; containerName: string }
   | {
       operation: "removeGeneration";
+      requireUnchangedUse?: boolean;
       kind: "container" | "browser";
       entry: SandboxRegistryEntry | SandboxBrowserRegistryEntry;
     }
@@ -260,7 +261,11 @@ export function writeSandboxRegistryInDatabase(
     const { kind, entry } = write;
     const row = readSandboxRegistryRowInDatabase(db, kind, entry.containerName);
     const current = row && (kind === "browser" ? rowToBrowserEntry(row) : rowToContainerEntry(row));
-    if (!current || !sameSandboxRegistryGeneration(current, entry)) {
+    if (
+      !current ||
+      !sameSandboxRegistryGeneration(current, entry) ||
+      (write.requireUnchangedUse && current.lastUsedAtMs !== entry.lastUsedAtMs)
+    ) {
       throw new Error("Sandbox runtime generation changed during retirement");
     }
     removeRegistryRowInDatabase(db, kind, entry.containerName);
@@ -297,6 +302,9 @@ export function writeSandboxRegistryInDatabase(
     if (entry.runtimeState === "pending" && existing?.runtimeState !== undefined) {
       assertSandboxRegistryReservationCurrent(existing, entry);
     }
+    if (write.replaced === null && existing) {
+      throw new Error("Sandbox runtime generation changed");
+    }
     if (write.replaced) {
       assertSandboxRegistryGenerationCurrent(existing, write.replaced);
       if (existing.runtimeState !== write.replaced.runtimeState) {
@@ -309,16 +317,7 @@ export function writeSandboxRegistryInDatabase(
     );
     return;
   }
-  const completingDockerSetup =
-    !write.retired &&
-    entry.sessionKey === "shared" &&
-    entry.backendId === "docker" &&
-    existing?.runtimeState === "pending" &&
-    !existing.instanceId;
-  assertSandboxRegistryGenerationCurrent(
-    existing,
-    completingDockerSetup ? { ...entry, instanceId: undefined } : entry,
-  );
+  assertSandboxRegistryGenerationCurrent(existing, entry);
   if (write.retired) {
     removeRegistryRowInDatabase(db, "container", entry.containerName);
   } else {

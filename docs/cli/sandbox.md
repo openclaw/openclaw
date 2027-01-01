@@ -95,6 +95,30 @@ If you use Docker over TCP or SSH, remove old sandboxes before switching to anot
 
 For browser containers and other backends, stop the Gateway and use `openclaw sandbox recreate`.
 
+### `openclaw sandbox retire-orphan`
+
+Use this only as the host administrator when the original shared Docker sandbox or browser
+is permanently gone and its old registration has no recorded Docker origin. If the original
+is available, [recreate it](#openclaw-sandbox-recreate) on its own daemon.
+
+1. Ensure the old runtime can never reach these workspaces again, including after restoring
+   the host, daemon, or a backup. A missing name on the current daemon doesn't establish this.
+   If you're unsure, leave the registration in place. A mistake could expose private files.
+2. Stop the Gateway. In a local terminal, check the exact name in `openclaw sandbox list`
+   (add `--browser` for a browser). Select one registration:
+
+   ```bash
+   openclaw sandbox retire-orphan --runtime "<name>"
+   openclaw sandbox retire-orphan --browser --runtime "<browser-name>"
+   ```
+
+3. Check the kind, name, and creation time. Type the displayed phrase only if you can
+   confirm permanent retirement. Restart the Gateway after the command succeeds.
+
+This removes only the selected local registration. It leaves Docker containers and files
+in place. If the registration changes, a container with that name exists, or a command
+still needs it, resolve that conflict first. There is no force or bulk option.
+
 ### `openclaw sandbox recover`
 
 New or changed files larger than 64 MiB stay in the sandbox and are not copied to your workspace. The session

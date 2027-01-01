@@ -1,5 +1,7 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
@@ -10,6 +12,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { useWorkspaceFilesystemBlock } from "../../../test/helpers/workspace-filesystem-block.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
 import { WorkspaceBootstrapSeedConflictError } from "../workspace-bootstrap-publish.js";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../workspace-bootstrap-read.js";
 import * as workspaceFilesystem from "../workspace-filesystem.js";
@@ -170,6 +173,61 @@ describe("sandbox workspace preparation", () => {
     },
   );
 
+  it.each([engine.DOCKER_SANDBOX_ENGINE, engine.PODMAN_SANDBOX_ENGINE])(
+    "checks native $id aliases in planned and retained mounts",
+    async (backend) => {
+      const { sandbox } = await setup();
+      const child = path.join(sandbox, "shared");
+      const team = path.join(path.dirname(sandbox), "team");
+      await fs.mkdir(child, { recursive: true });
+      await fs.mkdir(team);
+      const params = {
+        scopeKey: "shared",
+        workspaceDir: child,
+        cfg: { workspaceAccess: "ro" as const },
+      };
+      using namespace = vi
+        .spyOn(sourceNamespace, "resolveDockerSourceNamespace")
+        .mockResolvedValue(undefined);
+      const plan = await prepareSandboxMountPlan({
+        engine: backend,
+        workspaceDir: child,
+        agentWorkspaceDir: team,
+        workdir: "/workspace",
+        workspaceAccess: "ro",
+      });
+      const root = await fs.realpath(sandbox);
+      const assets = path.join(await fs.realpath(team), "assets");
+      const read = fsSync.readFileSync;
+      await withMockedPlatform("linux", async () => {
+        let source = "/separate";
+        using mounts = vi
+          .spyOn(fsSync, "readFileSync")
+          .mockImplementation((file, options) =>
+            file === "/proc/self/mountinfo"
+              ? [
+                  "1 1 0:1 / / rw - overlay overlay rw",
+                  "2 1 0:2 /private " + root + " rw - ext4 device rw",
+                  "3 1 0:2 " + source + " " + assets + " rw - ext4 device rw",
+                ].join("\n")
+              : read(file, options),
+          );
+        await expect(assertSharedSandboxMountPlan(params, backend, plan)).resolves.toBeUndefined();
+        source = "/private";
+        await expect(assertSharedSandboxMountPlan(params, backend, plan)).rejects.toThrow(
+          /workspaceRoot/,
+        );
+        await expect(
+          assertSharedSandboxMountPlan(params, backend, { ...plan, binds: [] }, [
+            { type: "bind", source: team, destination: "/agent", writable: false },
+          ]),
+        ).rejects.toThrow(/workspaceRoot/);
+        expect(mounts).toHaveBeenCalled();
+      });
+      expect(namespace).toHaveBeenCalled();
+    },
+  );
+
   it.each(["container", "browser"])(
     "does not infer historical shared %s absence on the current daemon",
     async (kind) => {
@@ -324,8 +382,26 @@ describe("sandbox workspace preparation", () => {
         config: { agents: { defaults: { timeoutSeconds: 1 } } },
       }),
     ).resolves.toMatch(/verify.*stalled/);
-    expect(daemon).toHaveBeenCalled();
+    expect(daemon.mock.calls[0]?.[1]).toBe(inspect.mock.calls[0]?.[2]?.signal);
+    expect(daemon.mock.calls[1]?.[1]).toBe(inspect.mock.calls[1]?.[2]?.signal);
     expect(inspect.mock.calls[1]?.[2]?.signal?.aborted).toBe(true);
+    inspect.mockResolvedValue({ stdout: "", stderr: "No such container: stalled", code: 1 });
+    using timeout = vi.spyOn(AbortSignal, "timeout");
+    for (const [seconds, ms] of [
+      [undefined, 5000],
+      [0, MAX_TIMER_TIMEOUT_MS],
+      [-1, 5000],
+      [120, 120000],
+    ] as const) {
+      timeout.mockClear();
+      await expect(
+        resolveSandboxWorkspaceRefusal(dir, undefined, {
+          config: { agents: { defaults: { timeoutSeconds: seconds } } },
+        }),
+      ).resolves.toBeUndefined();
+      expect(timeout).toHaveBeenCalledWith(ms);
+      expect(daemon.mock.calls.at(-1)?.[1]).toBe(inspect.mock.calls.at(-1)?.[2]?.signal);
+    }
   });
 
   it("leaves a redirected workspace and its target alone", async () => {

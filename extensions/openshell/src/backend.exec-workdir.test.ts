@@ -981,6 +981,64 @@ it("stops shared initialization on a failed directory probe without clearing any
   expect(seedUploadCalls()).toHaveLength(0);
 });
 
+it.each(["empty", "partial", "foreign"])(
+  "reopens a verified shared instance after an interrupted upload (%s)",
+  async (retry) => {
+    const dir = await createWorkspace("shared-restart");
+    await writeFiles(dir, { "seed.txt": "seed" });
+    let name: string | undefined;
+    let created = false;
+    let interrupted = false;
+    const create = () =>
+      createBackend("shared", dir, {
+        mode: "remote",
+        workspaceAccess: "none",
+        gateway: "primary",
+        gatewayEndpoint: "http://primary.test",
+        bindSharedWorkspace: (id) => {
+          name = id;
+          return created;
+        },
+        registeredRuntimeIds: name ? [name] : [],
+      });
+    sdkMocks.runSshSandboxCommand.mockImplementation(async () =>
+      sshResult(interrupted && retry === "partial" ? "1\n" : "0\n"),
+    );
+    cliMocks.runOpenShellCli.mockImplementation(async ({ args }) => {
+      if (args[1] === "get") {
+        if (!created) {
+          return cliResult("", "sandbox not found", 1);
+        }
+        if (interrupted && retry === "foreign") {
+          return cliResult(
+            JSON.stringify({ ...JSON.parse(trustedOpenShellRuntimeOutput()), id: "other" }),
+          );
+        }
+      }
+      if (args[1] === "create" && !args.includes("--help")) {
+        created = true;
+      }
+      if (args[1] === "upload" && !interrupted) {
+        interrupted = true;
+        throw new Error("upload interrupted");
+      }
+      return cliResult();
+    });
+    await expect(create()).rejects.toThrow(/upload interrupted/);
+    const clears = sshCalls("rm -rf").length;
+    const next = await create();
+    if (retry === "foreign") {
+      await expect(withExec(next, undefined, "keep")).rejects.toThrow(/shared OpenShell/i);
+    } else {
+      await withExec(next, undefined, "keep");
+    }
+    expect(seedUploadCalls()).toHaveLength(retry === "empty" ? 2 : 1);
+    if (retry !== "empty") {
+      expect(sshCalls("rm -rf")).toHaveLength(clears);
+    }
+  },
+);
+
 it("keeps a nonempty unregistered shared remote workspace untouched", async () => {
   const dir = await createWorkspace("shared-remote");
   await writeFiles(dir, { "seed.txt": "seed" });

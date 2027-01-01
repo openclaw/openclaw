@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "../agents/sandbox/constants.js";
+import { sharedSandboxSourcesOverlapPrivateRoots } from "../agents/sandbox/mount-plan.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { resolveSandboxSession } from "../agents/sandbox/session-selection.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
@@ -52,6 +53,7 @@ export async function prepareSessionFileWorkspace(
     backend: value.sandbox.backend,
     scope: value.sandbox.scope,
     workspaceAccess: value.sandbox.workspaceAccess,
+    additionalWorkspaceRoots: value.sandbox.additionalWorkspaceRoots,
     workspaceRoot: value.sandbox.workspaceRoot,
     workdir: value.sandbox.docker.workdir,
     binds: value.sandbox.docker.binds,
@@ -134,6 +136,21 @@ export async function prepareSessionFileWorkspace(
         workspaceDir: roots.diffCwd,
       })
     : undefined;
+  if (
+    roots.root &&
+    selected.runtime.sandboxed &&
+    !selected.runtime.isolationSubject &&
+    selected.sandbox.scope === "shared" &&
+    selected.sandbox.workspaceAccess === "ro" &&
+    (await sharedSandboxSourcesOverlapPrivateRoots(
+      [...new Set([roots.root, roots.diffCwd ?? roots.root])],
+      selected.sandbox,
+    ))
+  ) {
+    throw sessionMutationForbiddenError(
+      "Keep shared file sources separate from private workspace roots before opening files.",
+    );
+  }
   if (
     roots.root &&
     !selectedEntry.worktree?.id &&

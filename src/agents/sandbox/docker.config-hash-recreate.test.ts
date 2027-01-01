@@ -333,6 +333,34 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     },
   );
 
+  it("records the shared Docker ID before a post-create daemon outage without setup", async () => {
+    prepareCreation(true);
+    const target = await import("./docker-persistent-target.js");
+    const verify = target.verifyDockerDaemon;
+    using probe = vi.spyOn(target, "verifyDockerDaemon").mockImplementation(async (...args) => {
+      if (calls("create").length) {
+        throw new Error("Daemon unavailable");
+      }
+      return verify(...args);
+    });
+    await expect(ensure()).rejects.toThrow("Daemon unavailable");
+    const saved = registryMocks.updateRegistry.mock.calls.at(-1)?.[0];
+    expect(saved).toMatchObject({
+      instanceId: "c".repeat(64),
+      dockerDaemonId: "fixture",
+      containerName: "oc-test-shared",
+      configHash: expect.any(String),
+    });
+    expect(calls("rm")).toHaveLength(0);
+    expect(calls("start")).toHaveLength(0);
+    probe.mockRestore();
+    registryMocks.readRegistryEntry.mockResolvedValue(saved);
+    spawnState.labelHash = saved!.configHash!;
+    spawnState.containerExists = true;
+    await expect(ensure()).resolves.toMatchObject(allocatedContainer());
+    expect(calls("create")).toHaveLength(1);
+  });
+
   it("retains managed allocation custody and stamps activity after provisioning", async () => {
     prepareCreation(true);
     using now = vi.spyOn(Date, "now").mockReturnValue(1000);
@@ -342,6 +370,10 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       if (writes.length === 1) {
         expect(calls("create")).toHaveLength(0);
         now.mockReturnValue(10_000);
+      } else if (writes.length === 2) {
+        expect(entry.instanceId).toBe("c".repeat(64));
+        expect(calls("start")).toHaveLength(0);
+        now.mockReturnValue(12_000);
       } else {
         expect(calls("start")).toHaveLength(1);
       }
@@ -352,6 +384,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     expect(writes).toEqual([
       { createdAtMs: 1000, lastUsedAtMs: 1000 },
       { createdAtMs: 1000, lastUsedAtMs: 10_000 },
+      { createdAtMs: 1000, lastUsedAtMs: 12_000 },
     ]);
   });
 

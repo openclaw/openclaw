@@ -490,6 +490,15 @@ describe("durable sandbox runtime generations", () => {
     expect(first.context?.runtimeId).toBe(second.context?.runtimeId);
     expect(factory.mock.calls.map(([params]) => params.workspaceDir)).toEqual([original, original]);
     expect((await readRegistryEntry("unbound"))?.workspaceDir).toBe(original);
+    const later = path.join(original, "private");
+    await fs.mkdir(later, { recursive: true });
+    config.agents!.entries = {
+      ...config.agents!.entries,
+      isolated: { sandbox: { scope: "session", workspaceRoot: later } },
+    };
+    await expect(resolve("agent:another:peer")).rejects.toThrow(/private workspace roots/);
+    expect(factory).toHaveBeenCalledTimes(2);
+    expect((await readRegistryEntry("unbound"))?.workspaceDir).toBe(original);
   });
 
   it("replays a shared reservation from its original provider workspace", async () => {
@@ -779,6 +788,86 @@ describe("durable sandbox runtime generations", () => {
       expect(seeds).toBe(2);
     },
   );
+  it("keeps a newer shared allocation across a stale publication and setup completion", async () => {
+    const { completeSandboxRegistryReservation } = await import("./registry.js");
+    const pending = {
+      containerName: "new-allocation",
+      backendId: "docker",
+      sessionKey: "shared",
+      runtimeState: "pending" as const,
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+      image: "test",
+      dockerDaemonId: "original",
+      configHash: "hash",
+      workspaceDir,
+    };
+    await updateRegistry(pending, undefined, null);
+    const allocated = { ...pending, instanceId: "a".repeat(64) };
+    await updateRegistry(allocated, undefined, pending);
+    const stale = { ...pending, instanceId: "b".repeat(64) };
+    await expect(updateRegistry(stale, undefined, null)).rejects.toThrow(/generation changed/);
+    await expect(updateRegistry(stale, undefined, pending)).rejects.toThrow(/generation changed/);
+    await expect(completeSandboxRegistryReservation(stale, false)).rejects.toThrow(
+      /generation changed/,
+    );
+    expect(await readRegistryEntry(allocated.containerName)).toMatchObject(allocated);
+    await completeSandboxRegistryReservation(allocated, false);
+    expect(await readRegistryEntry(allocated.containerName)).toMatchObject({
+      ...allocated,
+      runtimeState: "ready",
+    });
+  });
+
+  it("recovers a verified OpenShell instance after the first upload is interrupted", async () => {
+    await fs.mkdir(workspaceDir);
+    const sandbox = config.agents!.defaults!.sandbox!;
+    sandbox.backend = "openshell";
+    sandbox.scope = "shared";
+    const runtimeId = "oc-interrupted";
+    let id = "verified";
+    const provision = vi.fn(async () => id);
+    disposeBackend = registerSandboxBackend("openshell", {
+      manager: { sharedRuntimeIdV1: runtimeId, describeRuntime: vi.fn(), removeRuntime: vi.fn() },
+      factory: async (params: CreateSandboxBackendParams) => {
+        const binding = params.sharedWorkspaceV1!.bind(runtimeId, "destination");
+        if (!binding.instanceId) {
+          await params.sharedWorkspaceV1!.provision(provision);
+          throw new Error("First upload interrupted");
+        }
+        if (binding.instanceId !== id) {
+          throw new Error("Instance changed");
+        }
+        return { ...handle({ ...params, runtimeId }), id: "openshell" };
+      },
+    });
+    const create = () =>
+      createSandboxBackend({
+        scopeKey: "shared",
+        sessionKey: "agent:main:one",
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        cfg: resolveSandboxConfigForAgent(config, "main"),
+      });
+    await expect(create()).rejects.toThrow("First upload interrupted");
+    await closeStateDatabaseForTest();
+    const pending = await readRegistryEntry(runtimeId);
+    expect(pending).toMatchObject({
+      instanceId: "verified",
+      configHash: "destination",
+      sessionKey: "shared",
+      backendId: "openshell",
+      workspaceDir,
+    });
+    id = "other";
+    await expect(create()).rejects.toThrow("Instance changed");
+    expect(await readRegistryEntry(runtimeId)).toEqual(pending);
+    id = "verified";
+    await create();
+    expect(provision).toHaveBeenCalledOnce();
+    expect((await readRegistryEntry(runtimeId))?.createdAtMs).toBe(pending!.createdAtMs);
+  });
+
   it("rejects stale remote publication and keeps an interrupted replacement pending across restart", async () => {
     await fs.mkdir(workspaceDir);
     const sandbox = config.agents!.defaults!.sandbox!;

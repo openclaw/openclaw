@@ -56,6 +56,15 @@ record predates daemon tracking, select the original daemon while the matching c
 still exists and recreate it by exact name. An unknown status means it may still be running.
 OpenClaw keeps the record if it can't verify the original container or confirm removal.
 
+If the original is permanently gone and OpenClaw has no recorded Docker origin, the host
+administrator can [retire that local registration](/cli/sandbox#openclaw-sandbox-retire-orphan)
+after preventing future access from the old runtime, including after a restore.
+
+For slow connections, set `timeouts["sandbox.inspect"]` for runtime inspection and
+`timeouts["sandbox.idle-stop"]` for unpausing and stopping an idle sandbox. Both default
+to 30000 milliseconds. Workspace mount checks use `agents.defaults.timeoutSeconds`
+when set (including zero for no agent deadline), otherwise five seconds.
+
 If you installed OpenShell separately, update it to match OpenClaw and restart the Gateway
 before using shared sandboxes.
 

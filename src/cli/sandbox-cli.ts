@@ -110,6 +110,20 @@ export function registerSandboxCli(program: Command) {
     });
 
   sandbox
+    .command("retire-orphan")
+    .description(
+      "Acknowledge permanent loss of one legacy shared Docker runtime in a local terminal",
+    )
+    .requiredOption("--runtime <name>", "Exact shared Docker runtime name from sandbox list")
+    .option("--browser", "Select a shared browser registration", false)
+    .action(async (opts: { runtime: string; browser: boolean }) => {
+      const { sandboxRetireOrphanCommand } = await import("../commands/sandbox.js");
+      await runCommandWithRuntime(defaultRuntime, () =>
+        sandboxRetireOrphanCommand(opts, defaultRuntime),
+      );
+    });
+
+  sandbox
     .command("recover")
     .description("Preserve a selected guest artifact blocking workspace size reconciliation")
     .requiredOption("--session <key>", "Exact managed workspace session key")

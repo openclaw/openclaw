@@ -11,6 +11,7 @@ import {
   bindDockerPersistentTarget,
   bindSelectedDockerDaemon,
   dockerPersistentTargetFromEngineTarget,
+  sandboxInspectionSignal,
   verifyDockerDaemon,
 } from "./docker-persistent-target.js";
 import type { SandboxRegistryEntry, SandboxBrowserRegistryEntry } from "./registry.types.js";
@@ -43,7 +44,15 @@ export async function assertSharedDockerAbsent(
   instanceId?: string,
   signal?: AbortSignal,
 ) {
-  if (instanceId && (await containerState(engine, instanceId, { strict: true, signal })).exists) {
+  if (
+    instanceId &&
+    (
+      await containerState(engine, instanceId, {
+        strict: true,
+        signal: signal ?? sandboxInspectionSignal(),
+      })
+    ).exists
+  ) {
     throw new Error(
       "The original shared Docker container still exists. Restore its name before retrying.",
     );
@@ -54,6 +63,7 @@ export async function inspectSharedDockerRuntime(
   entry: SharedDockerEntry,
   options: {
     browser?: boolean;
+    signal?: AbortSignal;
     explicitRecreate?: boolean;
     guard?: SandboxContainerEngine["stateGuard"];
   } = {},
@@ -65,16 +75,18 @@ export async function inspectSharedDockerRuntime(
   if (legacy && !(options.explicitRecreate && entry.configHash)) {
     throw new Error(unknown);
   }
+  const signal = options.signal ?? sandboxInspectionSignal();
   const bound = target
     ? { engine: bindDockerPersistentTarget(target), dockerDaemonId: target.daemonId }
-    : await bindSelectedDockerDaemon(entry.dockerDaemonId);
+    : await bindSelectedDockerDaemon(entry.dockerDaemonId, signal);
   const engine = { ...bound.engine, stateGuard: options.guard };
-  const verify = () => verifyDockerDaemon(engine, bound.dockerDaemonId);
+  const verify = (current = signal) => verifyDockerDaemon(engine, bound.dockerDaemonId, current);
   if (target) {
     await verify();
   }
   const state = await containerState(engine, entry.containerName, {
     strict: true,
+    signal,
     includePaused: true,
   });
   if (state.exists) {
@@ -82,7 +94,7 @@ export async function inspectSharedDockerRuntime(
   } else if (legacy) {
     throw new Error(unknown);
   } else {
-    await assertSharedDockerAbsent(engine, entry.instanceId);
+    await assertSharedDockerAbsent(engine, entry.instanceId, signal);
   }
   await verify();
   return { engine, state, verify };
@@ -219,8 +231,15 @@ export async function readDockerPort(
   return Number.isFinite(mapped) ? mapped : null;
 }
 
-export async function dockerContainerState(name: string, engine?: SandboxContainerEngine) {
-  return await containerState(engine ?? DOCKER_SANDBOX_ENGINE, name, { strict: Boolean(engine) });
+export async function dockerContainerState(
+  name: string,
+  engine?: SandboxContainerEngine,
+  signal?: AbortSignal,
+) {
+  return await containerState(engine ?? DOCKER_SANDBOX_ENGINE, name, {
+    strict: Boolean(engine),
+    signal: signal ?? (engine ? sandboxInspectionSignal() : undefined),
+  });
 }
 
 export async function containerState(

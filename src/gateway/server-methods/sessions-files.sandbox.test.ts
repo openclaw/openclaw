@@ -248,6 +248,30 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         await expectContent("team.txt", "team work", admin, adminKey);
         await expectContent("guest.txt", "guest work");
         const originalEntries = cfg.agents!.entries;
+        sandbox.workspaceAccess = "ro";
+        await expectContent("host-only.txt", "host private bytes", admin, adminKey);
+        const folder = path.join(state.workspaceDir, "team", "private");
+        await fs.mkdir(folder, { recursive: true });
+        await write(folder, "personal.txt", "private");
+        cfg.agents!.entries = {
+          ...originalEntries,
+          isolated: { sandbox: { scope: "session", workspaceRoot: folder } },
+        };
+        for (const operation of ["list", "get", "download"] as const) {
+          await expect(
+            error(
+              operation,
+              {
+                sessionKey: adminKey,
+                ...(operation === "list" ? {} : { path: "team/private/personal.txt" }),
+              },
+              admin,
+            ),
+          ).resolves.toMatchObject({ code: "FORBIDDEN" });
+        }
+        cfg.agents!.entries = originalEntries;
+        await expectContent("host-only.txt", "host private bytes", admin, adminKey);
+        sandbox.workspaceAccess = "none";
         const privateRoot = state.path("standalone");
         await fs.mkdir(privateRoot);
         cfg.agents!.entries = {

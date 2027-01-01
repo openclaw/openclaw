@@ -10,6 +10,7 @@ import {
   containerState,
 } from "./container-inspect.js";
 import {
+  sandboxInspectionSignal,
   verifyDockerDaemon,
   bindSelectedDockerDaemon,
   bindDockerPersistentTarget,
@@ -151,6 +152,7 @@ export async function localWorkspaceRuntimeEngine(
   runtime: Awaited<
     ReturnType<typeof readLocalWorkspaceRuntimes | typeof readSharedSandboxMounts>
   >[number],
+  signal?: AbortSignal,
 ) {
   const containerName =
     runtime.kind === "persistent"
@@ -172,7 +174,7 @@ export async function localWorkspaceRuntimeEngine(
     if (!runtime.entry.dockerDaemonId) {
       throw new Error("Original shared Docker daemon is unknown");
     }
-    selected = (await bindSelectedDockerDaemon(runtime.entry.dockerDaemonId)).engine;
+    selected = (await bindSelectedDockerDaemon(runtime.entry.dockerDaemonId, signal)).engine;
   }
   if (backendId !== "docker" && backendId !== "podman") {
     throw new Error("Local workspace backend cannot fence host projection writes");
@@ -270,7 +272,8 @@ export async function quiesceLocalWorkspace(params: {
     if (runtime.kind === "persistent" && runtime.record.phase === "stopped") {
       continue;
     }
-    const target = await localWorkspaceRuntimeEngine(runtime);
+    const signal = sandboxInspectionSignal();
+    const target = await localWorkspaceRuntimeEngine(runtime, signal);
     const { engine, backendTarget, containerName, expectedId } = target;
     const captureRetirement = (id: string | null) => {
       if (runtime.kind === "persistent") {
@@ -290,7 +293,7 @@ export async function quiesceLocalWorkspace(params: {
       });
     };
     phases.mark("attempt.setup.sandbox.workspace_selection.quiesce.engine_target");
-    await validateSandboxContainerEngineTarget(engine, backendTarget);
+    await validateSandboxContainerEngineTarget(engine, backendTarget, signal);
     params.assertCurrent();
     phases.mark("attempt.setup.sandbox.workspace_selection.quiesce.authority");
     await runtime.assertCurrent();
@@ -300,14 +303,14 @@ export async function quiesceLocalWorkspace(params: {
         const current = await containerState(engine, containerName, {
           strict: true,
           includePaused: true,
-          signal: AbortSignal.timeout(30_000),
+          signal,
         });
         if (!current.exists) {
-          await assertSharedDockerAbsent(engine, runtime.entry.instanceId);
-          await verifyDockerDaemon(engine, target.daemonId);
+          await assertSharedDockerAbsent(engine, runtime.entry.instanceId, signal);
+          await verifyDockerDaemon(engine, target.daemonId, signal);
           return undefined;
         }
-        await verifyDockerDaemon(engine, target.daemonId);
+        await verifyDockerDaemon(engine, target.daemonId, signal);
         assertSharedDockerIdentity(current, runtime.entry, runtime.kind === "browser");
         return [current.id, String(current.running), String(current.paused)];
       }
@@ -319,7 +322,7 @@ export async function quiesceLocalWorkspace(params: {
           "{{.Id}} {{.State.Running}} {{.State.Paused}}",
           expectedId ?? containerName,
         ],
-        { allowFailure: true, signal: AbortSignal.timeout(30_000) },
+        { allowFailure: true, signal },
       );
       if (result.code !== 0) {
         if (/no such (?:container|object)|does not exist/iu.test(result.stderr)) {

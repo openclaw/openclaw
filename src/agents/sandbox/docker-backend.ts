@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { createAbortError, isAbortError } from "../../infra/abort-signal.js";
 import { buildAgentGitShimInstallCommand } from "../../infra/agent-git-shim-install.js";
 import { AGENT_GIT_SANDBOX_BIN, AGENT_GIT_SANDBOX_SCRIPT } from "../../infra/agent-git-shim.js";
@@ -31,6 +32,7 @@ import {
 } from "./container-lifecycle.js";
 import {
   bindSelectedDockerDaemon,
+  sandboxInspectionSignal,
   verifyDockerDaemon,
   bindDockerPersistentTarget,
   captureDockerPersistentTarget,
@@ -104,11 +106,14 @@ async function createContainerSandboxBackend(
       "Podman sandboxing does not support browser sandboxes. Install Docker and select the docker backend, or disable sandbox.browser.enabled.",
     );
   }
-  const dockerTarget = engine.id === "docker" ? await captureDockerPersistentTarget() : undefined;
+  const inspection =
+    engine.id === "docker" ? sandboxInspectionSignal(operatorAuthority?.signal) : undefined;
+  const dockerTarget =
+    engine.id === "docker" ? await captureDockerPersistentTarget(inspection) : undefined;
   assertCurrent();
   const selected =
     !dockerTarget && engine.id === "docker" && params.scopeKey === "shared"
-      ? await bindSelectedDockerDaemon()
+      ? await bindSelectedDockerDaemon(undefined, inspection)
       : undefined;
   assertCurrent();
   const configuredEngine = {
@@ -178,9 +183,10 @@ async function createContainerSandboxBackend(
         assertCommandCurrent?: () => void,
       ) => {
         if (boundEngine.id === "docker") {
-          await validateSandboxContainerEngineTarget(boundEngine, engineTarget);
+          const signal = sandboxInspectionSignal(command.signal);
+          await validateSandboxContainerEngineTarget(boundEngine, engineTarget, signal);
           if (selected) {
-            await verifyDockerDaemon(boundEngine, selected.dockerDaemonId);
+            await verifyDockerDaemon(boundEngine, selected.dockerDaemonId, signal);
           }
         }
         assertCommandCurrent?.();
@@ -514,8 +520,6 @@ export async function createPodmanSandboxBackend(
   );
 }
 
-const IDLE_STOP_TIMEOUT_MS = 30_000;
-
 function createContainerSandboxBackendManager(
   engine: SandboxContainerEngine,
 ): SandboxBackendManager & {
@@ -525,16 +529,23 @@ function createContainerSandboxBackendManager(
     prepareCurrent?: () => Promise<void>,
   ): Promise<void>;
 } {
-  const inspectShared = (entry: SandboxRegistryEntry) =>
+  const inspectShared = (entry: SandboxRegistryEntry, signal?: AbortSignal) =>
     engine.id === "docker" && entry.sessionKey === "shared"
-      ? inspectSharedDockerRuntime(entry, { browser: entry.configLabelKind === "BrowserImage" })
+      ? inspectSharedDockerRuntime(entry, {
+          signal,
+          browser: entry.configLabelKind === "BrowserImage",
+        })
       : undefined;
-  const resolveEngine = async (entry: SandboxRegistryEntry) => {
+  const resolveEngine = async (entry: SandboxRegistryEntry, signal?: AbortSignal) => {
     if (entry.backendTarget) {
-      await validateSandboxContainerEngineTarget(engine, entry.backendTarget);
-      return engine.id === "podman"
-        ? bindPodmanSandboxEngine(entry.backendTarget)
-        : bindDockerPersistentTarget(dockerPersistentTargetFromEngineTarget(entry.backendTarget));
+      if (engine.id === "podman") {
+        await validateSandboxContainerEngineTarget(engine, entry.backendTarget);
+        return bindPodmanSandboxEngine(entry.backendTarget);
+      }
+      await validateSandboxContainerEngineTarget(engine, entry.backendTarget, signal);
+      return bindDockerPersistentTarget(
+        dockerPersistentTargetFromEngineTarget(entry.backendTarget),
+      );
     }
     if (engine.id === "docker") {
       return engine;
@@ -548,12 +559,12 @@ function createContainerSandboxBackendManager(
   };
   return {
     async stopRuntime(entry, assertCurrent, prepareCurrent) {
-      const shared = await inspectShared(entry);
-      const runtimeEngine = shared?.engine ?? (await resolveEngine(entry));
-      assertCurrent();
       let step: "inspect" | "unpause" | "stop" = "inspect";
-      let signal = AbortSignal.timeout(IDLE_STOP_TIMEOUT_MS);
+      let signal = sandboxInspectionSignal();
       try {
+        const shared = await inspectShared(entry, signal);
+        const runtimeEngine = shared?.engine ?? (await resolveEngine(entry, signal));
+        assertCurrent();
         const state =
           shared?.state ??
           (await containerState(runtimeEngine, entry.containerName, {
@@ -567,15 +578,15 @@ function createContainerSandboxBackendManager(
         }
 
         // A slow inspection must not spend the shared unpause and stop budget.
-        signal = AbortSignal.timeout(IDLE_STOP_TIMEOUT_MS);
+        signal = AbortSignal.timeout(resolveTimeoutMs("sandbox.idle-stop", 30_000));
         const options = { assertCurrent, prepareCurrent, signal };
         if (state.paused) {
           step = "unpause";
           await execContainer(runtimeEngine, ["unpause", state.id], options);
         }
-        await shared?.verify();
-        assertCurrent();
         step = "stop";
+        await shared?.verify(signal);
+        assertCurrent();
         await execContainer(runtimeEngine, ["stop", "--time", "0", state.id], options);
       } catch (error) {
         if (signal.aborted && isAbortError(error)) {
@@ -663,16 +674,17 @@ export async function prepareSharedDockerRemoval(
   });
   assertCurrent();
   return async () => {
-    await verify();
+    await verify(sandboxInspectionSignal());
     assertCurrent();
     await removeSandboxContainerRuntime(engine, entry.containerName, {
       id: state.exists ? state.id : null,
       assertCurrent,
     });
-    if ((await containerState(engine, entry.containerName, { strict: true })).exists) {
+    const signal = sandboxInspectionSignal();
+    if ((await containerState(engine, entry.containerName, { strict: true, signal })).exists) {
       throw new Error("Shared Docker sandbox removal is unconfirmed.");
     }
-    await verify();
+    await verify(signal);
     assertCurrent();
   };
 }

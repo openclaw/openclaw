@@ -50,10 +50,13 @@ async function sharedMountCoversWorkspace(
   signal: AbortSignal,
 ): Promise<boolean> {
   const { localWorkspaceRuntimeEngine } = await import("./local-workspace-quiescence.js");
-  const { engine, backendTarget, containerName } = await localWorkspaceRuntimeEngine(runtime);
+  const { engine, backendTarget, containerName } = await localWorkspaceRuntimeEngine(
+    runtime,
+    signal,
+  );
   signal.throwIfAborted();
   try {
-    await validateSandboxContainerEngineTarget(engine, backendTarget);
+    await validateSandboxContainerEngineTarget(engine, backendTarget, signal);
   } catch (error) {
     if (
       engine.id === "podman" &&
@@ -77,7 +80,7 @@ async function sharedMountCoversWorkspace(
     const { verifyDockerDaemon } = await import("./docker-persistent-target.js");
     await verifyDockerDaemon(engine, runtime.entry.dockerDaemonId, signal);
   } else if (engine.id === "docker") {
-    await validateSandboxContainerEngineTarget(engine, backendTarget);
+    await validateSandboxContainerEngineTarget(engine, backendTarget, signal);
   }
   if (!state.exists) {
     if (runtime.kind === "container" && engine.id === "docker") {
@@ -90,7 +93,7 @@ async function sharedMountCoversWorkspace(
     state.mounts.filter((entry) => entry.type === "bind").map((entry) => entry.source),
     dir,
     shared,
-    await resolveDockerSourceNamespace(engine),
+    (await resolveDockerSourceNamespace(engine)) ?? "local",
   );
 }
 
@@ -123,9 +126,11 @@ export async function resolveSandboxWorkspaceRefusal(
   if (!runtimes.length) {
     return undefined;
   }
+  const seconds = options.config?.agents?.defaults?.timeoutSeconds;
   const deadline = AbortSignal.timeout(
     resolveAgentTimeoutMs({
-      overrideSeconds: options.config?.agents?.defaults?.timeoutSeconds || 5,
+      overrideSeconds:
+        seconds !== undefined && Number.isSafeInteger(seconds) && seconds >= 0 ? seconds : 5,
     }),
   );
   const signal = options.abortSignal ? AbortSignal.any([options.abortSignal, deadline]) : deadline;

@@ -22,12 +22,11 @@ import {
   dockerSandboxBackendManager,
   podmanSandboxBackendManager,
 } from "./docker-backend.js";
-import { sharedSourcesOverlapWorkspace } from "./docker-mount-source.js";
+import { sharedSandboxSourcesOverlapPrivateRoots } from "./mount-plan.js";
 import { SandboxRuntimeRetiredError } from "./provisioning-error.js";
 import {
   assertSandboxRegistryEntryCurrent,
   completeSandboxRegistryReservation,
-  readPrivateSandboxRoots,
   readRegisteredSandboxRuntimeIds,
   readRegistryEntry,
   reserveSandboxRegistryEntry,
@@ -35,7 +34,7 @@ import {
   withSandboxRegistryEntryLock,
   type SandboxRegistryEntry,
 } from "./registry.js";
-import { resolveSandboxWorkspaceDir, sharedSandboxRecovery } from "./shared.js";
+import { sharedSandboxRecovery } from "./shared.js";
 import {
   createSshSandboxBackend,
   resolveSshRuntimePaths,
@@ -289,29 +288,25 @@ async function prepareSandboxBackend(
   const remote =
     params.scopeKey === "shared" &&
     (factory === createSshSandboxBackend || params.cfg.backend === "openshell");
-  if (params.scopeKey === "shared") {
-    const { workspaceAccess, workspaceRoot, additionalWorkspaceRoots } = params.cfg;
-    const sources = new Set([params.workspaceDir]);
+  const checkSources = async (source: string) => {
+    if (params.scopeKey !== "shared") {
+      return;
+    }
+    const { workspaceAccess } = params.cfg;
+    const sources = new Set([source]);
     if (workspaceAccess !== "none") {
       sources.add(params.agentWorkspaceDir);
     }
     if (workspaceAccess === "rw" && params.skillsWorkspaceDir) {
       sources.add(params.skillsWorkspaceDir);
     }
-    if (
-      await sharedSourcesOverlapWorkspace(
-        [...sources],
-        resolveSandboxWorkspaceDir(workspaceRoot, params.scopeKey),
-        true,
-        "local",
-        await readPrivateSandboxRoots(additionalWorkspaceRoots),
-      )
-    ) {
+    if (await sharedSandboxSourcesOverlapPrivateRoots([...sources], params.cfg)) {
       throw new Error(
         "Keep shared sandbox uploads separate from private workspace roots. Move the overlapping source or workspaceRoot before retrying.",
       );
     }
-  }
+  };
+  await checkSources(params.workspaceDir);
   const verifySource = async (name: string, entry: SandboxRegistryEntry | null) => {
     if (!shared) {
       return;
@@ -407,6 +402,24 @@ async function prepareSandboxBackend(
               const previous = owner.previous;
               if (!prepared) {
                 owner.instanceId = await create();
+                if (params.cfg.backend === "openshell" && owner.instanceId) {
+                  assertSelected();
+                  const now = Date.now();
+                  const created = {
+                    containerName: owner.runtimeId,
+                    sessionKey: params.scopeKey,
+                    backendId: params.cfg.backend,
+                    workspaceDir,
+                    instanceId: owner.instanceId,
+                    configHash: owner.identity,
+                    createdAtMs: now,
+                    lastUsedAtMs: now,
+                    image: params.cfg.backend,
+                    configLabelKind: "Backend",
+                  };
+                  await updateRegistry(created, publication, previous ?? null);
+                  owner.previous = created;
+                }
                 owner.provisioned = true;
                 return;
               }
@@ -451,7 +464,14 @@ async function prepareSandboxBackend(
         entry.instanceId = binding.instanceId;
       }
     }
-    await updateRegistry(entry, publication, binding?.provisioned ? binding.previous : undefined);
+    if (binding?.previous?.instanceId && binding.previous.instanceId === binding.instanceId) {
+      entry.createdAtMs = binding.previous.createdAtMs;
+    }
+    await updateRegistry(
+      entry,
+      publication,
+      binding?.provisioned || binding?.instanceId ? binding.previous : undefined,
+    );
     prepared = true;
     return backend;
   }
@@ -481,10 +501,12 @@ async function prepareSandboxBackend(
         };
         try {
           await verifySource(reservation.containerName, reservation);
+          const workspaceDir = reservation.workspaceDir ?? params.workspaceDir;
+          await checkSources(workspaceDir);
           assertCurrent();
           const backend = await factory({
             ...preparedParams,
-            workspaceDir: reservation.workspaceDir ?? params.workspaceDir,
+            workspaceDir,
             runtimeId: reservation.containerName,
             assertRuntimeCurrent: assertCurrent,
           });

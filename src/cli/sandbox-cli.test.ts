@@ -16,6 +16,7 @@ describe("sandbox command registration", () => {
       ["sandbox"],
       ["sandbox", "list"],
       ["sandbox", "recreate"],
+      ["sandbox", "retire-orphan"],
       ["sandbox", "explain"],
       ["sandbox", "recover"],
     ]) {
