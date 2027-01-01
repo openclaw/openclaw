@@ -585,6 +585,7 @@ export function mountComposerEditor(
           changes: { from: 0, to: view.state.doc.length, insert: input.value },
           selection: snapshotSelection(initialSelection),
           userEvent: "input.paste",
+          annotations: isolateHistory.of("full"),
           effects: options.sync?.(view, view.state.doc.toString()),
         });
       }

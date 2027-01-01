@@ -8,8 +8,8 @@ import { listen } from "../../../lib/reactive/listener.ts";
 
 const webScheme = /https?:\/\//iu;
 const schemeOverlap = "https://".length - 1;
-const restoreEditing = StateEffect.define<number>({
-  map: (from, changes) => changes.mapPos(from, 1, MapMode.TrackAfter) ?? undefined,
+const restoreEditing = StateEffect.define<number | null>({
+  map: (from, changes) => (from === null ? null : changes.mapPos(from, 1, MapMode.TrackAfter)),
 });
 
 class WebLinkChip extends WidgetType {
@@ -131,10 +131,8 @@ export const composerWebLinkExtension = StateField.define<ReturnType<typeof webL
       !tr.docChanged ||
       (paste && active && selection.from > active.from && selection.to <= active.to);
     if (tr.isUserEvent("undo") || tr.isUserEvent("redo")) {
-      const restored = tr.effects.find((effect) => effect.is(restoreEditing));
-      const from =
-        restored?.value ?? (active ? tr.changes.mapPos(active.from, 1, MapMode.TrackAfter) : null);
-      return webLinkDecorations(tr.newDoc.toString(), head, from);
+      const restored = tr.effects.findLast((effect) => effect.is(restoreEditing));
+      return webLinkDecorations(tr.newDoc.toString(), head, restored?.value ?? null);
     }
     return webLinkDecorations(
       tr.newDoc.toString(),
@@ -144,8 +142,8 @@ export const composerWebLinkExtension = StateField.define<ReturnType<typeof webL
   },
   provide: (field) => [
     invertedEffects.of((tr) => {
-      const active = tr.startState.field(field)?.editing;
-      return tr.docChanged && active ? [restoreEditing.of(active.from)] : [];
+      const links = tr.startState.field(field);
+      return tr.docChanged && links ? [restoreEditing.of(links.editing?.from ?? null)] : [];
     }),
     EditorView.decorations.compute([field, EditorState.readOnly], (state) =>
       state.readOnly ? Decoration.none : (state.field(field)?.ranges ?? Decoration.none),

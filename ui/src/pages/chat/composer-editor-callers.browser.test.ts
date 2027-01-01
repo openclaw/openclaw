@@ -1203,6 +1203,57 @@ describe.each(["chat", "new-session"] as const)(
       expect(chip()).not.toBeNull();
     });
 
+    it("retains a deliberate selection deletion that cancels all typed text", async () => {
+      const f = composerFixture(kind, "", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      await userEvent.keyboard("Draft");
+      input.select();
+      await userEvent.keyboard("{Backspace}");
+      f.expectValue("");
+      const raw = "https://example.org/notes";
+      f.edit(raw, { inputType: "insertFromPaste", data: raw });
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      for (const expected of ["", "Draft", ""]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(expected);
+      }
+      for (const expected of ["Draft", "", raw]) {
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+        f.expectValue(expected);
+      }
+    });
+
+    it.each([0, 600])(
+      "restores compact state after typing at the end of an unopened chip (%i ms)",
+      async (elapsed) => {
+        const f = composerFixture(kind, "", []);
+        vi.useRealTimers();
+        const input = f.query("textarea") as HTMLTextAreaElement;
+        focusComposerInput(input);
+        const raw = "https://example.org/notes?view=compact";
+        f.edit(raw, { inputType: "insertFromPaste", data: raw });
+        const chip = () => f.query(".chat-composer-web-link");
+        await expect.poll(chip).not.toBeNull();
+        const now = Date.now;
+        const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + elapsed);
+        try {
+          await userEvent.keyboard("x");
+        } finally {
+          clock.mockRestore();
+        }
+        f.expectValue(`${raw}x`);
+        expect(chip()).toBeNull();
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(raw);
+        expect(chip()).not.toBeNull();
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+        f.expectValue(`${raw}x`);
+        expect(chip()).toBeNull();
+      },
+    );
+
     it("keeps an unopened URL compact through Undo and Redo of a pasted space", async () => {
       const f = composerFixture(kind, "", []);
       vi.useRealTimers();

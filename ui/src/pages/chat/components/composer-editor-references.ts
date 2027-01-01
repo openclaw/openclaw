@@ -73,6 +73,7 @@ function replayJournal(
     const last = applied.at(-1);
     if (
       inputType.startsWith("delete") &&
+      before.selection.start === before.selection.end &&
       last?.inputType === "insertText" &&
       last.after.value === before.value &&
       last.before.value === after.value
