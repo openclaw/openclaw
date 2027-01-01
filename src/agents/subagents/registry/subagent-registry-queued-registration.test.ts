@@ -14,6 +14,7 @@ import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import * as operationAdmission from "../../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import {
+  getActiveGatewayRootWorkCount,
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
@@ -23,10 +24,14 @@ import * as databaseLifecycle from "../../../state/openclaw-state-db-cache.js";
 import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS } from "../../agent-run-terminal-outcome.js";
 import { runSpawnPipeline } from "../../spawn-pipeline.js";
 import { bindLateExecCompletion } from "./subagent-late-exec-completion.js";
+import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { createPendingLifecycleScheduler } from "./subagent-registry-pending-lifecycle.js";
-import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
+import {
+  mutateSubagentRuns,
+  restoreUncertainSubagentWrites,
+} from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import * as registryPublication from "./subagent-registry-publication.js";
 import { registerQueuedRegistrationAdmissionCases } from "./subagent-registry-queued-admission.test-support.js";
@@ -576,6 +581,136 @@ it.each(["abort", "drain", "replacement", "database retirement"] as const)(
     });
   },
 );
+
+async function withReadbackListener(
+  startedAt: number | undefined,
+  run: (ctx: {
+    f: Parameters<Parameters<typeof withQueuedRegistrationFixture>[0]>[0];
+    runId: string;
+    emit: (data: Record<string, unknown>, ts: number, seq?: number) => void;
+    complete: ReturnType<typeof vi.fn<(_: SubagentCompletionRequest) => Promise<void>>>;
+  }) => Promise<void>,
+) {
+  await withQueuedRegistrationFixture(async (f) => {
+    await f.register();
+    await f.change((draft) => {
+      draft.collect = false;
+      draft.execution =
+        startedAt === undefined ? { status: "running" } : { status: "running", startedAt };
+    });
+    const { runId, childSessionKey } = f.registration;
+    let handler: ((event: AgentEventPayload) => void) | undefined;
+    vi.spyOn(agentEvents, "onAgentEvent").mockImplementation((cb) => {
+      handler = cb;
+      return () => {};
+    });
+    const complete = vi.fn<(_: SubagentCompletionRequest) => Promise<void>>(async () => {});
+    const listener = f.createListener({ completeSubagentRunWithRecovery: complete });
+    listener.ensure();
+    try {
+      await run({
+        f,
+        runId,
+        complete,
+        emit: (data, ts, seq = 1) =>
+          handler?.({ runId, sessionKey: childSessionKey, seq, stream: "lifecycle", ts, data }),
+      });
+    } finally {
+      listener.reset();
+      resetGatewayWorkAdmission();
+    }
+  });
+}
+
+it("keeps a queued start across an uncertain preceding start", async () => {
+  await withReadbackListener(undefined, async ({ f, runId, emit, complete }) => {
+    const firstStart = f.holdNextWrite("ack");
+    try {
+      emit({ phase: "start", startedAt: 10 }, 10, 1);
+      await firstStart.entered;
+      emit({ phase: "start", startedAt: 20 }, 20, 2);
+      firstStart.loseReceipt(new SqliteWorkerError("start ack lost", "outcome-unknown"));
+      await vi.waitFor(() =>
+        expect(
+          mutateSubagentRuns([runId], () => ({ value: undefined }), { runs: f.runs }),
+        ).rejects.toMatchObject({ outcome: "unknown" }),
+      );
+      const terminalReply = { disposition: "visible", text: "Attempt B." } as const;
+      emit({ phase: "end", startedAt: 20, endedAt: 30, terminalReply }, 30, 3);
+      await restoreUncertainSubagentWrites(f.runs);
+      await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
+      expect(complete.mock.calls[0]?.[0]).toMatchObject({ runId, startedAt: 20, terminalReply });
+      expect(f.stored()?.execution.startedAt).toBe(20);
+    } finally {
+      firstStart.release();
+    }
+  });
+});
+
+it.each(["provisional", "accepted"] as const)(
+  "carries a fenced late success through a %s stop",
+  async (stopKind) => {
+    await withReadbackListener(10, async ({ f, runId, emit, complete }) => {
+      const stopWrite = f.holdNextWrite("ack");
+      try {
+        const writeStop = f.change((draft) => {
+          draft.execution = {
+            status: "terminal",
+            startedAt: 10,
+            endedAt: 20,
+            outcome: { status: "error", error: "stopped" },
+          };
+          draft.endedReason = SUBAGENT_ENDED_REASON_KILLED;
+          draft.killReconciliation = {
+            killedAt: 20,
+            ...(stopKind === "accepted" ? { taskCancellationAccepted: true } : {}),
+          };
+        });
+        await stopWrite.entered;
+        stopWrite.loseReceipt(new SqliteWorkerError("stop ack lost", "outcome-unknown"));
+        await expect(writeStop).rejects.toMatchObject({ outcome: "unknown" });
+        const terminalReply = { disposition: "visible", text: "Late answer." } as const;
+        emit({ phase: "end", startedAt: 10, endedAt: 25, terminalReply }, 25);
+        await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBeGreaterThan(0));
+        await restoreUncertainSubagentWrites(f.runs);
+        await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+        if (stopKind === "provisional") {
+          expect(complete).toHaveBeenCalledOnce();
+          expect(complete.mock.calls[0]?.[0]).toMatchObject({
+            runId,
+            terminalReply,
+            recoveredAfterReadback: true,
+          });
+        } else {
+          expect(complete).not.toHaveBeenCalled();
+        }
+      } finally {
+        stopWrite.release();
+      }
+    });
+  },
+);
+
+it("releases an observer waiting on readback when restart drain starts", async () => {
+  await withReadbackListener(10, async ({ f, emit, complete }) => {
+    const fence = f.holdNextWrite("before");
+    try {
+      const uncertain = f.change((draft) => {
+        draft.label = "fenced";
+      });
+      await fence.entered;
+      fence.reject(new SqliteWorkerError("disk full", "outcome-unknown"));
+      await expect(uncertain).rejects.toMatchObject({ outcome: "unknown" });
+      emit({ phase: "end", startedAt: 10, endedAt: 20 }, 20);
+      await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBeGreaterThan(0));
+      markGatewayRestartDraining();
+      await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+      expect(complete).not.toHaveBeenCalled();
+    } finally {
+      fence.release();
+    }
+  });
+});
 
 registerQueuedRegistrationClaimCases();
 registerQueuedCancelledLaunchCases();

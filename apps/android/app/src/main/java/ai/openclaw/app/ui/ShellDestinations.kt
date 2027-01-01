@@ -3,7 +3,10 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.ui.chat.ChatOfflineNoticeKind
+import ai.openclaw.app.ui.design.ClawTopBarNavigation
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.window.layout.DisplayFeature
 
@@ -22,93 +25,124 @@ internal fun ShellDestination(
   onOpenCommand: () -> Unit,
 ) {
   val pageStates = rememberSaveableStateHolder()
-  when (nav.activeTab) {
-    Tab.Overview -> {
-      OverviewScreen(
-        viewModel = viewModel,
-        showSidebarButton = showSidebarButton,
-        onOpenSidebar = onOpenSidebar,
-        onOpenTab = nav::openDetailTab,
-        onOpenSessions = nav::openSessions,
-        onOpenSession = onOpenSession,
-        onOpenSettingsRoute = nav::openSettingsRoute,
-        onOpenCommand = onOpenCommand,
+  val exits =
+    remember(nav) {
+      HostedPageExits(
+        openChat = { nav.selectTab(Tab.Chat) },
+        openSessions = { nav.openDetailTab(Tab.Sessions) },
+        openFiles = { nav.openDetailTab(Tab.Files) },
+        openConnection = { nav.openSettingsRoute(SettingsRoute.Gateway) },
       )
     }
-
-    Tab.Chat -> {
-      UnifiedChatShellScreen(
-        offlineNotice = offlineNotice,
-        viewModel = viewModel,
-        tabletopPanes = tabletopPanes,
-        features = features,
-        showSidebarButton = showSidebarButton,
-        onOpenSidebar = onOpenSidebar,
-        onOpenDashboard = nav::openSessionDashboard,
-        onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.Gateway) },
-        onOpenProvidersModels = { nav.openDetailTab(Tab.ProvidersModels) },
-        chatUnobscured = chatUnobscured(),
-        onOpenSessions = { nav.openDetailTab(Tab.Sessions) },
-        sessionActions = sessionActions,
-        onOpenAgents = { nav.openSettingsRoute(SettingsRoute.Agents) },
-      )
-    }
-
-    Tab.ProvidersModels -> {
-      ProvidersModelsScreen(
-        viewModel = viewModel,
-        onBack = nav::back,
-      )
-    }
-
-    Tab.Sessions -> {
-      pageStates.SaveableStateProvider(Tab.Sessions.name) {
-        SessionsScreen(
+  CompositionLocalProvider(LocalHostedPageExits provides exits) {
+    when (nav.activeTab) {
+      Tab.Overview -> {
+        OverviewScreen(
           viewModel = viewModel,
-          filter = nav.sessionFilter,
-          onFilterChange = { nav.sessionFilter = it },
           showSidebarButton = showSidebarButton,
           onOpenSidebar = onOpenSidebar,
-          sessionActions = sessionActions,
-          boardOpen = nav.sessionBoard,
-          onBoardOpenChange = { nav.sessionBoard = it },
-          onOpenSession = onOpenSession,
-          onNewChat = {
-            viewModel.startNewChat(worktree = false)
-            nav.openDetailTab(Tab.Chat)
-          },
-          onOpenSearch = onOpenCommand,
-          onOpenAutomations = { nav.openSettingsRoute(SettingsRoute.CronJobs) },
-          onOpenGateway = { nav.openSettingsRoute(SettingsRoute.Gateway) },
+          onSelectTab = nav::selectTab,
+          onOpenSettingsRoute = nav::openSettingsRoute,
+          onOpenCommand = onOpenCommand,
         )
       }
-    }
 
-    Tab.Files -> {
-      WorkspaceFilesScreen(
-        viewModel = viewModel,
-        onBack = nav::back,
-      )
-    }
+      Tab.Chat -> {
+        UnifiedChatShellScreen(
+          offlineNotice = offlineNotice,
+          viewModel = viewModel,
+          tabletopPanes = tabletopPanes,
+          features = features,
+          showSidebarButton = showSidebarButton,
+          onOpenSidebar = onOpenSidebar,
+          onOpenDashboard = nav::openSessionDashboard,
+          onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.GatewayConnection) },
+          onOpenProvidersModels = { nav.openDetailTab(Tab.ProvidersModels) },
+          onOpenSessions = { nav.openDetailTab(Tab.Sessions) },
+          chatUnobscured = chatUnobscured(),
+          sessionActions = sessionActions,
+          onOpenAgents = { nav.openSettingsRoute(SettingsRoute.Agents) },
+        )
+      }
 
-    Tab.Dashboard -> {
-      SessionDashboardScreen(
-        viewModel = viewModel,
-        sessionKey = nav.dashboardSessionKey,
-        onBack = nav::back,
-      )
-    }
+      Tab.ProvidersModels -> {
+        ProvidersModelsScreen(
+          viewModel = viewModel,
+          onBack = nav::back,
+          onOpenRoute = nav::openSettingsRoute,
+          navigation = ClawTopBarNavigation.Menu.takeIf { showSidebarButton },
+          onNavigate = onOpenSidebar,
+        )
+      }
 
-    Tab.Settings -> {
-      SettingsShellScreen(
-        viewModel = viewModel,
-        route = nav.settingsRoute,
-        showSidebarButton = showSidebarButton,
-        onOpenSidebar = onOpenSidebar,
-        onRouteChange = nav::openSettingsRouteFromHome,
-        onBack = nav::back,
-        onOpenCommand = onOpenCommand,
-      )
+      Tab.Sessions -> {
+        pageStates.SaveableStateProvider(Tab.Sessions.name) {
+          SessionsScreen(
+            viewModel = viewModel,
+            filter = nav.sessionFilter,
+            onFilterChange = { nav.sessionFilter = it },
+            showSidebarButton = showSidebarButton,
+            onOpenSidebar = onOpenSidebar,
+            sessionActions = sessionActions,
+            boardOpen = nav.sessionBoard,
+            onBoardOpenChange = { nav.sessionBoard = it },
+            onOpenSession = onOpenSession,
+            onNewChat = {
+              viewModel.startNewChat(worktree = false)
+              nav.openDetailTab(Tab.Chat)
+            },
+            onOpenSearch = onOpenCommand,
+            onOpenAutomations = { nav.openSettingsRoute(SettingsRoute.CronJobs) },
+          )
+        }
+      }
+
+      Tab.Files -> {
+        WorkspaceFilesScreen(
+          viewModel = viewModel,
+          onBack = nav::back,
+          onConnectionSettings = { nav.openSettingsRoute(SettingsRoute.Gateway) },
+        )
+      }
+
+      Tab.Dashboard -> {
+        SessionDashboardScreen(
+          viewModel = viewModel,
+          sessionKey = nav.dashboardSessionKey,
+          onBack = nav::back,
+        )
+      }
+
+      Tab.DashboardPages -> {
+        val hosted = nav.dashboardPage
+        if (hosted == null) {
+          DashboardPagesScreen(
+            onBack = nav::back,
+            onOpenPage = nav::openDashboardPage,
+            onOpenAutomations = { nav.openSettingsRoute(SettingsRoute.CronJobs) },
+          )
+        } else {
+          DashboardPageScreen(
+            viewModel = viewModel,
+            page = hosted,
+            onBack = nav::back,
+            onOpenChat = { nav.openDetailTab(Tab.Chat) },
+          )
+        }
+      }
+
+      Tab.Settings -> {
+        SettingsShellScreen(
+          viewModel = viewModel,
+          route = nav.settingsRoute,
+          showSidebarButton = showSidebarButton,
+          onOpenSidebar = onOpenSidebar,
+          onRouteChange = nav::openNestedSettingsRoute,
+          onOpenTab = { tab -> if (tab == Tab.Dashboard) nav.openDashboardPages() else nav.openDetailTab(tab) },
+          onBack = nav::back,
+          onOpenCommand = onOpenCommand,
+        )
+      }
     }
   }
 }

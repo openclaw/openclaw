@@ -1,11 +1,8 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawSpinner
-import ai.openclaw.app.ui.design.ClawStatus
-import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.clawFocusRing
 import androidx.annotation.DrawableRes
@@ -78,7 +75,6 @@ internal fun NewChatButton(
   modifier: Modifier = Modifier,
   floating: Boolean = false,
   horizontalPadding: Dp = if (floating) 18.dp else 20.dp,
-  minHeight: Dp = 52.dp,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
   val shape = if (floating) CircleShape else RoundedCornerShape(ClawTheme.radii.card)
@@ -100,7 +96,7 @@ internal fun NewChatButton(
     interactionSource = interactionSource,
   ) {
     Row(
-      modifier = Modifier.heightIn(min = minHeight).padding(horizontal = horizontalPadding, vertical = 8.dp),
+      modifier = Modifier.heightIn(min = 52.dp).padding(horizontal = horizontalPadding, vertical = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -110,43 +106,6 @@ internal fun NewChatButton(
         Icon(ImageVector.vectorResource(R.drawable.ic_symbol_edit_square), contentDescription = null, modifier = Modifier.size(20.dp))
       }
       Text(nativeString("New chat"), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Bold), maxLines = 1)
-    }
-  }
-}
-
-internal fun gatewayDeniesAccess(connection: GatewayConnectionDisplay): Boolean = connection.problem?.let { !it.isNetworkFailure && !it.canAutoRetry && (it.pauseReconnect || !it.retryable) } == true
-
-@Composable
-internal fun GatewayConnectionStrip(
-  connection: GatewayConnectionDisplay,
-  onRetry: () -> Unit,
-  onOpenGateway: () -> Unit,
-) {
-  val modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-  when {
-    gatewayDeniesAccess(connection) -> {
-      ClawStatusStrip(
-        text = gatewaySummary(connection),
-        modifier = modifier,
-        icon = ImageVector.vectorResource(R.drawable.ic_symbol_lock),
-        status = ClawStatus.Warning,
-        actionLabel = nativeString("Gateway settings"),
-        onAction = onOpenGateway,
-      )
-    }
-
-    connection.statusText.contains("connecting", ignoreCase = true) -> {
-      ClawStatusStrip(nativeString("Reconnecting"), modifier)
-    }
-
-    else -> {
-      ClawStatusStrip(
-        text = nativeString("Offline"),
-        modifier = modifier,
-        icon = ImageVector.vectorResource(R.drawable.ic_symbol_cloud_off),
-        actionLabel = nativeString("Retry"),
-        onAction = onRetry,
-      )
     }
   }
 }

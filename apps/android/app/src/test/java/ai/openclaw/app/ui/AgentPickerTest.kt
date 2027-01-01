@@ -15,7 +15,7 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -44,7 +44,6 @@ class AgentPickerTest {
               selectedAgentId = "missing",
             ),
           onSelectAgent = { selectedAgentId = it },
-          onManageAgents = {},
         )
       }
     }
@@ -72,19 +71,18 @@ class AgentPickerTest {
         AgentPicker(
           state = AgentPickerState(agents = agents, selectedAgentId = selectedAgentId.value),
           onSelectAgent = { selectedAgentId.value = it },
-          onManageAgents = {},
         )
       }
     }
 
     composeRule.onNodeWithText("Main").performClick()
-    composeRule.onNode(hasText("Main") and hasAnyAncestor(isDialog())).assertIsSelected()
+    composeRule.onNode(hasText("Main") and hasAnyAncestor(isPopup())).assertIsSelected()
     composeRule.onNodeWithText("Work").assertIsNotSelected().performClick()
-    composeRule.onNode(isDialog()).assertDoesNotExist()
+    composeRule.onNode(isPopup()).assertDoesNotExist()
     assertEquals("work", selectedAgentId.value)
 
     composeRule.onNodeWithText("Work").performClick()
-    composeRule.onNode(hasText("Work") and hasAnyAncestor(isDialog())).assertIsSelected()
+    composeRule.onNode(hasText("Work") and hasAnyAncestor(isPopup())).assertIsSelected()
     composeRule.onNodeWithText("Main").assertIsNotSelected().performClick()
     assertEquals("main", selectedAgentId.value)
   }
@@ -101,7 +99,6 @@ class AgentPickerTest {
                 selectedAgentId = "main",
               ),
             onSelectAgent = {},
-            onManageAgents = {},
           )
           Spacer(Modifier.weight(1f))
           repeat(3) { index ->

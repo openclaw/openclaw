@@ -45,6 +45,7 @@ import {
   captureRpcTargetForTest,
   createActiveRpcSourceForTest,
 } from "./rpc-source-fixtures.test-support.js";
+import { resolveVisibleActiveSessionRunState } from "./session-active-runs.js";
 import {
   identifiedClient,
   initializeSessionReadContext,
@@ -126,6 +127,38 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await resetSubagentRegistryForTests({ persist: false });
   resetAgentEventsForTest();
+});
+
+it("restores a channel CLI slot wait without an RPC source against the attached run", () => {
+  const sessionKey = "agent:main:channel:slot";
+  const sessionId = "channel-session";
+  const runId = "channel-run";
+  const identity = { agentId: "main", sessionKey, sessionId };
+  const reply = createReplyOperation({ ...identity, resetTriggered: false });
+  const read = () =>
+    resolveVisibleActiveSessionRunState({
+      requestedKey: sessionKey,
+      canonicalKey: sessionKey,
+      agentId: "main",
+      sessionId,
+    });
+  registerAgentRunContext(runId, identity);
+  const handle = { kind: "cli" as const, runId, cancel() {} };
+  reply.attachBackend(handle);
+  const release = registerAgentRunCapacityWait(runId, getAgentRunLifecycleGeneration());
+  try {
+    expect(read()).toMatchObject({ active: true, status: "queued" });
+    reply.detachBackend(handle);
+    reply.attachBackend({ ...handle, runId: "other-run" });
+    expect(read().status).toBeUndefined();
+    reply.attachBackend(handle);
+    release?.();
+    expect(read()).toEqual({ active: true });
+  } finally {
+    release?.();
+    reply.complete();
+    clearAgentRunContext(runId);
+  }
 });
 
 it("selects current work before pagination and represents an isolated cron run once", async () => {

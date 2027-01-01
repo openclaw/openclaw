@@ -74,7 +74,6 @@ function installStatusTracking(db: DatabaseSync, schemaVersion: number): void {
 
 export function maintainSessionTranscriptIndexStatus(
   db: EngineConnection,
-  readinessOnly = false,
   backlog?: TranscriptIndexBacklogRequest,
   scan?: TranscriptIndexScan,
 ): TranscriptIndexProgress & { sessionIds: string[] } {
@@ -85,7 +84,7 @@ export function maintainSessionTranscriptIndexStatus(
     deleteOrphanedTranscriptIndexRowsInTransaction(db);
     const sessionIds = listSessionsNeedingTranscriptIndexReconcile(db, MAX_SESSIONS + 1);
     return {
-      sessionIds: sessionIds.slice(0, readinessOnly ? 1 : MAX_SESSIONS),
+      sessionIds: sessionIds.slice(0, MAX_SESSIONS),
       hasMore: sessionIds.length > MAX_SESSIONS,
       traversalComplete: true,
     };
@@ -311,14 +310,10 @@ export function maintainSessionTranscriptIndexStatus(
           .selectFrom("openclaw_transcript_index_pending")
           .select("session_id")
           .where("state", "=", 1)
-          .orderBy("session_id")
-          .$if(readinessOnly, (query) => query.limit(1)),
+          .orderBy("session_id"),
       ).rows.map((row) => row.session_id);
   return {
     sessionIds,
-    ...(readinessOnly && !traversalComplete && pending.some((row) => row.state === 1)
-      ? { foundPendingInBatch: true }
-      : {}),
     ...progress,
   };
 }

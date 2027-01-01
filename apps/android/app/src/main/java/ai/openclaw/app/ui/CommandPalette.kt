@@ -19,7 +19,6 @@ import ai.openclaw.app.ui.design.ClawListPanel
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawScaffold
-import ai.openclaw.app.ui.design.ClawSectionLabel
 import ai.openclaw.app.ui.design.ClawTextField
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.clickable
@@ -90,6 +89,7 @@ internal fun CommandPalette(
       providerSubtitle = providerCommandSubtitle(isConnected, providers, models),
     )
   val browser = rememberSessionBrowserSearchState(viewModel, sessions, query = normalizedQuery, archived = false)
+  val archived = if (normalizedQuery.isEmpty() || !isConnected) null else rememberSessionBrowserSearchState(viewModel, sessions, query = normalizedQuery, archived = true)
   val titleMatches =
     sessions.filter { session ->
       val title = sessionPresentationTitle(session) { nativeString("Main chat") }
@@ -100,7 +100,7 @@ internal fun CommandPalette(
     if (normalizedQuery.isEmpty()) {
       titleMatches.take(5)
     } else {
-      (titleMatches + browser.entries).distinctBy { it.key }
+      (titleMatches + browser.entries + archived?.entries.orEmpty()).distinctBy { it.ownerAgentId to it.key }
     }
 
   Surface(modifier = Modifier.fillMaxSize(), color = ClawTheme.colors.canvas, contentColor = ClawTheme.colors.text) {
@@ -138,7 +138,7 @@ internal fun CommandPalette(
 
         if (actionRows.isNotEmpty() || sessionRows.isEmpty()) {
           item(key = "actions-heading") {
-            ClawSectionLabel(title = nativeString("Quick actions"))
+            UppercaseSectionLabel(title = nativeString("Quick actions"), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.Start)
           }
           item(key = "actions") {
             if (actionRows.isEmpty()) {
@@ -150,7 +150,7 @@ internal fun CommandPalette(
         }
 
         item(key = "threads-heading") {
-          ClawSectionLabel(title = nativeString("Threads"))
+          UppercaseSectionLabel(title = nativeString("Threads"), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.Start)
         }
 
         item(key = "threads") {
@@ -196,7 +196,7 @@ internal fun commandItems(
     add(CommandAction.Sessions)
     add(CommandAction.Settings(SettingsRoute.ProvidersModels))
     add(CommandAction.Settings(SettingsRoute.Home))
-    if (query.isNotEmpty()) addAll(SettingsRoute.entries.map { CommandAction.Settings(it) })
+    if (query.isNotEmpty()) addAll(SettingsRoute.entries.filter { it != SettingsRoute.SignOut }.map { CommandAction.Settings(it) })
   }.distinct()
     .filter { it !is CommandAction.Settings || it.route.isAvailable(desktopObserveAvailable) }
     .map { action ->

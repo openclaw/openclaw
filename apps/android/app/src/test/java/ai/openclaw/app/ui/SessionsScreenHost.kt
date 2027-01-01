@@ -24,7 +24,6 @@ internal fun SessionsScreenHost(viewModel: MainViewModel) {
     onNewChat = {},
     onOpenSearch = {},
     onOpenAutomations = {},
-    onOpenGateway = {},
   )
   SessionActionsHost(actions, viewModel, onOpenChat = {})
 }

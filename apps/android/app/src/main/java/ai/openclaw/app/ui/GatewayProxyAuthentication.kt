@@ -1,25 +1,14 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.R
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.browserSessionOrigin
-import ai.openclaw.app.gatewayControlPageBaseUrl
+import ai.openclaw.app.gateway.formatGatewayAuthority
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPrimaryButton
-import ai.openclaw.app.ui.design.ClawTextField
-import ai.openclaw.app.ui.design.ClawTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import ai.openclaw.app.ui.design.ClawTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
@@ -27,45 +16,174 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.vectorResource
 import ai.openclaw.app.gateway.gatewayProxyDestination as canonicalGatewayProxyDestination
 
 internal fun gatewayProxyAccountLockedMessage(): String = nativeString("To use a different proxy account, forget this Gateway and add it again.")
 
-/** Confirm the endpoint and stage proxy credentials before either setup entry point connects. */
+/** The address as a person would type it: the default port says nothing. */
+internal fun gatewayDisplayAddress(endpoint: GatewayEndpoint): String {
+  val scheme = if (endpoint.tlsEnabled) "https" else "http"
+  val authority = formatGatewayAuthority(endpoint.host, endpoint.port).removeSuffix(if (endpoint.tlsEnabled) ":443" else ":80")
+  return "$scheme://$authority${endpoint.contextPath}"
+}
+
+/** Confirms the destination and its proxy login over any setup step, before anything connects. */
 @Composable
 internal fun GatewayProxyConnectionReview(
   viewModel: MainViewModel,
   plan: GatewayConnectPlan,
   onCancel: () -> Unit,
+  note: String? = null,
   onConnect: (GatewayConnectPlan, LaunchBrowserSignIn?) -> Unit,
 ) {
-  val endpoint = plan.config.endpoint
-  var action by rememberGatewayProxyAction(viewModel, endpoint, plan.config)
-  FoldAwarePrompt(
-    onDismissRequest = onCancel,
-    title = nativeString("Connect to this Gateway?"),
-    text = {
-      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(gatewayControlPageBaseUrl(endpoint), style = ClawTheme.type.body)
-        GatewayProxyAuthentication(viewModel, endpoint, action, { action = it })
-      }
-    },
-    actions = {
-      TextButton(onClick = onCancel) { Text(nativeString("Cancel")) }
-      if (action == GatewayProxyAuthAction.Browser) {
-        BrowserSignInButton(viewModel, endpoint) { onConnect(plan, it) }
+  val review = rememberGatewayDestinationReview(viewModel, plan.config)
+  ConnectDialog(onDismissRequest = { if (!review.back()) onCancel() }, title = nativeString("Connect to Gateway?")) {
+    GatewayDestinationReview(viewModel, review, onCancel = onCancel, note = note) { action, browser ->
+      onConnect(if (browser == null) plan.copy(proxyAuthAction = action) else plan, browser)
+    }
+  }
+}
+
+private enum class GatewayReviewPage { Destination, Basic, Browser }
+
+internal class GatewayDestinationReviewState(
+  val config: GatewayConnectConfig,
+  private val actionState: MutableState<GatewayProxyAuthAction>,
+) {
+  val endpoint: GatewayEndpoint = config.endpoint
+  var action by actionState
+  private var page by mutableStateOf(GatewayReviewPage.Destination)
+  internal val showsBasic get() = page == GatewayReviewPage.Basic
+  internal val showsBrowser get() = page == GatewayReviewPage.Browser
+
+  // Choosing HTTP Basic is not a login yet; it still needs credentials.
+  var basicChosen by mutableStateOf(false)
+    private set
+
+  fun chooseBasic(configured: Boolean) {
+    if (configured || basicChosen) openBasic() else basicChosen = true
+  }
+
+  fun choose(action: GatewayProxyAuthAction) {
+    basicChosen = false
+    this.action = action
+  }
+
+  fun openBasic() {
+    page = GatewayReviewPage.Basic
+  }
+
+  fun openBrowser() {
+    page = GatewayReviewPage.Browser
+  }
+
+  fun back(): Boolean = (page != GatewayReviewPage.Destination).also { page = GatewayReviewPage.Destination }
+}
+
+@Composable
+internal fun rememberGatewayDestinationReview(
+  viewModel: MainViewModel,
+  config: GatewayConnectConfig,
+): GatewayDestinationReviewState {
+  val action = rememberGatewayProxyAction(viewModel, config.endpoint, config)
+  return remember(config, action) { GatewayDestinationReviewState(config, action) }
+}
+
+/** The address, then who may pass its proxy. Choosing here only stages the login; [onConnect] is the first effect. */
+@Composable
+internal fun GatewayDestinationReview(
+  viewModel: MainViewModel,
+  state: GatewayDestinationReviewState,
+  onCancel: () -> Unit,
+  modifier: Modifier = Modifier,
+  onBack: () -> Unit = onCancel,
+  enabled: Boolean = true,
+  error: String? = null,
+  note: String? = null,
+  onConnect: (GatewayProxyAuthAction, LaunchBrowserSignIn?) -> Unit,
+) {
+  val endpoint = state.endpoint
+  val action = state.action
+  val gateways by viewModel.pairedGateways.collectAsState()
+  val name = gateways.firstOrNull { it.stableId == endpoint.stableId }?.displayName ?: endpoint.host
+  val principal = viewModel.gatewayProxyPrincipal(endpoint.stableId)
+  val savedBasic = viewModel.hasGatewayProxyCredentials(endpoint.stableId)
+  val configured = action is GatewayProxyAuthAction.Save || (action == GatewayProxyAuthAction.Keep && savedBasic)
+  val destination = rememberProxyDestination(endpoint)
+  val savedBrowser = viewModel.usesBrowserLogin(endpoint.stableId, destination?.browserSessionOrigin())
+  val browser = action == GatewayProxyAuthAction.Browser || (action == GatewayProxyAuthAction.Keep && savedBrowser)
+
+  if (state.showsBasic) {
+    GatewayProxyLoginScreen(
+      endpoint = endpoint,
+      username = (action as? GatewayProxyAuthAction.Save)?.credentials?.username ?: principal?.username.orEmpty(),
+      configured = configured,
+      usernameLocked = principal?.locked == true,
+      onCancel = { state.back() },
+      onSave = {
+        state.choose(GatewayProxyAuthAction.Save(it))
+        state.back()
+      },
+      modifier = modifier,
+    )
+    return
+  }
+  if (state.showsBrowser) {
+    BrowserSignInReview(viewModel, endpoint, name, onBack = { state.back() }, modifier = modifier, enabled = enabled) { onConnect(GatewayProxyAuthAction.Keep, it) }
+    return
+  }
+
+  val connect = confirmBrowserExit(action != GatewayProxyAuthAction.Browser && viewModel.leavesBrowserLogin(endpoint, action)) { onConnect(action, null) }
+  ConnectPage(
+    title = nativeString("Connect to Gateway?"),
+    onBack = onBack,
+    modifier = modifier,
+    secondary = { ClawTextButton(text = nativeString("Cancel"), onClick = onCancel, modifier = it, enabled = enabled) },
+    primary = {
+      if (state.basicChosen) {
+        ClawPrimaryButton(text = nativeString("Configure"), onClick = state::openBasic, modifier = it, enabled = enabled)
+      } else if (action == GatewayProxyAuthAction.Browser) {
+        ClawPrimaryButton(text = nativeString("Sign in"), onClick = state::openBrowser, modifier = it.testTag("gateway-connect"), enabled = enabled)
       } else {
-        val connect = confirmBrowserExit(viewModel.leavesBrowserLogin(endpoint, action)) { onConnect(plan.copy(proxyAuthAction = action), null) }
-        TextButton(onClick = connect) { Text(nativeString("Connect")) }
+        ClawPrimaryButton(text = if (error == null) nativeString("Connect") else nativeString("Retry connection"), onClick = connect, modifier = it.testTag("gateway-connect"), enabled = enabled)
       }
     },
-  )
+  ) {
+    ConnectLabel(nativeString("Gateway address"))
+    ConnectPanel(
+      ImageVector.vectorResource(if (endpoint.tlsEnabled) R.drawable.ic_symbol_lock else R.drawable.ic_symbol_lock_open),
+      name,
+      detail = gatewayDisplayAddress(endpoint),
+      modifier = Modifier.testTag("gateway-destination"),
+    )
+    if (destination == null) {
+      ConnectNote(
+        if (endpoint.tlsEnabled) nativeString("Proxy sign-in isn’t available for this address.") else nativeString("Traffic on this connection is not encrypted."),
+      )
+    } else {
+      ConnectLabel(nativeString("Proxy login"))
+      ConnectChoices(
+        listOfNotNull(
+          ConnectChoice(nativeString("None"), selected = !state.basicChosen && !browser && !configured, enabled = enabled) { state.choose(GatewayProxyAuthAction.Remove) },
+          ConnectChoice(
+            nativeString("HTTP Basic"),
+            selected = state.basicChosen || configured,
+            detail = if (configured) (action as? GatewayProxyAuthAction.Save)?.credentials?.username ?: principal?.username else null,
+            enabled = enabled,
+          ) { state.chooseBasic(configured) },
+          ConnectChoice(nativeString("Browser sign-in"), selected = browser && !state.basicChosen, enabled = enabled) { state.choose(GatewayProxyAuthAction.Browser) }
+            .takeIf { principal == null && !savedBasic },
+        ),
+      )
+      ConnectNote(nativeString("Proxy sign-in is separate from Gateway pairing."))
+    }
+    note?.let { ConnectNote(it) }
+    error?.let { ConnectError(it, Modifier.testTag("gateway-connect-error")) }
+  }
 }
 
 @Composable
@@ -83,126 +201,46 @@ internal fun rememberGatewayProxyAction(
   return remember(config, requiresLogin) { mutableStateOf(if (requiresLogin) GatewayProxyAuthAction.Browser else GatewayProxyAuthAction.Keep) }
 }
 
-/** One staged form shared by onboarding, addition, and saved Gateway editing. */
+/** Credentials for the HTTPS proxy in front of a Gateway. Saved passwords are never read back into the form. */
 @Composable
-internal fun GatewayProxyAuthentication(
-  viewModel: MainViewModel,
-  endpoint: GatewayEndpoint,
-  action: GatewayProxyAuthAction,
-  onAction: (GatewayProxyAuthAction) -> Unit,
-  enabled: Boolean = true,
-) {
-  var editing by remember(endpoint) { mutableStateOf(false) }
-  val principal = viewModel.gatewayProxyPrincipal(endpoint.stableId)
-  val savedConfigured = viewModel.hasGatewayProxyCredentials(endpoint.stableId)
-  val username = (action as? GatewayProxyAuthAction.Save)?.credentials?.username ?: principal?.username
-  val configured = action is GatewayProxyAuthAction.Save || (action == GatewayProxyAuthAction.Keep && savedConfigured)
-  Text(nativeString("Proxy authentication"), style = ClawTheme.type.section)
-  Text(nativeString("Separate from your Gateway token, password, and pairing."), style = ClawTheme.type.caption)
-  val destination = rememberProxyDestination(endpoint)
-  val destinationSupported = destination != null
-  val savedBrowser = viewModel.usesBrowserLogin(endpoint.stableId, destination?.browserSessionOrigin())
-  val browserSelected = action == GatewayProxyAuthAction.Browser || (action == GatewayProxyAuthAction.Keep && savedBrowser)
-  val basicSelected = configured || editing
-  Column(Modifier.selectableGroup()) {
-    ProxyChoice(nativeString("None"), !browserSelected && !basicSelected, enabled) { onAction(GatewayProxyAuthAction.Remove) }
-    ProxyChoice(nativeString("HTTP Basic"), basicSelected, enabled && destinationSupported) { editing = true }
-    if (destinationSupported && principal == null && !savedConfigured) {
-      ProxyChoice(nativeString("Browser sign-in"), browserSelected && !editing, enabled) { onAction(GatewayProxyAuthAction.Browser) }
-    }
-  }
-  if (basicSelected) {
-    Text(nativeString("If chat works but images do not load, update the Gateway and ask the administrator to forward X-OpenClaw-Gateway-Authorization."), style = ClawTheme.type.caption)
-    TextButton(onClick = { editing = true }, enabled = enabled && destinationSupported) {
-      Text(if (!configured) nativeString("Configure") else nativeString("Edit"))
-    }
-  }
-  if (!destinationSupported) {
-    Text(nativeString("HTTP Basic requires a verified HTTPS connection."), style = ClawTheme.type.caption)
-  }
-  if (editing) {
-    GatewayProxyCredentialDialog(
-      endpoint = endpoint,
-      username = username.orEmpty(),
-      configured = configured,
-      saving = !enabled,
-      usernameLocked = principal?.locked == true,
-      onCancel = { editing = false },
-      onSave = { credentials ->
-        onAction(GatewayProxyAuthAction.Save(credentials))
-        editing = false
-      },
-      onRemove = {
-        onAction(GatewayProxyAuthAction.Remove)
-        editing = false
-      },
-    )
-  }
-}
-
-@Composable
-private fun ProxyChoice(
-  label: String,
-  selected: Boolean,
-  enabled: Boolean,
-  onClick: () -> Unit,
-) {
-  Row(
-    Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected, enabled, role = Role.RadioButton, onClick = onClick),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
-  ) {
-    RadioButton(selected = selected, onClick = null, enabled = enabled)
-    Text(label, style = ClawTheme.type.body)
-  }
-}
-
-@Composable
-internal fun GatewayProxyCredentialDialog(
+internal fun GatewayProxyLoginScreen(
   endpoint: GatewayEndpoint,
   username: String,
   configured: Boolean,
   onCancel: () -> Unit,
   onSave: (GatewayProxyCredentials) -> Unit,
-  onRemove: () -> Unit,
-  saveLabel: String = nativeString("Continue"),
-  saving: Boolean = false,
-  error: String? = null,
+  modifier: Modifier = Modifier,
   usernameLocked: Boolean = false,
-  leavingBrowser: Boolean = false,
 ) {
-  // Draft secrets deliberately never enter saved instance state or read back stored passwords.
   var usernameInput by remember(endpoint) { mutableStateOf(username) }
   var passwordInput by remember(endpoint) { mutableStateOf("") }
   val credentials = runCatching { GatewayProxyCredentials(usernameInput, passwordInput) }.getOrNull()
-  val destinationSupported = rememberProxyDestination(endpoint) != null
-  FoldAwarePrompt(
-    onDismissRequest = { if (!saving) onCancel() },
-    title = nativeString("Proxy login"),
-    text = {
-      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(gatewayControlPageBaseUrl(endpoint), style = ClawTheme.type.body, modifier = Modifier.testTag("proxy-destination"))
-        Text(nativeString("These credentials authenticate to the HTTPS proxy. Gateway permissions and pairing still apply."), style = ClawTheme.type.caption)
-        ClawTextField(value = usernameInput, onValueChange = { usernameInput = it }, label = nativeString("Username"), placeholder = "", modifier = Modifier.testTag("proxy-username"), enabled = !saving && !usernameLocked, maxLines = 1, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, autoCorrectEnabled = false))
-        if (usernameLocked) Text(gatewayProxyAccountLockedMessage(), style = ClawTheme.type.caption)
-        ClawTextField(value = passwordInput, onValueChange = { passwordInput = it }, label = if (configured) nativeString("Replacement password") else nativeString("Password"), placeholder = "", secret = true, modifier = Modifier.testTag("proxy-password"), enabled = !saving, maxLines = 1)
-        if (!destinationSupported) {
-          Text(nativeString("HTTP Basic requires a verified HTTPS connection."), style = ClawTheme.type.caption, color = ClawTheme.colors.warning)
-        }
-        error?.let { Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.warning) }
-        ClawPrimaryButton(
-          text = saveLabel,
-          enabled = !saving && destinationSupported && credentials != null,
-          onClick = confirmBrowserExit(leavingBrowser) { credentials?.let(onSave) },
-          modifier = Modifier.fillMaxWidth().testTag("proxy-save"),
-        )
-      }
+  val supported = rememberProxyDestination(endpoint) != null
+  ConnectPage(
+    title = nativeString("Proxy sign-in"),
+    onBack = onCancel,
+    modifier = modifier,
+    secondary = { ClawTextButton(text = nativeString("Cancel"), onClick = onCancel, modifier = it) },
+    primary = {
+      ClawPrimaryButton(text = nativeString("Continue"), onClick = { credentials?.let(onSave) }, modifier = it.testTag("proxy-save"), enabled = supported && credentials != null)
     },
-    actions = {
-      if (configured || leavingBrowser) {
-        TextButton(enabled = !saving, onClick = confirmBrowserExit(leavingBrowser, onRemove)) { Text(if (leavingBrowser) nativeString("None") else nativeString("Remove")) }
-      }
-      TextButton(enabled = !saving, onClick = onCancel) { Text(nativeString("Cancel")) }
-    },
-  )
+  ) {
+    ConnectLabel(nativeString("Proxy address"))
+    ConnectPanel(
+      ImageVector.vectorResource(if (supported) R.drawable.ic_symbol_lock else R.drawable.ic_symbol_lock_open),
+      gatewayDisplayAddress(endpoint),
+      modifier = Modifier.testTag("proxy-destination"),
+    )
+    if (!supported) ConnectNote(nativeString("HTTP Basic requires a verified HTTPS connection."))
+    ConnectLabel(nativeString("HTTP Basic"))
+    ConnectField(label = nativeString("Username"), value = usernameInput, onValueChange = { usernameInput = it }, modifier = Modifier.testTag("proxy-username"), enabled = !usernameLocked)
+    if (usernameLocked) ConnectNote(gatewayProxyAccountLockedMessage())
+    ConnectField(
+      label = if (configured) nativeString("Replacement password") else nativeString("Password"),
+      value = passwordInput,
+      onValueChange = { passwordInput = it },
+      secret = true,
+      modifier = Modifier.testTag("proxy-password"),
+    )
+  }
 }
