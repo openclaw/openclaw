@@ -164,7 +164,9 @@ function tryReserveSlot(
     const reserved = extra ? launching.size * BYTES_PER_LIVE_SESSION : 0;
     const swapWeight = context.params.config?.agents?.defaults?.cliLiveSessionSwapWeight ?? 0;
     const swap =
-      swapWeight > 0 && hostFree - reserved < required ? readLinuxFreeSwapBytes() * swapWeight : 0;
+      swapWeight > 0 && hostFree - reserved < required
+        ? Math.min(floor, readLinuxFreeSwapBytes() * swapWeight)
+        : 0;
     const available = hostFree + swap;
     const free = extra ? Math.min(available, readProcessMemory().availableBytes ?? 0) : available;
     if (free - reserved < required) {
