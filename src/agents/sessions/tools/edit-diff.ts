@@ -292,16 +292,26 @@ const EDIT_CANDIDATE_MAX_SCAN_CHARS = 128 * 1024;
 const EDIT_CANDIDATE_MAX_LINE_CHARS = 120;
 const EDIT_CANDIDATE_MIN_SCORE = 0.45;
 
-interface EditCandidate {
-  lineNumber: number;
+interface CandidateLine {
   line: string;
+  truncated: boolean;
+}
+
+interface EditCandidate extends CandidateLine {
+  lineNumber: number;
   score: number;
 }
 
-function getBoundedLines(text: string, maxLines: number, maxScanChars: number): string[] {
+function getBoundedLines(text: string, maxLines: number, maxScanChars: number): CandidateLine[] {
+  let offset = 0;
   return truncateUtf16Safe(text, maxScanChars)
     .split("\n", maxLines)
-    .map((line) => truncateUtf16Safe(line, EDIT_CANDIDATE_MAX_LINE_CHARS));
+    .map((source) => {
+      const line = truncateUtf16Safe(source, EDIT_CANDIDATE_MAX_LINE_CHARS);
+      const end = offset + line.length;
+      offset += source.length + 1;
+      return { line, truncated: end < text.length && text[end] !== "\n" };
+    });
 }
 
 function scoreCandidate(expected: string, candidate: string, minScore: number): number {
@@ -355,24 +365,28 @@ function describeCandidateDifference(expected: string, found: string): string {
 }
 
 export function getCandidateHint(content: string, oldText: string, firstLineNumber = 1): string {
-  const expected = getBoundedLines(oldText, 32, 4096).reduce(
-    (best, line) => (line.trim().length > best.trim().length ? line : best),
-    "",
-  );
+  const { line: expected, truncated: expectedTruncated } = getBoundedLines(
+    oldText,
+    32,
+    4096,
+  ).reduce((best, item) => (item.line.trim().length > best.line.trim().length ? item : best), {
+    line: "",
+    truncated: false,
+  });
   const normalizedExpected = expected.trim();
   if (!normalizedExpected) {
     return "";
   }
   const candidates: EditCandidate[] = [];
   getBoundedLines(content, EDIT_CANDIDATE_MAX_LINES, EDIT_CANDIDATE_MAX_SCAN_CHARS).forEach(
-    (line, index) => {
+    ({ line, truncated }, index) => {
       const score = scoreCandidate(
         normalizedExpected,
         line,
         candidates[EDIT_CANDIDATE_LIMIT - 1]?.score ?? EDIT_CANDIDATE_MIN_SCORE,
       );
       if (score >= EDIT_CANDIDATE_MIN_SCORE) {
-        candidates.push({ lineNumber: index + firstLineNumber, line, score });
+        candidates.push({ lineNumber: index + firstLineNumber, line, truncated, score });
         candidates.sort((left, right) => right.score - left.score);
         candidates.length = Math.min(candidates.length, EDIT_CANDIDATE_LIMIT);
       }
@@ -386,6 +400,13 @@ export function getCandidateHint(content: string, oldText: string, firstLineNumb
     "\nClosest matching lines:\n" +
     candidates
       .map((candidate) => {
+        if (candidate.score === 1 && (expectedTruncated || candidate.truncated)) {
+          const comparison =
+            expected === candidate.line
+              ? "matching prefix only"
+              : `matching prefix only after trimming; ${describeCandidateDifference(expected, candidate.line)}`;
+          return `  near line ${candidate.lineNumber}: ${comparison}. Use read with offset=${candidate.lineNumber} and limit=1 to check the full line.`;
+        }
         const foundDisplay = JSON.stringify(candidate.line);
         const differenceIndex = firstDifferenceIndex(expectedDisplay, foundDisplay);
         const markerIndex =

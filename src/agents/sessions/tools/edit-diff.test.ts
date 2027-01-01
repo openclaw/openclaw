@@ -110,7 +110,22 @@ describe("applyEditsToNormalizedContent", () => {
       `${"x".repeat(119)}🙂expected`,
     );
 
-    expectText(message, ["Closest matching lines"], ["\\ud83d"]);
+    expectText(
+      message,
+      ["Closest matching lines", "near line 1", "prefix", "read"],
+      ["\\ud83d", "100% match", "this line matches"],
+    );
+  });
+
+  it("keeps indentation guidance when only the trimmed previews match", () => {
+    const prefix = "x".repeat(119);
+    const message = getMismatchMessage(`header\n ${prefix}found\n`, `${prefix} expected`);
+
+    expectText(
+      message,
+      ["prefix", "indentation differs", "offset=2", "limit=1"],
+      ["100% match", "this line matches"],
+    );
   });
 
   it("includes candidate hints for multi-edit failures", () => {
