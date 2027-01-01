@@ -93,4 +93,49 @@ describe("skills workshop cli", () => {
     expect(mocks.restoreWorkshopSkill).not.toHaveBeenCalled();
     expect(mocks.defaultRuntime.error.mock.calls[0]?.[0]).toContain("--version must not be blank");
   });
+
+  it.each(["", "help"])("prints help for skills workshop %s", async (subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .enablePositionalOptions()
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    const skills = program
+      .command("skills")
+      .option("--agent <id>", "Target agent workspace")
+      .option("--json", "Output as JSON", false);
+    const registerCli = vi.fn<OpenClawPluginApi["registerCli"]>();
+    registerSkillWorkshopCli(createTestPluginApi({ registerCli }));
+    await registerCli.mock.calls[0]![0]({
+      program: skills,
+      parentPath: ["skills"],
+      config: mocks.config,
+      logger: console,
+    });
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = program.parseAsync(
+        subcommand ? ["skills", "workshop", subcommand] : ["skills", "workshop"],
+        { from: "user" },
+      );
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain("Usage: openclaw skills workshop [options] [command]");
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stderr).toEqual([]);
+      expect(mocks.routeSkillsCliRequest).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+  });
 });
