@@ -558,7 +558,7 @@ function runCleanup(
 }
 
 it.each(["reset", "state-only uninstall", "full uninstall"] as const)(
-  "keeps Windows terminal installations without changing POSIX cleanup (%s)",
+  "keeps managed terminal installations for retained cleanup scopes (%s)",
   async (scope) => {
     const state = await makeState();
     const windows = process.platform === "win32";
@@ -582,7 +582,8 @@ it.each(["reset", "state-only uninstall", "full uninstall"] as const)(
 
     await runCleanup(scope !== "reset", quietRuntime(), scope === "full uninstall");
 
-    if (!windows) {
+    const keepsTerminal = windows || (process.platform === "linux" && scope !== "full uninstall");
+    if (!keepsTerminal) {
       for (const file of [launcher, node]) {
         await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
       }
@@ -590,7 +591,7 @@ it.each(["reset", "state-only uninstall", "full uninstall"] as const)(
       expect(await fs.readFile(launcher)).toEqual(content);
       expect(await fs.readFile(node, "utf8")).toBe("runtime");
     }
-    if (windows || (process.platform === "darwin" && scope !== "full uninstall")) {
+    if (keepsTerminal || (process.platform === "darwin" && scope !== "full uninstall")) {
       expect(await fs.readFile(entry, "utf8")).toBe("cli");
     } else {
       await expect(fs.stat(entry)).rejects.toMatchObject({ code: "ENOENT" });
