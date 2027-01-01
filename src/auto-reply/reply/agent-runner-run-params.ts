@@ -19,6 +19,7 @@ import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fall
 import { configuresToolsBySender } from "../../cron/scheduled-owner-sender.js";
 import { createTrustedCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
+import { isSubagentSessionKey } from "../../routing/session-key.js";
 import {
   isExecCompletionInputProvenance,
   isHostGeneratedInputProvenance,
@@ -107,8 +108,11 @@ export function resolveModelFallbackOptions(
   const modelFallbackAvailability = resolveModelSelectionFallbackPolicy(
     run,
     config,
-    !isHostGeneratedInputProvenance(run.inputProvenance) &&
-      resolveReplyRunTrigger({ followupRun: { run } }) === "user"
+    (!isHostGeneratedInputProvenance(run.inputProvenance) &&
+      resolveReplyRunTrigger({ followupRun: { run } }) === "user") ||
+      (isExecCompletionInputProvenance(run.inputProvenance) &&
+        !run.subagentSpawnLineage &&
+        !isSubagentSessionKey(run.sessionKey))
       ? "chat"
       : undefined,
   );

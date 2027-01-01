@@ -17,7 +17,10 @@ import { scheduledNoticeStarts, withScheduledNoticePrompt } from "../../infra/sc
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { CommandLane } from "../../process/lanes.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
-import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
+import {
+  isExecCompletionInputProvenance,
+  shouldPreserveUserFacingSessionStateForInputProvenance,
+} from "../../sessions/input-provenance.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
 import { sameModelRoute } from "../../shared/model-key.js";
@@ -144,7 +147,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       cfg: runtimeConfig,
     });
   const explicitCli =
-    trigger === "user" &&
+    (trigger === "user" || isExecCompletionInputProvenance(effectiveRun.inputProvenance)) &&
     isExplicitCliSelection({
       modelOverrideSource: effectiveRun.modelOverrideSource,
       runtimeOverrideSource: params.liveModelSwitchRuntimeEntry
