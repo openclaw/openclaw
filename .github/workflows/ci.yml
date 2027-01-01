@@ -6287,7 +6287,6 @@ jobs:
             test_args=(
               -only-testing:OpenClawTests
               -only-testing:OpenClawLogicTests/WatchVoiceTurnTrackerTests
-              '-skip-testing:OpenClawTests/ChatBlockReaderTests/`an open diagram finishes without its row`(code:isDrawn:)'
               '-skip-testing:OpenClawTests/ChatWidgetScreenRegistryTests/`third provisional row evicts oldest and leaving chat releases remaining pages`()'
               -skip-testing:OpenClawTests/ESPSetupGatewayPreviewTests
               -skip-testing:OpenClawTests/ESPSetupSessionTests
