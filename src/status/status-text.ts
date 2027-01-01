@@ -557,9 +557,8 @@ export async function buildStatusReplyParts(
   });
   const queueKey = sessionKey ?? sessionEntry?.sessionId;
   const queueDepth = queueKey ? getFollowupQueueDepth(queueKey) : 0;
-  const queueOverrides = Boolean(
-    sessionEntry?.queueDebounceMs ?? sessionEntry?.queueCap ?? sessionEntry?.queueDrop,
-  );
+  const queueOverrides =
+    (sessionEntry?.queueDebounceMs ?? sessionEntry?.queueCap ?? sessionEntry?.queueDrop) != null;
 
   let subagentsLine: string | undefined;
   if (sessionKey) {

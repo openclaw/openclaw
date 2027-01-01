@@ -2,6 +2,7 @@ import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/no
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { readSessionPendingInputReceiptsInWorker } from "../config/sessions/session-pending-input-receipts.js";
 import {
   matchesProviderReviewWriter,
   resolveLifecyclePhase,
@@ -214,6 +215,32 @@ async function persistPreparedGatewaySessionLifecycleEvent(
             }),
           trace,
         );
+  const orderedRunIds = phase === "start" ? undefined : previousEntry.queueOrder?.slice(0, 50);
+  const settledQueueRunIds =
+    orderedRunIds &&
+    (await runSessionReadWithCapacityWait(
+      () =>
+        readSessionPendingInputReceiptsInWorker(
+          {
+            agentId: sessionEntry.agentId,
+            storePath: sessionEntry.storePath,
+            sessionKey: sessionEntry.canonicalKey,
+            sessionId: previousEntry.sessionId,
+          },
+          { runIds: orderedRunIds },
+        ),
+      TERMINAL_LIFECYCLE_READ_CAPACITY_WAIT_MS,
+    ).then(
+      (receipts) => {
+        const waiting = new Set(
+          receipts.flatMap((receipt) =>
+            receipt.state === "pending" && !receipt.cancelled ? [receipt.runId] : [],
+          ),
+        );
+        return orderedRunIds.filter((runId) => !waiting.has(runId));
+      },
+      () => undefined,
+    ));
   let effects: SessionLifecyclePatchEffects | undefined;
   const failureSummary = resolveLifecycleFailureSummary(
     params.event,
@@ -250,6 +277,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           gatewayShutdown: resumeOnShutdown,
           restartSource,
           visibleActivityAt,
+          settledQueueRunIds,
           expectedWriter: params.expectedWriter,
           providerReview: providerReview
             ? {
