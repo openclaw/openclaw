@@ -139,6 +139,45 @@ function mirrorTests(file: string, source: string) {
     }
     return origin;
   }
+  const written = new Set<Node>();
+  traverse(ast, {
+    AssignmentExpression({ node, scope }) {
+      if (node.left.type === "MemberExpression") {
+        written.add(originOf(node.left.object, scope));
+      }
+    },
+    CallExpression({ node, scope }) {
+      const { callee } = node;
+      if (callee.type !== "MemberExpression" || callee.property.type !== "Identifier") {
+        return;
+      }
+      const receiver = originOf(callee.object, scope);
+      if (
+        receiver.type === "ArrayExpression" &&
+        /^(?:copyWithin|fill|pop|push|reverse|shift|sort|splice|unshift)$/u.test(
+          callee.property.name,
+        )
+      ) {
+        written.add(receiver);
+      }
+    },
+  });
+  function classIds(value: Node) {
+    const ids = new Set<string>();
+    traverseFast(value, (part) => {
+      if (part.type === "StringLiteral" && part.value.startsWith("openclaw:")) {
+        ids.add(part.value);
+      }
+      if (
+        part.type === "TemplateLiteral" &&
+        !part.expressions.length &&
+        part.quasis[0]?.value.raw.startsWith("openclaw:")
+      ) {
+        ids.add(part.quasis[0].value.raw);
+      }
+    });
+    return ids;
+  }
   traverse(ast, {
     CallExpression(test) {
       if (!/^(?:it|test)(?:\.|$)/u.test(text(test.node.callee))) {
@@ -150,19 +189,15 @@ function mirrorTests(file: string, source: string) {
       if (!callback) {
         return;
       }
-      let mirror = false;
-      let behavior = false;
+      let readsYaml = false;
+      let observesResult = false;
+      let repeatsClass = false;
       const exposed = new Set<Node>();
       callback.traverse({
-        AssignmentExpression({ node, scope }) {
-          if (node.left.type === "MemberExpression") {
-            exposed.add(originOf(node.left.object, scope));
-          }
-        },
         CallExpression({ node: call, scope, parentPath }) {
           const name = text(call.callee);
           if (parsesProfile(name, call)) {
-            mirror = true;
+            readsYaml = true;
             return;
           }
           if (name !== "expect") {
@@ -171,7 +206,6 @@ function mirrorTests(file: string, source: string) {
               if (receiver.type === "Identifier" && !scope.getBinding(receiver.name)) {
                 return;
               }
-              exposed.add(originOf(receiver, scope));
             }
             if (!/^expect(?:\.|\()/u.test(name)) {
               for (const arg of call.arguments) {
@@ -188,20 +222,27 @@ function mirrorTests(file: string, source: string) {
           }
           const origin = originOf(actual, scope);
           const matcher = parentPath.parentPath?.node;
-          const classAssertion =
-            matcher?.type === "CallExpression" &&
-            matcher.arguments.some((arg) => /["'`]openclaw:[\w.-]+["'`]/u.test(text(arg)));
           const parsed =
             origin.type === "CallExpression" && parsesProfile(text(origin.callee), origin);
           const profileField = /\.(?:spec|metadata|appliesTo)\b/u.test(text(actual));
-          if (exposed.has(origin) || (!parsed && !isLiteralData(origin))) {
-            behavior = true;
-          } else if (parsed || profileField || classAssertion) {
-            mirror = true;
+          if (written.has(origin) || exposed.has(origin) || (!parsed && !isLiteralData(origin))) {
+            observesResult = true;
+          } else if (parsed || profileField) {
+            readsYaml = true;
+          } else if (matcher?.type === "CallExpression") {
+            const actualIds = classIds(origin);
+            if (
+              actualIds.size &&
+              matcher.arguments.some(
+                (arg) => isLiteralData(arg) && [...classIds(arg)].some((id) => actualIds.has(id)),
+              )
+            ) {
+              repeatsClass = true;
+            }
           }
         },
       });
-      if (mirror && !behavior) {
+      if (repeatsClass || (readsYaml && !observesResult)) {
         count += 1;
       }
     },

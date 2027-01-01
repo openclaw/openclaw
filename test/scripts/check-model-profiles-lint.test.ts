@@ -271,6 +271,35 @@ it("distinguishes writes into a constant binding from logging and unrelated asse
   expect(check(1)).toContain("writes-profile.test.ts: 2 > 0");
 });
 
+it("tracks hook mutations across scopes without exempting unrelated reads", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/setup-profile.test.ts";
+  write(
+    file,
+    `const classes: string[] = [];
+    beforeEach(() => classes.push(...(resolveModelProfileClasses(input) ?? [])));
+    it('uses a setup result', () => expect(classes).toContain('openclaw:demo'));
+    it('shadows the setup binding', () => {
+      const classes = ['openclaw:demo'];
+      classes.slice();
+      expect(classes).toEqual(['openclaw:demo']);
+    });
+    it('has an unrelated computation', () => {
+      const classes = ['openclaw:demo'];
+      expect(String(1)).toBe('1');
+      expect(classes).toEqual(['openclaw:demo']);
+    });`,
+  );
+  expect(check(1)).toContain("setup-profile.test.ts: 2 > 0");
+  write(
+    file,
+    `const classes = ['openclaw:demo'];
+    beforeEach(() => { classes[0] = resolveModelProfileClasses(input)[0]; });
+    it('checks the updated class', () => expect(classes[0]).toBe('openclaw:demo'));`,
+  );
+  check(0);
+});
+
 it("distinguishes frozen class literals from resolver members and aliases", () => {
   const { write, check } = repo();
   const file = "test/scripts/selection-profile.test.ts";
