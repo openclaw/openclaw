@@ -36,7 +36,8 @@ import {
   readChatMessagesFromCache,
   readChatSessionSnapshot,
 } from "./session-message-cache.ts";
-import { createSnapshotRecord, parseSnapshotRecord } from "./session-snapshot-record.ts";
+import { createSnapshotRecord } from "./session-snapshot-projection.ts";
+import { parseSnapshotRecord } from "./session-snapshot-record.ts";
 import {
   visibleAssistantStreamParts,
   visibleCurrentAssistantStreamTail,

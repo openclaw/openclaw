@@ -226,6 +226,7 @@ async function seedDeadPreparationLock(runId: string) {
 
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
+  vi.spyOn(daemonService, "resolveGatewayService").mockReturnValue(createMockGatewayService());
 });
 afterEach(async () => {
   try {
@@ -1139,7 +1140,8 @@ it.for([
       ],
       environment: { OPENCLAW_PROFILE: "work" },
     };
-    if (process.platform === "win32") {
+    const publishesTerminal = process.platform === "win32" || process.platform === "linux";
+    if (publishesTerminal) {
       vi.spyOn(daemonService, "resolveGatewayService").mockReturnValue(
         createMockGatewayService({ readCommand: vi.fn(async () => serviceCommand) }),
       );
@@ -1173,7 +1175,7 @@ it.for([
     const historical = reported === undefined ? undefined : await settleTrialHistory(trial);
     await seedDeadPreparationLock(run.runId);
     const work = new AsyncWorkScope();
-    const terminalPending = process.platform === "win32" && status === "succeeded";
+    const terminalPending = publishesTerminal && status === "succeeded";
     const terminalStarted = Promise.withResolvers<void>();
     const terminalRelease = Promise.withResolvers<void>();
     if (terminalPending) {
@@ -1265,13 +1267,14 @@ it.for([
       expect(startup?.stderrTail).toContain("failed with token");
     }
     expect(await readTrial(resolvePrefix())).toMatchObject({ reported: true });
-    const terminalPublications = process.platform === "win32" && status === "succeeded" ? 1 : 0;
+    const terminalPublications = terminalPending ? 1 : 0;
     expect(installGatewayTerminalCli).toHaveBeenCalledTimes(terminalPublications);
     if (terminalPublications) {
       expect(installGatewayTerminalCli).toHaveBeenCalledWith({
         env: process.env,
         command: serviceCommand,
         warn: expect.any(Function),
+        refreshOnly: process.platform !== "win32",
       });
     }
     await announceReady(null);

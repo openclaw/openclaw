@@ -351,7 +351,12 @@ you used `--url`, pass the same URL and credentials to resume.
 
 If work is still active, the command exits nonzero and lists what is blocking it,
 with run IDs and session keys. Stopping the command with Ctrl+C does not undo a
-suspension that already succeeded; it prints the ID so that you can resume.
+suspension that already succeeded. If the Gateway confirms the suspension, the
+CLI prints the ID so you can resume.
+
+If the Gateway returns a malformed reply that can't confirm the suspension, the
+CLI exits with code `1` and the Gateway may still be suspended. If you set
+`--request-id`, retry with the same ID. Otherwise, contact the Gateway admin.
 
 ### `gateway resume <suspensionId>`
 

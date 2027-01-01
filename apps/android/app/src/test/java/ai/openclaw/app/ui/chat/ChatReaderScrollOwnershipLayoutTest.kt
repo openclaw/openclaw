@@ -757,7 +757,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     shortViewport: Boolean = false,
   ) {
     var viewportHeight by mutableStateOf(480.dp)
-    showReader(initialStreamingLines = 8, captionedStream = true, streamGrowthLines = growth, insertPendingToolOnGrowth = insertPendingTool, collapsedUserPrompt = collapsedUserPrompt, viewportHeight = { viewportHeight })
+    showReader(initialStreamingLines = 5, captionedStream = true, streamGrowthLines = growth, insertPendingToolOnGrowth = insertPendingTool, collapsedUserPrompt = collapsedUserPrompt, viewportHeight = { viewportHeight })
     composeRule.waitForIdle()
     val transcript = composeRule.onNode(hasScrollToIndexAction()).assertIsDisplayed()
     val clip = transcript.fetchSemanticsNode().boundsInRoot
@@ -803,7 +803,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     val beforeStreamHeight = renderedReaderText("S001 Synthetic", requireVisible = false).second.size.height
 
     if (shortViewport) {
-      val reducedHeight = 120.dp
+      val reducedHeight = 48.dp
       val reducedPixels = with(composeRule.density) { reducedHeight.toPx() }
       assertTrue("The caption gap must put the original reading target below the smaller viewport", reading.top - clip.top > reducedPixels)
       assertTrue("The smaller viewport must still fit a full reading glyph", reading.height < reducedPixels)

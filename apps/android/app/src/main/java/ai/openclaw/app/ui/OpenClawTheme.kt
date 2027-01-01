@@ -1,24 +1,48 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.AppearanceTextScale
+import ai.openclaw.app.AppearanceThemeFamily
 import ai.openclaw.app.AppearanceThemeMode
+import ai.openclaw.app.SecurePrefs
+import ai.openclaw.app.ui.design.ClawDesignTheme
+import ai.openclaw.app.ui.design.ClawTheme
 import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.view.WindowCompat
 
 internal val LocalResolvedAppearanceIsDark = staticCompositionLocalOf { false }
+
+@Composable
+internal fun OpenClawAppTheme(
+  prefs: SecurePrefs,
+  content: @Composable () -> Unit,
+) {
+  val themeMode by prefs.appearanceThemeMode.collectAsState()
+  val textScale by prefs.appearanceTextScale.collectAsState()
+  val themeFamily by prefs.appearanceThemeFamily.collectAsState()
+  val savedAccent by prefs.appearanceAccentArgb.collectAsState()
+  val gatewayAccent by prefs.gatewayAccentArgb.collectAsState()
+  OpenClawTheme(
+    themeMode = themeMode,
+    textScale = textScale,
+    themeFamily = themeFamily,
+    accentArgb = savedAccent ?: gatewayAccent,
+    content = content,
+  )
+}
 
 /**
  * App theme wrapper that resolves the requested appearance for system surfaces and child themes.
@@ -27,11 +51,11 @@ internal val LocalResolvedAppearanceIsDark = staticCompositionLocalOf { false }
 fun OpenClawTheme(
   themeMode: AppearanceThemeMode = AppearanceThemeMode.Dark,
   textScale: AppearanceTextScale = AppearanceTextScale.Standard,
+  themeFamily: AppearanceThemeFamily = AppearanceThemeFamily.Claw,
+  accentArgb: Long? = null,
   content: @Composable () -> Unit,
 ) {
-  val context = LocalContext.current
   val isDark = themeMode.isDark(systemDark = isSystemInDarkTheme())
-  val colorScheme = if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
 
   val systemDensity = LocalDensity.current
   val textDensity =
@@ -46,8 +70,18 @@ fun OpenClawTheme(
     LocalResolvedAppearanceIsDark provides isDark,
     LocalDensity provides textDensity,
   ) {
-    MaterialTheme(colorScheme = colorScheme, content = content)
+    ClawDesignTheme(dark = isDark, family = themeFamily, accentArgb = accentArgb) {
+      OpenClawWindowBackground()
+      content()
+    }
   }
+}
+
+@Composable
+private fun OpenClawWindowBackground() {
+  val window = (LocalView.current.context as? Activity)?.window ?: return
+  val canvas = ClawTheme.colors.canvas.toArgb()
+  LaunchedEffect(window, canvas) { window.setBackgroundDrawable(canvas.toDrawable()) }
 }
 
 @Composable

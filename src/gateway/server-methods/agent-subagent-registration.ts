@@ -199,6 +199,7 @@ export async function registerPluginSubagentRunFromGateway(params: {
   task: string;
   requester?: PluginSubagentRequesterContext;
   pluginId?: string;
+  toolsAllow?: string[];
   gatewayContextResolver?: GatewayContextResolver;
   assertCurrent: () => SessionEntry | undefined;
   retainAdmission?: (reject: SubagentAdmissionRejection) => void;
@@ -231,6 +232,7 @@ export async function registerPluginSubagentRunFromGateway(params: {
     (await adoptPausedSubagentRunForFollowUp({
       childSessionKey,
       startedByPluginId: params.pluginId,
+      toolsAllow: params.toolsAllow,
       sessionEntry,
       childAgentId: params.childAgentId,
       runId: params.runId,
@@ -264,6 +266,7 @@ export async function registerPluginSubagentRunFromGateway(params: {
           cwd: sessionEntry?.spawnedCwd,
         }) ?? params.workspaceDir,
       startedByPluginId: params.pluginId,
+      toolsAllow: params.toolsAllow,
       ...(params.pluginId ? { label: `plugin:${params.pluginId}` } : {}),
       expectsCompletionMessage: params.requester !== undefined,
       spawnMode: "run",

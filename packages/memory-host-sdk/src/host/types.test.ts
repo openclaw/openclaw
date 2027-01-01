@@ -32,7 +32,7 @@ describe("memory search staleness", () => {
       stale: true,
       warning: expect.stringContaining("pending updates"),
       action:
-        "Retry after background indexing, or run: openclaw memory status --index --agent support. Rebuilding uses keyword indexing only and does not call an embedding provider.",
+        "Retry after background indexing, or run: openclaw memory status --index --agent support. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding uses keyword indexing only and does not call an embedding provider.",
     });
   });
 
@@ -42,7 +42,7 @@ describe("memory search staleness", () => {
       warning:
         "Memory index is stale: embedding request timed out. Search results may be incomplete.",
       action:
-        "Run: openclaw memory status --index --agent main. Rebuilding may call the configured embedding provider and can incur provider cost.",
+        "Run: openclaw memory status --index --agent main. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding may call the configured embedding provider and can incur provider cost.",
     });
   });
 
@@ -111,7 +111,7 @@ describe("memory search staleness", () => {
       warning:
         "Memory index is stale: index provenance classifier changed (owner: openclaw, code: provenance_version). Search results may be incomplete.",
       action:
-        "Run: openclaw memory status --index --agent main. Rebuilding may call the configured embedding provider and can incur provider cost.",
+        "Run: openclaw memory status --index --agent main. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding may call the configured embedding provider and can incur provider cost.",
     });
   });
 
@@ -146,7 +146,7 @@ describe("memory search staleness", () => {
       warning:
         "Memory index is stale: index sources changed (owner: configuration, code: sources). Search results may be incomplete.",
       action:
-        "Run: openclaw memory status --index --agent main. Rebuilding uses keyword indexing only and does not call an embedding provider.",
+        "Run: openclaw memory status --index --agent main. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding uses keyword indexing only and does not call an embedding provider.",
     });
   });
 

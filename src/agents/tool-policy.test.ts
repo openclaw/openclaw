@@ -77,6 +77,34 @@ describe("tool-policy", () => {
     },
   );
 
+  it.each([
+    { name: "a group and one tool", limits: [["group:fs"], ["read"]], permitted: ["read"] },
+    { name: "overlapping patterns", limits: [["r*", "w*"], ["*d"]], permitted: ["read"] },
+    { name: "a wildcard and a group", limits: [["*"], ["group:fs"]], permitted: ["read", "write"] },
+    { name: "nothing in common", limits: [["read"], ["write"]], permitted: [] },
+    { name: "one limit", limits: [["read"]], permitted: ["read"] },
+  ])("adds names to every linked list: $name", ({ limits, permitted }) => {
+    const merged = mergeAlsoAllowPolicy(
+      { allow: attachToolAllowlistIntersection(limits.flat(), limits) },
+      ["tool_search"],
+    );
+    expect(
+      ["read", "write", "exec", "tool_search"].filter((name) =>
+        isToolAllowedByPolicyName(name, merged),
+      ),
+    ).toEqual([...permitted, "tool_search"]);
+  });
+
+  it("keeps an empty linked list closed when names are added", () => {
+    const merged = mergeAlsoAllowPolicy(
+      { allow: attachToolAllowlistIntersection(["read"], [["read"], []]) },
+      ["tool_search"],
+    );
+    expect(["read", "tool_search"].some((name) => isToolAllowedByPolicyName(name, merged))).toBe(
+      false,
+    );
+  });
+
   it("keeps shipped dispatcher policies effective in runtime and sandbox matching", () => {
     expect(isToolAllowedByPolicyName("dispatch_action", { deny: ["tool_call"] })).toBe(false);
     expect(isToolAllowedByPolicyName("dispatch_action", { allow: ["tool_call"] })).toBe(true);

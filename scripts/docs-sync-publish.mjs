@@ -744,6 +744,31 @@ function slugifyDependencyPaths(packages) {
   return paths;
 }
 
+function supportFileBytes(entry) {
+  const bytes = fs.readFileSync(entry.source);
+  if (entry.target !== path.join(".openclaw-sync", "lib/docs-markdown.mjs")) {
+    return bytes;
+  }
+  const source = bytes.toString("utf8");
+  const dataImport =
+    'import legacySections from "../../docs/.i18n/legacy-section-ids.json" with { type: "json" };';
+  if (!source.includes(dataImport)) {
+    throw new Error("Missing historical section data import in docs parser");
+  }
+  const sections = readJson(path.join(SOURCE_DOCS_DIR, ".i18n/legacy-section-ids.json"));
+  return Buffer.from(
+    source.replace(dataImport, () => `const legacySections = ${JSON.stringify(sections)};`),
+  );
+}
+
+export function writeDocsSyncSupportFiles(targetRoot) {
+  for (const entry of SYNC_SUPPORT_FILES) {
+    const targetPath = path.join(targetRoot, entry.target);
+    ensureDir(path.dirname(targetPath));
+    fs.writeFileSync(targetPath, supportFileBytes(entry));
+  }
+}
+
 export function validateDocsSyncDependencies(targetRoot, baseline) {
   const current = readPublishDependencies(targetRoot);
   const version = sourceSlugifyVersion();
@@ -771,7 +796,7 @@ export function validateDocsSyncDependencies(targetRoot, baseline) {
   }
   for (const entry of SYNC_SUPPORT_FILES) {
     const copied = fs.readFileSync(path.join(targetRoot, entry.target));
-    if (!fs.readFileSync(entry.source).equals(copied)) {
+    if (!supportFileBytes(entry).equals(copied)) {
       throw new Error(`docs sync support file differs from source: ${entry.target}`);
     }
   }
@@ -796,11 +821,7 @@ function syncSupportFiles(targetRoot) {
       { cwd: targetRoot, timeout: 120_000 },
     );
   }
-  for (const entry of SYNC_SUPPORT_FILES) {
-    const targetPath = path.join(targetRoot, entry.target);
-    ensureDir(path.dirname(targetPath));
-    fs.copyFileSync(entry.source, targetPath);
-  }
+  writeDocsSyncSupportFiles(targetRoot);
   validateDocsSyncDependencies(targetRoot, baseline);
 }
 
