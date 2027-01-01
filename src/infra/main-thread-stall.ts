@@ -282,9 +282,12 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
       }
     },
   };
-  let spawnScope: { ownsTurn: boolean; previousPhase: string | undefined } | undefined;
+  let spawnOwnsTurn: boolean | undefined;
   const spawnEvents = {
     start() {
+      if (active && phase !== undefined) {
+        return;
+      }
       const at = now();
       const ownsTurn = !active;
       if (ownsTurn) {
@@ -292,18 +295,18 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
       } else {
         segment(at);
       }
-      spawnScope = { ownsTurn, previousPhase: phase };
-      phase ??= "native-spawn";
+      spawnOwnsTurn = ownsTurn;
+      phase = "native-spawn";
     },
     end() {
-      if (!spawnScope) {
+      if (spawnOwnsTurn === undefined) {
         return;
       }
-      const { ownsTurn, previousPhase } = spawnScope;
-      spawnScope = undefined;
+      const ownsTurn = spawnOwnsTurn;
+      spawnOwnsTurn = undefined;
       const at = now();
       segment(at);
-      phase = previousPhase;
+      phase = undefined;
       if (ownsTurn) {
         finish(at);
       }
