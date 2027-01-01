@@ -858,7 +858,7 @@ function installControlUiMockGateway(
     return (
       isRecord(view) &&
       view.raw === null &&
-      view.parsed === null &&
+      (view.parsed === null || (view.exists === false && !hasOwn(view, "parsed"))) &&
       (hasFileContents(file) ||
         (hasFileContents(configState) && !preferenceFixtures.sameValue(view, file)))
     );
@@ -900,7 +900,6 @@ function installControlUiMockGateway(
       persistMockConfig();
       return;
     }
-    // A status reply can name a different revision without supplying a replacement file.
     if (rawFileOnLoad && (!configHash(next) || !hasFileContents(next))) {
       return;
     }

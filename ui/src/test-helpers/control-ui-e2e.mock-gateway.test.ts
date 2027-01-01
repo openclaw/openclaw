@@ -611,13 +611,16 @@ it.for(["initial", "config.set", "config.apply"] as const)(
 it.for(["config.set", "config.apply"] as const)(
   "keeps the original file writable before the first %s through a limited read",
   async (method, { gatewayPage }) => {
-    const file = { hash: "current", raw: "{}", config: {} };
+    const file = { exists: true, valid: true, hash: "current", raw: "{}", config: {} };
     const script = createControlUiMockGatewayInitScript({
       methodResponses: { "config.get": file },
     });
     gatewayPage.execute(script);
     const { request, frames } = gatewayPage.connect();
     await flushMockTimers();
+    const missing = { ...file, exists: false, raw: null, hash: "missing" };
+    getGateway(gatewayPage.window).setMethodResponse("config.get", missing);
+    expect(await request("missing", "config.get", {})).toEqual(missing);
     const view = { raw: null, parsed: null, config: {}, hash: "older" };
     getGateway(gatewayPage.window).setMethodResponse("config.get", view);
     expect(await request("limited", "config.get", {})).toEqual(view);
