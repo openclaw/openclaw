@@ -776,8 +776,11 @@ function renderCliPreservedTurns(
           modelRow,
           params.userTurnTranscriptRecorder ? { entryId: currentUserEntryId } : undefined,
         );
-  const candidates =
-    freshOpening && !selected.length && params.forkRequesterUserEntryId
+  const replayed = new Set(selected.map((entry) => entry.id));
+  const includeAnsweredImages = freshOpening && replayFork;
+  const candidates = includeAnsweredImages
+    ? entries
+    : freshOpening && !selected.length && params.forkRequesterUserEntryId
       ? entries.filter((entry) => entry.type === "message" && isRequesterInput(entry))
       : selected;
   const isImageInput =
@@ -791,22 +794,56 @@ function renderCliPreservedTurns(
   if (!turns.length && !binding?.forkNextResume) {
     return undefined;
   }
-  const truncatedFork = replayFork && turns.length > MAX_CLI_SESSION_UNSEEN_TURNS;
-  const included = truncatedFork
-    ? limitCliForkReplayTurns(turns, params.forkRequesterUserEntryId, MAX_CLI_SESSION_UNSEEN_TURNS)
-    : limitCliResumeTurns(turns, MAX_CLI_SESSION_UNSEEN_TURNS);
+  const replayTurns = includeAnsweredImages
+    ? turns.filter(({ entry }) => replayed.has(entry.id) || isCurrentRequesterInput(entry))
+    : turns;
+  const truncatedFork = replayFork && replayTurns.length > MAX_CLI_SESSION_UNSEEN_TURNS;
+  const primary = truncatedFork
+    ? limitCliForkReplayTurns(
+        replayTurns,
+        params.forkRequesterUserEntryId,
+        MAX_CLI_SESSION_UNSEEN_TURNS,
+      )
+    : limitCliResumeTurns(replayTurns, MAX_CLI_SESSION_UNSEEN_TURNS);
+  const kept = includeAnsweredImages
+    ? new Set([
+        ...primary,
+        ...(primary.length < MAX_CLI_SESSION_UNSEEN_TURNS
+          ? limitCliForkReplayTurns(
+              turns.filter(
+                ({ entry }) => !replayed.has(entry.id) && !isCurrentRequesterInput(entry),
+              ),
+              undefined,
+              MAX_CLI_SESSION_UNSEEN_TURNS - primary.length,
+            )
+          : []),
+      ])
+    : undefined;
+  const included = kept ? turns.filter((turn) => kept.has(turn)) : primary;
   let imageNumber = 0;
   const requesterImageIndexes: number[] = [];
+  const replayImageIndexes: number[] = [];
   const historyImageIndexes: number[] = [];
-  const handoffEntries = new Map<SessionMessageEntry, string | undefined>();
+  const handoffEntries = new Map<
+    SessionMessageEntry,
+    { reference: string; keepHistoryText: boolean } | undefined
+  >();
   const messages = included.map(({ entry, message, images }, index) => {
     const reference = copiedOpening && images?.length ? `[Image message ${index + 1}]` : undefined;
-    handoffEntries.set(entry, reference);
+    const keepHistoryText =
+      reference !== undefined &&
+      includeAnsweredImages &&
+      !isCurrentRequesterInput(entry) &&
+      !replayed.has(entry.id);
+    handoffEntries.set(entry, reference ? { reference, keepHistoryText } : undefined);
     const imageIndexes = isCurrentRequesterInput(entry)
       ? requesterImageIndexes
-      : historyImageIndexes;
+      : replayed.has(entry.id)
+        ? replayImageIndexes
+        : historyImageIndexes;
     return {
       ...message,
+      content: keepHistoryText ? "" : message.content,
       reference,
       images: images?.length
         ? images.map(() => {
@@ -837,7 +874,7 @@ function renderCliPreservedTurns(
       : undefined,
     entries: handoffEntries,
     images: params.forkImageInput ? included.flatMap((turn) => turn.images ?? []) : undefined,
-    imageOrder: [...requesterImageIndexes, ...historyImageIndexes],
+    imageOrder: [...requesterImageIndexes, ...replayImageIndexes, ...historyImageIndexes],
     forkReplay:
       binding?.forkNextResume && binding.resumeCheckpointId
         ? {
@@ -853,7 +890,9 @@ function renderCliPreservedTurns(
           label,
           messages,
           (index) => freshOpening || (replayFork && isRequesterTextInput(included[index]!.entry)),
-          (index) => !freshOpening && !isCurrentRequesterInput(included[index]!.entry),
+          (index) =>
+            (!freshOpening || includeAnsweredImages) &&
+            !isCurrentRequesterInput(included[index]!.entry),
         )
       : undefined,
   };
@@ -1152,14 +1191,20 @@ export async function loadCliSessionPromptContext(
     };
   }
   const historyMessages = [];
+  let historyImageReferences: Map<number, string> | undefined;
   for (const selected of iterateSessionContextEntries(entries)) {
     const { entry } = selected;
+    let imageReference: string | undefined;
     if (entry.type === "message") {
       const timestamp = Date.parse(entry.timestamp);
       const reference = copiedOpening && handoff?.entries.get(entry);
       if (reference) {
-        historyMessages.push({ role: "user" as const, content: reference, timestamp });
-        continue;
+        if (reference.keepHistoryText) {
+          imageReference = reference.reference;
+        } else {
+          historyMessages.push({ role: "user" as const, content: reference.reference, timestamp });
+          continue;
+        }
       }
       entry.message.timestamp = timestamp;
     }
@@ -1175,6 +1220,12 @@ export async function loadCliSessionPromptContext(
           ? { ...message, content: IMAGE_ATTACHMENT_MARKER }
           : message,
       );
+      if (imageReference) {
+        (historyImageReferences ??= new Map<number, string>()).set(
+          historyMessages.length - 1,
+          imageReference,
+        );
+      }
     }
   }
   const durableContext = renderCliDurableContext(historyMessages);
@@ -1192,7 +1243,19 @@ export async function loadCliSessionPromptContext(
       ...resume,
     };
   }
-  const transcriptHistory = projectPersistedSenderContext(historyMessages).filter(
+  const projectedHistory = projectPersistedSenderContext(historyMessages);
+  for (const [index, reference] of historyImageReferences ?? []) {
+    const message = projectedHistory[index];
+    if (message?.role === "user") {
+      projectedHistory[index] = {
+        ...message,
+        content: [coerceHistoryText(message.content) || IMAGE_ATTACHMENT_MARKER, reference].join(
+          "\n",
+        ),
+      };
+    }
+  }
+  const transcriptHistory = projectedHistory.filter(
     (message) =>
       message.role === "user" || message.role === "assistant" || message.role === "toolResult",
   );

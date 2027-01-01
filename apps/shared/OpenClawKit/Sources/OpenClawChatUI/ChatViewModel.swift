@@ -27,6 +27,8 @@ public final class OpenClawChatViewModel {
     var resolvedFailureRunID: String?
     let inlineVideos = ChatInlineVideos()
     let forwardedSharingChanges = PassthroughSubject<String?, Never>()
+    @ObservationIgnored let sessionChanges = PassthroughSubject<String, Never>()
+    var settledSends: [String: String] = [:]
     final class PendingRewind {
         var inFlight = 0
         var historyRevision: String?
