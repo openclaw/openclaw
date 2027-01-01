@@ -192,6 +192,41 @@ it.each(["anchor", "later"])(
   },
 );
 
+it.each(["anchor", "later"])(
+  "sends an offline recording while another chat is open only if its own chat is still at %s",
+  async (leaf) => {
+    const runId = crypto.randomUUID();
+    const { prior, attachments } = await saveOfflineRecording({
+      runId,
+      sessionId: "original",
+      leaf: "anchor",
+    });
+    reloadChatDocumentStorage(attachments);
+    const history = idleChatHistory(prior.sessionKey);
+    const host = makeChatHost({
+      sessionKey: second,
+      currentSessionId: "another",
+      requestHandlers: {
+        "chat.history": {
+          ...history,
+          sessionInfo: { ...history.sessionInfo, sessionId: "original", activeLeafEntryId: leaf },
+        },
+        "chat.send": ack("ok"),
+      },
+    });
+    await subscribeAndResume(host);
+    const sent = requestCalls(host.request, "chat.send").map(([, params]) => params);
+    if (leaf === "later") {
+      expect(sent).toEqual([]);
+      expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
+        { savedRecording: "local", sendState: "failed" },
+      ]);
+    } else {
+      expect(sent).toMatchObject([{ idempotencyKey: runId, expectedLeafEntryId: "anchor" }]);
+    }
+  },
+);
+
 function recoverInFreshTab(host: ChatHost) {
   vi.stubGlobal("IDBKeyRange", IDBKeyRange);
   const admission = captureChatOutboxAdmission(host, host.sessionKey);
