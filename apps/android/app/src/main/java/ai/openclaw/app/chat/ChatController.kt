@@ -8149,6 +8149,7 @@ class ChatController internal constructor(
     }
   }
 
+  /** Each person has one reaction. The others are taken back only after the new one is saved. */
   fun setMessageReaction(
     messageId: String,
     emoji: String,
@@ -8169,7 +8170,10 @@ class ChatController internal constructor(
 
         fun isCurrent(): Boolean = isCurrentReactionTarget(target) && reactionState.isCurrent(write)
 
-        runCatchingCancellable {
+        suspend fun save(
+          emoji: String,
+          remove: Boolean,
+        ): List<ChatReactionSummary> {
           val params =
             SessionReactionsSetParams(
               sessionKey = target.selection.sessionKey,
@@ -8190,6 +8194,15 @@ class ChatController internal constructor(
           check(result.messageId == messageId) { "Reaction response belongs to another message" }
           val reactions = result.reactions.map { it.toChatReactionSummary() }
           publishGatewayState(lease, ::isCurrent) { reactionState.applyWrite(write, reactions) }
+          return reactions
+        }
+
+        runCatchingCancellable {
+          val saved = save(emoji, remove)
+          val viewerId = _reactionViewerId.value
+          if (!remove && viewerId != null) {
+            saved.filter { it.emoji != emoji && it.identities.any { person -> person.id == viewerId } }.forEach { save(it.emoji, remove = true) }
+          }
         }.onFailure { err ->
           publishGatewayState(lease, ::isCurrent) { updateErrorText(err.message) }
         }

@@ -183,7 +183,7 @@ The offline queue budget does not raise these limits. A file within the limit mu
 
 ### Reactions
 
-Tap a reaction chip to toggle yours, or long-press a message and choose **Add reaction**. Controls follow operator and session-sharing permissions. See [Reactions](/concepts/multi-user#reactions).
+Long-press a message → **React**. Another emoji replaces yours. Tap reactions to see who reacted or remove yours. [Operator and session-sharing permissions](/concepts/multi-user#reactions) apply.
 
 ### Agent browser in chat
 
