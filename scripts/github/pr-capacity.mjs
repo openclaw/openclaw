@@ -853,27 +853,49 @@ async function completeCapacityGates(snapshot, io, checksGithub) {
     snapshot.runs.push(...data.check_runs);
   }
   snapshot.requiredCheckJobs ??= new Map();
+  snapshot.requiredWorkflowAttempts ??= new Map();
   for (;;) {
-    const run = quotaReadiness(snapshot).requiredActionsRun;
+    const readiness = quotaReadiness(snapshot);
+    const run = readiness.requiredActionsRun;
+    const attempt = readiness.requiredActionsAttempt;
     if (
       !Number.isSafeInteger(run?.id) ||
       run.id <= 0 ||
-      !Number.isSafeInteger(run.run_attempt) ||
-      run.run_attempt <= 0
+      !Number.isSafeInteger(attempt) ||
+      attempt <= 0 ||
+      attempt > run.run_attempt
     ) {
       return;
     }
-    const key = `${run.id}:${run.run_attempt}`;
-    if (snapshot.requiredCheckJobs.has(key)) {
+    const key = `${run.id}:${attempt}`;
+    if (attempt < run.run_attempt && !snapshot.requiredWorkflowAttempts.has(key)) {
+      const { data } = await io.call(
+        checksGithub.rest.actions.getWorkflowRunAttempt,
+        { run_id: run.id, attempt_number: attempt },
+        "checks",
+      );
+      if (
+        !data ||
+        data.run_attempt !== attempt ||
+        ["id", "head_sha", "check_suite_id", "workflow_id", "run_number", "event"].some(
+          (field) => data[field] !== run[field],
+        )
+      ) {
+        throw new Error("Incomplete or unrelated workflow attempt evidence");
+      }
+      snapshot.requiredWorkflowAttempts.set(key, data);
+    } else if (snapshot.requiredCheckJobs.has(key)) {
       return;
     }
-    const jobs = await io.pages(
-      checksGithub.rest.actions.listJobsForWorkflowRunAttempt,
-      { run_id: run.id, attempt_number: run.run_attempt },
-      "jobs",
-      "checks",
-    );
-    snapshot.requiredCheckJobs.set(key, jobs);
+    if (!snapshot.requiredCheckJobs.has(key)) {
+      const jobs = await io.pages(
+        checksGithub.rest.actions.listJobsForWorkflowRunAttempt,
+        { run_id: run.id, attempt_number: attempt },
+        "jobs",
+        "checks",
+      );
+      snapshot.requiredCheckJobs.set(key, jobs);
+    }
   }
 }
 

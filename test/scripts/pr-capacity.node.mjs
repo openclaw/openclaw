@@ -335,12 +335,13 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
             total_count: jobs.length + 1,
           });
         },
-        getWorkflowRunAttempt: async ({ run_id }) =>
-          data(
-            [...state.values()]
+        getWorkflowRunAttempt: async ({ run_id, attempt_number }) =>
+          data({
+            ...[...state.values()]
               .flatMap((item) => item.workflowRuns)
               .find((item) => item.id === run_id),
-          ),
+            run_attempt: attempt_number,
+          }),
         listWorkflowRunsForRepo: async ({ head_sha }) => {
           const runs = [...state.values()]
             .flatMap((item) => item.workflowRuns)
@@ -5121,8 +5122,76 @@ describe("protected contributor capacity", () => {
           }
         }
         invalidConclusionAt = 0;
+        const readAttempt = h.github.rest.actions.getWorkflowRunAttempt;
+        let invalidAttempt = 0;
+        let workflowFault;
+        const workflowAttempts = [];
+        h.github.rest.actions.getWorkflowRunAttempt = async (params) => {
+          const response = await readAttempt(params);
+          if (params.run_id !== run.id) {
+            return response;
+          }
+          workflowAttempts.push(params.attempt_number);
+          if (params.attempt_number !== invalidAttempt) {
+            return response;
+          }
+          if (workflowFault === "unavailable") {
+            throw new Error("Attempt outcome unavailable");
+          }
+          if (workflowFault === "missing") {
+            return { data: null };
+          }
+          const historical = response.data;
+          if (workflowFault === "status") {
+            historical.status = "in_progress";
+          } else if (workflowFault.startsWith("wrong-")) {
+            const field = workflowFault.slice("wrong-".length);
+            historical[field] = typeof historical[field] === "number" ? 999999 : "unrelated";
+          } else {
+            historical.conclusion =
+              workflowFault === "absent"
+                ? undefined
+                : workflowFault === "null"
+                  ? null
+                  : workflowFault;
+          }
+          return response;
+        };
+        for (const attempt of [2, 1]) {
+          invalidAttempt = attempt;
+          for (const fault of [
+            "unavailable",
+            "missing",
+            "status",
+            "absent",
+            "null",
+            "",
+            "action_required",
+            "pending",
+            "unrecognized",
+            "wrong-id",
+            "wrong-run_attempt",
+            "wrong-head_sha",
+            "wrong-check_suite_id",
+            "wrong-workflow_id",
+            "wrong-run_number",
+            "wrong-event",
+          ]) {
+            workflowFault = fault;
+            assert.equal(
+              (await h.read()).status,
+              "reconcile",
+              `workflow attempt ${attempt}: ${fault}`,
+            );
+            await h.run();
+            assert.deepEqual(closed(h), []);
+            assert.ok(!h.writes.some((write) => write.body?.includes(" admitted -->")));
+          }
+        }
+        invalidAttempt = 0;
         assert.equal((await h.read()).status, "admit");
         assert.ok(attempts.includes(2) && attempts.includes(1));
+        assert.ok(workflowAttempts.includes(2) && workflowAttempts.includes(1));
         replaced = true;
         assert.equal((await h.read()).status, "reconcile");
         check.id = 1900;

@@ -548,20 +548,28 @@ function verifiedActionsAttempt(check, run, jobs) {
 }
 
 function requiredActionsAttempt(snapshot, check, selectedRun) {
-  const run = { ...selectedRun };
+  let run = selectedRun;
   const unknown = () => ({
     state: "unknown",
     reason: `unverified-required-check-attempt:${check.name}`,
   });
-  let jobs = snapshot.requiredCheckJobs?.get(`${run.id}:${run.run_attempt}`);
-  while (
-    Array.isArray(jobs) &&
-    !jobs.some((job) => job.name === check.name) &&
-    run.status === "completed" &&
-    TERMINAL_ACTIONS_CONCLUSIONS.has(run.conclusion) &&
-    run.run_attempt > 1
-  ) {
+  const request = (attempt) => ({
+    ...unknown(),
+    requiredActionsRun: selectedRun,
+    requiredActionsAttempt: attempt,
+  });
+  for (;;) {
+    const jobs = snapshot.requiredCheckJobs?.get(`${run.id}:${run.run_attempt}`);
+    if (!Array.isArray(jobs)) {
+      return request(run.run_attempt);
+    }
+    if (jobs.some((job) => job.name === check.name)) {
+      return verifiedActionsAttempt(check, run, jobs) ? null : unknown();
+    }
     if (
+      run.status !== "completed" ||
+      !TERMINAL_ACTIONS_CONCLUSIONS.has(run.conclusion) ||
+      run.run_attempt <= 1 ||
       !jobs.every(
         (job) =>
           typeof job.name === "string" &&
@@ -575,12 +583,15 @@ function requiredActionsAttempt(snapshot, check, selectedRun) {
     ) {
       return unknown();
     }
-    run.run_attempt -= 1;
-    jobs = snapshot.requiredCheckJobs?.get(`${run.id}:${run.run_attempt}`);
+    const attempt = run.run_attempt - 1;
+    run = snapshot.requiredWorkflowAttempts?.get(`${run.id}:${attempt}`);
+    if (!run) {
+      return request(attempt);
+    }
+    if (run.status !== "completed" || !TERMINAL_ACTIONS_CONCLUSIONS.has(run.conclusion)) {
+      return unknown();
+    }
   }
-  return verifiedActionsAttempt(check, run, jobs)
-    ? null
-    : { ...unknown(), requiredActionsRun: run };
 }
 
 function currentActionsRun(snapshot, check, gate, useMerge, baseChangedAt) {
