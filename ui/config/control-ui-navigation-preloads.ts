@@ -7,6 +7,8 @@ const chatMenus = {
   "model-picker": ["pages/chat/components/chat-model-picker-panel.tsx"],
 };
 
+const chatLive = ["pages/chat/chat-live-events.runtime.ts", "components/markdown-live.ts"];
+
 const composerMenus = [
   "pages/chat/components/chat-composer-slash-menu.tsx",
   "pages/chat/components/chat-composer-skill-menu.tsx",
@@ -20,7 +22,7 @@ const entries = {
     "pages/new-session/new-session-page-entry.ts",
     "pages/new-session/creation-composer-render.tsx",
   ],
-  "new-session-next": composerMenus,
+  "new-session-next": [...chatLive, ...composerMenus],
   templates: ["pages/templates/page.tsx"],
   "templates-next": ["pages/templates/page.tsx"],
   dashboards: ["pages/dashboards/dashboards-page.tsx", "components/board/board-document.tsx"],
@@ -37,6 +39,7 @@ const entries = {
   palette: ["components/command-palette.tsx"],
   ...chatMenus,
   "chat-next": [
+    ...chatLive,
     ...Object.values(chatMenus).flat(),
     ...composerMenus,
     "pages/chat/components/chat-composer-queue.tsx",
