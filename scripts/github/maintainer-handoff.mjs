@@ -539,13 +539,12 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
         currentActionsSuite(snapshot, candidate, gate, useMerge, baseChangedAt)) ||
       (time(candidate.started_at) >= Math.max(baseChangedAt, time(snapshot.pr.created_at)) &&
         associated(candidate));
-    const check = checks
-      .filter(
-        (candidate) =>
-          (requirement.integration_id == null ||
-            candidate.app?.id === requirement.integration_id) &&
-          (attributed(candidate) || associated(candidate) || !candidate.pull_requests?.length),
-      )
+    const candidates = checks.filter(
+      (candidate) =>
+        (requirement.integration_id == null || candidate.app?.id === requirement.integration_id) &&
+        (attributed(candidate) || associated(candidate) || !candidate.pull_requests?.length),
+    );
+    const check = candidates
       .filter((candidate) =>
         currentActionsSuite(snapshot, candidate, gate, useMerge, baseChangedAt),
       )
@@ -581,7 +580,7 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
         return pending(`required-status-not-passing:${requirement.context}`);
       }
     }
-    if (!check && !(useMerge && status)) {
+    if (!check && (candidates.length > 0 || !(useMerge && status))) {
       return unknown(`missing-required-check:${requirement.context}`);
     }
     if (!check) {

@@ -1847,8 +1847,9 @@ describe("protected contributor capacity", () => {
     assert.ok(result.reason.includes("Incomplete or unrelated CI gate evidence"));
   });
 
-  for (const merge of [false, true]) {
-    it(`does not credit an older Actions suite on ${merge ? "merge" : "head"}`, async () => {
+  for (const source of ["head", "merge", "merge with status"]) {
+    it(`does not credit an older Actions suite on ${source}`, async () => {
+      const merge = source !== "head";
       const h = harness(inventory(21, 1));
       const s = h.state.get(1);
       h.github.request = async () => ({
@@ -1865,6 +1866,16 @@ describe("protected contributor capacity", () => {
       const check = workflowCheck(s, { merge });
       const run = s.workflowRuns.at(-1);
       const checks = merge ? s.mergeResults.runs : s.runs;
+      if (source === "merge with status") {
+        s.mergeResults.statuses.push({
+          id: 900,
+          context: "extra",
+          state: "success",
+          creator: { id: 41898282 },
+          created_at: "2026-12-20T00:00:00Z",
+        });
+        assert.equal((await h.read()).status, "admit");
+      }
       checks.push(check);
       assert.equal((await h.read()).status, "admit");
       s.workflowRuns.push({
@@ -1905,6 +1916,10 @@ describe("protected contributor capacity", () => {
       }
       newer.pull_requests = association;
       check.check_suite.id = 901;
+      assert.equal((await h.read()).status, "admit");
+      check.conclusion = "failure";
+      assert.equal((await h.read()).status, "restrict");
+      check.conclusion = "success";
       assert.equal((await h.read()).status, "admit");
     });
   }
