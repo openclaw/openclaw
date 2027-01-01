@@ -109,7 +109,6 @@ it("reuses provider policy artifacts after a model config hot reload", async () 
     .spyOn(policy, "resolveDirectBundledProviderPolicySurface")
     .mockImplementation((id) => {
       const client = getPluginRuntimeGatewayRequestScope()?.client;
-      // Watcher validation owns fresh caches; measure only this authenticated requester.
       const measured =
         requesterProfileId !== undefined &&
         client?.authenticatedUserProfile?.profileId === requesterProfileId;
@@ -123,7 +122,6 @@ it("reuses provider policy artifacts after a model config hot reload", async () 
     });
   let authProfileId: string;
   let requestIndex = 0;
-  // Equivalent spellings exercise each RPC instead of its one-second response cache.
   const nextRequest = () => {
     const mask = requestIndex++;
     const provider = "openai"

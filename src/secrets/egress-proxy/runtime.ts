@@ -17,9 +17,7 @@ function removeProxyDirBestEffort(proxyDir: string): void {
   try {
     fs.rmSync(proxyDir, { recursive: true, force: true });
     fs.rmdirSync(path.dirname(proxyDir));
-  } catch {
-    // The Gateway-owned CA is already unusable after token and socket teardown.
-  }
+  } catch {}
 }
 
 function removeStaleProxyDirs(parentDir: string): void {
@@ -30,7 +28,6 @@ function removeStaleProxyDirs(parentDir: string): void {
   }
 }
 
-/** Starts the process-local proxy and registers it as the current Gateway owner. */
 export async function startGatewaySecretEgressProxy(params: {
   allowedHosts?: readonly string[];
   bypassHosts?: readonly string[];

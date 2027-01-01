@@ -12,6 +12,7 @@ import {
   type MintedWorkerCredential,
   type WorkerCredentialBinding,
 } from "./credential.js";
+import { usesGatewayWorkerBundle } from "./device-provider-identity.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
 import type { WorkerLiveEventReceiver } from "./live-events.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
@@ -138,8 +139,6 @@ export function createWorkerCredentialBroker(options: WorkerCredentialBrokerOpti
     assertCurrent?: () => void,
   ) => {
     const material = credentialMaterial();
-    // Receipt, owner epoch, and credential hash commit together. A failed write leaves the
-    // durable lease retryable without ever admitting a partial identity.
     const ready = await move(
       record,
       "ready",
@@ -250,15 +249,17 @@ export function createWorkerCredentialBroker(options: WorkerCredentialBrokerOpti
       if (current.state !== "ready" && current.state !== "idle") {
         throw serviceError("invalid_state", `Cannot attach worker in state: ${current.state}`);
       }
-      let currentBuild: ExpectedWorkerBuild;
-      try {
-        currentBuild = await options.prepareInstallation("bundle");
-      } catch {
-        throw serviceError("invalid_state", "Current worker build identity is unavailable");
-      }
-      assertCurrent();
-      if (!current.bootstrapReceipt || !sameWorkerBuild(current.bootstrapReceipt, currentBuild)) {
-        throw new StaleWorkerBuildError();
+      if (usesGatewayWorkerBundle(current)) {
+        let currentBuild: ExpectedWorkerBuild;
+        try {
+          currentBuild = await options.prepareInstallation("bundle");
+        } catch {
+          throw serviceError("invalid_state", "Current worker build identity is unavailable");
+        }
+        assertCurrent();
+        if (!current.bootstrapReceipt || !sameWorkerBuild(current.bootstrapReceipt, currentBuild)) {
+          throw new StaleWorkerBuildError();
+        }
       }
       const material = credentialMaterial();
       try {
@@ -286,7 +287,6 @@ export function createWorkerCredentialBroker(options: WorkerCredentialBrokerOpti
         }
         throw error;
       }
-      // Commit transfers custody: caller closure cannot undo attachment or skip exact cleanup.
       pendingCredentials.delete(request.environmentId);
       await tunnels?.stop(request.environmentId, current.ownerEpoch);
       return stageCredential(

@@ -54,41 +54,38 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-it.each([{ operation: "restart", control: restartScheduledTask }])(
-  "refuses shortened argv from an unquoted redirect expansion during $operation",
-  async ({ control }) => {
-    await withWindowsEnv("openclaw-win-redirect-", async ({ env }) => {
-      const commandLine =
-        '"C:\\Program Files\\nodejs\\node.exe" "C:\\OpenClaw\\gateway.js" gateway --port 18789';
-      const scriptPath = resolveTaskScriptPath(env);
-      await fs.mkdir(path.dirname(scriptPath), { recursive: true });
-      await fs.writeFile(
-        scriptPath,
-        [
-          "@echo off",
-          'set "OPENCLAW_TEST_LOG_PATH=C:\\Logs\\gateway output.log"',
-          `${commandLine} < NUL >> %OPENCLAW_TEST_LOG_PATH% 2>&1`,
-        ].join("\r\n"),
-      );
-      vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-      inspectPortUsageMock.mockResolvedValue({
-        port: 18789,
-        status: "busy",
-        listeners: [{ pid: 6262, command: "node.exe", commandLine, address: "127.0.0.1:18789" }],
-        hints: [],
-      });
-
-      const failure = await control({ env, stdout: new PassThrough() }).catch(
-        (err: unknown) => err,
-      );
-
-      expect(timeState.now).toBe(5_000);
-      expect(inspectPortUsageMock).toHaveBeenCalledWith(18789, { probeHosts: ["127.0.0.1"] });
-      expect(spawnSync.mock.calls.filter(([exe]) => /taskkill\.exe$/i.test(exe))).toEqual([]);
-      expect(killProcessTreeMock).not.toHaveBeenCalled();
-      expect(String(failure)).toContain("remaining listener ownership could not be verified");
-      expect(String(failure)).toContain("quote the entire redirection target");
-      expect(schtasksCalls.some((args) => args[0] === "/Run")).toBe(false);
+it("refuses shortened argv from an unquoted redirect expansion during restart", async () => {
+  await withWindowsEnv("openclaw-win-redirect-", async ({ env }) => {
+    const commandLine =
+      '"C:\\Program Files\\nodejs\\node.exe" "C:\\OpenClaw\\gateway.js" gateway --port 18789';
+    const scriptPath = resolveTaskScriptPath(env);
+    await fs.mkdir(path.dirname(scriptPath), { recursive: true });
+    await fs.writeFile(
+      scriptPath,
+      [
+        "@echo off",
+        'set "OPENCLAW_TEST_LOG_PATH=C:\\Logs\\gateway output.log"',
+        `${commandLine} < NUL >> %OPENCLAW_TEST_LOG_PATH% 2>&1`,
+      ].join("\r\n"),
+    );
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    inspectPortUsageMock.mockResolvedValue({
+      port: 18789,
+      status: "busy",
+      listeners: [{ pid: 6262, command: "node.exe", commandLine, address: "127.0.0.1:18789" }],
+      hints: [],
     });
-  },
-);
+
+    const failure = await restartScheduledTask({ env, stdout: new PassThrough() }).catch(
+      (err: unknown) => err,
+    );
+
+    expect(timeState.now).toBe(5_000);
+    expect(inspectPortUsageMock).toHaveBeenCalledWith(18789, { probeHosts: ["127.0.0.1"] });
+    expect(spawnSync.mock.calls.filter(([exe]) => /taskkill\.exe$/i.test(exe))).toEqual([]);
+    expect(killProcessTreeMock).not.toHaveBeenCalled();
+    expect(String(failure)).toContain("remaining listener ownership could not be verified");
+    expect(String(failure)).toContain("quote the entire redirection target");
+    expect(schtasksCalls.some((args) => args[0] === "/Run")).toBe(false);
+  });
+});

@@ -27,8 +27,6 @@ import { createUpdateRun, finishUpdateRun, getUpdateRun } from "./update-run-led
 import type { UpdateRunRecord } from "./update-run-record.js";
 import type { UpdateRunResult } from "./update-run-result.js";
 
-// Frozen v2026.9.4 reader contract; do not replace with the current recovery schema.
-// https://github.com/openclaw/openclaw/blob/3a9d69db306cd7f081e06254cb89c4bcc14a7107/src/infra/update-recovery.ts
 const releasedRecoverySchema = z.discriminatedUnion("serviceRestartSafe", [
   z.strictObject({
     serviceRestartSafe: z.literal(true),

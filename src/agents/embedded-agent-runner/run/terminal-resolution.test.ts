@@ -76,6 +76,43 @@ describe("terminal resolution", () => {
     resetGeneratedMediaTaskActivityForTests();
   });
 
+  it.each([false, true])(
+    "keeps provider failure precedence without replaying tools (prompt limit: %s)",
+    async (promptLimit) => {
+      const resolved = await resolveTerminal({
+        assistant: emptyAssistant({
+          stopReason: "error",
+          errorMessage: "Our servers are currently overloaded. Please try again later.",
+          errorCode: "server_is_overloaded",
+          errorType: "service_unavailable_error",
+        }),
+        attemptOverrides: {
+          ...(promptLimit && {
+            terminal: {
+              kind: "failed",
+              source: "prompt",
+              error: Object.assign(new Error("Too Many Requests"), { status: 429 }),
+            },
+          }),
+          replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+        },
+      });
+      expectComplete(resolved);
+      expect(resolved.result.meta.error).toMatchObject({
+        kind: "incomplete_turn",
+        reason: promptLimit ? "rate_limit" : "overloaded",
+        fallbackSafe: false,
+      });
+      expect(
+        classifyEmbeddedAgentRunResultForModelFallback({
+          provider: "openai",
+          model: "test",
+          result: resolved.result,
+        }),
+      ).toBeNull();
+    },
+  );
+
   it.each(["", "NO_REPLY", "I explained the read failure."])(
     "keeps skill refresh recovery without overriding an authored answer (%j)",
     async (text) => {
@@ -437,6 +474,38 @@ describe("terminal resolution", () => {
     expect(resolved.result.meta.terminalReply).toEqual({ disposition: "silent" });
   });
 
+  it.each([
+    ["recorded", true],
+    ["rejected", false],
+  ] as const)(
+    "treats a %s structured_output as the required result=%s",
+    async (_label, recorded) => {
+      const input = makeTerminalInput({
+        assistant: emptyAssistant(),
+        attemptOverrides: {
+          toolMetas: [
+            {
+              toolName: "structured_output",
+              isError: false,
+              replaySafe: false,
+              ...(recorded ? { terminate: true } : {}),
+            },
+          ],
+          itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+        },
+        runParams: { terminalReplyExpectation: "result-required" },
+      });
+
+      const resolved = await resolveEmbeddedRunTerminal(input);
+
+      expectComplete(resolved);
+      expect(resolved.result.meta.error?.kind).toBe(recorded ? undefined : "incomplete_turn");
+      if (recorded) {
+        expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("completes an empty post-tool turn after committed media delivery", async () => {
     const input = makeTerminalInput({
       assistant: emptyAssistant(),
@@ -503,6 +572,11 @@ describe("terminal resolution", () => {
         expect(resolved.result.meta.executionTrace?.attempts ?? []).not.toContainEqual(
           expect.objectContaining({ result: "success" }),
         );
+        if (output === "empty") {
+          expect(resolved.result.payloads).toMatchObject([
+            { text: "OpenClaw couldn’t finish this reply.", isError: true },
+          ]);
+        }
         if (cleanupFailed) {
           expect(resolved.result.payloads ?? []).toEqual(payloads ?? []);
           expect(resolved.result.messagingToolSentTexts).toEqual(attempt.messagingToolSentTexts);
@@ -1034,7 +1108,6 @@ describe("terminal resolution", () => {
           stopReason,
           content: [{ type: "thinking", thinking: "Partial reasoning.", thinkingSignature }],
         });
-        // Both replay owners omit a token-limited reasoning-only turn from the next request.
         const replay = stopReason === "stop" ? [user, assistant] : [user];
         expect(normalizeAssistantReplayContent([user, assistant])).toEqual(replay);
         expect(transformTransportMessages([user, assistant], model)).toEqual(replay);

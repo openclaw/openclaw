@@ -103,8 +103,6 @@ export async function publishMantisRunOutput(params: {
   signal?: AbortSignal;
   staging: MantisRunStaging;
 }): Promise<void> {
-  // Concurrent writers to one output directory are intentionally unsupported.
-  // The run id isolates rollback state; callers use distinct output directories.
   params.signal?.throwIfAborted();
   const backupRelative = `.mantis-previous-${params.runId}`;
   const backedUp: string[] = [];
@@ -130,8 +128,6 @@ export async function publishMantisRunOutput(params: {
       });
       backedUp.push("error.txt");
     }
-    // No awaited work separates this last abort check from committing the set.
-    // Before this boundary, both stable evidence and any stale error roll back.
     params.signal?.throwIfAborted();
   } catch (error) {
     const rollback = await rollbackMantisStableOutput({
@@ -154,8 +150,6 @@ export async function publishMantisRunOutput(params: {
     throw error;
   }
 
-  // The stable set is committed. Hidden cleanup failures retain only redundant
-  // old/staging data and must not misreport the coherent new run as failed.
   for (const transient of [params.staging.relative, backupRelative]) {
     try {
       await removeMantisOutputTree(params.outputRoot, transient);

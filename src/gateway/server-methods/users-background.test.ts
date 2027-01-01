@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { normalizeUserBackgroundImage } from "../../state/user-background-image.js";
 import { getUserBackground } from "../../state/user-background.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { chatRpc } from "./chat-rpc-fixture.test-support.js";
 import { holdPushStorage as holdAsyncBoundary } from "./push.test-support.js";
 import { createSessionMutationTestClient } from "./sessions-mutations.owner.test-support.js";
@@ -16,7 +16,8 @@ vi.mock("../../state/user-background-image.js", async (importOriginal) => ({
 }));
 const normalized = { image: Buffer.from([255, 216, 255, 217]), width: 1, height: 1 };
 const empty = { expectedAssetId: null, expectedPreference: null };
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = createTempDirTracker();
+let releaseProfileCatalog: (() => void) | undefined;
 let client: GatewayClient;
 let context: GatewayRequestContext;
 let connected: boolean;
@@ -24,7 +25,7 @@ let broadcast: ReturnType<typeof vi.fn>;
 beforeEach(async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("background-rpc-"));
   const profile = ensureProfileForEmail("reader@example.test");
-  const releaseProfileCatalog = (await prepareUserProfileCatalog()).release;
+  releaseProfileCatalog = (await prepareUserProfileCatalog()).release;
   client = createSessionMutationTestClient(profile.id);
   delete client.authenticatedUserId;
   client.connId = "background-client";
@@ -38,11 +39,16 @@ beforeEach(async () => {
     broadcastToConnIds: broadcast,
   } as unknown as GatewayRequestContext;
   vi.mocked(normalizeUserBackgroundImage).mockReset().mockResolvedValue(normalized);
-  return () => {
-    releaseProfileCatalog();
-    closeOpenClawStateDatabaseForTest();
+});
+afterEach(async () => {
+  try {
+    releaseProfileCatalog?.();
+    await closeStateDatabaseForTest();
+    tempDirs.cleanup();
+  } finally {
+    releaseProfileCatalog = undefined;
     vi.unstubAllEnvs();
-  };
+  }
 });
 const rpc = (operation: string, params: Record<string, unknown> = {}) =>
   chatRpc(context, client, `users.background.${operation}`, params);

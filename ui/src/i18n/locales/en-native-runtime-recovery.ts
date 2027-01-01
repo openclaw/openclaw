@@ -15,11 +15,11 @@ const catalog = {
         "OpenClaw saved the session update but couldn’t refresh this session. Reload to see the saved model and permissions.\n{error}",
       reasons: {
         "sandbox-required": "{runtime} can’t run because this session requires a sandbox.",
-        sandbox: "{runtime} uses native tools that can’t run inside the OpenClaw sandbox.",
-        "workspace-only":
-          "{runtime} can’t enforce this session’s OpenClaw workspace-only restriction.",
-        "permission-mode": "{runtime} can’t enforce this session’s current execution permissions.",
-        "tool-policy": "{runtime} can’t enforce this session’s OpenClaw native tool restrictions.",
+        sandbox: "{runtime} runs on the computer running OpenClaw, outside this session’s sandbox.",
+        "workspace-only": "{runtime} can’t limit its own file access to this session’s workspace.",
+        "permission-mode": "{runtime} can’t enforce this session’s current permissions.",
+        "tool-policy":
+          "{runtime} can’t enforce this session’s restrictions on the tools it runs itself.",
         "remote-execution":
           "This session is configured to run commands on a remote device. {runtime} runs only on the computer running the Gateway.",
       },

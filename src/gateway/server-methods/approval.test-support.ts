@@ -188,7 +188,6 @@ export function createApprovalInvocation(params: ApprovalInvocationParams) {
   };
 }
 
-/** Direct helper fixtures use native SDK custody; transport proofs bind their real request owner. */
 export async function handleApprovalResolve<
   TPayload extends ExecApprovalRequestPayload | PluginApprovalRequestPayload,
 >(params: Omit<Parameters<typeof handleOwnedApprovalResolve<TPayload>>[0], "authority">) {

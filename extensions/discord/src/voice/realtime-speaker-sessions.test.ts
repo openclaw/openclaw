@@ -508,7 +508,6 @@ defineDiscordVoiceTests(
         const failed = createRealtimeSessionMock();
         failed.connect.mockRejectedValueOnce(new Error("provider unavailable"));
         createRealtimeVoiceBridgeSessionMock.mockReturnValueOnce(failed);
-        // The guest's turn retires the idle owner, so no other connection can say the notice.
         beginSpeakerTurn(entry, { senderIsOwner: false }).close();
         await vi.waitFor(() => expect(failed.close).toHaveBeenCalled());
         expect(owner.session.close).toHaveBeenCalled();
@@ -521,7 +520,6 @@ defineDiscordVoiceTests(
         await vi.waitFor(() => expect(heardNotice(notice.session)).toBe(true));
         expect(manager.status()).toHaveLength(1);
 
-        // Once the guest speaks on the notice connection, its own failure is announced as well.
         beginSpeakerTurn(entry, { senderIsOwner: false }).close();
         notice.bridgeParams.onClose?.("error");
         await vi.waitFor(() => expect(lastRealtimeBridge().session).not.toBe(notice.session));
@@ -575,7 +573,6 @@ defineDiscordVoiceTests(
         );
         clock.mockReturnValue(now + 60_001);
         for (let index = 0; index < 8; index += 1) {
-          // WebRTC transport silence keeps arriving after the speaker stops.
           realtimeBridgeAt(index).bridgeParams.onEvent?.({
             direction: "server",
             type: "output_audio.rtp",

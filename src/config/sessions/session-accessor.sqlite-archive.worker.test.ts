@@ -17,10 +17,12 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { trajectoryLogPath } from "../../trajectory/runtime-log.js";
 import {
   appendSqliteTrajectoryRuntimeEvents,
   createTrajectoryEvent,
 } from "../../trajectory/runtime-store.test-support.js";
+import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import { measureSessionPhysicalDiskUsage } from "./disk-budget.js";
 import {
   applySessionEntryLifecycleMutation,
@@ -41,6 +43,7 @@ import {
   waitForSessionTranscriptIndexReconcilesInStateDir,
   waitForSessionTranscriptProjection,
 } from "./session-transcript-reconcile.js";
+import { normalizeStoreSessionKey } from "./store-entry.js";
 import { prepareTranscriptPayload } from "./transcript-payload.js";
 
 type TestEvent = { id: string; [key: string]: unknown };
@@ -65,7 +68,6 @@ describe("SQLite transcript archive worker", () => {
     storePath = path.join(tempDir, "agents", "main", "sessions", "sessions.json");
   });
   afterEach(async () => {
-    // Workers must release native handles before Windows can remove the fixture.
     await waitForSessionTranscriptIndexReconcilesInStateDir(tempDir);
     await closeOpenClawAgentDatabasesAsync(tempDir);
     closeOpenClawAgentDatabasesForTest(tempDir);
@@ -74,7 +76,7 @@ describe("SQLite transcript archive worker", () => {
 
   const scope = (sessionId: string) => ({
     sessionId,
-    sessionKey: `agent:main:${sessionId}`,
+    sessionKey: normalizeStoreSessionKey(`agent:main:${sessionId}`),
     storePath,
   });
   const entry = async (target: ReturnType<typeof scope>, updatedAt = Date.now()) =>
@@ -260,7 +262,13 @@ describe("SQLite transcript archive worker", () => {
       fs.realpathSync.native(path.join(tempDir, "backup", "sessions")),
     );
     expectArchive(archivePath, transcript);
-    const bytes = fs.statSync(archivePath).size;
+    const log = trajectoryLogPath(
+      resolveSqliteTargetFromSessionStorePath(storePath).path,
+      "retained",
+    );
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    fs.writeFileSync(log, "retained trajectory");
+    const bytes = fs.statSync(archivePath).size + fs.statSync(log).size;
     for (const selector of [storePath, resolveSqliteTargetFromSessionStorePath(storePath).path]) {
       const usage = await measureSessionPhysicalDiskUsage(selector);
       const databaseBytes = fs.statSync(
@@ -269,6 +277,27 @@ describe("SQLite transcript archive worker", () => {
       expect(usage.totalBytes).toBe(databaseBytes + usage.databaseWalBytes + bytes);
     }
   });
+
+  it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+    "keeps the session until its trajectory directory allows deletion",
+    async () => {
+      const target = await seed("blocked-log");
+      const file = trajectoryLogPath(database().path, target.sessionId);
+      const directory = path.dirname(file);
+      fs.mkdirSync(directory, { recursive: true });
+      fs.writeFileSync(file, "retained trajectory");
+      fs.chmodSync(directory, 0o500);
+      try {
+        await expect(deletion(target.sessionKey)).rejects.toThrow(/EACCES|permission denied/i);
+        expect(loadSessionEntry(target)?.sessionId).toBe(target.sessionId);
+        expect(fs.readFileSync(file, "utf8")).toBe("retained trajectory");
+      } finally {
+        fs.chmodSync(directory, 0o700);
+      }
+      await expect(deletion(target.sessionKey)).resolves.toMatchObject({ deleted: true });
+      expect(fs.existsSync(file)).toBe(false);
+    },
+  );
 
   it("retains distinct transcript generations after a physical session id is restored", async () => {
     const sessionId = "restored-archive-session";
@@ -295,39 +324,76 @@ describe("SQLite transcript archive worker", () => {
     expect(rows(archives.where("session_id", "=", sessionId))).toHaveLength(2);
   });
 
-  it("bounds oversized archive names and retries their pending export after deletion commits", async () => {
-    const sessionId = `retry-committed-${"x".repeat(300)}`;
+  it.each([
+    { kind: "oversized", sessionId: `retry-committed-${"x".repeat(300)}` },
+    { kind: "colon", sessionId: "cron:fixture" },
+    ...(process.platform === "win32" ? [{ kind: "drive-relative", sessionId: "fixture" }] : []),
+  ])("publishes and retries $kind session archives", async ({ kind, sessionId: id }) => {
+    const sessionId = kind === "drive-relative" ? path.parse(tempDir).root.slice(0, 2) + id : id;
     const target = await seed(sessionId, [event(sessionId, "retry pending export")]);
     const first = await deletion(target.sessionKey);
     expect(first.deleted).toBe(true);
     expect(loadSessionEntry(target)).toBeUndefined();
     const archivePath = first.archivedTranscripts[0]?.archivedPath;
     assert.ok(archivePath, "expected published archive");
-    expect(Buffer.byteLength(path.basename(archivePath), "utf8")).toBeLessThan(256);
-    expect(path.basename(archivePath)).toMatch(/^session-[a-f0-9]{64}\.jsonl\.deleted\./);
+    const archiveName = path.basename(archivePath);
+    expect(Buffer.byteLength(archiveName, "utf8")).toBeLessThan(256);
+    expect(archiveName.startsWith(`session-${sha256(sessionId)}.jsonl.deleted.`)).toBe(true);
     expectArchive(archivePath, event(sessionId, "retry pending export"));
-    const { db, archives, rows } = databaseQueries();
-    expect(rows(archives.where("archive_name", "=", path.basename(archivePath)))).toMatchObject([
+    const { query, archives, rows } = databaseQueries();
+    expect(rows(archives.where("archive_name", "=", archiveName))).toMatchObject([
       { session_id: sessionId, session_key: target.sessionKey },
     ]);
     await expect(listUsageCountedTranscriptStats("main", { storePath })).resolves.toEqual([
       expect.objectContaining({ sessionId }),
     ]);
-    fs.rmSync(archivePath);
-    const suffix = path.basename(archivePath).slice(path.basename(archivePath).indexOf("."));
-    db.db
-      .prepare(
-        "UPDATE session_transcript_archives SET archive_name = ?, published_at = NULL WHERE session_id = ?",
-      )
-      .run(`${sessionId}${suffix}`, sessionId);
+    // Released Windows writers resolved a same-drive ID to an ordinary basename.
+    // Both that file and a POSIX literal could be linked just before a crash.
+    const previousName = id + archiveName.slice(archiveName.indexOf("."));
+    const previousPath = path.join(path.dirname(archivePath), previousName);
+    const interrupted =
+      kind === "drive-relative" || (kind === "colon" && process.platform !== "win32");
+    const originalInode = fs.statSync(archivePath, { bigint: true }).ino;
+    if (interrupted) {
+      fs.renameSync(archivePath, previousPath);
+    } else {
+      fs.rmSync(archivePath);
+    }
+    rows(
+      query
+        .updateTable("session_transcript_archives")
+        .set({ archive_name: previousName, published_at: null })
+        .where("session_id", "=", sessionId),
+    );
+    if (interrupted) {
+      const archived = fs.readFileSync(previousPath);
+      fs.writeFileSync(previousPath, "collision");
+      await expect(deletion(target.sessionKey)).rejects.toThrow("remain pending in SQLite");
+      expect(rows(archives.where("session_id", "=", sessionId))).toMatchObject([
+        {
+          archive_name: previousName,
+          published_at: null,
+          last_publish_error: expect.stringContaining("collision"),
+        },
+      ]);
+      expect(fs.readFileSync(previousPath, "utf8")).toBe("collision");
+      expect(fs.existsSync(archivePath)).toBe(false);
+      fs.writeFileSync(previousPath, archived);
+    }
     await expect(deletion(target.sessionKey)).resolves.toMatchObject({
       archivedTranscripts: [],
       deleted: false,
     });
     const [persisted] = rows(archives.where("session_id", "=", sessionId));
     assert.ok(typeof persisted?.archive_name === "string", "expected republished archive name");
+    if (interrupted) {
+      expect(fs.statSync(previousPath, { bigint: true }).ino).toBe(originalInode);
+      expect(fs.existsSync(archivePath)).toBe(false);
+    }
     expect(persisted).toMatchObject({
-      archive_name: expect.stringMatching(/^session-[a-f0-9]{64}\.jsonl\.deleted\./),
+      archive_name: interrupted ? previousName : archiveName,
+      session_id: sessionId,
+      last_publish_error: null,
       published_at: expect.any(Number),
     });
     expectArchive(
@@ -335,6 +401,36 @@ describe("SQLite transcript archive worker", () => {
       event(sessionId, "retry pending export"),
     );
   });
+
+  it.each([
+    { sessionId: `nested/${"x".repeat(100)}`, kind: "hashed" },
+    { sessionId: "./fixture", kind: "normalized" },
+  ])(
+    "reuses a released $kind basename after interrupted publication",
+    async ({ sessionId, kind }) => {
+      const transcript = event(sessionId, "already published");
+      const target = await seed(sessionId, [transcript]);
+      const [archive] = (await deletion(target.sessionKey)).archivedTranscripts;
+      assert.ok(archive);
+      const name = path.basename(archive.archivedPath);
+      const component = kind === "hashed" ? `session-${sha256(sessionId)}` : "fixture";
+      expect(name.startsWith(`${component}.jsonl.deleted.`)).toBe(true);
+      const inode = fs.statSync(archive.archivedPath, { bigint: true }).ino;
+      const { query, archives, rows } = databaseQueries();
+      rows(
+        query
+          .updateTable("session_transcript_archives")
+          .set({ published_at: null })
+          .where("session_id", "=", sessionId),
+      );
+      await expect(deletion(target.sessionKey)).resolves.toMatchObject({ deleted: false });
+      expect(rows(archives.where("session_id", "=", sessionId))).toMatchObject([
+        { archive_name: name, generation: archive.generation, published_at: expect.any(Number) },
+      ]);
+      expect(fs.statSync(archive.archivedPath, { bigint: true }).ino).toBe(inode);
+      expectArchive(archive.archivedPath, transcript);
+    },
+  );
 
   it("recovers pending deletion archives for the exact key without draining other keys", async () => {
     const target = await seed("recover-missing");
@@ -496,6 +592,7 @@ describe("SQLite transcript archive worker", () => {
     "window metadata",
     "non-archive append",
     "trajectory",
+    "trajectory log",
     "ACP parent-stream",
   ] as const)("keeps rows when %s changes after deletion planning", async (kind) => {
     const target = await seed("stale-snapshot", undefined, false);
@@ -537,6 +634,15 @@ describe("SQLite transcript archive worker", () => {
           touchTranscriptMutationInTransaction(transaction, sessionId);
         }),
       trajectory: () => appendSqliteTrajectoryRuntimeEvents(target, [trajectory(sessionId)]),
+      "trajectory log": async () => {
+        const recorder = await createTrajectoryRuntimeRecorder({
+          ...target,
+          sessionTarget: { ...target, agentId: "main" },
+        });
+        assert.ok(recorder);
+        recorder.recordEvent("session.started");
+        await recorder.flush();
+      },
       "ACP parent-stream": () => acp(target, "concurrent", "run-1"),
     };
     await mutations[kind]();

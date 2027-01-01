@@ -24,7 +24,6 @@ export async function assertTabNotCrashed(
   }
 }
 
-/** Pin capture at the actual bridge; a failed capture must never enable generic recovery. */
 export async function captureBrowserOperationTarget(opts: {
   ctx: BrowserRouteContext;
   profileName: string;
@@ -76,7 +75,6 @@ export async function captureBrowserOperationTarget(opts: {
   });
 }
 
-/** Report the acted-on target if its exact owner no longer exposes a replacement. */
 export async function resolveOperationTargetOutcome(opts: {
   actedOnTargetId: string;
   operationTargetId?: string;

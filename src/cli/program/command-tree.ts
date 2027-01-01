@@ -16,7 +16,6 @@ export function getRootCommand(command: Command): Command {
   return root;
 }
 
-/** Remove a command by primary name or alias. */
 export function removeCommandByName(program: Command, name: string): boolean {
   const commands = program.commands as Command[];
   const index = commands.findIndex(

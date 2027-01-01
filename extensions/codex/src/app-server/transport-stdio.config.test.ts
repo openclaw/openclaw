@@ -114,10 +114,8 @@ describe("Codex stdio effective configuration", () => {
       const state = await createCodexNativeTestState(root);
       const { cwd, codexHome, env } = state;
       if (mode === "managed package") {
-        // Exercise the real package launcher without any alternate Node on PATH.
         env.PATH = path.join(root, "no-path-executables");
       }
-      // No auth, inference, model discovery, or operator-home access is needed.
       await fs.writeFile(
         path.join(codexHome, "config.toml"),
         'cli_auth_credentials_store="file"\n[features]\nrespect_system_proxy=false\n[analytics]\nenabled=false\n[feedback]\nenabled=false\n',

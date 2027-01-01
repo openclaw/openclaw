@@ -145,7 +145,6 @@ function registerTranscriptFixture(api: OpenClawPluginApi, owner: "first" | "sib
     stop,
     waitForCapture,
     getActiveCaptureForChannel(source: { guildId: string; channelId: string }) {
-      // Concurrent startup can deliver captures in a different order than their config entries.
       const request = captures.find(
         ({ session }) =>
           session.source.guildId === source.guildId &&
@@ -158,7 +157,6 @@ function registerTranscriptFixture(api: OpenClawPluginApi, owner: "first" | "sib
       return capture;
     },
     async waitForActiveCapture(count: number, signal: AbortSignal) {
-      // Gateway readiness precedes deferred capture startup and its session write.
       await waitForCapture(count, signal);
       await vi.waitFor(() => {
         expect(captures).toHaveLength(count);

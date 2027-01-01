@@ -96,6 +96,11 @@ suite.define(() => {
           },
         },
       });
+      const breakdown = Promise.withResolvers<void>();
+      await page.route(/\/chat-context-breakdown(?:-[^/]+\.js|\.tsx)(?:\?.*)?$/, async (route) => {
+        await breakdown.promise;
+        await route.continue();
+      });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       await gateway.waitForRequest("sessions.messages.subscribe");
       const draft = page
@@ -121,8 +126,11 @@ suite.define(() => {
       await compacting.waitFor();
       expect(await compacting.isDisabled()).toBe(true);
       expect(await draft.inputValue()).toBe("Keep this unsent draft");
+      breakdown.resolve();
+      await summary.getByText("Messages & other", { exact: true }).waitFor();
+      expect(await compactButton.getAttribute("aria-busy")).toBe("true");
+      expect(await compactButton.isDisabled()).toBe(true);
 
-      // The Gateway's compacted row is what the popover reports once the request settles.
       const compacted = { ...session, totalTokens: 21000, updatedAt: 2 };
       await gateway.setSessionsListResponse({ sessions: [compacted] });
       await gateway.resolveDeferred(
@@ -146,7 +154,6 @@ suite.define(() => {
 
   it("separates the latest run's cost from the session's lifetime total", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 1000 } }, async ({ page }) => {
-      // A long cached session: each run is cheap, but the session has spent far more.
       const session = {
         key: sessionKey,
         sessionId: "context-instance",
@@ -184,7 +191,6 @@ suite.define(() => {
         ],
         historyMessages: [
           { role: "user", content: "Summarize the plan." },
-          // Two calls in the latest run: 3 + 1 uncached, 2,000 written, 530,000 read.
           {
             role: "assistant",
             content: [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }],
@@ -214,7 +220,6 @@ suite.define(() => {
         path: path.join(createControlUiE2eArtifactDir("session-total-cost"), "popover.png"),
       });
       const latest = summary.locator('[data-chat-usage-row="run"]');
-      // Run: 530,000 of 532,004 prompt tokens were reads. Session: 8.8M of 9M.
       expect(await latest.textContent()).toMatch(/Latest run\s*99\.62%\s*\$0\.116/);
       expect(await latest.locator('[role="rowheader"]').getAttribute("title")).toBe("In 4 · Out 9");
       await expect.poll(() => total.textContent()).toMatch(/Session total\s*97\.77%\s*\$99\.14/);
@@ -222,7 +227,6 @@ suite.define(() => {
       expect(request.params).toMatchObject({ key: sessionKey, range: "all", groupBy: "instance" });
       expect(request.params).not.toHaveProperty("startDate");
 
-      // The next run refreshes the lifetime total; a still-summarizing total is a lower bound.
       await gateway.setMethodResponse("sessions.usage", {
         sessions: [usageRow(99.31, { computing: true })],
       });
@@ -297,15 +301,23 @@ suite.define(() => {
       const run = summary.locator('[data-chat-usage-row="run"]');
       expect(await run.textContent()).toMatch(/Latest run\s*88\.52%\s*—/);
       expect(await total.textContent()).toMatch(/Session total\s*91\.35%\s*≥ \$3,585\.73/);
-      // Every cell of a row shares one line, and the value columns align across rows.
-      const cells = async (row: typeof run) =>
-        row.locator(":scope > *").evaluateAll((nodes) =>
-          nodes.map((node) => {
+      const cacheRow = summary.locator('[data-chat-usage-row="prompt-cache"]');
+      expect(await cacheRow.textContent()).toMatch(/^Prompt cache\s*warm until \S/);
+      const usage = summary.locator(".context-usage__usage");
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await waitForControlUiFrameLayout([usage]);
+      const [runCells, totalCells, cacheCells] = await usage.evaluate((element) => {
+        const cells = (selector: string) =>
+          Array.from(element.querySelector(selector)!.children, (node) => {
             const box = node.getBoundingClientRect();
             return { top: Math.round(box.top), right: Math.round(box.right), height: box.height };
-          }),
-        );
-      const [runCells, totalCells] = [await cells(run), await cells(total)];
+          });
+        return [
+          cells('[data-chat-usage-row="run"]'),
+          cells('[data-chat-session-cost="true"]'),
+          cells('[data-chat-usage-row="prompt-cache"]'),
+        ] as const;
+      });
       for (const row of [runCells, totalCells]) {
         expect(new Set(row.map((cell) => cell.top)).size).toBe(1);
         expect(Math.max(...row.map((cell) => cell.height))).toBe(24);
@@ -313,11 +325,8 @@ suite.define(() => {
       expect(runCells.slice(1).map((cell) => cell.right)).toEqual(
         totalCells.slice(1).map((cell) => cell.right),
       );
-      const cacheRow = summary.locator('[data-chat-usage-row="prompt-cache"]');
-      expect(await cacheRow.textContent()).toMatch(/^Prompt cache\s*warm until \S/);
-      const cacheCells = await cells(cacheRow);
       expect(cacheCells.at(-1)!.right).toBe(totalCells.at(-1)!.right);
-      const cacheColumnSlack = await summary.locator(".context-usage__usage").evaluate((table) => {
+      const cacheColumnSlack = await usage.evaluate((table) => {
         const column = [
           ...table.querySelectorAll(
             ".context-usage__usage-row > :nth-child(2):not(.context-usage__cache)",
@@ -399,7 +408,6 @@ suite.define(() => {
       const summary = page.locator(".context-usage__popover").filter({ visible: true });
       const total = summary.locator('[data-chat-session-cost="true"]');
       await total.waitFor();
-      // The session's measured calls earn the column; the unmeasured run shows a dash.
       expect(await total.textContent()).toMatch(/Session total\s*75\.00%\s*\$1\.50/);
       expect(await summary.locator('[data-chat-usage-row="run"]').textContent()).toMatch(
         /Latest run\s*—\s*\$0\.01/,
@@ -560,7 +568,6 @@ suite.define(() => {
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       await gateway.waitForRequest("sessions.messages.subscribe");
       const details = await openChatDetails(page);
-      // Idle warmup may load presentation code; context data still waits for demand.
       expect(
         await page
           .locator(".context-usage__popover, openclaw-chat-context-panel")
@@ -621,7 +628,7 @@ suite.define(() => {
         .toContain("4k");
       await expect
         .poll(() => context.locator('[data-context-category="messages"]').textContent())
-        .toContain("37k");
+        .toContain("36.8k");
       await context.locator('[title="/workspace/AGENTS.md"]').waitFor();
       expect(
         await context.locator('[data-context-section="files"] .chat-context__entry').count(),
@@ -691,7 +698,7 @@ suite.define(() => {
       await context.locator('[data-context-details="deferred"]').click();
       await context.getByText("search_docs", { exact: true }).waitFor();
       expect(await context.locator('[data-context-category="tools"]').textContent()).toContain(
-        "3k",
+        "3.2k",
       );
       if (width > 900) {
         const draft = page.locator(

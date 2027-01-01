@@ -11,10 +11,6 @@ import {
 export type RequestPriority = "critical" | "standard" | "background";
 export type RequestQuery = Record<string, string | number | boolean>;
 
-/**
- * Cancellation drops an attempt only while it is queued. A dispatched write
- * keeps its normal outcome, including when its caller aborts.
- */
 type ScheduledRequestState = "queued" | "dispatched" | "settled";
 
 type ScheduledRequest<TData> = {
@@ -25,6 +21,7 @@ type ScheduledRequest<TData> = {
   query?: RequestQuery;
   routeKey: string;
   retryCount: number;
+  seq: number;
   state: ScheduledRequestState;
   signal?: AbortSignal;
   detachAbort?: () => void;
@@ -64,12 +61,25 @@ function countPending<TData>(bucket: BucketState<TData>): number {
   return requestPriorities.reduce((count, lane) => count + bucket.pending[lane].length, 0);
 }
 
+function insertQueuedRequest<TData>(
+  queue: Array<ScheduledRequest<TData>>,
+  request: ScheduledRequest<TData>,
+): void {
+  let index = queue.length;
+  while (index > 0 && queue[index - 1]!.seq > request.seq) {
+    index -= 1;
+  }
+  queue.splice(index, 0, request);
+}
+
 export class RestScheduler<TData> {
   private activeWorkers = 0;
   private buckets = new Map<string, BucketState<TData>>();
   private drainTimer: NodeJS.Timeout | undefined;
+  private drainTimerAt: number | undefined;
   private globalRateLimitUntil = 0;
   private laneCursor = 0;
+  private nextRequestSeq = 0;
   private queuedByLane: Record<RequestPriority, number> = {
     critical: 0,
     standard: 0,
@@ -102,6 +112,7 @@ export class RestScheduler<TData> {
         ...params,
         routeKey,
         retryCount: 0,
+        seq: this.nextRequestSeq++,
         state: "queued",
         resolve: (value) => {
           this.settleRequest(request);
@@ -124,7 +135,6 @@ export class RestScheduler<TData> {
     });
   }
 
-  /** Settles each request once, whether it completed, failed, or was cancelled. */
   private settleRequest(request: ScheduledRequest<TData>): void {
     if (request.state === "settled") {
       return;
@@ -135,7 +145,6 @@ export class RestScheduler<TData> {
     this.queuedRequests = Math.max(0, this.queuedRequests - 1);
   }
 
-  /** Drops a queued attempt; dispatched work settles normally. */
   private cancelQueuedRequest(request: ScheduledRequest<TData>): void {
     if (request.state !== "queued") {
       return;
@@ -178,7 +187,9 @@ export class RestScheduler<TData> {
     const routeBucket = this.buckets.get(routeKey);
     if (routeBucket && routeBucket !== target) {
       for (const lane of requestPriorities) {
-        target.pending[lane].push(...routeBucket.pending[lane]);
+        for (const pending of routeBucket.pending[lane]) {
+          insertQueuedRequest(target.pending[lane], pending);
+        }
         routeBucket.pending[lane] = [];
       }
       if (routeBucket.active === 0) {
@@ -232,16 +243,20 @@ export class RestScheduler<TData> {
   }
 
   private scheduleDrain(delayMs = 0): void {
+    const timeoutMs = resolveTimerTimeoutMs(delayMs, 0, 0);
+    const targetAt = Date.now() + timeoutMs;
     if (this.drainTimer) {
-      return;
+      if (this.drainTimerAt !== undefined && this.drainTimerAt <= targetAt) {
+        return;
+      }
+      clearTimeout(this.drainTimer);
     }
-    this.drainTimer = setTimeout(
-      () => {
-        this.drainTimer = undefined;
-        this.drainQueues();
-      },
-      resolveTimerTimeoutMs(delayMs, 0, 0),
-    );
+    this.drainTimerAt = targetAt;
+    this.drainTimer = setTimeout(() => {
+      this.drainTimer = undefined;
+      this.drainTimerAt = undefined;
+      this.drainQueues();
+    }, timeoutMs);
     this.drainTimer.unref();
   }
 
@@ -328,8 +343,6 @@ export class RestScheduler<TData> {
       if (error instanceof RateLimitError && this.requeueRateLimitedRequest(queued)) {
         return;
       }
-      // A caller that cancelled during the issued attempt still learns the real
-      // transport outcome rather than a synthetic abort.
       queued.reject(error instanceof Error ? error : new Error(String(error)));
     } finally {
       bucket.active = Math.max(0, bucket.active - 1);
@@ -339,21 +352,18 @@ export class RestScheduler<TData> {
   }
 
   private requeueRateLimitedRequest(queued: ScheduledRequest<TData>): boolean {
-    // A caller that aborted while the attempt was in flight must not have its
-    // never-issued retry queued again.
     if (queued.signal?.aborted || queued.retryCount >= MAX_RATE_LIMIT_RETRIES) {
       return false;
     }
     const bucketKey = this.routeBuckets.get(queued.routeKey) ?? queued.routeKey;
     queued.retryCount += 1;
     queued.state = "queued";
-    this.getBucket(bucketKey).pending[queued.priority].push(queued);
+    insertQueuedRequest(this.getBucket(bucketKey).pending[queued.priority], queued);
     this.queuedByLane[queued.priority] += 1;
     return true;
   }
 }
 
-/** Promise rejections always carry an Error; a non-Error abort reason uses the standard shape. */
 function abortReason(signal?: AbortSignal): Error {
   const reason = signal?.reason;
   return reason instanceof Error

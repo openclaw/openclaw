@@ -27,7 +27,7 @@ struct RootSidebarEqualityTests {
                 isConnected: connected,
                 needsApproval: needsApproval,
                 open: { _ in },
-                performMutation: { _, _ in },
+                refresh: {},
                 fork: { _ in })
         }
         let base = button()
@@ -69,7 +69,7 @@ struct RootSidebarEqualityTests {
                 categories: [],
                 isConnected: true,
                 open: { _ in },
-                performMutation: { _, _ in },
+                refresh: {},
                 fork: { _ in })
         }
         var previous = try family()

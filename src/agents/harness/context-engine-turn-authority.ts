@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ContextEngineRuntimeContext } from "../../context-engine/types.js";
 import type { QueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
-import { captureQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
+import { captureOrdinaryOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
@@ -16,7 +16,6 @@ import {
   readCompactionAccountingRecorder,
 } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
 
-/** Capture only the host's recorder or admission, never source-looking public metadata. */
 export function captureContextEngineTurnOperatorSource(
   runtimeContext: ContextEngineRuntimeContext | undefined,
   admission: Parameters<typeof readRunOperatorAuthority>[0],
@@ -25,11 +24,10 @@ export function captureContextEngineTurnOperatorSource(
     readCompactionAccountingRecorder(runtimeContext)?.operatorAuthority ??
     readRunOperatorAuthority(admission);
   return authority?.participationCeiling
-    ? captureQueuedOperatorRecoverySource(authority)
+    ? captureOrdinaryOperatorRecoverySource(authority)
     : undefined;
 }
 
-/** Re-admit the saved source, retaining its scope until deferred work really settles. */
 export async function runContextEngineTurnMaintenance(
   params: Parameters<typeof runContextEngineMaintenance>[0] & {
     operatorSource?: QueuedOperatorRecoverySource;
@@ -106,8 +104,6 @@ export async function runContextEngineTurnMaintenance(
       restored.release();
     }
   })();
-  // The scheduler snapshots this source scope. Its prepared reads and live admission
-  // must outlive that snapshot, not just the foreground scheduling call.
   await Promise.race([completion, deferredScheduled.promise]);
   if (deferred) {
     params.onDeferredMaintenance?.(completion);

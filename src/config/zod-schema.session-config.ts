@@ -53,6 +53,7 @@ export const SessionSchema = z
       .optional(),
     resetByChannel: z.record(z.string(), SessionResetConfigSchema).optional(),
     store: z.string().optional(),
+    transcriptStorage: z.enum(["v1", "v2"]).optional(),
     mainKey: z.string().optional(),
     sendPolicy: SessionSendPolicySchema.optional(),
     communication: z
@@ -89,6 +90,7 @@ export const SessionSchema = z
         maxDiskBytes: z.union([z.string(), z.number(), z.literal(false)]).optional(),
         highWaterBytes: z.union([z.string(), z.number()]).optional(),
         trajectoryMaxBytes: z.union([z.string(), z.number()]).optional(),
+        trajectoryArchiveGuard: z.boolean().optional(),
       })
       .superRefine((val, ctx) => {
         for (const key of ["maxDiskBytes", "highWaterBytes", "trajectoryMaxBytes"] as const) {

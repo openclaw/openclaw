@@ -45,7 +45,6 @@ describe("collectConfiguredAgentHarnessRuntimes", () => {
   });
 
   it("bounds roster reads per collection batch on large fleets (#135743)", () => {
-    // The collector must not multiply full-roster reads by model-reference count.
     const models = Object.fromEntries(
       Array.from({ length: 40 }, (_, m) => [`openai/proof-model-${m}`, {}]),
     );

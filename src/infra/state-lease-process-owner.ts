@@ -57,7 +57,6 @@ function parseNamespace(value: string | null) {
   }
 }
 
-/** A PID is meaningful only in the original kernel and PID namespace. */
 export function captureNamespacedStateLeaseProcessOwner(): NamespacedStateLeaseProcessOwner {
   let namespace = selfNamespace ?? null;
   if (namespace === null) {
@@ -73,9 +72,7 @@ export function captureNamespacedStateLeaseProcessOwner(): NamespacedStateLeaseP
         ]);
         selfNamespace = namespace;
       }
-    } catch {
-      // Unknown identity preserves custody; a later successful capture may recover it.
-    }
+    } catch {}
   }
   return {
     pid: process.pid,
@@ -97,8 +94,6 @@ export function readNamespacedStateLeaseProcessOwnerStatus(
   if (owner.namespace === currentNamespace) {
     return readSameNamespaceProcessOwnerStatus(owner);
   }
-  // A boot change proves controller death only on the same identified machine.
-  // It never proves Docker extinction; the custody owner must still confirm that separately.
   return previous.platform === current.platform &&
     previous.machineIdentity !== null &&
     previous.machineIdentity === current.machineIdentity &&
@@ -160,7 +155,6 @@ export function readStateLeaseProcessOwnerStatus(
   return readSameNamespaceProcessOwnerStatus(owner);
 }
 
-/** The caller has already established that local PID observations apply to this owner. */
 export function readSameNamespaceProcessOwnerStatus(
   owner: Pick<StateLeaseProcessOwner, "pid" | "startedAt">,
 ): "live" | "dead" | "unknown" {

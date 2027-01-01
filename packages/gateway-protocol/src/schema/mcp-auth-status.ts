@@ -6,7 +6,6 @@ import { stringLiteralUnion } from "./string-literal-union.js";
 
 export const McpAuthStatusParamsSchema = closedObject({});
 
-/** Saved shared sign-ins, not service health. The Gateway clock owns grant expiry. */
 export const McpAuthStatusResultSchema = closedObject({
   servers: Type.Array(
     closedObject({

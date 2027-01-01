@@ -30,7 +30,6 @@ import { createClientHarness } from "./test-support.js";
 
 const parentThreadId = "parent-thread";
 const sessionKey = "agent:main:native-stop";
-// The Gateway supplies selection; this fixture proves the native owner's custody propagation.
 const requestCustody: NonNullable<ParentOwner["requestCustody"]> = Object.freeze({});
 const cancelledRequester = {
   agentId: "main",
@@ -247,7 +246,6 @@ it.each(["interrupted", "preturn", "natural success"] as const)(
       if (ending === "natural success") {
         await awaitGateBeforeSettlement(historyEntered.promise, stop, "Stop skipped real history");
         expect(state.returned).toBe(false);
-        // The interrupt budget does not bound post-terminal history/delivery work.
         monotonicNow += 6_000;
         releaseHistory.resolve();
       }
@@ -325,7 +323,6 @@ it.each(["requester", "binding", "child custody"] as const)(
       ...(authority === "requester" ? { assertCurrent } : {}),
       ...(authority === "binding" ? { assertBindingCurrent: assertCurrent } : {}),
     });
-    // Requester/binding revocation rejects the outer Stop; child revocation is a per-child error.
     const outcome = stop.catch((error: unknown) => error);
     try {
       await awaitGateBeforeSettlement(f.interrupted, stop, "Stop skipped native interruption");

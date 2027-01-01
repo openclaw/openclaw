@@ -1,4 +1,3 @@
-// Resolver ownership ends before delivery-only after-clear work.
 import { AsyncResource } from "node:async_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import {
@@ -32,12 +31,17 @@ import {
   getSessionControllerEntryForOperation,
   producerCompletionByOperation,
 } from "../../sessions/session-controller.state.js";
+import {
+  waitForReplyRunFollowupAdmission,
+  waitForSessionRunIdle,
+} from "../../sessions/session-controller.wait.js";
 import { SESSION_WATCHDOG_CLEANUP_MS } from "../../sessions/session-controller.watchdog-state.js";
-import { settleReplyDispatcher } from "../dispatch-dispatcher.js";
+import { settleReplyDispatcher, withReplyDispatcher } from "../dispatch-dispatcher.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 import {
   createDispatcher,
   createHookCtx,
+  diagnosticMocks,
   emptyConfig,
   hookMocks,
   mockSessionStorePath,
@@ -121,6 +125,70 @@ describe("dispatchReplyFromConfig owner settlement", () => {
     resetInboundDedupe();
     clearAgentHarnesses();
   });
+
+  it.each([
+    { finals: 1, last: "hangs", stop: false, maxWaitMs: 45_000 },
+    { finals: 2, last: "hangs", stop: false, maxWaitMs: 45_000 },
+    { finals: 2, last: "hangs", stop: true, maxWaitMs: 15_000 },
+    { finals: 2, last: "arrives", stop: false, maxWaitMs: 2_000 },
+  ])(
+    "lets the next message through within $maxWaitMs ms when the last of $finals final replies $last (stop=$stop)",
+    async ({ finals, last, stop, maxWaitMs }) => {
+      const sessionKey = `agent:main:last-final-${finals}-${last}-${stop}`;
+      const hang = createDeferred();
+      const hanging = createDeferred();
+      const stopTurn = new AbortController();
+      const texts = ["First answer.", "Second answer."].slice(0, finals);
+      const sent: Array<string | undefined> = [];
+      const dispatcher = createReplyDispatcher({
+        deliver: async (payload) => {
+          sent.push(payload.text);
+          if (payload.text === texts.at(-1)) {
+            hanging.resolve();
+            await (last === "hangs"
+              ? hang.promise
+              : new Promise((resolve) => {
+                  setTimeout(resolve, 2_000);
+                }));
+          }
+        },
+      });
+      let turn: Promise<void> | undefined;
+      vi.useFakeTimers();
+      try {
+        const startedAt = Date.now();
+        let nextMs: number | undefined;
+        turn = withReplyDispatcher({
+          dispatcher,
+          run: () =>
+            dispatchOwned({
+              sessionKey,
+              dispatcher,
+              replyResolver: async () => texts.map((text) => ({ text })),
+              replyOptions: { abortSignal: stopTurn.signal },
+            }),
+        }).then(
+          () => {},
+          () => {},
+        );
+        await hanging.promise;
+        if (stop) {
+          stopTurn.abort();
+        }
+        const next = waitForSessionRunIdle(sessionKey, 300_000)
+          .then(() => waitForReplyRunFollowupAdmission(sessionKey, 300_000))
+          .then(() => (nextMs = Date.now() - startedAt));
+        await vi.advanceTimersByTimeAsync(120_000);
+        await next;
+        expect(sent).toEqual(texts);
+        expect(nextMs).toBeLessThanOrEqual(maxWaitMs);
+      } finally {
+        hang.resolve();
+        vi.useRealTimers();
+        await turn;
+      }
+    },
+  );
 
   it("allows final delivery to await a visible successor after producer handoff", async ({
     signal,
@@ -280,29 +348,67 @@ describe("dispatchReplyFromConfig owner settlement", () => {
     ["block", "cancelled", "reply:block_delivered"],
     ["final", "delivered", "reply:final_delivered"],
     ["final", "failed", "reply:final_delivered"],
+    ["final", "stopped", "reply:final_delivered"],
   ])("renews %s finalization only for its %s receipt", async (kind, outcome, event) => {
     let observed: MockInstance<Operation["watchdog"]["progress"]>;
+    const stopped =
+      outcome === "stopped"
+        ? {
+            abort: new AbortController(),
+            receipt: createDeferred<{ visibleReplySent: boolean }>(),
+            entered: false,
+            settling: false,
+          }
+        : undefined;
     const dispatcher = createReplyDispatcher({
       beforeDeliver: async (payload) => (outcome === "cancelled" ? null : payload),
       deliver: async () => {
+        if (stopped) {
+          stopped.entered = true;
+          if (stopped.settling) {
+            queueMicrotask(() => stopped.abort.abort());
+          }
+          return { finalization: stopped.receipt.promise };
+        }
         if (outcome === "failed") {
           throw new PlatformMessageNotDispatchedError("synthetic receipt failure", {
             cause: new Error("offline"),
           });
         }
+        return undefined;
       },
       onError: () => {},
     });
+    if (stopped) {
+      const waitForIdle = dispatcher.waitForIdle.bind(dispatcher);
+      dispatcher.waitForIdle = () => {
+        stopped.settling = true;
+        const pending = waitForIdle();
+        if (stopped.entered) {
+          queueMicrotask(() => stopped.abort.abort());
+        }
+        return pending;
+      };
+    }
     try {
       await dispatchOwned({
         sessionKey: "agent:main:receipt-progress",
         dispatcher,
+        ...(stopped
+          ? {
+              cfg: { ...emptyConfig, diagnostics: { enabled: true } },
+              replyOptions: { abortSignal: stopped.abort.signal },
+            }
+          : {}),
         replyResolver: async (_ctx, options) => {
           const watchdog = options?.replyOperation?.watchdog;
           if (!watchdog) {
             throw new Error("missing receipt owner");
           }
           observed = vi.spyOn(watchdog, "progress");
+          if (stopped) {
+            options?.onAgentRunTerminalOutcome?.("completed");
+          }
           if (kind === "block") {
             await requireBlockReplyHandler(options?.onBlockReply)({ text: "receipt answer" });
             return undefined;
@@ -310,11 +416,19 @@ describe("dispatchReplyFromConfig owner settlement", () => {
           return { text: "receipt answer" };
         },
       });
+      if (stopped) {
+        expect(stopped.abort.signal.aborted).toBe(true);
+        expect(diagnosticMocks.logMessageProcessed).toHaveBeenLastCalledWith(
+          expect.objectContaining({ outcome: "skipped", reason: "reply_operation_aborted" }),
+        );
+      }
+      stopped?.receipt.resolve({ visibleReplySent: false });
       await dispatcher.waitForIdle();
       expect(
         observed!.mock.calls.some(([phase, name]) => phase === "finalization" && name === event),
       ).toBe(outcome === "delivered");
     } finally {
+      stopped?.receipt.resolve({ visibleReplySent: false });
       dispatcher.markComplete();
       await dispatcher.waitForIdle();
     }
@@ -400,7 +514,6 @@ describe("dispatchReplyFromConfig owner settlement", () => {
         await resolver.entered;
         predecessor?.complete();
         if (queued) {
-          // Queued preparation owns cleanup without projecting as an executing turn.
           sourceSettlement = captureSessionControllerSettlement(scope);
           expect(sourceSettlement).toBeDefined();
           void sourceSettlement?.then(sourceSettled, sourceSettled);

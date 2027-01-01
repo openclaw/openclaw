@@ -94,8 +94,6 @@ describe("openai completions stream", () => {
             capturedRoute = `${req.method} ${req.url}`;
             capturedPayload = JSON.parse(body) as Record<string, unknown>;
             startSse(res);
-            // TrueFoundry documents inclusive prompt tokens with a top-level write bucket:
-            // https://www.truefoundry.com/docs/ai-gateway/chat-completions-advanced
             const usage = {
               prompt_tokens: 1500,
               completion_tokens: 200,
@@ -220,6 +218,7 @@ describe("openai completions stream", () => {
     { finishReason: "function_call", emitsTool: true, stopReason: "toolUse" },
     { finishReason: "unknown", emitsTool: true, stopReason: "error" },
     { finishReason: "STOP", emitsTool: false, stopReason: "stop" },
+    { finishReason: "eos", emitsTool: false, stopReason: "stop" },
     { finishReason: "MAX_TOKENS", emitsTool: false, stopReason: "length" },
     { finishReason: "SAFETY", emitsTool: false, stopReason: "error" },
   ])(
@@ -263,7 +262,6 @@ describe("openai completions stream", () => {
   it.concurrent.each(["reasoning_content", "reasoning"] as const)(
     "keeps hidden local %s streams alive beyond the model idle timeout",
     async (reasoningField) => {
-      // Outlast the watchdog while pacing chunks well below its timeout on loaded runners.
       const idleTimeoutMs = 1_000;
       const sessionProgressStaleMs = 750;
       const reasoningChunkDelayMs = 5;

@@ -20,12 +20,12 @@ const telegramPostingRestrictions = [
   { accountId: "foreign", conversations: { "-100": true, "-100:topic:2": false } },
 ];
 
-// Storage preserves constraints; live source membership remains a runtime admission decision.
 test("retains delegated source bindings through stale replacements, reset, and cold reopening", async ({
   store,
 }) => {
   store.replace({
     inheritedToolPolicyVersion: 1,
+    inheritedToolPolicyScope: "restricted-conversation",
     inheritedToolAllow: ["read", "exec"],
     inheritedTelegramPostingRestrictions: telegramPostingRestrictions,
     delegatedOperatorSource,
@@ -38,12 +38,12 @@ test("retains delegated source bindings through stale replacements, reset, and c
   expect(projectExecutionSessionEntry(initial).delegatedOperatorSource).toEqual(
     delegatedOperatorSource,
   );
-  expect(
-    captureSessionExecutionPolicy(projectSessionSharingEntry(initial))?.delegatedOperatorSource,
-  ).toEqual(delegatedOperatorSource);
+  expect(captureSessionExecutionPolicy(projectSessionSharingEntry(initial))).toMatchObject({
+    delegatedOperatorSource,
+    inheritedToolPolicyScope: "restricted-conversation",
+  });
   expect(preserveSessionLineage(initial).delegatedOperatorSource).toEqual(delegatedOperatorSource);
 
-  // A full public row lacks private state, and a stale internal row can explicitly clear it.
   for (const next of [
     publicEntry,
     { ...publicEntry, delegatedOperatorSource: undefined, inheritedToolPolicySource: undefined },

@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as waitForLogTick } from "node:timers/promises";
-import type { proto } from "baileys";
+import { proto } from "baileys";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { resolveRequestUrl } from "openclaw/plugin-sdk/request-url";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
@@ -13,12 +13,13 @@ import {
   mockExtractMessageContent,
   mockGetContentType,
   mockIsJidGroup,
-  mockNormalizeMessageContent,
 } from "../../../test/mocks/baileys.js";
 import { createInboundWorkDrain } from "./inbound-work.test-support.js";
+import { resolveWhatsAppIngressLifecycle } from "./inbound/ingress-lifecycle.js";
+import type { WebInboundCallbackMessage } from "./inbound/types.js";
 import { lookupInboundMessageMeta } from "./quoted-message.js";
 
-type MockMessageInput = Parameters<typeof mockNormalizeMessageContent>[0];
+type MockMessageInput = Parameters<typeof mockExtractMessageContent>[0];
 type InMemoryKeyedStoreEntry<T> = {
   key: string;
   value: T;
@@ -195,9 +196,6 @@ vi.mock("baileys", async () => {
     extractMessageContent: vi.fn((message: MockMessageInput) => mockExtractMessageContent(message)),
     getContentType: vi.fn((message: MockMessageInput) => mockGetContentType(message)),
     isJidGroup: vi.fn((jid: string | undefined | null) => mockIsJidGroup(jid)),
-    normalizeMessageContent: vi.fn((message: MockMessageInput) =>
-      mockNormalizeMessageContent(message),
-    ),
   };
 });
 
@@ -240,7 +238,6 @@ function requireMediaPath(value: unknown): string {
   return value;
 }
 
-// The async file transport's flush promise is not exposed through the plugin SDK.
 async function waitForLogLine(messageId: string, signal: AbortSignal): Promise<string> {
   for (;;) {
     signal.throwIfAborted();
@@ -336,6 +333,9 @@ async function expectFailureDiagnostics(
 describe("web inbound media saves with extension", () => {
   async function startMediaCase(mediaMaxMb?: number, whatsappConfig: Record<string, unknown> = {}) {
     const onMessage = vi.fn();
+    onMessage.mockImplementation(async (msg: WebInboundCallbackMessage) => {
+      await resolveWhatsAppIngressLifecycle(msg)?.onAdopted();
+    });
     const listener = await monitorWebInbox({
       cfg: { channels: { whatsapp: { allowFrom: ["*"], ...whatsappConfig } } },
       verbose: false,
@@ -347,11 +347,20 @@ describe("web inbound media saves with extension", () => {
     });
     onTestFinished(() => listener.close());
     const sock = await createWaSocket(false, false);
-    const send = (id: string, message: proto.IMessage, remoteJid = "111@s.whatsapp.net") =>
+    const send = (
+      id: string,
+      message: proto.IMessage,
+      remoteJid = "111@s.whatsapp.net",
+      participant?: string,
+    ) =>
       sock.ev.emit("messages.upsert", {
         type: "notify",
         messages: [
-          { key: { id, fromMe: false, remoteJid }, message, messageTimestamp: 1_700_000_000 },
+          {
+            key: { id, fromMe: false, remoteJid, participant },
+            message,
+            messageTimestamp: 1_700_000_000,
+          },
         ],
       });
     return { onMessage, send };
@@ -389,6 +398,85 @@ describe("web inbound media saves with extension", () => {
     await fs.rm(LOG_PATH, { force: true });
     await fs.rm(HOME, { recursive: true, force: true });
     vi.unstubAllEnvs();
+  });
+
+  const photo = { imageMessage: { mimetype: "image/jpeg", caption: "receipt" } };
+  function linkedPhoto(id: string, fromMe = false): proto.IMessage {
+    return {
+      ...photo,
+      messageContextInfo: {
+        messageAssociation: {
+          associationType: proto.MessageAssociation.AssociationType.HD_IMAGE_DUAL_UPLOAD,
+          parentMessageKey: {
+            id,
+            remoteJid: fromMe ? "me@s.whatsapp.net" : "111@s.whatsapp.net",
+            fromMe,
+          },
+        },
+      },
+    };
+  }
+
+  it("skips an HD download only for its accepted parent in the same chat and sender scope", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { onMessage, send } = await startMediaCase();
+    send("standard", photo);
+    send("group-parent", photo, "111@g.us", "111@s.whatsapp.net");
+    await inboundWork.waitForDrained();
+    vi.setSystemTime(Date.now() + 5 * 60_000);
+    const child = linkedPhoto("standard", true);
+    send(
+      "hd",
+      proto.Message.create({
+        messageContextInfo: child.messageContextInfo,
+        associatedChildMessage: { message: photo },
+      }),
+    );
+    send("other-chat", child, "333@s.whatsapp.net");
+    send("other-sender", linkedPhoto("group-parent"), "111@g.us", "222@s.whatsapp.net");
+    send("same-sender", linkedPhoto("group-parent"), "111@g.us", "111@s.whatsapp.net");
+    send("standalone", linkedPhoto("absent"));
+    await inboundWork.waitForDrained();
+    expect(
+      onMessage.mock.calls
+        .map(([msg]) => msg.event.id)
+        .toSorted((a: string, b: string) => a.localeCompare(b)),
+    ).toEqual(["group-parent", "other-chat", "other-sender", "standalone", "standard"]);
+    expect(downloadMediaMessageMock).toHaveBeenCalledTimes(5);
+    expect(lookupInboundMessageMeta("default", "111@s.whatsapp.net", "hd")?.media?.kind).toBe(
+      "image",
+    );
+  });
+
+  it("keeps the HD copy when its parent could not be downloaded", async () => {
+    const { onMessage, send } = await startMediaCase();
+    downloadMediaMessageMock.mockRejectedValueOnce(new Error("unavailable"));
+    send("failed", photo);
+    expect((await waitForMessage(onMessage)).payload.media?.path).toBeUndefined();
+    onMessage.mockClear();
+    send("only", linkedPhoto("failed", true));
+    expect((await waitForMessage(onMessage)).payload.media?.path).toBeTruthy();
+  });
+
+  it("waits for the deferred parent without holding up a separate message", async () => {
+    const { onMessage, send } = await startMediaCase();
+    onMessage.mockImplementationOnce(async (msg) => {
+      resolveWhatsAppIngressLifecycle(msg)?.onDeferred();
+    });
+    send("deferred", photo);
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledOnce());
+    const lifecycle = resolveWhatsAppIngressLifecycle(onMessage.mock.calls[0]![0]);
+    assert(lifecycle);
+    try {
+      send("retry", linkedPhoto("deferred"));
+      send("next", { conversation: "Next" });
+      await vi.waitFor(() => expect(onMessage.mock.calls[1]?.[0].event.id).toBe("next"));
+    } finally {
+      await lifecycle.onAdopted();
+    }
+    await inboundWork.waitForDrained();
+    expect(onMessage).toHaveBeenCalledTimes(2);
+    expect(downloadMediaMessageMock).toHaveBeenCalledOnce();
   });
 
   it("stores image extension and keeps document filename", async () => {
@@ -552,6 +640,79 @@ describe("web inbound media saves with extension", () => {
     expect(retryNode?.attrs.from_me).toBe("true");
   });
 
+  it("delivers interleaved WhatsApp albums without counts in separate turns", async () => {
+    const { onMessage, send } = await startMediaCase();
+    const { proto: wire } = await vi.importActual<typeof import("baileys")>("baileys");
+    const { MEDIA_ALBUM, HD_IMAGE_DUAL_UPLOAD } = wire.MessageAssociation.AssociationType;
+    const linked = (type: number, parentId: string): proto.IMessageContextInfo => ({
+      messageAssociation: {
+        associationType: type,
+        parentMessageKey: { id: parentId, remoteJid: "999@s.whatsapp.net", fromMe: true },
+      },
+    });
+    const albumPhoto = (albumId: string) =>
+      wire.Message.fromObject({
+        ...imageMessage(),
+        messageContextInfo: linked(MEDIA_ALBUM, albumId),
+      });
+    const wrappedAlbumPhoto = (albumId: string) =>
+      wire.Message.fromObject({
+        associatedChildMessage: {
+          message: { ...imageMessage(), messageContextInfo: linked(MEDIA_ALBUM, albumId) },
+        },
+      });
+
+    send("album-a", {
+      albumMessage: {
+        contextInfo: { stanzaId: "original", quotedMessage: { conversation: "Compare" } },
+      },
+    });
+    send("album-b", { albumMessage: {} });
+    for (const [id, message] of [
+      ["a-1", albumPhoto("album-a")],
+      ["b-1", wrappedAlbumPhoto("album-b")],
+      ["a-2", wrappedAlbumPhoto("album-a")],
+      ["b-2", albumPhoto("album-b")],
+      [
+        "hd-1",
+        wire.Message.fromObject({
+          ...imageMessage(),
+          messageContextInfo: linked(HD_IMAGE_DUAL_UPLOAD, "a-1"),
+        }),
+      ],
+      ["single", wire.Message.fromObject(imageMessage())],
+    ] as const) {
+      send(id, message);
+    }
+    await inboundWork.waitForDrained();
+    expect(onMessage).toHaveBeenCalledTimes(3);
+    const albums = Object.fromEntries(
+      onMessage.mock.calls.map(([inbound]) => [
+        inbound.payload.albumMedia
+          ?.map((media: { messageId: string }) => media.messageId)
+          .join(",") ?? inbound.event.id,
+        {
+          quote: inbound.quote?.id,
+          album: inbound.payload.channelStructuredContext?.find(
+            (entry: { type?: string }) => entry.type === "album",
+          ),
+        },
+      ]),
+    );
+    const inAlbum = (id: string) => ({
+      label: "WhatsApp album",
+      source: "whatsapp",
+      type: "album",
+      payload: { id },
+    });
+    expect(albums).toEqual({
+      "a-1,a-2": { quote: "original", album: inAlbum("album-a") },
+      "b-1,b-2": { album: inAlbum("album-b") },
+      single: {},
+    });
+    expect(downloadMediaMessageMock).toHaveBeenCalledTimes(5);
+  });
+
   it("delivers incoming video notes as normal video media", async () => {
     const { onMessage, send } = await startMediaCase();
 
@@ -565,7 +726,6 @@ describe("web inbound media saves with extension", () => {
 
   it.for([
     { urlHost: "a.whatsapp.net", fetchHost: "media-conn.example" },
-    // Recorded WhatsApp Web stickers carry the bare host as url (WhiskeySockets/Baileys#1085, #1557).
     { urlHost: "web.whatsapp.net", fetchHost: "media-conn.example", bareUrl: true },
     { urlHost: "mmg.whatsapp.net", fetchHost: "mmg.whatsapp.net" },
     { urlHost: "custom-cdn.example", fetchHost: "custom-cdn.example" },
@@ -576,7 +736,6 @@ describe("web inbound media saves with extension", () => {
         await vi.importActual<typeof import("baileys")>("baileys");
       downloadMediaMessageMock.mockImplementationOnce(downloadMediaMessage);
 
-      // 1x1 lossless WebP.
       const sticker = Buffer.from("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "base64");
       const mediaKey = crypto.randomBytes(32);
       const { cipherKey, iv } = await getMediaKeys(mediaKey, "sticker");
@@ -584,7 +743,6 @@ describe("web inbound media saves with extension", () => {
       const encrypted = Buffer.concat([cipher.update(sticker), cipher.final()]);
       const directPath = "/v/t62.15575-24/sticker.enc?ccb=11-4";
       const fetchUrl = `https://${fetchHost}${directPath}`;
-      // Any other host fails the way undici fails a host with no DNS record.
       const fetchSpy = vi
         .spyOn(globalThis, "fetch")
         .mockImplementation(async (input) =>

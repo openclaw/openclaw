@@ -14,9 +14,7 @@ const catalog = {
     clawHub: "ClawHub",
     searching: "Searching…",
     categories: "Skill categories",
-    loadMore: "Load more",
     viewAll: "View all",
-    loadingMore: "Loading more…",
     disconnected: "Not connected to the Gateway.",
     empty: "No skills yet. Search ClawHub to add one.",
     noMatches: "No skills match your search.",
@@ -34,7 +32,6 @@ const catalog = {
     addNamed: "Add {name}",
     requirements: "Requirements",
     missingFiles: "Missing files",
-    missingFilesCount: "{count} with missing files",
     missingFileNotice: "Line {line} of {file} refers to {target}, which OpenClaw can’t find.",
     moreMissingFilesNotice:
       "Line {line} of {file} refers to {target}, which OpenClaw can’t find. Other unresolved references: {count}",

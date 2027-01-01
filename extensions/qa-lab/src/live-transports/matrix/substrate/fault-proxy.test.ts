@@ -10,7 +10,10 @@ import { setImmediate } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { listenOnLoopback } from "../../../../../test-support/hanging-loopback-server.js";
-import { buildRoomKeyBackupUnavailableFaultRule } from "../scenarios/scenario-runtime-e2ee-room.js";
+import {
+  buildRoomKeyBackupUnavailableFaultRule,
+  buildSyncStateAfterMissingEncryptionFaultRule,
+} from "../scenarios/scenario-runtime-e2ee-room.js";
 import { startMatrixQaFaultProxy } from "./fault-proxy.js";
 import { normalizeMatrixQaRoute } from "./recording-proxy-internals.js";
 import { startMatrixQaRecordingProxy } from "./recording-proxy.js";
@@ -38,7 +41,6 @@ function rawRequest(url: string, options: RequestOptions) {
     upload.once("close", resolve);
   });
   upload.on("error", reply.reject);
-  // Truncated uploads deliberately abort without consuming a response.
   void reply.promise.catch(() => undefined);
   servers.push({
     close: async () => {
@@ -247,42 +249,32 @@ describe("Matrix QA fault proxy", () => {
     expect(target.requests).toEqual([]);
   });
 
-  it("mutates matching forwarded Matrix responses", async () => {
-    const body = gzipSync(Buffer.from(JSON.stringify(forwardedBody)));
+  it("removes only encryption from state_after in compressed sync responses", async () => {
+    const encryption = { type: "m.room.encryption" };
+    const topic = { type: "m.room.topic" };
+    const state = { events: [encryption] };
+    const room = { state, state_after: { events: [encryption, topic] } };
+    const body = gzipSync(JSON.stringify({ rooms: { join: { "!room:example.org": room } } }));
     const { proxy, target } = await startProxy(
-      {
-        rules: [
-          {
-            id: "sync-state-after",
-            match: (proxyRequest) =>
-              proxyRequest.method === "GET" &&
-              proxyRequest.path === syncPath &&
-              proxyRequest.search.includes("org.matrix.msc4222.use_state_after=true"),
-            mutateResponse: ({ response }) => ({
-              ...response,
-              body: Buffer.from(JSON.stringify({ forwarded: true, mutated: true })),
-            }),
-          },
-        ],
-      },
+      { rules: [buildSyncStateAfterMissingEncryptionFaultRule("driver-token")] },
       {
         responseBody: body,
         responseHeaders: { "content-encoding": "gzip", "content-length": String(body.byteLength) },
       },
     );
 
-    const mutated = await fetch(
-      `${proxy.baseUrl}${syncPath}?timeout=0&org.matrix.msc4222.use_state_after=true`,
-      { headers: { authorization: "Bearer driver-token" } },
-    );
+    const path = `${syncPath}?timeout=0&use_state_after=true`;
+    const mutated = await fetch(`${proxy.baseUrl}${path}`, {
+      headers: { authorization: "Bearer driver-token" },
+    });
 
     const headers = mutated.headers;
     expect([headers.get("content-encoding"), headers.get("content-length")]).toEqual([null, null]);
-    await expectReply(mutated, 200, { forwarded: true, mutated: true });
-    expect(proxy.hits()).toEqual([faultHit("GET", "sync-state-after")]);
-    expect(target.requests.map((request) => request.url)).toEqual([
-      `${syncPath}?timeout=0&org.matrix.msc4222.use_state_after=true`,
-    ]);
+    await expectReply(mutated, 200, {
+      rooms: { join: { "!room:example.org": { state, state_after: { events: [topic] } } } },
+    });
+    expect(proxy.hits()).toEqual([faultHit("GET", "sync-state-after-missing-encryption")]);
+    expect(target.requests.map((request) => request.url)).toEqual([path]);
   });
 
   it.each(["request", "response"] as const)(

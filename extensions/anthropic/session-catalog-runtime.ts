@@ -13,8 +13,6 @@ export function currentClaudeSessionCatalogConfig(api: OpenClawPluginApi): OpenC
   return api.runtime.config.current() as OpenClawConfig;
 }
 
-/** An OpenClaw session that drives a Claude thread. `adopted` marks the ones
-    this catalog owns; the rest merely route their turns through the Claude CLI. */
 export type BoundClaudeSession = { adopted: boolean; sessionKey: string };
 
 const boundSessionsByApi = new WeakMap<
@@ -50,8 +48,6 @@ export function listBoundClaudeSessions(
   // oxlint-disable-next-line typescript/prefer-for-of -- Frozen-array iterators allocate per row.
   for (let index = 0; index < entries.length; index++) {
     const { sessionKey, entry } = entries[index]!;
-    // A CLI resume binding is distinct from catalog ownership; ordinary routed
-    // sessions remain bound, never adopted.
     const adopted = entry.pluginOwnerId === pluginId;
     const bindings = isRecord(entry.cliSessionBindings) ? entry.cliSessionBindings : undefined;
     const binding = bindings?.[CLAUDE_CLI_BACKEND_ID];
@@ -59,7 +55,6 @@ export function listBoundClaudeSessions(
       isRecord(binding) && typeof binding.sessionId === "string" && binding.sessionId
         ? binding.sessionId
         : undefined;
-    // Most rows have neither binding. Avoid their catalog and host metadata reads.
     if (!threadId && (!adopted || entry.modelSelectionLocked !== true)) {
       continue;
     }
@@ -80,10 +75,6 @@ export function listBoundClaudeSessions(
           ? `node:${entry.execNode.trim()}`
           : CLAUDE_LOCAL_SESSION_HOST_ID;
     const sourceKey = adoptedSourceKey(hostId, threadId);
-    // Sessions from several agents can hold a binding to one Claude thread, and
-    // this key does not carry the agent. Adoption is the fact the catalog reads
-    // here, so an adopted entry holds the key: a sibling agent's plain CLI
-    // binding must never decide that an adopted row is unowned.
     if (bound.get(sourceKey)?.adopted && !adopted) {
       continue;
     }
@@ -107,12 +98,6 @@ export function listBoundClaudeSessions(
   return bound;
 }
 
-/**
- * Resolve the Claude model an agent actually routes to the Claude CLI backend.
- * Callers must not assume the current default is routed: existing configs pin
- * older Claude models, and stamping the default onto their sessions would
- * select a model the operator never routed or allowed.
- */
 export function resolveClaudeCliRoutedModelId(
   config: OpenClawConfig,
   agentId: string,

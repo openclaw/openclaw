@@ -105,7 +105,7 @@ afterEach(() => {
 });
 
 describe("method scope resolution and authorization", () => {
-  it("admits own PR preparation while retaining full-write admission for privileged actions", () => {
+  it("admits every own-PR action at session write while merge keeps full-write admission", () => {
     for (const action of [
       "inspect_pr",
       "prepare_pr",
@@ -114,16 +114,17 @@ describe("method scope resolution and authorization", () => {
       "request_review",
       "ready",
       "upload_evidence",
+      "inspect",
+      "close",
+      "add_assignee",
     ]) {
       allow("sessions.github.action", [OWN_WRITE], { action });
     }
-    deny(WRITE, "sessions.github.action", [OWN_WRITE], {
+    allow("sessions.github.action", [OWN_WRITE], {
       action: "ready",
       publishingSessionKey: "agent:main:child",
     });
-    for (const action of ["inspect", "merge", "close", "unknown"]) {
-      deny(WRITE, "sessions.github.action", [OWN_WRITE], { action });
-    }
+    deny(WRITE, "sessions.github.action", [OWN_WRITE], { action: "merge" });
   });
   const incognitoKey = "agent:main:dashboard:incognito-parent";
   const guarded = {
@@ -363,7 +364,6 @@ describe("session-scoped method admission", () => {
 
   it.each([
     ["chat.send", { ...ownSession, message: "hello" }, WRITE],
-    // The handler opens only registered projects by URL without operator.write.
     ["sessions.create", { projectGitUrl: "https://github.com/openclaw/openclaworg.git" }, WRITE],
     ["question.resolve", {}, QUESTIONS],
   ] as const)("requires the narrow write grant for %s", (method, params, broad) => {
@@ -389,6 +389,7 @@ describe("session-scoped method admission", () => {
     ["agent", { message: "/reset" }],
     ["tools.invoke", {}],
     ["openclawId.people", {}],
+    ["openclawId.formerPeople", { dismiss: true }],
     ["openclawId.authority", {}],
     ["plugins.sessionAction", { pluginId: "custom", actionId: "protected" }],
   ] as const)("does not turn the session grant into broader authority for %s", (method, params) => {

@@ -1,4 +1,3 @@
-/** Builds plugin status reports from persisted metadata without importing full plugin runtimes. */
 import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { formatCliCommand } from "../cli/command-format.js";
@@ -44,7 +43,6 @@ import {
 } from "./status-dependencies-core.js";
 import type { PluginLogger } from "./types.js";
 
-/** Control-plane plugin status shape used by `openclaw plugins status` style surfaces. */
 export type PluginRegistryStatusReport = PluginRegistry & {
   workspaceDir?: string;
   workspaceScope: "selected" | "omitted";
@@ -55,7 +53,6 @@ export type PluginRegistryStatusReport = PluginRegistry & {
 type PluginRegistrySnapshotReportParams = {
   config?: OpenClawConfig;
   workspaceDir?: string;
-  /** Use an explicit env when plugin roots should resolve independently from process.env. */
   env?: NodeJS.ProcessEnv;
   logger?: PluginLogger;
 };
@@ -69,7 +66,6 @@ function isMissingInstallPath(installPath: string): boolean {
   }
 }
 
-/** Installation health takes precedence over consent on every inventory surface. */
 export function projectPluginInstallHealth<T extends PluginDependencyHealthRegistry>(
   registry: T,
   params: { metadata: PluginMetadataSnapshot; config?: OpenClawConfig; env?: NodeJS.ProcessEnv },
@@ -126,7 +122,6 @@ export function projectPluginInstallHealth<T extends PluginDependencyHealthRegis
         );
       }
       const rootDir = plugin.rootDir ?? record.rootDir;
-      // Runtime inspections can select another root without changing the metadata generation.
       const useMetadataCache = rootDir === record.rootDir && !plugin.dependencyStatus;
       let dependencyStatus = useMetadataCache ? cache.dependencyStatus.get(manifest) : undefined;
       if (!dependencyStatus) {
@@ -197,6 +192,7 @@ export function projectPluginInstallHealth<T extends PluginDependencyHealthRegis
               installOwner,
               "plugin metadata is missing.",
               installId,
+              params.env,
             ),
           );
         }
@@ -210,7 +206,6 @@ export function projectPluginInstallHealth<T extends PluginDependencyHealthRegis
       if (enabledIds.length === 0) {
         continue;
       }
-      // Scoped snapshots may intentionally omit siblings; absence there is not damaged metadata.
       const missingManifest = pluginIds.some(
         (id) => (!scope || scope.includes(id)) && !manifests.has(id),
       );
@@ -245,6 +240,7 @@ export function projectPluginInstallHealth<T extends PluginDependencyHealthRegis
               id,
               missingManifest ? "plugin manifest is missing." : "package.json is missing.",
               installId,
+              params.env,
             ),
           ),
         );
@@ -318,7 +314,6 @@ function buildPluginRecordFromInstalledIndex(
   };
 }
 
-/** Resolves the best available plugin registry snapshot and annotates dependency status. */
 export function buildPluginRegistrySnapshotReport(
   params?: PluginRegistrySnapshotReportParams,
 ): PluginRegistryStatusReport {
@@ -329,7 +324,6 @@ export function buildPluginRegistrySnapshotReport(
     env,
     workspaceDir: params?.workspaceDir,
   });
-  // Status may reuse lifecycle metadata, but must not publish its own discovery as current.
   const metadataSnapshot = tracePluginLifecyclePhase(
     "plugin registry snapshot",
     () =>

@@ -6,6 +6,7 @@ import { THINKING_LEVELS_HELP } from "../../auto-reply/thinking.shared.js";
 import { inheritOptionFromParent } from "../command-options.js";
 import { measureCliCommandStartup } from "../command-startup-timing.js";
 import { formatHelpExamples } from "../help-format.js";
+import type { JoinCliCommandResources } from "../runtime-cleanup-scope.js";
 import { collectOption } from "./helpers.js";
 
 export function registerAgentTurnCommand(
@@ -171,28 +172,35 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/agent", "docs.openclaw.ai/cli/age
         messageFile: opts.messageFile ?? parentOpts?.messageFile,
         model: opts.model ?? parentOpts?.model,
         thinking: opts.thinking ?? parentOpts?.thinking,
-        // Inherit a parent --timeout only when the leaf has none. An explicit nested --timeout wins.
         timeout: inheritOptionFromParent<string>(command, "timeout") ?? opts.timeout,
         json: opts.json === true || parentOpts?.json === true,
       };
       const [
         { defaultRuntime },
         { runCommandWithRuntime },
-        { agentExecCommand },
+        { prepareAgentExecCommand },
+        { deferCliCommandCompletion },
         { requestExitAfterOneShotOutput },
       ] = await Promise.all([
         import("../../runtime.js"),
         import("../cli-utils.js"),
         import("../../commands/agent-exec.js"),
+        import("../runtime-cleanup-scope.js"),
         import("../one-shot-exit.js"),
       ]);
       await runCommandWithRuntime(defaultRuntime, async () => {
-        const result = await agentExecCommand(message, execOpts, defaultRuntime);
-        if (result.exitCode !== 0) {
-          defaultRuntime.exit(result.exitCode, { resetStream: process.stderr });
-          return;
+        const complete = await prepareAgentExecCommand(message, execOpts, defaultRuntime);
+        const publish = async (joinCliResources?: JoinCliCommandResources) => {
+          const result = await complete(joinCliResources);
+          if (result.exitCode !== 0) {
+            defaultRuntime.exit(result.exitCode, { resetStream: process.stderr });
+            return;
+          }
+          requestExitAfterOneShotOutput(defaultRuntime, result.exitCode);
+        };
+        if (execOpts.stateDir || !deferCliCommandCompletion(publish)) {
+          await publish();
         }
-        requestExitAfterOneShotOutput(defaultRuntime, result.exitCode);
       });
     });
 }

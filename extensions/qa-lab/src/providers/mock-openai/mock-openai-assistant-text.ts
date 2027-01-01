@@ -417,7 +417,7 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
   ) {
     return [
       "Worked:",
-      "- Read all three seeded files: repo/qa/scenarios/index.yaml, repo/extensions/qa-lab/src/suite.ts, and repo/docs/help/testing.md.",
+      "- Read all three seeded files: repo/qa/scenarios/index.yaml, repo/extensions/qa-lab/src/suite.ts, and repo/contributing/help/testing.md.",
       "- Extra QA scenario candidates: config restart capability flip and image generation roundtrip.",
       "Failed:",
       "- None observed in mock mode.",

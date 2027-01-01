@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { githubRepositoryUrl } from "../agents/github-host.js";
 import type { LocalWorkspacePausePhase } from "../agents/sandbox/types.js";
 import type { WorktreeGitPolicy } from "../agents/worktrees/checkout-git-config.js";
@@ -69,7 +68,6 @@ export async function runPublicationCommand(argv: string[], options: GitCommandO
           ...(options.prepareEnv
             ? { preparedEnv: options.prepareEnv() }
             : { env: publicationCommandEnv(argv, options.env) }),
-          // Resolve optional disclosure after beforeRun, directly at the transport boundary.
           ...(options.input !== undefined
             ? { input: typeof options.input === "function" ? options.input() : options.input }
             : {}),
@@ -100,8 +98,6 @@ export async function requirePublicationCommand(
   return result.stdout.toString("utf8").trim();
 }
 
-// Guard ordinary steps on both sides of the await. Effects whose observations
-// must survive revocation use the raw transport and record before rechecking.
 export function createGitHubPublicationCommandRunner(
   assertCurrent?: () => void,
   gitOperation: GitProcessOperation = "publication",
@@ -198,9 +194,7 @@ export async function requireGitHubPublicationCommit(
           "--no-tags",
           "--no-write-fetch-head",
           "--recurse-submodules=no",
-          // Match managed base refresh: omit unrelated session histories from negotiation.
           ...tips.map((tip) => `--negotiation-tip=${tip}`),
-          // Explicit blob wants still hydrate; retain promisor packs for both fetch paths.
           "--filter=blob:none",
           ...(missing ? ["--quiet", "--stdin"] : []),
           "--",
@@ -210,13 +204,10 @@ export async function requireGitHubPublicationCommit(
         gitEnv,
         missing ? `${missing.join("\n")}\n` : undefined,
       );
-    // Git must register a new URL's promisor in the source repository before
-    // temporary metadata can borrow its object store without losing lazy hydration.
     const registered =
       tips.length > 0
         ? await command(cwd, ["git", "config", "--type=bool", "--default=false", "--get", promisor])
         : "false";
-    // Without a cached base, retain Git's ordinary discovery of common history.
     if (registered !== "true" && !missing) {
       await acquire(cwd, env);
     } else {
@@ -237,14 +228,10 @@ export async function requireGitHubPublicationCommit(
       );
     }
     if (!missing && registered === "true") {
-      // Temporary transport metadata is discarded; retain successful acquisition in the owner.
       await command(cwd, ["git", "update-ref", `refs/openclaw/fetched/${sha}`, sha]);
     }
   };
   if (!options.commitPresent) {
-    // Fetching a present non-promisor commit still makes Git enumerate every
-    // promisor object for connectivity. Probe physical commits without lazy
-    // fetching or commit-graph metadata; collect cached base tips in the same process.
     const present = await run(
       [
         "git",
@@ -304,8 +291,6 @@ export async function requireGitHubPublicationCommit(
       .map((line) => line.slice(1));
   };
   let missing = await missingObjects();
-  // A missing tree reveals its blobs after the first filtered fetch; explicit
-  // blob wants complete the snapshot in at most one further batch.
   for (let round = 0; missing.length && round < 2; round++) {
     await fetch(missing);
     missing = await missingObjects("content verification");
@@ -317,8 +302,6 @@ export async function requireGitHubPublicationCommit(
   }
 }
 
-// Recursive inventories scale with repository size, far past the default
-// per-command cap. Keep an explicit bound for tree and missing-object listings.
 export const TREE_LISTING_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 
 function unsupportedGitTransportConfiguration(result: GitCommandResult): Error {
@@ -404,7 +387,7 @@ export async function readGitHubPublicationTree(
 export async function captureGitHubPublicationWorkspaceSnapshot(params: {
   cwd: string;
   assertCurrent?: () => void;
-}): Promise<{ sourceHeadCommit: string; sourceIndexTree: string; workspaceTree: string }> {
+}): Promise<{ sourceHeadCommit: string; workspaceTree: string }> {
   const pendingMerge = await runPublicationCommand(
     ["git", "rev-parse", "--verify", "--quiet", "MERGE_HEAD"],
     { cwd: params.cwd, beforeRun: params.assertCurrent },
@@ -424,8 +407,6 @@ export async function captureGitHubPublicationWorkspaceSnapshot(params: {
   return await withSettledLocalWorkspacePath(params, async (custody) => {
     custody?.markPhase?.("operation.sourceAdmission");
     const admittedPaths = await custody?.canonicalPaths?.();
-    // Settlement already captured the guest into the canonical worktree. Keep its
-    // lease through staging; later guest writes belong to the next checkpoint.
     await custody?.resume?.();
     const bound = {
       ...params,
@@ -472,7 +453,7 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
   },
   policy?: WorktreeGitPolicy,
   admittedPaths?: ReadonlySet<string>,
-): Promise<{ sourceHeadCommit: string; sourceIndexTree: string; workspaceTree: string }> {
+): Promise<{ sourceHeadCommit: string; workspaceTree: string }> {
   const { step, require: command } = createGitHubPublicationCommandRunner(params.assertCurrent);
   const git = (args: string[], env?: NodeJS.ProcessEnv, input?: string | Buffer) =>
     policy
@@ -502,17 +483,15 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
       GIT_CONFIG_SYSTEM: gitNullConfigPath(),
       GIT_INDEX_FILE: path.join(tempDir, "index"),
     };
-    // Preserve staged path inventory, and keep write-tree cache updates off the real index.
     const indexStat = await step(() => fs.stat(index, { bigint: true }));
     await step(() => fs.copyFile(index, env.GIT_INDEX_FILE));
-    // A newer copy timestamp hides racy-clean edits. Round down so lost precision only adds reads.
     const indexTimestamp = Number(indexStat.mtimeNs / 1_000_000_000n);
     await step(() => fs.utimes(env.GIT_INDEX_FILE, indexTimestamp, indexTimestamp));
-    const sourceIndexTree = await git(["write-tree"], env);
-    // Ordinary staging preserves unchanged blobs; renormalization would rewrite unrelated CRLF files.
+    if (await git(["ls-files", "--unmerged"], env)) {
+      throw new Error("Workspace has unresolved Git conflicts; resolve and stage them.");
+    }
     try {
       params.markPhase?.("operation.snapshotStage");
-      // Allow quiet scans and buffered file progress; a hard bound stops endless progress.
       const args = ["-c", `core.attributesFile=${os.devNull}`, "add", "-A", "--verbose"];
       const options = {
         cwd: params.cwd,
@@ -539,10 +518,6 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
     params.markPhase?.("operation.snapshotAdmission");
     let workspaceTree = await git(["write-tree"], env);
     if (admittedPaths) {
-      // Staging must not turn guest-edited ignore rules into host admission.
-      // Prune only the private publication index; canonical archive and host
-      // index custody are unchanged. This also handles directory replacements
-      // without recursive pathspecs enrolling unowned descendants.
       const staged = await step(() =>
         readGitHubPublicationTree(params.cwd, workspaceTree, runPublicationCommand),
       );
@@ -551,7 +526,6 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
       for (let end = staged.indexOf(0); end !== -1; end = staged.indexOf(0, start)) {
         const pathStart = staged.indexOf(9, start) + 1;
         const entry = staged.toString("utf8", pathStart, end);
-        // Invalid UTF-8 must not alias an admitted literal replacement character.
         if (
           !admittedPaths.has(entry) ||
           (entry.includes("\uFFFD") && !Buffer.from(entry).equals(staged.subarray(pathStart, end)))
@@ -578,14 +552,14 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
         TREE_LISTING_MAX_OUTPUT_BYTES,
       ),
     );
-    return { sourceHeadCommit, sourceIndexTree, workspaceTree };
+    return { sourceHeadCommit, workspaceTree };
   } finally {
     params.markPhase?.("operation.snapshotCleanup");
     await fs.rm(tempDir, { recursive: true, force: true });
   }
 }
 
-const GITHUB_CREDENTIAL_ARGS = [
+export const GITHUB_CREDENTIAL_ARGS = [
   "git",
   "-c",
   "credential.helper=",
@@ -593,34 +567,11 @@ const GITHUB_CREDENTIAL_ARGS = [
   "credential.helper=!gh auth git-credential",
 ] as const;
 
-export async function readGitHubPublicationCoauthorTrailers(params: {
-  cwd: string;
-  headCommit: string;
-  command: typeof requirePublicationCommand;
-}): Promise<string[]> {
-  const output = await params.command(
-    [
-      "git",
-      "-c",
-      "trailer.separators=:",
-      "-c",
-      "trailer.co-authored-by.key=Co-authored-by",
-      "show",
-      "-s",
-      "--format=%(trailers:key=Co-authored-by,only,unfold)",
-      params.headCommit,
-    ],
-    { cwd: params.cwd },
-  );
-  return output.split(/\r?\n/u);
-}
-
 export function appendGitHubPublicationMessage(base: string, lines: readonly string[]): string {
   const footer = [...new Set(lines)].join("\n");
   return footer ? `${base.trimEnd()}\n\n${footer}` : base.trimEnd();
 }
 
-/** Prepared commits use our terminal credit footer, never matching prose elsewhere in the message. */
 export function hasGitHubPublicationMessageFooter(
   message: string,
   coauthorTrailers: readonly string[],
@@ -634,58 +585,4 @@ export function hasGitHubPublicationMessageFooter(
   const actual = lines.slice(separator + 1, -1);
   const expected = new Set(coauthorTrailers);
   return actual.length === expected.size && [...expected].every((line) => actual.includes(line));
-}
-
-export function githubPublicationPushArgs(
-  remote: string,
-  headCommit: string,
-  branch: string,
-  expectedRemoteHead: string,
-): string[] {
-  return [
-    ...GITHUB_CREDENTIAL_ARGS,
-    "-c",
-    `core.hooksPath=${os.devNull}`,
-    "-c",
-    "push.pushOption=",
-    "-c",
-    "push.negotiate=false",
-    "push",
-    "--porcelain",
-    "--no-signed",
-    // The executor proves ancestry first. Pin that proof to this exact remote
-    // value (or absence); the lease never substitutes for the fast-forward check.
-    `--force-with-lease=refs/heads/${branch}:${expectedRemoteHead}`,
-    "--no-follow-tags",
-    "--recurse-submodules=no",
-    "--",
-    remote,
-    `${headCommit}:refs/heads/${branch}`,
-  ];
-}
-
-export function githubPublicationRemoteHeadArgs(remote: string, branch: string): string[] {
-  return [...GITHUB_CREDENTIAL_ARGS, "ls-remote", "--refs", remote, `refs/heads/${branch}`];
-}
-
-/** Advances whatever HEAD names (a renamed branch or a detached HEAD), never a branch by name. */
-export function githubPublicationUpdateRefArgs(commit: string, previousHead: string): string[] {
-  return [
-    "git",
-    "-c",
-    `core.hooksPath=${os.devNull}`,
-    "-c",
-    "core.fsmonitor=false",
-    "update-ref",
-    "HEAD",
-    commit,
-    previousHead,
-  ];
-}
-
-export function gitHubPublicationObjectSha(value: unknown): string {
-  if (!isRecord(value) || typeof value.sha !== "string" || !/^[a-f0-9]{40}$/u.test(value.sha)) {
-    throw new Error("GitHub returned an invalid Git object identity.");
-  }
-  return value.sha;
 }

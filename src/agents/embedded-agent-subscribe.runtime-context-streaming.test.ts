@@ -4,7 +4,6 @@ import * as updates from "./embedded-agent-subscribe.handlers.messages.test-help
 import { createOpenAiResponsesTextEvent } from "./embedded-agent-subscribe.openai-responses.test-helpers.js";
 import * as runtimeContext from "./internal-runtime-context.js";
 
-// Projections cache their filters, so keep both spies installed across deltas.
 const scrub = vi.spyOn(runtimeContext, "stripInternalRuntimeContext");
 const parse = vi.spyOn(replyDirectives, "parseReplyDirectives");
 beforeEach(vi.clearAllMocks);
@@ -51,6 +50,21 @@ it.each([
   },
   30_000,
 );
+it.each(["\u00a0**MEDIA:deliveries/clip.mp4**", "`\u00a0MEDIA:deliveries/clip.mp4 `"])(
+  "buffers Unicode whitespace around a wrapped directive: %s",
+  async (line) => {
+    expect(
+      await stream(`Video\n${line}\nLearned`, 1, (part) => expect(part).not.toContain("MEDIA:")),
+    ).toBe("Video\nLearned");
+  },
+);
+
+it.each([1, 7, 80])("does not flash a wrapped MEDIA path at %i-character deltas", async (size) => {
+  const text = "Video\n**MEDIA:deliveries/clip.mp4**\nLearned";
+  expect(await stream(text, size, (part) => expect(part).not.toContain("MEDIA:"))).toBe(
+    "Video\nLearned",
+  );
+});
 it("still scrubs a complete runtime-context block", async () => {
   const text = [
     "Visible intro.",

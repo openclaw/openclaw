@@ -269,7 +269,6 @@ it("drops a canceled history upgrade queued behind another viewer's request", as
     initialHistory: { limit: 20 },
     signal: view.signal,
   });
-  // Allow the second ready observer to enqueue its upgrade behind the first wire request.
   await Promise.resolve();
   view.abort();
   reply.resolve({ key: "main" });
@@ -299,7 +298,6 @@ it("replays pending approvals for a viewer that reopens after a queued replay wa
   ).rejects.toMatchObject({ name: "AbortError" });
   await Promise.resolve();
   view.abort();
-  // The full viewer can reopen approvals before the skipped replay's promise settles.
   const reopen = full.then(() => coordinator.acquire("main", { includeApprovals: true }));
   reply.resolve({ key: "main" });
   const viewer = await reopen;
@@ -318,7 +316,6 @@ it("restores narration when a shared replay has already sampled a departing full
   const sidebar = await coordinator.acquire("main", { mode: "narration" });
   const view = new AbortController();
   const replay = coordinator.acquire("main", { mode: "narration", includeApprovals: true });
-  // The replay dispatches before this viewer resumes from the shared admission.
   queueMicrotask(() => view.abort());
   const departed = expect(
     coordinator.acquire("main", { signal: view.signal }),
@@ -485,6 +482,40 @@ it("subscribes another session before its agent's stalled subscription times out
   expect(failure).toBeInstanceOf(GatewayProtocolRequestTimeoutError);
   expect(request).toHaveBeenCalledTimes(2);
 });
+it.each([false, true])(
+  "only cleans up a timed-out initial history when the owner opts in (%s)",
+  async (owned) => {
+    vi.useFakeTimers();
+    const { client, request } = createStalledRequestClient(
+      "sessions.messages.subscribe",
+      "stalled",
+    );
+    const coordinator = new Coordinator(client);
+    const releaseOnTimeout = vi.fn((run: () => Promise<void>) => run());
+    const opening = coordinator
+      .acquire("stalled", {
+        initialHistory: { limit: 80 },
+        ...(owned ? { releaseOnTimeout } : {}),
+      })
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
+    await expect(opening).resolves.toMatchObject({
+      code: "CLIENT_TIMEOUT",
+      requestSent: true,
+    });
+    expect(releaseOnTimeout).toHaveBeenCalledTimes(owned ? 1 : 0);
+    expect(request).toHaveBeenCalledTimes(owned ? 2 : 1);
+    const subscriptionId = request.mock.calls[0]?.[1].subscriptionId;
+    expect(subscriptionId).toMatch(/\S/);
+    if (owned) {
+      expect(request.mock.calls[1]).toMatchObject([
+        "sessions.messages.unsubscribe",
+        { key: "stalled", subscriptionId },
+        { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+      ]);
+    }
+  },
+);
 it("keeps a timed-out final unsubscribe retryable on its original lease", async () => {
   vi.useFakeTimers();
   const { client, request } = createStalledRequestClient("sessions.messages.unsubscribe", "main");
@@ -501,14 +532,22 @@ it("keeps a timed-out final unsubscribe retryable on its original lease", async 
 });
 it.each([
   new GatewayProtocolRequestError({ retryable: true }),
-  new GatewayProtocolRequestTimeoutError({
-    method: "sessions.messages.unsubscribe",
-    timeoutMs: 30_000,
-    requestSent: false,
-  }),
-])("shares an observer when the failed unsubscribe did not commit: %s", async (error) => {
+  ...[false, true].map(
+    (requestSent) =>
+      new GatewayProtocolRequestTimeoutError({
+        method: "sessions.messages.unsubscribe",
+        timeoutMs: 30_000,
+        requestSent,
+      }),
+  ),
+])("shares an observer after a failed unsubscribe without cleanup opt-in: %s", async (error) => {
   const { coordinator, request } = createClient();
-  const original = await coordinator.acquire("main");
+  const original = await coordinator.acquire(
+    "main",
+    error instanceof GatewayProtocolRequestTimeoutError && error.requestSent
+      ? { initialHistory: { limit: 20 } }
+      : undefined,
+  );
   request.mockRejectedValueOnce(error);
   await expect(coordinator.release(original)).rejects.toBe(error);
   const replacement = await coordinator.acquire("main");
@@ -517,6 +556,38 @@ it.each([
   await coordinator.release(replacement);
   expect(request).toHaveBeenCalledTimes(3);
 });
+it.each([true, false])(
+  "transfers an abandoned opening lease only after re-admission (accepted: %s)",
+  async (accepted) => {
+    const { coordinator, request } = createClient();
+    const original = await coordinator.acquire("main", {
+      initialHistory: { limit: 20 },
+      includeLiveToolOutput: true,
+      releaseOnTimeout: (run) => run(),
+    });
+    const timeout = new GatewayProtocolRequestTimeoutError({
+      method: "sessions.messages.unsubscribe",
+      timeoutMs: 30_000,
+      requestSent: true,
+    });
+    request.mockRejectedValueOnce(timeout);
+    await expect(coordinator.release(original)).rejects.toBe(timeout);
+    if (!accepted) {
+      request.mockRejectedValueOnce(new Error("unavailable"));
+      await expect(coordinator.acquire("main")).rejects.toThrow("unavailable");
+      await coordinator.release(original);
+    } else {
+      const replacement = await coordinator.acquire("main");
+      await coordinator.release(replacement);
+    }
+    expectWireCalls(request, "unsubscribe", [{}, {}]);
+    expectWireCalls(request, "subscribe", [
+      { initialHistory: { limit: 20 }, includeLiveToolOutput: true },
+      {},
+    ]);
+    expect(new Set(request.mock.calls.map(([, params]) => params.subscriptionId)).size).toBe(1);
+  },
+);
 it("shares final release settlement before acquiring a replacement", async () => {
   const unsubscribe = createDeferred<unknown>();
   const { coordinator, request } = createClient(async (method, params) =>

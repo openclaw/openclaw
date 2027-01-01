@@ -4,6 +4,7 @@ import path from "node:path";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
 import { note } from "../../../../packages/terminal-core/src/note.js";
+import { formatNonDevRecoveryCommand } from "../../../cli/command-format.js";
 import type { HealthFinding } from "../../../flows/health-checks.js";
 import { hasErrnoCode } from "../../../infra/errno.js";
 import { capturePathRemovalGuard, removePathWithinRoot } from "../../../infra/fs-safe-remove.js";
@@ -21,7 +22,6 @@ interface StalePluginRuntimeSymlink {
   readonly assertCurrent: () => void;
 }
 
-/** Find global node_modules symlinks that still point at stale plugin-runtime deps. */
 async function collectStalePluginRuntimeSymlinks(
   packageRoot: string | null = resolveOpenClawPackageRootSync({
     argv1: process.argv[1],
@@ -59,7 +59,7 @@ async function collectStalePluginRuntimeSymlinks(
 }
 
 export async function collectStalePluginRuntimeSymlinkHealthFindings(
-  params: { packageRoot?: string | null } = {},
+  params: { packageRoot?: string | null; env?: NodeJS.ProcessEnv } = {},
 ): Promise<HealthFinding[]> {
   return (await collectStalePluginRuntimeSymlinks(params.packageRoot)).map(
     (item): HealthFinding => ({
@@ -69,7 +69,7 @@ export async function collectStalePluginRuntimeSymlinkHealthFindings(
       path: item.path,
       target: item.path,
       requirement: "stale-plugin-runtime-symlink-removed",
-      fixHint: "Run `openclaw doctor --fix` to remove stale plugin-runtime symlinks.",
+      fixHint: `Run \`${formatNonDevRecoveryCommand("openclaw doctor --fix", params.env)}\` to remove stale plugin-runtime symlinks.`,
     }),
   );
 }
@@ -93,7 +93,9 @@ export async function noteStalePluginRuntimeSymlinks(
   if (stale.length > MAX_REPORTED) {
     lines.push(`  - ...and ${stale.length - MAX_REPORTED} more`);
   }
-  lines.push("- Repair: run `openclaw doctor --fix` to remove the dangling symlinks.");
+  lines.push(
+    `- Repair: run \`${formatNonDevRecoveryCommand("openclaw doctor --fix")}\` to remove the dangling symlinks.`,
+  );
   note(lines.join("\n"), "Plugin-runtime symlinks");
 }
 
@@ -132,7 +134,6 @@ async function inspectCandidate(
 ): Promise<Pick<StalePluginRuntimeSymlink, "target" | "assertCurrent"> | null> {
   let assertCurrent: () => void;
   try {
-    // Inspection yields; retain the original alias and parent before it can observe stale facts.
     const assertParent = capturePathRemovalGuard(path.dirname(fullPath));
     const assertLink = capturePathRemovalGuard(fullPath);
     if (!assertParent || !assertLink) {
@@ -162,9 +163,6 @@ async function inspectCandidate(
   if (!target || !target.includes(PLUGIN_RUNTIME_DEPS_MARKER)) {
     return null;
   }
-  // Paths and cache markers cannot authorize removal. Check the alias itself:
-  // lexical ".." normalization can erase an intermediate directory symlink
-  // and make a live shared-cache target appear missing.
   try {
     await fs.stat(fullPath);
     return null;

@@ -1,4 +1,3 @@
-// Exercise transcript echoes against the real durable SQLite queue with a fake channel adapter.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { MsgContext } from "../auto-reply/templating.js";
@@ -65,7 +64,6 @@ describe("Telegram transcript echo durable ownership", () => {
     });
 
     const first = echo({ OriginatingTo: "telegram:group:-100123:topic:7" });
-    // If delivery fails before reaching the adapter, fail promptly instead of hanging the suite.
     await Promise.race([
       started.promise,
       first.then(() => {

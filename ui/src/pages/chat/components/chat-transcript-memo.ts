@@ -4,7 +4,6 @@ export function transcriptArraysEqual(left: readonly unknown[], right: readonly 
   );
 }
 
-/** Derived facts share their source's lifetime, with one current entry per owner. */
 export function createTranscriptMemo<T>() {
   const cache = new WeakMap<object, { key: readonly unknown[]; value: T }>();
   return (owner: object, key: readonly unknown[], build: () => T): T => {

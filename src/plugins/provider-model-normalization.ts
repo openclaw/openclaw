@@ -1,4 +1,3 @@
-/** Batch-local provider selection for catalog model normalization. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   ensureProviderRuntimePluginHandle,
@@ -13,7 +12,6 @@ import {
 } from "./provider-runtime.js";
 import type { ProviderNormalizeResolvedModelContext, ProviderPlugin } from "./types.js";
 
-/** Reuses provider selection only within one synchronous catalog normalization pass. */
 function createProviderModelNormalizationContext(params: {
   config?: OpenClawConfig;
   workspaceDir?: string;

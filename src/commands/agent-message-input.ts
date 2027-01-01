@@ -1,4 +1,3 @@
-// Bounded UTF-8 input for ordinary Gateway and embedded agent turns.
 import fs from "node:fs/promises";
 import { TextDecoder } from "node:util";
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
@@ -19,9 +18,6 @@ function formatTextFileReadFailure(label: string, inputFile: string, err: unknow
   return `Unable to read ${label.toLowerCase()} file ${inputFile}: ${message}`;
 }
 
-// Agent messages are prompt text; a 4 MiB cap gives generous headroom for
-// long system prompts while preventing a symlink/huge-file path from OOMing
-// the CLI before dispatch.
 const AGENT_MESSAGE_FILE_MAX_BYTES = 4 * 1024 * 1024;
 
 export async function readBoundedCliTextInput(
@@ -37,18 +33,13 @@ export async function readBoundedCliTextInput(
       onOverflow: () => new Error(`${label} stdin exceeds ${maxBytes} bytes`),
     });
   } else {
-    // Open the original path so the kernel preserves symlink and procfs magic-link
-    // behavior (notably piped /dev/stdin), then inspect that exact descriptor.
     let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
     try {
       handle = await fs.open(inputFile, "r");
       const stat = await handle.stat();
       if (stat.isDirectory()) {
-        // Keep the legacy fs.readFile directory UX.
         throw Object.assign(new Error(`${label} file is a directory`), { code: "EISDIR" });
       }
-      // Regular files fail fast. Streams report size 0, so the descriptor reader
-      // enforces the same limit byte-by-byte while preserving FIFO behavior.
       if (stat.isFile() && stat.size > maxBytes) {
         throw new Error(`File exceeds ${maxBytes} bytes: ${inputFile}`);
       }

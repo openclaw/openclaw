@@ -62,8 +62,6 @@ export function resolveTranscriptsTool(
   if (config?.transcripts?.enabled === false) {
     return undefined;
   }
-  // Registration depends only on config so every turn of a session offers the
-  // same tool surface; a turn without a caller identity is refused when it runs.
   const caller = resolveTranscriptCaller(options ?? {});
   return createTranscriptsTool({
     agentId,

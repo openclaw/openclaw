@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { isBuiltin } from "node:module";
 import path from "node:path";
@@ -44,6 +45,13 @@ const ASSETS = [
     exportName: "createKeyboardShortcutMatcher",
     output: "src/shared/keyboard-shortcuts.generated.ts",
     constant: "KEYBOARD_SHORTCUT_MATCHER_SOURCE",
+    platform: "browser",
+  },
+  {
+    entry: "src/agents/sandbox-relay-admission.ts",
+    exportName: "createRelayAdmission",
+    output: "src/agents/sandbox-relay-admission.generated.ts",
+    constant: "SANDBOX_RELAY_ADMISSION_SOURCE",
     platform: "browser",
   },
   {
@@ -93,7 +101,6 @@ for (const entry of Object.values(runtimeProcessScriptEntrypoints)) {
   }
 }
 
-/** Build complete, self-contained programs without reflecting on runtime functions. */
 async function generateRuntimeScriptAssets(rootDir = ROOT) {
   const programs = new Map();
   const assets = ASSETS.map((asset) => {
@@ -116,7 +123,6 @@ async function generateRuntimeScriptAssets(rootDir = ROOT) {
       format: asset.program ? "esm" : "iife",
       globalName: asset.program || browserScript ? undefined : "__openclawRuntimeScript",
       legalComments: "none",
-      // Drop esbuild's source-path comments so dependency store locations cannot enter assets.
       minifyWhitespace: true,
       logLevel: "silent",
       metafile: true,
@@ -170,6 +176,12 @@ async function generateRuntimeScriptAssets(rootDir = ROOT) {
       return [[name, { fileName: entry.fileName, source }]];
     }),
   );
+  assets.push({
+    outputPath: "scripts/e2e/lib/upgrade-survivor/daemon-runtime-probe-digest.generated.json",
+    contents: JSON.stringify({
+      sha256: createHash("sha256").update(materialized.daemonRuntimeProbe.source).digest("hex"),
+    }),
+  });
   const materializer = buildSync({
     absWorkingDir: rootDir,
     stdin: {

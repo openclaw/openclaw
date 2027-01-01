@@ -1,25 +1,37 @@
-import { racePromiseWithAbortSignal } from "@openclaw/retry";
+import { racePromiseWithAbortSignal, raceWithTimeout } from "@openclaw/retry";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
-import { readHostFreeMemoryBytes } from "../../infra/host-memory.js";
+import { getGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
+import { readHostFreeMemoryBytes, readProcessMemory } from "../../infra/host-memory.js";
 import type {
   CliBackendLiveSessionCapability,
   CliBackendLiveSessionCloseReason,
   CliBackendLiveSessionHandle,
 } from "../../plugins/cli-backend.types.js";
+import { getOwnedStdioStartupCleanup, OwnedStdioCleanupError } from "../../process/owned-stdio.js";
+import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../../process/supervisor/cancellation-policy.js";
+import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import {
+  CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE,
   CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
   CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
   FailoverError,
 } from "../failover/error.js";
-import { runCliCleanup } from "./cleanup.js";
+import { AGENT_LANE_SUBAGENT } from "../lanes.js";
+import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
+import type { OperationalRunInstanceRef } from "../operational-run-instance.js";
+import { captureAgentCleanupScope, recordAgentCleanupFailure } from "../run-cleanup-timeout.js";
+import { resolveModelCallUrgency } from "../run-trigger.js";
+import { preserveCliRequiredCleanupStop, runCliCleanup } from "./cleanup.js";
 import { createCliFailoverError } from "./exit-error.js";
 import { cliBackendLog } from "./log.js";
 import type { PreparedCliRunContext } from "./types.js";
 
-const MAX_LIVE_SESSIONS = 16;
-// A warm session measured ~490 MiB RSS: Claude Code (~200 MiB Linux, ~260 MiB macOS)
-// plus its supervisor helpers, more while it works. Keep room for about two.
-const MIN_FREE_MEMORY_BYTES = 1024 ** 3;
+const BASE_LIVE_SESSIONS = 16;
+const MAX_LIVE_SESSIONS = 64;
+const BYTES_PER_LIVE_SESSION = 2 * 1024 ** 3;
+const IDLE_RETIREMENT_GRACE_MS = 1_000;
+const DEFAULT_MIN_FREE_MEMORY_MIB = 1024;
 
 type CliLiveSessionOwner = {
   backendId: string;
@@ -29,10 +41,14 @@ type CliLiveSessionOwner = {
 };
 
 type CliLiveSessionRecord = {
+  beforeEncoding?: string;
+  warmHold?: { turns: number; resumeTimer?: () => void };
   handle: CliBackendLiveSessionHandle;
   owner: PreparedCliRunContext["preparedBackend"];
   cleanup?: () => Promise<void>;
   cleanupPromise?: Promise<void>;
+  slowRetirement?: boolean;
+  checkingExit?: boolean;
   capture?: {
     token: string;
     key: string;
@@ -40,15 +56,382 @@ type CliLiveSessionRecord = {
   };
 };
 
+type Waiter = {
+  context: PreparedCliRunContext;
+  signal: AbortSignal;
+  foreground: boolean;
+  key: string;
+  checkedDetached?: boolean;
+  cleanupScope?: ReturnType<typeof captureAgentCleanupScope>;
+  ready: Deferred;
+};
+
 const liveSessions = new Map<string, CliLiveSessionRecord>();
-const retiredSessionCleanup = new Map<string, Promise<void>>();
+const retiringSessions = new Map<string, CliLiveSessionRecord>();
+const exitingProcesses = new Set<CliLiveSessionRecord>();
+const unconfirmedExits = new Set<CliLiveSessionRecord>();
+const pendingExitCleanups = new Set<Promise<void>>();
+const disposalCleanups = new Set<Promise<void>[]>();
 const retiringSessionHandles = new WeakSet<CliBackendLiveSessionHandle>();
+
+let unconfirmedStartups = 0;
+const starting = new Set<AbortSignal>();
+const launching = new Set<AbortSignal | CliLiveSessionRecord>();
+const slotDeadlines = new WeakMap<OperationalRunInstanceRef, number>();
+const waiters: Waiter[] = [];
+let recheckTimer: NodeJS.Timeout | undefined;
+let exitRecheckUntil = 0;
+
+function isForegroundStart(context: PreparedCliRunContext): boolean {
+  const run = context.params;
+  const userRequest =
+    run.currentInboundEventKind === "user_request" ||
+    (run.trigger === "user" && run.inputProvenance?.kind === "external_user");
+  return (
+    run.currentInboundEventKind !== "room_event" &&
+    run.lane !== AGENT_LANE_SUBAGENT &&
+    (userRequest || !run.sessionEntry?.swarmCollector) &&
+    run.inputProvenance?.sourceTool !== "sessions_send" &&
+    run.inputProvenance?.sourceTool !== "sessions_spawn" &&
+    resolveModelCallUrgency(
+      userRequest && run.spawnedBy ? { ...run, spawnedBy: undefined } : run,
+    ) === "foreground"
+  );
+}
+
+function occupiedSlots(): number {
+  return (
+    liveSessions.size +
+    starting.size +
+    exitingProcesses.size +
+    unconfirmedExits.size +
+    unconfirmedStartups
+  );
+}
+
+function slotLimit(foreground: boolean): number {
+  const host = getGatewayResourceProfile();
+  const total = host
+    ? Math.min(
+        MAX_LIVE_SESSIONS,
+        host.cpus * 2,
+        Math.floor(host.memoryLimitBytes / BYTES_PER_LIVE_SESSION),
+      )
+    : BASE_LIVE_SESSIONS;
+  return Math.max(BASE_LIVE_SESSIONS, foreground ? total : total - 1);
+}
+
+function tryReserveSlot(
+  context: PreparedCliRunContext,
+  signal: AbortSignal,
+  foreground: boolean,
+  canWait = true,
+): "capacity" | "memory" | "priority" | "reserved" {
+  const occupied = occupiedSlots();
+  if (occupied >= slotLimit(foreground)) {
+    return "capacity";
+  }
+  if (!foreground && retiringSessions.size && waiters.length) {
+    const replacements = new Set<string>();
+    for (const entry of waiters) {
+      if (entry.foreground && !entry.signal.aborted) {
+        const retiring = retiringSessions.get(entry.key);
+        if (retiring && !exitingProcesses.has(retiring)) {
+          replacements.add(entry.key);
+        }
+      }
+    }
+    if (occupied + replacements.size >= slotLimit(true)) {
+      return "priority";
+    }
+  }
+  const floor = minimumFreeBytes(context);
+  if (floor > 0) {
+    const extra = occupied >= BASE_LIVE_SESSIONS;
+    const hostFree = readHostFreeMemoryBytes();
+    const free = extra ? Math.min(hostFree, readProcessMemory().availableBytes ?? 0) : hostFree;
+    const required = floor + (extra ? BYTES_PER_LIVE_SESSION : 0);
+    const reserved = extra ? launching.size * BYTES_PER_LIVE_SESSION : 0;
+    if (free - reserved < required) {
+      if (canWait) {
+        if (!activeRetirementCount() && evictOneIdleSession()) {
+          return "memory";
+        }
+        if (exitingProcesses.size || (extra && hostFree >= floor)) {
+          return "memory";
+        }
+      }
+      if (free >= required) {
+        return "memory";
+      }
+      throw createCapacityError(
+        context,
+        "Host memory is too low for another CLI live session.",
+        CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+      );
+    }
+  }
+  starting.add(signal);
+  launching.add(signal);
+  return "reserved";
+}
+
+function activeRetirementCount(): number {
+  let count = 0;
+  for (const record of exitingProcesses) {
+    if (!record.slowRetirement) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function evictOneIdleSession(): boolean {
+  for (const record of liveSessions.values()) {
+    if (isIdleCandidate(record) && evictIdleSession(record)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isEligibleWaiter({ key, signal }: Waiter): boolean {
+  return !signal.aborted && !liveSessions.has(key) && !retiringSessions.has(key);
+}
+
+function makeRoomForWaiters(eligible: Waiter[]): void {
+  if (activeRetirementCount() >= waiters.length) {
+    return;
+  }
+  if (unconfirmedExits.size > 0) {
+    const demand = eligible.find((entry) => !entry.checkedDetached);
+    if (demand) {
+      demand.checkedDetached = true;
+      void recheckUnconfirmedExits().catch(logCleanupFailure).finally(admitWaitingStarts);
+      return;
+    }
+  }
+  evictOneIdleSession();
+}
+
+function evictIdleSession(record: CliLiveSessionRecord): boolean {
+  try {
+    record.handle.close("idle");
+    return true;
+  } catch (error) {
+    logCleanupFailure(error);
+    return false;
+  }
+}
+
+function isIdleCandidate(record: CliLiveSessionRecord): boolean {
+  try {
+    return !record.warmHold && !record.cleanupPromise && record.handle.isIdle();
+  } catch (error) {
+    logCleanupFailure(error);
+    return false;
+  }
+}
+
+function logCleanupFailure(error: unknown): void {
+  cliBackendLog.warn(`cli live session cleanup failed: ${String(error)}`);
+}
+
+function hasPendingExitRecheck(): boolean {
+  return unconfirmedExits.size > 0 && (waiters.length > 0 || performance.now() < exitRecheckUntil);
+}
+
+function clearRecheckTimer(): void {
+  clearTimeout(recheckTimer);
+  recheckTimer = undefined;
+}
+
+function scheduleRecheck(): void {
+  if (recheckTimer || (!waiters.length && !hasPendingExitRecheck())) {
+    return;
+  }
+  recheckTimer = setTimeout(() => {
+    recheckTimer = undefined;
+    if (hasPendingExitRecheck()) {
+      void recheckUnconfirmedExits()
+        .catch(logCleanupFailure)
+        .finally(() => {
+          admitWaitingStarts();
+          scheduleRecheck();
+        });
+    }
+    if (waiters.length > 0) {
+      admitWaitingStarts();
+    }
+  }, IDLE_RETIREMENT_GRACE_MS);
+  recheckTimer.unref();
+}
+
+function admitWaitingStarts(): void {
+  while (waiters.length > 0) {
+    const eligible = waiters.filter(isEligibleWaiter);
+    const next = eligible.find((entry) => entry.foreground) ?? eligible[0];
+    if (!next || next.cleanupScope) {
+      return;
+    }
+    try {
+      const result = tryReserveSlot(next.context, next.signal, next.foreground);
+      if (result !== "reserved") {
+        if (result === "capacity") {
+          makeRoomForWaiters(eligible);
+        }
+        scheduleRecheck();
+        return;
+      }
+    } catch (error) {
+      waiters.splice(waiters.indexOf(next), 1);
+      next.ready.reject(error);
+      continue;
+    }
+    waiters.splice(waiters.indexOf(next), 1);
+    next.ready.resolve();
+  }
+  if (!hasPendingExitRecheck()) {
+    clearRecheckTimer();
+  }
+}
+
+async function waitForAdmission(
+  entry: Waiter,
+  replace: boolean,
+  onWait?: (waiting: boolean) => void,
+): Promise<void> {
+  const { context, signal, foreground } = entry;
+  const instance = context.params.admittedRunContext.operationalRunInstance;
+  const now = performance.now();
+  const deadline = slotDeadlines.get(instance);
+  if (deadline !== undefined && deadline <= now) {
+    throw createSessionLimitError(context, signal, entry.cleanupScope);
+  }
+  const internalDeadline = foreground
+    ? undefined
+    : (deadline ?? now + resolveTimeoutMs("agent.cli-session-slot", 10_000, context.params.config));
+  if (internalDeadline !== undefined) {
+    slotDeadlines.set(instance, internalDeadline);
+  }
+  const wait = async (operation: () => Promise<void>, queueDeadline?: number) => {
+    signal.throwIfAborted();
+    const start = performance.now();
+    const remaining = Math.min(
+      internalDeadline === undefined ? Infinity : internalDeadline - start,
+      queueDeadline === undefined ? Infinity : (queueDeadline - start) / 2,
+    );
+    if (remaining === Infinity) {
+      return racePromiseWithAbortSignal(operation, signal);
+    }
+    const expire = () => {
+      slotDeadlines.set(instance, 0);
+      throw createSessionLimitError(context, signal, entry.cleanupScope);
+    };
+    if (remaining <= 0) {
+      return expire();
+    }
+    await raceWithTimeout(operation(), Math.ceil(remaining), expire, { signal });
+  };
+  onWait?.(true);
+  try {
+    waiters.push(entry);
+    if (replace) {
+      entry.cleanupScope ??= captureAgentCleanupScope();
+      await wait(() => Promise.race([entry.ready.promise, restartCliLiveSession(context, signal)]));
+      entry.cleanupScope = undefined;
+    }
+    await wait(() => {
+      admitWaitingStarts();
+      return entry.ready.promise;
+    }, context.params.getFallbackQueueDeadlineAtMs?.());
+  } finally {
+    if (signal.aborted) {
+      slotDeadlines.set(instance, 0);
+    }
+  }
+  signal.throwIfAborted();
+  onWait?.(false);
+}
+
+export async function prepareCliLiveSessionStart(
+  context: PreparedCliRunContext,
+  signal: AbortSignal,
+  onWait?: (waiting: boolean) => void,
+  forceNewSession = false,
+): Promise<void> {
+  signal.throwIfAborted();
+  const key = buildCliLiveSessionKey(context);
+  const live = liveSessions.has(key);
+  if ((live && !forceNewSession) || starting.has(signal)) {
+    return;
+  }
+  const retiring = retiringSessions.get(key);
+  const foreground = isForegroundStart(context);
+  if (!live && !retiring) {
+    if (forceNewSession && context.preparedBackend.closeLiveSession) {
+      await restartCliLiveSession(context, signal);
+    }
+    if (waiters.length > 0) {
+      admitWaitingStarts();
+    }
+    const earlier = waiters.some(
+      (entry) => (entry.foreground || !foreground) && isEligibleWaiter(entry),
+    );
+    const deadline = slotDeadlines.get(context.params.admittedRunContext.operationalRunInstance);
+    const canWait = deadline === undefined || deadline > performance.now();
+    if (!earlier && tryReserveSlot(context, signal, foreground, canWait) === "reserved") {
+      if (unconfirmedExits.size && !recheckTimer) {
+        void recheckUnconfirmedExits().catch(logCleanupFailure);
+      }
+      return;
+    }
+  }
+  const entry: Waiter = {
+    key,
+    context,
+    signal,
+    foreground,
+    cleanupScope: retiring ? captureAgentCleanupScope() : undefined,
+    ready: createDeferredCore(),
+  };
+  try {
+    await waitForAdmission(entry, live || Boolean(retiring), onWait);
+  } catch (error) {
+    starting.delete(signal);
+    launching.delete(signal);
+    if (
+      !signal.aborted &&
+      isRecordedModelFallbackStop(error) &&
+      !(
+        error instanceof FailoverError && error.code === CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE
+      )
+    ) {
+      slotDeadlines.delete(context.params.admittedRunContext.operationalRunInstance);
+    }
+    throw error;
+  } finally {
+    entry.cleanupScope = undefined;
+    const index = waiters.indexOf(entry);
+    if (index !== -1) {
+      waiters.splice(index, 1);
+    }
+    if (!starting.has(signal)) {
+      admitWaitingStarts();
+    }
+  }
+}
+
+export function finishCliLiveSessionTurn(signal: AbortSignal): void {
+  starting.delete(signal);
+  launching.delete(signal);
+  admitWaitingStarts();
+}
 
 function buildCliLiveRegistryKey(owner: CliLiveSessionOwner): string {
   return `${owner.backendId}:${buildCliLiveOwnerKey(owner)}`;
 }
 
-/** One conversation owns the queue and process slot, regardless of its inbound route. */
 export function buildCliLiveOwnerKey(input: Omit<CliLiveSessionOwner, "backendId">): string {
   return sha256Hex(
     JSON.stringify({
@@ -68,12 +451,6 @@ function buildCliLiveSessionKey(context: PreparedCliRunContext): string {
   });
 }
 
-/** Returns whether this owner still has an in-process plugin-owned session. */
-export function hasCliLiveSession(owner: CliLiveSessionOwner): boolean {
-  return getCliLiveSessionGeneration(owner) !== undefined;
-}
-
-/** Returns the opaque generation of this owner's registered execution session. */
 export function getCliLiveSessionGeneration(owner: CliLiveSessionOwner): string | undefined {
   return liveSessions.get(buildCliLiveRegistryKey(owner))?.handle.generation;
 }
@@ -87,7 +464,6 @@ export async function closeCliLiveSession(
   });
 }
 
-/** Explicit fresh/fork execution owns replacement of the current idle process. */
 export async function restartCliLiveSession(
   context: PreparedCliRunContext,
   signal = context.params.abortSignal,
@@ -95,14 +471,16 @@ export async function restartCliLiveSession(
   signal?.throwIfAborted();
   const key = buildCliLiveSessionKey(context);
   const record = liveSessions.get(key);
-  const pendingCleanup = retiredSessionCleanup.get(key);
+  const retiring = retiringSessions.get(key);
   await runCliCleanup(
     context.params,
     "cli-live-session-close",
     async () => {
       signal?.throwIfAborted();
+      if (retiring) {
+        await settleRetirement(key, retiring);
+      }
       await context.preparedBackend.closeLiveSession?.("restart");
-      await pendingCleanup;
     },
     "required",
   );
@@ -111,7 +489,6 @@ export async function restartCliLiveSession(
       context.params,
       "cli-live-session-restart",
       () => {
-        // One-shot cleanup schedules this callback; fence the actual close.
         signal?.throwIfAborted();
         return closeRecord(record, "restart");
       },
@@ -119,6 +496,100 @@ export async function restartCliLiveSession(
     );
   }
   signal?.throwIfAborted();
+}
+
+async function releaseDetachedExit(record: CliLiveSessionRecord): Promise<void> {
+  launching.delete(record);
+  retiringSessionHandles.delete(record.handle);
+  const cleanup = Promise.resolve().then(() => record.cleanup?.());
+  pendingExitCleanups.add(cleanup);
+  for (const cleanups of disposalCleanups) {
+    cleanups.push(cleanup);
+  }
+  try {
+    admitWaitingStarts();
+    await cleanup;
+  } finally {
+    pendingExitCleanups.delete(cleanup);
+  }
+}
+
+function detachUnconfirmedExit(record: CliLiveSessionRecord, error: unknown): void {
+  const startup =
+    error instanceof OwnedStdioCleanupError ? getOwnedStdioStartupCleanup(error) : undefined;
+  if (startup) {
+    unconfirmedStartups++;
+    void startup
+      .then(async (confirmed) => {
+        if (confirmed) {
+          unconfirmedStartups--;
+          await releaseDetachedExit(record);
+        }
+      })
+      .catch(logCleanupFailure);
+    return;
+  }
+  unconfirmedExits.add(record);
+  exitRecheckUntil = performance.now() + GRACEFUL_CANCEL_TIMEOUT_MS;
+  scheduleRecheck();
+}
+
+async function recheckUnconfirmedExits(): Promise<void> {
+  const checks = Array.from(unconfirmedExits, async (record) => {
+    if (record.checkingExit) {
+      return;
+    }
+    record.checkingExit = true;
+    try {
+      await record.handle.waitForExit();
+    } catch {
+      return;
+    } finally {
+      record.checkingExit = false;
+    }
+    unconfirmedExits.delete(record);
+    await releaseDetachedExit(record);
+  });
+  await Promise.all(checks);
+}
+
+function settleRetirement(key: string, record: CliLiveSessionRecord): Promise<void> {
+  if (record.cleanupPromise) {
+    return record.cleanupPromise;
+  }
+  exitingProcesses.add(record);
+  const grace = setTimeout(() => {
+    record.slowRetirement = true;
+    admitWaitingStarts();
+  }, IDLE_RETIREMENT_GRACE_MS);
+  grace.unref();
+  record.cleanupPromise = Promise.resolve().then(async () => {
+    try {
+      await record.handle.waitForExit();
+      launching.delete(record);
+    } catch (error) {
+      retiringSessions.delete(key);
+      detachUnconfirmedExit(record, error);
+      throw error;
+    } finally {
+      clearTimeout(grace);
+      exitingProcesses.delete(record);
+      if (!retiringSessions.has(key) || record.cleanup) {
+        admitWaitingStarts();
+      }
+    }
+    try {
+      if (record.cleanup) {
+        await record.cleanup();
+      }
+    } finally {
+      retiringSessionHandles.delete(record.handle);
+      retiringSessions.delete(key);
+      admitWaitingStarts();
+    }
+  });
+  void record.cleanupPromise.catch(logCleanupFailure);
+  return record.cleanupPromise;
 }
 
 async function closeRecord(
@@ -131,15 +602,29 @@ async function closeRecord(
   await (record.cleanupPromise ?? record.handle.waitForExit());
 }
 
-/** Retire warm processes and join resources already waiting for their exit. */
 export async function disposeAllCliLiveSessions(): Promise<void> {
-  const results = await Promise.allSettled([
-    ...retiredSessionCleanup.values(),
-    ...Array.from(liveSessions.values()).map((record) => closeRecord(record, "abort")),
-  ]);
-  const failure = results.find((result) => result.status === "rejected");
-  if (failure) {
-    throw failure.reason;
+  exitRecheckUntil = 0;
+  clearRecheckTimer();
+  for (const entry of waiters.splice(0)) {
+    entry.ready.reject(new Error("CLI live sessions are shutting down."));
+  }
+  const cleanups = [...pendingExitCleanups];
+  disposalCleanups.add(cleanups);
+  try {
+    const results = await Promise.allSettled([
+      recheckUnconfirmedExits(),
+      ...Array.from(retiringSessions, ([key, record]) => settleRetirement(key, record)),
+      ...Array.from(liveSessions.values()).map((record) => closeRecord(record, "abort")),
+    ]);
+    while (cleanups.length) {
+      results.push(...(await Promise.allSettled(cleanups.splice(0))));
+    }
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) {
+      throw failure.reason;
+    }
+  } finally {
+    disposalCleanups.delete(cleanups);
   }
 }
 
@@ -147,19 +632,12 @@ function retainCleanup(context: PreparedCliRunContext, record: CliLiveSessionRec
   const owner = context.preparedBackend;
   record.owner = owner;
   owner.closeLiveSession = async (reason) => {
-    // Natural removal retains this exact cleanup promise. A later turn may
-    // borrow the live process, but the old turn cannot close that successor.
     if (record.owner === owner || record.cleanupPromise) {
       await closeRecord(record, reason);
     }
   };
 }
 
-/**
- * The host, not the provider, refused this turn before any request was sent. It carries no
- * HTTP status and is not a rate limit, so it never cools the saved login down or pins the
- * session to a fallback; the turn can still fail over to another model.
- */
 function createCapacityError(context: PreparedCliRunContext, message: string, code: string) {
   return new FailoverError(message, {
     reason: "overloaded",
@@ -171,59 +649,53 @@ function createCapacityError(context: PreparedCliRunContext, message: string, co
   });
 }
 
-function ensureCliLiveSessionCapacity(context: PreparedCliRunContext): void {
-  if (liveSessions.size < MAX_LIVE_SESSIONS) {
-    return;
+export function createSessionLimitError(
+  context: PreparedCliRunContext,
+  signal?: AbortSignal,
+  cleanupScope = signal
+    ? waiters.find((entry) => entry.signal === signal)?.cleanupScope
+    : undefined,
+) {
+  if (cleanupScope) {
+    const failure = createCapacityError(
+      context,
+      "The previous CLI live session did not finish closing in time.",
+      CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE,
+    );
+    cleanupScope(recordAgentCleanupFailure);
+    preserveCliRequiredCleanupStop(failure);
+    return failure;
   }
-  for (const { handle } of liveSessions.values()) {
-    if (handle.isIdle()) {
-      handle.close("idle");
-      return;
-    }
-  }
-  throw createCapacityError(
+  return createCapacityError(
     context,
     "Too many CLI live sessions are active.",
     CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
   );
 }
 
-/**
- * Before a turn may start a new warm process, retire least recently used idle
- * processes while host memory is low. Busy processes stay; the turn fails over.
- */
-export async function ensureCliLiveSessionMemory(
-  context: PreparedCliRunContext,
-  signal: AbortSignal,
-): Promise<void> {
-  if (liveSessions.has(buildCliLiveSessionKey(context))) {
-    // Reuse or same-owner replacement adds no process.
-    return;
-  }
-  // One pass in least recently used order; each close waits for that process to exit.
-  for (const record of Array.from(liveSessions.values())) {
-    if (!record.handle.isIdle()) {
-      continue;
-    }
-    if (readHostFreeMemoryBytes() >= MIN_FREE_MEMORY_BYTES) {
-      return;
-    }
-    cliBackendLog.warn(
-      `cli live session memory pressure: closing idle session activeSessions=${liveSessions.size}`,
-    );
-    await racePromiseWithAbortSignal(closeRecord(record, "idle"), signal);
-  }
-  if (readHostFreeMemoryBytes() < MIN_FREE_MEMORY_BYTES) {
-    throw createCapacityError(
-      context,
-      "Host memory is too low for another CLI live session.",
-      CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
-    );
+export function assertCliLiveSessionCapacity(context: PreparedCliRunContext): void {
+  if (
+    acceptsCliLiveSession(context) &&
+    !liveSessions.has(buildCliLiveSessionKey(context)) &&
+    !exitingProcesses.size &&
+    occupiedSlots() >= slotLimit(false) &&
+    !Array.from(liveSessions.values()).some(isIdleCandidate)
+  ) {
+    throw createSessionLimitError(context);
   }
 }
 
-/** Returns whether this prepared local plugin transport may retain its execution process. */
-export function acceptsCliLiveSession(context: PreparedCliRunContext): boolean {
+function minimumFreeBytes(context: PreparedCliRunContext): number {
+  const minFreeMiB =
+    context.params.config?.agents?.defaults?.cliLiveSessionMinFreeMiB ??
+    DEFAULT_MIN_FREE_MEMORY_MIB;
+  return minFreeMiB * 1024 ** 2;
+}
+
+export function acceptsCliLiveSession(context: {
+  executionTarget: PreparedCliRunContext["executionTarget"];
+  preparedBackend: Pick<PreparedCliRunContext["preparedBackend"], "backend">;
+}): boolean {
   return (
     context.executionTarget.kind === "plugin" &&
     context.preparedBackend.backend.liveSession !== undefined &&
@@ -232,8 +704,33 @@ export function acceptsCliLiveSession(context: PreparedCliRunContext): boolean {
   );
 }
 
-/** Creates host-owned lifecycle authority without exposing owner keys or bearer material. */
+export function holdWarmCliSession(context: PreparedCliRunContext) {
+  const record = liveSessions.get(buildCliLiveSessionKey(context));
+  if (!record) {
+    return undefined;
+  }
+  const hold = (record.warmHold ??= { turns: 0, resumeTimer: record.handle.holdIdleTimeout?.() });
+  hold.turns++;
+  return () => {
+    if (--hold.turns > 0) {
+      return;
+    }
+    record.warmHold = undefined;
+    try {
+      hold.resumeTimer?.();
+    } catch (error) {
+      logCleanupFailure(error);
+    }
+  };
+}
+
+export function getCliLiveSessionBeforeEncoding(context: PreparedCliRunContext) {
+  const record = liveSessions.get(buildCliLiveSessionKey(context));
+  return record?.beforeEncoding ?? record?.handle.fingerprint;
+}
+
 export function createCliLiveSessionCapability(params: {
+  beforeEncoding?: string;
   context: PreparedCliRunContext;
   argv: readonly string[];
   argv0?: string;
@@ -243,10 +740,11 @@ export function createCliLiveSessionCapability(params: {
   abortSignal: AbortSignal;
   requiredGeneration?: string;
   claimResources?: () => (() => Promise<void>) | undefined;
-  /** Called when this turn runs on a process an earlier turn started. */
-  onProcessReused?: () => void;
+  onProcessActivated?: (reused: boolean) => void;
+  onSlotWait?: (waiting: boolean) => void;
 }): CliBackendLiveSessionCapability {
   const ownerKey = buildCliLiveSessionKey(params.context);
+  let canReserveOnRegister = liveSessions.has(ownerKey);
   let startedHandle: CliBackendLiveSessionHandle | undefined;
   const context = params.context;
   const managedGrant = context.preparedBackend.mcpClientGrantCapture;
@@ -267,8 +765,6 @@ export function createCliLiveSessionCapability(params: {
             filePath: skill.filePath,
             sourceInfo: skill.sourceInfo,
           })),
-          // Shipped Plugin SDK callers may omit prepared content identities; retain their version
-          // contract. Loaded snapshots use content identity, not watcher invalidation epochs.
           version: skillSnapshot.resolvedSkills?.every((skill) => Boolean(skill.contentHash))
             ? undefined
             : skillSnapshot.version,
@@ -321,7 +817,6 @@ export function createCliLiveSessionCapability(params: {
       cwdHash: context.cwdHash ?? sha256Hex(context.cwd ?? context.workspaceDir),
       provider: context.params.provider,
       model: context.normalizedModel,
-      // A warm process fixes its prompt at initialization; changed bytes require restart.
       systemPromptHash: sha256Hex(context.systemPrompt),
       agentAccountId: context.params.agentAccountId,
       authProfileIdHash: context.effectiveAuthProfileId
@@ -332,8 +827,6 @@ export function createCliLiveSessionCapability(params: {
       promptToolNamesHash: context.promptToolNamesHash,
       mcpResumeHash: context.preparedBackend.mcpResumeHash ?? context.preparedBackend.mcpConfigHash,
       credentialFingerprint: context.preparedBackend.secretInput?.fingerprint,
-      // A warm child keeps the login it started with. Reuse it only while the native owner
-      // this run was prepared under is the one it was started under.
       nativeLoginOwnerHash:
         context.cliHistoryAdmission?.bindsNativeLogin &&
         context.cliHistoryAdmission.accountFingerprint
@@ -402,11 +895,12 @@ export function createCliLiveSessionCapability(params: {
       if (params.requiredGeneration) {
         throw requiredSessionError("cli_live_session_changed");
       }
-      await restartCliLiveSession(params.context, params.abortSignal);
+      canReserveOnRegister = false;
+      await prepareCliLiveSessionStart(context, params.abortSignal, params.onSlotWait, true);
     },
     register: (handle) => {
       params.abortSignal?.throwIfAborted();
-      if (retiredSessionCleanup.has(ownerKey)) {
+      if (retiringSessions.has(ownerKey)) {
         throw new Error("Previous CLI live session cleanup has not settled.");
       }
       if (params.requiredGeneration) {
@@ -416,16 +910,33 @@ export function createCliLiveSessionCapability(params: {
         handle.fingerprint !== fingerprint ||
         !handle.generation.trim() ||
         liveSessions.has(ownerKey) ||
-        // Owner keys stay private; one process handle must never cross owners.
         retiringSessionHandles.has(handle) ||
         Array.from(liveSessions.values()).some((record) => record.handle === handle)
       ) {
         throw new Error("CLI live session registration does not match its admitted owner.");
       }
-      ensureCliLiveSessionCapacity(params.context);
+      if (
+        !starting.has(params.abortSignal) &&
+        canReserveOnRegister &&
+        !waiters.some((entry) => entry.signal === params.abortSignal)
+      ) {
+        const reservation = tryReserveSlot(
+          context,
+          params.abortSignal,
+          isForegroundStart(context),
+          false,
+        );
+        if (reservation !== "reserved") {
+          throw createSessionLimitError(context);
+        }
+      }
+      if (!starting.delete(params.abortSignal)) {
+        throw new Error("CLI live session registration requires a reserved slot.");
+      }
       const cleanup = params.claimResources?.();
       const record: CliLiveSessionRecord = {
         handle,
+        beforeEncoding: params.beforeEncoding,
         owner: params.context.preparedBackend,
         ...(cleanup ? { cleanup } : {}),
         ...(grant && params.captureKey
@@ -440,6 +951,7 @@ export function createCliLiveSessionCapability(params: {
       };
       liveSessions.set(ownerKey, record);
       startedHandle = handle;
+      canReserveOnRegister = true;
       retainCleanup(params.context, record);
       cliBackendLog.info(
         `cli live session start: provider=${params.context.backendResolved.id} model=${params.context.normalizedModel} activeSessions=${liveSessions.size}`,
@@ -451,19 +963,20 @@ export function createCliLiveSessionCapability(params: {
         throw new Error("CLI live session MCP topology changed across admitted turns.");
       }
       if (record.capture && grant) {
-        // Transfer the exact current admission before activating the original
-        // child capture header; copied bearers never carry authority alone.
         grant.adoptProcessToken(record.capture.token);
         requireRegisteredRecord(handle);
         params.beginCapture(record.capture.key);
       }
       retainCleanup(params.context, record);
-      if (handle !== startedHandle) {
-        params.onProcessReused?.();
-      }
-      // Map order is least recently used first for idle eviction.
+      params.onProcessActivated?.(handle !== startedHandle);
       liveSessions.delete(ownerKey);
       liveSessions.set(ownerKey, record);
+    },
+    markReady: (handle) => {
+      requireRegisteredRecord(handle);
+      if (handle === startedHandle && launching.delete(params.abortSignal)) {
+        admitWaitingStarts();
+      }
     },
     remove: (handle) => {
       const record = liveSessions.get(ownerKey);
@@ -472,24 +985,12 @@ export function createCliLiveSessionCapability(params: {
       }
       record.capture?.revoke();
       liveSessions.delete(ownerKey);
+      if (launching.delete(params.abortSignal)) {
+        launching.add(record);
+      }
       retiringSessionHandles.add(handle);
-      // Native runtime artifacts remain process-owned until its child exits.
-      record.cleanupPromise = Promise.resolve()
-        .then(() => handle.waitForExit())
-        .then(() => record.cleanup?.())
-        .finally(() => {
-          // A failed cleanup fails the turns that join it, not every later turn. Process owners
-          // reject only after their own hard deadline; a retained rejection can never settle.
-          retiringSessionHandles.delete(handle);
-          if (retiredSessionCleanup.get(ownerKey) === record.cleanupPromise) {
-            retiredSessionCleanup.delete(ownerKey);
-          }
-        });
-      // A fresh prepared context must still join the retired owner while cleanup is pending.
-      retiredSessionCleanup.set(ownerKey, record.cleanupPromise);
-      void record.cleanupPromise.catch((error: unknown) => {
-        cliBackendLog.warn(`cli live session cleanup failed: ${String(error)}`);
-      });
+      retiringSessions.set(ownerKey, record);
+      void settleRetirement(ownerKey, record);
     },
   });
 }

@@ -12,7 +12,7 @@ extension OpenClawChatViewModel {
                 ?? "off")
             : (Self.normalizedThinkingLevel(level) ?? "off")
         if clearsOverride {
-            guard !self.thinkingOverrideIsInherited else { return }
+            guard !self.thinkingOverrideIsInherited || self.prefersExplicitThinkingLevel else { return }
         } else {
             guard next != preferredThinkingLevel || self.thinkingOverrideIsInherited else { return }
         }
@@ -261,7 +261,7 @@ extension OpenClawChatViewModel {
         return Self.normalizedThinkingLevel(
             storedLevel,
             options: options,
-            fallback: session?.thinkingLevel,
+            fallback: session?.effectiveThinkingLevel ?? session?.thinkingLevel,
             defaultLevel: profile?.defaultLevel) ?? storedLevel
     }
 
@@ -282,7 +282,7 @@ extension OpenClawChatViewModel {
             Self.normalizedThinkingLevel(
                 preferredLevel,
                 options: options,
-                fallback: currentSession?.thinkingLevel,
+                fallback: currentSession?.effectiveThinkingLevel ?? currentSession?.thinkingLevel,
                 defaultLevel: profile?.defaultLevel)
         } else {
             self.thinkingLevelWithoutGatewayMetadata(
@@ -342,26 +342,31 @@ extension OpenClawChatViewModel {
     }
 
     func sessionModelChoice(
-        for currentSession: OpenClawChatSessionEntry?) -> OpenClawChatModelChoice?
+        for currentSession: OpenClawChatSessionEntry?,
+        choicesByID: [String: OpenClawChatModelChoice]? = nil) -> OpenClawChatModelChoice?
     {
-        if ChatPayloadDecoding.trimmedNonEmptyString(currentSession?.model) != nil {
-            return self.modelChoice(modelID: currentSession?.model, provider: currentSession?.modelProvider)
-        }
-        return self.modelChoice(modelID: sessionDefaults?.model, provider: sessionDefaults?.modelProvider)
+        let useDefaults = ChatPayloadDecoding.trimmedNonEmptyString(currentSession?.model) == nil
+        return self.modelChoice(
+            modelID: useDefaults ? self.sessionDefaults?.model : currentSession?.model,
+            provider: useDefaults ? self.sessionDefaults?.modelProvider : currentSession?.modelProvider,
+            choicesByID: choicesByID)
     }
 
-    func modelChoice(modelID: String?, provider: String?) -> OpenClawChatModelChoice? {
+    func modelChoice(
+        modelID: String?,
+        provider: String?,
+        choicesByID: [String: OpenClawChatModelChoice]? = nil) -> OpenClawChatModelChoice?
+    {
         guard let modelID = ChatPayloadDecoding.trimmedNonEmptyString(modelID) else { return nil }
-        if let provider = ChatPayloadDecoding.trimmedNonEmptyString(provider) {
-            let selectionID = Self.providerQualifiedModelSelectionID(modelID: modelID, provider: provider)
-            return modelChoices.first(where: {
-                $0.selectionID == selectionID ||
-                    ($0.modelID == modelID && $0.provider == provider)
-            })
+        let provider = ChatPayloadDecoding.trimmedNonEmptyString(provider)
+        let selectionID = provider.map { Self.providerQualifiedModelSelectionID(modelID: modelID, provider: $0) } ??
+            modelID
+        if let choicesByID {
+            if let exact = choicesByID[selectionID] { return exact }
+        } else if let exact = self.modelChoices.first(where: { $0.selectionID == selectionID }) {
+            return exact
         }
-
-        // A route's model ID can be another provider's full selection ID. The exact pick wins.
-        if let exact = self.modelChoices.first(where: { $0.selectionID == modelID }) { return exact }
+        guard provider == nil else { return nil }
         let matches = self.modelChoices.filter { $0.modelID == modelID }
         return matches.count == 1 ? matches[0] : nil
     }
@@ -408,22 +413,23 @@ extension OpenClawChatViewModel {
         defaultLevel: String? = nil) -> String?
     {
         guard let normalized = normalizedThinkingLevel(level) else { return nil }
-        guard normalized == "off" || normalized == "ultra" else { return normalized }
         let advertised = options.compactMap { self.normalizedThinkingLevel($0.id) }
         if advertised.contains(normalized) { return normalized }
         if let fallback = normalizedThinkingLevel(fallback), advertised.contains(fallback) {
             return fallback
         }
+        guard !advertised.isEmpty else { return normalized }
+        let defaultLevel = self.normalizedThinkingLevel(defaultLevel).flatMap { advertised.contains($0) ? $0 : nil }
         // A fresh chat stores Off before it receives the Gateway's mandatory levels.
-        if normalized == "off" {
-            if let defaultLevel = normalizedThinkingLevel(defaultLevel), advertised.contains(defaultLevel) {
-                return defaultLevel
-            }
-            return advertised.first ?? normalized
-        }
-        return advertised
-            .filter { $0 != "off" }
-            .max { self.thinkingLevelRank($0) < self.thinkingLevelRank($1) }
+        if normalized == "off" || normalized == "persistent" { return defaultLevel ?? advertised.first }
+        if normalized == "adaptive", let defaultLevel, defaultLevel != "off" { return defaultLevel }
+        let requestedRank = self.thinkingLevelRank(normalized)
+        guard requestedRank >= 0 else { return normalized }
+        // Ultra and Persistent change how the agent works, so only a person picks them.
+        let ordinary = advertised
+            .filter { !["off", "ultra", "persistent"].contains($0) }
+            .sorted { self.thinkingLevelRank($0) < self.thinkingLevelRank($1) }
+        return ordinary.last { self.thinkingLevelRank($0) <= requestedRank } ?? ordinary.first ?? "off"
     }
 
     private static func thinkingLevelRank(_ level: String) -> Int {

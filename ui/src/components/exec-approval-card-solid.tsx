@@ -7,6 +7,7 @@ import {
   approvalReviewPath,
   compactApprovalCommand,
   formatApprovalDecisionShortcut,
+  grantsForSession,
   summarizeApprovalScopeLabel,
 } from "../app/approval-presentation.ts";
 import {
@@ -14,6 +15,7 @@ import {
   type ExecApprovalDecision,
   type ExecApprovalRequest,
 } from "../app/exec-approval.ts";
+import { isDecisionUnknown } from "../app/overlays-readback.ts";
 import { registerApprovalsEnglish } from "../i18n/locales/en-approvals.ts";
 import { formatCountdown } from "../lib/format.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
@@ -36,6 +38,7 @@ import {
   MobileExecApprovalBody,
   renderPluginBody,
 } from "./exec-approval-content.tsx";
+import { PluginApprovalArguments } from "./plugin-approval-arguments.tsx";
 import { inboxDecisionLabel, inboxDecisionOrder } from "./sidebar-approval-decisions.ts";
 import { sidebarAttentionFocusRef } from "./sidebar-attention-focus.ts";
 import { Icon } from "./solid/icon.tsx";
@@ -73,7 +76,6 @@ export type ExecApprovalCardProps = {
   canGrant: boolean;
   error: string | null;
   variant: "inline" | "modal";
-  /** The mobile composer opts in using native mobile presentation facts, not pane width. */
   presentation?: "mobile";
   queueCount?: number;
   pendingCount?: number;
@@ -84,7 +86,7 @@ export type ExecApprovalCardProps = {
   onDecisionReady?: (decide: ExecApprovalCardProps["onDecision"], deciding: () => boolean) => void;
 };
 
-export type SidebarApprovalRowProps = {
+type SidebarApprovalRowProps = {
   approval: ExecApprovalRequest;
   busy: boolean;
   connected: boolean;
@@ -133,6 +135,9 @@ function approvalDecisionLabel(decision: ExecApprovalDecision, approval: ExecApp
     }
   }
   const scope = approval.request.scope;
+  if (decision === "allow-always" && grantsForSession(scope)) {
+    return t("execApproval.allowForSession");
+  }
   if (
     decision === "allow-always" &&
     approval.kind === "exec" &&
@@ -176,7 +181,33 @@ export function approvalTitle(active: ExecApprovalRequest): string {
     : (active.pluginTitle ?? t("execApproval.pluginApprovalNeeded"));
 }
 
+function DecisionError(
+  props: Pick<ExecApprovalCardProps, "approval" | "connected" | "error"> & { class: string },
+) {
+  const application = useOptionalApplication();
+  return (
+    <div class={props.class} role="alert">
+      {props.error}{" "}
+      <Show when={props.error === t("execApproval.decisionUnconfirmed")}>
+        <button
+          type="button"
+          class="btn btn--xs"
+          aria-label={t("execApproval.decisionRequest", {
+            decision: t("execApproval.checkAgain"),
+            command: compactApprovalCommand(props.approval.request.command),
+          })}
+          disabled={!props.connected}
+          onClick={() => void application?.overlays.checkDecision(props.approval.id)}
+        >
+          {t("execApproval.checkAgain")}
+        </button>
+      </Show>
+    </div>
+  );
+}
+
 export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
+  const busy = () => props.busy || isDecisionUnknown(props.error);
   const application = useOptionalApplication();
   const approval = createMemo(() => props.approval);
   const canGrant = () => canDecideApproval(approval(), props.canGrant);
@@ -193,7 +224,7 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
   const expiryUrgent = () => expired() || approval().expiresAtMs - nowMs() < 60_000;
   const expiryLabel = () => approvalRemainingLabel(approval().expiresAtMs, nowMs());
   const reviewOnlyMessage = () => t("execApproval.reviewOnly");
-  const grantError = () => !canGrant() && props.error === reviewOnlyMessage();
+  const grantError = () => props.error === reviewOnlyMessage();
   return (
     <openclaw-sidebar-approval-row style={{ display: "contents" }}>
       <article
@@ -257,6 +288,7 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
           </Show>
           <ApprovalTurnLabel actor={approval().request.turnActor} sidebar />
           <Show when={approval().kind === "plugin"}>
+            <PluginApprovalArguments approval={approval()} />
             <a href={approvalReviewPath(approval(), application?.basePath)}>
               {t("execApproval.details")}
             </a>
@@ -285,7 +317,7 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
                           decision: inboxDecisionLabel(label()),
                           command: command(),
                         })}
-                        disabled={!props.connected || props.busy || !canGrant() || expired()}
+                        disabled={!props.connected || busy() || !canGrant() || expired()}
                         onClick={(event: Event) => props.onDecision(event, approval().id, decision)}
                       >
                         {inboxDecisionLabel(label())}
@@ -296,11 +328,9 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
                       ref={sidebarAttentionFocusRef()}
                       class="btn btn--xs primary sidebar-approval-row__action"
                       href={approvalReviewPath(approval(), application?.basePath)}
-                      aria-disabled={
-                        !props.connected || props.busy || expired() ? "true" : undefined
-                      }
+                      aria-disabled={!props.connected || busy() || expired() ? "true" : undefined}
                       onClick={(event) => {
-                        if (!props.connected || props.busy || expired()) {
+                        if (!props.connected || busy() || expired()) {
                           event.preventDefault();
                         }
                       }}
@@ -318,12 +348,10 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
             </div>
           ) : undefined}
           {props.error && !grantError() ? (
-            <div
+            <DecisionError
+              {...props}
               class="sidebar-approval-row__message sidebar-approval-row__message--error"
-              role="alert"
-            >
-              {props.error}
-            </div>
+            />
           ) : undefined}
         </div>
       </article>
@@ -345,19 +373,16 @@ function ExecApprovalCardContent(
   const mobile = createMemo(
     () => props.presentation === "mobile" && props.variant === "inline" && active().kind === "exec",
   );
+  const busy = () => props.deciding() || props.busy || isDecisionUnknown(props.error);
   const decisions = createMemo(() => {
     const eligible = resolveApprovalDecisions(active());
-    // Right-aligned footers keep the primary decision at the trailing edge.
     const order =
       props.variant === "modal" || active().kind === "exec" ? MODAL_DECISION_ORDER : undefined;
     return order ? order.filter((item) => eligible.includes(item)) : eligible;
   });
   const reviewOnlyMessage = () => t("execApproval.reviewOnly");
-  const grantError = () => !canGrant() && props.error === reviewOnlyMessage();
-  const offlineError = () =>
-    !props.connected && props.error === t("sessionsView.actionRequiresConnection");
-  const decisionError = () =>
-    props.error && !grantError() && !offlineError() ? props.error : undefined;
+  const grantError = () => props.error === reviewOnlyMessage();
+  const decisionError = () => (props.error && !grantError() ? props.error : undefined);
   const rawSeverity = () => active().pluginSeverity?.trim().toLowerCase();
   const severity = () =>
     active().kind === "exec" || rawSeverity() === "warning" || rawSeverity() === "warn"
@@ -389,7 +414,6 @@ function ExecApprovalCardContent(
         ? "execApproval.agentStartWatcher"
         : "execApproval.agentChangeWatcher"
       : "execApproval.agentRunCommand";
-  // Split the translation template before inserting names so parameter text stays literal.
   const title = () =>
     (commandAgent()
       ? t(commandTitleKey(), {
@@ -401,6 +425,7 @@ function ExecApprovalCardContent(
     props.variant === "modal" && (active().kind !== "exec" || props.onDecisionReady !== undefined);
   const sourceSession = () => props.variant === "inline" && active().sourceSessionKey;
   const reviewTitleId = createUniqueId();
+  const pendingQueue = createMemo(() => props.renderPendingQueue);
   const content = () => (
     <>
       <div class="exec-approval-header">
@@ -571,11 +596,9 @@ function ExecApprovalCardContent(
         ) : undefined}
       </div>
       {active().kind !== "exec" && props.error && !grantError() ? (
-        <div class="exec-approval-error" role="alert">
-          {props.error}
-        </div>
+        <DecisionError {...props} class="exec-approval-error" />
       ) : undefined}
-      {active().kind !== "exec" ? props.renderPendingQueue?.(agentLabel) : undefined}
+      {active().kind !== "exec" ? pendingQueue()?.(agentLabel) : undefined}
     </>
   );
   const actions = () => (
@@ -601,7 +624,7 @@ function ExecApprovalCardContent(
                 type="button"
                 aria-label={label()}
                 aria-busy={pending() ? "true" : undefined}
-                disabled={!props.connected || props.deciding() || props.busy || !canGrant()}
+                disabled={!props.connected || busy() || !canGrant()}
                 title={
                   shortcuts() && props.connected && canGrant()
                     ? `${label()} (${formatApprovalDecisionShortcut(decision)})`
@@ -626,11 +649,9 @@ function ExecApprovalCardContent(
             <a
               class="btn primary"
               href={approvalReviewPath(active(), application?.basePath)}
-              aria-disabled={
-                !props.connected || props.deciding() || props.busy ? "true" : undefined
-              }
+              aria-disabled={!props.connected || busy() ? "true" : undefined}
               onClick={(event) => {
-                if (!props.connected || props.deciding() || props.busy) {
+                if (!props.connected || busy()) {
                   event.preventDefault();
                 }
               }}
@@ -669,9 +690,7 @@ function ExecApprovalCardContent(
       </Show>
       <Show when={active().kind === "exec"} fallback={footer()}>
         <Show when={decisionError()}>
-          <div class="exec-approval-error" role="alert">
-            {t("execApproval.decisionUnconfirmed")}
-          </div>
+          <DecisionError {...props} class="exec-approval-error" />
         </Show>
         <div class="exec-approval-footer">
           <Show
@@ -707,7 +726,7 @@ function ExecApprovalCardContent(
             {footer()}
           </Show>
         </div>
-        {props.renderPendingQueue?.(agentLabel)}
+        {pendingQueue()?.(agentLabel)}
       </Show>
     </div>
   );

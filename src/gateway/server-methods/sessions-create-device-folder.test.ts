@@ -158,7 +158,6 @@ test("sessions.create persists nothing when the device is revoked while the node
     isCurrent.mockReturnValue(false);
     return response;
   });
-  // The request owner may reject by response or by throwing its authority error.
   const result = await create(undefined, {
     ...controlUiClient,
     hasCurrentClientAuthority: captureGatewayDeviceRevocation(

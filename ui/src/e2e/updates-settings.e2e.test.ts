@@ -1,4 +1,3 @@
-// Control UI tests cover the routed Updates settings page through a mocked Gateway.
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
@@ -107,7 +106,7 @@ suite.define(() => {
         const troubleshoot = page.getByRole("link", { name: "Troubleshoot updates", exact: true });
         expect(await troubleshoot.isVisible()).toBe(true);
         expect(await troubleshoot.getAttribute("href")).toBe(
-          "https://docs.openclaw.ai/install/update-troubleshooting",
+          "https://docs.openclaw.ai/cli/update/repair-and-recovery",
         );
       },
     );
@@ -244,7 +243,6 @@ suite.define(() => {
       expect(await checks.isDisabled()).toBe(false);
       expect(await gateway.getRequests("update.run")).toHaveLength(0);
       await status.scrollIntoViewIfNeeded();
-      // The recovery guidance wraps inside the timeline instead of overflowing it.
       const geometry = await status.evaluate((element) => {
         const body = element.querySelector(".updates-event__main");
         const timeline = element.closest(".updates-timeline");

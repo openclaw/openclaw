@@ -1,5 +1,9 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:net";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { gatewayHealthResponse } from "../../gateway/health-response.test-support.js";
+import { listen, portOf } from "../../node-host/stream-command.test-support.js";
 import {
   inspectPortUsage,
   createConfigIO,
@@ -105,6 +109,135 @@ it.each([
     }
   },
 );
+
+it.each([
+  { listener: "replacement Gateway", listenerPid: 4300, healthy: true },
+  { listener: "another Gateway", listenerPid: 4400, healthy: false },
+  { listener: "unidentified process", listenerPid: undefined, healthy: false },
+])("checks a changed replacement port held by $listener", async ({ listenerPid, healthy }) => {
+  inspectPortUsage.mockImplementation(async (port: number) =>
+    port === 19773
+      ? portUsage([{ pid: listenerPid, commandLine: "openclaw-gateway" }], { port })
+      : portUsage([], { port }),
+  );
+  const previousLockIdentity = mockGatewayLockReplacement({ pid: 4300, port: 19773 });
+
+  const snapshot = await waitForListener({ previousLockIdentity });
+
+  expect(snapshot.healthy).toBe(healthy);
+  expect(snapshot.portUsage.port).toBe(19773);
+  if (healthy) {
+    expect(callGateway).toHaveBeenCalledWith(expect.objectContaining({ localPortOverride: 19773 }));
+  } else {
+    expect(callGateway).not.toHaveBeenCalled();
+    expect(snapshot.probeError).toContain("is not confirmed as the restarted Gateway (pid 4300)");
+  }
+});
+
+it.runIf(process.platform === "linux").each([
+  { move: "an unchanged", holder: "the replacement", host: "127.0.0.1", healthy: true },
+  { move: "an unchanged", holder: "another process", host: "127.0.0.1", healthy: false },
+  { move: "a changed", holder: "the replacement", host: "0.0.0.0", healthy: true },
+  { move: "a changed", holder: "another process", host: "127.0.0.1", healthy: false },
+])("checks $move port through /proc when $holder holds $host", async (scenario) => {
+  const server = createServer().listen(0, scenario.host);
+  await once(server, "listening");
+  try {
+    const port = portOf(server);
+    inspectPortUsage.mockResolvedValue(portUsage([], { port, status: "busy", errors: ["ENOENT"] }));
+    const pid = scenario.holder === "the replacement" ? process.pid : process.ppid;
+    const previousLockIdentity = mockGatewayLockReplacement({ pid, port });
+
+    const snapshot = await waitForListener({
+      previousLockIdentity,
+      ...(scenario.move === "an unchanged" ? { port, requireVerifiedListener: true } : {}),
+    });
+
+    expect(snapshot.healthy).toBe(scenario.healthy);
+    expect(callGateway).toHaveBeenCalledTimes(scenario.healthy ? 1 : 0);
+  } finally {
+    server.close();
+  }
+});
+
+it.runIf(process.platform === "linux")(
+  "refuses an IPv6-only listener on the new port (the Gateway serves IPv4 loopback)",
+  async ({ skip }) => {
+    const server = createServer();
+    try {
+      if (!(await listen(server, { host: "::", port: 0, ipv6Only: true }))) {
+        skip("IPv6 is unavailable on this host");
+      }
+      const port = portOf(server);
+      inspectPortUsage.mockResolvedValue(
+        portUsage([], { port, status: "busy", errors: ["ENOENT"] }),
+      );
+      const previousLockIdentity = mockGatewayLockReplacement({ pid: process.pid, port });
+
+      const snapshot = await waitForListener({ previousLockIdentity });
+
+      expect(snapshot.healthy).toBe(false);
+      expect(callGateway).not.toHaveBeenCalled();
+    } finally {
+      server.close();
+    }
+  },
+);
+
+it.runIf(process.platform === "linux")(
+  "ignores another process on the same port of another address",
+  async () => {
+    const replacement = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const server = require("node:net").createServer();
+         server.listen(0, "127.0.0.1", () => process.send(server.address().port));`,
+      ],
+      { stdio: ["ignore", "ignore", "ignore", "ipc"] },
+    );
+    const other = createServer();
+    try {
+      const [port] = (await once(replacement, "message")) as [number];
+      other.listen(port, "127.0.0.2");
+      await once(other, "listening");
+      inspectPortUsage.mockResolvedValue(
+        portUsage([], { port, status: "busy", errors: ["ENOENT"] }),
+      );
+      const previousLockIdentity = mockGatewayLockReplacement({ pid: replacement.pid, port });
+
+      const snapshot = await waitForListener({ previousLockIdentity });
+
+      expect(snapshot.healthy).toBe(true);
+    } finally {
+      other.close();
+      replacement.kill();
+    }
+  },
+);
+
+it.each([
+  { move: "on the same port", port: 18789 },
+  { move: "on a new port", port: 19773 },
+])("follows a second replacement $move after the first one dies", async ({ port }) => {
+  inspectPortUsage.mockImplementation(async (checkedPort: number) =>
+    checkedPort === port
+      ? portUsage([{ pid: 4400, commandLine: "openclaw-gateway" }], { port })
+      : portUsage([], { port: checkedPort }),
+  );
+  const previousLockIdentity = mockGatewayLockReplacement();
+  const first = { ...previousLockIdentity, ownerId: "first-replacement", pid: 4300, port };
+  readActiveGatewayLockIdentity
+    .mockResolvedValueOnce(first)
+    .mockResolvedValue({ ...first, ownerId: "second-replacement", pid: 4400 });
+
+  const snapshot = await waitForListener({ previousLockIdentity, attempts: 2 });
+
+  expect(snapshot.healthy).toBe(true);
+  expect(snapshot.portUsage.port).toBe(port);
+  expect(callGateway).toHaveBeenCalledTimes(1);
+  expect(sleep).toHaveBeenCalledTimes(2);
+});
 
 it("bounds replacement health after an indefinite previous-owner wait", async () => {
   inspectPortUsage.mockResolvedValue(portUsage());

@@ -425,7 +425,6 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     const fixture = createInput();
     fixture.input.capabilityToolNames.add("process");
     const idle = await prepareContext(fixture.input);
-    // A first turn carries no earlier snapshot, so the empty form is sent.
     expect(idle.runtimeContextMessageForCurrentTurn?.content).toContain(
       "No active exec-tool sessions in this scope at turn start.",
     );
@@ -489,7 +488,6 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     expect(empty.runtimeContextMessageForCurrentTurn?.content).toContain(
       "persistent automations and other background work are not included.",
     );
-    // The empty subagent snapshot is already in the retained carrier, so it is not sent again.
     expect(empty.runtimeContextMessageForCurrentTurn?.content).not.toContain("## Active Subagents");
     expect(empty.runtimeContextMessageForCurrentTurn?.content).toContain(
       "- tool=image_generate; none",
@@ -513,7 +511,6 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
       ...fixture.input,
       messages: history,
     });
-    // Nothing changed since the snapshot already in history, so this turn adds no snapshot bytes.
     const secondContent = second.runtimeContextMessageForCurrentTurn?.content ?? "";
     expect(secondContent).not.toContain("## Temporal Context");
     expect(secondContent).not.toContain("## Active Subagents");
@@ -552,7 +549,6 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
       return result?.role === "custom" ? result.content : undefined;
     };
     expect(render([first, second])).toContain("For this turn only");
-    // Responses may later send a checkpoint and only its suffix; the current block must stand alone.
     expect(render([first, second], false)).toContain(firstText);
     expect(
       supportsNativeOpenAIResponsesEndpoint({
@@ -602,13 +598,9 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     }
     expect(render([first, second])).not.toContain(firstText);
     expect(render([first, second, changed])).toContain(otherText);
-    // Both carriers and ordinary input may be serialized as role=user on local routes.
     const quoted: AgentMessage = { role: "user", content: first.content, timestamp: 1 };
     expect(render([first, quoted, second])).toContain(firstText);
     expect(render([first, changed, second])).toContain(firstText);
-    // Compaction or a fork kept this turn but removed its predecessor. Reproject the same
-    // persisted carrier: full instructions, not an orphaned reference to missing history.
-    // Stripped-history guard: a carrier without its predecessor renders full instructions.
     expect(render([second])).toContain(firstText);
     expect(render([{ ...first, excludeFromContext: true }, second])).toContain(firstText);
     expect(second.content).toContain(firstText);
@@ -621,7 +613,6 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     const fixture = createInput();
     fixture.input.capabilityToolNames = new Set(["process", "sessions_spawn"]);
     const first = await prepareContext(fixture.input);
-    // The failed attempt persisted its user turn and carrier before the retry prepares again.
     const retry = await prepareContext({
       ...fixture.input,
       messages: [
@@ -641,7 +632,6 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     fixture.input.capabilityToolNames = new Set(["process", "sessions_spawn"]);
     const compacted = await prepareContext({
       ...fixture.input,
-      // Compaction summarized the earlier carriers away; the summary may describe stale state.
       messages: [
         { role: "compactionSummary", summary: "exec-a was running", timestamp: 0, tokensBefore: 0 },
         ...messages,
@@ -705,7 +695,6 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     const repeated = await turn(granted);
     expect(repeated).not.toContain(RUN_GRANTED_TOOLS_HEADING);
     expect(repeated).not.toContain("Watched Sessions");
-    // Revoked: the model hears that the earlier grant ended.
     expect(await turn({})).toContain(NO_RUN_GRANTED_TOOLS);
     expect(await turn({})).not.toContain(RUN_GRANTED_TOOLS_HEADING);
   });
@@ -777,6 +766,30 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
         expect.stringContaining("Truncated 2 tool result(s)"),
       );
     }
+  });
+
+  it("keeps a recording without typed text as user input alongside runtime context", async () => {
+    const { input } = createInput({
+      attempt: createAttempt({
+        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+          target: () => undefined,
+          message: {
+            role: "user",
+            timestamp: 1,
+            content: "",
+            __openclaw: {
+              chatSendRuntime: { recordingRevision: "selected" },
+              media: [{ url: "media://inbound/clip.wav", nativeAudio: true }],
+            },
+          },
+        }),
+        runtimeContextFragments: [{ kind: "runtime-instruction", text: "Reply context" }],
+      }),
+      prompt: createPrompt({ effectivePrompt: "", effectiveTranscriptPrompt: "" }),
+    });
+    const result = await prepareContext(input);
+    expect(result.promptSubmission.runtimeOnly).toBeUndefined();
+    expect(result.promptForSession).toBe("");
   });
 
   it.each([4])(

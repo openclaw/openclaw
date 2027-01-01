@@ -66,9 +66,6 @@ function requireClickClackSetupCodeBaseUrl(value: string | undefined): string {
 
 function parseClickClackSetupCodeInput(params: { code: string; baseUrl?: string }) {
   const rawCode = params.code.trim();
-  if (!rawCode) {
-    throw new Error("ClickClack --code must not be empty.");
-  }
 
   let code = rawCode;
   let baseUrl: string;

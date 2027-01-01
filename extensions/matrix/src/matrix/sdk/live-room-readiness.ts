@@ -1,10 +1,11 @@
 import type { EventEmitter } from "node:events";
 import type { MatrixClient } from "matrix-js-sdk/lib/matrix.js";
+import { RoomEvent } from "matrix-js-sdk/lib/models/room.js";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { awaitMatrixStartupWithAbort } from "../startup-abort.js";
 import type { MatrixSyncState } from "../sync-state.js";
 import { noop } from "./logger.js";
-import { withMatrixSendCurrentness } from "./send-currentness.js";
+import { type MatrixSendCurrentnessCheck, withMatrixSendCurrentness } from "./send-currentness.js";
 
 type MatrixLiveSyncSnapshot = {
   state: MatrixSyncState | null;
@@ -19,6 +20,10 @@ type MatrixLiveEncryptedRoomParams = {
   getSync: () => MatrixLiveSyncSnapshot;
 };
 
+function roomChangedError() {
+  return new Error("Matrix live encrypted room changed before dispatch; retry the send");
+}
+
 export async function withMatrixLiveEncryptedRoom<T>(
   owner: object,
   run: (assertCurrent: () => void) => Promise<T>,
@@ -29,24 +34,22 @@ export async function withMatrixLiveEncryptedRoom<T>(
     operations: Set<Promise<() => void>>;
   },
 ): Promise<T> {
+  const membership = new AbortController();
   const signal = AbortSignal.any([
+    membership.signal,
     params.generationSignal,
     ...(params.abortSignal ? [params.abortSignal] : []),
   ]);
   const active = (async () => {
     signal.throwIfAborted();
     params.assertActive();
-    // Initialization belongs to the generation; this waiter's cancellation
-    // must not cancel initialization needed by a sibling.
     await params.initializeCrypto();
     signal.throwIfAborted();
     params.assertActive();
     return await probeMatrixLiveEncryptedRoom({ ...params, signal });
   })();
-  // The caller owns dispatch; joining only readiness avoids a stop/operation self-join.
   params.operations.add(active);
   void active.finally(() => params.operations.delete(active)).catch(noop);
-  // STOPPED ends the caller's wait, not the owned non-abortable probe.
   const stopped = createDeferred<never>();
   const onSyncState = (state: MatrixSyncState | null) => {
     if (state === "STOPPED") {
@@ -54,7 +57,7 @@ export async function withMatrixLiveEncryptedRoom<T>(
     }
   };
   params.emitter.on("sync.state", onSyncState);
-  let assertCurrent: () => void;
+  let assertCurrent: MatrixSendCurrentnessCheck;
   try {
     onSyncState(params.getSync().state);
     assertCurrent = await Promise.race([
@@ -65,12 +68,25 @@ export async function withMatrixLiveEncryptedRoom<T>(
     params.emitter.off("sync.state", onSyncState);
   }
   assertCurrent();
-  return await withMatrixSendCurrentness(owner, assertCurrent, () => run(assertCurrent), signal);
+  // Losing membership retires this send even if the bot rejoins while a shared
+  // key claim is pending. Other devices may still need the claim to finish.
+  const room = params.client.getRoom(params.roomId);
+  const onMembership = () => {
+    if (room?.getMyMembership() !== "join") {
+      membership.abort(roomChangedError());
+    }
+  };
+  room?.on(RoomEvent.MyMembership, onMembership);
+  try {
+    return await withMatrixSendCurrentness(owner, assertCurrent, () => run(assertCurrent), signal);
+  } finally {
+    room?.off(RoomEvent.MyMembership, onMembership);
+  }
 }
 
 async function probeMatrixLiveEncryptedRoom(
   params: MatrixLiveEncryptedRoomParams & { signal: AbortSignal },
-): Promise<() => void> {
+): Promise<MatrixSendCurrentnessCheck> {
   let changed: boolean;
   let wake: (() => void) | undefined;
   const onChange = () => {
@@ -95,11 +111,13 @@ async function probeMatrixLiveEncryptedRoom(
       assertActive();
       const room = params.client.getRoom(params.roomId);
       const crypto = params.client.getCrypto();
-      const isCurrent = () => {
+      const isCurrent = (retryingCiphertext = false) => {
         const current = params.getSync();
         return (
           !current.fromCache &&
-          (current.state === "PREPARED" || current.state === "SYNCING") &&
+          (current.state === "PREPARED" ||
+            current.state === "SYNCING" ||
+            (retryingCiphertext && current.state === "RECONNECTING")) &&
           room != null &&
           params.client.getRoom(params.roomId) === room &&
           room.getMyMembership() === "join" &&
@@ -108,8 +126,6 @@ async function probeMatrixLiveEncryptedRoom(
         );
       };
       if (isCurrent() && crypto) {
-        // This SDK probe is not abortable. The client owns it through settlement;
-        // a canceled waiter must not let shutdown destroy its crypto backend.
         const encrypted = await crypto.isEncryptionEnabledInRoom(params.roomId);
         assertActive();
         if (!isCurrent()) {
@@ -117,10 +133,12 @@ async function probeMatrixLiveEncryptedRoom(
         }
         const isEncrypted = () => encrypted || room?.hasEncryptionStateEvent() === true;
         if (isEncrypted()) {
-          return () => {
+          return (phase) => {
             assertActive();
-            if (!isCurrent() || !isEncrypted()) {
-              throw new Error("Matrix live encrypted room changed before dispatch; retry the send");
+            // A transient sync retry need not invalidate ciphertext already sent.
+            // New encryption still needs live device state, even on a manual resend.
+            if (!isCurrent(phase === "encrypted-retry") || !isEncrypted()) {
+              throw roomChangedError();
             }
           };
         }

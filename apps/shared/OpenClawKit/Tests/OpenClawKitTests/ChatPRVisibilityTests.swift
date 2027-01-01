@@ -13,7 +13,6 @@ import Testing
         store.setHidden(true, ids: ["Paper/Trail#1"], in: scope)
         let fresh = ChatPRVisibility(defaults: defaults)
         #expect(fresh.hidden(in: scope) == ["paper/trail#1"])
-        #expect(!fresh.hidden(in: scope).contains("paper/trail#2"))
         #expect(fresh.hidden(in: ChatPRVisibility.scope(gateway: "two", target: chat)).isEmpty)
         #expect(fresh.hidden(in: ChatPRVisibility.scope(
             gateway: "one",

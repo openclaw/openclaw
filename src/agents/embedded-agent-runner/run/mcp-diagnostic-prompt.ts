@@ -15,7 +15,6 @@ function renderedLength(fragments: RuntimeContextFragment[]): number {
   );
 }
 
-/** Bound the complete notice in both legacy and escaped runtime-context projections. */
 export function buildMcpDiagnosticPromptFragments(
   diagnostics: readonly McpToolCatalogDiagnostic[],
 ): RuntimeContextFragment[] {
@@ -27,7 +26,6 @@ export function buildMcpDiagnosticPromptFragments(
   if (ordered.length === 0) {
     return [];
   }
-  // Keep the operator action outside truncated server data, including OAuth failures.
   const fragments: RuntimeContextFragment[] = [
     {
       kind: "conversation-data",

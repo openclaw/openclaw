@@ -1,12 +1,3 @@
-/**
- * Main-thread hydration publication: freeze a decoded 5K-entry worker reply,
- * adopt it into SessionManager, then publish initial model context.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-hydration-clone-measure.ts
- *   --output /isolated/result.json [--owner-file /isolated/base-codec.ts] [--allocation | --counts]
- * Run five counterbalanced A/A and A/B pairs; allocation separately from timing.
- * Acceptance: identical history/context bytes, lower CPU and allocation, no >20%
- * p95/max-task regression. Transport, SQL, and unrelated workspace size are excluded.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -105,7 +96,6 @@ const counts: {
 const inspector = new Session();
 const hostBefore = loadavg();
 for (let iteration = -2; iteration < operations; iteration++) {
-  // Structured clone models receiver ownership; omit transport cost from the owner measurement.
   const snapshot = structuredClone(fixture);
   await setImmediate();
   globalThis.gc();

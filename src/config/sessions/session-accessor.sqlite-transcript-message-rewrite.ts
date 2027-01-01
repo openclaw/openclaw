@@ -37,7 +37,6 @@ type TranscriptMessageAnchorRewriteResult<TMessage> = {
   message: TMessage;
 };
 
-/** Worker and offline-maintenance adapter; runtime callers use the prepared worker operation. */
 export async function rewriteNativeTranscriptMessageAtAnchor<TMessage>(
   anchor: TranscriptEntryAnchor,
   rewriteMessage: (message: unknown) => TMessage | undefined,
@@ -85,7 +84,6 @@ export async function rewriteNativeTranscriptMessageAtAnchor<TMessage>(
   );
 }
 
-/** Worker and offline-maintenance adapter; process-held incognito retains its native owner. */
 export async function rewriteNativeAssistantTranscriptMessageForRun(
   params: {
     scope: SessionTranscriptAccessScope;

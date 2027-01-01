@@ -82,7 +82,6 @@ suite.define(() => {
     };
     await gateway.emitGatewayEvent("chat", final);
     await expect.poll(async () => (await forceRequests()).length).toBe(initialForces + 2);
-    // The next frame cannot share the earlier request's microtask batch.
     await nextFrame();
     await gateway.emitGatewayEvent("chat", final);
     await nextFrame();
@@ -92,7 +91,6 @@ suite.define(() => {
       ...final,
       message: { role: "assistant", content: [{ type: "text", text: mergedText }] },
     });
-    // A distinct final is a positive delivery barrier after the replay.
     await expect
       .poll(async () => (await forceRequests()).length)
       .toBe(initialForces + afterReplay + 1);

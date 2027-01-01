@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { holdWorkspacePreparationSnapshot } from "../../agents/workspace-preparation-queue.test-support.js";
 import {
   WorkspaceAliasRepointedError,
@@ -49,6 +50,18 @@ it.each([
     expect(text).toContain("⚠️");
     expect(text).not.toMatch(/\/home\/user|\/srv\/data|(^|[\s(])\/[A-Za-z0-9_.-]+\//u);
   }
+});
+
+it("preserves the reset reason when a waiting reply is canceled during workspace preparation", async () => {
+  const controller = new AbortController();
+  const reset = createAgentRunDirectAbortError("reset");
+  vi.mocked(ensureAgentWorkspace).mockImplementationOnce(async () => {
+    controller.abort(reset);
+    return { dir: "workspace" };
+  });
+  await expect(
+    getReplyFromConfig(buildGetReplyCtx(), { abortSignal: controller.signal }, {}),
+  ).rejects.toBe(reset);
 });
 
 it("rejects queued reply preparation after abort without workspace effects", async ({ signal }) => {

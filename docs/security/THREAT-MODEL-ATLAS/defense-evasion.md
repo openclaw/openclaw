@@ -6,9 +6,7 @@ read_when:
   - Working on mitigations for T-EVADE-001, T-EVADE-002
 ---
 
-Threats in the defense evasion tactic (AML.TA0007) of the [MITRE ATLAS](https://atlas.mitre.org/) framework. Each entry lists the ATLAS technique, attack vector, affected components, current mitigations, residual risk, and recommendations.
-
-The trust boundaries and data flows these threats cross are defined in the [threat model index](/security/THREAT-MODEL-ATLAS), which also holds the risk matrix, the recommendations summary, and the ATLAS technique mapping.
+Threats in the defense evasion tactic (AML.TA0007) of [MITRE ATLAS](https://atlas.mitre.org/). The [threat model index](/security/THREAT-MODEL-ATLAS) has the trust boundaries, risk matrix, and recommendations.
 
 ## T-EVADE-001: Moderation pattern bypass
 

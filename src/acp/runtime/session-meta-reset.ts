@@ -10,7 +10,6 @@ import {
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { commitAcpSessionMutation } from "./session-meta-worker-mutation.js";
 
-/** Rebind a durable reset; Gateway incognito resets delete their session through the actor owner. */
 export async function rebindDurableAcpSessionMetaAfterReset(params: {
   agentId: string;
   sessionKey: string;

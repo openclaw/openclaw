@@ -53,9 +53,6 @@ export async function startCodexAttemptTurn(
   const { waitForActiveNativeTurnCompletion } = notifications;
   const { codexModelCallDiagnostics, startCodexTurn, buildLlmOutputEvent } = requestRuntime;
   let started: CodexStartedTurn | undefined;
-  // From this point, failure may include an accepted native write. Never return
-  // the warm claim idle merely because active-turn setup did not complete.
-  resourceState.turnStartAttempted = true;
   try {
     codexModelCallDiagnostics.emitStarted();
     started = await startCodexTurn();

@@ -51,7 +51,6 @@ type Outcome = Parameters<typeof recordBackupRunOutcome>[0];
 async function fixture(stubEnv = false, bootstrap = true) {
   const root = roots.make("openclaw-backup-runs-test-");
   const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") };
-  // Recording never creates the ledger; ordinary fixtures model an existing host.
   if (bootstrap) {
     runOpenClawStateWriteTransaction(() => undefined, { env });
   }

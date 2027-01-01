@@ -9,6 +9,7 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-stat
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { sessionLog } from "../session-log.js";
 import { FEATURES, preparedHarness } from "./placement-dispatch-prepared.test-support.js";
+import { PLACEMENT_CREATED_AT_MS } from "./placement-dispatch-test-fixtures.js";
 import { createWorkerPreparationIdentity } from "./preparation-identity.js";
 import type { WorkerProjectPreparationIdentity } from "./preparation-identity.schema.js";
 import { preparedRepositoryArtifactPath } from "./prepared-repository-checkpoint.js";
@@ -164,7 +165,6 @@ describe("ready reserve refresh during dispatch", () => {
           inspectionSignal = lease.signal;
           entered.resolve();
           await release.promise;
-          // Replay the recorded reserveExact stall without a timer or live provider.
           providerElapsedMs += 3_724;
         }
         return { status: "active", sharedHost: false };
@@ -242,7 +242,7 @@ describe("ready reserve refresh during dispatch", () => {
 
     const placement = await harness.service.dispatch({
       ...request,
-      idempotencyKey: `session-dispatch:${request.sessionId}:1`,
+      idempotencyKey: `session-dispatch:${request.sessionId}:${PLACEMENT_CREATED_AT_MS}:1`,
     });
 
     expect(placement.state).toBe("active");
@@ -300,11 +300,9 @@ describe("ready reserve refresh during dispatch", () => {
         inspectionSignal = signal;
         entered.resolve();
         await release.promise;
-        // S4's background inspection ended 49 ms after dispatch began.
         providerElapsedMs += 49;
         throw new Error("Recorded provider inspection cancelled");
       } else if (inspect.mock.calls.length > 2) {
-        // Recorded foreground inspection 7ae2fac8d86a occupied 2,633 ms.
         providerElapsedMs += 2_633;
       }
       return { status: "active", sharedHost: false };
@@ -457,7 +455,7 @@ describe("ready reserve refresh during dispatch", () => {
     const warn = vi.spyOn(sessionLog, "warn").mockImplementation(() => {});
     const placement = await f.harness.service.dispatch({
       ...f.request,
-      idempotencyKey: `session-dispatch:${f.request.sessionId}:1`,
+      idempotencyKey: `session-dispatch:${f.request.sessionId}:${PLACEMENT_CREATED_AT_MS}:1`,
     });
 
     expect(placement.state).toBe("active");

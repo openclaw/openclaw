@@ -1,8 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/doctor-config-measure.mts fixture --fixture <fresh-dir>
-// node --import ./scripts/tsx.mjs scripts/perf/doctor-config-measure.mts run --repo <built-repo> \
-//   --fixture <fixture-copy> --output <fresh-dir> --observer-root <frozen-harness> [--profile]
-// Copy the stopped fixture before each sample. The caller owns disk/load gates, timing locks,
-// interleaved baseline/candidate sampling, frozen-observer verification, and scratch cleanup.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createCipheriv, createHash, randomUUID } from "node:crypto";
@@ -146,7 +141,6 @@ if (mode === "run" && !values.execute) {
     fs.closeSync(stderr);
   }
 } else {
-  // No source module sees inherited live configuration or credentials.
   const nodeOptions = values.execute ? process.env.NODE_OPTIONS : undefined;
   for (const name of Object.keys(process.env)) {
     delete process.env[name];

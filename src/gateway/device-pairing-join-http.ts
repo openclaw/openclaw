@@ -1,4 +1,3 @@
-// Public single-use exchange for device-pairing join codes.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OpenClawConfig } from "../config/types.js";
 import { redeemDevicePairingJoinCode } from "../infra/device-pairing-join-code.js";
@@ -47,7 +46,6 @@ export async function handleDevicePairingJoinHttpRequest(params: {
     try {
       context = captureOpenClawStateWorkerContext();
     } catch (error) {
-      // Throttling still wins over storage failures on this public route.
       captureFailure = { error };
     }
   }
