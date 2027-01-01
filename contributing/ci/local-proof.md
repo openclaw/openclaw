@@ -382,7 +382,9 @@ executable.
 On Windows, direct execution and Git inspection require complete local
 permissions. Only the current account, SYSTEM or Administrators may own
 the checked paths or have write access to them. If the checker cannot verify
-these permissions, it skips those execution paths.
+these permissions, it skips those execution paths. A shared cache can still
+supply zizmor through a private copy verified against the pinned digest,
+including on the first download.
 
 For a group-writable store, supply actionlint separately. On a platform with
 a pinned wheel the checker can verify zizmor against the published digest

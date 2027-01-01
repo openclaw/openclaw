@@ -322,8 +322,12 @@ function cacheExecutable<T extends string | undefined>(
 ): string | T {
   const root = ownCacheDirectory(dirname(file));
   const installed = join(root, basename(file));
-  const matches = (candidate: string) =>
-    cachePathAllowed(candidate, root) && statSync(candidate).isFile() && verify(candidate);
+  const matches = (candidate: string) => {
+    if (!cachePathAllowed(candidate, root)) {
+      throw new CacheOwnershipError("The cached executable must be private");
+    }
+    return statSync(candidate).isFile() && verify(candidate);
+  };
   if (existsSync(installed)) {
     if (!matches(installed)) {
       throw new Error(mismatch);
@@ -504,15 +508,19 @@ function installExecutable(file: string, bytes: Buffer, digest: string) {
   if (sha256(bytes) !== digest) {
     throw new Error(`SHA-256 mismatch for ${basename(file)}`);
   }
-  return cacheExecutable(
-    file,
-    `SHA-256 or ownership mismatch for ${basename(file)}`,
-    (exe) => sha256(readFileSync(exe)) === digest,
-    (stage) => {
-      const staged = join(stage, basename(file));
-      writeFileSync(staged, bytes, { mode: 0o700 });
-      return staged;
-    },
+  return (
+    tryToolInstall(() =>
+      cacheExecutable(
+        file,
+        `SHA-256 or ownership mismatch for ${basename(file)}`,
+        (exe) => sha256(readFileSync(exe)) === digest,
+        (stage) => {
+          const staged = join(stage, basename(file));
+          writeFileSync(staged, bytes, { mode: 0o700 });
+          return staged;
+        },
+      ),
+    ) ?? privateZizmor(file, bytes)
   );
 }
 
@@ -623,9 +631,10 @@ function privateZizmorFromPinnedBytes(file: string) {
     return undefined;
   }
   const bytes = readFileSync(file);
-  if (sha256(bytes) !== wheels[platform].binary) {
-    return undefined;
-  }
+  return sha256(bytes) === wheels[platform].binary ? privateZizmor(file, bytes) : undefined;
+}
+
+function privateZizmor(file: string, bytes: Buffer) {
   return (lint: (command: string) => void) => {
     const toolCache = () => ownCacheDirectory(workflowToolCache());
     for (const parent of [tmpdir, toolCache]) {
@@ -805,14 +814,18 @@ export async function stageZizmor(platform: WheelPlatform, downloadTimeoutMs: ()
   const digests = wheels[platform];
   if (existsSync(exe)) {
     const installed = join(realpathSync(dirname(exe)), name);
-    if (
-      !cachePathAllowed(installed, realpathSync(cacheHome())) ||
-      (process.getuid && statSync(installed).uid !== process.getuid()) ||
-      sha256(readFileSync(installed)) !== digests.binary
-    ) {
+    const root = realpathSync(cacheHome());
+    const bytes =
+      cachePathAllowed(installed, root, "pinned-input") && lstatSync(installed).isFile()
+        ? readFileSync(installed)
+        : undefined;
+    if (!bytes || sha256(bytes) !== digests.binary) {
       throw new Error(`SHA-256 or ownership mismatch for ${name}`);
     }
-    return installed;
+    return cachePathAllowed(installed, root) &&
+      (!process.getuid || statSync(installed).uid === process.getuid())
+      ? installed
+      : privateZizmor(installed, bytes);
   }
   const cached = join(cache, filename);
   const cachedWheel = existsSync(cached);

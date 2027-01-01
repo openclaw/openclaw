@@ -266,15 +266,17 @@ describe("check-workflows", () => {
       } finally {
         chmodSync(cached, 0o700);
       }
-      chmodSync(temp, 0o770);
-      try {
-        writeFileSync(marker, "");
-        const fallback = run();
-        expect(fallback.status, fallback.stderr).toBe(0);
-        expect(readFileSync(marker, "utf8")).toMatch(/^prek run/u);
-        expect(statSync(cached).mode & 0o777).toBe(0o700);
-      } finally {
-        chmodSync(temp, 0o700);
+      for (const file of [cached, temp]) {
+        chmodSync(file, 0o770);
+        try {
+          writeFileSync(marker, "");
+          const fallback = run();
+          expect(fallback.status, fallback.stderr).toBe(0);
+          expect(readFileSync(marker, "utf8")).toMatch(/^prek run/u);
+          expect(statSync(file).mode & 0o777).toBe(0o770);
+        } finally {
+          chmodSync(file, 0o700);
+        }
       }
     }
     if (scenario.wrongPrek || scenario.go === "pass" || scenario.actionlint === "hook-build") {

@@ -399,7 +399,13 @@ async function runZizmor({ args: hookArgs, selected, cache }: SelectedHook) {
   const executable = platform
     ? await stageZizmor(platform, downloadTimeoutMs)
     : cargoLintTool("zizmor", ZIZMOR_VERSION);
-  lint(executable);
+  if (typeof executable === "string") {
+    lint(executable);
+  } else if (!executable(lint)) {
+    throw new Error(
+      "Cannot stage verified zizmor. Use a private, writable, executable temporary directory.",
+    );
+  }
 }
 
 try {
