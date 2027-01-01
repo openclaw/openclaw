@@ -528,6 +528,13 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     let second: Promise<boolean>;
     try {
       await poll(blocked).toBe(1);
+      const hash = createHash("sha256").update(`${a.key}:resource:tool-usage`).digest();
+      const locks = await gate!.query(
+        `select mode from pg_locks where locktype = 'advisory' and granted and objsubid = 2
+         and classid = $1 and objid = $2 and pg_backend_pid() = any(pg_blocking_pids(pid))`,
+        [hash.readUInt32BE(0), hash.readUInt32BE(4)],
+      );
+      expect(locks.rows).toEqual([{ mode: "ExclusiveLock" }]);
       second = track(flush());
       await poll(pending(a.scope.storePath)).toBe(1);
     } finally {
