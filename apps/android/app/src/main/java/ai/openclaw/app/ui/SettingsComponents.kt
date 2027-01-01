@@ -78,6 +78,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
@@ -297,6 +298,7 @@ internal fun SettingsRow(
   detail: String? = null,
   value: String? = null,
   enabled: Boolean = true,
+  titleFontFamily: FontFamily? = null,
   onClick: (() -> Unit)? = null,
   leading: (@Composable () -> Unit)? = null,
   trailing: (@Composable () -> Unit)? = null,
@@ -304,6 +306,7 @@ internal fun SettingsRow(
   val interactionSource = remember { MutableInteractionSource() }
   SettingsRowLayout(
     title = title,
+    titleFontFamily = titleFontFamily,
     detail = detail,
     icon = icon,
     leading = leading,
@@ -446,6 +449,7 @@ private fun SettingsRowLayout(
   enabled: Boolean,
   modifier: Modifier,
   selected: Boolean = false,
+  titleFontFamily: FontFamily? = null,
   leading: (@Composable () -> Unit)? = null,
   endInset: Dp? = null,
   leadingIsIcon: Boolean = leading != null,
@@ -474,6 +478,7 @@ private fun SettingsRowLayout(
         text = title,
         modifier = Modifier.layoutId(SettingsRowPart.Title),
         style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold),
+        fontFamily = titleFontFamily,
         color = if (selected) colors.selectedText else colors.text,
       )
       detail?.takeIf(String::isNotEmpty)?.let {

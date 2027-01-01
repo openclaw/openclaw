@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -112,6 +113,7 @@ internal fun ApprovalsSettingsScreen(
         val name = names(approval)
         SettingsRow(
           title = approval.title ?: approval.reviewText(),
+          titleFontFamily = if (approval.kind == GatewayApprovalKind.Exec) FontFamily.Monospace else null,
           icon = symbol(R.drawable.ic_symbol_terminal),
           detail = listOfNotNull(nativeString("Gateway request"), name.agent, name.chat).joinToString(" · "),
           value = if (approval.resolvingDecision == null) nativeString("Review") else nativeString("Sending"),
