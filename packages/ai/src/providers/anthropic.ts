@@ -154,17 +154,9 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
         if (needsInterleavedBeta) {
           betaFeatures.push(INTERLEAVED_THINKING_BETA);
         }
-        const fetchOptions =
-          /^kimi(?:-|$)/.test(model.provider) && thinkingEnabled
-            ? { sanitizeSse: false as const }
-            : undefined;
-        const modelFetch = getAiTransportHost().buildModelFetch(model, undefined, fetchOptions);
         const clientOptions = {
           baseURL: model.baseUrl,
           dangerouslyAllowBrowser: true,
-          fetch: modelFetch
-            ? withModelRequestBodyBytes(requestOptions, withRequestCompression(modelFetch))
-            : undefined,
           maxRetries: 0,
         };
         const baseHeaders = {
@@ -233,9 +225,16 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
               )?.[1] ?? "";
           }
         }
+        const modelFetch = getAiTransportHost().buildModelFetch(model, undefined, {
+          credentialHeader: authToken === null ? "x-api-key" : "authorization",
+          ...(/^kimi(?:-|$)/.test(model.provider) && thinkingEnabled ? { sanitizeSse: false } : {}),
+        });
         const { default: Anthropic } = await (anthropicSdkModule ??= import("@anthropic-ai/sdk"));
         client = new Anthropic({
           ...clientOptions,
+          fetch: modelFetch
+            ? withModelRequestBodyBytes(requestOptions, withRequestCompression(modelFetch))
+            : undefined,
           apiKey: configuredApiKey,
           authToken,
           defaultHeaders,

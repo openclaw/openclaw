@@ -159,15 +159,22 @@ it("registers one provider whose API-key method matches the manifest choice", ()
 });
 
 it("discovers models, keeping their ids and shortening only the display names", async () => {
-  const server = await stub(["docker.io/ai/gemma4:latest", "hf.co/unsloth/Qwen3.5-0.8B-GGUF"]);
+  const server = await stub([
+    "docker.io/ai/gemma4:latest",
+    "hf.co/unsloth/Qwen3.5-0.8B-GGUF",
+    "docker.io/other/gemma4:latest",
+    { id: "docker.io/ai/qwen4:latest", name: "Qwen 4" },
+  ]);
   const result = await catalog(wildcardConfig(`${server.baseUrl}/`), "llmman-local");
   expect(result).toMatchObject({
     provider: { baseUrl: server.baseUrl, api: "openai-completions", apiKey: "llmman-local" },
   });
   const models = result && "provider" in result ? result.provider.models : [];
-  expect(models.map((model) => [model.id, model.name])).toEqual([
-    ["docker.io/ai/gemma4:latest", "gemma4"],
-    ["hf.co/unsloth/Qwen3.5-0.8B-GGUF", "hf.co/unsloth/Qwen3.5-0.8B-GGUF"],
+  expect(models.map(({ id, name, params }) => [id, name, params?.nativeModelAliases])).toEqual([
+    ["docker.io/ai/gemma4:latest", "gemma4", ["gemma4"]],
+    ["docker.io/ai/qwen4:latest", "Qwen 4", ["qwen4"]],
+    ["docker.io/other/gemma4:latest", "other/gemma4", ["other/gemma4"]],
+    ["hf.co/unsloth/Qwen3.5-0.8B-GGUF", "hf.co/unsloth/Qwen3.5-0.8B-GGUF", undefined],
   ]);
 });
 

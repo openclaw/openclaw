@@ -63,6 +63,15 @@ export async function activateAddedKey(params: {
     ...(agentRuntime ? { agentRuntime } : {}),
   };
   const notices = formatUiExternalText((result.lines ?? []).slice(1).join(" "));
+  if (result.gatewayRestartRequired) {
+    return {
+      message: {
+        kind: "success",
+        text: t("modelProviders.add.saved", { provider: params.provider }),
+        warning: [t("labsPage.restartRequired"), notices].filter(Boolean).join(" "),
+      },
+    };
+  }
   return {
     message: {
       kind: "success",

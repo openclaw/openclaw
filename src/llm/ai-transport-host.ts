@@ -7,6 +7,7 @@ import { decideDroppedConnection } from "../agents/failover/provider-message-ver
 import { isLocalGenerationModel } from "../agents/model-provider-local.js";
 import { getModelProviderLocalService } from "../agents/provider-local-service.js";
 import { getModelProviderRequestTransport } from "../agents/provider-request-config.js";
+import { hasProviderRequestCredentialCheck } from "../agents/provider-request-credential.js";
 import { unwrapModelHeaderSentinelsForProviderEgress } from "../agents/provider-secret-egress.js";
 import {
   buildGuardedModelFetch,
@@ -60,7 +61,9 @@ export function configureAiTransportBaseHost(): { runtime: boolean; defaultProvi
           request?.tls ||
           getModelProviderLocalService(model) ||
           (scope === "fetch" &&
-            (getProviderAuthAuthority(model) || hasGuardedFetchBeforeRequest())),
+            (getProviderAuthAuthority(model) ||
+              hasGuardedFetchBeforeRequest() ||
+              hasProviderRequestCredentialCheck())),
         );
       },
       unwrapModelTransportSentinels: unwrapModelHeaderSentinelsForProviderEgress,

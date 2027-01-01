@@ -2,11 +2,15 @@ import {
   findNormalizedProviderValue,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
+import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
-import { captureProviderCatalogExpiries } from "../plugins/provider-catalog-expiry.js";
+import {
+  captureProviderCatalogExpiries,
+  withProviderCatalogExpiry,
+} from "../plugins/provider-catalog-expiry.js";
 import type {
   ProviderCatalogOutcome,
   ProviderCatalogResult,
@@ -253,6 +257,8 @@ export async function loadSelectedProviderAccountCatalog(params: {
   assertCurrent: () => void;
   withCurrent?: CurrentReadAuthority["withCurrent"];
   beforeRequest?: () => void;
+  onProviders?: (providers: Readonly<Record<string, ModelProviderConfig>>) => void;
+  onUnscopedOutcome?: (outcome: ProviderCatalogOutcome) => void;
 }): Promise<readonly ProviderCatalogOutcome[]> {
   const { providerId, profileId, authStore } = params;
   const assertCurrent = () => {
@@ -346,8 +352,13 @@ export async function loadSelectedProviderAccountCatalog(params: {
     isActive: params.isCurrent,
     reportCatalogOutcome: (outcome: ProviderCatalogOutcome) => {
       assertCurrent();
-      if (normalizeProviderId(outcome.provider) === providerId && outcome.profileId === profileId) {
+      if (normalizeProviderId(outcome.provider) !== providerId) {
+        return;
+      }
+      if (outcome.profileId === profileId) {
         acquired.push(outcome);
+      } else if (outcome.profileId === undefined) {
+        params.onUnscopedOutcome?.(outcome);
       }
     },
   } satisfies Parameters<typeof runProviderCatalogWithTimeout>[0] & {
@@ -357,9 +368,21 @@ export async function loadSelectedProviderAccountCatalog(params: {
     withGuardedFetchRequestAuthority(
       assertCurrent,
       async () =>
-        captureProviderCatalogExpiries(() => runProviderCatalogWithTimeout(catalogRequest), {
-          refresh: params.refresh,
-        }),
+        captureProviderCatalogExpiries(
+          async () => {
+            const result = await withProviderCatalogExpiry(
+              () => runProviderCatalogWithTimeout(catalogRequest),
+              () => [providerId],
+            );
+            if (params.onProviders) {
+              params.onProviders(
+                normalizePluginDiscoveryResult({ provider: params.provider, result }),
+              );
+            }
+            return result;
+          },
+          { refresh: params.refresh },
+        ),
       params.beforeRequest,
     ),
   );

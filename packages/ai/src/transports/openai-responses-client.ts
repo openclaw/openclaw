@@ -16,6 +16,7 @@ import {
   PROVIDER_STATE_SOURCE,
 } from "../provider-types.js";
 import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
+import { resolveAzureOpenAICredentialHeader } from "../providers/azure-openai-responses-client-compat.js";
 import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-responses-cache-retention.js";
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
@@ -126,6 +127,7 @@ type ResponsesStreamParams = Parameters<typeof createResponsesStreamWithRecovery
 
 function createResponsesTransportExecutor(config: {
   outputApi?: AssistantMessage["api"];
+  credentialHeader: (model: Model) => string;
   firstEventTimeoutMs?: number;
   streamRequest?: boolean;
   httpContinuation?: boolean;
@@ -205,6 +207,7 @@ function createResponsesTransportExecutor(config: {
         );
         const fetchOverride = withOpenAIErrorResponseHook(
           createResponsesRequestFetch(model, {
+            credentialHeader: config.credentialHeader(model),
             stream: config.streamRequest,
             matchesSelectedBearer:
               config.trackCredentialContinuity && options?.apiKey
@@ -700,6 +703,7 @@ function createResponsesTransportExecutor(config: {
 
 export function createOpenAIResponsesTransportStreamFn(): StreamFn {
   return createResponsesTransportExecutor({
+    credentialHeader: () => "authorization",
     streamRequest: true,
     httpContinuation: true,
     trackCredentialContinuity: true,
@@ -720,6 +724,7 @@ export function createOpenAIResponsesTransportStreamFn(): StreamFn {
 export function createAzureOpenAIResponsesTransportStreamFn(): StreamFn {
   return createResponsesTransportExecutor({
     outputApi: "azure-openai-responses",
+    credentialHeader: (model) => resolveAzureOpenAICredentialHeader(model.baseUrl),
     firstEventTimeoutMs: AZURE_RESPONSES_FIRST_EVENT_TIMEOUT_MS,
     createClient: async (...args) => {
       const { createAzureOpenAIClient } = await import("../providers/openai-provider-client.js");

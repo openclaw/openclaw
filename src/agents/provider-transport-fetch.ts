@@ -59,6 +59,7 @@ import {
   mergeModelProviderRequestOverrides,
   resolveProviderRequestPolicyConfig,
 } from "./provider-request-config.js";
+import { reportProviderRequestCredential } from "./provider-request-credential.js";
 import { redactProviderResponseErrorText } from "./provider-request-header-redaction.js";
 import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool.js";
 import { requestBodyHasStreamTrue } from "./provider-transport-request-body.js";
@@ -307,6 +308,10 @@ export function buildGuardedModelFetch(
   const { requestConfig, proxyEnv } = resolveModelRequestPolicy(model);
   const dispatcherPolicy = buildProviderRequestDispatcherPolicy(requestConfig);
   const requestTimeoutMs = resolveModelRequestTimeoutMs(model, timeoutMs);
+  const credentialHeader =
+    options?.credentialHeader && model.authHeader && !requestConfig.auth.configured
+      ? "authorization"
+      : options?.credentialHeader;
   return async (input, init) => {
     assertAuthCurrent?.();
     const diagnosticContext = formatModelTransportContext();
@@ -363,18 +368,16 @@ export function buildGuardedModelFetch(
         ? AbortSignal.any([baseSignal, timeoutSignal])
         : (baseSignal ?? timeoutSignal);
     const onEndpoint = getModelTransportContext()?.onEndpoint;
-    let requestOrigin: string | undefined;
+    const requestOrigin = URL.parse(url)?.origin;
+    let sentSelectedBearer = false;
     if (ownedHeaders && matchesSelectedBearer) {
       const authorization = ownedHeaders.get("authorization");
       try {
-        if (
+        sentSelectedBearer =
           authorization?.slice(0, 7).toLowerCase() === "bearer " &&
           !ownedHeaders.has("api-key") &&
           !ownedHeaders.has("x-api-key") &&
-          matchesSelectedBearer(authorization.slice(7))
-        ) {
-          requestOrigin = URL.parse(url)?.origin;
-        }
+          matchesSelectedBearer(authorization.slice(7));
       } catch {}
     }
     let dispatched = false;
@@ -397,13 +400,11 @@ export function buildGuardedModelFetch(
           ? baseSignal
           : AbortSignal.any([headersController.signal, ...(baseSignal ? [baseSignal] : [])]),
       allowCrossOriginUnsafeRedirectReplay: false,
-      onDispatch: requestOrigin
-        ? (origin: string) => {
-            dispatched = true;
-            crossedOrigin ||= origin !== requestOrigin;
-            return onEndpoint?.(origin);
-          }
-        : onEndpoint,
+      onDispatch: (origin: string) => {
+        dispatched = true;
+        crossedOrigin ||= origin !== requestOrigin;
+        return onEndpoint?.(origin);
+      },
       beforeRequest: () => {
         assertAuthCurrent?.();
         claimTargetedProbeFetch(model, baseInit?.headers);
@@ -474,6 +475,8 @@ export function buildGuardedModelFetch(
       clearTimeout(headersTimer);
     }
     let response = result.response;
+    const keptOrigin = dispatched && !crossedOrigin;
+    reportProviderRequestCredential(keptOrigin ? baseInit?.headers : undefined, credentialHeader);
     if (localServiceLease && !response.ok) {
       response = await withLocalServiceResponseDiagnostics(
         response,
@@ -555,7 +558,7 @@ export function buildGuardedModelFetch(
       formatJsonSseData: options?.formatJsonSseData,
       onSseComment: options?.onSseComment,
     });
-    if (dispatched && !crossedOrigin) {
+    if (sentSelectedBearer && keptOrigin) {
       recordSelectedProviderRequestCredential(prepared.headers);
     }
     return prepared;

@@ -107,7 +107,9 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
       const apiKey = requireApiKey(model.provider, options?.apiKey);
 
       const boundedFetcher = createBoundedMistralFetcher(
-        getAiTransportHost().buildModelFetch(model) ?? fetch,
+        getAiTransportHost().buildModelFetch(model, undefined, {
+          credentialHeader: "authorization",
+        }) ?? fetch,
       );
       let mistralResponse: Response | undefined;
       let reportedResponse: Response | undefined;

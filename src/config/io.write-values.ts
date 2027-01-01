@@ -1,6 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
+import { findNormalizedProviderKey } from "@openclaw/model-catalog-core/provider-id";
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { readAgentRosterProperty } from "../agents/agent-scope-config.js";
 import { normalizedStdioLaunch, sameMcpStdioLaunch } from "../agents/mcp-stdio.js";
 import { withMissingMemberRolePresets } from "../gateway/openclaw-id/member-role-presets.js";
+import { isPlainObject } from "../infra/plain-object.js";
 import { isOpenClawIdEnabled } from "../shared/openclaw-id-policy.js";
 import { createConfigRuntimeEnvBase } from "./config-env-vars.js";
 import { getConfigValueAtPath } from "./config-paths.js";
@@ -24,6 +28,94 @@ export type ConfigWriteSourceProjectionParams = {
   explicitSetPaths?: readonly (readonly string[])[];
   explicitSetValueSource?: unknown;
 };
+
+type AuthoredValue = { authored: unknown; source: unknown };
+
+function selectAuthoredValue(value: unknown, rows: readonly AuthoredValue[]): AuthoredValue {
+  const first = rows[0] ?? { authored: undefined, source: undefined };
+  const origin = rows.find(
+    (row) => isDeepStrictEqual(row.source, value) || isDeepStrictEqual(row.authored, value),
+  );
+  if (rows.length < 2 || origin) {
+    return origin ?? first;
+  }
+  if (isPlainObject(value)) {
+    const entries = Object.entries(value).flatMap(([key, item]) => {
+      const children = rows.flatMap((row) => {
+        const authored = asNonArrayRecord(row.authored);
+        return Object.hasOwn(authored, key)
+          ? [{ authored: authored[key], source: asNonArrayRecord(row.source)[key] }]
+          : [];
+      });
+      return children.length > 0 ? [{ key, ...selectAuthoredValue(item, children) }] : [];
+    });
+    return {
+      authored: Object.fromEntries(entries.map(({ key, authored }) => [key, authored])),
+      source: Object.fromEntries(entries.map(({ key, source }) => [key, source])),
+    };
+  }
+  const idOf = (item: unknown) => asNonArrayRecord(item).id;
+  if (!Array.isArray(value) || value.some((item) => typeof idOf(item) !== "string")) {
+    return first;
+  }
+  const itemsOf = ({ authored, source }: AuthoredValue) =>
+    Array.isArray(authored) && Array.isArray(source)
+      ? source.map((item, index) => ({ authored: authored[index], source: item }))
+      : [];
+  const ids = new Set(value.map(idOf));
+  const items = [
+    ...value.flatMap((item) => {
+      const matches = rows
+        .flatMap(itemsOf)
+        .filter((candidate) => idOf(candidate.source) === idOf(item));
+      return matches.length > 0 ? [selectAuthoredValue(item, matches)] : [];
+    }),
+    ...rows.flatMap(itemsOf).filter((item) => !ids.has(idOf(item.source))),
+  ];
+  return {
+    authored: items.map((item) => item.authored),
+    source: items.map((item) => item.source),
+  };
+}
+
+function followRenamedProviders(config: unknown, authored: unknown, source: unknown) {
+  const providersOf = (value: unknown) =>
+    asNonArrayRecord(getConfigValueAtPath(asNonArrayRecord(value), ["models", "providers"]));
+  const providers = providersOf(config);
+  const before = { authored: providersOf(authored), source: providersOf(source) };
+  const followed = { authored: { ...before.authored }, source: { ...before.source } };
+  const keys = Object.keys(before.authored);
+  const renamed = new Set(
+    keys.flatMap((key) =>
+      Object.hasOwn(providers, key) ? [] : (findNormalizedProviderKey(providers, key) ?? []),
+    ),
+  );
+  if (renamed.size === 0) {
+    return { authored, source };
+  }
+  for (const target of renamed) {
+    const rows = keys
+      .filter(
+        (key) =>
+          key === target ||
+          (!Object.hasOwn(providers, key) &&
+            findNormalizedProviderKey({ [key]: true }, target) !== undefined),
+      )
+      .toSorted((left, right) => Number(right === target) - Number(left === target))
+      .map((key) => ({ authored: before.authored[key], source: before.source[key] }));
+    const selected = selectAuthoredValue(providers[target], rows);
+    followed.authored[target] = selected.authored;
+    followed.source[target] = selected.source;
+  }
+  const withProviders = (value: unknown, next: Record<string, unknown>) => {
+    const root = asNonArrayRecord(value);
+    return { ...root, models: { ...asNonArrayRecord(root.models), providers: next } };
+  };
+  return {
+    authored: withProviders(authored, followed.authored),
+    source: withProviders(source, followed.source),
+  };
+}
 
 export function prepareProjectedConfigWriteValues(
   params: {
@@ -64,11 +156,12 @@ export function prepareProjectedConfigWriteValues(
             sourceConfigBeforeMigrations: comparisonSource,
           })
         : value;
+    const followed = followRenamedProviders(config, authored, comparisonSource);
     return coerceConfig(
       restoreEnvVarRefsFromResolved(
         config,
-        project(authored),
-        project(comparisonSource),
+        project(followed.authored),
+        project(followed.source),
         explicitSetPaths,
       ),
     );

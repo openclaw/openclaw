@@ -96,8 +96,10 @@ export default defineSingleProviderPluginEntry({
                   { baseUrl, api: "openai-completions", models: [] },
                 );
                 for (const model of models) {
-                  if (model.name === model.id) {
-                    model.name = formatLlmmanModelName(model.id);
+                  const shortId = formatLlmmanModelName(model.id);
+                  if (shortId !== model.id) {
+                    model.params = { ...model.params, nativeModelAliases: [shortId] };
+                    model.name = model.name === model.id ? shortId : model.name;
                   }
                 }
                 return { baseUrl, api: "openai-completions" as const, models };

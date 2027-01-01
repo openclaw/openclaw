@@ -12,7 +12,7 @@ packages/ai/src/providers/anthropic-model-contract.ts	11
 packages/ai/src/providers/anthropic-server-fallback.ts	3
 packages/ai/src/providers/anthropic.ts	13
 packages/ai/src/providers/azure-openai-responses-client-compat.ts	5
-packages/ai/src/providers/azure-openai-responses.ts	2
+packages/ai/src/providers/azure-openai-responses.ts	1
 packages/ai/src/providers/cloudflare.ts	2
 packages/ai/src/providers/google-interactions.ts	2
 packages/ai/src/providers/google-messages.ts	5
@@ -23,7 +23,7 @@ packages/ai/src/providers/openai-chatgpt-responses-request.ts	1
 packages/ai/src/providers/openai-chatgpt-responses.ts	2
 packages/ai/src/providers/openai-completions-tool-calls.ts	1
 packages/ai/src/providers/openai-prompt-cache.ts	5
-packages/ai/src/providers/openai-provider-client.ts	2
+packages/ai/src/providers/openai-provider-client.ts	1
 packages/ai/src/providers/openai-reasoning-effort.ts	19
 packages/ai/src/providers/openai-request-reasoning.ts	3
 packages/ai/src/providers/openai-response-format.ts	2

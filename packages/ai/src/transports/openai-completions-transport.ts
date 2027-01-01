@@ -410,6 +410,7 @@ export function streamOpenAICompletionsRequest(
               const doneDetector = createSseDoneDetector();
               const baseFetch = withOpenAIErrorResponseHook(
                 buildGuardedModelFetch(model, undefined, {
+                  credentialHeader: "authorization",
                   onSseComment: () => notifyLlmRequestActivity(options?.signal, false),
                 }),
                 options?.onResponse,

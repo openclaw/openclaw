@@ -440,6 +440,7 @@ export const streamGoogleInteractions: StreamFunction<
         ? (resolveModelRequestTimeoutMs(model, options?.timeoutMs) ?? 3_600_000)
         : options?.timeoutMs;
       const guardedFetch = buildGuardedModelFetch({ ...model, baseUrl }, timeoutMs, {
+        credentialHeader: options?.perUserQuota ? "authorization" : "x-goog-api-key",
         sanitizeSse: true,
       });
       const response = await guardedFetch(url, {
