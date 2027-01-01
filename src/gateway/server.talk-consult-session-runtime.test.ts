@@ -415,7 +415,7 @@ it.each([undefined, "abort", "voice"] as const)(
     await new Promise((resolve) => {
       setImmediate(resolve);
     });
-    expect(append.mock.calls).toEqual(invalidate ? [] : [["CLI_LATE_RESULT"]]);
+    expect(append.mock.calls).toEqual(invalidate ? [] : [["CLI_LATE_RESULT", false]]);
     expect(runCliAgent).toHaveBeenCalledOnce();
     expect(runEmbeddedAgent).not.toHaveBeenCalled();
   },
@@ -449,7 +449,10 @@ it("speaks each helper's answer when the helpers finish at different times", asy
     await new Promise((resolve) => {
       setImmediate(resolve);
     });
-    expect(append.mock.calls).toEqual([["FIRST_ANSWER", true], ["LAST_ANSWER"]]);
+    expect(append.mock.calls).toEqual([
+      ["FIRST_ANSWER", true],
+      ["LAST_ANSWER", false],
+    ]);
   } finally {
     subagentRuns.delete(laterHelper);
   }
@@ -507,7 +510,7 @@ it("retains exactly one embedded yielded acknowledgement and late result through
   ).resolves.toEqual({ text: "EMBEDDED_YIELD_ACK", yielded: true });
   finishResumedTurn(yieldedRunId, "EMBEDDED_LATE_RESULT");
   await vi.waitFor(() => expect(append).toHaveBeenCalled());
-  expect(append.mock.calls).toEqual([["EMBEDDED_LATE_RESULT"]]);
+  expect(append.mock.calls).toEqual([["EMBEDDED_LATE_RESULT", false]]);
   expect(runEmbeddedAgent).toHaveBeenCalledOnce();
   expect(runCliAgent).not.toHaveBeenCalled();
 });

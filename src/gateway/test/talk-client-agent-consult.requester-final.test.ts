@@ -175,7 +175,7 @@ it.each([
       setImmediate(resolve);
     });
     const spoken = current && yielded;
-    expect(append.mock.calls).toEqual(spoken ? [[replyText]] : []);
+    expect(append.mock.calls).toEqual(spoken ? [[replyText, false]] : []);
     expect(wait.mock.calls).toEqual(
       spoken ? [[expect.objectContaining({ runId: "run-talk", resumed: true })]] : [],
     );

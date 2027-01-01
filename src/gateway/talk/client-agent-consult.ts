@@ -470,11 +470,7 @@ export function createTalkClientAgentConsultRunner(params: {
           if (!reply.replyText || reply.yielded || signal.aborted) {
             return;
           }
-          if (turn.resumed) {
-            requesterFinal.append(reply.replyText);
-          } else {
-            requesterFinal.append(reply.replyText, true);
-          }
+          requesterFinal.append(reply.replyText, !turn.resumed);
         }),
       ).catch((error: unknown) => {
         if (!signal.aborted) {
