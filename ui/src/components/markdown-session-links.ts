@@ -134,6 +134,10 @@ export function installMarkdownSessionLinks(markdownParser: MarkdownIt): void {
             token.attrSet("aria-haspopup", "dialog");
           } else {
             const session = decorate(token, href, url);
+            if (session && children[index + 1]?.type === "link_favicon") {
+              // Local session links render their own lobster mark and should not carry a web link_favicon.
+              children.splice(index + 1, 1);
+            }
             if (
               (session || token.attrGet("data-session-href")) &&
               token.markup !== "autolink" &&
@@ -153,7 +157,7 @@ export function installMarkdownSessionLinks(markdownParser: MarkdownIt): void {
           } else if (open.attrGet("data-session-href")) {
             token.attrSet("data-session-href", token.content);
           }
-        } else if (linkDepth === 0 && token.type === "text") {
+        } else if (linkDepth === 0 && token.type === "text" && token.content.includes("agent:")) {
           index = replaceMarkdownTextMatches(
             state,
             children,

@@ -69,6 +69,17 @@ extension OpenClawChatViewModel {
         }
     }
 
+    func observeActivityChildren(
+        page: [OpenClawChatSessionEntry],
+        parentKey: String,
+        advertised: [String],
+        source: ChatActivityChildren.Source = .partial)
+    {
+        var children = self.activityChildren
+        children.observe(page: page, parentKey: parentKey, advertised: advertised, source: source)
+        if children != self.activityChildren { self.activityChildren = children }
+    }
+
     func observeActivityChildChange(_ change: OpenClawChatSessionsChangedEvent) {
         guard let key = change.sessionKey ?? change.session?.key, key != self.activityParentKey else { return }
         let row = self.activityChildren.rows[key]
@@ -83,7 +94,7 @@ extension OpenClawChatViewModel {
         if let row, let update = ChatSessionSidebarModel.applying(
             sessionChange: change, to: [row], activeAgentId: self.currentSessionSnapshot().deliveryAgentID)?.first
         {
-            self.activityChildren.observe(
+            self.observeActivityChildren(
                 page: [update],
                 parentKey: self.activityParentKey,
                 advertised: [key],

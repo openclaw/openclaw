@@ -208,6 +208,7 @@ describe("cli-session helpers", () => {
   it("validates a forked binding against the child's account before resuming it", () => {
     const forked = forkCliSessionBindings(
       {
+        sessionId: "parent",
         cliSessionBindings: {
           "claude-cli": {
             sessionId: "native-parent",
@@ -219,6 +220,7 @@ describe("cli-session helpers", () => {
         },
       },
       () => true,
+      "fork",
     );
     const binding = forked?.["claude-cli"];
     const reuse = reuseBinding(binding);
@@ -227,6 +229,7 @@ describe("cli-session helpers", () => {
       sessionId: "native-parent",
       resumeCheckpointId: "parent-checkpoint",
       forkNextResume: true,
+      transcriptCursor: { localSessionId: "fork", entryId: "input", runId: "run" },
       ...auth,
     });
     expect(reuse({ authProfileId: "anthropic:personal", authEpoch: "auth-epoch-b" })).toEqual(

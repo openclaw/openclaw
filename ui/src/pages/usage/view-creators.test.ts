@@ -6,6 +6,8 @@ import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { UsageCreatorFilter, UsageCreators } from "./view-creators.tsx";
 import { mountView, texts } from "./view-render.test-support.ts";
 
+const allModels = { models: [], modelScope: null, onModelChange: vi.fn() };
+
 function human(id: string, label: string, profile = false): SessionUsageCreator {
   const identity = profile ? { type: "profile" as const, id } : undefined;
   return { key: `profile:opaque-${id}`, actor: { type: "human", id, label, identity } };
@@ -25,6 +27,7 @@ function mountCreators(creator: SessionUsageCreator, onSelect = (_key: string | 
   const companion = group({ key: "unattributed:companion" });
   return mountView(() =>
     UsageCreators({
+      ...allModels,
       groups: [group(creator), companion],
       selectedKey: null,
       mode: "cost",
@@ -35,6 +38,7 @@ function mountCreators(creator: SessionUsageCreator, onSelect = (_key: string | 
 
 function mountLiveCreators(groups: ReturnType<typeof group>[]) {
   const [props, update] = createSignal<Parameters<typeof UsageCreators>[0]>({
+    ...allModels,
     groups,
     mode: "tokens",
     selectedKey: null,
@@ -51,7 +55,7 @@ const rankedCreators = () =>
 it("hides a single unselected identity, which only repeats the header totals", () => {
   for (const groups of [[], [group(human("solo", "Solo"))], [group({ key: "unattributed:old" })]]) {
     const { container } = mountView(() =>
-      UsageCreators({ groups, selectedKey: null, mode: "cost", onSelect: vi.fn() }),
+      UsageCreators({ ...allModels, groups, selectedKey: null, mode: "cost", onSelect: vi.fn() }),
     );
     expect(container.querySelector(".usage-creators")).toBeNull();
   }
@@ -178,6 +182,7 @@ it("keeps creator choices and opaque identities through row, picker, and search 
       onSelect,
     }),
     UsageCreators({
+      ...allModels,
       groups: [group(alex, 1200, 2.5, 3)],
       selectedKey: alex.key,
       mode: "tokens",

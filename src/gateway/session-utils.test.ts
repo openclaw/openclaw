@@ -470,7 +470,7 @@ describe("gateway session utils", () => {
     }
   });
 
-  test("session rows project the selected catalog context window", () => {
+  test.each(["openclaw", "claude-cli"])("%s rows project the selected context window", (id) => {
     const catalog = [
       catalogModel("window-fixture", "selectable-model", {
         name: "Selectable Model",
@@ -482,7 +482,10 @@ describe("gateway session utils", () => {
         contextWindowDefault: "1m",
       }),
     ];
-    const cfg = createModelDefaultsConfig({ primary: "window-fixture/selectable-model" });
+    const cfg = createModelDefaultsConfig({
+      primary: "window-fixture/selectable-model",
+      agentRuntime: { id },
+    });
 
     const defaults = getSessionDefaults(cfg, catalog);
     const row = buildGatewaySessionRow({
@@ -494,6 +497,20 @@ describe("gateway session utils", () => {
     expect(defaults).toMatchObject({ contextWindow: "1m", contextTokens: 1_000_000 });
     expect(row).toMatchObject({ contextWindow: "200k", contextTokens: 200_000 });
     expect(row.contextWindows).toEqual(catalog[0]?.contextWindows);
+
+    const acpRow = buildGatewaySessionRow({
+      cfg,
+      preparedAcpMeta: {
+        backend: "acpx",
+        agent: "claude",
+        runtimeSessionName: "ctx",
+        mode: "persistent",
+        state: "idle",
+        lastActivityAt: 1,
+      },
+      modelCatalog: catalog,
+    });
+    expect(acpRow.contextWindows).toBeUndefined();
   });
 
   test.each([{ before: 128_000, after: 32_000, reserve: 20_000 }])(
@@ -620,6 +637,78 @@ describe("gateway session utils", () => {
     ]) {
       expect(value.thinkingLevels?.map((level) => level.id)).toContain("xhigh");
     }
+  });
+
+  test("ACP children report their ACP model instead of inheriting the parent's", () => {
+    const parentKey = "agent:main:main";
+    const store = {
+      [parentKey]: makeSession("parent", {
+        providerOverride: "openai",
+        modelOverride: "gpt-6.2-sol",
+      }),
+    };
+    const acp = {
+      backend: "acpx",
+      agent: "antigravity",
+      runtimeSessionName: "child",
+      mode: "oneshot",
+      state: "idle",
+      lastActivityAt: 1,
+    } as const;
+    const row = (
+      key: string,
+      preparedAcpMeta: SessionEntry["acp"] | null,
+      pick: Partial<SessionEntry> = {},
+    ) =>
+      buildGatewaySessionRow({
+        cfg: createModelDefaultsConfig({ primary: "openai/gpt-5.5" }),
+        key,
+        store,
+        entry: makeSession("child", { parentSessionKey: parentKey, ...pick }),
+        preparedAcpMeta,
+      });
+    const acpKey = "agent:main:acp:child";
+    const fields = ({
+      modelProvider,
+      model,
+      contextTokens,
+      modelOverrideSource,
+    }: ReturnType<typeof buildGatewaySessionRow>) => [
+      modelProvider,
+      model,
+      contextTokens,
+      modelOverrideSource,
+    ];
+
+    expect(
+      fields(row(acpKey, { ...acp, runtimeOptions: { model: "acp-antigravity/gemini-4-neon" } })),
+    ).toEqual([undefined, "acp-antigravity/gemini-4-neon", undefined, null]);
+    expect(fields(row(acpKey, acp))).toEqual([undefined, undefined, undefined, null]);
+    expect(
+      row(
+        acpKey,
+        { ...acp, runtimeOptions: { model: "acp-antigravity/gemini-4-neon" } },
+        { providerOverride: "anthropic", modelOverride: "claude-sonnet-4" },
+      ),
+    ).toMatchObject({ modelProvider: "anthropic", model: "claude-sonnet-4" });
+    expect(
+      row(
+        acpKey,
+        { ...acp, runtimeOptions: { model: "acp-antigravity/gemini-4-neon" } },
+        { modelOverrideSource: "default" },
+      ),
+    ).toMatchObject({ modelProvider: "openai", model: "gpt-5.5", modelOverrideSource: null });
+    expect(
+      row("agent:main:bound", { ...acp, runtimeOptions: { model: "acp-bound-model" } }),
+    ).toMatchObject({
+      modelProvider: "openai",
+      model: "gpt-6.2-sol",
+      modelOverrideSource: "inherited",
+    });
+    expect(row("agent:main:subagent:child", null)).toMatchObject({
+      model: "gpt-6.2-sol",
+      modelOverrideSource: "inherited",
+    });
   });
 
   test("strips retired thinking provenance from Gateway patch results", () => {

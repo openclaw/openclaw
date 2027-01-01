@@ -167,24 +167,14 @@ function readInlineFlagValue(arg, flag) {
  */
 function readFlagOptionValue(argv, index, flag) {
   const arg = argv[index];
-  if (arg === undefined) {
-    return null;
+  if (arg === flag) {
+    return consumeStringFlag(argv, index, flag, {});
   }
-  const inlineValue = readInlineFlagValue(arg, flag);
-  if (inlineValue !== null) {
-    if (!inlineValue) {
-      failFlagParse(`${flag} requires a value`);
-    }
-    return { nextIndex: index, value: inlineValue };
-  }
-  if (argv[index] !== flag) {
-    return null;
-  }
-  const value = argv[index + 1];
-  if (!value || value.startsWith("--")) {
+  const value = arg === undefined ? null : readInlineFlagValue(arg, flag);
+  if (value === "") {
     failFlagParse(`${flag} requires a value`);
   }
-  return { nextIndex: index + 1, value };
+  return value === null ? null : { nextIndex: index, value };
 }
 /**
  * Parse the exact lowercase Boolean language used by strict script arguments.

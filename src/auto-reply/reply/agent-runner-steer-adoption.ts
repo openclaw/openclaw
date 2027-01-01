@@ -121,6 +121,7 @@ export function yieldPlanFollowupToQueuedInput(
 ): boolean {
   return (
     activeReplyOperation !== undefined &&
+    !followupRun.controllerInput?.withdrawalHolds &&
     followupRun.currentInboundEventKind !== "room_event" &&
     (!followupRun.run.inputProvenance ||
       followupRun.run.inputProvenance.kind === "external_user") &&
@@ -432,7 +433,9 @@ export async function runActiveReplySteer(
       steeringMode: "all",
       steeringTiming: followupRun.controllerInput?.steer?.timing,
       isInboundUserMessage,
-      allowPendingUserInputAnswer: steeringAuthority.allowPendingUserInputAnswer,
+      allowPendingUserInputAnswer:
+        followupRun.controllerInput?.steer?.allowPendingUserInputAnswer ??
+        steeringAuthority.allowPendingUserInputAnswer,
       terminalReplyExpectation: followupRun.run.terminalReplyExpectation,
       toolAuthorityFingerprint: steeringAuthority.toolAuthorityFingerprint,
       ...(steeringAuthority.collaborativeCaller
@@ -511,7 +514,9 @@ export async function runActiveReplySteer(
         error: finalization.outcome.errorMessage.slice(0, 512),
       });
       return markReplyPayloadForSourceSuppressionDelivery({
-        text: AGENT_INPUT_UNCONFIRMED_MESSAGE,
+        text: finalization.outcome.errorMessage.includes("database or disk is full")
+          ? "The disk is full, so OpenClaw could not confirm your last message. Free up space on the computer running OpenClaw, then check the conversation before sending it again."
+          : AGENT_INPUT_UNCONFIRMED_MESSAGE,
         isError: true,
       });
     }

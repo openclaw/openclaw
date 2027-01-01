@@ -21,6 +21,15 @@ export const billingCases = [
       "billing-proxy-subscription",
       { message: "402 No available asset for API access, please purchase a subscription" },
     ],
+    [
+      "billing-google-depleted-prepayment-402",
+      {
+        provider: "google",
+        status: 402,
+        message:
+          'Google Interactions API error HTTP 402: {"error":{"code":402,"message":"Your prepayment credits are depleted. Please go to AI Studio at https://ai.studio/projects to manage your project and billing.","status":"RESOURCE_EXHAUSTED"}}',
+      },
+    ],
   ]),
   {
     id: "patterns-xai-spending-limit",
@@ -58,6 +67,14 @@ export const billingCases = [
     {
       id: "billing-periodic-limit-402",
       message: "402 Payment Required: Weekly/Monthly Limit Exhausted",
+    },
+    {
+      id: "billing-payment-required-plain-402",
+      message: 'HTTP 402 {"error":{"code":"payment_required","message":"Payment required"}}',
+    },
+    {
+      id: "billing-payment-required-bare-402",
+      message: "402 payment_required",
     },
   ]),
 ] satisfies readonly FailoverClassificationCorpusRow[];

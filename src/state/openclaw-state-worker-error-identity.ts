@@ -16,6 +16,7 @@ import {
 import { SessionCanonicalKeyMigrationRequiredError } from "../config/sessions/session-canonical-key-error.js";
 import {
   SessionEntryLifecycleUpsertConflictError,
+  SessionForkTooLargeError,
   SqliteSessionMutationConflictError,
   SqliteTranscriptMutationConflictError,
 } from "../config/sessions/session-mutation-conflict-error.js";
@@ -74,6 +75,7 @@ const MESSAGE_ONLY_ERRORS = messageOnlyErrors({
   "duplicate-agent": DuplicateAgentError,
   "model-selection-locked": ModelSelectionLockedError,
   "session-canonical-key-migration": SessionCanonicalKeyMigrationRequiredError,
+  "session-fork-too-large": SessionForkTooLargeError,
   "session-pending-input-custody": SessionPendingInputCustodyError,
   "session-transcript-read-fence": SessionTranscriptReadFenceError,
   "skill-upload-request": SkillUploadRequestError,

@@ -6,6 +6,7 @@ export function applySubagentProfile(input: SpawnSubagentParams, context: SpawnS
     ? {
         ...context,
         inheritedToolDenylist: [...(context.inheritedToolDenylist ?? []), ...profile.deny],
+        ...(profile.deny.length > 0 ? { readInheritedToolPolicyScope: undefined } : {}),
         ...(context.delegatedToolDenyFloor
           ? {
               delegatedToolDenyFloor: {

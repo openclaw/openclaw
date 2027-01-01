@@ -1,5 +1,5 @@
 import childProcess from "node:child_process";
-import os from "node:os";
+import { resolveRespawnChildExitCode as resolveExitCode } from "../../node-runtime-recovery.mjs";
 import { isUpdateCommandArgv } from "../infra/cli-root-options.js";
 import {
   RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS,
@@ -7,6 +7,16 @@ import {
 } from "../infra/gateway-shutdown-budget.js";
 import { attachChildProcessBridge } from "./child-process-bridge.js";
 import { signalProcessTree } from "./kill-tree.js";
+
+declare module "../../node-runtime-recovery.mjs" {
+  export function resolveRespawnChildExitCode(params: {
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    failed: boolean;
+    firstForwardedSignal: NodeJS.Signals | null | undefined;
+    hardKillBackstopStarted: boolean;
+  }): number;
+}
 
 export function runRespawnChildWithSignalBridge(params: {
   command: string;
@@ -97,24 +107,13 @@ export function runRespawnChildWithSignalBridge(params: {
     child.once("close", (code, signal) => {
       childExited = true;
       clearSignalTimers();
-      const signalCode = signal && os.constants.signals[signal];
-      const forwardedSignalExitCode =
-        !hardKillBackstopStarted && signal === firstForwardedSignal
-          ? signal === "SIGINT"
-            ? 130
-            : signal === "SIGTERM"
-              ? 143
-              : undefined
-          : undefined;
-      const exitCode = failed
-        ? 1
-        : signal
-          ? process.platform === "win32"
-            ? (forwardedSignalExitCode ?? 1)
-            : signalCode
-              ? 128 + signalCode
-              : 1
-          : (code ?? 1);
+      const exitCode = resolveExitCode({
+        code,
+        signal,
+        failed,
+        firstForwardedSignal,
+        hardKillBackstopStarted,
+      });
       resolve(
         reporting.then(() => {
           bridge.detach();

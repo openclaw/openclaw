@@ -9,12 +9,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
 
@@ -83,23 +87,28 @@ internal fun ChatMathBlock(
     if (rendered == null) {
       ChatCodeBlock(code = latex, language = null)
     } else {
-      val scrollState = rememberScrollState()
+      val scroll = rememberScrollState()
       val anchor = rememberChatReaderAnchor(request)
-      Box(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .horizontalScroll(scrollState),
-      ) {
-        Image(
-          bitmap = rendered.asImageBitmap(),
-          contentDescription = latex,
+      // Formulas read left to right in every language, so a long one starts at its first term.
+      CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Box(
           modifier =
             Modifier
-              .width(with(density) { rendered.width.toDp() })
-              .height(with(density) { rendered.height.toDp() })
-              .then(anchor?.modifier ?: Modifier),
-        )
+              .fillMaxWidth()
+              .fadeHiddenEdges(scroll)
+              .horizontalScroll(scroll),
+          contentAlignment = Alignment.Center,
+        ) {
+          Image(
+            bitmap = rendered.asImageBitmap(),
+            contentDescription = latex,
+            modifier =
+              Modifier
+                .width(with(density) { rendered.width.toDp() })
+                .height(with(density) { rendered.height.toDp() })
+                .then(anchor?.modifier ?: Modifier),
+          )
+        }
       }
     }
   }

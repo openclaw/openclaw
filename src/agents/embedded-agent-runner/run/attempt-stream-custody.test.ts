@@ -46,6 +46,7 @@ import {
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
 import { createTestCheckpoint } from "../../entered-gate.test-support.js";
+import { withContextHandoff } from "../../harness/context-handoff.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../../harness/tool-authority.runtime.js";
 import { observeSettlement } from "../../promise-settlement.test-support.js";
 import { createAgentCleanupScope } from "../../run-cleanup-timeout.js";
@@ -56,6 +57,7 @@ import {
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
+import { log } from "../logger.js";
 import {
   clearPromptCacheObservations,
   declarePromptHistoryRewrite,
@@ -63,6 +65,7 @@ import {
 import { checkpointSummaryRequest } from "../provider-prompt-state.js";
 import { detachActiveEmbeddedRun } from "../runs.js";
 import { testing as embeddedRecoveryTesting } from "../runs.test-support.js";
+import { buildSystemPromptRouteKey } from "../session-prompt-state.js";
 import { abortable } from "./abortable.js";
 import {
   createEmbeddedAttemptIdleInterruption,
@@ -198,6 +201,298 @@ it.each([
     }
   },
 );
+
+describe("provider count at the start of a turn", () => {
+  type Context = Parameters<StreamFn>[1];
+  type Fixture = Awaited<ReturnType<typeof createFixture>>;
+  const otherModel = { ...testModel, id: "other-model" };
+  const official = {
+    ...testModel,
+    provider: "openai",
+    baseUrl: "https://api.openai.com/v1",
+    textTokenProfile: "openai" as const,
+  };
+  const officialSibling = { ...official, id: "other-model" };
+  const tool = (name: string) => ({ name, description: name, parameters: { type: "object" } });
+  const user = { role: "user" as const, content: "continue", timestamp: 1 };
+  const reply = (model = testModel) => ({
+    ...createAssistant(model, "measured", "stop", 22000),
+    timestamp: 2,
+  });
+  const recorded = reply();
+  const { contextUsage: _measured, ...unmeasured } = recorded.usage;
+  const replayed = { ...recorded, usage: unmeasured };
+  const recordReply = async ({ manager }: Fixture) => {
+    await manager.appendMessageAsync(recorded);
+  };
+  const base: Context = { messages: [user, reply(), user], tools: [tool("read")] };
+  const row = (
+    reason: string,
+    change: {
+      model?: typeof testModel;
+      earlier?: Context;
+      compacted?: boolean;
+      measured?: boolean;
+      context?: Partial<Context>;
+      arrange?: (fixture: Fixture) => void | Promise<void>;
+      counted?: string;
+      reused?: number;
+    } = {},
+  ) => ({ reason, change });
+  const estimate = ({ attempt, input }: Fixture, estimatedPromptTokens: number) => {
+    attempt.contextTokenBudget = 1000;
+    input.prepared.sessionRuntime.contextGuards.observeRequestPressure = async () => ({
+      estimatedPromptTokens,
+      source: "transcript_estimate",
+    });
+  };
+  const switched =
+    (source: Partial<typeof official> = {}, toolPolicy = "same") =>
+    async ({ input, manager }: Fixture) => {
+      const { state } = input.prepared.sessionRuntime;
+      state.restoredTools = undefined;
+      state.systemPromptSeries = "restarted:route:model";
+      state.toolPolicy = "same";
+      const save = (model: typeof official, description: string) =>
+        manager.appendCustomEntryAsync("openclaw.system-prompt", {
+          prefix: "",
+          toolPolicy,
+          routeKey: buildSystemPromptRouteKey({ ...model, model: model.id }),
+          tools: [{ ...tool("read"), description }],
+        });
+      await save({ ...officialSibling, ...source }, "read");
+      await manager.appendMessageAsync(reply(officialSibling));
+      await save(official, "x".repeat(8_000));
+    };
+  const restart = (fixture: Fixture) => {
+    fixture.input.prepared.sessionRuntime.state.systemPromptSeries = "restarted:model-change";
+  };
+
+  it.each([
+    row("reused after a restart", { reused: 22001 }),
+    row("reused with an unchanged prefix", {
+      earlier: { ...base, messages: [user] },
+      context: { messages: [user, reply(), user] },
+      reused: 22001,
+    }),
+    row("reused inside a view that dropped the count", {
+      earlier: { ...base, messages: [user] },
+      context: { messages: [user, replayed, user] },
+      arrange: recordReply,
+      reused: 22001,
+    }),
+    row("no-usable-reply-from:1", {
+      earlier: { ...base, messages: [user] },
+      context: {
+        messages: [user, { ...replayed, usage: { ...unmeasured, totalTokens: 0 } }, user],
+      },
+      arrange: recordReply,
+      counted: "none",
+    }),
+    row("no-usable-reply-from:3", {
+      earlier: { ...base, messages: [user, replayed, user] },
+      context: { messages: [user, replayed, user] },
+      arrange: recordReply,
+      counted: "none",
+    }),
+    row("changed:tools", { earlier: { ...base, tools: [tool("write")] } }),
+    row("changed:compaction", { earlier: base, compacted: true }),
+    row("changed:tools", {
+      earlier: base,
+      compacted: true,
+      measured: true,
+      context: { tools: [tool("write")] },
+    }),
+    row("partial-history", {
+      arrange: ({ attempt }) => {
+        attempt.config = { plugins: { slots: { contextEngine: "external" } } };
+      },
+    }),
+    row("tools-not-restored", {
+      arrange: ({ input }) => {
+        input.prepared.sessionRuntime.state.restoredTools = undefined;
+      },
+    }),
+    row("new-tool", { context: { tools: [tool("read"), tool("write")] } }),
+    row("image", {
+      context: {
+        messages: [
+          { ...user, content: [{ type: "image", data: "AA==", mimeType: "image/png" }] },
+          reply(),
+          user,
+        ],
+      },
+    }),
+    row("partial-measurement", {
+      arrange: async ({ manager }) => {
+        await manager.appendMessageAsync({
+          ...createAssistant(otherModel, "other"),
+          provider: "other-provider",
+        });
+      },
+    }),
+    row("partial-measurement", {
+      arrange: async ({ manager }) => {
+        await manager.appendMessageAsync(
+          withContextHandoff(createAssistant(otherModel, "other"), { omitted: 2 }),
+        );
+      },
+    }),
+    row("partial-measurement", {
+      arrange: async ({ manager }) => {
+        const mirrored = { __openclaw: { mirrorOrigin: "codex-app-server" } };
+        await manager.appendMessageAsync(
+          Object.assign(createAssistant(otherModel, "other"), mirrored),
+        );
+      },
+    }),
+    row("reused after an earlier answer of a sibling model", {
+      arrange: async ({ manager }) => {
+        await manager.appendMessageAsync(createAssistant(otherModel, "other"));
+      },
+      reused: 22001,
+    }),
+    row("reused from a sibling model", {
+      model: official,
+      context: { messages: [user, reply(officialSibling), user] },
+      arrange: switched(),
+      reused: 22001,
+    }),
+    row("reused from a sibling model that was sent a smaller tool", {
+      model: official,
+      context: {
+        messages: [user, reply(officialSibling), user],
+        tools: [{ ...tool("read"), description: `read${"x".repeat(4_000)}` }],
+      },
+      arrange: switched(),
+      reused: 23201,
+    }),
+    row("tools-not-restored", {
+      model: official,
+      context: { messages: [user, reply(officialSibling), user] },
+      arrange: switched({ baseUrl: "https://proxy.example/v1" }),
+      counted: "none",
+    }),
+    row("tools-not-restored", {
+      model: official,
+      context: { messages: [user, reply(officialSibling), user] },
+      arrange: switched({}, "another"),
+      counted: "none",
+    }),
+    row("tools-not-restored", {
+      model: official,
+      context: { messages: [user, reply(officialSibling), user] },
+      arrange: ({ input }) => {
+        input.prepared.sessionRuntime.state.restoredTools = undefined;
+      },
+      counted: "none",
+    }),
+    row("no-usable-reply-from:0", {
+      context: { messages: [user, reply(otherModel), user] },
+      counted: "none",
+    }),
+    row("system-prompt:restarted:model-change", { arrange: restart }),
+    row("system-prompt:restarted:model-change", {
+      earlier: { ...base, messages: [user] },
+      arrange: restart,
+    }),
+    row("no-usable-reply-from:3", {
+      arrange: ({ input }) => {
+        input.prepared.sessionRuntime.state.restoredTools = {
+          names: new Set(["read"]),
+          savedAt: new Date(3).toISOString(),
+        };
+      },
+    }),
+    row("no-usable-reply-from:0", {
+      context: {
+        messages: [user, reply(), user, reply(otherModel), user],
+      },
+    }),
+    row("no-usable-reply-from:0", {
+      context: {
+        messages: [
+          user,
+          { ...reply(), usage: { ...reply().usage, contextUsage: { state: "unavailable" } } },
+          user,
+        ],
+      },
+      counted: "none",
+    }),
+  ])("$reason", async ({ reason, change }) => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
+    const info = vi.spyOn(log, "info").mockImplementation(() => {});
+    const provider = () => createAssistantMessageEventStream();
+    const { sessionId, sessionKey } = (await createFixture(provider)).attempt;
+    clearPromptCacheObservations(sessionId);
+    try {
+      if (change.earlier) {
+        const earlier = await createFixture(provider);
+        await earlier.streamGuards.onModelRequest(testModel, change.earlier);
+      }
+      if (change.compacted) {
+        declarePromptHistoryRewrite({ sessionId, sessionKey, reason: "compaction" });
+      }
+      if (change.measured) {
+        const summarized = await createFixture(() => {
+          const stream = provider();
+          stream.end(reply());
+          return stream;
+        });
+        await summarized.streamGuards.onModelRequest(testModel, base);
+        await (await summarized.open()).result();
+        const { usage } = reply();
+        summarized.streamGuards.onModelUsage({
+          ...usage,
+          cacheTelemetry: { state: "unavailable" },
+        });
+      }
+      const model = change.model ?? testModel;
+      const fixture = await createFixture(provider, { deferStreamGuards: true, model });
+      const { state } = fixture.input.prepared.sessionRuntime;
+      state.systemPromptSeries = "pinned";
+      state.restoredTools = { names: new Set(["read"]) };
+      fixture.attempt.runId = "first line\nsecond line";
+      estimate(fixture, 500);
+      await change.arrange?.(fixture);
+      fixture.prepareStreamGuards();
+      info.mockClear();
+      const { previousRequest } = await fixture.streamGuards.onModelRequest(model, {
+        ...base,
+        ...change.context,
+      });
+      expect(previousRequest?.contextTokens).toBe(change.reused);
+      const lines = info.mock.calls.flatMap(([line]) =>
+        line.startsWith("[context-pressure]") ? [line] : [],
+      );
+      expect(lines).toEqual(
+        change.reused === undefined
+          ? [
+              "[context-pressure] provider count not reused: runId=first linesecond line " +
+                `reason=${reason} counted-in-request=${change.counted ?? "22001"} estimated=500`,
+            ]
+          : [],
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      info.mockRestore();
+      clearPromptCacheObservations(sessionId);
+    }
+  });
+
+  it("stays silent while the chat fits half the window", async () => {
+    const info = vi.spyOn(log, "info").mockImplementation(() => {});
+    try {
+      const fixture = await createFixture(() => createAssistantMessageEventStream());
+      clearPromptCacheObservations(fixture.attempt.sessionId);
+      estimate(fixture, 499);
+      await fixture.streamGuards.onModelRequest(testModel, base);
+      expect(info).not.toHaveBeenCalledWith(expect.stringContaining("[context-pressure]"));
+    } finally {
+      info.mockRestore();
+    }
+  });
+});
 
 describe("installed replay repair ownership", () => {
   it("reports the dispatch wait once a boundary checkpoint has finished summarizing", async () => {

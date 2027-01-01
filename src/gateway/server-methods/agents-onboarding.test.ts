@@ -186,6 +186,9 @@ it("dispatches the four-role onboarding question without tools", async () => {
 
   const [request, , internalOptions] = sendInternalChat.mock.calls[0]!;
   expect(request.params.message).toContain("pt-BR");
+  expect(request.params.message).toContain("Ask only about the role in this opening turn");
+  expect(request.params.message).toContain("After the user replies, ask one open-ended follow-up");
+  expect(request.params.message).toContain("Continue with this existing agent");
   for (const role of ["Chief of staff", "Researcher", "Writer", "Reviewer"]) {
     expect(request.params.message).toContain(role);
   }
@@ -221,6 +224,9 @@ it("waits for a fresh tool-free greeting on each import of the same Template age
   expect(sendInternalChat).toHaveBeenCalledOnce();
   const [request, , internal] = sendInternalChat.mock.calls[0]!;
   expect(request.params.message).toContain("SOUL");
+  expect(request.params.message).toContain("Use the role provided by the Template");
+  expect(request.params.message).toContain("Leave the remaining setup to the shared installer");
+  expect(request.params.message).not.toMatch(/setup is continuing|pending|integrations|schedules/i);
   expect(request.params.message).not.toContain("Chief of staff");
   expect(request.params.systemInputProvenance).toEqual({
     kind: "internal_system",
@@ -361,4 +367,19 @@ it("reports failed Template opening admission instead of completing silently", a
   await expect(
     startAgentOnboardingConversation(invocation(), "scout", "agent:scout:home", "template"),
   ).rejects.toThrow("Fixture model unavailable");
+});
+it.each([
+  ["auth", true],
+  ["billing", true],
+  ["unavailable", false],
+] as const)("marks failed inference as an account problem: %s", async (status, accountProblem) => {
+  activeConfig();
+  vi.mocked(verifySetupInferenceConfig).mockResolvedValueOnce({
+    ok: false,
+    status,
+    error: "Inference failed",
+  });
+  await expect(
+    prepareAgentOnboarding(invocation(), "bot-stable", { name: "New agent" }),
+  ).rejects.toMatchObject({ message: "Inference failed", accountProblem });
 });

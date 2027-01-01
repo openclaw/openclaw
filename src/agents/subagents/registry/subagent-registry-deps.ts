@@ -36,7 +36,7 @@ export const callSubagentRegistryGateway: typeof callGateway = (request) =>
 export function createSubagentRegistryGatewayCaller(
   getGatewayContextResolver: () => GatewayContextResolver | undefined,
 ): typeof callGateway {
-  return async <T>(request: Parameters<typeof callGateway>[0]) => {
+  return async <T>(request: Parameters<typeof callGateway<T>>[0]) => {
     if (request.method === "agent.wait") {
       const gatewayRuntime = getGatewayContextResolver()?.()?.lifecycleRuntime;
       if (gatewayRuntime) {

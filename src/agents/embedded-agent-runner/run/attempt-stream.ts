@@ -1,5 +1,6 @@
 import { measuredRequestPressure } from "@openclaw/ai/internal/openai";
 import type { FirstStreamEventInternalOptions } from "@openclaw/ai/internal/runtime";
+import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
 import { DEFAULT_UNDICI_STREAM_TIMEOUT_MS } from "../../../infra/net/undici-global-dispatcher.js";
 import type { AssistantMessage } from "../../../llm/types.js";
@@ -12,13 +13,18 @@ import {
 import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { getToolDefinitionSource } from "../../agent-tool-definition-adapter.js";
 import { shouldAllowProviderOwnedThinkingReplay } from "../../embedded-agent-helpers/turns.js";
-import { mayHoldPartialMeasurement } from "../../harness/context-handoff.js";
+import { mayHoldPartialMeasurement, readSiblingModel } from "../../harness/context-handoff.js";
 import { modelRunOutputObservers } from "../../model-run-output-observers.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
-import type { StreamFn } from "../../runtime/index.js";
+import { calculateContextTokens, type StreamFn } from "../../runtime/index.js";
 import { SessionForkContextLimitError } from "../../session-fork-result.js";
-import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
+import {
+  createFixedRequestTokenEstimator,
+  SAFETY_MARGIN,
+  type FixedRequestTokenPressure,
+} from "../../sessions/context-token-pressure.js";
+import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
 import type { NormalizedUsage } from "../../usage.js";
@@ -31,7 +37,8 @@ import {
   type MeasuredRequestContext,
 } from "../prompt-cache-request-observer.js";
 import { checkpointSummaryRequest, getProviderPromptState } from "../provider-prompt-state.js";
-import { readReservedMcpNames } from "../session-prompt-state.js";
+import { parseSystemPromptRouteKey, readReservedMcpNames } from "../session-prompt-state.js";
+import { readToolCheckpointSource } from "../session-tool-checkpoint.js";
 import { repairRejectedThinkingReplayInSessionManager } from "../thinking-replay-repair.js";
 import {
   dropReasoningFromHistory,
@@ -281,11 +288,13 @@ export function installEmbeddedAttemptStreamGuards(
     },
   };
   let lastReplyScrubbedEndingToolName: string | undefined;
+  let lastReplyOpenToolNames: string[] = [];
   installStreamWrapper(
     wrapStreamFnPromoteStandaloneTextToolCalls,
     liveAllowedToolNames,
-    (value) => {
-      lastReplyScrubbedEndingToolName = value;
+    (scrubbed, open) => {
+      lastReplyScrubbedEndingToolName = scrubbed;
+      lastReplyOpenToolNames = open;
     },
     toolCallGuard,
   );
@@ -368,6 +377,7 @@ export function installEmbeddedAttemptStreamGuards(
     input.setup.prepStages.mark("model-dispatch");
     input.setup.emitPrepStageSummary("model-dispatch");
   };
+  const { providerRetry } = input.prepared;
   installStreamWrapper(wrapStreamFnWithDiagnosticModelCallEvents, {
     config: attempt.config,
     runId: attempt.runId,
@@ -379,6 +389,8 @@ export function installEmbeddedAttemptStreamGuards(
     model: attempt.modelId,
     api: attempt.model.api,
     transport: effectiveAgentTransport,
+    providerRetryMaxRetries: providerRetry.maxRetries,
+    headersTimeoutMs: providerRetry.timeoutMs,
     requestTimeoutMs:
       idleTimeoutMs || Math.min(attempt.timeoutMs, DEFAULT_UNDICI_STREAM_TIMEOUT_MS),
     ...(attempt.contextWindowInfo?.tokens
@@ -402,6 +414,7 @@ export function installEmbeddedAttemptStreamGuards(
       (attempt.modelRun
         ? modelRunOutputObservers.get(attempt.admittedRunContext.operationalRunInstance)
         : undefined),
+    onReplyUsage: attempt.onReplyUsage,
     onTerminal: () => {
       modelResponseTerminal = true;
     },
@@ -445,6 +458,73 @@ export function installEmbeddedAttemptStreamGuards(
     );
     return messages.findLastIndex(({ timestamp }) => timestamp <= changedAt) + 1;
   };
+  const readSiblingRequest = (
+    context: Parameters<StreamFn>[1],
+    model: Parameters<StreamFn>[0],
+    fixed = createFixedRequestTokenEstimator()(context),
+  ) => {
+    const sibling = readSiblingModel(context.messages, model);
+    if (!sibling) {
+      return undefined;
+    }
+    const entries = sessionManager[sessionManagerReadTranscriptBranch]();
+    const reply = entries.findLastIndex(
+      (entry) =>
+        entry.type === "message" &&
+        entry.message.role === "assistant" &&
+        entry.message.model === sibling.id &&
+        entry.message.usage?.contextUsage?.state === "available",
+    );
+    const { pin } = readToolCheckpointSource(entries.slice(0, Math.max(reply, 0)));
+    const sentTo = parseSystemPromptRouteKey(pin?.routeKey);
+    if (
+      typeof pin?.prefix !== "string" ||
+      pin.toolPolicy !== input.prepared.sessionRuntime.state.toolPolicy ||
+      sentTo?.provider !== model.provider ||
+      sentTo.model !== sibling.id ||
+      sentTo.api !== model.api ||
+      sentTo.baseUrl !== model.baseUrl
+    ) {
+      return undefined;
+    }
+    const sent = createFixedRequestTokenEstimator()({
+      systemPrompt: pin.prefix,
+      tools: pin.tools,
+    });
+    const growth = fixed.systemTokens + fixed.toolTokens - sent.systemTokens - sent.toolTokens;
+    return { model: sibling, growth: Math.ceil(Math.max(0, growth) * SAFETY_MARGIN) };
+  };
+  const restoreRecordedUsage = (messages: Parameters<StreamFn>[1]["messages"], from: number) => {
+    const unmeasured = new Set(
+      messages
+        .slice(from)
+        .filter((message) => message.role === "assistant" && !message.usage?.contextUsage),
+    );
+    if (unmeasured.size === 0) {
+      return messages;
+    }
+    const replyKey = (reply: {
+      responseId?: string;
+      timestamp: number;
+      usage?: { totalTokens?: number };
+    }) => `${reply.responseId}:${reply.timestamp}:${reply.usage?.totalTokens}`;
+    const recorded = new Map(
+      sessionManager[sessionManagerReadTranscriptBranch]().flatMap((entry) =>
+        entry.type === "message" && entry.message.role === "assistant"
+          ? [[replyKey(entry.message), entry.message.usage] as const]
+          : [],
+      ),
+    );
+    return messages.map((message) => {
+      const usage =
+        message.role === "assistant" && unmeasured.has(message)
+          ? recorded.get(replyKey(message))
+          : undefined;
+      return usage ? Object.assign({}, message, { usage }) : message;
+    });
+  };
+  const hasImage = ({ content }: Parameters<StreamFn>[1]["messages"][number]) =>
+    Array.isArray(content) && content.some(({ type }) => type === "image");
   const historyKey = attempt.sandboxSessionKey ?? attempt.sessionKey;
   const replaysWholeHistory =
     (attempt.config?.plugins?.slots?.contextEngine ?? "legacy") === "legacy" &&
@@ -498,36 +578,61 @@ export function installEmbeddedAttemptStreamGuards(
       }
       const adjacent = previous?.requestIndex === request.requestIndex - 1;
       const { restoredTools } = input.prepared.sessionRuntime.state;
-      const previousRequest =
+      const route = `${model.provider}/${model.id}`;
+      const findStartAnchor = () => {
+        const recorded = () => sessionManager.buildSessionContext().messages;
+        const kept = request.prefixUnchanged;
+        const sibling = kept ? undefined : readSiblingRequest(context, model, fixedTokenPressure);
+        const rejected = kept
+          ? undefined
+          : !sibling && request.requestGapMs !== undefined
+            ? `changed:${request.prefixRejections.join("+")}`
+            : !replaysWholeHistory
+              ? "partial-history"
+              : !sibling && !restoredTools
+                ? "tools-not-restored"
+                : !sibling &&
+                    !(context.tools ?? []).every(({ name }) => restoredTools?.names.has(name))
+                  ? "new-tool"
+                  : context.messages.some(hasImage)
+                    ? "image"
+                    : mayHoldPartialMeasurement(recorded(), model)
+                      ? "partial-measurement"
+                      : undefined;
+        if (rejected || (!sibling && request.systemPromptSeries !== "pinned")) {
+          return rejected ?? `system-prompt:${request.systemPromptSeries}`;
+        }
+        const from = kept ? request.minimumAnchorIndex : outdatedPrefixLength(context);
+        const messages = kept ? restoreRecordedUsage(context.messages, from) : context.messages;
+        const usable = resolvePersistedRequestAnchor(messages, sibling?.model ?? model, from);
+        return usable
+          ? { ...usable, contextTokens: usable.contextTokens + (sibling?.growth ?? 0) }
+          : `no-usable-reply-from:${from}`;
+      };
+      const anchor =
         extendsRequest ??
         (adjacent && request.prefixUnchanged ? previous : undefined) ??
-        (request.requestIndex === 1 &&
-        (request.prefixUnchanged ||
-          (replaysWholeHistory &&
-            request.requestGapMs === undefined &&
-            restoredTools !== undefined &&
-            (context.tools ?? []).every(({ name }) => restoredTools.names.has(name)) &&
-            !context.messages.some(
-              ({ content }) =>
-                Array.isArray(content) && content.some(({ type }) => type === "image"),
-            ) &&
-            !mayHoldPartialMeasurement(
-              sessionManager.buildSessionContext().messages,
-              `${model.provider}/${model.id}`,
-            ))) &&
-        request.systemPromptSeries === "pinned"
-          ? resolvePersistedRequestAnchor(
-              context.messages,
-              model,
-              request.prefixUnchanged ? request.minimumAnchorIndex : outdatedPrefixLength(context),
-            )
-          : undefined);
+        (request.requestIndex === 1 ? findStartAnchor() : undefined);
+      const previousRequest = typeof anchor === "string" ? undefined : anchor;
       const accountingStartedAt = measurePrepWait ? Date.now() : undefined;
       const pressure = await contextGuards.observeRequestPressure({
         context,
         fixedTokenPressure,
         previousRequest,
       });
+      const estimated = pressure.estimatedPromptTokens;
+      if (typeof anchor === "string" && estimated * 2 >= (attempt.contextTokenBudget ?? 0)) {
+        const counted = context.messages.findLast(
+          (message) =>
+            message.role === "assistant" &&
+            `${message.provider}/${message.model}` === route &&
+            message.usage?.contextUsage?.state === "available",
+        );
+        log.info(
+          `[context-pressure] provider count not reused: runId=${sanitizeForLog(attempt.runId)} reason=${anchor} ` +
+            `counted-in-request=${counted?.role === "assistant" ? calculateContextTokens(counted.usage) : "none"} estimated=${estimated}`,
+        );
+      }
       const onContextLimit = attempt.sessionForkRequest?.onContextLimit;
       if (onContextLimit) {
         const window = Math.min(
@@ -571,5 +676,6 @@ export function installEmbeddedAttemptStreamGuards(
     getPromptCacheObservation: cacheObserver.getObservation,
     isModelCallActive: () => activeModelCallId !== undefined,
     lastReplyScrubbedEndingToolName: () => lastReplyScrubbedEndingToolName,
+    lastReplyOpenToolNames: () => lastReplyOpenToolNames,
   };
 }
