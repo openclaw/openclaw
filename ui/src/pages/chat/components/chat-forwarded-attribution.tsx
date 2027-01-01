@@ -12,6 +12,7 @@ import { isSubagentSessionKey, parseAgentSessionKey } from "../../../lib/session
 import { ForwardedAvatar, type ForwardedAvatarOptions } from "../chat-avatar-view.tsx";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { readAutomationRun } from "../chat-turn-boundary.ts";
+import { createSentState } from "./chat-sent-state.ts";
 
 registerChatMessageMetadataEnglish();
 
@@ -134,10 +135,12 @@ export function ForwardedAttribution(props: {
         props.options.agents?.some((agent) => agent.id === agentId)),
     );
   };
-  const sent = createMemo(() => readSentTo(props.group.messages?.[0]?.message));
+  const message = () => props.group.messages?.[0]?.message;
+  const sent = createMemo(() => readSentTo(message()));
+  const live = createSentState(sent, message);
   const from = () =>
     sent()
-      ? t(`chat.toolCards.sessionSend.${sent()!.state}`)
+      ? t(`chat.toolCards.sessionSend.${live()?.state() ?? sent()!.state}`)
       : props.group.recipientSession
         ? t("chat.messages.replyTo")
         : props.options.updateCount === undefined
@@ -193,7 +196,7 @@ export function ForwardedAttribution(props: {
           </Show>
         }
       >
-        <span>{from()}</span>{" "}
+        <span title={live()?.title()}>{from()}</span>{" "}
         <Show
           when={source().sourceIsOtherAgent}
           fallback={<ForwardedLink source={source()} basePath={props.options.basePath} />}
@@ -218,6 +221,7 @@ export function ForwardedAttribution(props: {
           </Show>
         </Show>
       </Show>
+      {live()?.action()}
     </span>
   );
 }

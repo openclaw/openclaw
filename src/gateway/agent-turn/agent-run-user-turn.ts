@@ -86,7 +86,11 @@ function captureQueuedAgentSource(params: Parameters<typeof prepareAgentRunUserT
   }
   const { message: _message, ...agentRequest } = params.request;
   try {
-    return decodeQueuedOperatorRecoverySource({ ...source, agentRequest });
+    const toolsAllow = params.client?.internal?.pluginSubagentToolsAllow;
+    return decodeQueuedOperatorRecoverySource({
+      ...source,
+      agentRequest: { ...agentRequest, toolsAllow },
+    });
   } catch {
     return undefined;
   }
@@ -210,6 +214,7 @@ export async function prepareAgentRunUserTurn(params: {
 }): Promise<PreparedAgentRunUserTurn> {
   const caller = params.client?.internal?.agentToolCaller;
   const operatorAuthority = params.client?.internal?.operatorRunAuthority;
+  const requester = gatewayClientSenderFields(params.client).sender;
   let requesterOrigin = caller
     ? captureRequesterOrigin(caller)
     : operatorAuthority ||
@@ -218,6 +223,8 @@ export async function prepareAgentRunUserTurn(params: {
           sessionKey: params.resolvedSessionKey,
           operatorProfileId:
             operatorAuthority?.profileId ?? params.client?.authenticatedUserProfile?.profileId,
+          senderId: requester?.id,
+          senderName: requester?.name,
         })
       : undefined;
   const execApprovalFollowupHandoffClaimId = randomUUID();

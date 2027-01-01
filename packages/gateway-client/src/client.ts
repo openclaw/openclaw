@@ -54,6 +54,7 @@ import {
   shouldRetryGatewayWithDeviceToken,
 } from "./connect-auth.js";
 import { buildDeviceAuthPayloadV3 } from "./device-auth.js";
+import { markHelloSentSuppliedTokenAlone } from "./hello-auth-evidence.js";
 import { resolveModelCatalogConnect } from "./model-catalog-connect.js";
 import {
   resolveNodeProtocolClientMetadata,
@@ -447,6 +448,10 @@ export class GatewayClient {
       onConnectHello: (helloOk, authority) => {
         const assembled = authority.plan;
         authority.assertCurrent();
+        const sentAuth = assembled.params.auth;
+        if (sentAuth?.token && !sentAuth.deviceToken) {
+          markHelloSentSuppliedTokenAlone(helloOk);
+        }
         const role = this.opts.role ?? "operator";
         const authInfo = helloOk.auth;
         const observation = this.connectionStoredToken;

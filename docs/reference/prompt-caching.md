@@ -265,6 +265,11 @@ For `gemini-2.5*` and `gemini-3*`, set `cacheRetention` to make OpenClaw create 
 
 The CLI manages its own cache. `cacheRetention` has no effect; OpenClaw only reports the cached tokens. The first compaction after a Gateway restart can miss the cache once.
 
+### vLLM and SGLang
+
+To see cache hits in `cacheRead`, start [vLLM](/providers/vllm#report-prompt-cache-hits)
+with `--enable-prompt-tokens-details` or [SGLang](/providers/sglang) with `--enable-cache-report`.
+
 ### Other providers
 
 If a provider supports none of these modes, `cacheRetention` has no effect.

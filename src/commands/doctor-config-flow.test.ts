@@ -657,6 +657,18 @@ describe("doctor config flow", () => {
     },
   );
 
+  it("remembers the previous QQBot default after preflight saved the config", async () => {
+    const accounts = { work: { appId: "app-2", allowFrom: ["M1"] } };
+    const saved = { appId: "app-1", allowFrom: ["M1"], accounts };
+    preflightFacts.value = {
+      rosterMigrationSource: { channels: { qqbot: { ...saved, defaultAccount: "work" } } },
+    };
+
+    await using result = await runConfig({ config: { channels: { qqbot: saved } }, repair: true });
+
+    expect(result.previousQQBotDefaultAccountId).toBe("work");
+  });
+
   it("previews hooks token repair without mutation and generates a replacement on repair", async () => {
     const config = {
       gateway: { auth: { mode: "token", token: "shared-gateway-token-1234567890" } },

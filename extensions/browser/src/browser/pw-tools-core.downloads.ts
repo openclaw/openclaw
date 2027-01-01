@@ -361,6 +361,7 @@ export async function waitForDownloadViaPlaywright(
       : await withPageNavigationRequestGuard({
           page,
           ...navigationPolicy,
+          failOnDeniedSubframe: true,
           onPolicyDenied: (event) => {
             if (event.state === "detected") {
               policyDenial.abort(
@@ -433,7 +434,7 @@ export async function downloadViaPlaywright(
     const locator = refLocator(page, ref);
     await runCancellablePageInteraction(
       page,
-      opts,
+      { ...opts, failOnDeniedSubframe: true },
       async (signal) => await locator.click({ timeout, signal }),
       ref,
     );

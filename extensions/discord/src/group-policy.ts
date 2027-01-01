@@ -13,6 +13,7 @@ import {
   findDiscordChannelPolicyKey,
   findDiscordGuildPolicyKey,
   getDiscordChannelPolicyBinding,
+  isDiscordChannelIdKey,
 } from "./channel-policy-state.js";
 
 function resolveDiscordGuildKey(
@@ -51,7 +52,7 @@ function resolveDiscordChannelNameKey(
   groupChannel?: string | null,
 ): string | undefined {
   const channelSlug = normalizeDiscordSlug(groupChannel);
-  if (!channelEntries || !channelSlug) {
+  if (!channelEntries || !channelSlug || isDiscordChannelIdKey(channelSlug)) {
     return undefined;
   }
   if (channelEntries[channelSlug]) {
