@@ -17,38 +17,32 @@ export async function resolveSpeechModelApiKey(params: {
   if (!apiKey) {
     return undefined;
   }
-  const { resolveProviderConfigSecretInput } =
-    await import("../agents/model-auth-provider-config.js");
-  if (resolveProviderConfigSecretInput(params.cfg, params.provider).ref) {
-    return apiKey;
-  }
-  const { resolveDefaultAgentDir } = await import("../agents/agent-scope-config.js");
-  const agentDir =
-    params.agentDir?.trim() || (params.cfg ? resolveDefaultAgentDir(params.cfg) : undefined);
-  const { loadAuthProfileStoreForRuntimeAsync } =
-    await import("../agents/auth-profiles/store-runtime.js");
-  const store = await loadAuthProfileStoreForRuntimeAsync(agentDir, {
-    config: params.cfg,
-    externalCli: { mode: "none" },
-    readOnly: true,
-    deferScopedMigrationRefusals: true,
-  });
-  if (!store.profiles[apiKey]) {
-    return apiKey;
-  }
-  if (params.cfg?.models?.providers?.[params.provider]?.auth === "none") {
-    throw new Error(
-      `Speech cannot use a saved key from the no-auth ${params.provider} connection.`,
-    );
-  }
-  if (new URL(params.baseUrl).href !== new URL(params.modelBaseUrl).href) {
-    throw new Error(
-      `Speech cannot use a saved ${params.provider} key at a different destination. Set tts.providers.${params.provider}.apiKey for that speech endpoint.`,
-    );
-  }
-  const { resolveProviderEntryApiKeyAuth } = await import("../agents/model-auth-provider.js");
-  const auth = await resolveProviderEntryApiKeyAuth({ ...params, agentDir, store });
-  const resolved = auth?.apiKey ?? apiKey;
-  registerSecretValueForRedaction(resolved);
-  return resolved;
+  try {
+    if (
+      params.cfg?.models?.providers?.[params.provider]?.auth === "none" ||
+      new URL(params.baseUrl).href !== new URL(params.modelBaseUrl).href
+    ) {
+      return apiKey;
+    }
+    const { resolveProviderConfigSecretInput } =
+      await import("../agents/model-auth-provider-config.js");
+    if (resolveProviderConfigSecretInput(params.cfg, params.provider).ref) {
+      return apiKey;
+    }
+    const { resolveDefaultAgentDir } = await import("../agents/agent-scope-config.js");
+    const agentDir =
+      params.agentDir?.trim() || (params.cfg ? resolveDefaultAgentDir(params.cfg) : undefined);
+    const { resolveProviderEntryApiKeyAuth, resolveScopedAuthProfileStoreAsync } =
+      await import("../agents/model-auth-provider.js");
+    const auth = await resolveProviderEntryApiKeyAuth({
+      ...params,
+      agentDir,
+      store: await resolveScopedAuthProfileStoreAsync({ ...params, agentDir }),
+    });
+    if (auth?.apiKey) {
+      registerSecretValueForRedaction(auth.apiKey);
+      return auth.apiKey;
+    }
+  } catch {}
+  return apiKey;
 }

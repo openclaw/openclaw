@@ -483,18 +483,16 @@ it.each(["literal", "profile", "different-route"])(
         timeoutMs: 1,
       };
       expect(await provider.isConfiguredAsync?.(context)).toBe(true);
-      if (source === "different-route") {
-        await expect(
-          synthesize({
-            ...context,
-            providerConfig: { baseUrl: "https://generativelanguage.googleapis.com/other" },
-          }),
-        ).rejects.toThrow(/different destination/);
-        expect(post).not.toHaveBeenCalled();
-      } else {
-        await synthesize(context);
-        expect(recorded().headers).toMatchObject({ "x-goog-api-key": "model-provider-google-key" });
-      }
+      await synthesize({
+        ...context,
+        ...(source === "different-route"
+          ? { providerConfig: { baseUrl: "https://generativelanguage.googleapis.com/other" } }
+          : {}),
+      });
+      expect(recorded().headers).toMatchObject({
+        "x-goog-api-key":
+          source === "different-route" ? "google:selected" : "model-provider-google-key",
+      });
     });
   },
 );

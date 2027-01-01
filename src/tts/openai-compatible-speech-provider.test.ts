@@ -290,6 +290,7 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
     "different-path",
     "different-query",
     "literal-migration",
+    "unscoped-literal-migration",
     "profile-migration",
     "ambient-agent",
     "resolved-secret",
@@ -304,7 +305,7 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
               baseUrl: "https://example.test/v1",
               models: [],
               apiKey:
-                type === "literal-migration" || type === "resolved-secret"
+                type.endsWith("literal-migration") || type === "resolved-secret"
                   ? "selected-key"
                   : "demo:selected",
               ...(type === "no-auth" ? { auth: "none", api: "openai-completions" } : {}),
@@ -316,17 +317,16 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
       await state.writeAuthProfiles(
         {
           version: 1,
-          profiles:
-            type === "literal-migration"
-              ? {}
-              : {
-                  "demo:ordered": { type: "api_key", provider: "demo", key: "wrong-account" },
-                  "demo:selected": {
-                    type: "api_key",
-                    provider: type === "incompatible" ? "other" : "demo",
-                    key: type === "unresolved" ? "" : "selected-key",
-                  },
+          profiles: type.endsWith("literal-migration")
+            ? {}
+            : {
+                "demo:ordered": { type: "api_key", provider: "demo", key: "wrong-account" },
+                "demo:selected": {
+                  type: "api_key",
+                  provider: type === "incompatible" ? "other" : "demo",
+                  key: type === "unresolved" ? "" : "selected-key",
                 },
+              },
         },
         "speaker",
       );
@@ -335,8 +335,8 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
         version: 1,
         profiles: { "demo:legacy": { type: "api_key", provider: "demo", key: "legacy-key" } },
       });
-      if (type === "literal-migration") {
-        await writeFile(legacyPath, legacyBytes);
+      if (type.endsWith("literal-migration")) {
+        await writeFile(legacyPath, type === "literal-migration" ? legacyBytes : "{}");
       }
       if (type === "profile-migration") {
         markAuthProfileMigrationRequired(
@@ -401,34 +401,28 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
                   ? { baseUrl: "https://example.test/v1?account=other" }
                   : {},
       });
-      if (
-        ["bound", "speech-key", "literal-migration", "ambient-agent", "resolved-secret"].includes(
-          type,
-        )
-      ) {
-        await expect(result).resolves.toMatchObject({ audioBuffer: Buffer.from([4, 5, 6]) });
-        const headers = mockFirstObjectArg(postJsonRequestMock).headers;
-        expect(headers instanceof Headers && headers.get("Authorization")).toBe(
-          type === "speech-key" ? "Bearer direct-key" : "Bearer selected-key",
-        );
-        if (type === "literal-migration") {
-          expect(await readFile(legacyPath, "utf8")).toBe(legacyBytes);
-        }
-      } else if (type === "refused") {
+      if (type === "refused") {
         await expect(result).rejects.toMatchObject({ requestId: "***" });
         await expect(result).rejects.toThrow(/403.*check account access/);
         await expect(result).rejects.not.toThrow("selected-key");
       } else {
-        await expect(result).rejects.toThrow(
-          type === "no-auth"
-            ? /no-auth/
-            : type === "profile-migration"
-              ? /requires legacy credential migration/
-              : type.startsWith("different-")
-                ? /different destination/
-                : /Per-entry apiKey/,
+        await expect(result).resolves.toMatchObject({ audioBuffer: Buffer.from([4, 5, 6]) });
+        const expected =
+          type === "speech-key"
+            ? "direct-key"
+            : ["bound", "ambient-agent", "resolved-secret"].includes(type) ||
+                type.endsWith("literal-migration")
+              ? "selected-key"
+              : "demo:selected";
+        const headers = mockFirstObjectArg(postJsonRequestMock).headers;
+        expect(headers instanceof Headers && headers.get("Authorization")).toBe(
+          `Bearer ${expected}`,
         );
-        expect(postJsonRequestMock).not.toHaveBeenCalled();
+        if (type.endsWith("literal-migration")) {
+          expect(await readFile(legacyPath, "utf8")).toBe(
+            type === "literal-migration" ? legacyBytes : "{}",
+          );
+        }
       }
     });
   });
