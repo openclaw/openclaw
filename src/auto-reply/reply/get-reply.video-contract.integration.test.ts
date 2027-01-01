@@ -9,9 +9,11 @@ import { disposeAllSessionMcpRuntimes } from "../../agents/agent-bundle-mcp-mana
 import { bindSessionMcpRuntimeTestScheduler } from "../../agents/agent-bundle-mcp-manager.test-support.js";
 import { providerResponse } from "../../agents/embedded-agent-runner.wire.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../../agents/prepared-model-runtime.test-support.js";
+import { createVideoViewTool, prepareVideoView } from "../../agents/tools/video-view-tool.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveSystemBin } from "../../infra/resolve-system-bin.js";
+import { readVideoPart } from "../../media/video-view.js";
 import { waitForSessionRunIdle } from "../../sessions/session-controller.wait.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../../test-utils/port-claims.js";
@@ -395,4 +397,121 @@ it.skipIf(!ffmpeg || !ffprobe).each(["channel", "direct", "key", "asr-off"])(
     expect(denied).toBe(mode !== "asr-off");
   },
   120000,
+);
+
+async function shortAudioVideo() {
+  const { stdout } = await promisify(execFile)(
+    ffmpeg!,
+    [
+      "-nostdin",
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=blue:s=96x64:d=40:r=5",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=440:duration=5",
+      "-map",
+      "0:v",
+      "-map",
+      "1:a",
+      "-c:v",
+      "mpeg4",
+      "-c:a",
+      "aac",
+      "-movflags",
+      "frag_keyframe+empty_moov",
+      "-f",
+      "mp4",
+      "pipe:1",
+    ],
+    { encoding: "buffer" },
+  );
+  return stdout;
+}
+it.skipIf(!ffmpeg || !ffprobe)(
+  "keeps extracted frames out of serializable tool receipts",
+  async () => {
+    const owner = new AbortController().signal;
+    const tool = createVideoViewTool({ owner });
+    const block = prepareVideoView(owner)!("synthetic", shortAudioVideo);
+    const ref = block.text.match(/source_ref=([0-9a-f]+)/)![1];
+    const result = await tool.execute("frames", {
+      source_ref: ref,
+      show: "frames",
+      start: 1,
+      end: 2,
+    });
+    const serialized = JSON.stringify(result);
+    const receipt = JSON.parse(serialized);
+    expect(receipt.content.some((x: { type: string }) => x.type === "image")).toBe(false);
+    expect(receipt.content.some((x: { type: string }) => x.type === "text")).toBe(true);
+  },
+  60000,
+);
+it.skipIf(!ffmpeg || !ffprobe)(
+  "reports decoded sound duration rather than the requested interval",
+  async () => {
+    const result = await readVideoPart(
+      await shortAudioVideo(),
+      { show: "sound", start: 0, end: 30, fps: 1 },
+      new AbortController().signal,
+    );
+    const wav = result.sound!;
+    const seconds = (wav.length - 44) / 32000;
+    expect(seconds).toBeCloseTo(5, 1);
+    expect(result.summary).toMatch(/to 5(?:\.0)?s/);
+    expect(result.summary).not.toContain("to 30s");
+  },
+  60000,
+);
+it.skipIf(!ffmpeg || !ffprobe)(
+  "attaches a frame only to the live receipt in the producing attempt",
+  async () => {
+    const { materializeProviderContext } =
+      await import("../../agents/embedded-agent-runner/run/images.js");
+    const controller = new AbortController();
+    const owner = controller.signal;
+    const tool = createVideoViewTool({ owner });
+    const block = prepareVideoView(owner)!("synthetic", shortAudioVideo);
+    const ref = block.text.match(/source_ref=([0-9a-f]+)/)![1];
+    const result = await tool.execute("frames", {
+      source_ref: ref,
+      show: "frames",
+      start: 1,
+      end: 2,
+    });
+    const receipt = {
+      role: "toolResult" as const,
+      toolName: "video_view",
+      toolCallId: "frames",
+      timestamp: 1,
+      isError: false,
+      content: result.content,
+    };
+    const countFrames = async (signal: AbortSignal, message: typeof receipt) => {
+      const projected = await materializeProviderContext({
+        context: {
+          messages: [{ role: "user", content: "inspect", timestamp: 0 }, message],
+          tools: [tool],
+        },
+        workspaceDir: process.cwd(),
+        videoViewOwner: signal,
+      });
+      return JSON.stringify(projected.messages).match(/image\/png/g)?.length ?? 0;
+    };
+    expect(await countFrames(owner, receipt)).toBe(1);
+    const stored = JSON.stringify(receipt);
+    expect(await countFrames(owner, JSON.parse(stored))).toBe(0);
+    const other = new AbortController().signal;
+    createVideoViewTool({ owner: other });
+    expect(await countFrames(other, receipt)).toBe(0);
+    controller.abort();
+    expect(await countFrames(owner, receipt)).toBe(0);
+    expect(JSON.stringify(receipt)).not.toContain("image/png");
+  },
+  60000,
 );

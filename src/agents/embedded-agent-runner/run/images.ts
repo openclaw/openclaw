@@ -55,7 +55,7 @@ import {
   MAX_IMAGE_INPUT_BYTES,
   sanitizeImageBlocks,
 } from "../../tool-images.js";
-import { prepareVideoView } from "../../tools/video-view-tool.js";
+import { prepareVideoView, videoFrameFor } from "../../tools/video-view-tool.js";
 import { getAgentWorkspaceAccess } from "../../workspace-access.js";
 import { log } from "../logger.js";
 import {
@@ -745,6 +745,26 @@ async function materializePromptMediaMessages(
       beforeHistory = undefined;
     }
     const message = messages[index];
+    if (
+      options.provider &&
+      options.videoView &&
+      options.videoViewOwner &&
+      !options.blockVideoFrames &&
+      message?.role === "toolResult" &&
+      message.toolName === "video_view" &&
+      !message.isError &&
+      Array.isArray(message.content)
+    ) {
+      const owner = options.videoViewOwner;
+      const content = message.content.flatMap((block) => {
+        const frame = block.type === "text" ? videoFrameFor(block, owner) : undefined;
+        return frame ? [block, frame] : [block];
+      });
+      if (content.length !== message.content.length) {
+        hydrated ??= messages.slice();
+        hydrated[index] = { ...message, content };
+      }
+    }
     // Keep the tool's text in history, but only send frames in the turn that requested them.
     if (
       options.provider &&

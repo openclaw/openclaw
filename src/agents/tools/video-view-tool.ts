@@ -8,6 +8,18 @@ import type { AnyAgentTool } from "./common.js";
 type LoadVideo = (signal: AbortSignal) => Promise<Buffer>;
 type VideoSources = Map<string, { load: LoadVideo; blockImages: boolean }>;
 const turns = new WeakMap<AbortSignal, VideoSources>();
+// Only the live receipt can carry its frame. Serialized history contains text alone.
+const frames = new WeakMap<
+  TextContent,
+  { owner: AbortSignal; text: string; image: ImageContent }
+>();
+
+export function videoFrameFor(block: TextContent, owner: AbortSignal): ImageContent | undefined {
+  const frame = frames.get(block);
+  return frame?.owner === owner && !owner.aborted && frame.text === block.text
+    ? frame.image
+    : undefined;
+}
 
 /** Replaces the turn's readable videos; undefined when the turn has no video_view tool. */
 export function prepareVideoView(owner: AbortSignal, blockImages = false) {
@@ -82,12 +94,15 @@ export function createVideoViewTool({
         config,
       );
       active.throwIfAborted();
-      const content: (TextContent | ImageContent)[] = [{ type: "text", text: part.summary }];
+      const content: TextContent[] = [{ type: "text", text: part.summary }];
       for (const frame of part.frames) {
-        content.push(
-          { type: "text", text: `about ${frame.time.toFixed(1)}s` },
-          { type: "image", mimeType: "image/png", data: frame.data },
-        );
+        const receipt: TextContent = { type: "text", text: `about ${frame.time.toFixed(1)}s` };
+        frames.set(receipt, {
+          owner,
+          text: receipt.text,
+          image: { type: "image", mimeType: "image/png", data: frame.data },
+        });
+        content.push(receipt);
       }
       if (part.sound && onAudio) {
         content.push(onAudio({ data: part.sound, mimeType: "audio/wav" }));

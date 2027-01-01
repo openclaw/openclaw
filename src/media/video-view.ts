@@ -129,12 +129,16 @@ async function decodePart(
         throw new VideoViewError(`Nothing to show at ${start}s. ${hint}`);
       }
       const length = duration ? `${duration.toFixed(1)}s` : "unknown length";
+      // The bitexact WAV output is mono, 16 kHz, signed 16-bit PCM.
+      const returnedEnd = sound
+        ? Math.min(end, start + (sound.length - WAV_HEADER_BYTES) / 32000)
+        : end;
       const more =
-        end < stop && (duration || sound || frames.length === MAX_FRAMES)
+        returnedEnd === end && end < stop && (duration || sound || frames.length === MAX_FRAMES)
           ? ` For more, call again with start=${end}.`
           : "";
       return {
-        summary: `${length} video ${hasSound ? "with" : "without"} sound. This is ${start}s to ${Number.isFinite(end) ? `${end}s` : "the end"}.${more}`,
+        summary: `${length} video ${hasSound ? "with" : "without"} sound. This is ${start}s to ${Number.isFinite(returnedEnd) ? `${sound ? returnedEnd.toFixed(1) : returnedEnd}s` : "the end"}.${sound && returnedEnd < end ? ` Requested through ${end}s.` : ""}${more}`,
         frames,
         sound,
       };
