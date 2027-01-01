@@ -21,6 +21,7 @@ import {
   invalidateChatInputHistory,
 } from "./chat-history-state.ts";
 import { projectedPrompts, receivedTails, submittedChatLeaves } from "./chat-history-stream.ts";
+import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   dispatchChatLiveEvent,
@@ -354,13 +355,20 @@ function handleSessionsChangedEvent(
     uiConversationMatches(state, state.sessionKey, event.key, event.agentId ?? undefined),
   );
   const source = asNullableRecord(payload);
+  const requests = chatHistoryRequests(state);
   const sharingRole = selectedChatSessionRow(state)?.sharingRole;
   if (
     source?.reason === "sharing" &&
-    (sharingRole === "member" || sharingRole === "viewer") &&
-    (matchesChat || !source.sessionKey)
+    (requests.accessDenied || sharingRole === "member" || sharingRole === "viewer") &&
+    (matchesChat || !event)
   ) {
+    if (requests.accessDenied && requests.subscriptionError) {
+      void syncSelectedSessionMessageSubscription(state, { force: true });
+    }
     refreshChatEventHistory(state, presented, true);
+  }
+  if (requests.accessDenied) {
+    return false;
   }
   const resetsSession = source?.reason === "reset" || source?.phase === "reset";
   const resetsSelectedSession = matchesChat && resetsSession;
@@ -462,6 +470,12 @@ export function handlePageGatewayEvent(
   sessionResult: SessionChangedRowResult = { applied: false },
 ): void {
   if (chatHistoryRequests(state).accessDenied) {
+    if (
+      event.event === "sessions.changed" &&
+      asNullableRecord(event.payload)?.reason === "sharing"
+    ) {
+      handleSessionsChangedEvent(state, event.payload, isPresented, sessionResult);
+    }
     return;
   }
   if (isChatLiveEvent(event)) {

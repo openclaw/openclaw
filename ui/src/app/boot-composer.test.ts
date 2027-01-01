@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import {
@@ -37,6 +37,12 @@ function identifyDocument(profileId: string | null) {
   );
 }
 
+function rememberWriter(composerWriter: string) {
+  const previous = history.state;
+  history.replaceState({ composerWriter }, "");
+  return () => history.replaceState(previous, "");
+}
+
 function cacheWriter(profileId: string | null) {
   const scope = gatewayCredentialScope(loadSettings().gatewayUrl);
   localStorage.setItem(
@@ -52,8 +58,11 @@ function cacheWriter(profileId: string | null) {
   );
 }
 
-function adoptStartupDraft() {
+function adoptStartupDraft(fresh = false) {
   const textarea = bootDocument();
+  if (fresh) {
+    Object.assign(textarea, { bootInput: true });
+  }
   textarea.value = "Synthetic private startup draft";
   textarea.setAttribute("data-submit-queued", "");
   adoptBootComposer(prepareApplicationStartup());
@@ -79,12 +88,13 @@ describe("boot composer", () => {
   ])("admits a $source startup draft for $current: $accepted", ({ source, current, accepted }) => {
     const gatewayUrl = loadSettings().gatewayUrl;
     if (source === "cached") {
+      onTestFinished(rememberWriter("account-a"));
       cacheWriter("account-a");
     }
     if (source === "document") {
       identifyDocument("account-a");
     }
-    adoptStartupDraft();
+    adoptStartupDraft(source === "document");
     identifyDocument(current);
     const result = takeBootComposer(current, gatewayUrl);
     expect(result).toEqual(
@@ -111,6 +121,7 @@ describe("boot composer", () => {
     ({ currentScope, accepted }) => {
       const gatewayUrl = loadSettings().gatewayUrl;
       cacheWriter(null);
+      onTestFinished(rememberWriter("scope:account-a-scope"));
       adoptStartupDraft();
       const result = takeBootComposer(null, gatewayUrl, currentScope);
       expect(result?.text ?? null).toBe(accepted ? "Synthetic private startup draft" : null);
@@ -124,6 +135,7 @@ describe("boot composer", () => {
     (current) => {
       const gatewayUrl = loadSettings().gatewayUrl;
       cacheWriter("account-a");
+      onTestFinished(rememberWriter("account-a"));
       adoptStartupDraft();
       cacheWriter("account-b");
       const result = takeBootComposer(current, gatewayUrl, `${current}-scope`);
@@ -135,11 +147,31 @@ describe("boot composer", () => {
     },
   );
 
+  it("does not let the next document claim a restored value, but admits its own typing", () => {
+    const { gatewayUrl } = loadSettings();
+    cacheWriter("account-b");
+    identifyDocument("account-b");
+    onTestFinished(rememberWriter("account-a"));
+    adoptStartupDraft();
+    const restored = takeBootComposer("account-b", gatewayUrl, "account-b-scope");
+    const field = bootDocument();
+    adoptBootComposer(prepareApplicationStartup());
+    Object.assign(field, { bootInput: true, value: "Typed here" });
+    window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    expect([
+      restored?.text,
+      history.state.composerWriter,
+      takeBootComposer("account-b", gatewayUrl)?.text,
+    ]).toEqual([undefined, "account-b", "Typed here"]);
+  });
+
   it("does not adopt an undone edit for the cached account when Redo restores it", () => {
     const textarea = bootDocument();
-    Object.assign(textarea, { bootInput: true });
+    Object.assign(textarea, { bootInput: true, name: "this-document" });
     cacheWriter("account-b");
+    onTestFinished(rememberWriter("account-b"));
     adoptBootComposer(prepareApplicationStartup());
+    expect(textarea).toMatchObject({ name: "this-document", hidden: false });
     textarea.value = "Restored by Redo";
     textarea.dispatchEvent(new InputEvent("input", { inputType: "historyRedo" }));
     expect(takeBootComposer("account-b", loadSettings().gatewayUrl, "account-b-scope")).toBeNull();
@@ -213,7 +245,7 @@ describe("boot composer", () => {
   it("carries the static composer through a frame swap and hands it to one pane", () => {
     identifyDocument("account-a");
     const textarea = bootDocument();
-    textarea.value = "Ship it";
+    Object.assign(textarea, { bootInput: true, value: "Ship it" });
     textarea.setAttribute("data-submit-queued", "");
     textarea.setAttribute("data-focused", "");
     textarea.focus();
@@ -242,7 +274,7 @@ describe("boot composer", () => {
   it("captures the connected viewport before a frame move without waiting for scroll events", () => {
     identifyDocument("account-a");
     const textarea = bootDocument();
-    textarea.value = "First line\nSecond line\nThird line";
+    Object.assign(textarea, { bootInput: true, value: "First line\nSecond line\nThird line" });
     textarea.setAttribute("data-focused", "");
     textarea.scrollLeft = 11;
     textarea.scrollTop = 43;

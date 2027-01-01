@@ -17,12 +17,15 @@ import { adoptBootComposer as adoptPaneBootComposer } from "./chat-pane-boot-com
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { getChatComposerState, resetChatComposerState } from "./components/chat-composer-state.ts";
 
-function createStartupHandoff() {
+function createStartupHandoff(fresh = true) {
   const gatewayUrl = loadSettings().gatewayUrl;
   document.documentElement.setAttribute("data-openclaw-boot-chat", "");
   const textarea = document.createElement("textarea");
   textarea.id = "openclaw-boot-composer";
   textarea.value = "Synthetic private startup draft";
+  if (fresh) {
+    Object.assign(textarea, { bootInput: true });
+  }
   textarea.setAttribute("data-submit-queued", "");
   document.body.append(textarea);
   adoptBootComposer(prepareApplicationStartup());
@@ -70,7 +73,10 @@ it.each([
         }),
       ),
     );
-    const { textarea, draftChanged, context, composer, handoff } = createStartupHandoff();
+    const previous = history.state;
+    history.replaceState({ composerWriter: "scope:account-a-scope" }, "");
+    onTestFinished(() => history.replaceState(previous, ""));
+    const { textarea, draftChanged, context, composer, handoff } = createStartupHandoff(false);
     const currentClient = context.gateway.snapshot.client!;
     const staleClient = createTestChatPane().pane.context.gateway.snapshot.client!;
     vi.spyOn(currentClient, "offlineRecoveryScope", "get").mockReturnValue(staleScope);

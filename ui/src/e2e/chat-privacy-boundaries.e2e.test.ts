@@ -2,7 +2,12 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
-import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiSessionUrl,
+  createControlUiMockBootstrapConfig,
+  installControlUiMockBootstrapDocument,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { polledClipboard, twoFrames } from "./chat-presentation.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
@@ -127,7 +132,7 @@ async function mountFirstChat(page: Page) {
 
 suite.define(() => {
   it.each(["different", "same", "newly cached", "line break"] as const)(
-    "keeps unidentified startup edits out of a signed-in account (%s)",
+    "keeps unmatched startup edits out of a signed-in account (%s)",
     async (account) => {
       await suite.withPage(
         { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
@@ -156,6 +161,15 @@ suite.define(() => {
           });
           await page.evaluate(() => navigator.clipboard.writeText("Clipboard control"));
           const hint = page.getByText("Copy before sign-in", { exact: true });
+          const restored = account === "different" || account === "line break";
+          if (restored) {
+            await installControlUiMockBootstrapDocument(
+              page,
+              createControlUiMockBootstrapConfig({
+                bootstrapPreferences: { profileId: "account-a", entries: {} },
+              }),
+            );
+          }
           const entry =
             account === "newly cached"
               ? await holdModuleResponse(page, controlUiE2eBuiltModuleRequest("ui/src/main.ts"))
@@ -169,14 +183,19 @@ suite.define(() => {
             if (!entry) {
               await page.locator(".lazy-view-state--route #openclaw-boot-composer").waitFor();
             }
-            if (account === "different" || account === "line break") {
+            if (!entry) {
               await boot.fill("Browser-restored note");
               await page.goto(`${suite.server.baseUrl}favicon.svg`);
               await page.goBack({ waitUntil: "domcontentloaded" });
               await page.locator(".lazy-view-state--route #openclaw-boot-composer").waitFor();
-              expect(await boot.inputValue()).toBe("Browser-restored note");
+              expect(await boot.inputValue()).toBe(restored ? "Browser-restored note" : "");
             }
             expect(await hint.isVisible()).toBe(false);
+            if (account === "different") {
+              await boot.press("End");
+              await boot.pressSequentially(" edited");
+              expect(await hint.isVisible()).toBe(true);
+            }
             if (account === "line break") {
               await boot.press("ControlOrMeta+a");
               await boot.press("Shift+Enter");

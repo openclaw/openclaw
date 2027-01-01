@@ -45,7 +45,11 @@ import {
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { requestsLiveToolOutput } from "./chat-live-tool-output-demand.ts";
-import { readChatInputRunIds } from "./chat-pending-inputs.ts";
+import {
+  loadOwnCancelledInputs,
+  mayRestoreOwnCancelledInputs,
+  readChatInputRunIds,
+} from "./chat-pending-inputs.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
   projectSessionApprovalReplay,
@@ -268,12 +272,13 @@ async function synchronizeSelectedSessionMessageSubscription(
     const failure = { message, outcome: classifyControlUiErrorOutcome(error) };
     paneRequests.subscriptionError = failure;
     const load = paneRequests.historyLoad;
-    if (isChatHistoryDenied(error)) {
+    const denied = isChatHistoryDenied(error);
+    if (denied) {
       paneRequests.accessDenied = true;
       resetChatHistoryProjection(state, nextSubscriptionAgentId ?? undefined);
       state.chatVerboseLevel = null;
     }
-    setChatHistoryLoad(state, {
+    const failed = {
       phase: "failed",
       sessionKey: nextKey,
       requestAgentId: isUiSelectedGlobalSessionKey(state, nextKey)
@@ -283,7 +288,18 @@ async function synchronizeSelectedSessionMessageSubscription(
         load.phase !== "idle" && "startup" in load ? load.startup : !paneRequests.acceptedHistory,
       ...failure,
       retryable: isRetryableChatReadError(error, "sessions.messages.subscribe"),
-    });
+    } as const;
+    setChatHistoryLoad(state, failed);
+    if (denied && mayRestoreOwnCancelledInputs(state)) {
+      const version = paneRequests.historyVersion;
+      void loadOwnCancelledInputs(
+        state,
+        () =>
+          isCurrent() &&
+          paneRequests.historyVersion === version &&
+          paneRequests.historyLoad === failed,
+      );
+    }
   };
   const subscribe = async () => {
     let attempt = 0;

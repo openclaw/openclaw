@@ -679,7 +679,11 @@ it.each(["account-a", "account-b"])(
     vi.resetModules();
     const gatewayUrl = loadSettings().gatewayUrl;
     persistSessionToken(gatewayUrl, "");
-    window.history.replaceState({}, "", "/dashboard/main/dashboard/ownership");
+    window.history.replaceState(
+      { composerWriter: "account-a" },
+      "",
+      "/dashboard/main/dashboard/ownership",
+    );
     const scope = gatewayCredentialScope(gatewayUrl);
     const key = `openclaw.control.bootRecord.v1:${scope}`;
     const recordFor = (profileId: string) =>

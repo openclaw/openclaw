@@ -21,6 +21,7 @@ import { createAgentCapability } from "../lib/agents/index.ts";
 import type { ChannelCapability, createChannelCapability } from "../lib/channels/index.ts";
 import { createRuntimeConfigCapability } from "../lib/config/runtime-config-capability.ts";
 import { landDueMemberOnNewSession } from "../lib/openclaw-id/member-welcome.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import { homeVisibleAtStartup } from "../lib/sessions/home-session.ts";
 import { createSessionCapability } from "../lib/sessions/index.ts";
 import { openPreferredApplicationSession } from "../lib/sessions/route-navigation.ts";
@@ -34,7 +35,7 @@ import { ControlUiPluginRuntime } from "../plugins/control-ui-runtime.ts";
 import { createAgentSelectionCapability } from "./agent-selection.ts";
 import { selectShellRouteState } from "./app-host-route-state.ts";
 import { AssistantDock } from "./assistant-dock.ts";
-import { confirmBootComposer, finishBootFrame } from "./boot-composer.ts";
+import { bootComposerElement, confirmBootComposer, finishBootFrame } from "./boot-composer.ts";
 import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import {
   applicationRouteLocation,
@@ -441,6 +442,21 @@ export function bootstrapApplication(
   );
   const initialConnectionRevision = gateway.connectionRevision;
   let firstConfigConnection = true;
+  const stopWriter = listen(window, "pagehide", () => {
+    const { client, phase, selfUser } = gateway.snapshot;
+    const local = isDocumentGateway();
+    if (local && bootComposerElement()) {
+      return;
+    }
+    const composerWriter =
+      local && phase === "connected" && client?.recoveryScopeReady
+        ? (selfUser?.id ??
+          (selfUser === null && client.recoveryScope ? `scope:${client.recoveryScope}` : null))
+        : null;
+    try {
+      window.history.replaceState({ ...window.history.state, composerWriter }, "");
+    } catch {}
+  });
   const stopPostConnect = gateway.subscribe((snapshot) => {
     if (snapshot.phase === "connected") {
       confirmBootComposer(
@@ -793,6 +809,7 @@ export function bootstrapApplication(
       stopWarmBootConnection?.();
       bootRecordPersistence?.dispose();
       stopPostConnect();
+      stopWriter();
       stopForegroundBootstrap();
       connectionBootstrap.reset();
       agents.dispose();

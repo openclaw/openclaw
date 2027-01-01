@@ -2,12 +2,20 @@
 
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionMembersListEvidenceResult } from "../../api/types.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
+import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { ChatPaneHeaderPeople } from "./chat-pane-header-people.ts";
 import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
 import { createPaneHeaderWorkspaceFixture } from "./chat-pane.test-support.ts";
+import * as pending from "./chat-pending-inputs.test-support.ts";
+import { getChatPendingInputs } from "./chat-pending-inputs.ts";
+import { handlePageGatewayEvent } from "./chat-state-events.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { renderPaneHeaderInto } from "./components/chat-pane-header.test-support.ts";
 import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
@@ -143,6 +151,73 @@ it.each([
     await vi.waitFor(() => expect(historyReads() - before).toBe(rereads));
   },
 );
+
+it("recovers only the sender's input until sharing revalidates the refused chat", async () => {
+  const { input, sessionId, sessionKey } = pending;
+  const revoked = { ...input, endCause: "revoked" };
+  const messages = [{ role: "assistant", content: "Authorized reply" }];
+  const history = createDeferred<{ sessionId: string; messages: typeof messages }>();
+  const own = "chat.pendingInputs.own";
+  const subscribe = "sessions.messages.subscribe";
+  const denied = new GatewayRequestError({
+    code: "INVALID_REQUEST",
+    message: `Session "${sessionKey}" was not found.`,
+  });
+  const state = pending.makeChatPageHost({
+    sessionKey,
+    currentSessionId: sessionId,
+    hello: gatewayHelloForMethods([own, "chat.history", subscribe], ["operator.read"]),
+    chatMessages: [{ role: "assistant", content: "Earlier reply" }],
+    requestHandlers: {
+      [subscribe]: vi.fn().mockRejectedValueOnce(denied).mockResolvedValue({ key: sessionKey }),
+      [own]: { sessionId, pendingInputs: { items: [revoked], total: 1 } },
+      "chat.history": history.promise,
+    },
+  });
+  const requests = chatHistoryRequests(state);
+  const calls = (method: string) =>
+    state.request.mock.calls.filter(([name]) => name === method).length;
+  await Promise.all([
+    syncSelectedSessionMessageSubscription(state),
+    loadChatHistory(state, { startup: true, deferBranches: true }),
+  ]);
+  await waitForSolid(() =>
+    expect(getChatPendingInputs(state)).toMatchObject({
+      ownOnly: true,
+      page: { items: [revoked] },
+    }),
+  );
+  const notice = (key: string) =>
+    handlePageGatewayEvent(state, {
+      type: "event",
+      event: "sessions.changed",
+      payload: { sessionKey: key, reason: "sharing" },
+    });
+  notice("agent:main:other");
+  expect([calls(own), calls(subscribe), calls("chat.history"), state.chatMessages]).toEqual([
+    1,
+    1,
+    0,
+    [],
+  ]);
+  notice(sessionKey);
+  await waitForSolid(() => expect(calls("chat.history")).toBe(1));
+  handlePageGatewayEvent(state, {
+    type: "event",
+    event: "session.message",
+    payload: {
+      sessionKey,
+      sessionId,
+      messageId: "private",
+      messageSeq: 1,
+      message: { role: "assistant", content: "Withheld update" },
+    },
+  });
+  expect([requests.accessDenied, state.chatMessages]).toEqual([true, []]);
+  history.resolve({ sessionId, messages });
+  await waitForSolid(() => expect(state.chatMessages).toEqual(messages));
+  expect(requests.accessDenied).toBeUndefined();
+});
 
 it("refreshes participation after profile and config changes and rejects an older reply", async () => {
   const row: GatewaySessionRow = {

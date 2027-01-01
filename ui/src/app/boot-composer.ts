@@ -11,13 +11,16 @@ type BootComposerDraft = {
   scroll: readonly [left: number, top: number];
 };
 
-const BOOT_COMPOSER_ID = "openclaw-boot-composer";
+const ROUTE_COMPOSER_NAME = "openclaw-route-composer";
 
-let element: HTMLTextAreaElement | null = null;
+type StartupTextarea = HTMLTextAreaElement & {
+  bootInput?: boolean;
+  releaseGuard?: () => void;
+  writer?: string | false | null;
+};
+let element: StartupTextarea | null = null;
 let ownerScope = "";
-let ownerProfileId: string | null = null;
-let ownerRecoveryScope: string | undefined;
-let identifiedWriter = false;
+let restoredWriter: unknown;
 let scroll: readonly [left: number, top: number] = [0, 0];
 let stopGuards: (() => void) | undefined;
 const committedBootRegions = new Set<"sidebar" | "transcript">();
@@ -29,13 +32,11 @@ export function finishBootFrame(region?: "sidebar" | "transcript"): void {
 }
 
 export function adoptBootComposer(initial: ReturnType<typeof prepareApplicationStartup>): void {
-  const candidate = document.getElementById(BOOT_COMPOSER_ID);
-  if (!(candidate instanceof HTMLTextAreaElement)) {
+  const candidate = document.querySelector<StartupTextarea>("textarea#openclaw-boot-composer");
+  if (!candidate) {
     return;
   }
-  if ("releaseGuard" in candidate && typeof candidate.releaseGuard === "function") {
-    candidate.releaseGuard();
-  }
+  candidate.releaseGuard?.();
   if (
     !initial.startsApplicationRouter ||
     !document.documentElement.hasAttribute("data-openclaw-boot-chat")
@@ -43,13 +44,17 @@ export function adoptBootComposer(initial: ReturnType<typeof prepareApplicationS
     candidate.remove();
     return;
   }
-  const { bootRecord } = initial;
   ownerScope = gatewayCredentialScope(initial.settings.gatewayUrl);
-  const profileId =
-    ownerScope === initial.documentGatewayScope ? initial.embedded?.preferences?.profileId : null;
-  identifiedWriter = Boolean(profileId);
-  ownerProfileId = profileId ?? bootRecord?.profileId ?? null;
-  ownerRecoveryScope = bootRecord?.recoveryScope;
+  const local = ownerScope === initial.documentGatewayScope;
+  candidate.writer = local && initial.embedded?.preferences?.profileId;
+  restoredWriter = local && !("bootInput" in candidate) && history.state?.composerWriter;
+  if (restoredWriter && (!candidate.writer || candidate.writer === restoredWriter)) {
+    candidate.name = ROUTE_COMPOSER_NAME;
+    candidate.hidden = !candidate.writer;
+  } else if (candidate.hidden) {
+    candidate.value = "";
+    candidate.hidden = false;
+  }
   element = candidate;
   snapshotBootComposerScroll();
   const trackFocus = () =>
@@ -59,7 +64,7 @@ export function adoptBootComposer(initial: ReturnType<typeof prepareApplicationS
   }
   listen(candidate, "focus", trackFocus);
   listen(candidate, "blur", () => setTimeout(() => candidate.isConnected && trackFocus(), 0));
-  const canReload = () => candidate.value.length === 0;
+  const canReload = () => !candidate.value;
   const releaseGuard = registerControlUiReloadGuard(canReload, () => {
     if (candidate.hidden || !candidate.isConnected) {
       if (window.confirm("Discard the startup draft?")) {
@@ -71,6 +76,12 @@ export function adoptBootComposer(initial: ReturnType<typeof prepareApplicationS
   });
   const stopBeforeUnload = listen(window, "beforeunload", (event) => {
     if (!canReload()) {
+      if (candidate.writer && candidate.bootInput) {
+        try {
+          history.replaceState({ ...history.state, composerWriter: candidate.writer }, "");
+          candidate.name = ROUTE_COMPOSER_NAME;
+        } catch {}
+      }
       event.preventDefault();
       event.returnValue = "";
     }
@@ -125,13 +136,13 @@ export function confirmBootComposer(
   }
   bootCopyHint()?.remove();
   element.hidden = profileId === undefined;
+  const viewer = profileId || (recoveryScope && `scope:${recoveryScope}`);
   if (
     ownerScope !== gatewayCredentialScope(gatewayUrl) ||
     (element.hidden
       ? profileFailed
-      : (!identifiedWriter && "bootInput" in element) ||
-        ownerProfileId !== profileId ||
-        (!profileId && (!ownerRecoveryScope || ownerRecoveryScope !== recoveryScope)))
+      : (element.writer ? profileId !== element.writer : "bootInput" in element) ||
+        (element.value && element.bootInput !== true && (!viewer || viewer !== restoredWriter)))
   ) {
     retireBootComposer();
   }
@@ -147,12 +158,13 @@ export function takeBootComposer(
   if (!textarea) {
     return null;
   }
+  snapshotBootComposerScroll();
   const draft: BootComposerDraft = {
     text: textarea.value,
-    submit: textarea.hasAttribute("data-submit-queued") && identifiedWriter,
+    submit: Boolean(textarea.writer) && textarea.hasAttribute("data-submit-queued"),
     focused: textarea.hasAttribute("data-focused"),
     selection: [textarea.selectionStart, textarea.selectionEnd, textarea.selectionDirection],
-    scroll: textarea.isConnected ? [textarea.scrollLeft, textarea.scrollTop] : scroll,
+    scroll,
   };
   retireBootComposer();
   return draft;

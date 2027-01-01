@@ -283,7 +283,7 @@ it.each([
     });
     const bootComposer = document.createElement("textarea");
     bootComposer.id = "openclaw-boot-composer";
-    bootComposer.value = "Keep the pending draft";
+    Object.assign(bootComposer, { bootInput: true, value: "Keep the pending draft" });
     bootComposer.setAttribute("data-focused", "");
     document.documentElement.setAttribute("data-openclaw-boot-chat", "");
     document.body.append(bootComposer);
