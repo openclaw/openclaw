@@ -267,6 +267,45 @@ describe("Feishu account removal", () => {
     );
   });
 
+  it.each([
+    {
+      layout: "named bot",
+      requestedAccountId: "work",
+      target: "work",
+      feishu: { accounts: { default: primary, work: { ...work, enabled: false } } },
+    },
+    {
+      layout: "stored default",
+      requestedAccountId: "Default",
+      target: "default",
+      feishu: { accounts: { default: { ...primary, enabled: false }, work } },
+    },
+    {
+      layout: "implicit default",
+      requestedAccountId: undefined,
+      target: "default",
+      feishu: { ...primary, accounts: { work } },
+    },
+  ])(
+    "refuses to add the $layout on a disabled channel",
+    async ({ feishu, requestedAccountId, target }) => {
+      const cfg = { channels: { feishu: { ...feishu, enabled: false, groups }, other } };
+      const before = structuredClone(cfg);
+      const prepared = await prepare(plugin, {}, { cfg, requestedAccountId });
+      assert(prepared.ok, "expected Feishu setup to resolve the selected bot");
+      expect(prepared.value.accountId).toBe(target);
+      await expect(
+        applyPreparedChannelAccountConfiguration({
+          cfg,
+          runtime,
+          channel: "feishu",
+          prepared: prepared.value,
+        }),
+      ).rejects.toThrow("channels.feishu.enabled");
+      expect(cfg).toEqual(before);
+    },
+  );
+
   it("refuses to toggle a punctuation alias instead of the implicit default", async () => {
     const cfg = { ...primary, accounts: { "default.": primary, work } };
     await expect(remove(cfg, "default", "disable")).rejects.toThrow("duplicate Feishu");

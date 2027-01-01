@@ -1,5 +1,6 @@
 import { resolveAgentWorkspaceDir, resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { listChatChannels } from "../../channels/chat-meta.js";
+import { listExplicitlyDisabledChannelIdsForConfig } from "../../channels/config-presence.js";
 import type { ChannelPluginCatalogEntry } from "../../channels/plugins/catalog.js";
 import { isChannelVisibleInSetup } from "../../channels/plugins/exposure.js";
 import { normalizeChannelMeta } from "../../channels/plugins/meta-normalization.js";
@@ -7,6 +8,7 @@ import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/t
 import type { ChannelMeta } from "../../channels/plugins/types.public.js";
 import { isStaticallyChannelConfigured } from "../../config/channel-configured-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveDiscoverableScopedChannelPluginIds } from "../../plugins/channel-plugin-ids.js";
 import type { ChannelChoice } from "../onboard-types.js";
 import {
   listManifestInstalledChannelIds,
@@ -22,12 +24,22 @@ function resolveWorkspaceDir(cfg: OpenClawConfig, workspaceDir?: string): string
   return workspaceDir ?? resolveAgentWorkspaceDir(cfg, resolveDefaultAgentId(cfg));
 }
 
-export function isCatalogChannelInstalled(params: {
+export function resolveCatalogChannelInstall(params: {
   cfg: OpenClawConfig;
   entry: ChannelPluginCatalogEntry;
   workspaceDir?: string;
-}): boolean {
-  return listManifestInstalledChannelIds(params).has(params.entry.id as ChannelChoice);
+}): { updateChannelConfig: boolean } | undefined {
+  const { cfg, entry, workspaceDir } = params;
+  const paused = listExplicitlyDisabledChannelIdsForConfig(cfg).includes(entry.id);
+  const installed = paused
+    ? resolveDiscoverableScopedChannelPluginIds({
+        config: cfg,
+        channelIds: [entry.id],
+        workspaceDir,
+        env: process.env,
+      }).includes(entry.pluginId ?? entry.id)
+    : listManifestInstalledChannelIds(params).has(entry.id as ChannelChoice);
+  return installed ? undefined : { updateChannelConfig: !paused };
 }
 
 export function resolveChannelSetupEntries(params: {

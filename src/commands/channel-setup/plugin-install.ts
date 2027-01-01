@@ -41,6 +41,7 @@ export async function ensureChannelSetupPluginInstalled(
     runtime: params.runtime,
     workspaceDir: params.workspaceDir,
     ...(params.promptInstall !== undefined ? { promptInstall: params.promptInstall } : {}),
+    updateChannelConfig: params.updateChannelConfig,
     promptLocalFallback: params.promptLocalFallback,
     ...(params.failureOutput ? { failureOutput: params.failureOutput } : {}),
     ...(params.autoConfirmSingleSource !== undefined

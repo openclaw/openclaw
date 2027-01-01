@@ -29,8 +29,6 @@ export function resolveFeishuMutationTarget(cfg: OpenClawConfig, accountId: stri
   const storedKey = matches[0];
   const isDefault = normalizedId === DEFAULT_ACCOUNT_ID;
   const hasDefault = isDefault && listFeishuAccountIds(cfg).includes(DEFAULT_ACCOUNT_ID);
-  // A literal default takes precedence over punctuation aliases. Only combine
-  // names when the account lookup actually resolves them to the same bot.
   if (
     matches.length > 1 ||
     (hasDefault && storedKey && !resolveAccountKey(section?.accounts, normalizedId))
@@ -69,21 +67,17 @@ export function setFeishuAccountEnabled(cfg: OpenClawConfig, accountId: string, 
     cfg,
     accountId,
   );
-  // An empty map still has a single channel switch. With siblings, even an
-  // inherited default needs its own flag so a toggle cannot affect other bots.
   if (normalizedId === DEFAULT_ACCOUNT_ID && accountCount === 0) {
     return setSetupChannelEnabled(cfg, "feishu", enabled);
   }
-  // Earlier versions disabled the channel for a sole stored default. Restore
-  // that switch only when re-enabling it cannot turn on a sibling.
-  const restoreChannel =
+  const restoreSoleDefault =
     enabled &&
     section?.enabled === false &&
     normalizedId === DEFAULT_ACCOUNT_ID &&
     storedKey &&
     accountCount === 1;
   return setFeishuNamedAccountEnabled(
-    restoreChannel ? setSetupChannelEnabled(cfg, "feishu", true) : cfg,
+    restoreSoleDefault ? setSetupChannelEnabled(cfg, "feishu", true) : cfg,
     storedKey ?? normalizedId,
     enabled,
   );
@@ -92,12 +86,17 @@ export function setFeishuAccountEnabled(cfg: OpenClawConfig, accountId: string, 
 export const feishuSetupAdapter: ChannelSetupAdapter = {
   resolveAccountId: ({ cfg, accountId }) => {
     const id = accountId?.trim() || resolveDefaultFeishuAccountId(cfg);
-    // The setup pipeline promotes shared settings for non-default targets
-    // before applyAccountConfig. Classify default aliases before that move.
     return normalizeOptionalAccountId(id) === DEFAULT_ACCOUNT_ID ? DEFAULT_ACCOUNT_ID : id;
   },
-  applyAccountConfig: ({ cfg, accountId }) =>
-    setFeishuAccountEnabled(cfg, accountId || DEFAULT_ACCOUNT_ID, true),
+  applyAccountConfig: ({ cfg, accountId }) => {
+    const next = setFeishuAccountEnabled(cfg, accountId || DEFAULT_ACCOUNT_ID, true);
+    if (readFeishuSection(next)?.enabled === false) {
+      throw new Error(
+        "Feishu is disabled. Check which bots should run, then set channels.feishu.enabled to true before adding this account.",
+      );
+    }
+    return next;
+  },
 };
 
 export const feishuSetupContract = defineChannelSetupContract({
