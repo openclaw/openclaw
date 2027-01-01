@@ -53,7 +53,7 @@ function appearanceGateway(
   options: Parameters<typeof installMockGateway>[1] = {},
 ) {
   return installMockGateway(page, {
-    methodResponses: { "config.get": configResponse(prefs, hash), "config.patch": { ok: true } },
+    methodResponses: { "config.get": configResponse(prefs, hash) },
     ...options,
   });
 }

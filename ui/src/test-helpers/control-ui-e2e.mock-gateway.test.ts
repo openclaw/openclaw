@@ -396,6 +396,67 @@ it("releases closed transports while preserving their connection history", async
   expect(current.readyState).toBe(window.WebSocket.OPEN);
 });
 
+it.for(["empty", "raw", "parsed"] as const)(
+  "keeps preference patch receipts and reads consistent across reload with %s config",
+  async (seed, { gatewayPage }) => {
+    const initial = { logging: { level: "info" }, ui: { seamColor: "#abcdef" } };
+    const original = seed === "empty" ? {} : initial;
+    const snapshotSeed = {
+      config: original,
+      hash: "initial",
+      ...(seed === "raw" ? { raw: JSON.stringify(original) } : {}),
+    };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: seed === "empty" ? {} : { "config.get": snapshotSeed },
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const before = await request("before", "config.get", {});
+    if (seed === "empty") {
+      expect(before).toEqual({});
+    } else {
+      expect(before).toMatchObject(snapshotSeed);
+    }
+    const patch = (id: string, prefs: Record<string, unknown>) =>
+      request(id, "config.patch", { raw: JSON.stringify({ ui: { prefs } }) });
+    const prefs = { themeMode: "dark", chatShowThinking: false };
+    const saved = await patch("save", prefs);
+    expect(saved).toMatchObject({ ok: true, hash: "mock-config-hash-1" });
+    const ui = seed === "empty" ? {} : initial.ui;
+    expect(saved.config).toEqual({ ...original, ui: { ...ui, prefs } });
+
+    const config = { ...original, ui: { ...ui, prefs: { chatShowThinking: false } } };
+    const reset = await patch("reset", { themeMode: null });
+    expect(reset).toMatchObject({ ok: true, hash: "mock-config-hash-2" });
+    expect(reset.config).toEqual(config);
+    expect(await patch("unchanged", { chatShowThinking: false })).toEqual({
+      ok: true,
+      noop: true,
+      changedPaths: [],
+      config,
+    });
+    const gateway = getGateway(gatewayPage.window);
+    const custom = { ok: true, hash: "from-fixture", config: original };
+    gateway.setMethodResponse("config.patch", custom);
+    expect(await patch("override", { themeMode: "light" })).toEqual(custom);
+
+    gatewayPage.execute(script);
+    const reloaded = gatewayPage.connect();
+    await flushMockTimers();
+    const snapshot = await reloaded.request("read", "config.get", {});
+    expect(snapshot).toMatchObject({
+      hash: reset.hash,
+      configRevisionHash: reset.hash,
+      appliedConfigHash: reset.hash,
+    });
+    expect(snapshot.config).toEqual(config);
+    const replacement = { config: original, hash: "external" };
+    getGateway(gatewayPage.window).setMethodResponse("config.get", replacement);
+    expect(await reloaded.request("latest", "config.get", {})).toMatchObject(replacement);
+  },
+);
+
 it.for(["absent", "null", "explicit"] as const)(
   "round-trips config.set through config.get with %s source projections and an advancing hash",
   async (projectionShape, { gatewayPage }) => {

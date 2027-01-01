@@ -792,8 +792,15 @@ function installControlUiMockGateway(
   let seq = 0;
   const configStateKey = "openclaw.control-ui-e2e.configState";
   const baseConfigResponse: Record<string, unknown> | null = (() => {
+    if (!hasOwn(scenario.methodResponses, "config.get")) {
+      // Preserve unconfigured reads until a preference write creates the first snapshot.
+      return { valid: true, issues: [] };
+    }
     const configured = scenario.methodResponses["config.get"];
-    return isRecord(configured) && typeof configured.raw === "string" ? configured : null;
+    return isRecord(configured) &&
+      (typeof configured.raw === "string" || isRecord(configured.config))
+      ? configured
+      : null;
   })();
   const initialConfigHash =
     typeof baseConfigResponse?.hash === "string" ? baseConfigResponse.hash : "mock-config-hash-0";
@@ -807,16 +814,19 @@ function installControlUiMockGateway(
     revision: number;
     hash: string;
     appliedHash: string;
-  } | null = baseConfigResponse
-    ? {
-        raw: baseConfigResponse.raw as string,
-        revision: 0,
-        hash: initialConfigHash,
-        appliedHash: initialAppliedConfigHash,
-      }
-    : null;
+  } | null =
+    typeof baseConfigResponse?.raw === "string"
+      ? {
+          raw: baseConfigResponse.raw,
+          revision: 0,
+          hash: initialConfigHash,
+          appliedHash: initialAppliedConfigHash,
+        }
+      : null;
   try {
-    const rawConfigState = configState ? window.sessionStorage.getItem(configStateKey) : null;
+    const rawConfigState = baseConfigResponse
+      ? window.sessionStorage.getItem(configStateKey)
+      : null;
     if (rawConfigState) {
       const stored = JSON.parse(rawConfigState) as unknown;
       if (
@@ -839,6 +849,19 @@ function installControlUiMockGateway(
     try {
       window.sessionStorage.setItem(configStateKey, JSON.stringify(configState));
     } catch {}
+  }
+
+  function writeMockConfig(raw: string, apply: boolean) {
+    const revision = (configState?.revision ?? 0) + 1;
+    const hash = `mock-config-hash-${revision}`;
+    configState = {
+      raw,
+      revision,
+      hash,
+      appliedHash: apply ? hash : (configState?.appliedHash ?? initialAppliedConfigHash),
+    };
+    persistConfigState();
+    return configState;
   }
 
   function persistGroupsState(): void {
@@ -1252,22 +1275,70 @@ function installControlUiMockGateway(
 
   function adoptConfiguredConfig(configuredConfig: Record<string, unknown>): void {
     if (
-      configState &&
-      typeof configuredConfig.raw === "string" &&
+      baseConfigResponse &&
       typeof configuredConfig.hash === "string" &&
-      configuredConfig.hash !== lastConfiguredConfigHash
+      configuredConfig.hash !== lastConfiguredConfigHash &&
+      (typeof configuredConfig.raw === "string" || isRecord(configuredConfig.config))
     ) {
       lastConfiguredConfigHash = configuredConfig.hash;
-      Object.assign(configState, {
-        raw: configuredConfig.raw,
+      configState = {
+        revision: configState?.revision ?? 0,
+        raw:
+          typeof configuredConfig.raw === "string"
+            ? configuredConfig.raw
+            : JSON.stringify(configuredConfig.config),
         hash: configuredConfig.hash,
         appliedHash:
           typeof configuredConfig.appliedConfigHash === "string"
             ? configuredConfig.appliedConfigHash
             : configuredConfig.hash,
-      });
+      };
       persistConfigState();
     }
+  }
+
+  // Only the hashless UI preference writer expects a full receipt without a configured response.
+  function patchPreferences(params: unknown) {
+    if (
+      !baseConfigResponse ||
+      !isRecord(params) ||
+      typeof params.raw !== "string" ||
+      hasOwn(params, "baseHash") ||
+      params.response === "summary"
+    ) {
+      return undefined;
+    }
+    const { value: patch } = parseMockConfig(params.raw, null);
+    if (
+      !isRecord(patch) ||
+      Object.keys(patch).length !== 1 ||
+      !isRecord(patch.ui) ||
+      Object.keys(patch.ui).length !== 1 ||
+      !isRecord(patch.ui.prefs)
+    ) {
+      return undefined;
+    }
+    const prior = configState
+      ? parseMockConfig(configState.raw, baseConfigResponse.config).value
+      : (baseConfigResponse.config ?? {});
+    if (!isRecord(prior)) {
+      return undefined;
+    }
+    const ui = isRecord(prior.ui) ? prior.ui : {};
+    const before = isRecord(ui.prefs) ? ui.prefs : {};
+    const changes = patch.ui.prefs;
+    const prefs = { ...before, ...changes };
+    for (const [key, value] of Object.entries(changes)) {
+      if (value === null) {
+        delete prefs[key];
+      }
+    }
+    if ((configState || baseConfigResponse.hash) && preferenceFixtures.sameValue(before, prefs)) {
+      return { ok: true, noop: true, changedPaths: [], config: prior };
+    }
+    const config = { ...prior, ui: { ...ui, prefs } };
+    const { hash } = writeMockConfig(JSON.stringify(config), true);
+    return { ok: true, config, hash };
   }
 
   function buildResponse(method: string, params: unknown): unknown {
@@ -1315,18 +1386,7 @@ function installControlUiMockGateway(
         }
         const raw = isRecord(params) && typeof params.raw === "string" ? params.raw : null;
         if (raw !== null) {
-          const revision = configState.revision + 1;
-          const hash = `mock-config-hash-${revision}`;
-          configState = {
-            raw,
-            revision,
-            hash,
-            appliedHash:
-              method === "config.apply"
-                ? hash
-                : (configState.appliedHash ?? initialAppliedConfigHash),
-          };
-          persistConfigState();
+          writeMockConfig(raw, method === "config.apply");
         }
         const configured = responseFixtures.select(method, params);
         const configuredAck = isRecord(configured.value) ? configured.value : {};
@@ -1375,6 +1435,8 @@ function installControlUiMockGateway(
       return sessionResponse;
     }
     switch (method) {
+      case "config.patch":
+        return patchPreferences(params) ?? {};
       case "users.prefs.get":
       case "users.prefs.set":
         return preferenceFixtures.usesDefault(method) ? { status: "ok" } : {};
