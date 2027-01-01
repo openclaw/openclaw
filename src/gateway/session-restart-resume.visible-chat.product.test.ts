@@ -89,6 +89,7 @@ it.for(["chat.send", "wake"] as const)(
               requesterSessionKey: parent,
               requesterAgentId: target.agentId,
               endedAt: 1,
+              delivery: { status: "delivered", deliveredAt: 1 },
             }),
           );
           expect(
