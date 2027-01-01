@@ -48,6 +48,8 @@ export function commitSessionActorMemoryWorkerTranscript(
   if (seq !== (current?.nextSeq ?? 1)) {
     return rejected();
   }
+  const custody = new Map((input.custody ?? []).map((item) => [item.idempotencyKey, item]));
+  const receipts: NonNullable<Operation["output"]["custody"]> = [];
   const apply = (): ApplyTranscriptCommitResult => {
     const entry = state.hot.entry;
     if (!entry) {
@@ -89,13 +91,27 @@ export function commitSessionActorMemoryWorkerTranscript(
     let messageSeq = plan.nextMessageSeq;
     const messages = [...plan.result.messages];
     for (const message of fresh) {
-      const result = appendMessage({
+      const key = readTranscriptMessageIdempotencyKey(message)?.trim();
+      const owner = key ? custody.get(key) : undefined;
+      const appended = appendMessage({
         message,
         cwd: batch.cwd,
         parentId,
         appendIntent: "active-branch",
         idempotencyLookup: "caller-checked",
-      }).result;
+        ...(owner
+          ? {
+              custody: {
+                facts: owner.facts,
+                ...(owner.relocation === undefined ? {} : { relocation: owner.relocation }),
+              },
+            }
+          : {}),
+      });
+      if (key && owner && appended.receipt) {
+        receipts.push({ idempotencyKey: key, receipt: appended.receipt });
+      }
+      const result = appended.result;
       if (!result?.appended || !isCommittedAgentMessage(result.message)) {
         throw new Error("Worker transcript message was not persisted");
       }
@@ -105,6 +121,7 @@ export function commitSessionActorMemoryWorkerTranscript(
         message: result.message,
         messageId: result.messageId,
         messageSeq: ++messageSeq,
+        ...(result.anchor ? { anchor: result.anchor } : {}),
       });
     }
     state.hot.entry = {
@@ -127,5 +144,10 @@ export function commitSessionActorMemoryWorkerTranscript(
   ledger.receipts.set(seq, { requestHash, outcome });
   ledger.nextSeq = seq + 1;
   state.workerTranscriptCommits.set(runEpoch, ledger);
-  return { result, outcome, replayed: false };
+  return {
+    result,
+    outcome,
+    replayed: false,
+    ...(receipts.length > 0 ? { custody: receipts } : {}),
+  };
 }

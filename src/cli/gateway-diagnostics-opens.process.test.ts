@@ -21,7 +21,6 @@ import {
 async function prepareMessageReadPlugin(root: string): Promise<string> {
   const bundledDir = path.join(root, "extensions");
   const pluginDir = path.join(bundledDir, "discord");
-  // Exercise discovery and Gateway routing without requiring built plugin SDK artifacts.
   await writeCliPluginFixture(
     pluginDir,
     "@openclaw/discord",
@@ -138,6 +137,8 @@ record({ kind: "preload" });
       : [
           ["cron list", { jobs: [] }],
           ["gateway call cron.status", { enabled: true }],
+          ["gateway call diagnostics.cpuProfile", { captured: "cpu" }],
+          ["gateway call diagnostics.heapSnapshot", { captured: "heap" }],
         ];
     for (const online of [true, false]) {
       if (!online) {
@@ -168,7 +169,10 @@ record({ kind: "preload" });
               : {}),
           },
         });
-        expect(result, result.stderr).toMatchObject({ code: online ? 0 : 1, signal: null });
+        expect(result, `${command}: ${result.stderr}`).toMatchObject({
+          code: online ? 0 : 1,
+          signal: null,
+        });
         if (online) {
           expect(JSON.parse(result.stdout)).toMatchObject(expected);
         } else {

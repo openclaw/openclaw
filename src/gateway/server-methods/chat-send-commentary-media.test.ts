@@ -46,15 +46,21 @@ import {
   onInternalSessionTranscriptUpdate,
   type InternalSessionTranscriptUpdate,
 } from "../../sessions/transcript-events.js";
-import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
+import {
+  drainGlobalSingletonLifecycleState,
+  readGlobalSingleton,
+} from "../../shared/global-singleton.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { projectChatDisplayMessages } from "../chat-display-projection.js";
 import { cleanupManagedOutgoingMediaRecords } from "../managed-image-attachments.js";
 import { listManagedImageRecordEntries } from "../managed-image-record-store.js";
 import { loadSessionEntryAsync } from "../session-entry-load.test-support.js";
 import { projectTranscriptEntryMessage } from "../session-transcript-entry-message.js";
+import { historyPayload, historyRpc } from "./chat-history-fixture.test-support.js";
+import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { createReplyDispatch } from "./chat-send-reply-dispatch.test-support.js";
 import * as chatTranscriptPersistence from "./chat-transcript-persistence.js";
+import { disposeSessionReadContexts } from "./sessions-read-cache.test-support.js";
 
 const PNG_BYTES = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
@@ -81,6 +87,7 @@ it.for([
   "image",
   "cache-miss",
   "worktree",
+  "file-link",
   "sender-denied",
   "document",
   "revoked",
@@ -139,12 +146,19 @@ it.for([
     const relativeImage = "./proof/relative.png";
     const absoluteImage = path.join(worktree, "proof", "absolute.png");
     const siblingImage = state.statePath("worktrees", "other", "private.png");
+    const fileLink = scenario === "file-link";
     const localMedia = scenario === "worktree" || scenario === "sender-denied";
+    const remoteFree = localMedia || fileLink;
     if (localMedia) {
       for (const file of [absoluteImage, path.join(worktree, relativeImage), siblingImage]) {
         await fs.mkdir(path.dirname(file), { recursive: true });
         await fs.writeFile(file, PNG_BYTES);
       }
+    }
+    const pageLink = `[Page](file://${path.join(state.workspaceDir, "hello.html")})`;
+    if (fileLink) {
+      await fs.mkdir(state.workspaceDir, { recursive: true });
+      await fs.writeFile(path.join(state.workspaceDir, "hello.html"), "<h1>Hi</h1>\n");
     }
     const mediaUrls = localMedia
       ? [absoluteImage, relativeImage, siblingImage]
@@ -155,6 +169,14 @@ it.for([
     const finalMediaUrl = scenario === "mixed-media" ? `${mediaUrl}/final` : undefined;
     const authoredUrls = [...mediaUrls, ...(finalMediaUrl ? [finalMediaUrl] : [])];
     const finalText = "Final result";
+    const speechOwnerKey = "cli-assistant:commentary-run";
+    const audio = { type: "audio", url: "/api/chat/media/outgoing/example/audio/full" };
+    const toolCall = {
+      type: "toolCall" as const,
+      id: "inspect-next",
+      name: "read",
+      arguments: { path: "next.ts" },
+    };
     const saveRemoteMedia = wrapStoreSaveRemoteMedia(mediaFetch.saveRemoteMedia);
     using remoteMedia = vi.spyOn(mediaFetch, "saveRemoteMedia");
     remoteMedia.mockImplementation((options) => {
@@ -194,7 +216,6 @@ it.for([
         : {}),
     });
     const readManaged = () => listManagedImageRecordEntries({ sessionKey: scope.sessionKey });
-    // Prepare the shared media store before the download-sequencing checks.
     expect(await readManaged()).toEqual([]);
     if (scenario === "unrelated-rewrite") {
       expect(
@@ -237,24 +258,20 @@ it.for([
         sessionLoadOptions: { agentId: "main" },
       },
     });
-    const progressText = `Before\n${mediaUrls.map((url) => `MEDIA:${url}`).join("\n")}\nAfter`;
+    const progressText = fileLink
+      ? `${pageLink} [Gone](file://${path.join(state.workspaceDir, "gone.pdf")})`
+      : `Before\n${mediaUrls.map((url) => `MEDIA:${url}`).join("\n")}\nAfter`;
+    const finalAnswer = fileLink
+      ? finalText +
+        "\n[Not prepared](file:///workspace/unprepared.pdf)\n" +
+        "[[tts:text]]Different spoken words.[[/tts:text]]"
+      : finalMediaUrl
+        ? `${finalText}\nMEDIA:${finalMediaUrl}`
+        : finalText;
     const content = [
       signedText(progressText, "progress-image", "commentary"),
-      {
-        type: "toolCall" as const,
-        id: "inspect-next",
-        name: "read",
-        arguments: { path: "next.ts" },
-      },
-      ...(mixed
-        ? [
-            signedText(
-              finalMediaUrl ? `${finalText}\nMEDIA:${finalMediaUrl}` : finalText,
-              "final-result",
-              "final_answer",
-            ),
-          ]
-        : []),
+      toolCall,
+      ...(mixed || fileLink ? [signedText(finalAnswer, "final-result", "final_answer")] : []),
     ];
     const hookSpy =
       scenario === "image"
@@ -307,6 +324,13 @@ it.for([
         commentarySettled.resolve();
       }
     });
+    const listeners = readGlobalSingleton(
+      Symbol.for("openclaw.internalSessionTranscriptListeners"),
+    );
+    if (!(listeners instanceof Set)) {
+      throw new Error("Transcript listener registry is unavailable");
+    }
+    const listenersBefore = listeners.size;
     let run: Promise<void> | undefined;
     let expectedContent: unknown;
     const expectMaterialized = () => {
@@ -361,21 +385,21 @@ it.for([
           throw new Error("Expected prepared assistant");
         }
         expectedContent = structuredClone(message.content);
-        appendTranscriptMessageSync(scope, { eventId: "progress-row", message });
-        await publishTranscriptUpdate(scope, { message, messageId: "progress-row", runId });
+        const row = fileLink ? { ...message, idempotencyKey: speechOwnerKey } : message;
+        appendTranscriptMessageSync(scope, { eventId: "progress-row", message: row });
+        await publishTranscriptUpdate(scope, { message: row, messageId: "progress-row", runId });
         if (scenario === "cache-miss") {
           return;
         }
-        if (!localMedia) {
+        if (!remoteFree) {
           await wait(Promise.race([requestsStarted.promise, commentarySettled.promise]));
         }
         expect(warn).not.toHaveBeenCalled();
-        expect(requestCount).toBe(localMedia ? 0 : mediaUrls.length);
+        expect(requestCount).toBe(remoteFree ? 0 : mediaUrls.length);
         if (scenario === "completion") {
           return;
         }
         if (gcDuringPreparation) {
-          // The second download holds the rewrite while the first original is on disk.
           expect(readMessage()).not.toHaveProperty("openclawDisplayContent");
           const preparedEntries = await readManaged();
           expect(preparedEntries).toHaveLength(1);
@@ -427,8 +451,42 @@ it.for([
           (block) => block?.type === "image" || block?.type === "attachment",
         );
         expect(displayedMedia).toHaveLength(
-          scenario === "sender-denied" ? 0 : scenario === "worktree" || gcDuringPreparation ? 2 : 1,
+          scenario === "sender-denied" || fileLink
+            ? 0
+            : scenario === "worktree" || gcDuringPreparation
+              ? 2
+              : 1,
         );
+        if (fileLink) {
+          expect(readMessage().openclawDisplayContent).toContainEqual(
+            signedText(finalAnswer, "final-result", "final_answer"),
+          );
+          expect(
+            displayBlocks(displayed.slice(0, 1)).filter((block) => block?.type !== "toolCall"),
+          ).toEqual([
+            textBlock(pageLink),
+            {
+              type: "attachment_error",
+              attachment: {
+                code: "file-not-found",
+                kind: "document",
+                label: "gone.pdf",
+                mimeType: "application/pdf",
+              },
+            },
+          ]);
+          const settleSpeech = () =>
+            chatTranscriptPersistence.rewriteAssistantTranscriptMessageByIdempotencyKey({
+              scope,
+              idempotencyKey: speechOwnerKey,
+              content: [textBlock("Audio reply"), audio],
+              ttsSupplement: true,
+            });
+          expect(await settleSpeech()).toEqual({ messageId: "progress-row" });
+          const settled = readMessage();
+          expect(await settleSpeech()).toEqual({ messageId: "progress-row" });
+          expect(readMessage()).toEqual(settled);
+        }
         if (scenario === "sender-denied") {
           const failures = blocks.filter((block) => block?.type === "attachment_error");
           expect(failures).toHaveLength(3);
@@ -509,8 +567,23 @@ it.for([
         imageResponse.resolve();
       }
       await run;
+      if (fileLink) {
+        const rpc = historyRpc(await createHistoryReadContext(), scope.sessionKey);
+        const { messages } = historyPayload(await rpc("chat.history"));
+        expect(messages).toMatchObject([
+          {
+            openclawStreamFallback: { itemId: "progress-image", replacementText: pageLink },
+            content: [
+              textBlock(pageLink),
+              { type: "attachment_error", attachment: { code: "file-not-found" } },
+            ],
+          },
+          { content: [toolCall, textBlock(finalText), audio] },
+        ]);
+        expect(readMessage().content).toEqual(expectedContent);
+        expect(await readManaged()).toEqual([]);
+      }
       if (gcDuringPreparation) {
-        // Committed originals must outlive transient retention even after the run ends.
         await cleanupManagedOutgoingMediaRecords({
           nowMs: Date.now() + 7 * 24 * 60 * 60 * 1000,
         });
@@ -577,6 +650,8 @@ it.for([
         upstream.closeAllConnections();
       }
       await run?.catch(() => {});
+      await disposeSessionReadContexts();
+      expect.soft(listeners.size).toBe(listenersBefore);
       stopUpdates();
       await closeHttpServer(upstream);
       hookSpy?.mockRestore();

@@ -2,10 +2,6 @@ import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import * as path from "node:path";
 
-/**
- * Resolve the bin/ directory inside the installed @microsoft/mxc-sdk package.
- * Returns the arch-specific subdirectory (x64 or arm64) if available.
- */
 function resolveSdkBinDir(): string | null {
   try {
     const require = createRequire(import.meta.url);
@@ -20,9 +16,7 @@ function resolveSdkBinDir(): string | null {
     if (fs.existsSync(flatBin)) {
       return flatBin;
     }
-  } catch {
-    // SDK not installed; skip.
-  }
+  } catch {}
   return null;
 }
 

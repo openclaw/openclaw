@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { MAX_SESSION_ROW_AUDIENCES } from "../shared/session-list-limits.js";
 import {
   identity,
   type MaterializedRow,
@@ -27,8 +28,6 @@ type Parent = {
   audiences: Map<string, Audience>;
 };
 
-// Retain a bounded number of sharing variants, never connections or their authorization callbacks.
-const MAX_AUDIENCES = 64;
 const EMPTY_VISIBILITY: Visibility = Object.freeze({ revision: {} });
 
 function updateExclusion(
@@ -53,7 +52,6 @@ function shareVisibility(parent: Parent, value: Visibility): Visibility {
   if (!value.excludedChildKeys && !value.excludedSwarmKeys) {
     return EMPTY_VISIBILITY;
   }
-  // Authorization ran for this audience; only its identical immutable result is shared.
   for (const audience of parent.audiences.values()) {
     if (
       isDeepStrictEqual(audience.value.excludedChildKeys, value.excludedChildKeys) &&
@@ -69,7 +67,6 @@ function shareVisibility(parent: Parent, value: Visibility): Visibility {
   };
 }
 
-/** Committed child publications invalidate only their dependent parents' sharing results. */
 export function createSessionRowChildVisibility() {
   const parents = new Map<string, Parent>();
   const dependents = new Map<string, Set<Parent>>();
@@ -222,7 +219,7 @@ export function createSessionRowChildVisibility() {
       const variant = `${Number(includeSwarm)}:${audienceKey}`;
       let audience = parent.audiences.get(variant);
       if (!audience) {
-        if (parent.audiences.size === MAX_AUDIENCES) {
+        if (parent.audiences.size === MAX_SESSION_ROW_AUDIENCES) {
           parent.audiences.delete(parent.audiences.keys().next().value!);
         }
         audience = { dirty: new Set(parent.dependencies), value: EMPTY_VISIBILITY };
@@ -254,7 +251,6 @@ export function createSessionRowChildVisibility() {
           swarm = updateExclusion(audience.value.excludedSwarmKeys, swarm, key, swarmHidden);
         }
       } catch (error) {
-        // Pending worker facts retry through preparation without certifying a partial audience.
         for (const key of pending) {
           audience.dirty.add(key);
         }

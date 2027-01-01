@@ -86,6 +86,7 @@ const roleConfig: OpenClawConfig = {
       definitions: {
         member,
         contractor: { ...member, sandbox: "required" },
+        admin: { ...member, scopes: ["operator.admin"] },
       },
     },
   },
@@ -102,6 +103,12 @@ const ownerTools = "owner-only tools such as sessions, portal, nodes, gateway an
 
 it.each([
   ["owner", null, {}, false],
+  [
+    "catalog-only nonmember",
+    "contractor",
+    { gateway: { roles: { definitions: roleConfig.gateway!.roles!.definitions } } },
+    false,
+  ],
   ["member", null, roleConfig, true],
   ["removed", undefined, {}, true],
   ["sandboxed", "contractor", roleConfig, true],
@@ -113,6 +120,50 @@ it.each([
   expect(text ?? "").not.toMatch(
     /Doctor could not verify it|could not be evaluated|unsandboxed execution/,
   );
+});
+
+it("accepts an admin-role profile requester", async () => {
+  mocks.jobs = [jobRow("current", { createdActor: profileActor })];
+  mocks.profiles = new Map([["profile-1", "admin"]]);
+  expect(await noteText(roleConfig)).toBeNull();
+});
+
+it("checks a transferred job's requester by its own role, not its creator's", async () => {
+  mocks.jobs = [jobRow("transferred", { createdActor: profileActor, ownerProfileId: "profile-2" })];
+  mocks.profiles = new Map([
+    ["profile-1", "admin"],
+    ["profile-2", null],
+  ]);
+  expect(await noteText(roleConfig)).toEqual(expect.stringContaining(ownerTools));
+});
+
+const unverified = "Doctor could not verify it";
+it.each<[string, OpenClawConfig, { scopeLimit?: string[]; role?: string }, string | null]>([
+  ["an owner without roles", {}, {}, null],
+  ["a limited owner", {}, { scopeLimit: ["operator.write"] }, ownerTools],
+  ["a demoted admin", roleConfig, {}, ownerTools],
+  ["an admin-role owner", roleConfig, { role: "admin" }, null],
+  [
+    "a limited admin-role owner",
+    roleConfig,
+    { role: "admin", scopeLimit: ["operator.write"] },
+    ownerTools,
+  ],
+])("checks a job of %s", async (_name, cfg, { role, scopeLimit }, expected) => {
+  mocks.profiles = new Map([["profile-1", role ?? null]]);
+  const owned = { ownerProfileId: "profile-1", ...(scopeLimit ? { scopeLimit } : {}) };
+  mocks.jobs = [
+    jobRow("chat", owned),
+    jobRow("shell", { ...owned, sourceConversation: undefined }),
+  ];
+  const text = await noteText(cfg);
+  if (expected === null) {
+    expect(text).toBeNull();
+    return;
+  }
+  expect(text).toContain(`- chat (chat): ${ownerTools}`);
+  expect(text).toContain(`- shell (shell): ${ownerTools}`);
+  expect(text).not.toContain(unverified);
 });
 
 it("accepts a configured channel owner", async () => {
@@ -169,4 +220,32 @@ it("continues a read-only parent review after errors and reports only applicable
   expect(mocks.readSession).toHaveBeenCalledWith(
     expect.objectContaining({ agentId: "main", sessionKey: PARENT, readConsistency: "latest" }),
   );
+});
+
+it.each([
+  ["no roles", {}, false],
+  [
+    "catalog only",
+    { gateway: { roles: { definitions: roleConfig.gateway!.roles!.definitions } } },
+    false,
+  ],
+  ["enforced roles", roleConfig, true],
+  [
+    "identity scopes",
+    { gateway: { auth: { identityScopes: { "owner@example.test": ["operator.admin"] } } } },
+    true,
+  ],
+] as const)("checks an unlinked channel requester with %s", async (_name, cfg, cannotVerify) => {
+  mocks.jobs = [
+    jobRow("channel", {
+      toolsAllowProvenance: {
+        version: 1,
+        source: "authenticated-requester",
+        channelRequester: { version: 1, channel: "telegram", accountId: "default", senderId: "42" },
+      },
+    }),
+  ];
+  const text = await noteText(cfg as OpenClawConfig);
+  expect(text).toContain(ownerTools);
+  expect(text?.includes(unverified)).toBe(cannotVerify);
 });

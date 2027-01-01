@@ -1,6 +1,3 @@
-// Run: node --import ./scripts/tsx.mjs scripts/bench-codex-validators.mts <mode> [iterations] [warmup] [fixture]
-// Compare five interleaved fresh processes. Owner setup includes its import; kernel setup excludes module loading.
-
 type Check = (value: unknown) => boolean;
 const mode = process.argv[2] ?? "precompiled";
 if (!["runtime", "fallback", "precompiled", "owner", "owner-fallback"].includes(mode)) {
@@ -81,7 +78,6 @@ const dynamic = {
   turnId: "synthetic-turn",
   tool: "synthetic_tool",
 };
-// Wire fixtures keep decoded values unknown at the validation boundary.
 const cases = [
   {
     name: "model-list",
@@ -121,9 +117,7 @@ const results = cases
     const firstInvalidStarted = performance.now();
     try {
       acceptsInvalid = check(invalid);
-    } catch {
-      // Public assertion APIs reject by throwing.
-    }
+    } catch {}
     const firstInvalidMs = performance.now() - firstInvalidStarted;
     if (acceptsInvalid) {
       throw new Error(`${name}: negative control failed`);

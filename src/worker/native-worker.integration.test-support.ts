@@ -1,4 +1,3 @@
-// Real process fixture; the test runner compiles its dependency graph before admission.
 import { runWorkerProcess } from "./worker-process.js";
 try {
   await runWorkerProcess({

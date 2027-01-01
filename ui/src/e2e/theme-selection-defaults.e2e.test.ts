@@ -38,7 +38,6 @@ suite.define(() => {
           heldMethods: ["users.prefs.get"],
           methodResponses: {
             "config.get": configSnapshot(config, "theme-defaults"),
-            // This scenario publishes profile snapshots explicitly through respondProfile.
             "users.prefs.get": {},
             "users.prefs.set": { status: "ok" },
           },
@@ -70,7 +69,6 @@ suite.define(() => {
         await page.goto(suite.server.baseUrl + "settings/appearance");
         await respondProfile(initialEntries);
         await waitForControlUiSettingsTakeover(page);
-        // Boot and profile arrival retain existing customization.
         await expect
           .poll(read)
           .toMatchObject({ theme: "dash", accent: "#5b9cf6", ...fonts("JetBrains Mono") });
@@ -101,7 +99,6 @@ suite.define(() => {
         expect(await page.locator("[data-accent-custom]").inputValue()).toMatch(/^#[0-9a-f]{6}$/u);
 
         const selected = { "ui.theme": "absolutely", "ui.themeMode": "dark", "ui.accent": "theme" };
-        // Reconcile a fresh authoritative snapshot after the outgoing atomic reset.
         let reads = await gateway.deferNext("users.prefs.get");
         await gateway.emitGatewayEvent("users.prefs.changed", {
           profileId,
@@ -109,7 +106,6 @@ suite.define(() => {
         });
         await respondProfile(selected, reads);
         await page.reload();
-        // The mirror already paints defaults while the profile read is held.
         await expect.poll(read).toMatchObject({ theme: "absolutely", accent: "#d97757" });
         await respondProfile(selected);
         await waitForControlUiSettingsTakeover(page);

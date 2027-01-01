@@ -10,20 +10,22 @@ import { ensureAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/au
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { isTrustedToolExecutionPreflightError } from "../agents/tool-execution-error.js";
 import { hasAuthProfileForProvider } from "../agents/tools/model-config.helpers.js";
+import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { coerceSecretRef } from "../config/types.secrets.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import { sortPluginEntriesForAutoDetect } from "../plugins/plugin-entry-order.js";
 import { resolveManifestContractOwnerPluginId } from "../plugins/plugin-registry-contributions.js";
 import type { PluginWebSearchProviderEntry } from "../plugins/types.js";
-import {
-  resolvePluginWebSearchProviders,
-  resolveRuntimeWebSearchProviders,
-} from "../plugins/web-search-providers.runtime.js";
+import { resolvePluginWebSearchProviders } from "../plugins/web-search-providers.runtime.js";
+import { setPathExistingStrict } from "../secrets/path-utils.js";
 import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-web-tools-state.js";
 import type { RuntimeWebSearchMetadata } from "../secrets/runtime-web-tools.types.js";
+import { parseDotPath } from "../secrets/shared.js";
+import { normalizeSecretInput } from "../utils/normalize-secret-input.js";
 import {
   hasWebProviderEntryCredential,
   providerRequiresCredential,
@@ -38,6 +40,8 @@ import type {
   RunWebSearchResult,
   RuntimeWebSearchConfig as WebSearchConfig,
 } from "./runtime-types.js";
+
+const log = createSubsystemLogger("web-search");
 
 function resolveSearchConfig(cfg?: OpenClawConfig): WebSearchConfig {
   return resolveWebProviderConfig(cfg, "search") as NonNullable<WebSearchConfig> | undefined;
@@ -56,9 +60,8 @@ function resolveWebSearchRuntimeConfig(params?: {
 function hasEntryCredential(
   provider: WebProviderWithCredential,
   config: OpenClawConfig | undefined,
-  agentDir?: string,
   authStore?: AuthProfileStore,
-  resolveAuthProfileStoreSource?: () => boolean,
+  onAuthStoreNeeded?: () => void,
 ): boolean {
   return hasWebProviderEntryCredential({
     provider,
@@ -66,28 +69,29 @@ function hasEntryCredential(
     resolveEnvValue: (configuredEnvVarId) =>
       (configuredEnvVarId ? readWebProviderEnvValue([configuredEnvVarId]) : undefined) ??
       readWebProviderEnvValue(provider.envVars),
-    resolveProviderAuthValue: (providerId) =>
-      hasAuthProfileForProvider({
+    resolveProviderAuthValue: (providerId) => {
+      if (!authStore) {
+        onAuthStoreNeeded?.();
+      }
+      return hasAuthProfileForProvider({
         provider: providerId,
         authStore,
-        authProfileStoreSource: authStore ? undefined : resolveAuthProfileStoreSource?.(),
-        agentDir:
-          agentDir?.trim() || (authStore ? undefined : resolveDefaultAgentDir(config ?? {})),
-      }),
+        capability: "web-search",
+      });
+    },
   });
 }
 
 function hasImplicitProviderSelectionSignal(
   provider: Parameters<typeof hasEntryCredential>[0],
   config: OpenClawConfig | undefined,
-  agentDir?: string,
   authStore?: AuthProfileStore,
-  resolveAuthProfileStoreSource?: () => boolean,
+  onAuthStoreNeeded?: () => void,
 ): boolean {
   if (!providerRequiresCredential(provider)) {
     return false;
   }
-  return hasEntryCredential(provider, config, agentDir, authStore, resolveAuthProfileStoreSource);
+  return hasEntryCredential(provider, config, authStore, onAuthStoreNeeded);
 }
 
 export function isWebSearchProviderConfigured(params: {
@@ -107,35 +111,25 @@ export function isWebSearchProviderConfigured(params: {
   authStore?: AuthProfileStore;
 }): boolean {
   const config = resolveWebSearchRuntimeConfig({ config: params.config });
-  return hasEntryCredential(params.provider, config, params.agentDir, params.authStore);
+  return hasEntryCredential(params.provider, config, params.authStore);
 }
 
-/** Lists runtime web_search providers after applying runtime config snapshots. */
 export function listWebSearchProviders(params?: {
   config?: OpenClawConfig;
+  includeUnloadedCandidates?: boolean;
 }): PluginWebSearchProviderEntry[] {
   const config = resolveWebSearchRuntimeConfig({ config: params?.config });
-  return resolveRuntimeWebSearchProviders({
-    config,
-  });
+  return resolvePluginWebSearchProviders(
+    params?.includeUnloadedCandidates ? { config, includeUnloadedCandidates: true } : { config },
+  );
 }
 
-/** Prepare machine-owned discovery policy before enumerating runtime providers. */
 export async function listWebSearchProvidersAsync(params?: {
   config?: OpenClawConfig;
+  includeUnloadedCandidates?: boolean;
 }): Promise<PluginWebSearchProviderEntry[]> {
   await prepareBundledDiscoveryMode();
   return listWebSearchProviders(params);
-}
-
-/** Lists plugin-configured web_search providers without runtime-only providers. */
-export function listConfiguredWebSearchProviders(params?: {
-  config?: OpenClawConfig;
-}): PluginWebSearchProviderEntry[] {
-  const config = resolveWebSearchRuntimeConfig({ config: params?.config });
-  return resolvePluginWebSearchProviders({
-    config,
-  });
 }
 
 export function resolveWebSearchProviderId(params: {
@@ -144,7 +138,7 @@ export function resolveWebSearchProviderId(params: {
   agentDir?: string;
   providers?: PluginWebSearchProviderEntry[];
   authStore?: AuthProfileStore;
-  resolveAuthProfileStoreSource?: () => boolean;
+  onAuthStoreNeeded?: () => void;
 }): string {
   const config = resolveWebSearchRuntimeConfig({ config: params.config });
   const search = params.search ?? resolveSearchConfig(config);
@@ -170,9 +164,8 @@ export function resolveWebSearchProviderId(params: {
         !hasImplicitProviderSelectionSignal(
           provider,
           config,
-          params.agentDir,
           params.authStore,
-          params.resolveAuthProfileStoreSource,
+          params.onAuthStoreNeeded,
         )
       ) {
         continue;
@@ -188,13 +181,12 @@ type WebSearchRequestContext = {
   config?: OpenClawConfig;
   search?: WebSearchConfig;
   runtimeWebSearch?: RuntimeWebSearchMetadata;
-  sandboxed?: boolean;
 };
 
 function resolveWebSearchRequestContext(
   options?: Pick<
     ResolveWebSearchDefinitionParams,
-    "config" | "preferInputConfig" | "runtimeWebSearch" | "sandboxed"
+    "config" | "preferInputConfig" | "runtimeWebSearch"
   >,
 ): WebSearchRequestContext {
   const config = resolveWebSearchRuntimeConfig({
@@ -206,25 +198,14 @@ function resolveWebSearchRequestContext(
     search: resolveSearchConfig(config),
     runtimeWebSearch:
       options?.runtimeWebSearch ?? getActiveRuntimeWebToolsMetadataFromState()?.search,
-    sandboxed: options?.sandboxed,
   };
 }
 
 function loadSortedWebSearchProviders(
-  params: WebSearchRequestContext & {
-    providerId?: string;
-    preferRuntimeProviders?: boolean;
-  },
+  params: WebSearchRequestContext & { providerId?: string },
 ): PluginWebSearchProviderEntry[] {
-  const runtimeProviderId =
-    params.preferRuntimeProviders && params.runtimeWebSearch?.providerSource === "configured"
-      ? normalizeOptionalLowercaseString(
-          params.runtimeWebSearch.selectedProvider ?? params.runtimeWebSearch.providerConfigured,
-        )
-      : undefined;
   const providerId =
     normalizeOptionalLowercaseString(params.providerId) ??
-    runtimeProviderId ??
     normalizeOptionalLowercaseString(params.search?.provider);
   const pluginId = providerId
     ? resolveManifestContractOwnerPluginId({
@@ -233,14 +214,10 @@ function loadSortedWebSearchProviders(
         value: providerId,
       })
     : undefined;
-  const resolveProviders = params.preferRuntimeProviders
-    ? resolveRuntimeWebSearchProviders
-    : resolvePluginWebSearchProviders;
   return sortPluginEntriesForAutoDetect(
-    resolveProviders({
+    resolvePluginWebSearchProviders({
       config: params.config,
-      sandboxed: params.sandboxed,
-      ...(pluginId ? { onlyPluginIds: [pluginId] } : {}),
+      ...(pluginId ? { onlyPluginIds: [pluginId], providerId } : {}),
     }),
   );
 }
@@ -255,11 +232,7 @@ async function resolveWebSearchCandidates(
   }
 
   await prepareBundledDiscoveryMode();
-  const providers = loadSortedWebSearchProviders({
-    ...context,
-    providerId: options?.providerId,
-    preferRuntimeProviders: options?.preferRuntimeProviders,
-  });
+  const providers = loadSortedWebSearchProviders({ ...context, providerId: options?.providerId });
   if (providers.length === 0) {
     return [];
   }
@@ -275,16 +248,9 @@ async function resolveWebSearchCandidates(
     : options;
   let needsAuthSource = false;
   try {
-    const candidates = selectWebSearchCandidates(
-      preparedOptions,
-      context,
-      providers,
-      agentDir,
-      () => {
-        needsAuthSource = true;
-        return false;
-      },
-    );
+    const candidates = selectWebSearchCandidates(preparedOptions, context, providers, () => {
+      needsAuthSource = true;
+    });
     if (!needsAuthSource) {
       return candidates;
     }
@@ -292,24 +258,16 @@ async function resolveWebSearchCandidates(
     if (!needsAuthSource) {
       throw error;
     }
-    // Resolve the earlier profile gate before reporting a later selection error.
   }
   const authStore = await ensureAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
-  return selectWebSearchCandidates(
-    { ...options, authStore },
-    context,
-    providers,
-    agentDir,
-    () => true,
-  );
+  return selectWebSearchCandidates({ ...options, authStore }, context, providers);
 }
 
 function selectWebSearchCandidates(
   options: ResolveWebSearchDefinitionParams | undefined,
   context: WebSearchRequestContext,
   providers: PluginWebSearchProviderEntry[],
-  agentDir: string,
-  resolveAuthProfileStoreSource: () => boolean,
+  onAuthStoreNeeded?: () => void,
 ): PluginWebSearchProviderEntry[] {
   const { config, search, runtimeWebSearch } = context;
 
@@ -334,18 +292,10 @@ function selectWebSearchCandidates(
     const provider = providers.find((entry) => entry.id === runtimeProviderId);
     if (
       !provider ||
-      !hasImplicitProviderSelectionSignal(
-        provider,
-        config,
-        agentDir,
-        options?.authStore,
-        resolveAuthProfileStoreSource,
-      )
+      !hasImplicitProviderSelectionSignal(provider, config, options?.authStore, onAuthStoreNeeded)
     ) {
       return undefined;
     }
-    // The secrets snapshot cannot see OAuth profiles. Let the credential-aware
-    // order choose ahead of its env-keyed winner, which remains eligible for fallback.
     if (runtimeWebSearch?.selectedProviderKeySource === "env") {
       return undefined;
     }
@@ -358,11 +308,10 @@ function selectWebSearchCandidates(
       resolveRuntimePreferredWebSearchProviderId(),
       resolveWebSearchProviderId({
         config,
-        agentDir,
         authStore: options?.authStore,
         search,
         providers,
-        resolveAuthProfileStoreSource,
+        onAuthStoreNeeded,
       }),
     ].filter((value): value is string => Boolean(value)),
   );
@@ -383,13 +332,7 @@ function selectWebSearchCandidates(
   const fallbackProviders = explicitSelection
     ? providers
     : providers.filter((provider) =>
-        hasImplicitProviderSelectionSignal(
-          provider,
-          config,
-          agentDir,
-          options?.authStore,
-          resolveAuthProfileStoreSource,
-        ),
+        hasImplicitProviderSelectionSignal(provider, config, options?.authStore, onAuthStoreNeeded),
       );
 
   return [
@@ -401,10 +344,9 @@ function selectWebSearchCandidates(
 }
 
 type WebSearchConfigurationParams = ResolveWebSearchDefinitionParams & {
-  resolveAuthProfileStoreSource?: () => boolean;
+  onAuthStoreNeeded?: () => void;
 };
 
-/** Configuration presence, not credential validity or network health. */
 export function hasConfiguredWebSearchProvider(
   options: WebSearchConfigurationParams = {},
 ): boolean {
@@ -418,26 +360,17 @@ export function hasConfiguredWebSearchProvider(
       (diagnostic) => diagnostic.code === "WEB_SEARCH_KEY_UNRESOLVED_NO_FALLBACK",
     )
   ) {
-    // A pinned, missing, or degraded provider must retain its existing actionable
-    // execution error. Do not misdescribe configured-but-unavailable as no setup.
     return true;
   }
-  return loadSortedWebSearchProviders({ ...context, preferRuntimeProviders: true }).some(
+  return loadSortedWebSearchProviders(context).some(
     (provider) =>
       providerRequiresCredential(provider) &&
       (Boolean(coerceSecretRef(provider.getConfiguredCredentialValue?.(config))) ||
         Boolean(coerceSecretRef(provider.getConfiguredCredentialFallback?.(config)?.value)) ||
-        hasEntryCredential(
-          provider,
-          config,
-          options.agentDir,
-          options.authStore,
-          options.resolveAuthProfileStoreSource,
-        )),
+        hasEntryCredential(provider, config, options.authStore, options.onAuthStoreNeeded)),
   );
 }
 
-/** Prepare the agent-owned store once before synchronous provider selection. */
 export async function prepareWebSearchConfiguration(
   options: WebSearchConfigurationParams = {},
   prepareAuthStore: (
@@ -449,8 +382,6 @@ export async function prepareWebSearchConfiguration(
     return hasConfiguredWebSearchProvider(options);
   }
   const agentDir = options.agentDir?.trim() || resolveDefaultAgentDir(options.config ?? {});
-  // Published agent snapshots include inherited credentials, including authoritative
-  // emptiness. Isolated auth scopes must keep their filtered store owner instead.
   const authStore = authProfileRuntimeMode.getStore()
     ? undefined
     : getRuntimeAuthProfileStoreSnapshotCore(agentDir);
@@ -460,9 +391,8 @@ export async function prepareWebSearchConfiguration(
   let needsAuthSource = false;
   const configured = hasConfiguredWebSearchProvider({
     ...options,
-    resolveAuthProfileStoreSource: () => {
+    onAuthStoreNeeded: () => {
       needsAuthSource = true;
-      return false;
     },
   });
   if (configured || !needsAuthSource) {
@@ -476,12 +406,9 @@ export async function prepareWebSearchConfiguration(
   });
 }
 
-/** Reports whether web_search can use the prepared selection or resolve an agent-scoped provider. */
 export async function hasUsableWebSearchProvider(
   options?: ResolveWebSearchDefinitionParams,
 ): Promise<boolean> {
-  // Prepared metadata owns config/secret selection. Candidate resolution remains necessary for
-  // credentials scoped to the active agent, such as provider auth profiles.
   if (normalizeOptionalLowercaseString(options?.runtimeWebSearch?.selectedProvider)) {
     return true;
   }
@@ -520,22 +447,19 @@ function hasExplicitWebSearchSelection(params: {
   return false;
 }
 
-/** Executes web_search with fallback when selection was not explicit. */
 export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSearchResult> {
   const context = resolveWebSearchRequestContext(params);
   const { config, search, runtimeWebSearch } = context;
-  const candidates = await resolveWebSearchCandidates(
-    { ...params, preferRuntimeProviders: params.preferRuntimeProviders ?? true },
-    context,
-  );
+  const candidates = await resolveWebSearchCandidates(params, context);
   if (candidates.length === 0) {
+    const selectedProviderId = normalizeOptionalLowercaseString(search?.provider);
     throw new Error(
-      params.sandboxed
-        ? "web_search is unavailable. Enable or select a bundled or verified official search provider for sandboxed agents."
+      selectedProviderId
+        ? `web_search provider "${selectedProviderId}" is selected, but its plugin is disabled or not loaded.`
         : "web_search is disabled or no provider is available.",
     );
   }
-  const allowFallback = !hasExplicitWebSearchSelection({
+  const allowAutomaticFallback = !hasExplicitWebSearchSelection({
     search,
     runtimeWebSearch,
     providerId: params.providerId,
@@ -550,16 +474,61 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
         }
       : undefined,
     async (assertRequestCurrent) => {
-      // Keep the selected provider's failure, including null or undefined rejections.
       let firstFailure: WebSearchProviderError | undefined;
       for (const candidate of candidates) {
+        const allowFallback =
+          allowAutomaticFallback &&
+          !(
+            params.modelSelection?.authProfileId &&
+            candidate.authProviderId === params.modelSelection.provider
+          );
         params.signal?.throwIfAborted();
         assertRequestCurrent?.();
+        let unavailableFallbackStoreKey = false;
         try {
+          let candidateConfig = config;
+          if (allowFallback && candidate !== candidates[0] && config) {
+            const configuredValue =
+              candidate.getConfiguredCredentialValue?.(config) ??
+              candidate.getCredentialValue(search);
+            const configuredRef = coerceSecretRef(configuredValue, config.secrets?.defaults);
+            const fallback =
+              !configuredRef && !normalizeSecretInput(configuredValue)
+                ? candidate.getConfiguredCredentialFallback?.(config)
+                : undefined;
+            const ref = configuredRef ?? coerceSecretRef(fallback?.value, config.secrets?.defaults);
+            if (ref?.source === "store") {
+              const { resolveSecretRefString } = await import("../secrets/resolve.js");
+              const value = await resolveSecretRefString(ref, {
+                config,
+                assertCurrent: assertRequestCurrent,
+              }).catch((error: unknown) => {
+                if (isTrustedToolExecutionPreflightError(error)) {
+                  throw error;
+                }
+                unavailableFallbackStoreKey = true;
+                return undefined;
+              });
+              params.signal?.throwIfAborted();
+              assertRequestCurrent?.();
+              if (value !== undefined) {
+                candidateConfig = cloneConfigWithResolutionFacts(config);
+                if (!fallback && candidate.setConfiguredCredentialValue) {
+                  candidate.setConfiguredCredentialValue(candidateConfig, value);
+                } else {
+                  setPathExistingStrict(
+                    candidateConfig,
+                    parseDotPath(fallback?.path ?? candidate.credentialPath),
+                    value,
+                  );
+                }
+              }
+            }
+          }
           const definition = candidate.createTool({
-            config,
+            config: candidateConfig,
             agentDir: params.agentDir,
-            searchConfig: search,
+            searchConfig: resolveSearchConfig(candidateConfig),
             runtimeMetadata: runtimeWebSearch,
           });
           if (!definition) {
@@ -570,10 +539,9 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
           }
           const executed = await definition.execute(params.args, {
             signal: params.signal,
+            ...(params.modelSelection ? { modelSelection: params.modelSelection } : {}),
             ...(assertRequestCurrent ? { assertCurrent: assertRequestCurrent } : {}),
           });
-          // Cancellation wins races with provider completion or cleanup failures. Otherwise an
-          // ignored signal could return stale work or trigger another provider fallback.
           params.signal?.throwIfAborted();
           assertRequestCurrent?.();
           if (
@@ -582,8 +550,11 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
             executed !== null &&
             isMissingCredentialCode(executed.error)
           ) {
-            // Some providers report missing credentials as structured tool output.
-            // Treat that like unavailable only during auto-detected fallback.
+            if (unavailableFallbackStoreKey) {
+              log.warn(
+                `web_search provider "${candidate.id}": store-backed API key is unavailable during automatic fallback.`,
+              );
+            }
             firstFailure ??= new WebSearchProviderError(
               candidate.id,
               new Error(`web_search provider "${candidate.id}" returned ${executed.error}`),
@@ -598,9 +569,15 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
           if (isTrustedToolExecutionPreflightError(error)) {
             throw error;
           }
-          firstFailure ??= new WebSearchProviderError(candidate.id, error);
+          if (unavailableFallbackStoreKey) {
+            log.warn(
+              `web_search provider "${candidate.id}": store-backed API key is unavailable during automatic fallback.`,
+            );
+          }
+          const failure = new WebSearchProviderError(candidate.id, error);
+          firstFailure ??= failure;
           if (!allowFallback) {
-            throw firstFailure;
+            throw failure;
           }
         }
       }

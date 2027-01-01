@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { sha256File } from "../infra/crypto-digest.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import { SqliteSnapshotCleanupError } from "../infra/sqlite-readonly-location-cleanup.js";
+import { SqliteSnapshotCleanupError } from "../infra/sqlite-lifecycle-errors.js";
 import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { BLOAT_MIN_FILE_BYTES } from "./doctor-db-bloat.constants.js";
 import { readSqliteDatabaseBloat } from "./doctor-db-bloat.read.js";
@@ -16,7 +16,6 @@ vi.mock("../state/openclaw-state-db-readonly.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../state/openclaw-state-db-readonly.js")>();
   return {
     ...actual,
-    // This file isolates size admission; the real registry snapshot runs in the worker test.
     withOpenClawStateDatabaseReadSnapshot: async (operation: () => Promise<unknown>) => operation(),
   };
 });
@@ -77,7 +76,6 @@ it.each([
   const prepare = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation(() => {
     throw error;
   });
-  // The reporting-size file reaches preparation; the controlled failure prevents a database open.
   const pathname = createSizedFile(BLOAT_MIN_FILE_BYTES);
   const read = () => readSqliteDatabaseBloat({ path: pathname, env: {} });
   if (cleanup) {
@@ -102,7 +100,6 @@ it("cancels database-size preparation instead of swallowing the aborted inspecti
 });
 
 function readFreelistCount(pathname: string): number {
-  // Independent ground truth from a real SQLite open, used to pin header decodes.
   const database = openNodeSqliteDatabase(pathname);
   try {
     return Number(database.prepare("PRAGMA freelist_count").get()?.freelist_count);
@@ -135,8 +132,6 @@ function createPaddedDatabase(params: {
   } finally {
     database.close();
   }
-  // Reporting-size files reach the header reader, so pad past the boundary without
-  // touching the header page the reader validates.
   fs.truncateSync(pathname, BLOAT_MIN_FILE_BYTES);
   return pathname;
 }
@@ -161,7 +156,6 @@ it("decodes a stored page-size value of 1 as 65536 from the header", async () =>
   });
   const results = await readSqliteDatabaseBloat({ path: pathname, env: {} });
   expect(results).toHaveLength(1);
-  // An exact PRAGMA comparison fails if the stored value 1 was not decoded.
   expect(results[0]?.stats.freeBytes).toBe(readFreelistCount(pathname) * 65536);
   expect(prepare).not.toHaveBeenCalled();
 });
@@ -182,8 +176,6 @@ it.each([
 });
 
 it("answers a WAL-mode file with nothing uncheckpointed from the header without changing source artifacts", async () => {
-  // createPaddedDatabase closes its writer, so the checkpoint leaves the sidecar
-  // absent or empty and the header freelist count is current.
   const pathname = createPaddedDatabase({
     label: "doctor-bloat-header-wal-",
     pageSize: 4096,
@@ -208,7 +200,6 @@ it.each([
     label: "doctor-bloat-header-freelist-",
     pageSize: 4096,
   });
-  // Keep valid magic and page size so the damaged field must select the fallback.
   const handle = fs.openSync(pathname, "r+");
   try {
     fs.writeSync(handle, Buffer.from(bytes), 0, bytes.length, offset);
@@ -224,8 +215,6 @@ it.each([
 
 it("falls back to the snapshot path for a WAL file with uncheckpointed committed frames", async () => {
   const pathname = path.join(tempDirs.make("doctor-bloat-header-wal-live-"), "database.sqlite");
-  // Build the reporting-size body and a committed freelist in rollback mode first:
-  // the header then holds the pre-WAL freelist count the reader must not trust.
   const seed = openNodeSqliteDatabase(pathname);
   try {
     seed.exec("CREATE TABLE payload(value)");
@@ -243,8 +232,6 @@ it("falls back to the snapshot path for a WAL file with uncheckpointed committed
   });
   const database = openNodeSqliteDatabase(pathname);
   try {
-    // The writer stays open across the inspection so the committed freelist change
-    // lives only in uncheckpointed WAL frames.
     database.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
     database.exec("DELETE FROM payload WHERE rowid = 290");
     const header = fs.readFileSync(pathname);

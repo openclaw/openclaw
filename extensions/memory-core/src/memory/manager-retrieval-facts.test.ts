@@ -3,7 +3,10 @@ import {
   createPublication,
   publicationReplacement,
 } from "./manager-publication-fixture.test-support.js";
-import { readMemoryDatabaseFacts } from "./manager-retrieval-read.js";
+import {
+  readMemoryDatabaseFacts,
+  readMemoryRetrievalIndexState,
+} from "./manager-retrieval-read.js";
 
 function replacement(model: string, hash: string) {
   const input = publicationReplacement(hash);
@@ -30,7 +33,7 @@ it("refreshes cached facts once per published revision and matches fresh readers
   }
   reader.db.exec(`
     CREATE TEMP VIEW memory_index_chunks AS
-      SELECT visit_model(model) AS model FROM main.memory_index_chunks;
+      SELECT visit_model(model) AS model, source FROM main.memory_index_chunks;
     CREATE TEMP VIEW memory_index_sources AS
       SELECT source, visit_hash(hash) AS hash FROM main.memory_index_sources;
   `);
@@ -63,7 +66,6 @@ it("refreshes cached facts once per published revision and matches fresh readers
     publish(writer, model, hash);
     check({ ...expected, hasIndexedChunks: true });
   }
-  // The first invalidated hash and first semantic model short-circuit their respective scans.
   expect(visits).toEqual({ model: 17, hash: 9 });
 });
 
@@ -98,4 +100,28 @@ it("does not reuse transactional facts after a refused inline publication reuses
   });
   using fresh = readerFor(fixture);
   expect(readMemoryDatabaseFacts(db)).toEqual(readMemoryDatabaseFacts(fresh.db));
+});
+
+it("counts chats as indexed only when chat chunks exist", () => {
+  using writer = createPublication();
+  publish(writer, "fts-only", "initial");
+  const chatsIndexed = () => {
+    using reader = readerFor(writer);
+    return [
+      readMemoryDatabaseFacts(reader.db).hasIndexedSessions,
+      readMemoryRetrievalIndexState(reader.db).hasIndexedSessions,
+    ];
+  };
+  expect(chatsIndexed()).toEqual([false, false]);
+  writer.db.exec(`
+    INSERT INTO memory_index_sources (path, source, hash, mtime, size)
+      VALUES ('sessions/main/hidden.jsonl', 'sessions', 'hidden', 1, 1);
+  `);
+  expect(chatsIndexed()).toEqual([false, false]);
+  writer.db.exec(`
+    INSERT INTO memory_index_chunks (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
+      SELECT 'chat-1', 'sessions/main/hidden.jsonl', 'sessions', start_line, end_line, hash, model, text, embedding, updated_at
+      FROM memory_index_chunks LIMIT 1;
+  `);
+  expect(chatsIndexed()).toEqual([true, true]);
 });

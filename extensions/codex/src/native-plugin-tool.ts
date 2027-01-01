@@ -1,4 +1,3 @@
-/** Owner-scoped, read-only discovery of plugins already known to Codex. */
 import { isDeepStrictEqual } from "node:util";
 import type { AnyAgentTool } from "openclaw/plugin-sdk/core";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
@@ -39,7 +38,6 @@ type CodexPluginsToolOptions = {
   request?: typeof codexControlRequest;
 };
 
-/** Lists bounded, untrusted plugin metadata without exposing any install or mutation operation. */
 export function createCodexPluginsTool(options: CodexPluginsToolOptions): AnyAgentTool {
   const assertOwnerCurrent = () => {
     options.context.assertInvocationCurrent?.();

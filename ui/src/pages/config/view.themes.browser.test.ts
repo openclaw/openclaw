@@ -35,7 +35,7 @@ it("hides the collection and visit controls without changing their saved prefere
     lobsterPetSounds: true,
     lobsterdexHref: "/settings/lobsterdex",
   });
-  expect(container.querySelector(".lobsterdex__gallery, .lobsterdex__open")).toBeNull();
+  expect(container.querySelector(".lobsterdex__open")).toBeNull();
   expect(container.textContent).not.toContain("Lobster visits");
   expect(container.textContent).not.toContain("Lobster sounds");
   expect(props).toMatchObject({ lobsterPetVisits: true, lobsterPetSounds: true });
@@ -96,9 +96,7 @@ it.each(["profile", "device-local"] as const)(
       },
     });
     await updatePickers(container);
-    expect(container.textContent).toContain(
-      `${missingTheme} is unavailable. Using Claw until the theme becomes available again.`,
-    );
+    expect(container.textContent).toContain(`${missingTheme} is unavailable. Using Claw for now.`);
     const claw = themeButton(container, "claw");
     expect(claw?.getAttribute("aria-pressed")).toBe("true");
     expect(container.querySelector('[data-accent-preset="default"]')?.classList).toContain(

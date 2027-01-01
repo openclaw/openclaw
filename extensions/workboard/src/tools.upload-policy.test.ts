@@ -16,7 +16,6 @@ function createInputPolicy() {
       throw denied;
     }
   });
-  // A lifecycle assertion is not a SQL-safe input-policy capability.
   const assertInvocationCurrent = () => {
     throw new Error("lifecycle authority must not be borrowed by SQLite");
   };
@@ -49,7 +48,6 @@ function physicalBlobs(db: DatabaseSync) {
 }
 
 describe("Workboard tool input commit policy", () => {
-  // Inspects uncommitted and orphaned blobs through a native SQLite file handle.
   test("rechecks input policy after waiting in the real mutation queue", async () => {
     const policy = createInputPolicy();
     const blocked = createDeferred<void>();
@@ -82,7 +80,6 @@ describe("Workboard tool input commit policy", () => {
       uploading = tool
         .execute("queued-upload", {
           ...uploadInput(card.id),
-          // Raw arguments cannot replace the host-provided callback or claim an internal origin.
           assertInputCommitAllowed: "allow",
           internal: { syntheticClient: true },
         })
@@ -179,11 +176,9 @@ describe("Workboard tool input commit policy", () => {
     }
     expect(registering).toHaveBeenCalledOnce();
     expect.soft((await store.listAttachments(card.id)).attachments).toEqual([]);
-    // Attachment-store reads join metadata and would hide orphaned physical blobs.
     expect.soft(physicalBlobs(db)).toEqual([]);
   });
 
-  // Verifies the physical blob count through a native SQLite file handle.
   test("keeps enabled client uploads working without borrowing lifecycle authority", async () => {
     const policy = createInputPolicy();
     const { store, dbPath } = createWorkboardSqliteTestHarness();

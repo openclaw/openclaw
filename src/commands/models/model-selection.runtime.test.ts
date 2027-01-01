@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import {
   readConfigFileSnapshot,
   resetConfigRuntimeState,
@@ -103,6 +104,17 @@ function readConfig(): OpenClawConfig {
   return JSON.parse(fs.readFileSync(configPath, "utf8"));
 }
 
+it("reports only the saved model as JSON after normalization", async () => {
+  writeConfig();
+  await modelsSetCommand("fixture/legacy", runtime, "model", { json: true });
+  expectModel({ primary: "fixture/current" });
+  expect(runtime.log).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(vi.mocked(runtime.log).mock.calls[0]?.[0]))).toEqual({
+    ok: true,
+    model: "fixture/current",
+  });
+});
+
 it("rejects unknown alias providers without changing config", async () => {
   writeConfig();
   const before = fs.readFileSync(configPath, "utf8");
@@ -110,6 +122,24 @@ it("rejects unknown alias providers without changing config", async () => {
     'Unknown model provider "ollmaa"',
   );
   expect(fs.readFileSync(configPath, "utf8")).toBe(before);
+});
+
+it("saves an installed Ollama namespace independently of the plain model", async () => {
+  const id = "ollama/team-vision:latest";
+  const ref = `ollama/${id}`;
+  config.models = {
+    providers: {
+      ollama: { api: "ollama", baseUrl: "http://localhost:11434", models: [modelDefinition(id)] },
+    },
+  };
+  config.agents!.defaults!.models = { [id]: { alias: "plain" } };
+  writeConfig();
+  await setModel(ref);
+  expectModel({ primary: ref });
+  expect(defaults()?.models).toEqual({ [id]: { alias: "plain" }, [ref]: {} });
+  expect(runtime.error).not.toHaveBeenCalledWith(
+    expect.stringContaining("not in the local model catalog"),
+  );
 });
 
 it("preserves literal models owned by an explicit API route", async () => {

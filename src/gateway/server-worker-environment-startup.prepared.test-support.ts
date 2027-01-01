@@ -107,7 +107,6 @@ async function createPreparedNodeAcknowledgement(root: string, cleanup: AsyncDis
   const env = { ...process.env, HOME: home, OPENCLAW_STATE_DIR: path.join(root, "node-state") };
   const workspace = new NodeWorkerWorkspaceRuntime({ env, ephemeral: true });
   cleanup.defer(async () => {
-    // Drain the actual local node before retiring even revoked synthetic attachments.
     for (const record of startup.store.list()) {
       if (record.state !== "attached") {
         continue;
@@ -193,8 +192,6 @@ async function createPreparedNodeAcknowledgement(root: string, cleanup: AsyncDis
   setPreparedWorkspace(true);
   const received: Array<Parameters<NodeRegistry["handleInvokeResult"]>[0]> = [];
   const invoked: NodeInvokeRequestPayload[] = [];
-  // Node replies use the real handler serializer and registry result owner;
-  // only the outbound invoke request traverses the loopback WebSocket.
   function request<T>(...args: Parameters<NodeHostClient["request"]>): Promise<T>;
   async function request(_method: string, params?: unknown): Promise<unknown> {
     assert(

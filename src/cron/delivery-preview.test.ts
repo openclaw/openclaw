@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import {
   replaceSessionEntry,
   replaceSessionEntrySync,
@@ -12,6 +13,7 @@ import { memorySessionActorOwners } from "../config/sessions/session-actor-memor
 import * as sessionGenerations from "../config/sessions/session-delivery-generation.js";
 import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { assertValidCronUpdatePatch } from "../gateway/server-methods/cron-input-validation.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { recordAgentDatabaseAdmissions } from "../state/agent-database-admission.js";
 import {
@@ -19,6 +21,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createDirectOutboundTestAdapter,
@@ -30,9 +33,17 @@ import {
   normalizeSessionDeliveryState,
   type DeliveryContext,
 } from "../utils/delivery-context.shared.js";
-import { resolveCronDeliveryPreview, resolveCronDeliveryPreviews } from "./delivery-preview.js";
+import {
+  resolveCronDeliveryPreview,
+  resolveCronDeliveryPreviews,
+  resolveCronReportDestination,
+} from "./delivery-preview.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
 import { resolveDeliveryTarget } from "./isolated-agent/delivery-target.js";
+import { cronTestDeps } from "./service.fixture-builders.test-support.js";
+import { CronService } from "./service.js";
+import type { CronServiceDeps } from "./service/state.js";
+import { loadCronStore } from "./store.js";
 import type { CronDelivery, CronDeliveryPreview, CronJob, CronStoredJob } from "./types.js";
 
 afterEach(() => resetPluginRuntimeStateForTest());
@@ -107,7 +118,6 @@ async function withCurrentOrigin(
       agents: { entries: { main: { workspace: state.workspaceDir } } },
       session: { store: storePath },
     };
-    // Keep fixture maintenance outside the preview read counter.
     replaceSessionEntrySync(
       { agentId: "main", sessionKey, storePath },
       sessionEntry(
@@ -128,6 +138,132 @@ async function withCurrentOrigin(
   });
 }
 
+it.each(["session", "clear", "default"] as const)(
+  "saves the resolved last report independently of later changes (%s)",
+  async (selection) =>
+    withCurrentOrigin(
+      {
+        channelCount: 2,
+        sessionTarget: "isolated",
+        source:
+          selection === "default"
+            ? { channel: "discord", to: "other-chat", accountId: "other-account", threadId: 73 }
+            : {
+                ...sourceRoute,
+                threadId: 42,
+                ...(selection === "clear" ? { accountId: "original" } : {}),
+              },
+        delivery: { mode: "announce", channel: "last", failureDestination: { channel: "last" } },
+      },
+      async ({ cfg, job }) => {
+        const sessionStorePath = cfg.session?.store;
+        if (typeof sessionStorePath !== "string" || !job.sessionKey) {
+          throw new Error("missing session fixture");
+        }
+        cfg.cron = {
+          failureAlert: {
+            mode: "webhook",
+            to: "https://example.test/alerts",
+            after: 1,
+            cooldownMs: 0,
+          },
+          ...(selection !== "session"
+            ? { delivery: { ...sourceRoute, accountId: "primary-account", threadId: 42 } }
+            : {}),
+        };
+        const storePath = path.join(path.dirname(sessionStorePath), "cron-snapshot.json");
+        const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+          async () => undefined,
+        );
+        const service = () =>
+          new CronService(
+            cronTestDeps({
+              storePath,
+              cronConfig: cfg.cron,
+              defaultAgentId: "main",
+              runIsolatedAgentJob: async () => ({
+                status: "error",
+                error: "snapshot test failure",
+              }),
+              sendCronFailureAlert: send,
+              resolveReportDestination: (next, plan) =>
+                resolveCronReportDestination({ cfg, job: next, plan }),
+            }),
+          );
+        let cron = service();
+        try {
+          await cron.start();
+          const created = await cron.add(job, { sourceConversation: job.sourceConversation });
+          const patch = {
+            delivery: {
+              failureDestination: {
+                mode: "announce" as const,
+                ...(selection === "clear" ? { accountId: null, threadId: null } : {}),
+                ...(selection === "default" ? { channel: "last" as const } : {}),
+              },
+            },
+          };
+          const preview = await assertValidCronUpdatePatch({
+            cfg,
+            currentJob: created,
+            patch,
+            defaultAgentId: "main",
+          });
+          const saved = await cron.update(created.id, patch);
+          const expected = {
+            mode: "announce",
+            ...sourceRoute,
+            accountId: { session: "default", clear: "original", default: "primary-account" }[
+              selection
+            ],
+            threadId: selection === "clear" ? undefined : 42,
+          };
+          expect(preview.delivery?.failureDestination).toStrictEqual(expected);
+          expect(saved.delivery?.failureDestination).toStrictEqual(expected);
+          cron.stop();
+          replaceSessionEntrySync(
+            { agentId: "main", sessionKey: job.sessionKey, storePath: sessionStorePath },
+            sessionEntry({
+              channel: "discord",
+              to: "another-recipient",
+              accountId: "later",
+              threadId: 99,
+            }),
+          );
+          cfg.cron.delivery = { ...sourceRoute, accountId: "changed-report-account", threadId: 42 };
+          cron = service();
+          await cron.start();
+          expect(
+            (await loadCronStore(storePath)).jobs[0]?.delivery?.failureDestination,
+          ).toStrictEqual(expected);
+          await cron.run(created.id, "force");
+          expect(send).toHaveBeenCalledTimes(1);
+          expect(send.mock.calls[0]?.[0]).toMatchObject(expected);
+        } finally {
+          cron.stop();
+        }
+      },
+    ),
+);
+
+it("previews the outgoing Telegram topic when an automation keeps a separate thread ID", () =>
+  withCurrentOrigin({}, async ({ job, preview }) => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
+    );
+    for (const [to, expected] of [
+      ["-100123:topic:222", "-100123:topic:111"],
+      ["-100123:direct-topic:222", "-100123:direct-topic:222"],
+    ] as const) {
+      job.delivery = { mode: "announce", channel: "telegram", to, threadId: 111 };
+      expect(await preview()).toEqual(externalPreview(expected));
+    }
+  }));
+
 it("prefers the persistent target over the creator's route", () =>
   withCurrentOrigin({ source: sourceRoute }, async ({ cfg, job, preview }) => {
     const sessionKey = "agent:main:telegram:direct:persistent-recipient";
@@ -137,6 +273,50 @@ it("prefers the persistent target over the creator's route", () =>
     );
     job.sessionTarget = `session:${sessionKey}`;
     expect(await preview()).toEqual(externalPreview("persistent-recipient"));
+  }));
+
+it.each<[string, OpenClawConfig["cron"]]>([
+  ["Gateway", { delivery: { channel: "telegram", to: "default-recipient" } }],
+  ["agent", { agents: { main: { delivery: { channel: "telegram", to: "default-recipient" } } } }],
+])("routes a route-less current job to the %s default", (_layer, cron) =>
+  withCurrentOrigin({ source: sourceRoute }, async ({ cfg, job }) => {
+    const withDefault = { ...cfg, cron };
+    expect(await resolveCronDeliveryPreview({ cfg: withDefault, job })).toEqual(
+      externalPreview("default-recipient"),
+    );
+    expect(
+      await resolveCronDeliveryPreview({
+        cfg: withDefault,
+        job: { ...job, delivery: { mode: "announce", to: "explicit-recipient" } },
+      }),
+    ).toEqual(externalPreview("explicit-recipient"));
+  }),
+);
+
+it("routes a route-less current job to its human creator's default over the agent default", () =>
+  withCurrentOrigin({ source: sourceRoute }, async ({ cfg, job }) => {
+    const cron = {
+      agents: { main: { delivery: { channel: "telegram", to: "agent-recipient" } } },
+      creators: { alice: { delivery: { channel: "telegram", to: "creator-recipient" } } },
+    };
+    const withDefaults = { ...cfg, cron };
+    const createdActor = { type: "human", source: "profile", id: "alice" } as const;
+    expect(
+      await resolveCronDeliveryPreview({ cfg: withDefaults, job: { ...job, createdActor } }),
+    ).toEqual(externalPreview("creator-recipient"));
+    expect(await resolveCronDeliveryPreview({ cfg: withDefaults, job })).toEqual(
+      externalPreview("agent-recipient"),
+    );
+  }));
+
+it("keeps the creator's route when only another agent has a default", () =>
+  withCurrentOrigin({ source: sourceRoute }, async ({ cfg, job }) => {
+    const cron = {
+      agents: { other: { delivery: { channel: "telegram", to: "default-recipient" } } },
+    };
+    expect(await resolveCronDeliveryPreview({ cfg: { ...cfg, cron }, job })).toEqual(
+      externalPreview("recipient"),
+    );
   }));
 
 it("lists a refused agent's repair reason beside a healthy preview", () =>
@@ -165,8 +345,27 @@ it("lists a refused agent's repair reason beside a healthy preview", () =>
     }
   }));
 
+it("previews webhook and opt-out jobs in one batch", () =>
+  withCurrentOrigin({ delivery: { mode: "none" } }, async () => {
+    const payload: CronJob["payload"] = {
+      kind: "command",
+      argv: [process.execPath, "-e", "process.exit(0)"],
+    };
+    const jobs = [
+      makeCronJob({
+        id: "webhook",
+        payload,
+        delivery: { mode: "webhook", to: "https://hooks.example.test/cron" },
+      }),
+      makeCronJob({ id: "none", payload, delivery: { mode: "none" } }),
+    ];
+    expect(await resolveCronDeliveryPreviews({ cfg: {}, jobs })).toEqual({
+      webhook: { label: "webhook:https://hooks.example.test/cron", detail: "webhook" },
+      none: { label: "not requested", detail: "not requested" },
+    });
+  }));
+
 it.each([
-  [{ mode: "none" }, 1, "not requested", "not requested"],
   [
     { mode: "none", channel: "telegram", to: "recipient", accountId: "ops", threadId: 42 },
     1,
@@ -304,7 +503,6 @@ it("shares alias reads across a preview batch and refreshes routes on the next r
     };
     try {
       await checkBatch("announce -> current session");
-      // One store-sized read scope, independent of the number of repeated jobs.
       expect(reads.rowCounts.sessions).toBeLessThanOrEqual(4 * 65);
     } finally {
       reads.restore();
@@ -351,7 +549,7 @@ it("uses the creating conversation route without a public session key", () =>
     },
   ));
 
-it("batches creating-conversation reads while preserving each generation and refreshing next list", () =>
+it("batches creating-conversation reads and refreshes the next list", () =>
   withCurrentOrigin({ sessionTarget: "isolated" }, async ({ cfg, job }) => {
     const jobs = Array.from({ length: 12 }, (_, index) => {
       const sessionKey = `agent:main:dashboard:source-${index}`;
@@ -375,9 +573,10 @@ it("batches creating-conversation reads while preserving each generation and ref
         ),
       ).toHaveLength(1);
       jobs[0]!.sourceConversation.sessionId = "superseded-session";
+      jobs[1]!.sessionKey = jobs[1]!.sourceConversation.sessionKey = "agent:main:dashboard:gone";
       const next = await resolveCronDeliveryPreviews({ cfg, jobs });
-      expect(next[jobs[0]!.id]).toMatchObject(blockedPreview("original session generation"));
-      expect(next[jobs[1]!.id]).toEqual(conversationPreview("creating conversation"));
+      expect(next[jobs[0]!.id]).toEqual(conversationPreview("creating conversation"));
+      expect(next[jobs[1]!.id]).toMatchObject(blockedPreview("original session generation"));
     } finally {
       reads.mockRestore();
     }
@@ -413,18 +612,16 @@ it.each(["file", "memory"] as const)(
         ),
       );
       const releases: Array<() => void> = [];
-      const prepare = sessionGenerations.prepareSessionGenerationFactsBatch;
-      vi.spyOn(sessionGenerations, "prepareSessionGenerationFactsBatch").mockImplementation(
-        async (inputs) => {
-          const generations = await prepare(inputs);
-          for (const generation of generations) {
-            if (generation.ok) {
-              releases.push(vi.spyOn(generation.value, "release"));
-            }
+      const prepare = sessionGenerations.prepareChatLeaseBatch;
+      vi.spyOn(sessionGenerations, "prepareChatLeaseBatch").mockImplementation(async (inputs) => {
+        const generations = await prepare(inputs);
+        for (const generation of generations) {
+          if (generation.ok) {
+            releases.push(vi.spyOn(generation.value, "release"));
           }
-          return generations;
-        },
-      );
+        }
+        return generations;
+      });
       try {
         expect(await resolveCronDeliveryPreviews({ cfg, jobs })).toEqual({
           first: conversationPreview("creating conversation"),
@@ -457,7 +654,7 @@ it("does not rebind implicit delivery when the public session key changes", () =
   }));
 
 it.each(["replacement-session", "source-session"])(
-  "rejects a replacement conversation's external route with sessionId=%s",
+  "follows the creating conversation's current route after it changes to sessionId=%s",
   (sessionId) =>
     withCurrentOrigin({ sessionTarget: "isolated" }, async ({ cfg, job, preview }) => {
       const sessionKey = job.sessionKey!;
@@ -470,6 +667,6 @@ it.each(["replacement-session", "source-session"])(
           lifecycleRevision: "replacement-generation",
         }),
       });
-      expect(await preview()).toMatchObject(blockedPreview("original session generation"));
+      expect(await preview()).toEqual(externalPreview("replacement-recipient"));
     }),
 );

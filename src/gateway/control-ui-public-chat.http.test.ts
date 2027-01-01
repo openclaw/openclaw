@@ -153,7 +153,9 @@ describe("canonical anonymous HTTP entry", () => {
 
     const returnPath = target.options.pathname + (target.options.search ?? "");
     const entry = `/control/__openclaw__/session-entry?${new URLSearchParams({ path: returnPath })}`;
-    expect((await request(instance, entry + "&probe=1")).res.statusCode).toBe(401);
+    const probe = await request(instance, entry + "&probe=1");
+    expect(probe.res.statusCode).toBe(200);
+    expect(probe.setHeader).toHaveBeenCalledWith("X-OpenClaw-Session-Entry-Auth", "client");
     const app = await request(instance, entry);
     expect(app.res.statusCode).toBe(200);
     expect(app.getBody()).toContain("<openclaw-app>");
@@ -187,7 +189,9 @@ describe("canonical anonymous HTTP entry", () => {
     expect(privateChat.getBody()).toContain('data-gateway-path="/control"');
     expect(privateChat.getBody()).not.toContain("Published answer");
     const entry = `/control/__openclaw__/session-entry?${new URLSearchParams({ path: requestPath })}`;
-    expect((await request(instance, `${entry}&probe=1`)).res.statusCode).toBe(401);
+    const probe = await request(instance, `${entry}&probe=1`);
+    expect(probe.res.statusCode).toBe(200);
+    expect(probe.setHeader).toHaveBeenCalledWith("X-OpenClaw-Session-Entry-Auth", "client");
     const app = await request(instance, entry);
     expect(app.res.statusCode).toBe(200);
     expect(app.getBody()).toContain("<openclaw-app>");
@@ -212,7 +216,9 @@ describe("canonical anonymous HTTP entry", () => {
     expect(privateChat.getBody()).toContain('data-gateway-path="/control"');
     expect(privateChat.getBody()).not.toContain("Published answer");
     const entry = `/control/__openclaw__/session-entry?${new URLSearchParams({ path: recoveryPath })}`;
-    expect((await request(instance, `${entry}&probe=1`)).res.statusCode).toBe(401);
+    const probe = await request(instance, `${entry}&probe=1`);
+    expect(probe.res.statusCode).toBe(200);
+    expect(probe.setHeader).toHaveBeenCalledWith("X-OpenClaw-Session-Entry-Auth", "client");
     const app = await request(instance, entry);
     expect(app.res.statusCode).toBe(200);
     expect(app.getBody()).toContain("<openclaw-app>");
@@ -249,7 +255,9 @@ describe("canonical anonymous HTTP entry", () => {
       expect(response.getBody()).toContain('data-gateway-path="/control"');
       expect(response.getBody()).not.toContain("<openclaw-app>");
       const entry = `/control/__openclaw__/session-entry?path=${encodeURIComponent(route)}`;
-      expect((await request(instance, `${entry}&probe=1`)).res.statusCode).toBe(401);
+      const probe = await request(instance, `${entry}&probe=1`);
+      expect(probe.res.statusCode).toBe(200);
+      expect(probe.setHeader).toHaveBeenCalledWith("X-OpenClaw-Session-Entry-Auth", "client");
       const app = await request(instance, entry);
       expect(app.res.statusCode).toBe(200);
       expect(app.getBody()).toContain("<openclaw-app>");
@@ -270,6 +278,13 @@ describe("canonical anonymous HTTP entry", () => {
     expect(draft.res.statusCode).toBe(200);
     expect(draft.getBody()).toContain("%3Fdraft%3DFollow%2Bup");
     expect(draft.getBody()).not.toContain("offset%3D");
+    const messagePath = `${route}?message=earlier&transcript=saved`;
+    const message = await request(instance, messagePath);
+    expect(message.res.statusCode).toBe(200);
+    expect(message.getBody()).toContain(encodeURIComponent(messagePath));
+    const entry = `/control/__openclaw__/session-entry?${new URLSearchParams({ path: messagePath })}`;
+    const app = await request(instance, entry);
+    expect(app.getBody()).toContain(JSON.stringify(messagePath));
   });
 
   it("serves a bounded reader, ignores forged identity, and probes only the protected entry", async () => {
@@ -335,10 +350,23 @@ describe("canonical anonymous HTTP entry", () => {
   it("rejects HEAD and malformed query work before reading any session", async () => {
     const instance = server();
     expect((await request(instance, route, undefined, "HEAD")).res.statusCode).toBe(405);
-    for (const suffix of ["?offset=-1", "?offset=0&offset=1", "?token=ignored", "?probe=1"]) {
+    for (const suffix of ["?offset=-1", "?offset=0&offset=1", "?dashboard=collapsed"]) {
       expect((await request(instance, route + suffix)).res.statusCode).toBe(404);
     }
     expect(resolveSession).not.toHaveBeenCalled();
     expect(reader).not.toHaveBeenCalled();
+  });
+  it("redirects away query parameters it does not know, keeping recognized ones", async () => {
+    const instance = server();
+    for (const [suffix, location] of [
+      ["?homescreen=1", route],
+      ["?token=ignored&probe=1", route],
+      ["?draft=Follow+up&homescreen=1&offset=100", `${route}?draft=Follow+up&offset=100`],
+    ]) {
+      const response = await request(instance, route + suffix);
+      expect(response.res.statusCode).toBe(302);
+      expect(response.setHeader).toHaveBeenCalledWith("Location", location);
+    }
+    expect(resolveSession).not.toHaveBeenCalled();
   });
 });

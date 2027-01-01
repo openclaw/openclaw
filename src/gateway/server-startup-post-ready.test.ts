@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import type { GatewaySchedulerClock } from "../infra/gateway-scheduler.js";
+import * as hostMemory from "../infra/host-memory.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
@@ -15,6 +16,7 @@ import { getFreePort } from "../test-utils/ports.js";
 import type { GatewayServer } from "./server-public.js";
 import * as retiredArtifacts from "./server-retained-plugin-cleanup.js";
 import * as fixture from "./server-startup-state.test-support.js";
+import * as installation from "./stale-install.js";
 
 const schedulerClock = vi.hoisted(() => ({
   current: undefined as GatewaySchedulerClock | undefined,
@@ -69,6 +71,7 @@ it.each(["settles", "closes", "repair-closes"] as const)(
     const startupModule = await import("./server-startup-finish.js");
     const finishStartup = startupModule.finishGatewayStartup;
     vi.spyOn(startupModule, "finishGatewayStartup").mockImplementation(async (params) => {
+      vi.spyOn(params.kernelRuntime.runtimeState.cronState.cron, "start").mockResolvedValue();
       const result = await finishStartup(params);
       realStartup = result.startupSettled;
       const owner = params.kernelRuntime;
@@ -82,6 +85,7 @@ it.each(["settles", "closes", "repair-closes"] as const)(
       return { ...result, startupSettled };
     });
     try {
+      vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
       const token = "gateway-post-ready-maintenance-token";
       await state.writeConfig({
         gateway: fixture.gatewayStartupTestConfig(port, token),
@@ -92,7 +96,6 @@ it.each(["settles", "closes", "repair-closes"] as const)(
       const { startGatewayServerCore } = await import("./server-start.js");
       server = await startGatewayServerCore(port, fixture.gatewayStartupTestOptions(token));
       await realStartup;
-      // Let both production grace periods elapse while published startup is pending.
       beforeReadyWake = clock.advanceBy(600);
       expect(startMaintenance).not.toHaveBeenCalled();
       expect(resumed).not.toHaveBeenCalled();
@@ -146,9 +149,7 @@ it.each(["settles", "closes", "repair-closes"] as const)(
         await repairWake;
         await closeOutcome;
         if (outcome === "settles") {
-          // Failed optional repair must not suppress the periodic maintenance owner.
           expect(startMaintenance).toHaveBeenCalledOnce();
-          // A separate producer must release custody before the Gateway can reclaim captures.
           const captureModule = resolveRuntimeWorkerUrl(
             pluginProcessRuntimeEntrypoints.captureDirectory,
           );
@@ -176,8 +177,6 @@ it.each(["settles", "closes", "repair-closes"] as const)(
             expect(producer.status, producer.stderr).toBe(0);
             return JSON.parse(producer.stdout) as { file: string };
           };
-          // Receipt/retainer/live-custody protection belongs to the cleanup owner's tests.
-          // Here prove scheduled cleanup discovers a later, separately produced orphan.
           await writePersistedInstalledPluginIndex(createInstalledPluginIndex({ plugins: [] }), {
             stateDir: state.stateDir,
           });
@@ -185,8 +184,11 @@ it.each(["settles", "closes", "repair-closes"] as const)(
           expect(cleanup).toHaveBeenCalledOnce();
           const orphan = await produceOrphan();
           expect(fs.readFileSync(orphan.file, "utf8")).toBe("synthetic orphan");
+          vi.spyOn(installation, "checkGatewayInstallationReplacement").mockResolvedValueOnce(true);
           await clock.advanceBy(60 * 60_000);
-          // Other due Gateway work can occupy the hourly wake; allow its idle retry.
+          await clock.advanceBy(30_000);
+          expect(fs.existsSync(orphan.file)).toBe(true);
+          await clock.advanceBy(60 * 60_000);
           await clock.advanceBy(30_000);
           expect(fs.existsSync(orphan.file)).toBe(false);
           expect(cleanup).toHaveBeenCalledTimes(2);

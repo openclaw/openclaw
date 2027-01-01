@@ -32,7 +32,6 @@ async function assertPrivateLayerPath(value: unknown, root: string): Promise<voi
   }
 }
 
-/** Proves hook discovery is confined to managed policy and this completion's private roots. */
 export async function assertCodexPrivateHookIsolation(
   client: Pick<CodexAppServerClient, "request">,
   workspace: { codexHome: string; cwd: string },
@@ -101,8 +100,6 @@ export async function assertCodexPrivateHookIsolation(
     return { activeManagedHooks: false };
   }
 
-  // hooks/list resolves process config, not a thread's overrides. The private
-  // process must already use these roots and hook settings before this read.
   const inventory = await client.request("hooks/list", { cwds: [cwd] }, { signal });
   if (
     !isJsonObject(inventory) ||

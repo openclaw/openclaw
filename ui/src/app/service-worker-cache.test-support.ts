@@ -11,14 +11,20 @@ const serviceWorkerPath = path.join(here, "../../public/sw.js");
 export type ServiceWorkerFetchRequest = Pick<
   Request,
   "url" | "method" | "mode" | "cache" | "headers"
->;
+> &
+  Partial<
+    Pick<Request, "credentials" | "destination" | "redirect" | "referrer" | "referrerPolicy">
+  >;
 type CacheRequest = string | ServiceWorkerFetchRequest;
+const importMap = JSON.stringify({
+  imports: { "./assets/_app.js": "./assets/app-AbCd1234.js" },
+});
 export const offlineBootFixture = {
   id: "fixture",
   routes: ["/chat", "/new", "/settings", "/settings/connection"],
   routePrefixes: ["/chat/", "/dashboard/", "/settings/agents/"],
-  html: '<!doctype html><html><head><script src="./assets/app-AbCd1234.js"></script></head><body>generic shell</body></html>',
-  csp: "default-src 'self'; base-uri 'none'",
+  html: `<!doctype html><html><head><script type="importmap">${importMap}</script><script src="./assets/app-AbCd1234.js"></script></head><body>generic shell</body></html>`,
+  csp: `default-src 'self'; base-uri 'none'; script-src 'self' 'sha256-${createHash("sha256").update(importMap).digest("base64")}'`,
   assets: [
     {
       path: "assets/app-AbCd1234.js",
@@ -50,6 +56,7 @@ type ServiceWorkerFetchEventStub = {
   data?: {
     type: string;
     active?: boolean;
+    signedIn?: boolean;
     offlinePrecache?: { saveData?: boolean; effectiveType?: string };
   };
   source?: { id: string; type: string; url: string };
@@ -99,6 +106,7 @@ export function createFetchServiceWorker(
   });
   const fetch = vi.fn<(request: CacheRequest, options?: RequestInit) => Promise<Response>>();
   const skipWaiting = vi.fn(async () => undefined);
+  const serviceWorker = Object.assign(new EventTarget(), { state: "installing" });
   const navigator = { onLine: options.online ?? true };
   const probeReply = vi.fn();
   const info = vi.fn();
@@ -132,15 +140,17 @@ export function createFetchServiceWorker(
     URL,
     Response,
     crypto: webcrypto,
+    TextEncoder,
     btoa,
     AbortController,
+    AbortSignal,
     setTimeout,
     clearTimeout,
     console: { info },
     Date,
     caches: {
       match: cacheMatch,
-      open: async () => ({ put: cachePut }),
+      open: async () => ({ put: cachePut, delete: async (url: string) => cache.delete(url) }),
       keys: async () => [...generations.keys()],
       delete: cacheDelete,
     },
@@ -151,6 +161,7 @@ export function createFetchServiceWorker(
       location: new URL("sw.js", scope),
       registration: { scope },
       navigator,
+      serviceWorker,
       skipWaiting,
       clients: {
         get: getClient,
@@ -181,6 +192,10 @@ export function createFetchServiceWorker(
     getClient,
     matchClients,
     skipWaiting,
+    setState(state: ServiceWorkerState) {
+      serviceWorker.state = state;
+      serviceWorker.dispatchEvent(new Event("statechange"));
+    },
     waitUntil,
     probeReply,
     foregroundActivity(active: boolean, windowIndex = 0) {
@@ -205,13 +220,30 @@ export function createFetchServiceWorker(
       });
       await Promise.all(pendingWrites);
     },
-    probe(offlinePrecache?: { saveData?: boolean; effectiveType?: string }) {
+    probe(
+      offlinePrecache?: { saveData?: boolean; effectiveType?: string },
+      signedIn = true,
+      sourceUrl?: string,
+    ) {
       const start = pendingWrites.length;
       listeners.get("message")?.({
-        data: { type: "sw-version-probe", offlinePrecache },
+        data: { type: "sw-version-probe", signedIn, offlinePrecache },
+        source: sourceUrl ? { ...windowClients[0], url: sourceUrl } : windowClients[0],
         ports: [{ postMessage: probeReply }],
         request: createLifecycleRequest(),
         clientId: "requesting-window",
+        respondWith: vi.fn(),
+        waitUntil,
+      });
+      return Promise.all(pendingWrites.slice(start));
+    },
+    retireEarlyOpen(windowIndex = 0) {
+      const start = pendingWrites.length;
+      listeners.get("message")?.({
+        data: { type: "openclaw-retire-early-open" },
+        source: windowClients[windowIndex],
+        request: createLifecycleRequest(),
+        clientId: "",
         respondWith: vi.fn(),
         waitUntil,
       });
@@ -238,7 +270,14 @@ export function createFetchServiceWorker(
             `${scope}__openclaw__/assistant-media?source=media://inbound/image`,
           method: requestOptions.method ?? "GET",
           mode: requestOptions.mode ?? "cors",
-          cache: requestOptions.cache ?? "default",
+          credentials: requestOptions.credentials,
+          destination: requestOptions.destination,
+          redirect: requestOptions.redirect,
+          referrer: requestOptions.referrer,
+          referrerPolicy: requestOptions.referrerPolicy,
+          get cache() {
+            return requestOptions.cache ?? "default";
+          },
           headers: requestOptions.headers ?? new Headers(),
         },
         clientId: requestOptions.clientId ?? "requesting-window",

@@ -165,7 +165,6 @@ describe("completion source-reply authority", () => {
         const { tool, sendMedia } = createFixture({
           agentSessionKey: "agent:main:workspace:group:SOURCE",
         });
-        // State files outside managed media/workspace roots must never become attachments.
         const outside = `${stateDir}/private.txt`;
         const directivePath = pathToFileURL(outside).href;
         await fs.writeFile(outside, "private fixture");
@@ -210,7 +209,7 @@ describe("completion source-reply authority", () => {
     const { tool } = createFixture();
     for (const args of [
       { message: "completion", final: true },
-      { message: "NO_REPLY", final: true },
+      { message: "All done", final: true },
       { message: "See the MEDIA: section for details." },
       { message: "Example:\n```text\nMEDIA:./AGENTS.md\n```" },
       {
@@ -229,7 +228,7 @@ describe("completion source-reply authority", () => {
     expect(send).toHaveBeenCalledTimes(5);
     expect(send).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ params: expect.objectContaining({ message: "NO_REPLY" }) }),
+      expect.objectContaining({ params: expect.objectContaining({ message: "All done" }) }),
     );
   });
 

@@ -174,10 +174,25 @@ class SettingsScreensTest {
     assertEquals("Not available", gatewayAccessLabel(isConnected = false, operatorAdminScopeAvailable = false))
     assertEquals("Limited", gatewayAccessLabel(isConnected = true, operatorAdminScopeAvailable = false))
     assertEquals("Full", gatewayAccessLabel(isConnected = true, operatorAdminScopeAvailable = true))
-    assertTrue(gatewayLimitedAccessUpgradeText().contains("full-access setup code"))
-    assertTrue(gatewayLimitedAccessUpgradeText().contains("wss://"))
-    assertTrue(gatewayLimitedAccessUpgradeText().contains("Tailscale Serve"))
-    assertTrue(gatewayLimitedAccessUpgradeText().contains("settings and upgrades"))
+    val deviceLimited = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = true)
+    assertTrue(deviceLimited.contains("full-access setup code"))
+    assertTrue(deviceLimited.contains("wss://"))
+    assertTrue(deviceLimited.contains("Tailscale Serve"))
+    assertTrue(deviceLimited.contains("settings and upgrades"))
+  }
+
+  @Test
+  fun gatewayLimitedAccessGuidanceFollowsTheRoleCeiling() {
+    val roleLimited = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = false)
+    assertTrue(roleLimited.contains("Ask a Gateway admin"))
+    assertTrue(roleLimited.contains("pairing again will not change it"))
+    assertFalse(roleLimited.contains("setup code"))
+
+    val unknown = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = null)
+    assertTrue(unknown.contains("full-access setup code"))
+    assertTrue(unknown.contains("ask a Gateway admin"))
+
+    assertFalse(gatewayLimitedAccessUpgradeText(roleAllowsAdmin = true).contains("Ask a Gateway admin"))
   }
 
   @Test
@@ -360,7 +375,7 @@ class SettingsScreensTest {
 
   @Test
   fun approvalCardShowsTheWholeMonospacedCommandBeforeStackedActions() {
-    val source = settingsScreensSource()
+    val source = settingsSource("ApprovalsSettingsScreen.kt")
     val cardStart = source.indexOf("private fun ExecApprovalCard(")
     val reviewCall = source.indexOf("ExecApprovalCommandReview(", cardStart)
     val actionsCall = source.indexOf("execApprovalActions(", reviewCall)
@@ -389,8 +404,8 @@ class SettingsScreensTest {
 
   @Test
   fun gatewayScreenOrdersPairingAheadOfManualSetup() {
-    val source = settingsScreensSource()
-    val screenStart = source.indexOf("private fun GatewaySettingsScreen(")
+    val source = settingsSource("GatewaySettingsScreen.kt")
+    val screenStart = source.indexOf("internal fun GatewaySettingsScreen(")
     // Pairing stays reachable without scrolling; management precedes technical details.
     val trailingScan = source.indexOf("trailingAction = {", screenStart)
     val scanHero = source.indexOf("nativeString(\"Scan QR to Pair\")", screenStart)
@@ -415,13 +430,13 @@ class SettingsScreensTest {
     assertTrue(descriptions.drop(1).all { it.startsWith("Accent color, #") })
   }
 
-  private fun settingsScreensSource(): String {
+  private fun settingsSource(fileName: String): String {
     val candidates =
       listOf(
-        Path.of("src/main/java/ai/openclaw/app/ui/SettingsScreens.kt"),
-        Path.of("apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt"),
+        Path.of("src/main/java/ai/openclaw/app/ui/$fileName"),
+        Path.of("apps/android/app/src/main/java/ai/openclaw/app/ui/$fileName"),
       )
-    val path = candidates.firstOrNull(Files::exists) ?: error("SettingsScreens.kt not found")
+    val path = candidates.firstOrNull(Files::exists) ?: error("$fileName not found")
     return Files.readString(path)
   }
 

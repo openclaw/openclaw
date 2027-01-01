@@ -1,5 +1,3 @@
-// Both echo caches must match attributedBody corruption against the clean outbound text.
-
 function isLeadingEchoTextCorruptionMarker(code: number): boolean {
   return (
     code === 0x0000 || code === 0xfeff || code === 0xfffd || code === 0xfffe || code === 0xffff

@@ -177,7 +177,7 @@ describe("lintMemoryWikiVault", () => {
       '# Links\n\n[Plan](../entities/plan.md "Project plan")\n' +
         "[Revision](../entities/plan(v2).md)\n" +
         "[Notes](<../entities/plan notes.md>)\n" +
-        "[Encoded](../entities/encoded%20notes.md)\n",
+        "[Encoded](../entities/encoded%20notes.md)\n\n<!-- [[missing-comment]] -->\n\\[[missing-escape]]\n",
     );
 
     const result = await lintMemoryWikiVault(config);
@@ -188,6 +188,73 @@ describe("lintMemoryWikiVault", () => {
       const related = raw.split(WIKI_RELATED_START_MARKER)[1]?.split(WIKI_RELATED_END_MARKER)[0];
       expect(related).toContain("Referenced By");
       expect(related).toContain("Links");
+    }
+  });
+
+  it("preserves literal percent escapes in native backlinks and reports", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/guide.md", { pageType: "entity", id: "entity.guide", title: "Guide" });
+    for (const [index, name] of ["plan%20notes.md", "plan notes.md", "a%2Fb.md"].entries()) {
+      await page(
+        `entities/${name}`,
+        { pageType: "entity", id: `entity.n${index}`, title: `Note ${index}` },
+        "[Guide](guide.md)\n",
+      );
+    }
+
+    const result = await lintMemoryWikiVault(config);
+    const guide = await read("entities/guide.md");
+    expect(guide).toContain("[Note 0](plan%2520notes.md)");
+    expect(guide).toContain("[Note 1](<plan notes.md>)");
+    expect(await read("reports/stale-pages.md")).toContain("[Note 2](../entities/a%252Fb.md)");
+    expect(result.issues.filter((issue) => issue.code === "broken-wikilink")).toEqual([]);
+  });
+
+  it("keeps percent-escaped links distinct from literal percent-escape filenames", async () => {
+    const { config, page, read } = await createLintVault({
+      config: { vault: { renderMode: "obsidian" } },
+    });
+    let seed = 0x6a7941b9;
+    const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
+    const topics = ["café", "旅程", "budget", "design"];
+    const kinds = ["notes", "résumé", "agenda", "review"];
+    const names = Array.from({ length: 8 }, (_, index) => {
+      const plain = `${index}-${topics[next() >>> 30]} ${kinds[next() >>> 30]}.md`;
+      return { plain, literal: encodeURIComponent(plain) };
+    });
+    const readers = [
+      { name: "plain", title: "Plain names" },
+      { name: "literal", title: "Literal escape names" },
+    ] as const;
+    for (const { name, title } of readers) {
+      const links = [];
+      for (const [index, pair] of names.entries()) {
+        const filename = pair[name];
+        await page(`entities/${filename}`, {
+          pageType: "entity",
+          id: `entity.${name}-${index}`,
+          title: `${title} ${index}`,
+        });
+        links.push(`[Notes](../entities/${encodeURIComponent(filename)})`);
+      }
+      await page(
+        `sources/${name}.md`,
+        { pageType: "source", id: `source.${name}`, title },
+        `# ${title}\n\n${links.join("\n")}\n`,
+      );
+    }
+
+    const result = await lintMemoryWikiVault(config);
+    expect.soft(result.issues.filter((issue) => issue.code === "broken-wikilink")).toEqual([]);
+    for (const pair of names) {
+      for (const { name, title } of readers) {
+        const filename = pair[name];
+        const raw = await read(`entities/${filename}`);
+        const related = raw.split(WIKI_RELATED_START_MARKER)[1]?.split(WIKI_RELATED_END_MARKER)[0];
+        expect(related?.trim(), `[Notes](../entities/${encodeURIComponent(filename)})`).toBe(
+          `### Referenced By\n\n- [[sources/${name}|${title}]]`,
+        );
+      }
     }
   });
 

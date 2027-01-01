@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { StatementSync } from "node:sqlite";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { describe, expect, it, vi } from "vitest";
 import { backupRestoreCommand } from "../commands/backup-restore.js";
 import { parseBackupManifest, type BackupManifest } from "../commands/backup-verify-manifest.js";
@@ -79,7 +79,6 @@ describe("whole-archive credential relocation", () => {
           // oxlint-disable-next-line typescript/unbound-method -- Forwarded with its native statement receiver.
           const originalRun = prototype.run;
           let interruptedAfterSourceCommit = false;
-          // Inject the write fault after admission without changing the accepted schema.
           const completion = vi.spyOn(prototype, "run").mockImplementation(
             new Proxy(originalRun, {
               apply(run, statement: StatementSync, args) {
@@ -162,6 +161,49 @@ describe("whole-archive credential relocation", () => {
           identity: { device_id: identity.deviceId, private_key_pem: identity.privateKeyPem },
         });
         expect(fs.readFileSync(localPath)).toEqual(original);
+      },
+    );
+  });
+
+  it("binds restored credentials when the restore target is reached through a symlink", async () => {
+    await withOpenClawTestState(
+      { layout: "split", scenario: "external-service", label: "credential-alias-restore" },
+      async (state) => {
+        const identity = createIdentity(state.env, 23);
+        const sharedPath = state.statePath("state", "openclaw.sqlite");
+        fs.mkdirSync(path.dirname(sharedPath), { recursive: true, mode: 0o700 });
+        {
+          using source = openNodeSqliteDatabase(sharedPath);
+          runSqliteImmediateTransactionSync(source, () => {
+            executeCanonicalStateSchema(source, { includeVersionLazyAdditiveTables: true });
+            writeCurrentStateSchemaMetadata(source, 23);
+            bindFreshClientCredentialStore(source, { path: sharedPath, env: state.env });
+          });
+        }
+        const archive = await createBackupArchive({
+          output: state.path("alias.tar.gz"),
+          includeWorkspace: false,
+        });
+        fs.mkdirSync(state.path("real"), { mode: 0o700 });
+        fs.symlinkSync(state.path("real"), state.path("alias"));
+        const target = path.join(state.path("alias"), "restored");
+        await backupRestoreCommand(createTestRuntime(), {
+          archive: archive.archivePath,
+          target,
+        });
+        const restoredStateDir = path.join(
+          target,
+          buildBackupArchivePath(archive.archiveRoot, state.stateDir),
+        );
+        expect(
+          runClientCredentialOperation(
+            { ...state.env, OPENCLAW_STATE_DIR: restoredStateDir },
+            { kind: "identity.read", identity_key: "primary" },
+          ),
+        ).toMatchObject({
+          kind: "identity",
+          identity: { device_id: identity.deviceId, private_key_pem: identity.privateKeyPem },
+        });
       },
     );
   });
@@ -396,8 +438,6 @@ describe("whole-archive credential relocation", () => {
             expect(original.prepare("SELECT device_id FROM device_identities").get()).toEqual({
               device_id: identity.deviceId,
             });
-            // Archive relocation exercises the real restore owner after an explicitly
-            // captured fixture migration, not the pending installed-driver hook.
             maintenance!.run(() => {
               const scope = getOpenClawDatabaseMaintenanceScope();
               if (!scope) {
@@ -460,7 +500,6 @@ describe("whole-archive credential relocation", () => {
             await tar.c({ file: archivePath, gzip: true, cwd: extracted }, [backup.archiveRoot]);
           }
           if (alias) {
-            // Restore must use captured identity even when neither source spelling exists.
             fs.unlinkSync(sharedPath);
             fs.unlinkSync(physicalSharedPath);
             expect(fs.existsSync(sharedPath)).toBe(false);

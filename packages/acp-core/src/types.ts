@@ -46,32 +46,21 @@ export type SessionAcpIdentitySource = "ensure" | "status" | "event";
 export type SessionAcpIdentityState = "pending" | "resolved";
 
 export type SessionAcpIdentity = {
-  /** Pending identities may expose provisional ids; resolved identities are safe for resume output. */
   state: SessionAcpIdentityState;
   acpxRecordId?: string;
   acpxSessionId?: string;
   agentSessionId?: string;
-  /** Runtime lifecycle point that last supplied the identity fields. */
   source: SessionAcpIdentitySource;
   lastUpdatedAt: number;
 };
 
 export type AcpSessionRuntimeOptions = {
-  /**
-   * ACP runtime mode set via session/set_mode (for example: "plan", "normal", "auto").
-   */
   runtimeMode?: string;
-  /** ACP runtime config option: model id. */
   model?: string;
-  /** ACP runtime config option: thinking/reasoning effort. */
   thinking?: string;
-  /** Working directory override for ACP session turns. */
   cwd?: string;
-  /** ACP runtime config option: permission profile id. */
   permissionProfile?: string;
-  /** ACP runtime config option: per-turn timeout in seconds. */
   timeoutSeconds?: number;
-  /** Backend-specific option bag mapped through session/set_config_option. */
   backendExtras?: Record<string, string>;
 };
 
@@ -79,7 +68,6 @@ export type SessionAcpMeta = {
   backend: string;
   agent: string;
   runtimeSessionName: string;
-  /** Canonical backend/agent ids used for resume hints and thread/status details. */
   identity?: SessionAcpIdentity;
   mode: "persistent" | "oneshot";
   runtimeOptions?: AcpSessionRuntimeOptions;

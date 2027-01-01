@@ -1,4 +1,3 @@
-import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
 import { parseJsonc } from "../jsonc/parse.js";
 import { parseJsonl } from "../jsonl/parse.js";
@@ -69,15 +68,20 @@ describe("resolveOcPath", () => {
     expect(resolve(ast, uri)).toMatchObject({ kind: "insertion-point", container });
   });
 
-  it("returns null when insertion target is not a container", () => {
-    const ast = parseJsonc('{ "k": 42 }');
-    expect(resolve(ast, "oc://config/k/+")).toBeNull();
+  it.each([
+    [parseJsonc('{ "k": 42 }'), "oc://config/k/+"],
+    [parseJsonl('{"event":"start"}\n'), "oc://log/+event"],
+    [parseJsonl('{"event":"start"}\n'), "oc://log/+0"],
+    [parseJsonl('{"event":"start"}\n'), "oc://log/L1/+"],
+    [parseMd("---\nname: x\n---\n"), "oc://X.md/[frontmatter]/name/absent"],
+    [parseMd("---\nname: x\n---\n"), "oc://X.md/[frontmatter]/name/+added"],
+  ])("returns null for an invalid target at %s %s", (ast, uri) => {
+    expect(resolve(ast, uri)).toBeNull();
   });
   it("preserves source line lookup for numeric map keys", () => {
     const ast = parseYaml("name: x\n1: one\n");
     const m = resolve(ast, "oc://workflow.yaml/1");
-    expectLeaf(m, "one");
-    expect(m?.line).toBe(2);
+    expect(m).toMatchObject({ kind: "leaf", leafType: "string", valueText: "one", line: 2 });
   });
 });
 
@@ -113,8 +117,47 @@ describe("setOcPath", () => {
   });
 
   it.each([
+    [parseJsonc('{"id":1}'), "oc://config/id", "9007199254740993"],
+    [parseJsonc('{"id":1}'), "oc://config/id", "-9007199254740993"],
+    [parseJsonc('{"id":1}'), "oc://config/id", "1000000000000000128"],
+    [parseJsonc('{"id":1}'), "oc://config/id", "9007199254740993.0"],
+    [parseJsonc('{"id":1}'), "oc://config/id", "1e-999"],
+    [parseJsonl(""), "oc://log/+", '{"id":9007199254740991.000000000000000000001}'],
+    [parseJsonl(""), "oc://log/+", '{"id":9.007199254740993e15}'],
+    [parseJsonl(""), "oc://log/+", '{"id":9007199254740992.000000000000000000001}'],
+    [parseJsonc('{"id":1}'), "oc://config/+event", '{"ids":[9007199254740993]}'],
+    [parseJsonl('{"id":1}\n'), "oc://log/L1/id", "9007199254740993"],
+    [parseJsonl('{"id":1}\n'), "oc://log/L1", '{"id":9007199254740993}'],
+    [parseJsonl(""), "oc://log/+", '{"id":9007199254740993}'],
+  ])("refuses a rounded integer at %s %s", (ast, uri, value) => {
+    expectEditError(ast, uri, value, "parse-error");
+  });
+
+  it("accepts integer digits that survive JSON serialization", () => {
+    const ast = parseJsonc('{"id":1}');
+    expect(edit(ast, "oc://config/id", "1000000000000000100").raw).toContain("1000000000000000100");
+  });
+
+  it("checks integer literals in JSON replacements without changing strings", () => {
+    const ast = parseJsonc('{"id":1}');
+    const options = { valueJson: true };
+    expect(() => edit(ast, "oc://config/id", "9007199254740993", options)).toThrow(
+      expect.objectContaining({ reason: "parse-error" }),
+    );
+    expect(JSON.parse(edit(ast, "oc://config/id", '"9007199254740993"', options).raw)).toEqual({
+      id: "9007199254740993",
+    });
+  });
+
+  it.each([
+    { value: "9007199254740992", expected: 9007199254740992 },
+    { value: "9.007199254740992e15", expected: 9007199254740992 },
+    { value: "0x20000000000000", expected: 9007199254740992 },
+    { value: "1e21", expected: 1e21 },
     { value: "0", expected: 0 },
     { value: "1e2", expected: 100 },
+    { value: "-0.0e-1", expected: 0 },
+    { value: "1.25", expected: 1.25 },
     { value: "0x10", expected: 16 },
     { value: "1.", expected: 1 },
     { value: " 2 ", expected: 2 },
@@ -131,6 +174,8 @@ describe("setOcPath", () => {
     [parseMd("---\nname: x\n---\n"), "oc://X.md/[frontmatter]/+9name", "y", "not-writable"],
     [parseMd("---\nname: x\n---\n"), "oc://X.md/[frontmatter]/+name.dot", "y", "not-writable"],
     [parseMd("---\nname: x\n---\n"), "oc://X.md/[frontmatter]/+café", "y", "not-writable"],
+    [parseMd("---\nname: x\n---\n"), "oc://X.md/[frontmatter]/name/absent", "y", "unresolved"],
+    [parseMd("---\nname: x\n---\n"), "oc://X.md/[frontmatter]/name/+added", "y", "not-writable"],
     [parseJsonc('{"plugins":{"github":"x"}}'), "oc://config/plugins/+github", '"y"', "unresolved"],
     [parseJsonc('{"items":[1,2]}'), "oc://config/items/+abc", "3", "type-mismatch"],
     [parseJsonl(""), "oc://log/+", "not json", "parse-error"],
@@ -214,20 +259,17 @@ describe("setOcPath", () => {
     expect(md).toEqual(before);
   });
 
-  it("appends a JSON line with `+`", () => {
-    const ast = parseJsonl('{"event":"start"}\n');
-    const { raw } = edit(ast, "oc://log/+", '{"event":"step","n":1}');
-    const lines = raw.split("\n").filter((l) => l.length > 0);
-    expect(lines).toHaveLength(2);
-    const appended = expectDefined(lines[1], "appended JSONL line");
-    expect(JSON.parse(appended)).toEqual({ event: "step", n: 1 });
-  });
-
   it.each([
     [parseMd("---\nn: x\n---\n"), "oc://X.md/[frontmatter]/n", "new", "---\nn: new\n---\n"],
     [parseJsonc('{"k":1}'), "oc://config/k", "99", '{"k":99}'],
     [parseJsonl('{"a":1}\n'), "oc://log/L1/a", "99", '{"a":99}\n'],
     [parseJsonl('{"a":1}\n'), "oc://log/L1", '{"event":"replaced"}', '{"event":"replaced"}\n'],
+    [
+      parseJsonl('{"event":"start"}\n'),
+      "oc://log/+",
+      '{"event":"step","n":1}',
+      '{"event":"start"}\n{"event":"step","n":1}\n',
+    ],
   ])("writes expected bytes without mutating %s at %s", (ast, uri, value, expected) => {
     const before = JSON.stringify(ast);
     expect(edit(ast, uri, value).raw).toBe(expected);

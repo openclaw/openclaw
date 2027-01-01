@@ -41,14 +41,6 @@ async function expectOpenClawRuntime(client: SkillLibraryWireClient, key: string
   });
 }
 
-function waitForAgent(client: SkillLibraryWireClient, runId: string) {
-  return client.request(
-    "agent.wait",
-    { runId, timeoutMs: PROOF_TIMEOUT_MS },
-    PROOF_TIMEOUT_MS + 5_000,
-  );
-}
-
 async function expectHistory(
   client: SkillLibraryWireClient,
   key: string,
@@ -84,7 +76,6 @@ async function runProfileWireProof<P extends WireProvider>(
   const clients: SkillLibraryWireClient[] = [];
   await runQaGatewayFixture(
     async () => {
-      // Keep fixture-owned selectors and OS launch inputs, never inherited operator credentials.
       const childEnvKeys = new Set([
         ...Object.keys(instance.state.envVars),
         "PATH",
@@ -128,7 +119,6 @@ async function runProfileWireProof<P extends WireProvider>(
         controlUiEnabled: false,
         enabledPluginIds: ["openai"],
       });
-      // buildQaGatewayConfig creates the selected model entry; retain its transport params.
       config.agents!.defaults!.models![MODEL_REF]!.agentRuntime = { id: "openclaw" };
       config.gateway = authConfig.gateway;
       config.tools = { ...config.tools, codeMode: false, exec: { mode: "full" } };
@@ -182,7 +172,6 @@ async function runProfileWireProof<P extends WireProvider>(
             worktree: false,
             cwd: instance.state.workspaceDir,
           });
-          // Both authenticated writers can reach this session independently of binding.
           for (const client of [alice, bob]) {
             await expectOpenClawRuntime(client, key);
             expect(await history(client, key)).toEqual([]);
@@ -213,12 +202,14 @@ async function expectMismatch(operation: Promise<unknown>) {
 
 describe("profile binding through an authenticated child Gateway", () => {
   it(
-    "fences rejected tool effects before and after a real profile merge on the original socket",
+    "fences rejected tool effects before a profile merge and after reconnecting as the survivor",
     { timeout: 240_000 },
     async () => {
       await runProfileWireProof(
         () => startQaMockOpenAiServer({ modelRefs: [MODEL_REF] }),
-        async ({ instance, provider, admin, alice, aliceId, bobId, createSession }) => {
+        async (fixture) => {
+          const { instance, provider, admin, aliceId, bobId, createSession } = fixture;
+          let { alice } = fixture;
           const key = await createSession("effects");
           const journal = async (): Promise<MockOpenAiRequestSnapshot[]> => {
             const response = await fetch(`${provider.baseUrl}/debug/requests?after=0`, {
@@ -279,7 +270,9 @@ describe("profile binding through an authenticated child Gateway", () => {
                 expectedProfileId,
               }),
             ).resolves.toMatchObject({ runId: marker, status: "started" });
-            await expect(waitForAgent(alice, marker)).resolves.toMatchObject({ status: "ok" });
+            await expect(alice.waitForRun(marker, PROOF_TIMEOUT_MS)).resolves.toMatchObject({
+              status: "ok",
+            });
             await vi.waitFor(
               async () => {
                 const replies = (await history(alice, key)).filter(
@@ -307,16 +300,18 @@ describe("profile binding through an authenticated child Gateway", () => {
           await allowedTurn("PROFILE-BOUND-ALLOWED", aliceId);
           await allowedTurn("PROFILE-OMITTED-ALLOWED");
           await unchangedWrongAccount();
+          const closed = alice.waitForCloseCode();
           await admin.request("users.linkEmail", {
             email: SKILL_LIBRARY_ALICE,
             targetProfileId: bobId,
           });
+          await expect(closed).resolves.toBe(4001);
+          alice = await fixture.reconnectAlice();
           await expect(alice.request<Self>("users.self", {})).resolves.toMatchObject({
             profile: { id: bobId },
           });
           const unchangedOldSelection = await rejectTurn("PROFILE-STALE-SELECTION", aliceId);
           await allowedTurn("PROFILE-MERGED-ALLOWED", bobId);
-          // Check again after later successful work so deferred execution cannot pass unnoticed.
           await unchangedWrongAccount();
           await unchangedOldSelection();
         },
@@ -349,12 +344,14 @@ describe("profile binding through an authenticated child Gateway", () => {
           await expectOpenClawRuntime(alice, key);
           const committed = await history(alice, key);
           await alice.close();
+          await expect(alice.waitForRun(runId, REQUEST_TIMEOUT_MS)).rejects.toThrow(
+            "Gateway socket is not open",
+          );
 
           const reconnected = await reconnectAlice();
           await expect(reconnected.request<Self>("users.self", {})).resolves.toMatchObject({
             profile: { id: aliceId },
           });
-          // request() generates a fresh wire ID; method, params and idempotency key stay identical.
           await expect(
             reconnected.request("agent", params, REQUEST_TIMEOUT_MS, binding),
           ).resolves.toMatchObject({ status: "in_flight", runId, sessionKey: key });
@@ -366,7 +363,7 @@ describe("profile binding through an authenticated child Gateway", () => {
           expect(provider.requests).toHaveLength(1);
           expect(await history(reconnected, key)).toEqual(committed);
           provider.release();
-          await expect(waitForAgent(reconnected, runId)).resolves.toMatchObject({
+          await expect(reconnected.waitForRun(runId, PROOF_TIMEOUT_MS)).resolves.toMatchObject({
             status: "ok",
             runId,
           });

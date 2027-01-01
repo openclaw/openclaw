@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Settings and Lobsterdex share this copy; neither is needed for startup.
 const enPreferences = {
   quickSettings: {
     language: "Language",
@@ -11,18 +10,22 @@ const enPreferences = {
       thinking: "Effort",
       fastMode: "Speed",
       default: "Default",
-      modelPolicy: "Model policy",
       thinkingLevels: {
         off: "Off",
+        minimal: "Minimal",
         low: "Low",
         medium: "Medium",
         high: "High",
+        xhigh: "Extra high",
+        adaptive: "Adaptive",
+        max: "Max",
+        ultra: "Ultra",
+        persistent: "Persistent",
       },
       fastModes: {
         auto: "Auto",
         fast: "Fast",
         standard: "Standard",
-        on: "On",
         off: "Off",
       },
     },
@@ -33,6 +36,7 @@ const enPreferences = {
     appearance: {
       lobsterVisits: en.quickSettings.appearance.lobsterVisits,
       lobsterVisitsOn: "Drops by occasionally",
+      lobsterVisitsMobile: "Visits are unavailable in mobile browsers.",
       lobsterVisitsThemeHidden:
         "The lobster stays home while the {theme} theme is active. Other visitors still drop by.",
       lobsterVisitsOff: "Never visits",
@@ -41,11 +45,8 @@ const enPreferences = {
       lobsterSoundsOff: "Silent",
       lobsterdex: "Lobsterdex",
       lobsterdexSeen: "{seen}/{total} visited",
-      lobsterdexFirstVisited: "{name} · first visited {date}",
       lobsterdexCardFirstVisited: "First visited {date}",
       lobsterdexCardShinySeen: "✦ Shiny spotted {date}",
-      lobsterdexCardCopyLink: "Copy link",
-      lobsterdexOpen: "Open Lobsterdex",
       lobsterdexThemeHidden:
         "This theme hides Lobsterdex. Your collection and preferences are preserved.",
     },
@@ -55,7 +56,7 @@ const enPreferences = {
       agentsTitle: "Agents",
       forwardingTitle: "Approval forwarding",
       policiesTitle: "Policies",
-      gatewayAuth: "Gateway auth",
+      gatewayAuth: "Gateway authentication",
       gatewayAuthValue: {
         none: "None",
         token: "Token",
@@ -71,14 +72,14 @@ const enPreferences = {
         lan: "LAN",
         tailnet: "Tailnet",
         auto: "Automatic",
-        custom: "Custom host",
+        custom: "Custom address",
         serve: "Tailscale Serve",
         funnel: "Tailscale Funnel",
         via: "Remote",
-        reportedLoopback: "This device only",
+        reportedLoopback: "This computer only",
         reportedAllInterfaces: "All interfaces",
         reportedTailnet: "Tailnet",
-        reportedHost: "Custom host",
+        reportedHost: "Custom address",
         reportedServe: "Tailnet",
         reportedFunnel: "Public internet",
       },
@@ -90,8 +91,7 @@ const enPreferences = {
         reportedServe: "Through Tailscale Serve.",
         reportedFunnel: "Through Tailscale Funnel.",
       },
-      devicesDescription: "Paired devices, nodes, and pairing.",
-      execPolicy: "Exec policy",
+      execPolicy: "Gateway command defaults",
       execPolicyValue: {
         deny: "Deny",
         allowlist: "Allowlist",
@@ -101,11 +101,11 @@ const enPreferences = {
         unknown: "Unknown",
       },
       execPolicyDescription: {
-        deny: "Agents can't run commands.",
+        deny: "Commands are blocked by default.",
         allowlist: "Agents run allowlisted commands only.",
-        ask: "Agents ask before commands the allowlist doesn't cover.",
-        auto: "A reviewer checks commands the allowlist doesn't cover, then asks.",
-        full: "Agents run commands without asking.",
+        ask: "Agents ask before commands the allowlist doesn’t cover.",
+        auto: "A reviewer may allow or deny commands outside the allowlist, or ask for your approval.",
+        full: "No routine approval prompts. Additional security checks can still require approval.",
       },
       browserEnabled: "Browser tools",
       toolProfile: "Available tools",
@@ -118,10 +118,9 @@ const enPreferences = {
         full: "Core tools and optional plugin tools.",
         custom: "A custom profile set in the config file.",
       },
-      approvalsDescription: "Past decisions and standing grants.",
     },
     system: {
-      gatewayHost: "Gateway Host",
+      gatewayHost: "This computer",
       up: "Up {duration}",
       cpu: "CPU",
       memory: "Memory",

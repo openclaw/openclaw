@@ -3,6 +3,7 @@ import { createMemo, createStore, onSettled } from "solid-js";
 import { registerBoardDocumentEnglish } from "../../i18n/locales/en-board-document.ts";
 import { BOARD_GRID_COLUMNS } from "../../lib/board/grid-constants.ts";
 import {
+  BOARD_DOCUMENT_AUTO_MAX_ROWS,
   BOARD_GRID_GAP,
   BOARD_GRID_ROW_HEIGHT,
   boardChromeRowPx,
@@ -13,6 +14,7 @@ import {
   resize,
   type BoardGridItem,
 } from "../../lib/board/grid.ts";
+import { isPluginPage } from "../../lib/board/plugin-page.ts";
 import type { BoardOp, BoardSnapshot, BoardWidget } from "../../lib/board/types.ts";
 import type { BoardViewCallbacks, BoardWidgetFrameUrl } from "../../lib/board/view-types.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -39,8 +41,16 @@ type BoardPointerGesture = {
   items: BoardGridItem[];
 };
 
-export function orderedWidgets(snapshot: BoardSnapshot, tabId: string): BoardWidget[] {
-  return snapshot.widgets
+type BoardReportPlacement = Pick<BoardWidget, "tabId" | "position">;
+type BoardCommandGeometry = Partial<
+  Pick<BoardWidget, "position" | "sizeW" | "sizeH" | "heightMode">
+>;
+type BoardCommandPreview =
+  | { geometry: ReadonlyMap<string, BoardCommandGeometry> }
+  | { report: BoardReportPlacement & Pick<BoardWidget, "name"> };
+
+export function orderedWidgets(widgets: BoardWidget[], tabId: string): BoardWidget[] {
+  return widgets
     .filter((widget) => widget.tabId === tabId)
     .toSorted(
       (left, right) => left.position - right.position || left.name.localeCompare(right.name),
@@ -72,7 +82,6 @@ export function createBoardViewState(
   host: BoardViewElement,
   cells: () => SolidBridgeElement<BoardWidgetCellProps, BoardWidgetCellMethods>[],
 ) {
-  // Pointer identity and mutation admission must be visible within the same event turn.
   let gesture: BoardPointerGesture | null = null;
   let gestureListeners: (() => void)[] = [];
   let grid: HTMLElement | undefined;
@@ -98,10 +107,34 @@ export function createBoardViewState(
     contentHeights: initialHeights,
   };
   type Presentation = Omit<typeof initial, "mutationFailure"> & {
+    commandGeometry?: ReadonlyMap<string, BoardCommandGeometry>;
+    reportPlacements?: ReadonlyMap<string, BoardReportPlacement>;
+    drop?: { items: BoardGridItem[]; resized?: string };
     mutationFailure: { result: Promise<void> } | undefined;
   };
   const [presentation, update] = createStore<Presentation>(sync, initial);
+  const commandLayout = createMemo(() => {
+    const { commandGeometry, reportPlacements } = presentation;
+    if (!commandGeometry && !reportPlacements) {
+      return undefined;
+    }
+    const edits = new Map<string, BoardWidget>();
+    for (const widget of props.snapshot?.widgets ?? []) {
+      const placement = reportPlacements?.get(widget.name);
+      const geometry = commandGeometry?.get(widget.name);
+      if (placement || geometry) {
+        edits.set(widget.name, { ...widget, ...placement, ...geometry });
+      }
+    }
+    return edits;
+  });
+  const layoutWidgets = createMemo(() => {
+    const widgets = props.snapshot?.widgets ?? [];
+    const edits = commandLayout();
+    return edits ? widgets.map((widget) => edits.get(widget.name) ?? widget) : widgets;
+  });
   const contentHeights = { get: (name: string) => presentation.contentHeights[name]?.height };
+  const fitAutoContent = () => props.fitAutoContent || boardChromeRowPx() > 0;
   onSettled(() => stopGesture);
 
   function sync(local: Presentation): void {
@@ -112,6 +145,17 @@ export function createBoardViewState(
       before?.session.agentId !== props.session.agentId ||
       before?.session.sessionKey !== props.session.sessionKey ||
       before?.snapshot?.sessionKey !== props.snapshot?.sessionKey;
+    if (
+      ownerChanged ||
+      snapshotChanged ||
+      before?.active !== props.active ||
+      before?.pageWidgetName !== props.pageWidgetName
+    ) {
+      local.reportPlacements = undefined;
+      local.commandGeometry = undefined;
+    } else if (before?.activeTabId !== props.activeTabId) {
+      local.commandGeometry = undefined;
+    }
     if (ownerChanged) {
       local.initialLoading = true;
       host.scrollTop = 0;
@@ -120,7 +164,6 @@ export function createBoardViewState(
       mutationRequestId += 1;
       mutationPending = local.mutationPending = false;
     }
-    // Recovery reads can publish unchanged state after a failed mutation.
     if (ownerChanged || before?.snapshot?.revision !== props.snapshot?.revision) {
       local.mutationFailure = undefined;
     }
@@ -147,8 +190,9 @@ export function createBoardViewState(
       local.focusName = "";
     }
     if (
-      gesture &&
-      (snapshotChanged ||
+      (gesture || local.drop) &&
+      (ownerChanged ||
+        snapshotChanged ||
         before?.activeTabId !== props.activeTabId ||
         before?.pageWidgetName !== props.pageWidgetName ||
         !props.active)
@@ -162,7 +206,6 @@ export function createBoardViewState(
     await Promise.all(cells().map((cell) => cell.teardown()));
   }
 
-  // Readiness is sampled after a cell commit; this callback owns no subscription.
   const reconcileInitialPresentation = (): void => {
     if (
       presentation.initialLoading &&
@@ -181,7 +224,11 @@ export function createBoardViewState(
     });
   }
 
-  async function applyOps(ops: BoardOp[], announcement: string): Promise<void> {
+  async function applyOps(
+    ops: BoardOp[],
+    announcement: string,
+    preview?: BoardCommandPreview,
+  ): Promise<void> {
     const callbacks = props.callbacks;
     if (!callbacks) {
       return;
@@ -191,16 +238,28 @@ export function createBoardViewState(
     }
     const sessionKey = props.snapshot?.sessionKey;
     const requestId = ++mutationRequestId;
+    const priorPlacements = presentation.reportPlacements;
+    const placements =
+      preview && "report" in preview
+        ? new Map(priorPlacements).set(preview.report.name, {
+            tabId: preview.report.tabId,
+            position: preview.report.position,
+          })
+        : undefined;
     mutationPending = true;
-    // Child cells have independent bridge roots. Keep busy publication outside
-    // an action so a held mutation cannot hold their disabled-control updates.
     update((local) => {
       local.mutationFailure = undefined;
       local.mutationPending = true;
+      local.commandGeometry = preview && "geometry" in preview ? preview.geometry : undefined;
+      if (placements) {
+        local.reportPlacements = placements;
+      }
     });
     const completion = (async () => {
+      let accepted = false;
       try {
         await callbacks.applyOps(ops);
+        accepted = true;
         if (requestId === mutationRequestId && sessionKey === props.snapshot?.sessionKey) {
           announce(announcement);
         }
@@ -209,12 +268,15 @@ export function createBoardViewState(
           mutationPending = false;
           update((local) => {
             local.mutationPending = false;
+            local.commandGeometry = undefined;
+            if (!accepted && placements && local.reportPlacements === placements) {
+              local.reportPlacements = priorPlacements;
+            }
+            local.drop = undefined;
           });
         }
       }
     })();
-    // Observe only the settled rejection; pending reads would hold the shared
-    // grid presentation and its cell lifecycle updates.
     void completion.catch(() => {
       if (requestId === mutationRequestId && sessionKey === props.snapshot?.sessionKey) {
         update((local) => {
@@ -227,13 +289,18 @@ export function createBoardViewState(
   }
 
   function nextPosition(tabId: string): number {
-    const positions = props.snapshot?.widgets
+    const positions = layoutWidgets()
       .filter((widget) => widget.tabId === tabId)
-      .map((widget) => widget.position) ?? [0];
+      .map((widget) => widget.position);
     return Math.max(-1, ...positions) + 1;
   }
 
-  function moveWidget(widget: BoardWidget, position: number, tabId?: string): Promise<void> {
+  function moveWidget(
+    widget: BoardWidget,
+    position: number,
+    tabId?: string,
+    preview?: BoardCommandPreview,
+  ): Promise<void> {
     return applyOps(
       [
         {
@@ -244,6 +311,22 @@ export function createBoardViewState(
         },
       ],
       t("board.announcement.moved", { title: widget.title || widget.name }),
+      preview,
+    );
+  }
+
+  function resizeWidget(
+    widget: BoardWidget,
+    sizeW: number,
+    sizeH: number,
+    heightMode: "fixed" | "auto",
+    fromMenu: boolean,
+  ): Promise<void> {
+    const size = { sizeW, sizeH, heightMode };
+    return applyOps(
+      [{ kind: "widget_resize", name: widget.name, ...size }],
+      t("board.announcement.resized", { title: widget.title || widget.name }),
+      fromMenu ? { geometry: new Map([[widget.name, size]]) } : undefined,
     );
   }
 
@@ -266,15 +349,33 @@ export function createBoardViewState(
     },
     movePointerDown: (widget, event) => beginGesture("move", widget, event),
     resizePointerDown: (widget, event) => beginGesture("resize", widget, event),
-    moveToTab: (widget, tabId) => moveWidget(widget, nextPosition(tabId), tabId),
-    resizeTo: async (widget, w, h) =>
-      applyOps(
-        [{ kind: "widget_resize", name: widget.name, sizeW: w, sizeH: h, heightMode: "fixed" }],
-        t("board.announcement.resized", { title: widget.title || widget.name }),
+    moveToTab: (widget, tabId) => {
+      const snapshot = props.snapshot;
+      const position = nextPosition(tabId);
+      const preview: BoardCommandPreview | undefined =
+        widget.contentKind === "plugin" &&
+        widget.pluginKind === "session:report" &&
+        widget.instanceId &&
+        !widget.frameUrl &&
+        !widget.viewTicket &&
+        !widget.viewGeneration &&
+        !widget.sandboxUrl &&
+        tabId !== activeTab()?.tabId &&
+        snapshot?.widgets.includes(widget) &&
+        snapshot.tabs.some((tab) => tab.tabId === tabId)
+          ? { report: { name: widget.name, tabId, position } }
+          : undefined;
+      return moveWidget(widget, position, tabId, preview);
+    },
+    resizeTo: (widget, w, h, source) =>
+      resizeWidget(
+        widget,
+        w,
+        h,
+        source === "preset" && isPluginPage([{ ...widget, sizeW: w }]) ? "auto" : "fixed",
+        source === "preset",
       ),
     setHeightMode: async (widget, mode) => {
-      // Pinning keeps the currently rendered auto height, not the stale stored
-      // sizeH, so "fixed" freezes exactly what the user sees.
       const sizeH =
         mode === "fixed"
           ? effectiveBoardWidgetRows(
@@ -283,26 +384,13 @@ export function createBoardViewState(
               widget.name === props.pageWidgetName ? 0 : boardChromeRowPx(),
             )
           : widget.sizeH;
-      await applyOps(
-        [
-          {
-            kind: "widget_resize",
-            name: widget.name,
-            sizeW: widget.sizeW,
-            sizeH,
-            heightMode: mode,
-          },
-        ],
-        t("board.announcement.resized", { title: widget.title || widget.name }),
-      );
+      await resizeWidget(widget, widget.sizeW, sizeH, mode, true);
     },
     reportContentHeight: (name, height) => {
       const widget = props.snapshot?.widgets.find((candidate) => candidate.name === name);
       if (!widget || widget.contentKind !== "html") {
         return;
       }
-      // Any pixel change matters: the cell renders the exact reported height,
-      // not just the quantized row span.
       update((local) => {
         if (local.contentHeights[name]?.height !== height) {
           local.contentHeights[name] = { height, revision: widget.revision };
@@ -315,23 +403,26 @@ export function createBoardViewState(
         t("board.announcement.removed", { title: widget.title || widget.name }),
       ),
     nudge: async (widget, direction) => {
-      const snapshot = props.snapshot;
-      if (!snapshot) {
+      const widgets = orderedWidgets(layoutWidgets(), activeTab()?.tabId ?? widget.tabId);
+      const current = widgets.find((entry) => entry.name === widget.name);
+      if (!current) {
         return;
       }
-      const items = boardWidgetGridItems(orderedWidgets(snapshot, widget.tabId), contentHeights);
-      const moved = nudge(items, widget.name, direction).find((item) => item.name === widget.name);
-      if (!moved || moved.order === widget.position) {
+      const items = nudge(boardWidgetGridItems(widgets, contentHeights), widget.name, direction);
+      const moved = items.find((item) => item.name === widget.name);
+      const neighbor = moved && widgets[moved.order];
+      if (!moved || !neighbor || neighbor.name === widget.name) {
         return;
       }
-      await moveWidget(widget, moved.order);
+      await moveWidget(widget, moved.order, undefined, {
+        geometry: new Map([
+          [widget.name, { position: neighbor.position }],
+          [neighbor.name, { position: current.position }],
+        ]),
+      });
     },
     focus: (widget, direction) => {
-      const snapshot = props.snapshot;
-      if (!snapshot) {
-        return;
-      }
-      const widgets = orderedWidgets(snapshot, widget.tabId);
+      const widgets = orderedWidgets(layoutWidgets(), activeTab()?.tabId ?? widget.tabId);
       const index = widgets.findIndex((entry) => entry.name === widget.name);
       if (index < 0) {
         return;
@@ -399,10 +490,13 @@ export function createBoardViewState(
       if (event.currentTarget instanceof HTMLElement) {
         event.currentTarget.setPointerCapture?.(event.pointerId);
       }
-    } catch {
-      // Synthetic pointers and detached test targets cannot be captured.
-    }
-    const items = boardWidgetGridItems(orderedWidgets(snapshot, tab.tabId), contentHeights);
+    } catch {}
+    const items = boardWidgetGridItems(
+      orderedWidgets(layoutWidgets(), tab.tabId),
+      contentHeights,
+      fitAutoContent(),
+      props.pageWidgetName,
+    );
     gesture = {
       mode,
       name: widget.name,
@@ -433,6 +527,7 @@ export function createBoardViewState(
     active: BoardPointerGesture,
     items: readonly BoardGridItem[],
   ) {
+    const maxItemHeight = fitAutoContent() ? BOARD_DOCUMENT_AUTO_MAX_ROWS : undefined;
     const pointer =
       active.mode === "move" ? document.elementFromPoint(event.clientX, event.clientY) : null;
     const tabTarget = pointer?.closest<HTMLElement>("[data-board-tab-id]");
@@ -464,23 +559,28 @@ export function createBoardViewState(
             Math.round(
               (event.clientY - active.originClientY) / (BOARD_GRID_ROW_HEIGHT + BOARD_GRID_GAP),
             ),
+          maxItemHeight,
         ),
       };
     }
     if (!bounds) {
       return undefined;
     }
-    // Reorder against the current preview so a moved card cannot undo its drop.
     const targetName = pointer?.closest<HTMLElementTagNameMap["openclaw-board-widget-cell"]>(
       "openclaw-board-widget-cell",
     )?.widget?.name;
     return {
       hoverTabId: "",
-      items: previewDrag(items, active.name, {
-        name: targetName,
-        x: Math.floor((event.clientX - bounds.left) / (columnWidth + BOARD_GRID_GAP)),
-        y: Math.floor((event.clientY - bounds.top) / (BOARD_GRID_ROW_HEIGHT + BOARD_GRID_GAP)),
-      }),
+      items: previewDrag(
+        items,
+        active.name,
+        {
+          name: targetName,
+          x: Math.floor((event.clientX - bounds.left) / (columnWidth + BOARD_GRID_GAP)),
+          y: Math.floor((event.clientY - bounds.top) / (BOARD_GRID_ROW_HEIGHT + BOARD_GRID_GAP)),
+        },
+        maxItemHeight,
+      ),
     };
   }
 
@@ -506,22 +606,27 @@ export function createBoardViewState(
     update((local) => {
       const result = pointerPreview(event, active, local.previewItems);
       clearGesture(local);
-      const widget = props.snapshot?.widgets.find((entry) => entry.name === active.name);
-      if (!widget || !result) {
+      const widget = layoutWidgets().find((entry) => entry.name === active.name);
+      if (!widget || !result || !props.callbacks) {
         return;
       }
       if (active.mode === "move") {
+        const originalOrder = active.items.findIndex((item) => item.name === active.name);
         const position = result.hoverTabId
           ? nextPosition(result.hoverTabId)
-          : (result.items.find((item) => item.name === active.name)?.order ?? widget.position);
-        if (!result.hoverTabId && position === widget.position) {
+          : (result.items.find((item) => item.name === active.name)?.order ?? originalOrder);
+        if (!result.hoverTabId && position === originalOrder) {
           return;
+        }
+        if (!result.hoverTabId) {
+          local.drop = { items: result.items };
         }
         void moveWidget(widget, position, result.hoverTabId || undefined).catch(() => undefined);
         return;
       }
       const resized = result.items.find((item) => item.name === active.name);
       if (resized && (resized.w !== active.originW || resized.h !== active.originH)) {
+        local.drop = { items: result.items, resized: widget.name };
         void cellCallbacks.resizeTo(widget, resized.w, resized.h).catch(() => undefined);
       }
     });
@@ -541,6 +646,7 @@ export function createBoardViewState(
 
   function clearGesture(local: Presentation): void {
     stopGesture();
+    local.drop = undefined;
     local.gesture = { name: "", mode: "" };
     local.hoverTabId = "";
   }
@@ -552,11 +658,14 @@ export function createBoardViewState(
   };
   return {
     presentation,
+    layoutWidgets,
+    commandLayout,
     mutationFailure: createMemo(
       () => presentation.mutationFailure?.result.then(() => null) ?? null,
     ),
     visitedTabs,
     contentHeights,
+    fitAutoContent,
     cellCallbacks,
     tabs,
     activeTab,

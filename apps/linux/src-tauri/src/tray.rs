@@ -123,10 +123,19 @@ impl TrayHandles {
                 && current.is_some()
                 && snapshot.runtime_path != current;
             let item = self.runtime_action.clone();
+            let app = self._tray.app_handle().clone();
             let _ = self._tray.app_handle().run_on_main_thread(move || {
-                let _ = item.set_enabled(enabled);
+                if item.is_enabled().ok() != Some(enabled) {
+                    let _ = item.set_enabled(enabled);
+                    crate::gateway_windows::publish_profile_catalog(&app, "", None, None);
+                }
             });
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    pub(crate) fn runtime_action_enabled(&self) -> bool {
+        self.runtime_action.is_enabled().unwrap_or(false)
     }
 
     pub fn update_pending_count(&self, count: usize) {
@@ -230,7 +239,7 @@ pub fn build(
         .item(&crate::gateway_windows::menu(app.handle())?)
         .separator()
         .text(QUICKCHAT_ID, "Quick Chat")
-        .text(OPEN_ID, "Open Dashboard")
+        .text(OPEN_ID, "Open OpenClaw")
         .text(CONNECTION_SETTINGS_ID, "Connection Settings")
         .text(CHROME_EXTENSION_ID, "Set Up Chrome Extension…")
         .text(CHECK_UPDATES_ID, "Check for Updates")
@@ -360,25 +369,11 @@ pub fn open_dashboard(app: &AppHandle) {
             if state.is_quitting() {
                 return;
             }
-            let presented = state
-                .return_from_connection_settings(&current_app)
-                .and_then(|returned| {
-                    if returned {
-                        Ok(true)
-                    } else {
-                        state.present_remote_dashboard(&current_app)
-                    }
-                });
+            let presented = state.present_dashboard(&current_app, None);
             show_window(&current_app);
-            match presented {
-                Ok(true) => {}
-                Ok(false) => current_app
-                    .state::<GatewayOperationQueue>()
-                    .submit_connect(),
-                Err(error) => {
-                    eprintln!("{error}");
-                    crate::notify::notify(&current_app, "OpenClaw", &error);
-                }
+            if let Err(error) = presented {
+                eprintln!("{error}");
+                crate::notify::notify(&current_app, "OpenClaw", &error);
             }
         }) {
             eprintln!("Could not open the dashboard: {error}");
@@ -475,7 +470,7 @@ pub(crate) fn show_runtime_error(app: &AppHandle, error: &str) {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-fn confirm_runtime_action(app: &AppHandle) {
+pub(crate) fn confirm_runtime_action(app: &AppHandle) {
     use tauri_plugin_dialog::MessageDialogButtons;
     let current_app = app.clone();
     std::thread::spawn(move || {

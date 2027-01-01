@@ -1,4 +1,3 @@
-// Assertions for npm onboard channel-agent E2E scenarios.
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -183,8 +182,6 @@ function assertChannelConfig() {
       `${channel} channel config assertion requires ${channel === "slack" ? "bot and app tokens" : "one bot token"}`,
     );
   }
-  // `channels add` stores new credentials in the protected secret store and
-  // persists only a store SecretRef (#169732).
   for (const [index, field] of tokenFields.entries()) {
     const ref = entry[field];
     if (

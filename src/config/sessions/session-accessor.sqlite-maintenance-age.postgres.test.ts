@@ -24,6 +24,7 @@ import {
 } from "./session-accessor.sqlite-entry-store.js";
 import { readSessionMaintenanceAgeQueries } from "./session-accessor.sqlite-maintenance-age-queries.js";
 import { recordSessionEntryMaintenanceAgeFact } from "./session-accessor.sqlite-maintenance-age.js";
+import { seedCanonicalSessionValidation } from "./session-canonical-validation.js";
 import { resolveMaintenanceConfigFromInput } from "./store-maintenance.js";
 import type { SessionEntry } from "./types.js";
 
@@ -36,6 +37,139 @@ const DAY_MS = 24 * 60 * 60 * 1_000;
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bounds", () => {
   useMixedAgentPair("postgres", "postgres");
+
+  it.each([
+    { name: "alias", protectedCount: 129 },
+    { name: "synthetic", protectedCount: 129 },
+    { name: "full-protected", protectedCount: 128 },
+    { name: "short-protected", protectedCount: 129 },
+    { name: "empty", protectedCount: 0 },
+    { name: "cutoff", protectedCount: 0 },
+    { name: "cron", protectedCount: 0 },
+    { name: "cron-spaced", protectedCount: 0 },
+    { name: "cron-pending", protectedCount: 0 },
+  ])("bounds lazy age traversal for $name", ({ name, protectedCount }) => {
+    const options = { agentId: `after-${name}`, env: process.env };
+    const plannedAt = Date.UTC(2026, 10, 4, 12);
+    const minimum = plannedAt - 30 * DAY_MS - 1;
+    const tiedAt = plannedAt - 28 * DAY_MS;
+    const eligible = name === "alias" || name === "synthetic";
+    admit(() =>
+      runOpenClawAgentWriteTransaction((writer) => {
+        const write = (key: string, updatedAt: number, alias = false) =>
+          writeSessionEntry(
+            writer,
+            key,
+            { sessionId: key, updatedAt },
+            alias ? { allowStoredAliases: true, canonicalPreviousEntry: null } : undefined,
+          );
+        const protectedKeys = Array.from(
+          { length: protectedCount },
+          (_, index) =>
+            `agent:${options.agentId}:z-${String(index).padStart(4, "0")}:thread:é-🦊-\uffff`,
+        );
+        for (const key of protectedKeys) {
+          write(key, tiedAt);
+        }
+        let expectedAt = Infinity;
+        if (eligible) {
+          expectedAt = plannedAt + 2 * DAY_MS + 1;
+          write(
+            name === "alias"
+              ? `AGENT:${options.agentId.toUpperCase()}:ORDINARY`
+              : `agent:${options.agentId}:hook:synthetic:thread:done`,
+            tiedAt,
+            name === "alias",
+          );
+          for (let index = 0; index < 129; index++) {
+            write(`agent:${options.agentId}:later-${index}`, plannedAt - DAY_MS);
+          }
+        }
+        if (name === "cutoff") {
+          expectedAt = plannedAt + 1;
+          write(`agent:${options.agentId}:equal`, minimum);
+          write(`agent:${options.agentId}:next`, minimum + 1);
+        }
+        const cronKeys: string[] = [];
+        if (name === "cron" || name === "cron-spaced" || name === "cron-pending") {
+          expectedAt = plannedAt + 28 * DAY_MS + 1;
+          const prefix = name === "cron-spaced" ? " cron:" : "cron:";
+          for (let index = 0; index < 65; index++) {
+            const key = `agent:${options.agentId}:${prefix}job-${String(index).padStart(2, "0")}`;
+            cronKeys.push(key);
+            writeSessionEntry(writer, key, {
+              sessionId: key,
+              updatedAt: name === "cron-spaced" ? plannedAt - 31 * DAY_MS : tiedAt,
+              lastActivityAt: plannedAt - (index === 64 ? 2 : 1) * DAY_MS,
+            });
+          }
+          if (name === "cron-pending") {
+            write(`agent:${options.agentId}:ordinary`, plannedAt - DAY_MS);
+            seedCanonicalSessionValidation(writer);
+          }
+        }
+        if (!isPostgresSqlConnection(writer.db)) {
+          throw new Error("Expected PostgreSQL fixture");
+        }
+        const database = writer.db;
+        const query = database.query.bind(database);
+        const pages: string[][] = [];
+        const cronPages: string[][] = [];
+        const queried = vi.spyOn(database, "query").mockImplementation((sql, parameters) => {
+          const result = query(sql, parameters);
+          const keys = result.rows.map((row) => String(row.session_key));
+          if (sql.includes("age_namespaces")) {
+            cronPages.push(keys);
+            return result;
+          }
+          expect(result.columns.map((column) => column.name)).toEqual([
+            "session_key",
+            "updated_at",
+          ]);
+          pages.push(keys);
+          return result;
+        });
+        try {
+          const fact = recordSessionEntryMaintenanceAgeFact(
+            writer,
+            {
+              ...resolveMaintenanceConfigFromInput(),
+              pruneAfterMs: 30 * DAY_MS,
+              archiveDashboardAfterMs: null,
+              preserveRecentMs: null,
+            },
+            plannedAt,
+          );
+          expect(fact.next.at).toBe(expectedAt);
+        } finally {
+          queried.mockRestore();
+        }
+        const cronSizes = cronPages.map((page) => page.length);
+        expect(cronSizes).toEqual(cronKeys.length ? [64, 1] : [0]);
+        expect(cronPages.flat()).toEqual(cronKeys);
+        const returned = pages.flat();
+        const candidates =
+          protectedCount + (eligible ? 130 : name === "cutoff" || name === "cron-pending" ? 1 : 0);
+        expect(pages.length).toBeGreaterThan(0);
+        expect(pages.length).toBeLessThanOrEqual(Math.ceil(candidates / 64) + 1);
+        expect(pages.every((page) => page.length <= 64)).toBe(true);
+        expect(new Set(returned).size).toBe(returned.length);
+        expect(returned.length).toBeLessThanOrEqual(candidates);
+        if (eligible) {
+          expect(returned.length).toBeLessThanOrEqual(Math.ceil((protectedCount + 1) / 64) * 64);
+        } else {
+          expect(returned.length).toBe(candidates);
+        }
+        for (const key of protectedKeys) {
+          expect(readExactSessionEntryRow(writer, key)?.entry.updatedAt).toBe(tiedAt);
+        }
+        console.log(
+          "PG_AGE_PAGE_BUDGET " +
+            JSON.stringify({ name, rows: pages.map((page) => page.length), cron: cronSizes }),
+        );
+      }, options),
+    );
+  });
 
   it.each(["dashboard", "recent"] as const)(
     "bounds %s reads while preserving aliases, timestamp ties, and protected rows",
@@ -82,7 +216,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
           const queries = readSessionMaintenanceAgeQueries(writer.db);
           const rows = Array.from(
             kind === "dashboard"
-              ? queries.dashboardsBefore(maximum)
+              ? queries.dashboard.before(maximum)
               : queries.activityBefore(maximum),
           );
           const expected = [
@@ -306,8 +440,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
                   consumed.after = 0;
                   consumed.activityBefore = 0;
                   sent.mockClear();
-                  // Call the recording owner directly: cached facts must not turn a warm sample
-                  // into a no-query read. Capture remains disabled during fixture writes.
                   const fact = recordSessionEntryMaintenanceAgeFact(
                     writer,
                     {
@@ -329,8 +461,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
                       .reduce((total, reply) => total + reply.rows, 0);
                     expect(returned).toBeGreaterThanOrEqual(consumed[query]);
                   }
-                  // These are V8 representation sizes, not wire bytes or clone allocations.
-                  // Returned counts stay metrics so bounded-query improvements remain valid.
                   console.log(
                     "PG_AGE_TRANSFER_V8 " +
                       JSON.stringify({

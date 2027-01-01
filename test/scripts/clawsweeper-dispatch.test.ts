@@ -104,7 +104,6 @@ fi`;
       {
         encoding: "utf8",
         timeout: 5_000,
-        // No inherited credentials, startup hooks, or external commands: gh and sleep are stubs.
         env: { PATH: "", RUNNER_TEMP: root },
       },
     );
@@ -134,7 +133,6 @@ type BurstEvent = [
   comment?: number,
 ];
 
-// Assert the workflow's group partition and cancellation policy, not a replica of GitHub's scheduler.
 function concurrencyPolicy(events: BurstEvent[]) {
   const concurrency = workflow.jobs.dispatch.concurrency;
   const groups: unknown[] = [];

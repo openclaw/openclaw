@@ -6,7 +6,6 @@ import type { GatewayBroadcastFn } from "../server-broadcast-types.js";
 
 const log = createSubsystemLogger("gateway/presence");
 
-/** One Gateway owns fixed publication windows; authoritative reads never wait for them. */
 export function createPresencePublisher(params: {
   scheduler: GatewayScheduler;
   broadcast: GatewayBroadcastFn;
@@ -33,14 +32,10 @@ export function createPresencePublisher(params: {
         }
       }
       publishedVersion = version;
-      params.broadcast(
-        "presence",
-        { presence: listSystemPresence() },
-        {
-          dropIfSlow: true,
-          stateVersion: { presence: publishedVersion, health: params.getHealthVersion() },
-        },
-      );
+      params.broadcast("presence", Object.freeze({ presence: listSystemPresence() }), {
+        dropIfSlow: true,
+        stateVersion: { presence: publishedVersion, health: params.getHealthVersion() },
+      });
     } catch (error) {
       log.warn(`Presence publication failed: ${formatErrorMessage(error)}`);
     } finally {

@@ -79,7 +79,6 @@ describe("browser proxy shared service lifecycle", () => {
     ]);
     try {
       await entered.promise;
-      // The second request waits for the canonical startup instead of creating its own runtime.
       expect(fixture.createRuntime).toHaveBeenCalledOnce();
     } finally {
       released.resolve();

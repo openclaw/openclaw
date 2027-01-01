@@ -8,6 +8,7 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { DEFAULT_SIDEBAR_ENTRIES } from "../app-navigation.ts";
 import { t } from "../i18n/index.ts";
 import type { RuntimeConfigExternalMutationResult } from "../lib/config/config-gateway-operations.ts";
+import { formatUiError } from "../lib/format-error.ts";
 import { registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 import type { ApplicationContext } from "./context.ts";
 import { hasOperatorWriteAccess } from "./operator-access.ts";
@@ -28,8 +29,6 @@ import {
 import { rebaseSidebarEntries } from "./server-prefs-write-batch.ts";
 import { invalidateUserPreferences, saveUserPreferences } from "./user-prefs-cache.ts";
 import { loadUserPreferences } from "./user-prefs-request.ts";
-
-/** Presentation uses the same profile-only descriptors as the write owner. */
 
 export function canSyncAppearancePreference(
   context: Pick<ApplicationContext, "gateway" | "runtimeConfig">,
@@ -75,8 +74,6 @@ export async function writeProfileAppearancePrefs(
   }
   const writesTheme = batch.theme !== undefined || batch.themeMode !== undefined;
   if (writesTheme) {
-    // themes.set owns the atomic theme/accent/font mutation, not other profile
-    // values. Leave those pending for a separately authorized users.prefs.set.
     batch = Object.fromEntries(
       Object.entries(batch).filter(([key]) =>
         ["theme", "themeMode", "accent", "fontUi", "fontChat"].includes(key),
@@ -102,7 +99,6 @@ export async function writeProfileAppearancePrefs(
       const snapshot = await loadUserPreferences(client, profileId, {
         keys: keys.map((key) => UI_NAVIGATION_PREFERENCE_KEYS[key]),
       });
-      // A read without complete coverage is never absence and must not seed a write.
       if (!canDispatch() || snapshot.status !== "ok") {
         return failure("Navigation preferences are unavailable.");
       }
@@ -183,10 +179,7 @@ export async function writeProfileAppearancePrefs(
     const rejected =
       error instanceof GatewayRequestError &&
       (error.gatewayCode === "INVALID_REQUEST" || error.gatewayCode === "FORBIDDEN");
-    return failure(
-      error instanceof Error ? error.message : String(error),
-      rejected ? "rejected" : "error",
-    );
+    return failure(formatUiError(error), rejected ? "rejected" : "error");
   } finally {
     if (writesTheme) {
       invalidateUserPreferences(client);
@@ -208,7 +201,6 @@ export async function readProfileAppearancePrefs(
   return extractProfileUiPrefs(result.entries);
 }
 
-/** Called only after the existing async reader boundary, with the profile owner held by reference. */
 export async function loadProfileAppearancePrefs(
   client: GatewayBrowserClient,
   profileId: string,

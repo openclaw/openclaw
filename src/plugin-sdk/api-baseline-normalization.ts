@@ -1,7 +1,5 @@
-// API baseline normalization removes machine-local path differences from compiler output.
 import path from "node:path";
 
-/** Normalize compiler source paths into stable repo-relative or node_modules-relative paths. */
 export function normalizePluginSdkApiSourcePath(repoRoot: string, filePath: string): string {
   const resolvedPath = path.resolve(filePath);
   const relative = path.relative(repoRoot, resolvedPath);
@@ -44,7 +42,6 @@ function isRepoOwnedImportSpecifier(value: string): boolean {
   );
 }
 
-/** Strip machine-local absolute paths from declaration text before hashing baseline output. */
 export function normalizePluginSdkApiDeclarationText(repoRoot: string, value: string): string {
   const repoOwnedSpecifiers = new Set<string>();
   const normalized = value.replaceAll(

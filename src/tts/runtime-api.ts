@@ -1,9 +1,13 @@
-// Runtime speech API barrel for TTS preferences, synthesis, streaming, and test
-// helpers used by speech-capable plugins.
 import type { TtsProvider } from "../config/types.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { parseTtsDirectives } from "./directives.js";
 import { summarizeText } from "./tts-core.js";
+import {
+  resolveTtsSynthesisTarget,
+  shouldDeliverTtsAsVoice,
+  supportsNativeVoiceNoteTts,
+  supportsTranscodedVoiceNoteTts,
+} from "./tts-delivery.js";
 import {
   getResolvedSpeechProviderConfig,
   resolveTtsProvider,
@@ -11,12 +15,6 @@ import {
 } from "./tts-provider-resolution.js";
 import { resolveModelOverridePolicy, type ResolvedTtsConfig } from "./tts-settings.js";
 import { formatTtsProviderError, sanitizeTtsErrorForLog } from "./tts-synthesis-support.js";
-import {
-  resolveTtsSynthesisTarget,
-  shouldDeliverTtsAsVoice,
-  supportsNativeVoiceNoteTts,
-  supportsTranscodedVoiceNoteTts,
-} from "./tts-synthesis.js";
 
 export { setSpeechRuntimeAvailabilityGuard } from "./runtime-availability.js";
 export {
@@ -63,7 +61,7 @@ export type {
   TtsTelephonyResult,
 } from "./tts-runtime-types.js";
 
-/** @deprecated Use getTtsProviderAsync. Final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+/** @deprecated Use getTtsProviderAsync. Removal is pending until published plugins have migrated. */
 export function getTtsProvider(config: ResolvedTtsConfig, prefsPath: string): TtsProvider {
   warnPluginSdkDeprecation({
     family: "tts",

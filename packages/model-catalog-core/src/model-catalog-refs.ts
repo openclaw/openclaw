@@ -33,7 +33,6 @@ function parseModelSourceSuffix(modelRef: string): ModelSourceSuffix | undefined
   return undefined;
 }
 
-/** Recognizes one unambiguous hosted source suffix on a bare or qualified model ref. */
 export function isCloudModelRef(modelRef: string | undefined): boolean {
   const normalized = modelRef?.trim().toLowerCase();
   if (!normalized) {
@@ -43,12 +42,10 @@ export function isCloudModelRef(modelRef: string | undefined): boolean {
   return source?.source === "cloud" && parseModelSourceSuffix(source.base) === undefined;
 }
 
-/** Build a provider/model catalog reference. */
 export function buildModelCatalogRef(provider: string, modelId: string): string {
   return `${normalizeProviderId(provider)}/${modelId}`;
 }
 
-/** Parse a strict provider/model reference without normalizing either segment. */
 export function parseProviderModelRef(value: string): ProviderModelRef | null {
   const trimmed = value.trim();
   const slashIndex = trimmed.indexOf("/");
@@ -60,7 +57,6 @@ export function parseProviderModelRef(value: string): ProviderModelRef | null {
   return provider && model ? { provider, model } : null;
 }
 
-/** Parse a strict provider/model catalog reference. */
 export function parseModelCatalogRef(value: string): ModelCatalogRef | null {
   const parsed = parseProviderModelRef(value);
   if (!parsed) {
@@ -72,7 +68,6 @@ export function parseModelCatalogRef(value: string): ModelCatalogRef | null {
   };
 }
 
-/** Build a case-insensitive merge key for provider/model rows. */
 export function buildModelCatalogMergeKey(provider: string, modelId: string): string {
   return `${normalizeProviderId(provider)}::${normalizeLowercaseStringOrEmpty(modelId)}`;
 }

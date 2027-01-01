@@ -1,12 +1,13 @@
 import type { CronConfig } from "../../config/types.cron.js";
 import type { CronNotificationIntent } from "../service/notification-intents.js";
-import type { CronJob } from "../types.js";
+import type { CronDeliveryStatus, CronJob } from "../types.js";
 
 export type CronRunRecoveryInput = {
   storeKey: string;
   nowMs: number;
   cronConfig?: CronConfig;
-  failureRepairTimeoutMs?: number;
+  defaultAgentId?: string;
+  liveReceiptIds?: string[];
 };
 
 export type CronRunRecoveryOutcome = {
@@ -24,4 +25,5 @@ export type InterruptedStartupRun = {
   runAtMs: number;
   durationMs: number;
   replacementAtMs?: number;
+  deliveryStatus?: CronDeliveryStatus;
 };

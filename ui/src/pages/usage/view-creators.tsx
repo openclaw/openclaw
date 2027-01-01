@@ -1,25 +1,32 @@
-import { For, createMemo } from "solid-js";
+import { For, Show, createMemo } from "solid-js";
 import type {
   SessionUsageCreator,
   SessionsUsageAggregates,
 } from "../../../../src/shared/usage-types.js";
+import type { OverlayPlacement } from "../../components/overlay-anchor.ts";
+import { Icon } from "../../components/solid/icon.tsx";
 import { SessionOwnerChip } from "../../components/solid/session-owner-chip.tsx";
-import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import { SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { presenceViewerLabel } from "../../lib/presence-users.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { formatUsageCost, formatUsageTokens } from "./metrics.ts";
+import type { CreatorModel } from "./creator-model.ts";
+import { formatPartialCost, formatRate, formatUsageTokens } from "./metrics.ts";
+import type { UsageProps } from "./types.ts";
+import { UsageValuePicker, type UsageValueOption } from "./view-value-picker.tsx";
 
 type UsageCreatorGroup = NonNullable<SessionsUsageAggregates["byCreator"]>[number];
 
 type UsageCreatorsProps = {
   groups: readonly UsageCreatorGroup[];
+  analyticsVisible?: boolean;
+  models: SessionsUsageAggregates["byModel"];
+  modelScope: UsageProps["data"]["creatorModelScope"];
+  onModelChange: (model: CreatorModel | undefined) => void;
   selectedKey: string | null;
   mode: "tokens" | "cost";
   onSelect: (key: string | null) => void;
 };
 
-/** Legacy channel identities carry only a raw sender id; the creator key names the channel. */
 function channelCreatorLabel(key: string, id: string): string | undefined {
   let parts: unknown;
   try {
@@ -59,52 +66,195 @@ function creatorLabel({ key, actor }: SessionUsageCreator): string {
     : name;
 }
 
+function isViewerCreator(creator: SessionUsageCreator, viewerId: string | null | undefined) {
+  if (!viewerId || !creator.actor) {
+    return false;
+  }
+  const identity = creator.actor.identity;
+  return identity?.type === "profile"
+    ? identity.id === viewerId
+    : creator.actor.type === "human" && creator.actor.id === viewerId;
+}
+
+export function usageCreatorOptions(
+  creators: readonly SessionUsageCreator[],
+  selectedKey: string | null,
+  viewerId: string | null | undefined,
+): UsageValueOption[] {
+  const entries = creators.map((creator): UsageValueOption => {
+    const viewer = isViewerCreator(creator, viewerId);
+    return {
+      value: creator.key,
+      label: viewer ? t("usage.creators.you") : creatorLabel(creator),
+      secondary: viewer ? creatorLabel(creator) : undefined,
+      count: creator.sessionCount,
+      pinned: viewer,
+      leading: creator.actor?.id ? (
+        <SessionOwnerChip owner={creator.actor} size="row" />
+      ) : undefined,
+    };
+  });
+  if (selectedKey !== null && !entries.some((option) => option.value === selectedKey)) {
+    entries.push({ value: selectedKey, label: t("usage.creators.selected") });
+  }
+  return entries;
+}
+
 export function UsageCreatorFilter(props: {
   options: readonly SessionUsageCreator[];
   selectedKey: string | null;
+  viewerId?: string | null;
+  placement?: OverlayPlacement;
   onSelect: (key: string | null) => void;
 }) {
-  const options = createMemo(() => {
-    const entries = props.options
-      .toSorted((a, b) => creatorLabel(a).localeCompare(creatorLabel(b)))
-      .map((creator) => ({ value: creator.key, label: creatorLabel(creator) }));
-    // Keep the active filter explicit when this range has no creator metadata.
-    if (
-      props.selectedKey !== null &&
-      !entries.some((option) => option.value === props.selectedKey)
-    ) {
-      entries.push({ value: props.selectedKey, label: t("usage.creators.selected") });
-    }
-
-    return [{ value: "", label: t("usage.creators.all") }, ...entries];
-  });
+  const options = createMemo(() =>
+    usageCreatorOptions(props.options, props.selectedKey, props.viewerId),
+  );
+  const selectedLabel = () =>
+    props.selectedKey === null
+      ? t("usage.creators.all")
+      : (options().find((option) => option.value === props.selectedKey)?.label ??
+        t("usage.creators.selected"));
   return (
-    <SettingsSelect
-      class="usage-select usage-creator-filter"
-      aria-label={t("usage.creators.select")}
-      value={props.selectedKey ?? ""}
-      options={options()}
-      onChange={(event) => props.onSelect(event.currentTarget.value || null)}
+    <UsageValuePicker
+      id="creator"
+      label={t("usage.creators.select")}
+      class="usage-creator-filter"
+      triggerClass="usage-select usage-creator-trigger"
+      placement={props.placement}
+      multiple={false}
+      options={options}
+      isSelected={(value) => value === props.selectedKey}
+      searchLabel={() => t("usage.filters.search.creator")}
+      onToggle={(value) => props.onSelect(value === props.selectedKey ? null : value)}
+      onClear={() => props.onSelect(null)}
+      trigger={
+        <>
+          <span class="usage-creator-trigger__label">{selectedLabel()}</span>
+          <Icon name="chevronDown" />
+        </>
+      }
     />
   );
 }
 
+function CreatorModelPicker(
+  props: Pick<UsageCreatorsProps, "models" | "modelScope" | "onModelChange">,
+) {
+  const key = (scope?: CreatorModel) =>
+    scope ? JSON.stringify({ model: scope.model, provider: scope.provider }) : "";
+  const scopes = createMemo(() => {
+    const optionsByKey = new Map<string, CreatorModel>();
+    for (const row of props.models) {
+      const model = row.model ?? null;
+      const provider = row.provider ?? null;
+      for (const scope of [{ model }, { provider }, { model, provider }]) {
+        optionsByKey.set(key(scope), scope);
+      }
+    }
+    return optionsByKey;
+  });
+  const modelName = (scope: CreatorModel) =>
+    scope.model === undefined
+      ? t("usage.creators.allModels")
+      : (scope.model ?? t("usage.creators.modelNotRecorded"));
+  const providerName = (scope: CreatorModel) =>
+    scope.provider === undefined
+      ? t("usage.creators.allProviders")
+      : (scope.provider ?? t("usage.creators.providerNotRecorded"));
+  const selected = () => props.modelScope?.model;
+  const selectedLabel = () => {
+    const scope = selected();
+    return scope ? `${modelName(scope)} · ${providerName(scope)}` : t("usage.creators.allUsage");
+  };
+  const options = createMemo((): UsageValueOption[] => [
+    { value: "", label: t("usage.creators.allUsage"), pinned: true },
+    ...Array.from(scopes(), ([value, scope]) => ({
+      value,
+      label: modelName(scope),
+      secondary: providerName(scope),
+    })),
+  ]);
+  return (
+    <UsageValuePicker
+      id="creator-model"
+      label={t("usage.creators.selectModel")}
+      triggerClass="usage-select usage-creator-trigger"
+      multiple={false}
+      options={options}
+      isSelected={(value) => value === key(selected())}
+      searchLabel={() => t("usage.creators.searchModel")}
+      onToggle={(value) => props.onModelChange(scopes().get(value))}
+      trigger={
+        <>
+          <span class="usage-creator-trigger__label">{selectedLabel()}</span>
+          <Icon name="chevronDown" />
+        </>
+      }
+    />
+  );
+}
+
+function formatProviderShare(share: number) {
+  if (share < 0.001) {
+    return `<${formatRate(0.001, 1)}`;
+  }
+  if (share > 0.999) {
+    return `>${formatRate(0.999, 1)}`;
+  }
+  return formatRate(share, share < 0.1 || share >= 0.995 ? 1 : 0);
+}
+
 export function UsageCreators(props: UsageCreatorsProps) {
-  const value = (group: UsageCreatorGroup, mode: UsageCreatorsProps["mode"]) =>
-    mode === "tokens" ? group.totals.totalTokens : group.totals.totalCost;
-  const groups = createMemo(() => {
-    const mode = props.mode;
-    // Sessions without a recorded creator sort last: they are a gap in the data, not a person.
-    return props.groups.toSorted(
+  const scopedTokens = createMemo(() =>
+    props.modelScope ? new Map(props.modelScope.rows?.map((row) => [row.key, row.tokens])) : null,
+  );
+  const tokens = (group: UsageCreatorGroup) => {
+    const scoped = scopedTokens();
+    return scoped ? (scoped.get(group.key) ?? 0) : group.totals.totalTokens;
+  };
+  const byTokens = () => Boolean(props.modelScope) || props.mode === "tokens";
+  const metric = () => (byTokens() ? tokens : (group: UsageCreatorGroup) => group.totals.totalCost);
+  const sortedGroups = createMemo(() => {
+    const value = metric();
+    const scope = props.modelScope;
+    const entries = scope
+      ? (scope.groups ?? []).filter((group) => scopedTokens()?.has(group.key))
+      : props.groups;
+    return entries.toSorted(
       (a, b) =>
         Number(!a.actor) - Number(!b.actor) ||
-        value(b, mode) - value(a, mode) ||
+        value(b) - value(a) ||
         creatorLabel(a).localeCompare(creatorLabel(b)),
     );
   });
+  const hasRanking = () => props.groups.length > 1 || props.selectedKey !== null;
+  const rankingVisible = () =>
+    props.modelScope
+      ? props.modelScope.status === "ready"
+      : props.analyticsVisible !== false && hasRanking();
+  const ranking = createMemo<readonly UsageCreatorGroup[]>((previous) =>
+    rankingVisible() ? sortedGroups() : (previous ?? []),
+  );
   const total = createMemo(() => {
-    const mode = props.mode;
-    return groups().reduce((sum, group) => sum + value(group, mode), 0);
+    const value = metric();
+    return ranking().reduce((sum, group) => sum + value(group), 0);
+  });
+  const statusMessage = createMemo(() => {
+    switch (props.modelScope?.status) {
+      case "loading":
+        return t("usage.loading.badge");
+      case "empty":
+        return t("usage.creators.modelEmpty");
+      case "unavailable":
+        return t("usage.creators.modelUnattributed");
+      case "partial":
+        return t("usage.partialShort");
+      case "error":
+        return t("lazyView.errorTitle");
+      default:
+        return null;
+    }
   });
   const CreatorTable = (tableProps: { rows: readonly UsageCreatorGroup[] }) => (
     <table class="usage-creators-table">
@@ -112,8 +262,10 @@ export function UsageCreators(props: UsageCreatorsProps) {
         <tr>
           <th scope="col">{t("usage.creators.identity")}</th>
           <th scope="col">{t("usage.metrics.tokens")}</th>
-          <th scope="col">{t("usage.metrics.cost")}</th>
-          <th scope="col">{t("usage.overview.sessions")}</th>
+          <Show when={!props.modelScope}>
+            <th scope="col">{t("usage.metrics.cost")}</th>
+            <th scope="col">{t("usage.overview.sessions")}</th>
+          </Show>
         </tr>
       </thead>
       <tbody>
@@ -144,19 +296,28 @@ export function UsageCreators(props: UsageCreatorsProps) {
                   <span class="usage-creator-track" aria-hidden="true">
                     <span
                       style={{
-                        width: `${total() > 0 ? (value(group(), props.mode) / total()) * 100 : 0}%`,
+                        width: `${total() > 0 ? (metric()(group()) / total()) * 100 : 0}%`,
                       }}
                     />
                   </span>
                 </button>
               </th>
-              <td class={{ "usage-creator-primary": props.mode === "tokens" }}>
-                {formatUsageTokens(group().totals.totalTokens)}
+              <td
+                class={{
+                  "usage-creator-primary": byTokens(),
+                }}
+              >
+                {formatUsageTokens(tokens(group()))}
               </td>
-              <td class={{ "usage-creator-primary": props.mode === "cost" }}>
-                {formatUsageCost(group().totals.totalCost)}
-              </td>
-              <td>{group().sessionCount}</td>
+              <Show when={!props.modelScope}>
+                <td class={{ "usage-creator-primary": props.mode === "cost" }}>
+                  {formatPartialCost(
+                    group().totals.totalCost,
+                    group().totals.missingCostEntries > 0,
+                  )}
+                </td>
+                <td>{group().sessionCount}</td>
+              </Show>
             </tr>
           )}
         </For>
@@ -165,25 +326,66 @@ export function UsageCreators(props: UsageCreatorsProps) {
   );
 
   return (
-    <SettingsSection
-      title={t("usage.creators.title")}
-      description={t("usage.creators.description")}
-    >
-      <div class="usage-panel usage-creators">
-        {groups().length > 0 ? (
-          <CreatorTable rows={groups().slice(0, 8)} />
-        ) : (
-          <div class="usage-empty-block usage-empty-block--compact">
-            {t("usage.creators.empty")}
-          </div>
-        )}
-        {groups().length > 8 ? (
-          <details class="usage-creators-more">
-            <summary>{t("usage.creators.more", { count: String(groups().length - 8) })}</summary>
-            <CreatorTable rows={groups().slice(8)} />
-          </details>
-        ) : undefined}
-      </div>
-    </SettingsSection>
+    <Show when={props.models.length || props.modelScope || hasRanking()}>
+      <SettingsSection
+        title={t("usage.creators.title")}
+        description={t("usage.creators.description")}
+        actions={<CreatorModelPicker {...props} />}
+      >
+        <Show when={statusMessage()}>
+          <p class="muted" role="status">
+            {statusMessage()}
+            <Show
+              when={props.modelScope?.status === "partial" || props.modelScope?.status === "error"}
+            >
+              {" "}
+              <button
+                class="btn btn--sm"
+                type="button"
+                aria-label={`${t("common.retry")}: ${t("usage.creators.title")}`}
+                onClick={() => props.modelScope?.retry()}
+              >
+                {t("common.retry")}
+              </button>
+            </Show>
+          </p>
+        </Show>
+        <div
+          hidden={!rankingVisible()}
+          inert={!rankingVisible()}
+          class={[
+            "usage-panel usage-creators",
+            { "usage-creators--scoped": Boolean(props.modelScope) },
+          ]}
+        >
+          <Show when={props.modelScope?.providers?.length}>
+            <ul
+              class="daily-chart-legend usage-creator-providers"
+              aria-label={t("usage.daily.byProvider")}
+            >
+              <For each={props.modelScope?.providers}>
+                {(entry) => (
+                  <li>
+                    {entry.provider}{" "}
+                    <b>
+                      {formatUsageTokens(entry.tokens)} · {formatProviderShare(entry.share)}
+                    </b>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
+          <Show when={ranking().length}>
+            <CreatorTable rows={ranking().slice(0, 8)} />
+          </Show>
+          {ranking().length > 8 ? (
+            <details class="usage-creators-more">
+              <summary>{t("usage.creators.more", { count: String(ranking().length - 8) })}</summary>
+              <CreatorTable rows={ranking().slice(8)} />
+            </details>
+          ) : undefined}
+        </div>
+      </SettingsSection>
+    </Show>
   );
 }

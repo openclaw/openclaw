@@ -1,0 +1,443 @@
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { expectDefined } from "@openclaw/normalization-core";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { bindSessionMcpRuntimeTestScheduler } from "../../agents/agent-bundle-mcp-manager.test-support.js";
+import {
+  cacheRunnerConfig,
+  providerResponse,
+} from "../../agents/embedded-agent-runner.wire.test-support.js";
+import { waitForSessionMaintenance } from "../../agents/session-maintenance/coordinator.js";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "../../agents/sessions/compaction/checkpoint.js";
+import { checkpointText } from "../../agents/sessions/compaction/checkpoint.test-support.js";
+import { writeTempPlugin } from "../../agents/test-helpers/temp-plugin-extension-fixtures.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { loadExactSessionEntry } from "../../config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { performGatewaySessionReset } from "../../gateway/session-reset-service.js";
+import { loadAndActivateRootPluginRegistry } from "../../plugins/loader.js";
+import { clearActivePluginRegistry } from "../../plugins/runtime.js";
+import {
+  type OpenClawTestState,
+  withOpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
+import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
+import { createTestFollowupRun } from "./agent-runner.test-fixtures.js";
+import { withFullRuntimeReplyConfig } from "./get-reply-fast-path.js";
+import { getReplyFromConfig } from "./get-reply.js";
+
+const api = "openai-completions";
+const provider = "openai";
+const model = "ledger-model";
+const pluginId = "ledger";
+const flushMarker = "SAVE-LEDGER-NOTES-NOW";
+const sessionKey = "agent:main:dashboard:ledger";
+
+type Kind = "ordinary" | "summary" | "flush";
+type Sent = { kind: Kind; records: Set<number> };
+
+beforeEach(async () => {
+  await bindSessionMcpRuntimeTestScheduler();
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+function classify(body: string): Kind {
+  if (body.includes(flushMarker)) {
+    return "flush";
+  }
+  return body.includes(CHECKPOINT_INSTRUCTION_MARKER) ||
+    body.includes("context summarization assistant")
+    ? "summary"
+    : "ordinary";
+}
+
+async function withLedgerChat(
+  label: string,
+  run: (chat: {
+    state: OpenClawTestState;
+    config: OpenClawConfig;
+    storePath: string;
+    sent: Sent[];
+    compactions: () => number;
+    respondWith: (hook: (sent: Sent, signal: AbortSignal) => Promise<Response | undefined>) => void;
+    finishAfter: (count: number) => void;
+    send: (abortSignal?: AbortSignal) => Promise<unknown>;
+    entry: (storePath?: string) => NonNullable<ReturnType<typeof loadExactSessionEntry>>["entry"];
+  }) => Promise<void>,
+) {
+  await withOpenClawTestState({ label }, async (state) => {
+    await mkdir(state.agentDir(), { recursive: true });
+    const plugin = writeTempPlugin({
+      dir: state.path("plugins"),
+      id: pluginId,
+      filename: "index.cjs",
+      manifest: {
+        kind: "memory",
+        activation: { onStartup: true },
+        contracts: { tools: ["ledger_page"] },
+      },
+      body: `module.exports = { id: "ledger", kind: "memory", register(api) {
+        api.registerMemoryCapability({ flushPlanResolver: () => ({
+          prompt: ${JSON.stringify(flushMarker)}, systemPrompt: "Keep ledger notes.", relativePath: "memory/note.md"
+        }) });
+        api.registerTool({ name: "ledger_page", label: "Ledger page", description: "Read one ledger page",
+          parameters: { type: "object", properties: { page: { type: "number" } }, required: ["page"] },
+          execute: async (_id, args) => ({ details: {}, content: [{ type: "text", text:
+            "RECORD-" + args.page + "-START " + Array.from({ length: 1100 }, (_, i) => (args.page * 7919 + i * 104729).toString(36)).join(" ")
+          }] }) });
+      } };`,
+    });
+    const config = cacheRunnerConfig({
+      api,
+      provider,
+      model,
+      apiKey: "synthetic-ledger",
+      input: ["text"],
+      pluginId,
+      pluginDir: path.dirname(plugin),
+      workspaceDir: state.workspaceDir,
+      contextWindow: 64_000,
+      tools: ["read", "write", "ledger_page"],
+      modelSettings: { agentRuntime: { id: "openclaw" } },
+    });
+    config.plugins!.slots = { memory: pluginId };
+    config.agents!.defaults!.model = { primary: `${provider}/${model}` };
+    config.agents!.entries!.main!.agentDir = state.agentDir();
+    withFullRuntimeReplyConfig(config);
+    await state.writeConfig(config);
+    setRuntimeConfigSnapshot(config);
+    await loadAndActivateRootPluginRegistry({
+      config,
+      workspaceDir: state.workspaceDir,
+      throwOnLoadError: true,
+    });
+    const storePath = path.join(state.agentDir(), "openclaw-agent.sqlite");
+    const sent: Sent[] = [];
+    let hook: ((entry: Sent, signal: AbortSignal) => Promise<Response | undefined>) | undefined;
+    let finishAt = 1;
+    let page = 0;
+    const entry = (store = storePath) =>
+      expectDefined(
+        loadExactSessionEntry({ agentId: "main", storePath: store, sessionKey }),
+        "ledger session",
+      ).entry;
+    const compactions = () => {
+      const database = new DatabaseSync(storePath, { readOnly: true });
+      try {
+        return Number(
+          database
+            .prepare(
+              "SELECT COUNT(*) AS count FROM transcript_events WHERE json_extract(event_json, '$.type') = 'compaction'",
+            )
+            .get()!.count,
+        );
+      } finally {
+        database.close();
+      }
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
+      const request = new Request(url, options);
+      const body = await request.text();
+      const current: Sent = {
+        kind: classify(body),
+        records: new Set(
+          [...body.matchAll(/RECORD-(\d+)-START/g)].map((match) => Number(match[1])),
+        ),
+      };
+      sent.push(current);
+      const replaced = await hook?.(current, request.signal);
+      if (replaced) {
+        return replaced;
+      }
+      const index = sent.length;
+      const wroteNote = current.kind === "flush" && body.includes("Ledger note body");
+      const calls =
+        current.kind === "flush" && !wroteNote
+          ? [
+              {
+                id: `call${index}`,
+                name: "write",
+                args: { path: "memory/note.md", content: "Ledger note body\n" },
+              },
+            ]
+          : current.kind === "ordinary" && compactions() < finishAt && page < 80
+            ? [{ id: `call${index}`, name: "ledger_page", args: { page: ++page } }]
+            : [];
+      const text =
+        current.kind === "summary"
+          ? checkpointText({ Goal: "Read the ledger." })
+          : current.kind === "flush"
+            ? "NO_REPLY"
+            : "Ledger read.";
+      const tokens = Math.ceil(body.length / 4);
+      const { response } = providerResponse({
+        api,
+        model,
+        id: `resp${index}`,
+        messageId: `msg${index}`,
+        text,
+        calls,
+      });
+      return new Response(
+        (await response.text())
+          .replace('"prompt_tokens":1000', `"prompt_tokens":${tokens}`)
+          .replace('"total_tokens":1002', `"total_tokens":${tokens + 2}`),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    });
+    let message = 0;
+    try {
+      await run({
+        state,
+        config,
+        storePath,
+        sent,
+        compactions,
+        entry,
+        respondWith: (next) => {
+          hook = next;
+        },
+        finishAfter: (count) => {
+          finishAt = count;
+        },
+        send: async (abortSignal) =>
+          await getReplyFromConfig(
+            {
+              Body: "Read the whole ledger.",
+              BodyForAgent: "Read the whole ledger.",
+              SessionKey: sessionKey,
+              From: "webchat",
+              To: "webchat",
+              Provider: "webchat",
+              Surface: "webchat",
+              ChatType: "direct",
+              MessageSid: `ledger-${++message}`,
+              CommandAuthorized: true,
+            },
+            { abortSignal },
+            config,
+          ),
+      });
+    } finally {
+      await waitForSessionMaintenance(sessionKey);
+      await clearActivePluginRegistry();
+    }
+  });
+}
+
+function recordsNeverOfferedToNotes(sent: readonly Sent[]): number[][] {
+  const offered = new Set<number>();
+  const missed: number[][] = [];
+  for (const [index, request] of sent.entries()) {
+    if (request.kind === "flush") {
+      request.records.forEach((record) => offered.add(record));
+    }
+    if (request.kind === "summary") {
+      const next = sent.slice(index + 1).find((later) => later.kind === "ordinary");
+      const kept = next?.records ?? new Set<number>();
+      missed.push([...request.records].filter((id) => !kept.has(id) && !offered.has(id)));
+    }
+  }
+  return missed;
+}
+
+const untilAborted = (signal: AbortSignal) =>
+  new Promise<never>((_resolve, reject) => {
+    const fail = () => reject(new Error("request aborted", { cause: signal.reason }));
+    if (signal.aborted) {
+      fail();
+    } else {
+      signal.addEventListener("abort", fail, { once: true });
+    }
+  });
+
+it(
+  "offers each record to the memory flush before any compaction in the turn replaces it",
+  { timeout: 180_000 },
+  () =>
+    withLedgerChat("flush-each-compaction", async ({ sent, compactions, finishAfter, send }) => {
+      finishAfter(2);
+      await send();
+      const foreground = sent.slice(0, sent.findLastIndex(({ kind }) => kind === "ordinary") + 1);
+      expect(compactions()).toBe(2);
+      expect(foreground.filter(({ kind }) => kind === "summary")).toHaveLength(2);
+      expect(foreground.some(({ kind }) => kind === "flush")).toBe(true);
+      expect(recordsNeverOfferedToNotes(foreground)).toEqual([[], []]);
+    }),
+);
+
+it(
+  "tries a failing memory flush once in a turn with several compactions",
+  { timeout: 180_000 },
+  () =>
+    withLedgerChat(
+      "flush-failing",
+      async ({ sent, compactions, finishAfter, respondWith, send }) => {
+        finishAfter(3);
+        respondWith(async ({ kind }) =>
+          kind === "flush"
+            ? Response.json({ error: { message: "notes model rejected" } }, { status: 400 })
+            : undefined,
+        );
+        expect(await send()).toMatchObject({ text: "Ledger read." });
+        const foreground = sent.slice(0, sent.findLastIndex(({ kind }) => kind === "ordinary") + 1);
+        expect(compactions()).toBe(3);
+        expect(foreground.flatMap(({ kind }) => (kind === "ordinary" ? [] : [kind]))).toEqual([
+          "flush",
+          "summary",
+          "summary",
+          "summary",
+        ]);
+      },
+    ),
+);
+
+it(
+  "saves at most once more after a compaction that fails behind its flush",
+  { timeout: 180_000 },
+  () =>
+    withLedgerChat("flush-repeat", async (chat) => {
+      const { sent, compactions, finishAfter, respondWith, send } = chat;
+      finishAfter(2);
+      let turn = 1;
+      respondWith(async ({ kind }) => {
+        if (turn === 1 && kind === "summary" && compactions() === 1) {
+          finishAfter(1);
+          return Response.json({ error: { message: "summary rejected" } }, { status: 400 });
+        }
+        return undefined;
+      });
+      const flushes: number[] = [];
+      for (; turn <= 4; turn += 1) {
+        const start = sent.length;
+        await send();
+        await waitForSessionMaintenance(sessionKey);
+        const kinds = sent.slice(start).map(({ kind }) => kind);
+        flushes.push(
+          kinds.filter((kind, index) => kind === "flush" && kinds[index - 1] !== "flush").length,
+        );
+      }
+      expect(flushes).toEqual([2, 1, 0, 0]);
+    }),
+);
+
+it(
+  "flushes the next compaction cycle after a crash between a summary and its count",
+  { timeout: 180_000 },
+  () =>
+    withLedgerChat("flush-after-crash", async (chat) => {
+      const { state, config, storePath, sent, compactions, entry, respondWith, send } = chat;
+      const crashed = state.path("crashed", "agents", "main", "agent", "openclaw-agent.sqlite");
+      await mkdir(path.dirname(crashed), { recursive: true });
+      const stop = new AbortController();
+      let imaged = false;
+      respondWith(async (request, signal) => {
+        if (request.kind !== "ordinary" || imaged || compactions() === 0) {
+          return undefined;
+        }
+        const database = new DatabaseSync(storePath);
+        database.exec(`VACUUM INTO '${crashed}'`);
+        database.close();
+        imaged = true;
+        queueMicrotask(() => stop.abort(new Error("stop the abandoned turn")));
+        return await untilAborted(signal);
+      });
+      await send(stop.signal).catch(() => undefined);
+      expect(imaged).toBe(true);
+      const survivor = entry(crashed);
+      expect(survivor.memoryFlush).toEqual({ kind: "succeeded", compactionCount: 0 });
+      respondWith(async () => undefined);
+      const before = sent.length;
+      const result = await runMemoryFlushIfNeeded({
+        cfg: config,
+        recoveryContextTokenBudget: 64_000,
+        defaultModel: `${provider}/${model}`,
+        sessionEntry: survivor,
+        sessionStore: { [sessionKey]: survivor },
+        sessionKey,
+        storePath: crashed,
+        resolvedVerboseLevel: "off",
+        followupRun: createTestFollowupRun({
+          sessionId: survivor.sessionId,
+          sessionKey,
+          sessionFile: sessionKey,
+          agentId: "main",
+          agentDir: state.agentDir(),
+          workspaceDir: state.workspaceDir,
+          config,
+          provider,
+          model,
+          messageProvider: undefined,
+          senderIsOwner: true,
+          timeoutMs: 90_000,
+        }),
+      });
+      expect({
+        outcome: result.outcome,
+        requests: sent.slice(before).map(({ kind }) => kind)[0],
+      }).toEqual({ outcome: "completed", requests: "flush" });
+    }),
+);
+
+it(
+  "counts a committed compaction when the turn is stopped right after it",
+  { timeout: 180_000 },
+  () =>
+    withLedgerChat("flush-stop", async ({ compactions, entry, respondWith, send }) => {
+      const stop = new AbortController();
+      let stopped = false;
+      respondWith(async (request, signal) => {
+        if (request.kind !== "ordinary" || stopped || compactions() === 0) {
+          return undefined;
+        }
+        stopped = true;
+        queueMicrotask(() => stop.abort(new Error("Stop")));
+        return await untilAborted(signal);
+      });
+      await send(stop.signal).catch(() => undefined);
+      expect(stopped).toBe(true);
+      expect(entry()).toMatchObject({
+        compactionCount: 1,
+        memoryFlush: { kind: "succeeded", compactionCount: 0 },
+      });
+    }),
+);
+
+it("keeps a flush out of the chat that /new starts during it", { timeout: 180_000 }, () =>
+  withLedgerChat("flush-reset", async ({ sent, compactions, entry, respondWith, send }) => {
+    let entered: () => void = () => {};
+    const flushing = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let aborted = false;
+    respondWith(async (request, signal) => {
+      if (request.kind !== "flush") {
+        return undefined;
+      }
+      signal.addEventListener("abort", () => {
+        aborted = true;
+      });
+      entered();
+      return await untilAborted(signal);
+    });
+    const turn = send().catch(() => undefined);
+    await flushing;
+    const before = entry();
+    const reset = await performGatewaySessionReset({
+      key: sessionKey,
+      reason: "new",
+      commandSource: "gateway:sessions.reset",
+      workerPlacementContext: {},
+    });
+    expect(reset.ok).toBe(true);
+    await turn;
+    const after = entry();
+    expect(aborted).toBe(true);
+    expect(after.lifecycleRevision).not.toBe(before.lifecycleRevision);
+    expect(after.memoryFlush).toBeUndefined();
+    expect(compactions()).toBe(0);
+    expect(sent.some(({ kind }) => kind === "summary")).toBe(false);
+  }),
+);

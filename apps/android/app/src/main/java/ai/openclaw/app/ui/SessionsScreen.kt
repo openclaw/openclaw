@@ -1,10 +1,10 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.chat.SessionSnooze
-import ai.openclaw.app.chat.isSessionRunActive
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawLoadingState
@@ -12,12 +12,8 @@ import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawTheme
-import ai.openclaw.app.ui.design.sessionColor
-import ai.openclaw.app.ui.design.sessionColorNames
-import ai.openclaw.app.ui.design.sessionColorStripe
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,24 +33,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.Archive
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,15 +71,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.CoroutineScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 
 @Composable
 internal fun SessionsScreen(
@@ -109,6 +97,7 @@ internal fun SessionsScreen(
   val keyboardController = LocalSoftwareKeyboardController.current
   var filter by rememberSaveable { mutableStateOf(SessionFilter.Recent) }
   var compactLayout by rememberSaveable { mutableStateOf(false) }
+  val layoutDescription = if (compactLayout) nativeString("Layout: Compact") else nativeString("Layout: Detailed")
   var recentFirst by rememberSaveable { mutableStateOf(true) }
   var sessionStatusNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
   var collapsedSessionKeys by
@@ -137,6 +126,8 @@ internal fun SessionsScreen(
       query = searchText,
       archived = filter == SessionFilter.Archived,
     )
+  val pinAccess by viewModel.personalSessionPinAccess.collectAsState()
+  val personalPins = pinAccess != PersonalSessionPinAccess.Unsupported
   val visibleSessions =
     resolveSessionBrowserEntries(
       entries = searchState.entries,
@@ -144,8 +135,12 @@ internal fun SessionsScreen(
       filter = filter,
       recentFirst = recentFirst,
       nowMs = sessionStatusNowMs,
+      personalPins = personalPins,
+      searchQuery = searchState.query,
     )
-  val nextAttentionExpiry = nextSessionStatusExpiry(searchState.entries, sessionStatusNowMs)
+  val windowWake by viewModel.sessionWindowWake.collectAsState()
+  val nextWake = SessionSnooze.nextWake(searchState.entries, sessionStatusNowMs, windowWake)
+  val nextAttentionExpiry = listOfNotNull(nextSessionStatusExpiry(searchState.entries, sessionStatusNowMs), nextWake?.localMs).minOrNull()
   val storedGroups by viewModel.sessionCustomGroups.collectAsState()
   val sections =
     buildSessionTreeSections(
@@ -157,7 +152,7 @@ internal fun SessionsScreen(
     )
   // Stored group names stay offered as move targets even while they have no members.
   val categories =
-    (sessions.mapNotNull { it.category?.trim()?.takeIf(String::isNotEmpty) } + storedGroups)
+    ((sessions + searchState.entries).mapNotNull { it.category?.trim()?.takeIf(String::isNotEmpty) } + storedGroups)
       .distinctBy { it.lowercase() }
       .sortedWith(String.CASE_INSENSITIVE_ORDER)
 
@@ -169,15 +164,19 @@ internal fun SessionsScreen(
     deleteGroupTarget = deleteGroupTarget?.takeIf { it.gatewayStableId == activeGatewayStableId }
   }
 
-  LaunchedEffect(isConnected, filter) {
+  LaunchedEffect(isConnected, activeGatewayStableId) {
     if (isConnected) {
-      viewModel.refreshChatSessions(limit = 200, archived = filter == SessionFilter.Archived)
+      // Keep the paged roster active for the Drawer. Archived is a separate scoped list below.
+      viewModel.refreshChatSessions(limit = 200)
     }
   }
 
-  LaunchedEffect(nextAttentionExpiry) {
-    nextAttentionExpiry?.let { expiry ->
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+  LaunchedEffect(nextAttentionExpiry, nextWake, personalPins, activeGatewayStableId, filter, lifecycle) {
+    val expiry = nextAttentionExpiry ?: return@LaunchedEffect
+    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
       sessionStatusNowMs = awaitSessionStatusExpiry(expiry)
+      if (personalPins && nextWake != null && nextWake.localMs <= sessionStatusNowMs) viewModel.refreshChatSessionsAfterWake(nextWake)
     }
   }
 
@@ -316,7 +315,7 @@ internal fun SessionsScreen(
           }
           Surface(
             onClick = { compactLayout = !compactLayout },
-            modifier = Modifier.size(ClawTheme.spacing.touchTarget),
+            modifier = Modifier.size(ClawTheme.spacing.touchTarget).semantics { stateDescription = layoutDescription },
             shape = RoundedCornerShape(7.dp),
             color = Color.Transparent,
             contentColor = ClawTheme.colors.text,
@@ -330,7 +329,7 @@ internal fun SessionsScreen(
       }
 
       item {
-        Text(text = if (compactLayout) nativeString("Layout: Compact") else nativeString("Layout: Detailed"), style = ClawTheme.type.caption, color = ClawTheme.colors.textSubtle)
+        Text(text = layoutDescription, style = ClawTheme.type.caption, color = ClawTheme.colors.textSubtle)
       }
 
       if (visibleSessions.isEmpty()) {
@@ -339,9 +338,22 @@ internal fun SessionsScreen(
             modifier = Modifier.fillParentMaxHeight(0.56f).fillMaxWidth(),
             contentAlignment = Alignment.Center,
           ) {
-            when (sessionEmptyMode(searchState.query, searchState.loading)) {
+            when (sessionEmptyMode(searchState.query, searchState.loading, searchState.unavailable)) {
+              SessionEmptyMode.Loading -> {
+                ClawLoadingState(title = nativeString("Loading threads…"))
+              }
+
               SessionEmptyMode.SearchLoading -> {
                 ClawLoadingState(title = nativeString("Searching threads"))
+              }
+
+              SessionEmptyMode.Unavailable -> {
+                ClawEmptyState(
+                  title = nativeString("Threads unavailable"),
+                  body = nativeString("Check the Gateway connection and try again."),
+                  // A window refresh advances the browser revision, which reruns this query.
+                  action = { ClawPrimaryButton(text = nativeString("Retry"), onClick = viewModel::refreshCurrentChatSessionWindow) },
+                )
               }
 
               SessionEmptyMode.SearchNoMatches -> {
@@ -391,6 +403,7 @@ internal fun SessionsScreen(
               filter = filter,
               nowMs = sessionStatusNowMs,
               compact = compactLayout,
+              pinAccess = if (isConnected) pinAccess else PersonalSessionPinAccess.ReadOnly,
               categories = categories,
               expanded = session.key !in collapsedSessionKeys,
               onToggleExpanded = {
@@ -514,8 +527,8 @@ internal fun SessionsScreen(
 
   deleteSessionTarget?.let { session ->
     SessionDeleteDialog(
-      title = nativeString("Delete thread?"),
-      text = nativeString("This permanently deletes the thread and its transcript."),
+      title = nativeString("Delete chat?"),
+      text = nativeString("A copy of this chat is kept."),
       onDismiss = { deleteSessionTarget = null },
       onConfirm = {
         deleteSessionTarget = null
@@ -560,6 +573,7 @@ private fun FilterPill(
 ) {
   Surface(
     onClick = onClick,
+    modifier = Modifier.semantics { selected = active },
     shape = RoundedCornerShape(7.dp),
     color = if (active) ClawTheme.colors.surfaceRaised else Color.Transparent,
     contentColor = ClawTheme.colors.text,
@@ -577,392 +591,6 @@ private fun FilterPill(
       }
     }
   }
-}
-
-@Composable
-private fun SessionRow(
-  entry: SessionTreeEntry,
-  currentSessionKey: String,
-  filter: SessionFilter,
-  nowMs: Long,
-  compact: Boolean,
-  categories: List<String>,
-  expanded: Boolean,
-  onToggleExpanded: () -> Unit,
-  viewModel: MainViewModel,
-  coroutineScope: CoroutineScope,
-  onOpenChat: () -> Unit,
-  onRename: () -> Unit,
-  onNewGroup: () -> Unit,
-  onDelete: () -> Unit,
-) {
-  val session = entry.session
-  val active = session.key == currentSessionKey
-  val hasChildren = entry.hasChildren
-  val collapsedDescendantState = entry.descendantState.takeIf { !expanded && (hasChildren || it.hasActionableState) }
-  val showWakeTime = filter == SessionFilter.Snoozed
-  val subtitle =
-    collapsedDescendantState?.presentationLabel()
-      ?: sessionListSubtitle(
-        session,
-        fallback = if (active) nativeString("Current thread") else nativeString("OpenClaw thread"),
-        nowMs = nowMs,
-      )
-  val metadata =
-    if (showWakeTime && session.isSnoozed(nowMs)) {
-      nativeString("Wakes \$wakeLabel", SessionSnooze.wakeLabel(requireNotNull(session.snoozedUntil), nowMs))
-    } else {
-      (session.lastActivityAt ?: session.updatedAtMs)?.let { relativeSessionTime(it, nowMs) } ?: nativeString("now")
-    }
-  var menuExpanded by remember { mutableStateOf(false) }
-  var submenu by remember { mutableStateOf<SessionRowSubmenu?>(null) }
-  val selectedColor = session.color.takeIf { it in sessionColorNames }
-  val canChangeArchived = !session.sessionId.isNullOrBlank()
-  val snoozePresets = remember(menuExpanded, submenu) { SessionSnooze.presets(System.currentTimeMillis()) }
-
-  fun dismissMenu() {
-    menuExpanded = false
-    submenu = null
-  }
-
-  fun setSnooze(wakeAtMs: Long?) {
-    coroutineScope.launch {
-      viewModel.patchChatSession(
-        ChatSessionPatch(
-          key = session.key,
-          ownerAgentId = session.ownerAgentId,
-          snoozedUntil = wakeAtMs,
-          clearSnooze = wakeAtMs == null,
-          expectedSessionId = session.sessionId,
-        ),
-      )
-    }
-  }
-
-  fun setArchived(archived: Boolean) {
-    coroutineScope.launch {
-      viewModel.patchChatSession(
-        ChatSessionPatch(
-          key = session.key,
-          ownerAgentId = session.ownerAgentId,
-          expectedSessionId = session.sessionId,
-          archived = archived,
-        ),
-      )
-    }
-  }
-
-  Surface(color = Color.Transparent, contentColor = ClawTheme.colors.text) {
-    Box {
-      Column {
-        Row(
-          modifier =
-            Modifier
-              .fillMaxWidth()
-              .combinedClickable(
-                onClick = {
-                  viewModel.switchChatSession(session.key, session.ownerAgentId)
-                  onOpenChat()
-                },
-                onLongClick = {
-                  submenu = null
-                  menuExpanded = true
-                },
-              ).heightIn(min = 58.dp)
-              .padding(start = (entry.depth.coerceAtMost(3) * 18).dp)
-              .sessionColorStripe(ClawTheme.colors.sessionColor(session.color))
-              .padding(vertical = 5.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs),
-        ) {
-          Box(modifier = Modifier.size(ClawTheme.spacing.touchTarget), contentAlignment = Alignment.Center) {
-            if (hasChildren) {
-              IconButton(onClick = onToggleExpanded) {
-                Icon(
-                  imageVector =
-                    if (expanded) {
-                      Icons.Default.KeyboardArrowDown
-                    } else {
-                      Icons.AutoMirrored.Filled.KeyboardArrowRight
-                    },
-                  contentDescription =
-                    if (expanded) {
-                      nativeString("Collapse child sessions")
-                    } else {
-                      nativeString("Expand child sessions")
-                    },
-                  modifier = Modifier.size(18.dp),
-                  tint = ClawTheme.colors.textMuted,
-                )
-              }
-            }
-          }
-
-          Surface(
-            modifier = Modifier.size(32.dp),
-            shape = RoundedCornerShape(ClawTheme.radii.control),
-            color = Color.Transparent,
-            border = BorderStroke(1.dp, ClawTheme.colors.borderStrong),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector = if (active) Icons.Default.StarBorder else Icons.Outlined.ChatBubbleOutline,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = ClawTheme.colors.text,
-              )
-            }
-          }
-
-          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxxs)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-              Text(
-                text = sessionPresentationTitle(session) { nativeString("Main thread") },
-                style = ClawTheme.type.body,
-                color = ClawTheme.colors.text,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              if (active || session.unread == true || session.pinned == true) {
-                Row(
-                  modifier = Modifier.size(width = 40.dp, height = 16.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-                ) {
-                  if (active) {
-                    Box(modifier = Modifier.size(4.dp).clip(CircleShape).background(ClawTheme.colors.success))
-                  }
-                  if (session.unread == true) {
-                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(ClawTheme.colors.primary))
-                  }
-                  if (session.pinned == true) {
-                    Icon(imageVector = Icons.Default.PushPin, contentDescription = nativeString("Pinned"), modifier = Modifier.size(13.dp), tint = ClawTheme.colors.textMuted)
-                  }
-                }
-              }
-              SessionDescendantSignals(collapsedDescendantState, visible = compact)
-            }
-            if (showWakeTime) {
-              Text(text = metadata, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted, maxLines = 2)
-            }
-            if (!compact) {
-              Text(text = subtitle, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted, maxLines = 1)
-              Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                SessionMiniTag(text = nativeString("Workspace"))
-                SessionMiniTag(text = if (active) nativeString("Current") else nativeString("OpenClaw"))
-              }
-            }
-          }
-
-          Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxxs)) {
-            Icon(imageVector = Icons.Outlined.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(13.dp), tint = ClawTheme.colors.textMuted)
-            if (!showWakeTime) {
-              Text(text = metadata, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted, maxLines = 1)
-            }
-          }
-        }
-        HorizontalDivider(color = ClawTheme.colors.border, thickness = 1.dp)
-      }
-      AppDropdownMenu(
-        expanded = menuExpanded,
-        onDismissRequest = ::dismissMenu,
-      ) {
-        if (submenu == null) {
-          SessionMenuItem(nativeString("Color")) { submenu = SessionRowSubmenu.Color }
-        }
-        if (submenu == SessionRowSubmenu.Color) {
-          SessionMenuItem(nativeString("← Back")) { submenu = null }
-          (listOf(null) + sessionColorNames).forEach { name ->
-            DropdownMenuItem(
-              text = { Text(sessionColorLabel(name), style = ClawTheme.type.body) },
-              leadingIcon = {
-                ClawTheme.colors.sessionColor(name)?.let { color ->
-                  Box(modifier = Modifier.size(16.dp).background(color, CircleShape))
-                }
-              },
-              trailingIcon = {
-                if (selectedColor == name) Icon(Icons.Default.Check, contentDescription = nativeString("Selected"))
-              },
-              onClick = {
-                dismissMenu()
-                coroutineScope.launch {
-                  viewModel.patchChatSession(
-                    ChatSessionPatch(
-                      key = session.key,
-                      ownerAgentId = session.ownerAgentId,
-                      color = name,
-                      clearColor = name == null,
-                    ),
-                  )
-                }
-              },
-            )
-          }
-        } else if (submenu == SessionRowSubmenu.Snooze) {
-          SessionMenuItem(nativeString("← Back")) { submenu = null }
-          snoozePresets.forEach { preset ->
-            val time = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(Instant.ofEpochMilli(preset.wakeAtMs).atZone(ZoneId.systemDefault()))
-            SessionMenuItem(nativeString("\$title · \$time", preset.title, time)) {
-              dismissMenu()
-              setSnooze(preset.wakeAtMs)
-            }
-          }
-        } else if (session.archived == true) {
-          if (canChangeArchived) {
-            SessionMenuItem(nativeString("Unarchive")) {
-              menuExpanded = false
-              setArchived(false)
-            }
-          }
-          SessionMenuItem(nativeString("Delete…")) {
-            menuExpanded = false
-            onDelete()
-          }
-        } else if (submenu == SessionRowSubmenu.Group) {
-          SessionMenuItem(nativeString("← Back")) { submenu = null }
-          categories.forEach { category ->
-            SessionMenuItem(category) {
-              dismissMenu()
-              coroutineScope.launch {
-                viewModel.patchChatSession(ChatSessionPatch(key = session.key, ownerAgentId = session.ownerAgentId, category = category))
-              }
-            }
-          }
-          SessionMenuItem(nativeString("New group…")) {
-            dismissMenu()
-            onNewGroup()
-          }
-          if (!session.category.isNullOrBlank()) {
-            SessionMenuItem(nativeString("Remove from group")) {
-              dismissMenu()
-              coroutineScope.launch {
-                viewModel.patchChatSession(ChatSessionPatch(key = session.key, ownerAgentId = session.ownerAgentId, clearCategory = true))
-              }
-            }
-          }
-        } else {
-          SessionMenuItem(if (session.pinned == true) nativeString("Unpin") else nativeString("Pin")) {
-            menuExpanded = false
-            coroutineScope.launch {
-              viewModel.patchChatSession(ChatSessionPatch(key = session.key, ownerAgentId = session.ownerAgentId, pinned = session.pinned != true))
-            }
-          }
-          if (canSnoozeSession(session)) {
-            if (session.isSnoozed(nowMs)) {
-              SessionMenuItem(nativeString("Wake session · \$wakeLabel", SessionSnooze.wakeLabel(requireNotNull(session.snoozedUntil), nowMs))) {
-                menuExpanded = false
-                setSnooze(null)
-              }
-            } else {
-              SessionMenuItem(nativeString("Snooze")) { submenu = SessionRowSubmenu.Snooze }
-            }
-          }
-          SessionMenuItem(if (session.unread == true) nativeString("Mark as read") else nativeString("Mark as unread")) {
-            menuExpanded = false
-            coroutineScope.launch {
-              viewModel.patchChatSession(ChatSessionPatch(key = session.key, ownerAgentId = session.ownerAgentId, unread = session.unread != true))
-            }
-          }
-          SessionMenuItem(nativeString("Rename…")) {
-            menuExpanded = false
-            onRename()
-          }
-          if (session.modelSelectionLocked != true) {
-            SessionMenuItem(
-              nativeString(
-                if (session.hasActiveRun == true) "Fork from last completed message" else "Fork",
-              ),
-            ) {
-              menuExpanded = false
-              coroutineScope.launch {
-                val newKey =
-                  viewModel.forkChatSession(
-                    session.key,
-                    session.ownerAgentId,
-                    fromLastCompleted = session.hasActiveRun == true,
-                  )
-                if (newKey != null) {
-                  viewModel.switchChatSession(newKey, session.ownerAgentId)
-                  onOpenChat()
-                }
-              }
-            }
-          }
-          SessionMenuItem(nativeString("Move to group")) { submenu = SessionRowSubmenu.Group }
-          if (canChangeArchived) {
-            SessionMenuItem(nativeString("Archive")) {
-              menuExpanded = false
-              setArchived(true)
-            }
-          }
-          // Delete is archive-gated: the bounded operator session lacks
-          // operator.admin, and the gateway only grants write-scope deletes
-          // for archived sessions. Archived rows keep the Delete item.
-        }
-      }
-    }
-  }
-}
-
-private enum class SessionRowSubmenu { Color, Group, Snooze }
-
-private fun sessionColorLabel(name: String?): String =
-  when (name) {
-    "red" -> nativeString("Red")
-    "blue" -> nativeString("Blue")
-    "green" -> nativeString("Green")
-    "yellow" -> nativeString("Yellow")
-    "purple" -> nativeString("Purple")
-    "orange" -> nativeString("Orange")
-    "pink" -> nativeString("Pink")
-    "cyan" -> nativeString("Cyan")
-    else -> nativeString("Default")
-  }
-
-@Composable
-private fun SessionGroupHeader(
-  title: String,
-  onRename: () -> Unit,
-  onNewGroup: () -> Unit,
-  onDelete: () -> Unit,
-) {
-  var menuExpanded by remember { mutableStateOf(false) }
-  Box(modifier = Modifier.padding(top = 6.dp)) {
-    Text(
-      text = title,
-      style = ClawTheme.type.label,
-      color = ClawTheme.colors.textMuted,
-      modifier =
-        Modifier.combinedClickable(
-          onClick = {},
-          onLongClick = { menuExpanded = true },
-        ),
-    )
-    AppDropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-      listOf(
-        nativeString("Rename group…") to onRename,
-        nativeString("New group…") to onNewGroup,
-        nativeString("Delete group…") to onDelete,
-      ).forEach { (label, action) ->
-        SessionMenuItem(label) {
-          menuExpanded = false
-          action()
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun SessionMenuItem(
-  text: String,
-  onClick: () -> Unit,
-) {
-  DropdownMenuItem(
-    text = { Text(text, style = ClawTheme.type.body) },
-    onClick = onClick,
-  )
 }
 
 @Composable
@@ -1002,18 +630,6 @@ private fun SessionTextDialog(
   )
 }
 
-@Composable
-private fun SessionMiniTag(text: String) {
-  Surface(
-    shape = RoundedCornerShape(5.dp),
-    color = Color.Transparent,
-    border = BorderStroke(1.dp, ClawTheme.colors.border),
-    contentColor = ClawTheme.colors.textMuted,
-  ) {
-    Text(text = text, modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.5.dp), style = ClawTheme.type.caption, maxLines = 1)
-  }
-}
-
 internal enum class SessionFilter {
   Recent,
   Current,
@@ -1026,6 +642,8 @@ internal data class SessionBrowserSearchState(
   val query: String,
   val entries: List<ChatSessionEntry>,
   val loading: Boolean,
+  /** No Gateway read has succeeded for this query, so an empty list is not an answer. */
+  val unavailable: Boolean = false,
 )
 
 @Composable
@@ -1036,355 +654,34 @@ internal fun rememberSessionBrowserSearchState(
   archived: Boolean,
 ): SessionBrowserSearchState {
   val normalizedQuery = query.trim()
-  var searchResults by remember { mutableStateOf<List<ChatSessionEntry>>(emptyList()) }
-  var searchLoading by remember { mutableStateOf(false) }
-
-  // Keyed on the live list too: row mutations refresh sessions and re-run an active search.
-  LaunchedEffect(normalizedQuery, archived, sessions) {
-    if (normalizedQuery.isEmpty()) {
-      searchResults = emptyList()
-      searchLoading = false
-      return@LaunchedEffect
-    }
-    searchResults = emptyList()
-    searchLoading = true
-    try {
-      // Key changes cancel superseded debounce/fetch work. The controller owns
-      // gateway search plus the offline local-filter fallback.
-      delay(250)
-      searchResults =
-        viewModel.fetchChatSessionList(
-          search = normalizedQuery,
-          archived = archived,
-        )
-    } finally {
-      searchLoading = false
-    }
-  }
-
-  return SessionBrowserSearchState(
-    query = normalizedQuery,
-    entries = if (normalizedQuery.isEmpty()) sessions else searchResults,
-    loading = searchLoading,
-  )
-}
-
-internal fun resolveSessionBrowserEntries(
-  entries: List<ChatSessionEntry>,
-  currentSessionKey: String,
-  filter: SessionFilter,
-  recentFirst: Boolean,
-  nowMs: Long = System.currentTimeMillis(),
-): List<ChatSessionEntry> {
-  val filtered =
-    when (filter) {
-      SessionFilter.Recent -> entries.filter { isSessionVisibleInNavigation(it, currentSessionKey, nowMs) }
-
-      SessionFilter.Current -> entries.filter { it.key == currentSessionKey && !it.isSnoozed(nowMs) }
-
-      SessionFilter.Snoozed -> entries.filter { it.archived != true && it.isSnoozed(nowMs) }
-
-      SessionFilter.Automations -> entries.filter { it.archived != true && isAutomationSession(it) }
-
-      // Gate on the entry's own archived flag so a pre-toggle active list can
-      // never render with archived-only actions while a refetch is in flight.
-      SessionFilter.Archived -> entries.filter { it.archived == true }
-    }
-  return if (recentFirst) {
-    filtered.sortedByDescending { it.lastActivityAt ?: it.updatedAtMs ?: 0L }
-  } else {
-    filtered.sortedBy { it.lastActivityAt ?: it.updatedAtMs ?: 0L }
-  }
-}
-
-private val cronSessionDisplayKey = Regex("^(?:cron:|agent::*[^:]+:+cron:+[^:])")
-
-// Keep the native adapter aligned with src/shared/session-list-visibility.ts and
-// the selected-session exception in ui/src/lib/sessions/navigation.ts.
-internal fun isSessionVisibleInNavigation(
-  session: ChatSessionEntry,
-  currentSessionKey: String,
-  nowMs: Long = System.currentTimeMillis(),
-): Boolean = !session.isSnoozed(nowMs) && (session.key == currentSessionKey || (session.archived != true && !isAutomationSession(session)))
-
-internal fun canSnoozeSession(session: ChatSessionEntry): Boolean {
-  val key = session.key.trim().lowercase()
-  val agentKey = key.split(':', limit = 3).takeIf { it.size == 3 && it[0] == "agent" }
-  val agentRest = agentKey?.get(2)
-  val parentKey = session.parentSessionKey?.trim()?.takeIf(String::isNotEmpty)
-  // Dashboard rows can auto-parent to their agent's main root and remain pinnable.
-  val rootParent = agentKey?.let { "agent:${it[1]}:main" }
-  return !session.sessionId.isNullOrBlank() &&
-    session.archived != true &&
-    session.isMain != true &&
-    key !in setOf("main", "global", "unknown") &&
-    agentRest != "main" &&
-    !(agentRest ?: key).startsWith("subagent:") &&
-    (parentKey == null || parentKey == rootParent) &&
-    session.spawnedBy.isNullOrBlank()
-}
-
-private fun isAutomationSession(session: ChatSessionEntry): Boolean {
-  if (cronSessionDisplayKey.containsMatchIn(session.key.trim().lowercase()) || session.createdActorType == "system") return true
-  return (session.createdVia == "run" || session.createdVia == "internal") &&
-    session.createdActorType != "human" &&
-    session.label.isNullOrBlank() &&
-    session.displayName.isNullOrBlank() &&
-    session.subject.isNullOrBlank()
-}
-
-internal fun sessionListSubtitle(
-  session: ChatSessionEntry,
-  fallback: String,
-  nowMs: Long = System.currentTimeMillis(),
-  activeRunLabel: String? = null,
-): String {
-  val agentStatus =
-    session.agentStatus?.takeIf { status ->
-      status.expiresAt > nowMs && status.note.isNotBlank()
-    }
-  val declaredAttention = agentStatus?.takeIf { it.attention != null }?.note
-  val runStatus = session.status?.trim()?.lowercase()
-  val failureAt = session.endedAt ?: session.updatedAtMs ?: 0L
-  val failedAttention =
-    session.lastRunError
-      ?.trim()
-      ?.takeIf { it.isNotEmpty() && (runStatus == "failed" || runStatus == "timeout") && (session.lastReadAt ?: 0L) < failureAt }
-  val digest = session.observerDigest
-  val running = isSessionRunActive(session.hasActiveRun, runStatus)
-  val digestMatchesActiveRun =
-    digest
-      ?.runId
-      ?.trim()
-      ?.takeIf(String::isNotEmpty)
-      ?.let { runId -> session.activeRunIds.orEmpty().any { it.trim() == runId } } == true
-  val finalDigestUnread =
-    digest != null &&
-      (digest.health == "done" || digest.health == "failed") &&
-      (session.lastReadAt ?: 0L) < digest.updatedAt
-  val observer = digest?.headline?.takeIf { (running && digestMatchesActiveRun) || (!running && finalDigestUnread) }
-  // Stored queued status can outlive its reservation; this copy describes current waiting.
-  val queued = nativeString("Waiting for a concurrency slot").takeIf { running && runStatus == "queued" }
-  return declaredAttention ?: failedAttention ?: agentStatus?.note ?: queued ?: observer ?: activeRunLabel?.takeIf { running } ?: fallback
-}
-
-internal data class SessionSection(
-  val title: String?,
-  val entries: List<ChatSessionEntry>,
-  // Only custom category sections expose group actions; "Pinned"/"Ungrouped" are structural.
-  val isCategory: Boolean = false,
-)
-
-internal data class SessionTreeEntry(
-  val session: ChatSessionEntry,
-  val depth: Int,
-  val hasChildren: Boolean,
-  val descendantState: SessionDescendantState = SessionDescendantState(),
-)
-
-internal data class SessionDescendantState(
-  val containsCurrent: Boolean = false,
-  val hasRunning: Boolean = false,
-  val hasUnread: Boolean = false,
-  val hasFailure: Boolean = false,
-  val hasAttention: Boolean = false,
-) {
-  val hasActionableState: Boolean
-    get() = containsCurrent || hasRunning || hasUnread || hasFailure || hasAttention
-
-  fun merge(other: SessionDescendantState): SessionDescendantState =
-    SessionDescendantState(
-      containsCurrent = containsCurrent || other.containsCurrent,
-      hasRunning = hasRunning || other.hasRunning,
-      hasUnread = hasUnread || other.hasUnread,
-      hasFailure = hasFailure || other.hasFailure,
-      hasAttention = hasAttention || other.hasAttention,
-    )
-
-  fun presentationLabel(): String? = presentationLabels().takeIf { it.isNotEmpty() }?.joinToString(" · ")
-
-  @Composable
-  fun presentationSignals(): List<SessionDescendantSignal> =
-    buildList {
-      if (hasAttention) {
-        add(SessionDescendantSignal(nativeString("Needs attention"), Icons.Default.ErrorOutline, ClawTheme.colors.warning))
-      }
-      if (hasFailure) add(SessionDescendantSignal(nativeString("Thread failed"), Icons.Default.Close, ClawTheme.colors.danger))
-      if (containsCurrent) {
-        add(SessionDescendantSignal(nativeString("Current thread"), Icons.Default.StarBorder, ClawTheme.colors.success))
-      }
-      if (hasRunning) add(SessionDescendantSignal(nativeString("Running"), Icons.Default.PlayArrow, ClawTheme.colors.success))
-      if (hasUnread) {
-        add(SessionDescendantSignal(nativeString("Unread"), Icons.Outlined.ChatBubbleOutline, ClawTheme.colors.primary))
+  if (normalizedQuery.isEmpty() && !archived) return SessionBrowserSearchState(normalizedQuery, sessions, false)
+  val gatewayId by viewModel.activeGatewayStableId.collectAsState()
+  val ownerAgentId by viewModel.chatSessionOwnerAgentId.collectAsState()
+  val connected by viewModel.isConnected.collectAsState()
+  val revision by viewModel.sessionBrowserRevision.collectAsState()
+  val defaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
+  // Each authenticated operator hello has its own epoch, even at the same Gateway URL.
+  val requesterConnection by viewModel.gatewayCatalogRevision.collectAsState()
+  return key(gatewayId, requesterConnection, ownerAgentId ?: defaultAgentId, connected, normalizedQuery, archived) {
+    var searchResults by remember { mutableStateOf<List<ChatSessionEntry>?>(null) }
+    var searchLoading by remember(revision) { mutableStateOf(true) }
+    LaunchedEffect(revision) {
+      try {
+        if (normalizedQuery.isNotEmpty() && searchResults == null) delay(250)
+        viewModel.fetchChatSessionList(search = normalizedQuery, archived = archived)?.let { searchResults = it }
+      } finally {
+        searchLoading = false
       }
     }
-
-  private fun presentationLabels(): List<String> =
-    buildList {
-      if (hasAttention) add(nativeString("Needs attention"))
-      if (hasFailure) add(nativeString("Thread failed"))
-      if (containsCurrent) add(nativeString("Current thread"))
-      if (hasRunning) add(nativeString("Running"))
-      if (hasUnread) add(nativeString("Unread"))
-    }
-}
-
-internal data class SessionDescendantSignal(
-  val label: String,
-  val icon: ImageVector,
-  val color: Color,
-)
-
-internal fun nextSessionStatusExpiry(
-  entries: List<ChatSessionEntry>,
-  nowMs: Long,
-): Long? =
-  listOfNotNull(
-    entries.mapNotNull { it.agentStatus?.expiresAt }.filter { it > nowMs }.minOrNull(),
-    SessionSnooze.nextWakeMs(entries, nowMs),
-  ).minOrNull()
-
-internal suspend fun awaitSessionStatusExpiry(
-  expiry: Long,
-  nowMs: () -> Long = System::currentTimeMillis,
-  wait: suspend (Long) -> Unit = { delay(it) },
-): Long {
-  while (true) {
-    val currentTimeMs = nowMs()
-    val remainingMs = expiry - currentTimeMs
-    if (remainingMs <= 0L) return currentTimeMs
-    wait(remainingMs)
+    SessionBrowserSearchState(normalizedQuery, searchResults.orEmpty(), searchLoading, unavailable = !searchLoading && searchResults == null)
   }
 }
-
-@Composable
-internal fun SessionDescendantSignals(
-  state: SessionDescendantState?,
-  visible: Boolean,
-) {
-  if (!visible) return
-  state?.presentationSignals()?.let { signals ->
-    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-      signals.forEach { signal ->
-        Icon(
-          imageVector = signal.icon,
-          contentDescription = signal.label,
-          modifier = Modifier.size(13.dp),
-          tint = signal.color,
-        )
-      }
-    }
-  }
-}
-
-internal data class SessionTreeSection(
-  val title: String?,
-  val entries: List<SessionTreeEntry>,
-  val isCategory: Boolean = false,
-)
 
 private val CollapsedSessionKeysSaver =
   Saver<Set<String>, ArrayList<String>>(
     save = { keys -> ArrayList(keys.sorted()) },
     restore = { keys -> keys.toSet() },
   )
-
-internal fun buildSessionTreeSections(
-  entries: List<ChatSessionEntry>,
-  knownGroups: List<String> = emptyList(),
-  collapsedSessionKeys: Set<String> = emptySet(),
-  currentSessionKey: String = "",
-  nowMs: Long = System.currentTimeMillis(),
-): List<SessionTreeSection> {
-  if (entries.isEmpty()) return emptyList()
-  val entriesByKey = entries.associateBy { it.key }
-  val candidateParents =
-    buildMap {
-      entries.forEach { entry ->
-        if (entry.pinned == true || !entry.category.isNullOrBlank()) return@forEach
-        val parentKey =
-          entry.parentSessionKey?.trim()?.takeIf(String::isNotEmpty)
-            ?: entry.spawnedBy?.trim()?.takeIf(String::isNotEmpty)
-        // Ordinary New chats can retain a settings-inheritance parent without being child sessions.
-        if (
-          entry.createdVia == "operator" && entry.spawnDepth == 0 &&
-          entry.spawnedBy.isNullOrBlank() && entry.worktreeId == null &&
-          entry.forkedFromParent != true && entry.classification != "subagent"
-        ) {
-          return@forEach
-        }
-        if (parentKey != null && parentKey != entry.key && parentKey in entriesByKey) {
-          put(entry.key, parentKey)
-        }
-      }
-    }
-
-  fun hasParentCycle(startKey: String): Boolean {
-    val seen = mutableSetOf<String>()
-    var key: String? = startKey
-    while (key != null) {
-      if (!seen.add(key)) return true
-      key = candidateParents[key]
-    }
-    return false
-  }
-
-  val parentByKey = candidateParents.filterKeys { key -> !hasParentCycle(key) }
-  val childrenByParent = entries.filter { it.key in parentByKey }.groupBy { parentByKey.getValue(it.key) }
-  val roots = entries.filter { it.key !in parentByKey }
-  val visited = mutableSetOf<String>()
-  val descendantStateByKey = mutableMapOf<String, SessionDescendantState>()
-
-  fun ownState(session: ChatSessionEntry): SessionDescendantState {
-    val status = session.status?.trim()?.lowercase()
-    val attention = session.agentStatus?.let { it.expiresAt > nowMs && it.attention != null } == true
-    return SessionDescendantState(
-      containsCurrent = session.key == currentSessionKey,
-      hasRunning = isSessionRunActive(session.hasActiveRun, status),
-      hasUnread = session.unread == true,
-      hasFailure = status == "failed" || status == "timeout" || status == "timed_out",
-      hasAttention = attention,
-    )
-  }
-
-  fun descendantState(session: ChatSessionEntry): SessionDescendantState =
-    descendantStateByKey.getOrPut(session.key) {
-      childrenByParent[session.key]
-        .orEmpty()
-        .fold(
-          SessionDescendantState(hasRunning = session.hasActiveSubagentRun == true),
-        ) { state, child -> state.merge(ownState(child)).merge(descendantState(child)) }
-    }
-
-  fun flatten(
-    session: ChatSessionEntry,
-    depth: Int,
-  ): List<SessionTreeEntry> {
-    if (!visited.add(session.key)) return emptyList()
-    val children = childrenByParent[session.key].orEmpty()
-    return buildList {
-      add(
-        SessionTreeEntry(
-          session = session,
-          depth = depth,
-          hasChildren = children.isNotEmpty(),
-          descendantState = descendantState(session),
-        ),
-      )
-      if (session.key !in collapsedSessionKeys) {
-        children.forEach { child -> addAll(flatten(child, depth + 1)) }
-      }
-    }
-  }
-
-  return groupSessionEntries(roots, knownGroups = knownGroups).map { section ->
-    SessionTreeSection(
-      title = section.title,
-      entries = section.entries.flatMap { root -> flatten(root, depth = 0) },
-      isCategory = section.isCategory,
-    )
-  }
-}
 
 /** Immutable row identity retained while a destructive or mutating dialog is open. */
 internal data class SessionActionTarget(
@@ -1453,45 +750,23 @@ internal fun ChatSessionEntry.toActionTarget(gatewayStableId: String?): SessionA
     displayName = displayName,
   )
 
-internal fun groupSessionEntries(
-  entries: List<ChatSessionEntry>,
-  knownGroups: List<String> = emptyList(),
-): List<SessionSection> {
-  if (entries.isEmpty()) return emptyList()
-  val (pinned, remaining) = entries.partition { it.pinned == true }
-  val (ungrouped, grouped) = remaining.partition { it.category.isNullOrBlank() }
-  val populated = grouped.groupBy { it.category.orEmpty().trim() }
-  // Stored-but-empty groups still render so they stay visible as move targets.
-  val emptyKnown =
-    knownGroups
-      .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
-      .distinctBy { it.lowercase() }
-      .filterNot { name -> populated.keys.any { it.equals(name, ignoreCase = true) } }
-  val categories =
-    (populated.toList() + emptyKnown.map { it to emptyList<ChatSessionEntry>() })
-      .sortedBy { it.first.lowercase() }
-  return buildList {
-    if (pinned.isNotEmpty()) add(SessionSection(title = nativeString("Pinned"), entries = pinned))
-    categories.forEach { (category, sessions) -> add(SessionSection(title = category, entries = sessions, isCategory = true)) }
-    if (ungrouped.isNotEmpty()) {
-      add(SessionSection(title = nativeString("Ungrouped").takeIf { pinned.isNotEmpty() || categories.isNotEmpty() }, entries = ungrouped))
-    }
-  }
-}
-
 internal enum class SessionEmptyMode {
   Filter,
+  Loading,
   SearchLoading,
+  Unavailable,
   SearchNoMatches,
 }
 
 internal fun sessionEmptyMode(
   query: String,
   loading: Boolean,
+  unavailable: Boolean = false,
 ): SessionEmptyMode =
   when {
+    loading -> if (query.isBlank()) SessionEmptyMode.Loading else SessionEmptyMode.SearchLoading
+    unavailable -> SessionEmptyMode.Unavailable
     query.isBlank() -> SessionEmptyMode.Filter
-    loading -> SessionEmptyMode.SearchLoading
     else -> SessionEmptyMode.SearchNoMatches
   }
 
@@ -1512,17 +787,3 @@ private fun emptySessionBody(filter: SessionFilter): String =
     SessionFilter.Archived -> nativeString("Archived threads will show up here.")
     SessionFilter.Automations -> nativeString("Automation and system conversations will show up here.")
   }
-
-internal fun relativeSessionTime(
-  updatedAtMs: Long,
-  nowMs: Long = System.currentTimeMillis(),
-): String {
-  val deltaMs = (nowMs - updatedAtMs).coerceAtLeast(0L)
-  val minutes = deltaMs / 60_000L
-  if (minutes < 1) return nativeString("now")
-  if (minutes < 60) return nativeString("\${minutes}m", minutes)
-  val hours = minutes / 60
-  if (hours < 24) return nativeString("\${hours}h", hours)
-  val days = hours / 24
-  return nativeString("\${days}d", days)
-}

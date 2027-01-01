@@ -26,29 +26,21 @@ type CompletedTurnSource = Pick<
 type BaseAgentEndSideEffectsParams = Parameters<typeof runAgentHarnessAgentEndHook>[0];
 type AgentEndSideEffectsParams = Omit<BaseAgentEndSideEffectsParams, "ctx"> & {
   [completedTurnMessageAnchor]?: CompletedTurnMessageAnchor;
-  /**
-   * The transcript entry that ended the turn. Hooks receive it as `ctx.completedTurn`; omit it
-   * when the turn left no reviewable final entry.
-   */
   completedTurnSource?: CompletedTurnSource;
-  /** @deprecated Set `completedTurnSource`. Supported through 2026-12-31. */
+  /** @deprecated Set `completedTurnSource`. Removal is pending until published plugins have migrated. */
   skillExperienceReviewSource?: CompletedTurnSource;
   ctx: BaseAgentEndSideEffectsParams["ctx"] & {
     authProfileId?: string;
-    /** @deprecated Set `event.modelIterations`. Supported through 2026-12-31. */
+    /** @deprecated Set `event.modelIterations`. Removal is pending until published plugins have migrated. */
     modelIterations?: number;
     modelContextWindowTokens?: number;
-    /** @deprecated Set `toolNames`. Supported through 2026-12-31. */
+    /** @deprecated Set `toolNames`. Removal is pending until published plugins have migrated. */
     skillWorkshopAvailable?: boolean;
     compacted?: boolean;
     foregroundPromptContext?: EmbeddedForegroundPromptContext;
   };
 };
 
-/**
- * Settles the run's facts once, before core and plugin consumers read them: the skill-usage
- * receipt is consumed here, and the retired context fields map onto their public replacements.
- */
 function prepareAgentEnd(params: AgentEndSideEffectsParams): AgentEndSideEffectsParams {
   const { skillExperienceReviewSource, ...rest } = params;
   const { modelIterations, skillWorkshopAvailable, ...ctx } = params.ctx;
@@ -91,11 +83,9 @@ function prepareAgentEnd(params: AgentEndSideEffectsParams): AgentEndSideEffects
 }
 
 function warnSideEffectFailure(error: unknown): void {
-  // Side effects are observational; failures must not change the completed run result.
   log.warn(`agent end side effect failed: ${String(error)}`);
 }
 
-/** Deprecated synchronous path: reads the final entry's anchor on this thread. */
 function readCompletedTurnNative(
   params: AgentEndSideEffectsParams,
 ): TranscriptEntryAnchor | undefined {
@@ -110,10 +100,6 @@ function readCompletedTurnNative(
   }
 }
 
-/**
- * Resolves the committed anchor of the turn's final entry once, for core and plugin consumers.
- * The read keeps the turn lease's write assertion, so a superseded turn yields none.
- */
 async function readCompletedTurn(
   params: AgentEndSideEffectsParams,
 ): Promise<TranscriptEntryAnchor | undefined> {
@@ -159,7 +145,7 @@ async function prepareWithCompletedTurn(
   return withCompletedTurn(prepared, await readCompletedTurn(prepared));
 }
 
-/** @deprecated Await runAgentEndSideEffectsAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await runAgentEndSideEffectsAsync. Removal is pending until published plugins have migrated. */
 export function runAgentEndSideEffects(params: AgentEndSideEffectsParams): void {
   warnPluginSdkDeprecation({
     family: "agent-end-side-effects",
@@ -170,14 +156,12 @@ export function runAgentEndSideEffects(params: AgentEndSideEffectsParams): void 
   runAgentHarnessAgentEndHook(withCompletedTurn(prepared, readCompletedTurnNative(prepared)));
 }
 
-/** Keep the turn lease through anchor preparation, then start plugin hooks without waiting. */
 export async function runAgentEndSideEffectsAsync(
   params: AgentEndSideEffectsParams,
 ): Promise<void> {
   runAgentHarnessAgentEndHook(await prepareWithCompletedTurn(params));
 }
 
-/** Runs agent-end side effects and waits for plugin/core completion. */
 export async function awaitAgentEndSideEffects(params: AgentEndSideEffectsParams): Promise<void> {
   await awaitAgentHarnessAgentEndHook(await prepareWithCompletedTurn(params));
 }

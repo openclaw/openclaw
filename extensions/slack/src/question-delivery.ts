@@ -8,7 +8,7 @@ import {
   resolveSlackQuestionActionIds,
   SLACK_QUESTION_FINALIZATION_BLOCKS,
 } from "./reply-action-ids.js";
-import type { SlackSendResult } from "./send.js";
+import type { SlackSendResult } from "./send-results.js";
 
 export function registerSlackQuestionDelivery(params: {
   questionId: string;

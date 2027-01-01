@@ -16,6 +16,7 @@ import {
 import {
   applyResourceBasePath,
   buildAssistantAttachmentUrl,
+  isCanonicalInboundMediaSource,
   isLocalAssistantAttachmentSource,
 } from "./chat-message-local-media.ts";
 import {
@@ -61,7 +62,6 @@ function retryManagedAttachment(
   const available =
     candidate?.expiresAt !== undefined && candidate.expiresAt <= now ? null : candidate;
   if (refreshAttempts >= ASSISTANT_ATTACHMENT_MEDIA_TICKET_MAX_REFRESH_RETRIES) {
-    // Exhaustion stops renewal, not playback: retain a valid ticket only until its expiry.
     return available?.expiresAt
       ? { ...available, refreshAfter: available.expiresAt, refreshAttempts }
       : unavailableManagedAttachment();
@@ -130,7 +130,6 @@ export function prepareManagedAttachmentGrant(
   if (signal.aborted) {
     release();
   }
-  // Holding the native resource distinguishes retirement/recreation from an unchanged miss.
   return {
     sessionKey: scope.sessionKey,
     artifactId: scope.artifactId,
@@ -199,7 +198,6 @@ function resolveManagedAttachmentAvailability(
     attachment.url,
   );
   if (onMediaChange) {
-    // The reader adopts prepared idle retention and resumes the normal subscriber lifecycle.
     resource.retainUntil = undefined;
   }
   const cached = resource.value;
@@ -383,7 +381,10 @@ export function resolveAttachmentSource(
   if (!src) {
     return { status: "checking" as const, reason: undefined, onRetry: undefined };
   }
-  const playback = assistantAvailability.playback ?? attachment.playback ?? "native";
+  const playback =
+    assistantAvailability.playback ??
+    attachment.playback ??
+    (isManagedOutgoingMediaSource(attachment.url) ? "transcode" : "native");
   return {
     status: "available" as const,
     source: {
@@ -418,13 +419,45 @@ export function resolveAttachmentSidebarSource(
     : { status: "unavailable", onRetry: next.onRetry };
 }
 
-/** Resolve fresh authorization at the media owner, then read within the caller's attachment budget. */
+export function hasManagedAttachmentPreviewSource(attachment: AttachmentItem["attachment"]) {
+  return (
+    isCanonicalInboundMediaSource(attachment.url) ||
+    (Boolean(attachment.artifactId) && isManagedOutgoingMediaSource(attachment.url))
+  );
+}
+
+export async function readManagedAttachmentPreviewBytes(
+  attachment: AttachmentItem["attachment"],
+  options: ImageRenderOptions,
+  signal: AbortSignal,
+  maxBytes: number,
+): Promise<ArrayBuffer> {
+  const result = hasManagedAttachmentPreviewSource(attachment)
+    ? await readAttachment(attachment, options, signal, maxBytes, true)
+    : null;
+  if (!result) {
+    throw new Error(t("chat.attachments.unavailable"));
+  }
+  return result.bytes;
+}
+
 export async function readAttachmentSource(
   attachment: AttachmentItem["attachment"],
   options: ImageRenderOptions,
   signal: AbortSignal,
   maxBytes: number,
 ): Promise<Blob | null> {
+  const result = await readAttachment(attachment, options, signal, maxBytes, false);
+  return result && new Blob([result.bytes], { type: result.type });
+}
+
+async function readAttachment(
+  attachment: AttachmentItem["attachment"],
+  options: ImageRenderOptions,
+  signal: AbortSignal,
+  maxBytes: number,
+  sameOriginOnly: boolean,
+) {
   if (signal.aborted) {
     return null;
   }
@@ -472,12 +505,19 @@ export async function readAttachmentSource(
   if (!url) {
     throw new Error(t("chat.attachments.unavailable"));
   }
+  if (sameOriginOnly) {
+    const target = URL.parse(url, window.location.href);
+    if (!target || target.origin !== location.origin || target.protocol !== location.protocol) {
+      throw new Error(t("chat.attachments.unavailable"));
+    }
+  }
   const response = await fetchControlUiResource(url, {
     credentials: "same-origin",
     redirect: "error",
     signal,
   });
   if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
     throw new Error(t("chat.attachments.unavailable"));
   }
   const bytes = await readResponseBytesWithinLimit(response, maxBytes);
@@ -487,7 +527,8 @@ export async function readAttachmentSource(
   if (!bytes) {
     throw new Error(t("chat.attachments.tooLargeToast"));
   }
-  return new Blob([bytes], {
+  return {
+    bytes,
     type: attachment.mimeType || response.headers.get("content-type") || "application/octet-stream",
-  });
+  };
 }

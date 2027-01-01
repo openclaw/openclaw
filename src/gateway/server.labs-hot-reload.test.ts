@@ -1,4 +1,3 @@
-// Exercise Labs through the same authenticated config RPC used by Settings.
 import net from "node:net";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { afterEach, expect, it, vi } from "vitest";
