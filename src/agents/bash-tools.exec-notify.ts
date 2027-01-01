@@ -3,6 +3,7 @@ import { captureExecExitDelivery } from "../auto-reply/reply/exec-exit-delivery.
 import type {
   SessionEventOutcome,
   SessionEventTarget,
+  YieldedSourceReply,
 } from "../auto-reply/reply/session-event-contract.js";
 import {
   captureSessionEventTargetForHost as captureSessionEventTarget,
@@ -694,6 +695,7 @@ async function notifyOnExit(
               assertCurrent,
               requester,
             );
+          const sourceReplies = new Set<YieldedSourceReply>();
           const wake: OwedWake = {
             owed,
             diagnosticTrace: session.diagnosticTrace,
@@ -710,7 +712,14 @@ async function notifyOnExit(
                   );
                   return { target: renewSessionEventTargetForHost(target, requester.target) };
                 },
-            options: eventOptions,
+            options: {
+              ...eventOptions,
+              readYieldedSourceReplies: () => {
+                session.yieldedSourceReplies?.forEach((reply) => sourceReplies.add(reply));
+                return sourceReplies;
+              },
+              peekYieldedSourceReplies: () => new Set(session.yieldedSourceReplies ?? []),
+            },
             onStartFailed: () => releaseExitWait(session),
           };
           const release = holdRequester(authority);

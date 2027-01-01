@@ -84,6 +84,10 @@ import { projectToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
+import type {
+  QueuedFollowupReplyBatch,
+  QueuedFollowupReplyDelivery,
+} from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
@@ -600,6 +604,9 @@ export function enqueueSessionEventForHost(
         return;
       }
       const { status } = terminal;
+      if (status === "completed") {
+        await delivery.confirmSources();
+      }
       const refusedStoredResult =
         options.execResultStored &&
         startedAtMs === undefined &&
@@ -739,9 +746,46 @@ export function enqueueSessionEventForHost(
       waitProgress?.carry() &&
       !hasUnansweredSteeredUserInput(operation)
     ) {
-      return;
+      return undefined;
     }
-    await delivery.deliver(payload, kind);
+    return delivery.deliver(payload, kind);
+  };
+  const sources = () => [...(options.readYieldedSourceReplies?.() ?? [])];
+  let handedOff = false;
+  const answerSourcesOr = (
+    fallback: (batch: QueuedFollowupReplyBatch) => Promise<void>,
+  ): QueuedFollowupReplyDelivery => {
+    const settleBatch = async (batch: QueuedFollowupReplyBatch) => {
+      if (!handedOff || !sources().length) {
+        await fallback(batch);
+        return { visibleReplySent: true };
+      }
+      const results = await Promise.allSettled(
+        sources().map(async (reply) => reply.deliver(batch)),
+      );
+      const visibleReplySent = results.some(
+        (result) => result.status === "fulfilled" && result.value.visibleReplySent,
+      );
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed && !visibleReplySent) {
+        throw failed.reason;
+      }
+      return { visibleReplySent };
+    };
+    return Object.assign(
+      async (batch: QueuedFollowupReplyBatch) => {
+        await settleBatch(batch);
+      },
+      {
+        deliverWithReceipt: settleBatch,
+        ownsCompletion: (channel: string | undefined) =>
+          sources().some((reply) => reply.deliver.ownsCompletion?.(channel)),
+        onYielded: (runId: string) => {
+          handedOff = true;
+          sources().forEach((reply) => reply.deliver.onYielded?.(runId));
+        },
+      },
+    );
   };
   signal.addEventListener("abort", onAbort, { once: true });
   const execute = async () => {
@@ -988,6 +1032,7 @@ export function enqueueSessionEventForHost(
         admittedSessionSettings: settings,
         senderPermissionMode: permissionCeiling,
         ...projectToolGrant(toolsAllow),
+        ...(sources().length > 0 && { disableBlockStreaming: true }),
         onDeliberateSilentTerminalReply: () => {
           deliverySuppressionReason = "silent";
         },
@@ -1225,7 +1270,7 @@ export function enqueueSessionEventForHost(
             }
           },
         },
-        onQueuedFollowupReplyBatch: async (batch) => {
+        onQueuedFollowupReplyBatch: answerSourcesOr(async (batch) => {
           if (batch.completion.kind === "failed") {
             failure ??= batch.completion.error;
           } else if (batch.completion.kind === "aborted") {
@@ -1249,7 +1294,7 @@ export function enqueueSessionEventForHost(
             failure ??= error instanceof Error ? error : String(error);
             throw error;
           }
-        },
+        }),
         turnAdoptionLifecycle: {
           admission: "exclusive",
           abortSignal: signal,

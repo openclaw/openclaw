@@ -70,7 +70,10 @@ export type OwedWake = {
    * Results that pass the same function share one check.
    */
   admit: (share: ShareAdmission) => Promise<Admission>;
-  options?: Pick<SessionEventOptions, "deliveryContext" | "resumesRunId">;
+  options?: Pick<
+    SessionEventOptions,
+    "deliveryContext" | "readYieldedSourceReplies" | "peekYieldedSourceReplies" | "resumesRunId"
+  >;
   onStartFailed?: () => void;
   /** The session the result came from; Stop looks for it there. */
   sessionId: string;
@@ -414,10 +417,20 @@ const turnKey = ({ owed, options }: Waiting) =>
     channelRouteDedupeKey(options?.deliveryContext),
   ]);
 
+/** Results that the same waiting requests await can be answered in one turn. */
+function awaitSameRequests(first: Waiting, next: Waiting): boolean {
+  const read = (options: Waiting["options"]) =>
+    options?.peekYieldedSourceReplies?.() ?? options?.readYieldedSourceReplies?.();
+  const sources = new Set(read(first.options));
+  const nextSources = [...(read(next.options) ?? [])];
+  return sources.size === nextSources.length && nextSources.every((source) => sources.has(source));
+}
+
 function sharesTurn(first: Waiting, next: Waiting): boolean {
   const owners = new Set(readExecRequestOwners(first.options ?? {}));
   const nextOwners = new Set(readExecRequestOwners(next.options ?? {}));
   return (
+    awaitSameRequests(first, next) &&
     turnKey(first) === turnKey(next) &&
     owners.size === nextOwners.size &&
     [...nextOwners].every((owner) => owners.has(owner))
