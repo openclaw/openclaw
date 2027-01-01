@@ -13,7 +13,7 @@ import { createDiscordMessage } from "./message-handler.preflight.test-helpers.j
 import {
   BASE_CHANNEL_ROUTE,
   createDirectMessageContextOverrides,
-  createDiscordRestClientSpy,
+  createDiscordRestClientForTest,
   createDiscordDraftStream,
   createNoQueuedDispatchResult,
   deliverDiscordReply,
@@ -148,6 +148,7 @@ describe("processDiscordMessage draft streaming final delivery", () => {
       messageText: "Reply with the word Thursday",
       sourceMessageIds: ["1001"],
       turnAdoptionLifecycle: createIngressLifecycle(),
+      preparedMedia: [{ contentType: "image/png", fileName: "unavailable.png" }],
     });
     ctx.message = createDiscordMessage(
       {
@@ -164,7 +165,7 @@ describe("processDiscordMessage draft streaming final delivery", () => {
       edited_timestamp: "2027-01-01T00:00:01.000Z",
     };
     const get = vi.fn().mockResolvedValue(latest);
-    await createDiscordRestClientSpy.withImplementation(
+    await createDiscordRestClientForTest.withImplementation(
       () => ({
         token: "token",
         rest: { get },
@@ -173,11 +174,14 @@ describe("processDiscordMessage draft streaming final delivery", () => {
       async () => {
         await runProcessDiscordMessage(ctx);
         expect(get).not.toHaveBeenCalled();
+        expect(firstDispatchParams().ctx?.BodyForAgent).toContain(
+          "[discord attachment unavailable]",
+        );
         const queued = getLastDispatchReplyOptions()?.turnAdoptionLifecycle?.queuedMessage;
         expect(queued?.original).toBe("Reply with the word Thursday");
         const signal = new AbortController().signal;
         expect(await queued?.read(signal)).toBe("Reply with the word Friday");
-        expect(createDiscordRestClientSpy).toHaveBeenLastCalledWith(
+        expect(createDiscordRestClientForTest).toHaveBeenLastCalledWith(
           expect.objectContaining({ signal }),
         );
         get.mockResolvedValue({ ...latest, author: { ...latest.author, id: "other-user" } });

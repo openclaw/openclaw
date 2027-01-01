@@ -696,7 +696,7 @@ async function processDiscordMessageWithHistory(
                   ctx.preflightAudioTranscript === undefined &&
                   (ctx.sourceMessageIds?.length ?? 1) === 1
                     ? {
-                        original: ctxPayload.BodyForAgent?.trim() ?? "",
+                        original: text.trim(),
                         read: async (signal) => {
                           const { rest } = createDiscordRestClient({
                             cfg,

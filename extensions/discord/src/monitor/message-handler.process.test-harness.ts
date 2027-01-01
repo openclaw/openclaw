@@ -196,7 +196,7 @@ export const readLatestAssistantTextByIdentity =
   configSessionsMocks.readLatestAssistantTextByIdentity;
 export const readSessionUpdatedAt = configSessionsMocks.readSessionUpdatedAt;
 const resolveStorePath = configSessionsMocks.resolveStorePath;
-export const createDiscordRestClientSpy = vi.hoisted(() =>
+const createDiscordRestClientSpy = vi.hoisted(() =>
   vi.fn<
     (params: unknown) => {
       token: string;
@@ -209,6 +209,7 @@ export const createDiscordRestClientSpy = vi.hoisted(() =>
     account: { accountId: "default", config: {} },
   })),
 );
+export const createDiscordRestClientForTest = createDiscordRestClientSpy;
 export const targetMocksForTest = discordTargetMocks;
 export const sendMocksForTest = sendMocks;
 export const logVerboseForTest = runtimeEnvMocks.logVerbose;
