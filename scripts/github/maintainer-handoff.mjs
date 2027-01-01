@@ -495,7 +495,7 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
   if (typeof defaultBranch !== "string" || !defaultBranch || !snapshot.pr.base?.ref) {
     return unknown("unverified-security-status-scope");
   }
-  const verifyHeadGateStatus = (status) => {
+  const verifyGateStatus = (status) => {
     if (
       !status ||
       !time(status.created_at) ||
@@ -511,7 +511,7 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
     return status.state === "success" ? null : pending("ci-security-not-passing");
   };
   if (snapshot.pr.base.ref === defaultBranch) {
-    const result = verifyHeadGateStatus(latestStatus("openclaw/ci-gate"));
+    const result = verifyGateStatus(latestStatus("openclaw/ci-gate"));
     if (result) {
       return result;
     }
@@ -570,8 +570,8 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
           .filter((result) => sameStatusContext(result.context, requirement.context))
           .toSorted((a, b) => b.id - a.id)[0]
       : latestStatus(requirement.context);
-    if (!useMerge && status && sameStatusContext(requirement.context, gate.name)) {
-      const result = verifyHeadGateStatus(status);
+    if (status && sameStatusContext(requirement.context, gate.name)) {
+      const result = verifyGateStatus(status);
       if (result) {
         return result;
       }

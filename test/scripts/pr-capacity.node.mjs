@@ -578,6 +578,34 @@ describe("protected contributor capacity", () => {
       assert.equal(quotaReadiness(s, NOW).state, expected);
     });
   }
+  for (const failure of ["classic-policy", "checks"]) {
+    it(`counts a known human-labelled handoff as active despite unavailable ${failure}`, async () => {
+      const h = harness(inventory(21, 1));
+      h.state.get(1).timeline[0].actor = author;
+      const target = h.state.get(21);
+      target.pr.created_at = target.pr.updated_at = "2026-12-21T00:00:00Z";
+      h.context.payload.pull_request = structuredClone(target.pr);
+      h.classicProtection = true;
+      let policyReads = 0;
+      const getBranch = h.github.rest.repos.getBranch;
+      h.github.rest.repos.getBranch = async (params) => {
+        policyReads++;
+        return getBranch(params);
+      };
+      if (failure === "checks") {
+        h.github.rest.checks.listForRef = async () => {
+          throw new Error("check service unavailable");
+        };
+      }
+      const result = await h.read();
+      assert.equal(result.status, "restrict");
+      assert.equal(result.protected, 0);
+      assert.equal(policyReads, 0);
+      await h.run();
+      assert.deepEqual(closed(h), [21]);
+      assert.equal(policyReads, 0);
+    });
+  }
   it("withholds the entire allowance when evidence is incomplete", async () => {
     const h = harness(inventory(21, 8));
     h.github.rest.checks.listForRef = async () => {
@@ -2339,6 +2367,32 @@ describe("protected contributor capacity", () => {
     });
     assert.equal((await h.read()).status, "reconcile");
   });
+  for (const checkPresent of [false, true]) {
+    it(`requires current-PR attribution for selected merge gate status: check=${checkPresent}`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      s.pr.base.ref = "release";
+      s.workflowRuns[0].pull_requests[0].base.ref = "release";
+      s.issueEvents.push({
+        id: 900,
+        event: "base_ref_changed",
+        created_at: "2026-12-19T00:00:00Z",
+      });
+      if (checkPresent) {
+        s.mergeResults.runs.push(workflowCheck(s, { name: "openclaw/ci-gate", merge: true }));
+      }
+      const status = { ...s.statuses[0], id: 902 };
+      s.mergeResults.statuses.push(status);
+      assert.equal((await h.read()).status, "admit");
+      status.description = "PR #999: another pull request";
+      assert.equal((await h.read()).status, "reconcile");
+      status.description = "PR #1: CI and security review passed";
+      status.created_at = "2026-12-18T00:00:00Z";
+      assert.equal((await h.read()).status, "reconcile");
+      status.created_at = "2026-12-20T00:00:00Z";
+      assert.equal((await h.read()).status, "admit");
+    });
+  }
   it("requires merge statuses as well as checks, and ignores unrelated merge failures", async () => {
     const h = harness(inventory(21, 1));
     const s = h.state.get(1);

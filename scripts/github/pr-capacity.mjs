@@ -715,7 +715,7 @@ export async function readContributorCapacity({
             (pr) => PROTECTED_PR_LIMIT > 0 && !quotaIneligibility(pr),
             "all-heads",
           );
-          if (PROTECTED_PR_LIMIT > 0 && !quotaIneligibility(snapshot.pr)) {
+          if (PROTECTED_PR_LIMIT > 0 && quotaReadiness(snapshot, now).state !== "not-ready") {
             const branch = snapshot.pr.base?.ref;
             if (!requirements.has(branch)) {
               requirements.set(
@@ -745,13 +745,10 @@ export async function readContributorCapacity({
               }
             }
           }
-          if (PROTECTED_PR_LIMIT > 0) {
+          if (PROTECTED_PR_LIMIT > 0 && quotaReadiness(snapshot, now).state !== "not-ready") {
             await completeCapacityGates(snapshot, io, checksGithub);
           }
         } catch (error) {
-          if (inventory.length > ACTIVE_PR_LIMIT) {
-            throw error;
-          }
           snapshot = await snapshotOf(
             github,
             checksGithub,
@@ -761,7 +758,12 @@ export async function readContributorCapacity({
             false,
             "all-heads",
           );
-          snapshot.capacityReadinessError = error.message;
+          if (quotaReadiness(snapshot, now).state !== "not-ready") {
+            if (inventory.length > ACTIVE_PR_LIMIT) {
+              throw error;
+            }
+            snapshot.capacityReadinessError = error.message;
+          }
         }
         if (
           snapshot.pr.head?.sha !== item.headRefOid ||
