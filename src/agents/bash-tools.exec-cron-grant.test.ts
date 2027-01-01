@@ -52,6 +52,7 @@ import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { bindHostExecShell, type GatewayShellBinding } from "./bash-tools.exec-host-spawn.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
+import * as githubLaunch from "./github-exec-launch.js";
 import { captureSecurityEvents } from "./test-helpers/security-events.js";
 
 const commitExecAuthorizationMock = vi.hoisted(() =>
@@ -733,14 +734,20 @@ it.skipIf(process.platform === "win32").each([false, true])(
     expect(initial).toMatchObject([{ useCount: 1, lastUsedAtMs: expect.any(Number) }]);
     fs.unlinkSync(effects);
     if (!usePty) {
-      const runtime = process.execPath;
-      try {
-        process.execPath = path.join(workdir, "unavailable");
-        const unavailable = await run("retry");
-        expect(unavailable.aggregated).toContain("Gateway shell changed or could not be verified");
-      } finally {
-        process.execPath = runtime;
-      }
+      const build = githubLaunch.buildGitHubExecLaunchArgv;
+      using verifier = vi.spyOn(githubLaunch, "buildGitHubExecLaunchArgv");
+      verifier.mockImplementation((...args) => {
+        const runtime = process.execPath;
+        try {
+          process.execPath = path.join(workdir, "unavailable");
+          return build(...args);
+        } finally {
+          process.execPath = runtime;
+        }
+      });
+      const unavailable = await run("retry");
+      expect(unavailable.exitCode).toBe(1);
+      expect(unavailable.aggregated).toContain("Gateway shell changed or could not be verified");
       expect(fs.existsSync(effects)).toBe(false);
       expect(await listCronStandingGrants()).toEqual(initial);
     }
