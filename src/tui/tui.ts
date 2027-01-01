@@ -1688,9 +1688,18 @@ async function runConfiguredTui(
       return sendInitialMessage({ history });
     },
     onSessionSnapshot: observeSession,
-    onHistoryStateChange: (phase) => {
+    onHistoryStateChange: (phase, rendered) => {
       const wasBlocked = historyPhase !== undefined;
       if (phase === "ready") {
+        const current = generationForSession();
+        if (
+          current.replacement === "applied" &&
+          current.identity &&
+          rendered?.lifecycleRevision &&
+          isSameSessionOccurrence(current.identity, rendered)
+        ) {
+          current.replacement = "reported";
+        }
         resetReloadConnection = undefined;
         historyPhase = undefined;
         restoreConnectionNotices();

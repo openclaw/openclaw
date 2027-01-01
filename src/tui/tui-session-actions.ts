@@ -85,7 +85,10 @@ type SessionActionContext = {
   rememberSessionKey?: (sessionKey: string) => void | Promise<void>;
   onSessionSelection?: (history?: Promise<TuiHistoryLoadResult>) => void | Promise<void>;
   onSessionSnapshot?: (sessionId: string, row: SessionInfoEntry) => void;
-  onHistoryStateChange?: (phase: "loading" | "retrying" | "unavailable" | "ready") => void;
+  onHistoryStateChange?: (
+    phase: "loading" | "retrying" | "unavailable" | "ready",
+    rendered?: TuiStateAccess["sessionOccurrence"],
+  ) => void;
   flushEditorSubmit?: () => void;
 };
 
@@ -140,11 +143,11 @@ export function createSessionActions(context: SessionActionContext) {
     }
   };
 
-  const historyReady = () => {
+  const historyReady = (rendered?: TuiStateAccess["sessionOccurrence"]) => {
     retryOpeningHistory = undefined;
     state.historyLoaded = true;
     historyRetryDelayMs = initialHistoryRetryMs;
-    onHistoryStateChange?.("ready");
+    onHistoryStateChange?.("ready", rendered);
   };
 
   const applySessionSelection = (nextSelection: { key: string; agentId: string }) => {
@@ -637,15 +640,14 @@ export function createSessionActions(context: SessionActionContext) {
           : typeof record.sessionId === "string"
             ? record.sessionId
             : null;
+      const occurrence = sessionId
+        ? { sessionId, lifecycleRevision: sessionInfo?.lifecycleRevision }
+        : undefined;
       const observed = state.sessionOccurrence;
       if (
         !openingOccurrence &&
         observed &&
-        (!sessionId ||
-          !isSameSessionOccurrence(observed, {
-            sessionId,
-            lifecycleRevision: sessionInfo?.lifecycleRevision,
-          }))
+        (!occurrence || !isSameSessionOccurrence(observed, occurrence))
       ) {
         return superseded();
       }
@@ -798,7 +800,7 @@ export function createSessionActions(context: SessionActionContext) {
         setActivityStatus("streaming");
       }
       const openingSession = !state.historyLoaded;
-      historyReady();
+      historyReady(occurrence);
       if (record.runtimePluginsPrewarm?.status === "failed") {
         chatLog.addSystem(
           `runtime prewarm failed: ${record.runtimePluginsPrewarm.error ?? "unknown"}`,

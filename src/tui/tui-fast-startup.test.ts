@@ -2382,6 +2382,74 @@ describe("runTui progressive non-blocking startup", () => {
     },
   );
 
+  it.each([true, false])(
+    "handles a late reset after Ctrl+T renders the replacement (revision included: %s)",
+    async (versioned) => {
+      const key = "agent:main:main";
+      const entry = { key, sessionId: "replacement", lifecycleRevision: "next", updatedAt: 2 };
+      const ctrl = createControlledBackend();
+      const { term, close } = await startGatewayTui(ctrl, { session: key });
+      try {
+        ctrl.resolveAgents();
+        ctrl.backend.onConnected?.();
+        ctrl.resolveMainHistory();
+        await vi.waitFor(() => expect(term.renderedText()).toContain("gateway connected"));
+        vi.mocked(ctrl.backend.resetSession).mockResolvedValueOnce({ ok: true, key, entry });
+        vi.mocked(ctrl.backend.describeSession).mockResolvedValue({ session: entry });
+        term.emitInput("/reset");
+        term.emitInput("\r");
+        const notice = `session ${key} reset`;
+        await vi.waitFor(() => expect(term.renderedText()).toContain(notice));
+
+        const read = vi.mocked(ctrl.backend.loadHistory);
+        read
+          .mockResolvedValueOnce({
+            sessionInfo: versioned ? entry : { key, sessionId: entry.sessionId },
+            messages: [{ role: "assistant", content: "refreshed transcript" }],
+          })
+          .mockResolvedValue({
+            sessionInfo: entry,
+            messages: [{ role: "assistant", content: "confirmed transcript" }],
+          });
+        const before = term.writes.length;
+        term.emitInput("\x14");
+        await vi.waitFor(() => {
+          const frame = stripVTControlCharacters(term.writes.slice(before).join(""));
+          expect(frame).toContain("refreshed transcript");
+          expect(frame).not.toContain(notice);
+        });
+        expect(read).toHaveBeenCalledTimes(2);
+
+        const notify = () =>
+          ctrl.backend.onEvent?.({
+            event: "sessions.changed",
+            payload: {
+              sessionKey: key,
+              sessionId: entry.sessionId,
+              reason: "reset",
+              session: entry,
+            },
+          });
+        notify();
+        if (!versioned) {
+          await vi.waitFor(() => expect(term.renderedText()).toContain("confirmed transcript"));
+        }
+        notify();
+        const after = term.writes.length;
+        term.emitResize(term.columns - 1);
+        await vi.waitFor(() => {
+          const frame = stripVTControlCharacters(term.writes.slice(after).join(""));
+          expect(frame).toContain(versioned ? "refreshed transcript" : "confirmed transcript");
+          expect(frame.split(notice)).toHaveLength(versioned ? 1 : 2);
+        });
+        expect(read).toHaveBeenCalledTimes(versioned ? 2 : 3);
+        expect(ctrl.sendChat).not.toHaveBeenCalled();
+      } finally {
+        await close();
+      }
+    },
+  );
+
   const pendingImageSubmissionCases = [
     "enter",
     "send now",

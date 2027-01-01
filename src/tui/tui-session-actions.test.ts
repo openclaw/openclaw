@@ -1476,7 +1476,7 @@ describe("tui session actions", () => {
       }
       expect(renderChat(chatLog)).not.toContain("retrying automatically");
       expect(state.historyLoaded).toBe(true);
-      expect(onHistoryStateChange).toHaveBeenLastCalledWith("ready");
+      expect(onHistoryStateChange).toHaveBeenLastCalledWith("ready", undefined);
       await vi.advanceTimersByTimeAsync(60_000);
       expect(history).toHaveBeenCalledTimes(7);
       expect(pendingHistoryRecovery()).toBeUndefined();
