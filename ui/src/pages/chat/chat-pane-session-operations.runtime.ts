@@ -113,7 +113,7 @@ export async function sendCapturedChatSessionMessage({
       ...context,
       createdAt: Date.now(),
       sendAttempts: 0,
-      sendState: "held",
+      sendState: "submitting",
       ...admission.scope,
       routingSessionKey: resolveUiConversationIdentity(state, sessionKey, admission.scope.agentId)
         .sessionKey,

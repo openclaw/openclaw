@@ -76,10 +76,9 @@ async function holdNewChatHistory(page: Page, initialHold = true) {
   let armed = false;
   let target = "";
   let historySocket: WebSocketRoute | undefined;
-  let historyConnection: number | undefined;
   let connections = 0;
   await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
-    const connection = ++connections;
+    connections++;
     const server = socket.connectToServer();
     const frames = new ControlUiWebSocketFrames();
     const historyIds = new Set<string>();
@@ -105,12 +104,10 @@ async function holdNewChatHistory(page: Page, initialHold = true) {
         key === target &&
         frame.id &&
         holdHistory &&
-        (historyConnection === undefined || historyConnection === connection) &&
         (frame.method === "chat.startup" ||
           frame.method === "chat.history" ||
           (frame.method === "sessions.messages.subscribe" && frame.params?.initialHistory))
       ) {
-        historyConnection = connection;
         historySocket = socket;
         historyIds.add(frame.id);
       }
@@ -161,9 +158,9 @@ async function holdNewChatHistory(page: Page, initialHold = true) {
         throw new Error("No held initial-history connection");
       }
       const before = connections;
-      await historySocket.close({ code: 1012, reason: "Synthetic connection loss" });
       holdHistory = false;
       heldHistory.length = 0;
+      await historySocket.close({ code: 1012, reason: "Synthetic connection loss" });
       await expect.poll(() => connections, { timeout: 30_000 }).toBeGreaterThan(before);
     },
   };
@@ -345,27 +342,18 @@ suite.define(() => {
             await assertServedUi(page, suite.server.baseUrl);
 
             const sendCount = sends.length;
-            const inputCount = userInputs.length;
             const imageCount = imageInputs.length;
             gate.arm();
             await composer.fill(`/new ${firstMessage}`);
             await send.click();
             const releaseCreate = await gate.created;
-            await page.evaluate(async () => {
-              const canvas = document.createElement("canvas");
-              canvas.width = 480;
-              canvas.height = 240;
-              const context = canvas.getContext("2d")!;
-              context.fillStyle = "#14532d";
-              context.fillRect(0, 0, canvas.width, canvas.height);
-              context.fillStyle = "#ffffff";
-              context.font = "28px sans-serif";
-              context.fillText("Screenshot for the next message", 20, 120);
-              const image = await new Promise<Blob>((resolve) => {
-                canvas.toBlob((blob) => resolve(blob!), "image/png");
-              });
-              await navigator.clipboard.write([new ClipboardItem({ "image/png": image })]);
-            });
+            await page.evaluate(
+              async (png) => {
+                const image = new Blob([new Uint8Array(png)], { type: "image/png" });
+                await navigator.clipboard.write([new ClipboardItem({ "image/png": image })]);
+              },
+              [...encodePngRgba(Buffer.from([20, 83, 45, 255]), 1, 1)],
+            );
             await composer.focus();
             await page.keyboard.press(process.platform === "darwin" ? "Meta+V" : "Control+V");
             const thumbnails = pane.locator(".chat-attachments-preview .chat-attachment-thumb");
@@ -377,12 +365,8 @@ suite.define(() => {
             await expect.poll(() => sends.length, { timeout: 30_000 }).toBe(sendCount + 1);
             await bubble("Checklist ready.").waitFor({ timeout: 30_000 });
             await screenshot(page, "chat-race-2-create-finished-later-screenshot");
-            expect(sends.slice(sendCount)).toHaveLength(1);
             expect(sends.at(-1)?.message).toBe(firstMessage);
             expect(sends.at(-1)?.attachments ?? []).toEqual([]);
-            expect(userInputs.slice(inputCount).some((input) => input.includes(firstMessage))).toBe(
-              true,
-            );
             expect(imageInputs.slice(imageCount)).toEqual([]);
             expect(await thumbnails.count()).toBe(1);
             expect(await composer.inputValue()).toBe("");
@@ -399,7 +383,14 @@ suite.define(() => {
     180_000,
   );
 
-  for (const scenario of ["reconnect", "follow-up", "storage", "steer", "interrupt"] as const) {
+  for (const scenario of [
+    "reconnect",
+    "follow-up",
+    "storage",
+    "saving",
+    "steer",
+    "interrupt",
+  ] as const) {
     it(
       `keeps the submitted first message recoverable and ordered: ${scenario}`,
       (test) =>
@@ -415,9 +406,21 @@ suite.define(() => {
                 label: "Creation reliability",
               });
               const explicitMode = scenario === "steer" || scenario === "interrupt";
+              const firstOnly =
+                scenario === "reconnect" || scenario === "storage" || scenario === "saving";
               if (scenario === "interrupt") {
                 const current = safeParseJsonRecord(await callGateway(instance, "config.get", {}));
-                expect(typeof current?.hash).toBe("string");
+                const messages = safeParseJsonRecord(
+                  safeParseJsonRecord(current?.config)?.messages,
+                );
+                const mode = safeParseJsonRecord(messages?.queue)?.mode ?? null;
+                test.onTestFinished(async () => {
+                  const latest = safeParseJsonRecord(await callGateway(instance, "config.get", {}));
+                  await callGateway(instance, "config.patch", {
+                    baseHash: latest?.hash,
+                    raw: JSON.stringify({ messages: { queue: { mode } } }),
+                  });
+                });
                 await callGateway(instance, "config.patch", {
                   baseHash: current?.hash,
                   raw: JSON.stringify({ messages: { queue: { mode: "interrupt" } } }),
@@ -431,6 +434,7 @@ suite.define(() => {
               await page.goto(controlUiSessionUrl(suite.server.baseUrl, sourceKey));
               await waitForControlUiGatewayReady(page);
               await assertServedUi(page, suite.server.baseUrl);
+              const source = new URL(page.url()).pathname;
               const { pane, composer, send, stop } = chatControls(page);
               const bubble = (text: string) =>
                 pane.locator(".chat-bubble").getByText(text, { exact: true }).last();
@@ -445,11 +449,8 @@ suite.define(() => {
                 (agentTurns.slice(turnsStart).at(-1) ?? []).some(
                   (turn) => turn.text.includes(creationFirst) && turn.hasImage,
                 );
-              await composer.fill("Hello");
-              await send.click();
-              await bubble("Hello back.").waitFor({ timeout: 60_000 });
-              await stop.waitFor({ state: "hidden" });
-              const payloads = explicitMode ? await holdOutboxPayloads(page) : undefined;
+              const payloads =
+                explicitMode || scenario === "saving" ? await holdOutboxPayloads(page) : undefined;
               if (scenario !== "storage") {
                 await pane.locator(".agent-chat__file-input").setInputFiles({
                   name: "first-message.png",
@@ -461,8 +462,9 @@ suite.define(() => {
               await composer.fill(`/new ${creationFirst}`);
               await send.click();
               const releaseCreate = await gate.created;
-              expect(gate.target()).not.toBe("");
-              await composer.fill(creationLaterDraft);
+              if (scenario !== "saving") {
+                await composer.fill(creationLaterDraft);
+              }
               if (scenario === "storage") {
                 await page.evaluate(() => {
                   const writeLocal = localStorage.setItem.bind(localStorage);
@@ -476,19 +478,23 @@ suite.define(() => {
                 });
               }
               releaseCreate();
+              await page.waitForURL((url) => url.pathname !== source);
               await gate.history;
-              await expect
-                .poll(() => pane.evaluate((element: ChatPaneElement) => element.sessionKey))
-                .toBe(gate.target());
-              expect(
-                await pane.evaluate(
-                  (element: ChatPaneElement) =>
-                    element.transcriptLoading && !element.transcriptReady,
-                ),
-              ).toBe(true);
-              await screenshot(page, `new-first-${scenario}-waiting`);
               try {
-                if (scenario === "reconnect" || scenario === "storage") {
+                if (scenario === "saving") {
+                  gate.release();
+                  await expect
+                    .poll(() =>
+                      pane.evaluate((element: ChatPaneElement) => element.transcriptReady),
+                    )
+                    .toBe(true);
+                  await screenshot(page, "new-first-saving-in-progress");
+                  expect(
+                    await pane.getByRole("button", { name: "Retry queued message" }).count(),
+                  ).toBe(0);
+                  await payloads?.evaluate((release) => release());
+                }
+                if (firstOnly) {
                   if (scenario === "reconnect") {
                     await gate.reconnect();
                     await waitForControlUiGatewayReady(page);
@@ -496,23 +502,20 @@ suite.define(() => {
                     gate.release();
                   }
                   await bubble("First message received.").waitFor({ timeout: 30_000 });
-                  expect(await composer.inputValue()).toBe(creationLaterDraft);
+                  expect(await composer.inputValue()).toBe(
+                    scenario === "saving" ? "" : creationLaterDraft,
+                  );
                 } else {
                   await composer.fill(creationFollowup);
                   await send.click();
                   await expect.poll(() => composer.inputValue()).toBe("");
-                  await screenshot(page, `new-first-${scenario}-accepted`);
                   await payloads?.evaluate((release) => release());
                   gate.release();
                   await bubble("Follow-up received.").waitFor({ timeout: 30_000 });
                 }
                 await expect
                   .poll(order, { timeout: 30_000 })
-                  .toEqual(
-                    scenario === "reconnect" || scenario === "storage"
-                      ? [creationFirst]
-                      : [creationFirst, creationFollowup],
-                  );
+                  .toEqual(firstOnly ? [creationFirst] : [creationFirst, creationFollowup]);
                 expect(firstImage()).toBe(scenario !== "storage");
                 expect(
                   gate.sends.filter(

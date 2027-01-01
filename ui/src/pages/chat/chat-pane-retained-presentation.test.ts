@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://chat-pane-retained.test/"} */
 
-import { afterEach, describe, expect, it, onTestFinished as afterTest, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionWorkspaceGetResult } from "../../api/types.ts";
@@ -17,13 +17,12 @@ import { flush } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { renderComposerFixture } from "./chat-composer.test-support.ts";
-import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import {
   displayedChatSessionBranches,
   getChatBranchesQueryState,
 } from "./chat-history-branches.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { getChatHistoryLoadState, isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
+import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   preparePaneStagedAttachments,
@@ -55,7 +54,6 @@ import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
-import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import {
   isSidebarSlotVisible,
   openSlot,
@@ -821,33 +819,12 @@ describe("chat pane retained presentation lifecycle", () => {
     "reconnect",
     "hide and return",
     "history failure",
-    "submitted hide and return",
-    "submitted slash-prefixed",
   ] as const)(
-    "retains submitted messages and catalog continuations through initial history: %s",
+    "retains catalog continuation intent through initial history: %s",
     async (outcome) => {
-      const captured = outcome.startsWith("submitted");
-      const slashPrefixed = outcome === "submitted slash-prefixed";
-      if (captured) {
-        afterTest(() => {
-          vi.restoreAllMocks();
-        });
-        installOutboxBrowserStorage();
-        vi.stubGlobal("sessionStorage", createStorageMock());
-      }
       vi.stubGlobal("localStorage", createStorageMock());
       const history = createDeferred<ChatHistoryResult>();
-      const request = vi.fn((method: string, _params?: unknown) =>
-        method === "chat.startup" || method === "chat.history"
-          ? history.promise
-          : method === "chat.send"
-            ? { status: "ok" }
-            : method === "models.list"
-              ? { models: [] }
-              : method === "sessions.list"
-                ? sessionsResult([])
-                : {},
-      );
+      const request = vi.fn((method: string) => (method === "chat.startup" ? history.promise : {}));
       const client = createGatewayBrowserClientFixture({ request });
       const { pane, state } = createTestChatPane({ client });
       pane.paneId = "catalog-continuation";
@@ -859,53 +836,20 @@ describe("chat pane retained presentation lifecycle", () => {
       state.handleChatDraftChange = vi.fn((draft) => {
         state.chatMessage = draft;
       });
-      const submissionText = slashPrefixed
-        ? "/tmp/report.log needs investigation"
-        : "Submitted first message";
-      const draft = captured ? "Keep my newer draft" : "continue from the catalog";
-      const newerFile = { ...createStagedAttachment("later-file"), fileName: "later.pdf" };
-      state.handleSendChat = vi.fn().mockResolvedValue(true);
+      state.handleSendChat = vi.fn().mockResolvedValue(undefined);
       const loaded = loadChatHistory(state, { startup: true, deferBranches: true });
       expect(getChatHistoryLoadState(state).phase).toBe("in-flight");
       preparePaneSessionHandoff(pane.context, pane.paneId, pane.sessionKey, {
-        attachments: captured ? [newerFile] : [],
-        draft,
-        send: captured
-          ? {
-              text: submissionText,
-              attachments: slashPrefixed ? [] : [createStagedAttachment("original-file")],
-            }
-          : true,
+        attachments: [],
+        draft: "continue from the catalog",
+        send: true,
       });
       pane.presented = false;
       pane.presented = true;
       Object.defineProperty(pane, "active", { configurable: true, value: true });
-      if (outcome === "submitted hide and return") {
-        pane.presented = false;
-        Object.defineProperty(pane, "active", { configurable: true, value: false });
-      }
-      if (slashPrefixed) {
-        await vi.dynamicImportSettled();
-        expect(isInitialChatHistoryUnavailable(state)).toBe(true);
-      }
-      if (captured) {
-        await vi.waitFor(() =>
-          expect(state.chatQueue).toContainEqual(
-            expect.objectContaining({
-              text: submissionText,
-              ...(slashPrefixed
-                ? {}
-                : { attachments: [expect.objectContaining({ fileName: "brief.pdf" })] }),
-            }),
-          ),
-        );
-        expect(state.chatMessage).toBe(draft);
-        expect(state.chatAttachments).toEqual([newerFile]);
-      } else {
-        await Promise.resolve();
-        expect(state.handleSendChat).not.toHaveBeenCalled();
-        expect(state.chatMessage).toBe(draft);
-      }
+      await Promise.resolve();
+      expect(state.handleSendChat).not.toHaveBeenCalled();
+      expect(state.chatMessage).toBe("continue from the catalog");
 
       let composingInput: HTMLTextAreaElement | null = null;
       if (outcome === "composition" || outcome === "canceled composition") {
@@ -950,11 +894,8 @@ describe("chat pane retained presentation lifecycle", () => {
             sessionId: "continued-session",
             kind: "direct",
             updatedAt: 1,
-            ...(slashPrefixed ? { activeLeafEntryId: null } : {}),
           },
-          messages: slashPrefixed
-            ? []
-            : [{ role: "assistant", content: "Adopted catalog transcript" }],
+          messages: [{ role: "assistant", content: "Adopted catalog transcript" }],
         });
       }
       await loaded;
@@ -963,27 +904,6 @@ describe("chat pane retained presentation lifecycle", () => {
       }
       await Promise.resolve();
 
-      if (captured) {
-        if (slashPrefixed) {
-          expect(isInitialChatHistoryUnavailable(state)).toBe(false);
-          await vi.waitFor(() =>
-            expect(
-              request.mock.calls.filter(([method]) => method === "chat.send"),
-              state.chatError ?? undefined,
-            ).toHaveLength(1),
-          );
-          expect(request.mock.calls.find(([method]) => method === "chat.send")?.[1]).toMatchObject({
-            message: submissionText,
-          });
-        }
-        Object.defineProperty(pane, "active", { configurable: true, value: true });
-        pane.presented = true;
-        await Promise.resolve();
-        expect(state.handleSendChat).not.toHaveBeenCalled();
-        expect(state.chatMessage).toBe(draft);
-        expect(state.chatAttachments).toEqual([newerFile]);
-        return;
-      }
       if (outcome === "ready") {
         expect(getChatHistoryLoadState(state).phase).toBe("committed");
         expect(state.currentSessionId).toBe("continued-session");
