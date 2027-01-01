@@ -349,8 +349,19 @@ async function collectLocalDeviceAuthFindings(
       continue;
     }
     if (decoded.gateway !== null && nativePaired === undefined) {
-      const local = await getPairedDevice(identity.deviceId, stateDir);
-      nativePaired = local ? normalizeLocalPairedDevice(local) : null;
+      try {
+        const local = await getPairedDevice(identity.deviceId, stateDir);
+        nativePaired = local ? normalizeLocalPairedDevice(local) : null;
+      } catch (error) {
+        nativePaired = null;
+        findings.push({
+          ...describeLocalDeviceAuthReadFailure(
+            `the local pairing record for ${sanitizeTerminalText(stateDir)}`,
+            error,
+          ),
+          fixHint: `Correct the reported read error for ${sanitizeTerminalText(stateDir)}, then rerun ${formatNonDevRecoveryCommand("openclaw doctor")}.`,
+        });
+      }
     }
     const paired = decoded.gateway === null ? routedPaired : nativePaired;
     if (!paired) {
@@ -408,8 +419,9 @@ async function collectLocalDeviceAuthFindings(
         roleScopesAllow({ role, requestedScopes: pairedScopes, allowedScopes: cachedScopes }));
     if (!scopesGrantSameAccess) {
       const fixHint =
-        nativeReconnectHint ??
-        `Reconnect with shared gateway auth to refresh it, or rotate with ${rotateCommand}.`;
+        decoded.gateway === null
+          ? `Reconnect with shared gateway auth to refresh it, or rotate with ${rotateCommand}.`
+          : `Refresh the saved sign-in before reconnecting to the local Gateway for ${sanitizeTerminalText(stateDir)}. Learn more: https://docs.openclaw.ai/cli/devices#doctor-pairing-findings.`;
       findings.push({
         ...finding,
         requirement: "local-scopes-mismatch",
