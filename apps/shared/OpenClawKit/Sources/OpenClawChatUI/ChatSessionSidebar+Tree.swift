@@ -62,7 +62,8 @@ extension ChatSessionSidebarModel {
         let byKey = Dictionary(rows.map { (identity($0), $0) }, uniquingKeysWith: { _, last in last })
         func independentlyPlaced(_ row: OpenClawChatSessionEntry) -> Bool {
             !Self.isSidebarRun(row.key) &&
-                (row.pinned == true || ChatPayloadDecoding.trimmedNonEmptyString(row.category) != nil)
+                (row.pinned == true || row.sidebarRoot == true ||
+                    ChatPayloadDecoding.trimmedNonEmptyString(row.category) != nil)
         }
         func parent(_ row: OpenClawChatSessionEntry?, listed: String? = nil) -> String? {
             let key = ChatPayloadDecoding.trimmedNonEmptyString(row?.parentSessionKey) ??

@@ -682,6 +682,7 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var createdActor: CreatedActor?
     public var createdVia: String?
     public var createdSurface: String?
+    public var sidebarRoot: Bool?
     public var updatedAt: Double?
     public var lastReadAt: Double?
     public var markedUnreadAt: Double?

@@ -45,6 +45,7 @@ it.each([
   ["titlePending", true, false],
   ["lastAssistantMessage", { text: "Previous answer", timestamp: 100 }, null],
   ["autoLabel", "Device", null],
+  ["createdSurface", "side-chat", null],
   ["displayName", "Device", null],
   ["contextBudgetStatus", contextBudgetStatusFixture(), null],
   ["deviceFolder", { deviceId: "paired-device", path: "/home/example/project" }, null],

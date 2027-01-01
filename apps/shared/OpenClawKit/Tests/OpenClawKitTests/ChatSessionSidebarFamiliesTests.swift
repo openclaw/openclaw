@@ -82,6 +82,19 @@ struct ChatSessionSidebarFamiliesTests {
         #expect(ChatSessionSidebarModel.familyTree(from: [main, side], homeKeys: []).map(\.id) == [main.key])
     }
 
+    @Test func `a side chat moved to the top level gets its own row`() throws {
+        let main = self.entry("agent:main:main-chat", at: 1, children: ["agent:main:side"])
+        var side = self.entry("agent:main:side", at: 9, parent: main.key)
+        side.createdSurface = "side-chat"
+        let event = try JSONDecoder().decode(
+            OpenClawChatSessionEntry.self,
+            from: Data(#"{"key":"agent:main:side","createdSurface":null,"sidebarRoot":true}"#.utf8))
+        let moved = ChatSessionSidebarModel.mergingSessionFields(
+            event, fields: ["createdSurface", "sidebarRoot"], into: side)
+        #expect(moved.createdSurface == nil)
+        #expect(self.sections([main, moved]) == ["recent: agent:main:side,agent:main:main-chat"])
+    }
+
     @Test func `a child with its own group or pin is placed on its own`() {
         let outline = self.sections([
             self.entry("agent:main:parent", at: 3, category: "Research", children: ["agent:main:grouped"]),

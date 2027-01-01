@@ -8,7 +8,7 @@ extension ChatSessionSidebarModel {
         func key(_ value: String) -> String {
             OpenClawChatSessionKey.comparisonKey(value).lowercased()
         }
-        let candidates = rows.filter { $0.createdSurface == "side-chat" }
+        let candidates = rows.filter { $0.createdSurface == "side-chat" && $0.sidebarRoot != true }
         guard !candidates.isEmpty else { return sessions }
         let archived = Set(rows.filter(\.isArchived).map { key($0.key) })
         let sideChats = candidates.filter { row in
@@ -42,7 +42,8 @@ extension ChatSessionSidebarModel {
             return parts.count == 3 && parts[0] == "agent" && parts[2] == "main"
         }
         func ownsPlacement(_ session: OpenClawChatSessionEntry) -> Bool {
-            session.pinned == true || ChatPayloadDecoding.trimmedNonEmptyString(session.category) != nil
+            session.pinned == true || session.sidebarRoot == true ||
+                ChatPayloadDecoding.trimmedNonEmptyString(session.category) != nil
         }
 
         func ownParent(_ session: OpenClawChatSessionEntry) -> String? {

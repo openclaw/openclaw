@@ -81,6 +81,7 @@ extension ChatSessionSidebarModel {
         merge("createdActor", \.createdActor)
         merge("createdVia", \.createdVia)
         merge("createdSurface", \.createdSurface)
+        merge("sidebarRoot", \.sidebarRoot)
         merge("updatedAt", \.updatedAt)
         merge("lastReadAt", \.lastReadAt)
         merge("markedUnreadAt", \.markedUnreadAt)
