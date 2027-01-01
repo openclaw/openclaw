@@ -627,6 +627,92 @@ it.for(["config.set", "config.apply", "config.patch"] as const)(
   },
 );
 
+it.for(["raw", "parsed", "expression"] as const)(
+  "recognizes edits under a reused label after a preference save without raw text (%s)",
+  async (edit, { gatewayPage }) => {
+    const config = { logging: { level: "info" } };
+    const seed = { hash: "original", config, parsed: config, raw: null };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": seed },
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const raw = JSON.stringify({ ui: { prefs: { themeMode: "dark" } } });
+    expect(await request("patch", "config.patch", { raw })).toMatchObject({
+      hash: "mock-config-hash-1",
+    });
+    const changed = { logging: { level: "warn" } };
+    const authored = edit === "expression" ? { logging: { level: "${LOG_LEVEL}" } } : changed;
+    const replacement = {
+      hash: seed.hash,
+      config: edit === "expression" ? config : changed,
+      ...(edit === "parsed" ? { raw: null, parsed: authored } : { raw: JSON.stringify(authored) }),
+    };
+    getGateway(gatewayPage.window).setMethodResponse("config.get", replacement);
+    expect(await request("changed", "config.get", {})).toMatchObject(replacement);
+    gatewayPage.execute(script);
+    const reloaded = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await reloaded.request("again", "config.get", {})).toMatchObject(replacement);
+  },
+);
+
+it.for(["initial", "saved", "stale"] as const)(
+  "keeps authored values through status updates without raw text (%s)",
+  async (revision, { gatewayPage }) => {
+    const parsed = { logging: { level: "${LOG_LEVEL}" } };
+    const config = { logging: { level: "info" } };
+    const seed = { hash: "original", raw: null, parsed, config };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": seed },
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const ui = { prefs: { themeMode: "dark" } };
+    const initial = revision === "initial";
+    const saved = initial
+      ? seed
+      : await request("patch", "config.patch", { raw: JSON.stringify({ ui }) });
+    const status = {
+      hash: revision === "saved" ? saved.hash : seed.hash,
+      config: revision === "saved" ? { ...config, ui } : config,
+      appliedConfigHash: "previous",
+      applyFailed: true,
+    };
+    const appliedConfigHash = revision === "stale" ? saved.hash : status.appliedConfigHash;
+    const expected = {
+      hash: saved.hash,
+      raw: null,
+      parsed: initial ? parsed : { ...parsed, ui },
+      config: initial ? config : { ...config, ui },
+      appliedConfigHash,
+      ...(revision === "stale" ? {} : { applyFailed: true }),
+    };
+    getGateway(gatewayPage.window).setMethodResponse("config.get", status);
+    expect(await request("failure", "config.get", {})).toMatchObject(expected);
+    gatewayPage.execute(script);
+    const reloaded = gatewayPage.connect();
+    await flushMockTimers();
+    const current = await reloaded.request("again", "config.get", {});
+    expect(current).toMatchObject(expected);
+    if (revision === "stale") {
+      expect(current).not.toHaveProperty("applyFailed");
+    }
+    const light = { prefs: { themeMode: "light" } };
+    const raw = JSON.stringify({ ui: light });
+    const edit = await reloaded.request("edit", "config.patch", { raw });
+    expect(edit).toMatchObject({ hash: initial ? "mock-config-hash-1" : "mock-config-hash-2" });
+    expect(await reloaded.request("final", "config.get", {})).toMatchObject({
+      raw: null,
+      parsed: { ...parsed, ui: light },
+      config: { ...config, ui: light },
+      appliedConfigHash: revision === "stale" ? edit.hash : appliedConfigHash,
+    });
+  },
+);
+
 it.for(["initial", "config.set", "config.apply"] as const)(
   "matches a parsed apply status against the %s file after reload",
   async (source, { gatewayPage }) => {
