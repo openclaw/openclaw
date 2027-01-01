@@ -2,7 +2,7 @@ import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { readRegularFile, sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { resolveWindowsExecutablePath } from "../plugin-sdk/windows-spawn.js";
+import { resolveWindowsExecutablePathAsync } from "../plugin-sdk/windows-spawn.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
 import {
@@ -795,10 +795,15 @@ async function resolveLoginDirectory(
   }
   const executable = argv[0] ?? "";
   let env = launch.env;
-  if (!path.isAbsolute(executable)) {
-    if (looksLikeExplicitPathToken(executable)) {
+  const explicit = looksLikeExplicitPathToken(executable);
+  if (explicit) {
+    if (
+      !path.isAbsolute(executable) &&
+      (launch.viaShell || !launch.cwd || executable.includes(":"))
+    ) {
       return undefined;
     }
+  } else {
     const search =
       resolveEnvironmentValue(env, "PATH") ?? resolveEnvironmentValue(process.env, "PATH") ?? "";
     const entries = search.split(";");
@@ -818,7 +823,11 @@ async function resolveLoginDirectory(
     return undefined;
   }
   if (!launch.viaShell) {
-    const selected = resolveWindowsExecutablePath(executable, launch.env ?? process.env);
+    const selected = await resolveWindowsExecutablePathAsync(
+      executable,
+      launch.env ?? process.env,
+      explicit ? launch.cwd : undefined,
+    );
     if (
       !path.isAbsolute(selected) ||
       path.resolve(launch.cwd ?? process.cwd(), selected).toLowerCase() !==

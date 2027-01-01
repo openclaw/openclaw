@@ -1,4 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -123,11 +124,11 @@ export function detectWindowsSpawnCommandInlineArgs(
   };
 }
 
-export function resolveWindowsExecutablePath(
+function* windowsExecutableProbes(
   command: string,
   env: NodeJS.ProcessEnv,
   cwd?: string,
-): string {
+): Generator<string, string, boolean> {
   if (command.includes("/") || command.includes("\\") || path.isAbsolute(command)) {
     return cwd && !path.isAbsolute(command) ? path.resolve(cwd, command) : command;
   }
@@ -155,7 +156,7 @@ export function resolveWindowsExecutablePath(
       const uppercaseExt = ext.toUpperCase();
       for (const candidateExt of [ext, normalizedExt, uppercaseExt]) {
         const candidate = path.join(directory, `${command}${candidateExt}`);
-        if (isFilePath(candidate)) {
+        if (yield candidate) {
           return candidate;
         }
       }
@@ -163,6 +164,33 @@ export function resolveWindowsExecutablePath(
   }
 
   return command;
+}
+
+export function resolveWindowsExecutablePath(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  cwd?: string,
+): string {
+  const probes = windowsExecutableProbes(command, env, cwd);
+  let next = probes.next();
+  while (!next.done) {
+    next = probes.next(isFilePath(next.value));
+  }
+  return next.value;
+}
+
+export async function resolveWindowsExecutablePathAsync(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  cwd?: string,
+): Promise<string> {
+  const probes = windowsExecutableProbes(command, env, cwd);
+  let next = probes.next();
+  while (!next.done) {
+    const stats = await fsp.stat(next.value).catch(() => undefined);
+    next = probes.next(stats?.isFile() ?? false);
+  }
+  return next.value;
 }
 
 function resolveEntrypointFromCmdShim(wrapperPath: string): string | null {

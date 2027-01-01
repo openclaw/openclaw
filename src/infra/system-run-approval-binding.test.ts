@@ -1606,24 +1606,36 @@ describe("mutable file operand binding", () => {
           kind: "shell" as const,
           text: `bash.exe -lc "env -C '${msys}' sh ./report.sh >out"`,
         };
-        const resolution = await resolveCommandResolutionFromArgv(bare.argv, cwd, env);
-        const stream = {
+        const stream = async ({ argv }: typeof bare) => ({
           kind: "segments" as const,
           shellCommand: false,
           segments: [
-            { raw: bare.argv.join(" "), argv: bare.argv, sourceArgv: bare.argv, resolution },
+            {
+              raw: argv.join(" "),
+              argv,
+              sourceArgv: argv,
+              resolution: await resolveCommandResolutionFromArgv(argv, cwd, env),
+            },
           ],
-        };
-        for (const invocation of [command(shell, msys), bare, stream, gateway]) {
+        });
+        for (const invocation of [
+          command(shell, msys),
+          bare,
+          await stream(bare),
+          gateway,
+          await stream(command("./Git/bin/bash.exe", msys)),
+        ]) {
           fs.writeFileSync(script, "echo report");
+          using syncLookup = vi.spyOn(windowsSpawn, "resolveWindowsExecutablePath");
           const binding = await bind(invocation, cwd, env);
           expect(scriptPaths(binding)).toEqual([script]);
           const recheck = (search = env) =>
             revalidateSystemRunMutableFileBinding({ binding, cwd, env: search });
           await expect(recheck()).resolves.toEqual({ ok: true });
+          expect(syncLookup).not.toHaveBeenCalled();
           {
-            using selection = vi.spyOn(windowsSpawn, "resolveWindowsExecutablePath");
-            selection.mockReturnValue(other);
+            using selection = vi.spyOn(windowsSpawn, "resolveWindowsExecutablePathAsync");
+            selection.mockResolvedValue(other);
             const changed = await prepareSystemRunMutableFileBinding({
               command: invocation,
               cwd,
@@ -1651,6 +1663,7 @@ describe("mutable file operand binding", () => {
         }
         for (const [unverified, search] of [
           [command(other, msys), env],
+          [await stream(command("./bash.exe", msys)), env],
           [command(shell, "/reports"), env],
           [bare, { Path: `${cwd};${env.Path}` }],
           [bare, { Path: ` ${cwd};${env.Path}` }],
