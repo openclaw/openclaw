@@ -139,6 +139,22 @@ describe("bundled model-usage helper", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout).model).toBe("--prov");
   });
+  it("uses the last of repeated valid options", () => {
+    const result = run(
+      [
+        "--provider=codex",
+        "--prov",
+        "claude",
+        "--mode=current",
+        "--mode=all",
+        "--input=-",
+        "--format=json",
+      ],
+      JSON.stringify(report),
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ provider: "claude", mode: "all" });
+  });
   it.each(["-1", "-.5", "-١", "--with space"])(
     "accepts the detached argparse value %s for a file and model",
     (value) => {
@@ -362,7 +378,12 @@ describe("bundled model-usage helper", () => {
     [["--input", "-", "--days", "0"], "{}", 2, "--days"],
     [["--input", "-", "--days", "1__0"], "{}", 2, "--days"],
     [["--input", "-", "--days", "1_"], "{}", 2, "--days"],
-    [["--mo", "all"], "{}", 2, "ambiguous"],
+    [["--input=-", "--prov=typo", "--provider", "codex"], "{}", 2, "--provider"],
+    [["--input=-", "--mode", "bad", "--mode=all"], "{}", 2, "--mode"],
+    [["--input=-", "--format=bad", "--format=text"], "{}", 2, "--format"],
+    [["--input=-", "--days=0", "--days=7"], "{}", 2, "--days"][
+      (["--mo", "all"], "{}", 2, "ambiguous")
+    ],
     [["--pr"], "{}", 2, "ambiguous"],
     [["--model", "--mode", "all"], "{}", 2, ""],
     [["--model", "--input=with space"], "{}", 2, ""],

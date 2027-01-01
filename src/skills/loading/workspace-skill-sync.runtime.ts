@@ -624,61 +624,95 @@ export async function syncWorkspaceSkills(params: {
     if (runtimeSources.size && !manifest?.runtime) {
       params.sandboxRuntime?.onSelection();
     }
-    if (params.sandboxRuntime && runtimeSources.size > 0) {
-      const sandboxRuntime = params.sandboxRuntime;
-      const packagedSource = [...runtimeSources.values()].find((source) => source.kind === "ready");
-      const admit = (requiredRuntime?: SandboxSkillRuntimeInvocation) =>
-        admitSandboxSkillRuntime({
-          ...sandboxRuntime,
-          rootIdentity: sha256Hex(
-            JSON.stringify([
-              target.directory,
-              target.identity.realPath,
-              target.identity.dev.toString(),
-              target.identity.ino.toString(),
-            ]),
-          ),
-          requiredRuntime,
-          verifyExisting: async (arch, cachedStamp) => {
-            const verified = await filesystem({
-              operation: "verify-node",
-              target,
-              arch,
-              cachedStamp,
-            });
-            if (!verified || !("executable" in verified)) {
-              throw new Error("Sandbox runtime verification returned no executable.");
-            }
-            return verified;
-          },
-          stage:
-            packagedSource && !requiredRuntime
-              ? async (arch) => {
-                  const staged = await filesystem({
-                    operation: "stage-node",
-                    target,
-                    packageRoot: packagedSource.packageRoot,
-                    arch,
-                  });
-                  if (!staged || !("executable" in staged)) {
-                    throw new Error("Sandbox runtime staging returned no executable.");
-                  }
-                  return staged;
-                }
-              : undefined,
-        }).catch((error: unknown) => {
-          assertCurrent?.();
-          params.sandboxRuntime?.signal?.throwIfAborted();
-          if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
-            throw error;
+    const sandboxRuntime = params.sandboxRuntime;
+    const packagedSource = [...runtimeSources.values()].find((source) => source.kind === "ready");
+    const admit = (requiredRuntime?: SandboxSkillRuntimeInvocation) =>
+      sandboxRuntime &&
+      admitSandboxSkillRuntime({
+        ...sandboxRuntime,
+        rootIdentity: sha256Hex(
+          JSON.stringify([
+            target.directory,
+            target.identity.realPath,
+            target.identity.dev.toString(),
+            target.identity.ino.toString(),
+          ]),
+        ),
+        requiredRuntime,
+        verifyExisting: async (arch, cachedStamp) => {
+          const verified = await filesystem({
+            operation: "verify-node",
+            target,
+            arch,
+            cachedStamp,
+          });
+          if (!verified || !("executable" in verified)) {
+            throw new Error("Sandbox runtime verification returned no executable.");
           }
-          skillsLogger.warn("Sandbox skill runtime admission failed", { error });
-          return {
-            kind: "pending" as const,
-            reason:
-              "Sandbox skill runtime admission failed. Resume the sandbox after repairing its runtime or preserving its data and recreating it.",
-          };
-        });
+          return verified;
+        },
+        stage:
+          packagedSource && !requiredRuntime
+            ? async (arch) => {
+                const staged = await filesystem({
+                  operation: "stage-node",
+                  target,
+                  packageRoot: packagedSource.packageRoot,
+                  arch,
+                });
+                if (!staged || !("executable" in staged)) {
+                  throw new Error("Sandbox runtime staging returned no executable.");
+                }
+                return staged;
+              }
+            : undefined,
+      }).catch((error: unknown) => {
+        assertCurrent?.();
+        params.sandboxRuntime?.signal?.throwIfAborted();
+        if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
+          throw error;
+        }
+        skillsLogger.warn("Sandbox skill runtime admission failed", { error });
+        return {
+          kind: "pending" as const,
+          reason:
+            "Sandbox skill runtime admission failed. Resume the sandbox after repairing its runtime or preserving its data and recreating it.",
+        };
+      });
+    const retainGeneration = async (
+      plan: (typeof plans)[number],
+      source: BundledSandboxSkillSource,
+    ) => {
+      if (!sandboxRuntime || source.retentionUnavailable) return false;
+      const previous =
+        source.retained ??
+        committedGenerations.findLast(
+          (generation) =>
+            generation.identity === plan.identity &&
+            generation.origin === source.relativePath &&
+            generation.contextKey === sandboxRuntime.contextKey,
+        );
+      if (!previous || (previous.runtime.kind === "bundled" && !sandboxRuntime.usesDefaultImage)) {
+        return false;
+      }
+      const usage = await readSyncedSkillGeneration(
+        targetSkillsDir,
+        previous,
+        plan.entry.skill.filePath,
+      );
+      assertCurrent?.();
+      if (!usage) return false;
+      if (sandboxRuntime.backend) {
+        const retained = await admit(previous.runtime);
+        assertCurrent?.();
+        if (!retained || retained.kind === "pending") return false;
+      }
+      plan.destinationPath = path.join(targetSkillsDir, previous.destination);
+      retainedUsage.set(plan.identity, usage);
+      selectedRuntime.set(plan.identity, previous);
+      return true;
+    };
+    if (sandboxRuntime && runtimeSources.size > 0) {
       const admission = packagedSource ? await admit() : undefined;
       assertCurrent?.();
       for (const plan of plans) {
@@ -688,34 +722,7 @@ export async function syncWorkspaceSkills(params: {
         }
         if (!admission || admission.kind === "pending" || source.kind === "pending") {
           pendingRuntimePlans.add(plan.identity);
-          const previous = source.retentionUnavailable
-            ? undefined
-            : (source.retained ??
-              generations.findLast(
-                (generation) =>
-                  generation.identity === plan.identity &&
-                  generation.origin === source.relativePath &&
-                  generation.contextKey === params.sandboxRuntime!.contextKey,
-              ));
-          const usage =
-            previous &&
-            (await readSyncedSkillGeneration(targetSkillsDir, previous, plan.entry.skill.filePath));
-          const retainedAdmission =
-            previous && usage && params.sandboxRuntime.backend
-              ? await admit(previous.runtime)
-              : undefined;
-          assertCurrent?.();
-          if (
-            previous &&
-            usage &&
-            (previous.runtime.kind !== "bundled" || params.sandboxRuntime.usesDefaultImage) &&
-            (!params.sandboxRuntime.backend ||
-              (retainedAdmission && retainedAdmission.kind !== "pending"))
-          ) {
-            plan.destinationPath = path.join(targetSkillsDir, previous.destination);
-            retainedUsage.set(plan.identity, usage);
-            selectedRuntime.set(plan.identity, previous);
-          } else {
+          if (!(await retainGeneration(plan, source))) {
             plan.destinationPath = undefined;
             const previousDestination = manifest?.destinations[plan.identity];
             if (
@@ -746,7 +753,7 @@ export async function syncWorkspaceSkills(params: {
         runtimeFiles.set(plan.identity, files);
         const published = generations.findLast(
           (generation) =>
-            generation.contextKey === params.sandboxRuntime!.contextKey &&
+            generation.contextKey === sandboxRuntime.contextKey &&
             generation.identity === plan.identity &&
             generation.origin === source.relativePath &&
             generation.sourceRevision === source.revision &&
@@ -757,14 +764,6 @@ export async function syncWorkspaceSkills(params: {
         );
         const destination =
           published?.destination ?? `${path.basename(plan.destinationPath)}-${revision}`;
-        for (const retirement of legacyRetirements) {
-          if (
-            retirement.identity === plan.identity &&
-            retirement.contextKey === params.sandboxRuntime.contextKey
-          ) {
-            retirement.replacement = destination;
-          }
-        }
         const previousDestination = manifest?.destinations[plan.identity];
         if (
           typeof previousDestination === "string" &&
@@ -774,7 +773,7 @@ export async function syncWorkspaceSkills(params: {
           !legacyRetirements.some((retirement) => retirement.destination === previousDestination)
         ) {
           legacyRetirements.push({
-            contextKey: params.sandboxRuntime.contextKey,
+            contextKey: sandboxRuntime.contextKey,
             identity: plan.identity,
             destination: previousDestination,
             replacement: destination,
@@ -785,7 +784,7 @@ export async function syncWorkspaceSkills(params: {
         plan.destinationPath = path.join(targetSkillsDir, destination);
         preservedRuntime.add(destination);
         const generation = {
-          contextKey: params.sandboxRuntime.contextKey,
+          contextKey: sandboxRuntime.contextKey,
           identity: plan.identity,
           destination,
           origin: source.relativePath,
@@ -1154,6 +1153,16 @@ export async function syncWorkspaceSkills(params: {
             throw new Error("Sandbox skill publication returned no result.");
           }
           if (!publication.generation.ok) {
+            if (
+              publication.generation.error !== "content-mismatch" &&
+              (await retainGeneration(plan, runtimeSource))
+            ) {
+              skillsLogger.warn("Keeping the verified sandbox skill after publication failed", {
+                skill: entry.skill.name,
+                reason: publication.generation.error,
+              });
+              continue;
+            }
             runtimePending.set(
               entry.skill.name,
               publication.generation.error === "publication-unavailable"
@@ -1237,6 +1246,14 @@ export async function syncWorkspaceSkills(params: {
     }
     if (params.sandboxRuntime) {
       for (const selectedBundle of selectedRuntime.values()) {
+        for (const retirement of legacyRetirements) {
+          if (
+            retirement.identity === selectedBundle.identity &&
+            retirement.contextKey === selectedBundle.contextKey
+          ) {
+            retirement.replacement = selectedBundle.destination;
+          }
+        }
         const previousIndex = generations.findIndex(
           (previous) =>
             previous.destination === selectedBundle.destination &&

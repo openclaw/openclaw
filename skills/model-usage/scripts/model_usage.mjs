@@ -53,24 +53,21 @@ function options() {
       args.splice(index, 2, `${args[index]}=${value}`);
     }
   }
-  const { values } = parseArgs({
-    args,
-    options: definitions,
-  });
-  if (values.help) {
-    return values;
-  }
-  for (const [key, allowed] of [
-    ["provider", ["codex", "claude"]],
-    ["mode", ["current", "all"]],
-    ["format", ["text", "json"]],
-  ]) {
-    if (!allowed.includes(values[key])) {
-      throw new Error(`--${key} must be ${allowed.join(" or ")}`);
+  const { values, tokens } = parseArgs({ args, options: definitions, tokens: true });
+  const choices = {
+    provider: ["codex", "claude"],
+    mode: ["current", "all"],
+    format: ["text", "json"],
+  };
+  for (const token of tokens) {
+    if (token.kind !== "option") continue;
+    if (token.name === "help") break;
+    const allowed = choices[token.name];
+    if (allowed && !allowed.includes(token.value)) {
+      throw new Error(`--${token.name} must be ${allowed.join(" or ")}`);
     }
-  }
-  if (values.days !== undefined) {
-    const decimal = decimalDigits(values.days);
+    if (token.name !== "days") continue;
+    const decimal = decimalDigits(token.value);
     const count = Number(decimal.replaceAll("_", ""));
     if (!/^\+?\d(?:_?\d)*$/.test(decimal) || !Number.isSafeInteger(count) || count < 1) {
       throw new Error("--days must be a positive integer");

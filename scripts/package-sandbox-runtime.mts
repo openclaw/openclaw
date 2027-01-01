@@ -188,14 +188,17 @@ export async function preparePackagedSandboxRuntime(
   const output = path.join(rootDir, SANDBOX_NODE_ASSETS);
   await fs.mkdir(output, { recursive: true });
   signal?.throwIfAborted();
-  if (Object.keys(declarations.skills).length > 0) {
+  const needsRuntime = Object.keys(declarations.skills).length > 0;
+  if (needsRuntime) {
     await prepareSandboxNodeArchive(output, signal);
-  } else {
-    await fs.rm(path.join(output, SANDBOX_NODE_ARCHIVE), { force: true });
   }
   signal?.throwIfAborted();
   writeTextFileIfChanged(
     path.join(output, SANDBOX_SKILL_MANIFEST),
     `${JSON.stringify(declarations)}\n`,
   );
+  if (!needsRuntime) {
+    await fs.rm(path.join(output, SANDBOX_NODE_ARCHIVE), { force: true });
+    signal?.throwIfAborted();
+  }
 }
