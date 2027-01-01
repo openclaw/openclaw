@@ -389,7 +389,12 @@ suite.define(() => {
       if (followUpMode === "steer") {
         const queuedRow = page.locator(".chat-queue__item", { hasText: followUpText });
         await queuedRow.waitFor();
-        await expectRequestCountStable(gateway, "chat.send", 1);
+        const sends = await waitForRequests(gateway, "chat.send", 2);
+        expect(requireRecord(sends[1]?.params)).toMatchObject({
+          message: followUpText,
+          queueMode: "followup",
+          sessionKey: "agent:main:main",
+        });
         await gateway.setMethodResponse("chat.history", {
           messages: [chatMessage("user", initialText)],
           sessionId: "session:agent:main:main",
@@ -403,13 +408,6 @@ suite.define(() => {
           thinkingLevel: null,
         });
         await gateway.emitChatFinal({ runId, text: "The original run is done." });
-        const sends = await waitForRequests(gateway, "chat.send", 2);
-        const queuedParams = requireRecord(sends[1]?.params);
-        expect(queuedParams).toMatchObject({
-          message: followUpText,
-          sessionKey: "agent:main:main",
-        });
-        expect(queuedParams).not.toHaveProperty("queueMode");
         await queuedRow.waitFor({ state: "detached" });
         await expectRequestCountStable(gateway, "chat.send", 2);
       } else {
@@ -442,13 +440,14 @@ suite.define(() => {
               runId: "side-run",
             },
           ];
-          for (const request of requests) {
+          for (const [index, request] of requests.entries()) {
             const message = `wait behind ${request.id}`;
             await showQuestion(page, gateway, request);
             await composer.fill(message);
             await composer.press("Enter");
             await page.locator(".chat-queue__item", { hasText: message }).waitFor();
-            await expectRequestCountStable(gateway, "chat.send", 2);
+            const waiting = await waitForRequests(gateway, "chat.send", index + 3);
+            expect(waiting[index + 2]?.params).toMatchObject({ message, queueMode: "followup" });
             await gateway.emitGatewayEvent("question.resolved", {
               id: request.id,
               status: "cancelled",
@@ -462,12 +461,13 @@ suite.define(() => {
           runId,
         };
         await showQuestion(page, gateway, request);
+        const sent = (await gateway.getRequests("chat.send")).length;
         for (const [index, key] of ["Enter", "Control+Enter"].entries()) {
           const message = `past the question with ${key}`;
           await composer.fill(message);
           await composer.press(key);
-          const pastSends = await waitForRequests(gateway, "chat.send", index + 3);
-          expect(pastSends[index + 2]?.params).toMatchObject({ message, queueMode: "steer" });
+          const pastSends = await waitForRequests(gateway, "chat.send", sent + index + 1);
+          expect(pastSends[sent + index]?.params).toMatchObject({ message, queueMode: "steer" });
         }
       }
     },

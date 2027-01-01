@@ -160,13 +160,18 @@ The kernel settlement observer needs privilege for its B-tree query. In another
 terminal inside the disposable rig, start the narrowly scoped observer as root:
 
 ```sh
-python3 scripts/perf/local-workspace-checkpoint-settlement.py \
+node scripts/perf/local-workspace-checkpoint-settlement.mjs \
   --root /owned-btrfs --socket /owned-proof/settlement.sock
 ```
 
-The root directory must belong to the measured user. The observer creates a
-mode-0600 socket for that owner and accepts only a constant settlement request;
-it cannot receive a path or command. Add
+Use a fresh socket path in a private directory under the rig owner's control.
+The Btrfs root must belong to the measured user. Put the repository's pinned
+Bun and `btrfs` on the observer's PATH. The observer keeps one directory
+descriptor open across requests. It passes that descriptor to a Bun helper
+for Linux `syncfs`, then to `btrfs subvolume sync`. A new open on each
+request can miss earlier writeback errors. The observer accepts only a
+constant settlement request on the owner's mode-0600 socket. It cannot
+receive a path or command. Add
 `--settlement-socket /owned-proof/settlement.sock` to every measurement arm.
 Reports record Node's UID and effective capabilities. Snapshot creation and
 removal still run as that unprivileged user; only the private engine and final
@@ -239,27 +244,21 @@ A/A controls, and five counterbalanced pairs. Native filesystem phases report
 Source-mode native helpers can spawn an esbuild child. The rig needs a reaping
 init (`docker run --init`) because the production owner requires process-tree
 extinction before accepting a native helper's result. In an existing exclusively
-owned rig whose PID 1 does not reap, run every comparison arm through this small
-Linux subreaper; do not bypass the production extinction guard:
+owned rig whose PID 1 does not reap, wrap each comparison arm in the Linux
+child supervisor. It forwards interrupts and waits for adopted children to exit.
+This baseline arm reuses the native Podman fixture and settlement observer above.
+For each subsequent arm, choose its frozen source and a fresh report name.
 
-```python
-import ctypes, os, signal, subprocess, sys
-assert ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0
-child = subprocess.Popen(sys.argv[1:], start_new_session=True)
-for signo in (signal.SIGINT, signal.SIGTERM):
-    signal.signal(signo, lambda sig, frame: os.killpg(child.pid, sig))
-result = None
-while True:
-    try:
-        pid, code = os.waitpid(-1, 0)
-    except ChildProcessError:
-        break
-    if pid == child.pid:
-        result = os.waitstatus_to_exitcode(code)
-sys.exit(result if result is not None and result >= 0 else 128 - (result or 0))
+```sh
+node scripts/perf/local-workspace-checkpoint-subreaper.mjs \
+  node --expose-gc --import ./scripts/tsx.mjs scripts/perf/local-workspace-checkpoint-measure.ts \
+  --source-root /owned-proof/base --mode turn-loop --native-turns --sandbox-backend podman \
+  --guest-image docker.io/library/node:24.22.1-trixie --all-mutating \
+  --output /owned-btrfs/checkpoint --reuse-fixture --files 62000 --file-bytes 17742 \
+  --transcript-mib 12288 --requests 1 --burst 1 --report AA1.json \
+  --settlement-socket /owned-proof/settlement.sock
 ```
 
-Invoke it as `python3 subreaper.py node --expose-gc --import ./scripts/tsx.mjs ...`.
 Keep stalled or aborted arms as failed observations with their last completed
 phase and observed paused interval. Diagnose and record the failure before
 continuing; do not silently replace it with a successful retry.
@@ -281,40 +280,11 @@ truncate -s 8G /owned-probe/filesystem.img
 mkdir /owned-probe/mount
 mkfs.btrfs -q -f /owned-probe/filesystem.img
 mount -o loop,noatime /owned-probe/filesystem.img /owned-probe/mount
-python3 - /owned-probe/mount <<'PY'
-import json, os, pathlib, resource, subprocess, sys, time
-root = pathlib.Path(sys.argv[1])
-source = root / 'source'
-subprocess.run(['btrfs', 'subvolume', 'create', str(source)], check=True)
-for i in range(62000):
-    directory = source / f'd{i // 1000:02}'
-    directory.mkdir(exist_ok=True)
-    (directory / f'f{i:05}').write_bytes(b'x' * 17742)
-print(json.dumps({'files': 62000, 'bytes': 1100004000, 'load': os.getloadavg()}))
-for i in range(12):
-    (source / 'd00/f00000').write_bytes(f'mutation {i}'.encode().ljust(17742, b'x'))
-    target = root / f'capture-{i}'
-    before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    start = time.perf_counter()
-    subprocess.run(['btrfs', 'subvolume', 'snapshot', str(source), str(target)],
-                   check=True, stdout=subprocess.DEVNULL)
-    captured = time.perf_counter()
-    original, copied = (p.stat() for p in (source / 'd00/f00000', target / 'd00/f00000'))
-    command = (['rm', '-rf', str(target)] if i % 2 else
-               ['btrfs', 'subvolume', 'delete', str(target)])
-    subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
-    done = time.perf_counter()
-    after = resource.getrusage(resource.RUSAGE_CHILDREN)
-    print(json.dumps({
-        'control': i < 2, 'sample': i,
-        'createMs': 1000 * (captured - start), 'removeMs': 1000 * (done - captured),
-        'remove': 'rm-rf' if i % 2 else 'subvolume-delete',
-        'childCpuMs': 1000 * (after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime),
-        'sourceIdentity': [original.st_dev, original.st_ino, original.st_ctime_ns],
-        'snapshotIdentity': [copied.st_dev, copied.st_ino, copied.st_ctime_ns],
-    }), flush=True)
-PY
+bun --no-install scripts/perf/local-workspace-snapshot-writeback.mjs \
+  --root /owned-probe/mount --feasibility
 ```
+
+Use the repository's pinned Bun for both snapshot probes. Feasibility creates the `source` subvolume on the new mount and keeps it for the guest checks below. It records twelve snapshots, alternating subvolume deletion and recursive removal. The first two are controls.
 
 Keep the first post-seed snapshot separate from warm samples: pending data
 writeback can dominate its latency. Run this probe without a simultaneous source
@@ -370,11 +340,11 @@ After the command comparison, run the separate synthetic primitive probe on a
 new directory on the private btrfs mount, with `btrfs-progs` and `strace` present:
 
 ```sh
-python3 scripts/perf/local-workspace-snapshot-writeback.py \
+bun --no-install scripts/perf/local-workspace-snapshot-writeback.mjs \
   --root /owned-btrfs/writeback-probe > writeback.jsonl
 ```
 
-It seeds 62,000 files/1.1 GB, then compares snapshots with and without explicit
+Run this probe in the installed source checkout. Bun compiles a small C helper against the glibc runtime to capture the Linux `syncfs` error number before returning to JavaScript. No development headers are required. The driver adopts and waits for the traced process even if the tracer exits. Snapshot CPU includes the driver and waited tools. It seeds 62,000 files/1.1 GB, then compares snapshots with and without explicit
 pre-capture `syncfs`. Steady samples write 1.7 GB/hour in five-second intervals;
 separate burst samples rewrite the whole tree immediately before capture. Keep
 those regimes separate: an hourly average does not describe burst size. The

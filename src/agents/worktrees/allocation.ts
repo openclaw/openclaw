@@ -2,6 +2,7 @@ import {
   composeSessionSourceAssertion,
   prepareSessionSourceEffect,
 } from "../../config/sessions/session-source-authority.js";
+import { monotonicNow } from "../../shared/monotonic-time.js";
 import { withOpenClawStateLeasesWorkerAdmission } from "../../state/openclaw-state-lease-worker-owner.js";
 import {
   OpenClawStateLeaseError,
@@ -109,7 +110,7 @@ export async function waitForWorktreeCapacity(
 }
 
 export function startWorktreeWait(budget?: WorktreeWaitBudget) {
-  const startedAt = performance.now();
+  const startedAt = monotonicNow();
   let active = true;
   return {
     waitMs: Math.max(0, Math.floor(budget?.remainingMs ?? WORKTREE_CREATE_LEASE_WAIT_MS)),
@@ -119,7 +120,7 @@ export function startWorktreeWait(budget?: WorktreeWaitBudget) {
       }
       active = false;
       if (budget) {
-        budget.remainingMs = Math.max(0, budget.remainingMs - (performance.now() - startedAt));
+        budget.remainingMs = Math.max(0, budget.remainingMs - (monotonicNow() - startedAt));
       }
       if (
         budget &&
