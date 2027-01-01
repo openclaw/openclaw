@@ -359,6 +359,18 @@ export class CallManager {
         if (this.closing) {
           break;
         }
+        if (call.direction === "outbound" && call.metadata?.requesterConsult === true) {
+          const providerCallId = call.providerCallId;
+          if (providerCallId) {
+            const status = await provider.getCallStatus({ providerCallId });
+            if (!status.isTerminal) {
+              await provider.hangupCall({ callId, providerCallId, reason: "hangup-bot" });
+            }
+          }
+          markRestoredCallSkipped(call, "hangup-bot");
+          await persistCallRecord(this.storePath, call, this.stateRuntime);
+          continue;
+        }
         try {
           resolveCallAgentId(call);
         } catch (error) {

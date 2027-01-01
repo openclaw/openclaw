@@ -637,6 +637,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
       const runtime = createConsultRuntime(run, {
         [key]: {
           sessionId: scenario === "replaced" ? "new" : "original",
+          deliveryContext: { channel: "telegram", to: "group:example" },
           lifecycleRevision: scenario === "reset" ? "new-generation" : undefined,
           updatedAt: 1,
         },
@@ -660,6 +661,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
         expect(consultParamsFrom(run)).toMatchObject({
           sessionKey: key,
           sessionId: "original",
+          messageProvider: "voice",
           senderIsOwner: false,
           toolPolicyCeilingSessionKey: key,
           deliver: false,

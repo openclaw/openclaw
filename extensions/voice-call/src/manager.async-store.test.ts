@@ -282,6 +282,10 @@ it("restores an ordinary active call but not a live requester grant", async () =
     requesterSessionKey,
   );
   expect(store.manager.getCall("pinned")).toBeUndefined();
+  expect(store.provider.hangupCalls).toEqual([
+    { callId: "pinned", providerCallId: "prov-pinned", reason: "hangup-bot" },
+  ]);
+  expect((await store.read("pinned"))?.state).toBe("hangup-bot");
 });
 
 it("reserves pending capacity without publishing or dialing an uncommitted call", async () => {

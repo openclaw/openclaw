@@ -230,8 +230,11 @@ Only an authorized owner can request this. The tool selects its own current
 chat, not a supplied key. Consults write guest turns into that chat. The
 Gateway rechecks the owner and chat before each consult. A reset, access
 loss, or restart stops further requester consults. These calls cannot resume
-after a restart or rollback. End them before updating; ordinary calls keep
-their usual recovery behavior. A missing or
+after a restart or rollback. The current version checks the carrier on
+startup and ends any interrupted requester call. Before rolling back, end
+these calls (or let the current version finish recovery), then restore the
+previous version's saved configuration with its binary. Older versions reject
+`allowRequesterConsult`. Ordinary calls keep their usual recovery behavior. A missing or
 ineligible chat or disabled consult policy prevents dialing with this option.
 Consults skip fast search and stop if the chat is replaced. The recipient
 remains a guest. Omit the option for normal routing. It doesn't change

@@ -654,7 +654,10 @@ async function runRealtimeVoiceAgentConsult(
               agentId,
               sessionKey: params.sessionKey,
               ...(target ? { sessionId: target.requiredSessionId } : {}),
-              messageProvider: toolAuthorityOverlay.messageProvider,
+              messageProvider:
+                params.expectedLifecycleRevision !== undefined
+                  ? params.messageProvider
+                  : toolAuthorityOverlay.messageProvider,
               runContext: {
                 senderId: params.senderId ?? undefined,
                 accountId: toolAuthorityOverlay.agentAccountId,
