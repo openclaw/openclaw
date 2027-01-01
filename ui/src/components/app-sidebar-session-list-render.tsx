@@ -200,11 +200,29 @@ export function renderSessionList(params: {
   catalogRenderer: SessionCatalogGroupsRenderer;
 }) {
   const host = createMemo(() => params.host);
-  const runningCatalogs = createMemo(() =>
-    host().sessionsRunningOnly
-      ? runningSidebarCatalogs(params.catalogs.catalogs, params.catalogs.projectedRows)
-      : [],
+  const runningSources = createMemo(() =>
+    host().sessionsRunningOnly ? host().visibleSessionCatalogs() : null,
   );
+  const runningCatalogs = createMemo(() => {
+    const sources = runningSources();
+    return sources?.length
+      ? runningSidebarCatalogs(sources, params.catalogs.catalogs, params.catalogs.projectedRows)
+      : [];
+  });
+  const includesCatalogs = () =>
+    host().sessionsStatusFilter !== "archived" && host().sessionsStatusFilter !== "snoozed";
+  const catalogsSettled = () => {
+    const sources = runningSources();
+    if (!sources) {
+      return params.catalogs.catalogs.length === 0 && areSessionCatalogsSettled(host().sessionData);
+    }
+    return !includesCatalogs() || areSessionCatalogsSettled(host().sessionData, sources);
+  };
+  const retryCatalogDiscovery = () =>
+    host().sessionsRunningOnly &&
+    includesCatalogs() &&
+    host().sessionData.sessionCatalogRefreshStatus.error &&
+    !runningCatalogs().some((catalog) => catalog.requiresFreshList && catalog.error);
   let list: HTMLDivElement;
   return renderSessionListFrame(
     host,
@@ -215,6 +233,16 @@ export function renderSessionList(params: {
           <params.catalogRenderer host={host()} snapshot={params.catalogs} catalog={catalog()} />
         )}
       </For>
+      <Show when={retryCatalogDiscovery()}>
+        <button
+          type="button"
+          class="sidebar-session-catalog-load-more"
+          disabled={host().sessionData.sessionCatalogLive.requestGeneration !== null}
+          onClick={() => void host().sessionData.refreshSessionCatalogs()}
+        >
+          {t("chat.sidebar.sessionSources")} · {t("common.retry")}
+        </button>
+      </Show>
       <RosterLoadMore
         host={host()}
         hasMore={params.nativeSessionsHaveMore}
@@ -235,9 +263,7 @@ export function renderSessionList(params: {
           !host().sessionData.sessionsLoading &&
           !host().sessionData.sessionListError &&
           !params.nativeSessionsHaveMore &&
-          (host().sessionsRunningOnly ||
-            (params.catalogs.catalogs.length === 0 &&
-              areSessionCatalogsSettled(host().sessionData)))
+          catalogsSettled()
         }
       />
       {!host().sessionsRunningOnly && host().sessionsStatusFilter === "archived" && params.empty ? (

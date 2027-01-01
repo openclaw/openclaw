@@ -98,7 +98,7 @@ export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] 
   effectiveSessionsGrouping(): SidebarSessionsGrouping;
   expandedAgentId(): string;
   sessionNavigationAgentId(session: Pick<SidebarRecentSession, "key" | "agentId">): string;
-  visibleHomeSession(agentId: string): SidebarRecentSession | null;
+  runningHomeSession(agentId: string): SidebarRecentSession | null;
   selectedAgentMainSessionKey(agentId: string): string;
   knownSessionGroups(): string[];
   knownSectionOrder(): string[];
@@ -303,7 +303,7 @@ export function memoizedSidebarSections(
   const roster = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
   const homes = host.sessionsRunningOnly
     ? (roster?.agentIds ?? [host.expandedAgentId()]).flatMap((id) => {
-        const home = host.visibleHomeSession(id);
+        const home = host.runningHomeSession(id);
         return home ? [home] : [];
       })
     : [];
@@ -650,13 +650,8 @@ export function memoizedSidebarHome(
   row: GatewaySessionRow,
   agentId: string,
   navigationState: SidebarSessionNavigationState,
+  result = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource?.result : undefined,
 ) {
-  const result =
-    host.sidebarAgentsMode === "roster"
-      ? host.rosterSessionSource?.result
-      : host.sessionsRunningOnly
-        ? host.sessionData.resultForAgent(agentId)
-        : undefined;
   return memo.read(
     () => [
       row,

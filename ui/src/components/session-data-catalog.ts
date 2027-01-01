@@ -29,7 +29,10 @@ import {
   refetchExpandedSessionCatalogPages,
   sessionCatalogRequestError,
 } from "./app-sidebar-session-catalog-state.ts";
-import { bindAdoptedCatalogSession } from "./app-sidebar-session-catalogs.ts";
+import {
+  bindAdoptedCatalogSession,
+  isSessionCatalogSettled,
+} from "./app-sidebar-session-catalogs.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
 import type {
   SidebarSessionMutationScope,
@@ -148,6 +151,7 @@ export function areSessionCatalogsSettled(
     | "sessionCatalogLive"
     | "loadingMoreSessionCatalogIds"
   >,
+  catalogs: readonly SessionCatalog[] = owner.sessionCatalogs,
 ): boolean {
   const status = owner.sessionCatalogRefreshStatus;
   return (
@@ -160,12 +164,9 @@ export function areSessionCatalogsSettled(
       (status.hasLoaded &&
         !status.awaitingGateway &&
         owner.sessionCatalogLive.requestGeneration === null &&
-        owner.loadingMoreSessionCatalogIds.size === 0 &&
-        owner.sessionCatalogs.every(
+        catalogs.every(
           (catalog) =>
-            !catalog.pending &&
-            !catalog.error &&
-            catalog.hosts.every((entry) => !entry.pending && !entry.error && !entry.nextCursor),
+            !owner.loadingMoreSessionCatalogIds.has(catalog.id) && isSessionCatalogSettled(catalog),
         )))
   );
 }

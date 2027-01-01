@@ -68,12 +68,22 @@ export function catalogErrorMessages(catalog: SessionCatalog): string[] {
 
 export type SidebarSessionCatalog = SessionCatalog & { visibleHosts: SessionCatalogHost[] };
 
+export function isSessionCatalogSettled(catalog: SessionCatalog): boolean {
+  return (
+    !catalog.pending &&
+    !catalog.error &&
+    catalog.hosts.every((host) => !host.pending && !host.error && !host.nextCursor)
+  );
+}
+
 export function runningSidebarCatalogs(
+  sources: readonly SessionCatalog[],
   catalogs: readonly SidebarSessionCatalog[],
   projectedRows: ReadonlyMap<string, SidebarRecentSession>,
 ) {
-  return catalogs.flatMap((catalog) => {
-    const visibleHosts = catalog.visibleHosts.flatMap((host) => {
+  const scoped = new Map(catalogs.map((catalog) => [catalog.id, catalog.visibleHosts]));
+  return sources.flatMap((catalog) => {
+    const visibleHosts = (scoped.get(catalog.id) ?? []).flatMap((host) => {
       const sessions = host.sessions.filter(
         (session) =>
           (!session.sessionKey || !projectedRows.has(session.sessionKey)) &&
@@ -81,7 +91,9 @@ export function runningSidebarCatalogs(
       );
       return sessions.length ? [{ ...host, sessions }] : [];
     });
-    return visibleHosts.length ? [{ ...catalog, visibleHosts }] : [];
+    return visibleHosts.length || !isSessionCatalogSettled(catalog)
+      ? [{ ...catalog, visibleHosts }]
+      : [];
   });
 }
 

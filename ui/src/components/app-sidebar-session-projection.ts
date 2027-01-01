@@ -29,6 +29,7 @@ import {
   sidebarPinnedSessionRows,
   sidebarSessionPagination,
   isListedInPinnedSection,
+  isSidebarRunWorking,
   type SidebarPinZone,
   visibleSessionChildren,
   type SidebarEmptyGroupsMode,
@@ -630,8 +631,7 @@ export class SidebarSessionProjection {
       }
       observed.add(session.key);
       if (running) {
-        const directlyRunning =
-          (session.isRunVisuallyActive ?? session.hasActiveRun) && session.status !== "queued";
+        const directlyRunning = isSidebarRunWorking(session);
         if (session.hasActiveSubagentRun && !directlyRunning) {
           runningChildParents?.set(session.key, session.label);
           for (const key of session.childLoadParentKeys ?? []) {

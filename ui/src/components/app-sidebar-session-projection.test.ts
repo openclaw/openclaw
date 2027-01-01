@@ -158,6 +158,24 @@ it("finds working chats across collapsed groups, page limits and pins without ch
   expect(project(rows, options).visibleRows).toEqual(original);
 });
 
+it("ignores an open run waiting for its own answer, not independent work", () => {
+  const question = { kind: "question", requests: [] } as const;
+  const waiting = runningRow({ key: "waiting", attention: question });
+  const delegated = runningRow({
+    key: "delegated",
+    attention: question,
+    ownAttention: question,
+    subagentSummary: { attention: question, runningChildCount: 1, hasRunningDescendant: true },
+  });
+  const working = runningRow({
+    key: "working",
+    attention: question,
+    ownAttention: { kind: "none" },
+  });
+  const filtered = project([waiting, delegated, working], { runningOnly: true });
+  expect(filtered.visibleRows.map((row) => row.key).toSorted()).toEqual(["delegated", "working"]);
+});
+
 it("uses the displayed project-group order without counting a collapsed slice as a lost page", () => {
   const crabbox = { kind: "workspace", name: "Crabbox", path: "/repo/Crabbox" } as const;
   const openclaw = { kind: "workspace", name: "OpenClaw", path: "/repo/OpenClaw" } as const;

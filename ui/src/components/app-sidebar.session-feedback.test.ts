@@ -53,6 +53,7 @@ import {
 const hint = "No active sessions match this filter";
 const localPagination = '[data-session-section="ungrouped"] button[aria-label="Show more"]';
 const pagination = ".sidebar-session-pagination--roster button";
+const catalogMore = '[data-session-catalog-load-more="codex"]';
 type Roster = Awaited<ReturnType<typeof mountRoster>>;
 const pageButton = (sidebar: HTMLElement, selector = pagination) =>
   vi.waitFor(() => {
@@ -425,9 +426,154 @@ describe("sidebar session feedback", () => {
     sidebar.invalidate();
     await expectHint(sidebar);
     sidebar.toggleRunningSessions();
-    await expectHint(sidebar, true);
+    await expectHint(sidebar);
+    expect((await pageButton(sidebar, catalogMore)).disabled).toBe(false);
     sidebar.toggleRunningSessions();
     await expectHint(sidebar);
+  });
+
+  it("finds working catalog chats beyond an idle page and retries without losing loaded matches", async () => {
+    const { sidebar, request, enableCatalog, reply } = await emptyCatalogFixture();
+    const first = matchingCatalog();
+    first.catalogs[0]!.hosts[0]!.nextCursor = "page-2";
+    reply(async () => first);
+    enableCatalog();
+    await vi.waitFor(() => expect(sidebar.textContent).toContain("Catalog conversation"));
+    sidebar.toggleRunningSessions();
+    await expectHint(sidebar);
+    expect(sidebar.textContent).not.toContain("Catalog conversation");
+    const next = createDeferred<SessionsCatalogListResult>();
+    reply(() => next.promise);
+    (await pageButton(sidebar, catalogMore)).click();
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith(
+        "sessions.catalog.list",
+        expect.objectContaining({ catalogId: "codex", cursors: { "gateway:local": "page-2" } }),
+      ),
+    );
+    expect((await pageButton(sidebar, catalogMore)).disabled).toBe(true);
+    await expectHint(sidebar);
+    const page = matchingCatalog();
+    const host = page.catalogs[0]!.hosts[0]!;
+    host.nextCursor = "page-3";
+    Object.assign(host.sessions[0]!, {
+      threadId: "working",
+      name: "Working chat",
+      status: "running",
+    });
+    next.resolve(page);
+    await vi.waitFor(() => expect(sidebar.textContent).toContain("Working chat"));
+    reply(async () => {
+      throw new Error("Page failed");
+    });
+    (await pageButton(sidebar, catalogMore)).click();
+    await vi.waitFor(() =>
+      expect(sidebar.querySelector(catalogMore)?.textContent).toContain("Retry"),
+    );
+    expect(sidebar.textContent).toContain("Working chat");
+    expect(sidebar.textContent).not.toContain("Catalog conversation");
+    reply(async () => catalogPage([]));
+    (await pageButton(sidebar, catalogMore)).click();
+    await vi.waitFor(() => expect(sidebar.querySelector(catalogMore)).toBeNull());
+    expect(sidebar.textContent).toContain("Working chat");
+    expect(sidebar.querySelectorAll("[data-catalog-session-key]")).toHaveLength(1);
+    expect(sidebar.textContent).not.toContain(hint);
+  });
+
+  it("keeps a ready cursor usable while a different catalog host is pending", async () => {
+    const { sidebar, enableCatalog, reply, request } = await emptyCatalogFixture();
+    const first = matchingCatalog();
+    const hosts = first.catalogs[0]!.hosts;
+    hosts[0]!.nextCursor = "page-2";
+    hosts.push({
+      ...hosts[0]!,
+      hostId: "node:other",
+      kind: "node",
+      sessions: [],
+      nextCursor: undefined,
+      pending: true,
+    });
+    reply(async () => first);
+    enableCatalog();
+    await pageButton(sidebar, catalogMore);
+    sidebar.toggleRunningSessions();
+    await expectHint(sidebar);
+    reply(async () => catalogPage([]));
+    (await pageButton(sidebar, catalogMore)).click();
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith(
+        "sessions.catalog.list",
+        expect.objectContaining({
+          hostIds: ["gateway:local"],
+          cursors: { "gateway:local": "page-2" },
+        }),
+      ),
+    );
+    await expectHint(sidebar);
+  });
+
+  it("retries a failed fresh catalog in Running sessions before declaring it empty", async () => {
+    const { sidebar, enableCatalog, reply } = await emptyCatalogFixture();
+    const failed = catalogPage([]);
+    Object.assign(failed.catalogs[0]!, {
+      requiresFreshList: true,
+      error: { code: "FILTER_PARTIAL", message: "Incomplete catalog" },
+    });
+    reply(async () => failed);
+    enableCatalog();
+    await pageButton(sidebar, catalogMore);
+    sidebar.toggleRunningSessions();
+    await expectHint(sidebar);
+    const retry = await pageButton(sidebar, catalogMore);
+    expect(retry.textContent).toContain("Retry");
+    reply(async () => matchingCatalog());
+    retry.click();
+    await vi.waitFor(() => expect(sidebar.textContent).toContain(hint));
+    expect(sidebar.querySelector(catalogMore)).toBeNull();
+  });
+
+  it("retries an initial discovery failure without a catalog to page", async () => {
+    const { sidebar, enableCatalog, reply } = await emptyCatalogFixture();
+    reply(async () => {
+      throw new Error("Cannot reach source");
+    });
+    enableCatalog();
+    await vi.waitFor(() =>
+      expect(sidebar.sessionData.sessionCatalogRefreshStatus.error).toBeTruthy(),
+    );
+    sidebar.toggleRunningSessions();
+    await expectHint(sidebar);
+    const retry = await pageButton(sidebar, ".sidebar-session-catalog-load-more");
+    expect(retry.textContent).toContain("Retry");
+    const pending = createDeferred<SessionsCatalogListResult>();
+    reply(() => pending.promise);
+    retry.click();
+    await expectHint(sidebar);
+    pending.resolve(matchingCatalog());
+    await vi.waitFor(() => expect(sidebar.textContent).toContain(hint));
+    expect(sidebar.querySelector(".sidebar-session-catalog-load-more")).toBeNull();
+  });
+
+  it("does not offer or wait for pages in a hidden source", async () => {
+    const { sidebar, enableCatalog, reply } = await emptyCatalogFixture();
+    const first = matchingCatalog();
+    first.catalogs[0]!.hosts[0]!.nextCursor = "unread-page";
+    reply(async () => first);
+    enableCatalog();
+    await pageButton(sidebar, catalogMore);
+    sidebar.toggleRunningSessions();
+    await expectHint(sidebar);
+    sidebar.hiddenSessionCatalogIds = new Set(["codex"]);
+    sidebar.invalidate();
+    await expectHint(sidebar, true);
+    expect(sidebar.querySelector(catalogMore)).toBeNull();
+    sidebar.hiddenSessionCatalogIds = new Set();
+    sidebar.invalidate();
+    await expectHint(sidebar);
+    await pageButton(sidebar, catalogMore);
+    await selectFilter(sidebar, "status:archived");
+    await vi.waitFor(() => expect(sidebar.textContent).toContain(hint));
+    expect(sidebar.querySelector(catalogMore)).toBeNull();
   });
 
   it("keeps the scoped running CLI chat and its navigation when the catalog is collapsed", async () => {
@@ -559,6 +705,13 @@ describe("sidebar session feedback", () => {
       await vi.waitFor(() => expect(sidebar.textContent).toContain(hint));
       expect(sidebar.mainSessionRow()?.key).toBe(home.key);
       expect(sessionKeys(sidebar)).toEqual([]);
+      const ring = () => sidebar.querySelector(".sidebar-footer-bar__home .session-glyph__ring");
+      sidebar.toggleRunningSessions();
+      await vi.waitFor(() => expect(ring()).not.toBeNull());
+      sidebar.toggleRunningSessions();
+      await expectHint(sidebar, true);
+      expect(sessionKeys(sidebar)).toEqual([]);
+      expect(ring()).not.toBeNull();
     },
   );
 

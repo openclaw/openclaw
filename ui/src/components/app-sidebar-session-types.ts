@@ -262,6 +262,17 @@ export type SidebarSessionHovercardRow = Pick<
 > &
   Partial<Pick<SidebarRecentSession, "attention">>;
 
+export function isSidebarRunWorking(
+  session: SidebarRecentSession,
+  active = session.isRunVisuallyActive ?? session.hasActiveRun,
+): boolean {
+  return (
+    active &&
+    session.status !== "queued" &&
+    (session.ownAttention ?? session.attention).kind !== "question"
+  );
+}
+
 export function childShowsParentWorking(
   child: Pick<
     SidebarRecentSession,

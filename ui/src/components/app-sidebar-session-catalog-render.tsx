@@ -26,13 +26,11 @@ import {
   type CatalogRowControls,
   catalogSessionActivity,
   isCatalogSessionRunning,
-  type SidebarSessionCatalog,
 } from "./app-sidebar-session-catalogs.ts";
 import type { SessionCatalogGroupsParams } from "./app-sidebar-session-render-types.ts";
 import { renderSessionTree as SessionTree } from "./app-sidebar-session-row-render.tsx";
 import { renderSidebarSessionSectionHeader as SessionSectionHeader } from "./app-sidebar-session-section-header.tsx";
 import { canWriteSidebarGroups } from "./app-sidebar-session-types.ts";
-import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { hasProviderBrandIcon } from "./provider-icon-data.ts";
 import { Icon } from "./solid/icon.tsx";
 import { renderNewSessionLink as NewSessionLink } from "./solid/new-session-link.tsx";
@@ -45,20 +43,6 @@ export {
   revealSidebarCatalogSelection,
 } from "./app-sidebar-session-catalog-row.ts";
 
-export function renderSessionCatalogGroups(params: SessionCatalogGroupsParams) {
-  const catalog = () => params.catalog;
-  const liveRows = () => params.snapshot.projectedRows;
-  return (
-    <Show
-      when={params.host.sessionsRunningOnly}
-      fallback={renderCatalogGroup(catalog, liveRows, params)}
-    >
-      <div class="sidebar-recent-sessions__list" role="list" aria-label={catalog().label}>
-        {renderCatalogHosts(params, true)}
-      </div>
-    </Show>
-  );
-}
 export type SessionCatalogGroupsRenderer = typeof renderSessionCatalogGroups;
 type CatalogGroup = NonNullable<ReturnType<typeof catalogSessionGroups>>["groups"][number];
 function catalogSection(params: SessionCatalogGroupsParams, hostId: string, group?: CatalogGroup) {
@@ -431,11 +415,10 @@ function renderCatalogHostGroup(
     </section>
   );
 }
-function renderCatalogGroup(
-  readCatalog: () => SidebarSessionCatalog,
-  readLiveRowsByKey: () => ReadonlyMap<string, SidebarRecentSession>,
-  params: SessionCatalogGroupsParams,
-) {
+export function renderSessionCatalogGroups(params: SessionCatalogGroupsParams) {
+  const readCatalog = () => params.catalog;
+  const readLiveRowsByKey = () => params.snapshot.projectedRows;
+  const flat = () => params.host.sessionsRunningOnly;
   const newSessionAccess = createMemo(() => params.host.readNewSessionAccess());
   const canWriteGroups = createMemo(() => canWriteSidebarGroups(params.host));
   const sectionId = createMemo(() => `catalog:${readCatalog().id}`);
@@ -446,17 +429,9 @@ function renderCatalogGroup(
   const hasActiveRun = createMemo(() => activity().running);
   const hasUnread = createMemo(() => activity().unread);
   const hasBrandIcon = createMemo(() => hasProviderBrandIcon(readCatalog().id));
-  const loadingMore = createMemo(
-    () =>
-      params.snapshot.loadingMoreCatalogIds.has(readCatalog().id) ||
-      Boolean(
-        readCatalog().requiresFreshList &&
-        (readCatalog().pending || readCatalog().hosts.some((host) => host.pending)),
-      ),
-  );
   const hasMore = createMemo(() => {
     const { hosts, visibleHosts } = readCatalog();
-    if (hosts.length !== 1) {
+    if (flat() || hosts.length !== 1) {
       return hosts.some((host) => Boolean(host.nextCursor));
     }
     if (!hosts[0]?.nextCursor) {
@@ -478,7 +453,18 @@ function renderCatalogGroup(
   const canCreateSession = createMemo(() => readCatalog().capabilities.startTerminal === true);
   const errorMessages = createMemo(() => catalogErrorMessages(readCatalog()));
   const hasError = createMemo(() => errorMessages().length > 0);
-  const retryFresh = () => readCatalog().requiresFreshList && hasError();
+  const retry = () =>
+    flat()
+      ? Boolean(readCatalog().error || readCatalog().hosts.some((host) => host.error))
+      : readCatalog().requiresFreshList && hasError();
+  const loadingMore = createMemo(() => {
+    const catalog = readCatalog();
+    return (
+      params.snapshot.loadingMoreCatalogIds.has(catalog.id) ||
+      ((catalog.requiresFreshList || (flat() && !hasMore() && !retry())) &&
+        (catalog.pending || catalog.hosts.some((host) => host.pending)))
+    );
+  });
   const errorMessage = createMemo(() => errorMessages().join("; "));
   const errorHelp = createMemo(() =>
     t("chat.sidebar.catalogDiscoveryHelp", {
@@ -490,7 +476,33 @@ function renderCatalogGroup(
       params.host.sessionOrganizer.sectionDrag(event, sectionId());
     }
   };
-  return (
+  const continuation = () => (
+    <Show when={hasMore() || retry() || (flat() && loadingMore())}>
+      <button
+        type="button"
+        class="sidebar-session-catalog-load-more"
+        data-session-catalog-load-more={readCatalog().id}
+        disabled={loadingMore()}
+        aria-busy={loadingMore() ? "true" : "false"}
+        title={hasError() ? errorHelp() : undefined}
+        onClick={() => {
+          if (!hasMore() && !readCatalog().requiresFreshList) {
+            void params.host.sessionData.refreshSessionCatalogs();
+          } else {
+            void params.host.sessionData.loadMoreSessionCatalog(readCatalog().id);
+          }
+        }}
+      >
+        {flat() ? `${readCatalog().label} · ` : undefined}
+        {loadingMore()
+          ? t("common.loading")
+          : retry()
+            ? t("common.retry")
+            : t("chat.selectors.loadMoreSessions")}
+      </button>
+    </Show>
+  );
+  const grouped = () => (
     <div
       class={[
         "sidebar-recent-sessions__group sidebar-recent-sessions__group--zone-coding",
@@ -626,24 +638,19 @@ function renderCatalogGroup(
       {collapsed() ? undefined : (
         <>
           <div class="sidebar-recent-sessions__list">{renderCatalogHosts(params)}</div>
-          {hasMore() || retryFresh() ? (
-            <button
-              type="button"
-              class="sidebar-session-catalog-load-more"
-              data-session-catalog-load-more={readCatalog().id}
-              disabled={loadingMore()}
-              aria-busy={loadingMore() ? "true" : "false"}
-              onClick={() => void params.host.sessionData.loadMoreSessionCatalog(readCatalog().id)}
-            >
-              {loadingMore()
-                ? t("common.loading")
-                : retryFresh()
-                  ? t("common.retry")
-                  : t("chat.selectors.loadMoreSessions")}
-            </button>
-          ) : undefined}
+          {continuation()}
         </>
       )}
     </div>
+  );
+  return (
+    <Show when={flat()} fallback={grouped()}>
+      <Show when={readCatalog().visibleHosts.length > 0}>
+        <div class="sidebar-recent-sessions__list" role="list" aria-label={readCatalog().label}>
+          {renderCatalogHosts(params, true)}
+        </div>
+      </Show>
+      {continuation()}
+    </Show>
   );
 }

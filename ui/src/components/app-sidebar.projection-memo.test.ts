@@ -98,6 +98,29 @@ const session = (name: string, fields: Partial<GatewaySessionRow> = {}): Gateway
 
 const createQuestionClient = () => createTestGatewayClient(vi.fn(async () => ({ questions: [] })));
 
+function requestQuestion(
+  gateway: ReturnType<typeof createGatewayHarness>,
+  sessionKey: string,
+  id = "question-memo",
+) {
+  gateway.publishEvent("question.requested", {
+    id,
+    sessionKey,
+    agentId: "main",
+    status: "pending",
+    questions: [
+      {
+        questionId: "continue",
+        header: "Continue",
+        question: "Continue checking?",
+        options: [],
+      },
+    ],
+    createdAtMs: Date.now(),
+    expiresAtMs: Date.now() + 60_000,
+  });
+}
+
 function startBadgeReporting(
   context: Parameters<typeof startNativeGatewayHealthReporting>[0],
 ): () => void {
@@ -1587,6 +1610,44 @@ describe("sidebar projection memo", () => {
     expect(sessions.list).toHaveBeenCalledTimes(reads);
   });
 
+  it("removes a chat while it waits for an answer and restores it when work resumes", async () => {
+    const target = session("ask", { hasActiveRun: true, status: "running" });
+    const { sidebar, gateway, row } = await mount([target]);
+    await update(sidebar, () => sidebar.toggleRunningSessions());
+    expect(row(target.key)).not.toBeNull();
+    await update(sidebar, () => requestQuestion(gateway, target.key));
+    expect(row(target.key)).toBeNull();
+    await update(sidebar, () =>
+      gateway.publishEvent("question.resolved", { id: "question-memo", status: "answered" }),
+    );
+    expect(row(target.key)).not.toBeNull();
+  });
+
+  it("counts independent subagent work but not a second unanswered question", async () => {
+    const childKey = "agent:main:subagent:review";
+    const parent = session("parent", {
+      hasActiveRun: true,
+      status: "running",
+      childSessions: [childKey],
+    });
+    const child = session("review", {
+      key: childKey,
+      spawnedBy: parent.key,
+      hasActiveRun: true,
+      status: "running",
+    });
+    const { sidebar, gateway, row } = await mount([parent, child]);
+    await update(sidebar, () => requestQuestion(gateway, parent.key));
+    await update(sidebar, () => sidebar.toggleRunningSessions());
+    expect(row(parent.key)).not.toBeNull();
+    await update(sidebar, () => requestQuestion(gateway, child.key, "question-child"));
+    expect(row(parent.key)).toBeNull();
+    await update(sidebar, () =>
+      gateway.publishEvent("question.resolved", { id: "question-child", status: "answered" }),
+    );
+    expect(row(parent.key)).not.toBeNull();
+  });
+
   it("updates timed attention, questions, and approvals without replacing the row", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
@@ -1605,24 +1666,7 @@ describe("sidebar projection memo", () => {
     await advanceSidebarTime(sidebar, 1);
     expect(projectRows).toHaveBeenCalled();
     expect(attention("agent")).toBeNull();
-    await update(sidebar, () =>
-      gateway.publishEvent("question.requested", {
-        id: "question-memo",
-        sessionKey: target.key,
-        agentId: "main",
-        status: "pending",
-        questions: [
-          {
-            questionId: "continue",
-            header: "Continue",
-            question: "Continue checking?",
-            options: [],
-          },
-        ],
-        createdAtMs: Date.now(),
-        expiresAtMs: Date.now() + 60_000,
-      }),
-    );
+    await update(sidebar, () => requestQuestion(gateway, target.key));
     expect(attention("question")?.getAttribute("aria-label")).toContain("Continue checking?");
     const parent = sidebar.hostElement.parentElement!;
     sidebar.hostElement.remove();

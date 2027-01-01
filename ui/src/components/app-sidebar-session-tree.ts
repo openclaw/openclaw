@@ -12,6 +12,7 @@ import {
 } from "./app-sidebar-session-parent.ts";
 import {
   childShowsParentWorking,
+  isSidebarRunWorking,
   SIDEBAR_SESSION_NO_ATTENTION,
   summarizeSidebarSessionAttention,
   type SidebarRecentSession,
@@ -51,7 +52,7 @@ function summarizeChildren(
     const visuallyActive = child.isRunVisuallyActive ?? child.hasActiveRun;
     const working = childShowsParentWorking(child);
     hasRunningDescendant ||=
-      descendants?.hasRunningDescendant === true || (working && child.status !== "queued");
+      descendants?.hasRunningDescendant === true || isSidebarRunWorking(child, working);
     runningChildCount += Number(working) + (descendants?.runningChildCount ?? 0);
     queuedChildCount +=
       Number(visuallyActive && child.status === "queued") + (descendants?.queuedChildCount ?? 0);

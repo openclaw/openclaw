@@ -190,6 +190,7 @@ export type SessionCatalogGroupsParams = {
 export type RenderableSessionSection = SidebarVisibleSections["sections"][number];
 export type SidebarSessionListHost = SessionListHost & {
   readonly sidebarAgentsMode: "chip" | "roster";
+  visibleSessionCatalogs(): SessionDataOwner["sessionCatalogs"];
   effectiveSessionsGrouping(): SidebarSessionsGrouping;
   effectiveSessionSortMode(): SidebarSessionSortMode;
   readonly sessionData: SessionListHost["sessionData"] &

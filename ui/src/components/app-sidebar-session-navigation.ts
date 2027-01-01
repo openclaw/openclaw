@@ -221,6 +221,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   >();
   private readonly sectionsMemo = new SidebarProjectionMemo<SidebarVisibleSections>();
   private readonly homeMemos = new Map<string, SidebarProjectionMemo<SidebarHomeSession>>();
+  private readonly runningHomeMemo = new SidebarProjectionMemo<SidebarHomeSession>();
   readonly sessionOwnerFilter = new SessionOwnerFilter(
     () => this.context.gateway,
     () => {
@@ -948,6 +949,25 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   visibleHomeSession(agentId: string): SidebarRecentSession | null {
     return projectSidebarVisibleMainSession(this, agentId);
+  }
+
+  runningHomeSession(agentId: string): SidebarRecentSession | null {
+    if (this.sidebarAgentsMode === "roster") {
+      return this.visibleHomeSession(agentId);
+    }
+    const row = this.mainSessionRow(agentId);
+    if (!row) {
+      return null;
+    }
+    const home = memoizedSidebarHome(
+      this.runningHomeMemo,
+      this,
+      row,
+      agentId,
+      this.getSessionNavigationState(),
+      this.sessionData.resultForAgent(agentId),
+    );
+    return home.metadataVisible ? home : null;
   }
 
   mainSessionRow(agentId?: string): GatewaySessionRow | null {
