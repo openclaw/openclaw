@@ -118,6 +118,7 @@ async function mountDashboard(
       }
     },
     element,
+    intervalCount: () => timers.size,
     text: (selector: string) => element(selector).textContent,
     hidden: (selector: string) => element(selector).classList.contains("hidden"),
     click: (selector: string) => element(selector).click(),
@@ -142,6 +143,7 @@ test("polls the nearby count during local setup but stops on Welcome and while h
   const reads = () => h.callsFor("discover_gateways").length;
   const initial = reads();
   assert.equal(h.hidden("#welcome-screen"), false);
+  assert.equal(h.intervalCount(), 0);
   await h.tick(5);
   assert.equal(reads(), initial);
 
@@ -155,17 +157,20 @@ test("polls the nearby count during local setup but stops on Welcome and while h
   assert.equal(reads(), initial + 6);
 
   h.setHidden(true);
+  assert.equal(h.intervalCount(), 0);
   nearby = false;
   await h.tick(5);
   assert.match(h.text("#remote-subtitle"), /^1 nearby Gateway/);
   assert.equal(reads(), initial + 6);
   h.setHidden(false);
+  assert.equal(h.intervalCount(), 1);
   assert.equal(reads(), initial + 7);
   await yieldToDashboard();
   assert.doesNotMatch(h.text("#remote-subtitle"), /nearby/);
   await h.tick(5);
   assert.equal(reads(), initial + 12);
   h.click("#setup-back");
+  assert.equal(h.intervalCount(), 0);
   await h.tick(5);
   assert.equal(reads(), initial + 12);
 });

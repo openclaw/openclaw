@@ -285,7 +285,6 @@ function renderGateways(gateways) {
 }
 
 function syncDiscovery() {
-  // The local choice hides the list but still shows the nearby count on the remote card.
   const hasView = !elements.discovery.classList.contains("hidden") ||
     !elements.connectionChoices.classList.contains("hidden");
   if (document.hidden || !hasView) {
@@ -322,7 +321,6 @@ async function refreshGateways() {
     }
   } finally {
     discoveryPending = false;
-    // A return to the page during this read skipped its immediate refresh.
     if (poll !== discoveryPoll) {
       void refreshGateways();
     }
