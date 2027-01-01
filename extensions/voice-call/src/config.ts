@@ -483,6 +483,12 @@ export function normalizeVoiceCallConfig(value: unknown): VoiceCallConfig {
   return normalized;
 }
 
+export function callbacksAdmitted(config: VoiceCallConfig): boolean {
+  return (
+    config.realtime.enabled && config.inboundPolicy === "allowlist" && config.callbacks.enabled
+  );
+}
+
 export function resolveConsultRoute(
   config: VoiceCallRealtimeConfig,
   call: {

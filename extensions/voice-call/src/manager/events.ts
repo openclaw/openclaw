@@ -8,14 +8,14 @@ import {
   buildCallVoicemailSpeechInstructions,
   resolveCallVoicemailMessage,
 } from "../call-brief.js";
-import { resolveVoiceCallEffectiveConfig, resolveVoiceCallSessionKey } from "../config.js";
+import {
+  callbacksAdmitted,
+  resolveVoiceCallEffectiveConfig,
+  resolveVoiceCallSessionKey,
+} from "../config.js";
 import { CallNeedsHangupError } from "../providers/base.js";
 import { TerminalStates, type CallRecord, type EndReason, type NormalizedEvent } from "../types.js";
-import {
-  buildCallbackMetadata,
-  callbacksAdmitted,
-  findRecentOutboundCallback,
-} from "./callbacks.js";
+import { buildCallbackMetadata, findRecentOutboundCallback } from "./callbacks.js";
 import type { CallManagerContext } from "./context.js";
 import { finalizeCall } from "./lifecycle.js";
 import { findCall } from "./lookup.js";

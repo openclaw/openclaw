@@ -631,7 +631,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
     ]);
     expect(runAgentTurn.mock.calls.at(-1)?.[0]).toMatchObject({
       sessionId: "desk-id",
-      bootstrapContextMode: "lightweight",
+      bootstrapContextMode: "none",
       toolsAllow: ["voice_call"],
       senderIsOwner: false,
       toolPolicyCeilingSessionKey: "agent:main:private",

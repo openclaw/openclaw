@@ -477,7 +477,7 @@ export async function createVoiceCallRuntime(params: {
               messageProvider: "voice",
               bootstrapContextMode:
                 scope || (pinnedKey && effectiveConfig.realtime.consultSessions)
-                  ? "lightweight"
+                  ? "none"
                   : undefined,
               senderId: (call.direction === "inbound" ? call.from : call.to).trim() || undefined,
               senderIsOwner: false,

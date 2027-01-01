@@ -136,6 +136,7 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
   const shouldRecordCompletedBootstrapTurn =
     !shouldSkipBootstrapInjection &&
     bootstrapContextMode !== "lightweight" &&
+    bootstrapContextMode !== "none" &&
     bootstrapContextRunKind !== "cron" &&
     deliversCompleteWorkspaceContext &&
     !hookAdjustedBootstrapFiles.some(isUnreadableWorkspaceBootstrapFile) &&
