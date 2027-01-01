@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
@@ -85,7 +86,7 @@ internal class ChatTaskProgressActions(
   val onClear: ((ChatProgressCard) -> Unit)?,
   val onHide: () -> Unit,
   val onTurnOff: () -> Unit,
-  val onUpToDate: () -> Unit,
+  val snackbar: SnackbarHostState,
 )
 
 /** The progress pill, or null when there is nothing to show on this phone. */
@@ -124,7 +125,7 @@ internal fun rememberChatTaskProgress(
         viewModel.chatTaskProgress.setEnabled(false)
         hide(nativeString("Task progress turned off")) { viewModel.chatTaskProgress.setEnabled(true) }
       },
-      onUpToDate = { scope.launch { snackbar.showSnackbar(nativeString("Progress is up to date.")) } },
+      snackbar = snackbar,
     )
   return { ChatTaskProgress(card, running, actions) }
 }
@@ -181,19 +182,23 @@ internal fun ChatTaskProgress(
     FoldAwareDropdownMenu(menu && !sheetOpen, { menu = false }, menuItems)
   }
 
-  val plan = remember(card) { card.steps to card.markdown }
-  var refreshedPlan by remember { mutableStateOf<Pair<List<ChatPlanStep>, String?>?>(null) }
-  LaunchedEffect(actions.refreshing) {
+  val feedback = if (sheetOpen) remember { SnackbarHostState() } else actions.snackbar
+  var refreshingCard by remember { mutableStateOf<ChatProgressCard?>(null) }
+  LaunchedEffect(actions.refreshing, feedback) {
     if (actions.refreshing) {
-      refreshedPlan = plan
-    } else if (refreshedPlan != null) {
-      if (refreshedPlan == plan) actions.onUpToDate()
-      refreshedPlan = null
+      refreshingCard = card
+    } else {
+      val previous = refreshingCard ?: return@LaunchedEffect
+      refreshingCard = null
+      if (card.revision > previous.revision && card.steps == previous.steps && card.markdown == previous.markdown) {
+        feedback.showSnackbar(nativeString("Progress is up to date."))
+      }
     }
   }
 
   when {
-    !sheetOpen -> Unit
+    !sheetOpen -> {}
+
     !confirmingClear -> {
       ChatTaskSheet(
         title = nativeString("Task progress"),
@@ -221,6 +226,7 @@ internal fun ChatTaskProgress(
           ChatTaskSheetButton(nativeString("Hide"), symbol(R.drawable.ic_symbol_visibility_off), hide)
         },
       ) {
+        SnackbarHost(feedback)
         if (card.steps.isNotEmpty()) {
           ChatTaskCard {
             card.steps.forEachIndexed { index, step ->
