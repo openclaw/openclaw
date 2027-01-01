@@ -228,11 +228,19 @@ suite.define(() => {
           expect.objectContaining({ provider: loginProvider, id: "ready", available: true }),
         );
         await call("sessions.patch", { key: sessionKey, model: `${loginProvider}/ready` });
+        const runId = "browser-login-existing-session";
         await call("chat.send", {
           sessionKey,
           message: "Confirm this signed-in fixture works.",
-          idempotencyKey: "browser-login-existing-session",
+          idempotencyKey: runId,
         });
+        expect(
+          await readback.client.request(
+            "agent.wait",
+            { runId, timeoutMs: 30_000 },
+            { timeoutMs: 40_000 },
+          ),
+        ).toMatchObject({ status: "ok" });
         await expect.poll(history).toContain("Signed-in fixture reply");
         expect(fixture.requests).toContain("/models");
         expect(fixture.requests).toContain("/chat/completions");
