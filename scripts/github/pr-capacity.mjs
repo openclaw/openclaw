@@ -728,6 +728,9 @@ export async function readContributorCapacity({
             "all-heads",
           );
           if (PROTECTED_PR_LIMIT > 0 && quotaReadiness(snapshot, now).state !== "not-ready") {
+            snapshot.lastCommentDeletedAt = await lastCommentDeletion(io, item.number);
+          }
+          if (PROTECTED_PR_LIMIT > 0 && quotaReadiness(snapshot, now).state !== "not-ready") {
             const branch = snapshot.pr.base?.ref;
             if (!requirements.has(branch)) {
               requirements.set(
@@ -741,7 +744,6 @@ export async function readContributorCapacity({
             snapshot.baseUpToDate =
               !policy.strict || (await currentBaseIncluded(io, checksGithub, snapshot.pr));
             if (snapshot.baseUpToDate) {
-              snapshot.lastCommentDeletedAt = await lastCommentDeletion(io, item.number);
               snapshot.baseChangedAt = await capacityBaseChangedAt(io, github, snapshot.pr, now);
               snapshot.mergeResults = await capacityMergeResults(
                 snapshot,
@@ -770,6 +772,13 @@ export async function readContributorCapacity({
             false,
             inventory.length > ACTIVE_PR_LIMIT ? "all-heads" : undefined,
           );
+          if (
+            inventory.length > ACTIVE_PR_LIMIT &&
+            PROTECTED_PR_LIMIT > 0 &&
+            quotaReadiness(snapshot, now).state !== "not-ready"
+          ) {
+            snapshot.lastCommentDeletedAt = await lastCommentDeletion(io, item.number);
+          }
           if (quotaReadiness(snapshot, now).state !== "not-ready") {
             if (inventory.length > ACTIVE_PR_LIMIT) {
               throw error;

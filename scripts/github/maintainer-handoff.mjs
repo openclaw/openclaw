@@ -7,6 +7,7 @@ import {
   labelsOf,
   trustedClawSweeper,
   sourceMatches,
+  securityProtection,
   time,
 } from "./barnacle-state.mjs";
 
@@ -236,6 +237,12 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (Number.isFinite(snapshot.changeRequestedAt) && snapshot.changeRequestedAt > 0) {
     return no("changes-requested");
   }
+  const security = securityProtection(snapshot.comments, pr);
+  if (security) {
+    return security === "security-review-required"
+      ? no("security-held")
+      : { state: "unknown", reason: security };
+  }
   if (snapshot.strictChecks && snapshot.baseUpToDate === false) {
     return no("base-update-required");
   }
@@ -288,6 +295,9 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   ) {
     return { state: "unknown", reason: "invalid-review-time" };
   }
+  if (snapshot.lastCommentDeletedAt > marker.at) {
+    return { state: "unknown", reason: "proof-comment-deleted-after-review" };
+  }
   if (marker.state !== "ready" || marker.head !== pr.head.sha) {
     return no("unverified-current-review");
   }
@@ -313,9 +323,6 @@ export function quotaReadiness(snapshot, now = Date.now()) {
     )
   ) {
     return { state: "unknown", reason: "proof-edited-after-review" };
-  }
-  if (snapshot.lastCommentDeletedAt > marker.at) {
-    return { state: "unknown", reason: "proof-comment-deleted-after-review" };
   }
   const { baseChangedAt } = snapshot;
   if (!Number.isFinite(baseChangedAt)) {

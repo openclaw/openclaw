@@ -644,6 +644,66 @@ describe("protected contributor capacity", () => {
       assert.deepEqual(closed(h), [21]);
     });
   }
+  for (const base of ["main", "release"]) {
+    it(`never grants a protected slot from an active authenticated security hold on ${base}`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      s.pr.base.ref = base;
+      s.workflowRuns[0].pull_requests[0].base.ref = base;
+      const hold = {
+        id: 901,
+        node_id: "held-handoff",
+        user: { ...sweeper },
+        performed_via_github_app: { id: 3306130 },
+        created_at: "2026-12-21T00:00:00Z",
+        updated_at: "2026-12-21T00:00:00Z",
+        body: `<!-- clawsweeper-security:security-sensitive item=1 sha=${s.pr.head.sha} -->`,
+      };
+      s.comments.push(hold);
+      assert.equal((await h.read()).protected, 0);
+      hold.body = hold.body.replace(s.pr.head.sha, "c".repeat(40));
+      assert.equal((await h.read()).status, "reconcile");
+      hold.body = `<!-- clawsweeper-security:security-sensitive item=1 sha=${s.pr.head.sha} -->`;
+      hold.user = { ...author };
+      assert.equal((await h.read()).status, "admit");
+      hold.user = { ...sweeper };
+      hold.body = "<!-- clawsweeper-security:security-sensitive -->";
+      assert.equal((await h.read()).status, "reconcile");
+      hold.body = `<!-- clawsweeper-security:security-sensitive item=1 sha=${s.pr.head.sha} -->`;
+      await h.run();
+      assert.deepEqual(closed(h), [21]);
+      assert.equal(s.pr.state, "open");
+    });
+  }
+  for (const failure of ["policy", "checks"]) {
+    it(`rules out a stale authenticated review before unavailable ${failure}`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      s.pr.head.sha = "c".repeat(40);
+      s.pr.updated_at = "2026-12-21T00:00:00Z";
+      h.classicProtection = true;
+      if (failure === "checks") {
+        h.github.rest.checks.listForRef = async () => {
+          throw new Error("checks unavailable");
+        };
+      }
+      let policyReads = 0;
+      const branch = h.github.rest.repos.getBranch;
+      h.github.rest.repos.getBranch = async (params) => {
+        policyReads++;
+        return branch(params);
+      };
+      assert.equal((await h.read()).status, "restrict");
+      assert.equal(policyReads, 0);
+      s.deletedComments.push({ id: "possibly-newer-review", createdAt: "2026-12-22T00:00:00Z" });
+      assert.equal((await h.read()).status, "reconcile");
+      s.deletedComments = [];
+      policyReads = 0;
+      await h.run();
+      assert.deepEqual(closed(h), [21]);
+      assert.equal(policyReads, 0);
+    });
+  }
   it("withholds the entire allowance when evidence is incomplete", async () => {
     const h = harness(inventory(21, 8));
     h.github.rest.checks.listForRef = async () => {
