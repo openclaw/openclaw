@@ -1,5 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ChatItem, ToolCard } from "./chat-types.ts";
 import { readMessageSenderSession } from "./message-normalizer.ts";
 import { extractToolCardsCached, readSentSessionMessage } from "./tool-cards.ts";
@@ -18,7 +18,7 @@ export function readSentTo(message: unknown) {
   }
   // SAFETY: Only sentSessionMessages writes this field, from readSentSessionMessage's state.
   const state = sentTo.state as SentState;
-  return { recipient, state, reason: readNonBlankString(sentTo.reason) };
+  return { recipient, state, runId: normalizeOptionalString(sentTo.runId) };
 }
 
 export function sentSessionMessages(
@@ -62,7 +62,7 @@ export function sentSessionMessages(
           timestamp: entry.timestamp,
           runId: card.runId,
           content: [{ type: "text", text: sent.text }],
-          [SENT_TO]: { ...sent.recipient, state: sent.state, reason: sent.reason },
+          [SENT_TO]: { ...sent.recipient, state: sent.state, runId: sent.runId },
         },
       };
       cache.set(key, message);

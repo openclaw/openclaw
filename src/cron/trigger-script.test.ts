@@ -19,9 +19,14 @@ import {
 } from "../infra/diagnostic-events.js";
 import {
   createDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
-import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
+import {
+  captureCronNoticeTrace,
+  registerDiagnosticTracePropagationBridge,
+  runWithCronAttemptTrace,
+} from "../infra/diagnostic-trace-propagation.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
 type EvaluatorDeps = Parameters<typeof createCronScriptRuntime>[0];
@@ -299,6 +304,42 @@ it.each(["root", "parent", "off"])("keeps trigger exec under its tool span: %s",
     }
   }
   expect(completions.map((event) => event.trace)).toEqual([trace]);
+});
+
+it("parents the failure notice to the trigger attempt, not a successful cleanup exec", async () => {
+  const events: DiagnosticEventPayload[] = [];
+  onTestFinished(
+    onInternalDiagnosticEvent((event) => events.push(event), {
+      include: ["tool.execution.completed"],
+    }),
+  );
+  const record = vi.fn<(trace: ReturnType<typeof createDiagnosticTraceContext>) => void>();
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      prepareEvent: () => {},
+      recordCronFailure: record,
+      resolveTraceContext: (trace) => trace,
+    }),
+  );
+  const startedAt = Date.now();
+  const notice = await runWithCronAttemptTrace(INPUT.jobId, startedAt, async () => {
+    const result = await execEvaluator("gateway")({
+      ...INPUT,
+      toolsAllow: ["exec"],
+      scheduledToolPolicy: { version: 1, mode: "trusted" },
+      script:
+        'try { JSON.parse((await exec({ command: "printf malformed" })).aggregated); } finally { await exec({ command: "printf cleaned" }); } return { fire: false };',
+    });
+    expect(result).toMatchObject(INTERNAL_ERROR);
+    await waitForDiagnosticEventsDrained();
+    expect(events).toHaveLength(2);
+    return captureCronNoticeTrace(INPUT.jobId, { startedAt, endedAt: Date.now(), kind: "run" })(
+      getActiveDiagnosticTraceContext,
+    );
+  });
+  expect(record).toHaveBeenCalledOnce();
+  const parent = record.mock.calls[0]![0];
+  expect(notice).toMatchObject({ traceId: parent.traceId, parentSpanId: parent.spanId });
 });
 
 it("projects typed exec details into trigger scripts without content wrappers", async () => {

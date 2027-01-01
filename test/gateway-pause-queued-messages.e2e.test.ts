@@ -73,14 +73,18 @@ it.skipIf(process.platform !== "linux")(
           expectDefined(client, "connected client").request<T>(method, params, {
             expectFinal: false,
           });
-        const send = (message: string) =>
-          call("chat.send", {
+        const runIds = new Map<string, string>();
+        const send = (message: string) => {
+          const runId = randomUUID();
+          runIds.set(message, runId);
+          return call("chat.send", {
             sessionKey,
-            idempotencyKey: randomUUID(),
+            idempotencyKey: runId,
             message,
             deliver: false,
             queueMode: "followup",
           });
+        };
         const answers = async (expected: string[]) => {
           const read = async () => {
             const { messages } = await call<{ messages: { role?: string }[] }>("chat.history", {
@@ -126,9 +130,14 @@ ${gateway.logs()}`,
         await send("AFTER_RESTART");
         await answers(["AFTER_STOP", "AFTER_RESTART"]);
 
-        await call("sessions.patch", { key: sessionKey, queuePausedAt: null });
-        await answers(["AFTER_STOP", "AFTER_RESTART", ...waiting]);
-        expect(asked).toEqual(["KEEP_OPEN", "AFTER_STOP", "AFTER_RESTART", ...waiting]);
+        const reordered = waiting.toReversed();
+        await call("sessions.patch", {
+          key: sessionKey,
+          queueOrder: reordered.map((message) => runIds.get(message)),
+          queuePausedAt: null,
+        });
+        await answers(["AFTER_STOP", "AFTER_RESTART", ...reordered]);
+        expect(asked).toEqual(["KEEP_OPEN", "AFTER_STOP", "AFTER_RESTART", ...reordered]);
       },
       () => release.resolve(),
       () => client?.stopAndWait({ timeoutMs: 1000 }),
