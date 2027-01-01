@@ -79,6 +79,7 @@ import { TranscriptReportNavigation } from "./session-transcript-report-policy.j
 import { projectAssistantTranscriptText } from "./transcript-assistant-delivery-read.js";
 import {
   getTranscriptControlParent,
+  resolveTranscriptKeptId,
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
   selectSessionTranscriptTreeTipNodes,
@@ -197,7 +198,7 @@ function contextAccountingRows(navigation: Navigation): SessionActorMemoryHistor
     return active.filter((row) => transcriptEventChargesContextBytes(row.event));
   }
   const boundaryEvent = boundary.event;
-  const firstKeptId = boundaryEvent.firstKeptEntryId;
+  const firstKeptId = resolveTranscriptKeptId(navigation.tree, boundaryEvent.firstKeptEntryId);
   const first = active.findIndex((row) => isRecord(row.event) && row.event.id === firstKeptId);
   const candidates =
     first >= 0 && first < boundary.activePosition

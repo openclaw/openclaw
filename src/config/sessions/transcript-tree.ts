@@ -149,6 +149,12 @@ export function getTranscriptControlParent<T>(
   return node && isSessionTranscriptLeafControl(node.entry) ? node.parentId : undefined;
 }
 
+export function resolveTranscriptKeptId<T>(tree: SessionTranscriptTree<T>, id: unknown) {
+  return typeof id === "string"
+    ? resolveCanonicalParentId(id, (value) => getTranscriptControlParent(tree.byId.get(value)))
+    : undefined;
+}
+
 export function resolveCanonicalParentId(
   parentId: string | null,
   controlParent: (id: string) => string | null | undefined,

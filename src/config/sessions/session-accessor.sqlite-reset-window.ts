@@ -37,6 +37,7 @@ import {
   type CurrentTranscriptProjection,
   type SessionTranscriptMessageEvent,
 } from "./session-accessor.sqlite-projection-read.js";
+import { resolveSqliteKeptId } from "./session-accessor.sqlite-transcript-parent.js";
 import type { SessionTranscriptContextStats } from "./session-transcript-projection-facts.types.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import {
@@ -354,22 +355,39 @@ function findLatestResetMessageWindow(
   const includesBoundary = latestBoundary.event_type === "compaction";
   let contextPrefixEventCount = includesBoundary ? 1 : 0;
   let contextPrefixSizeBytes = includesBoundary ? boundary.sizeBytes : 0;
-  if (typeof boundary.firstKeptEntryId === "string") {
-    const indexedFirstKept = executeSqliteQueryTakeFirstSync(
-      projection.database.db,
-      selectActiveTranscriptIdentityRows(projection.database)
-        .select("active.active_position")
-        .where("identity.session_id", "=", projection.resolved.sessionId)
-        .where("identity.event_id", "=", boundary.firstKeptEntryId)
-        .where("active.active_position", "<", latestBoundary.active_position),
-    );
+  const firstKeptEntryId = boundary.firstKeptEntryId;
+  if (typeof firstKeptEntryId === "string") {
+    const lookup = (candidateId: string) =>
+      executeSqliteQueryTakeFirstSync(
+        projection.database.db,
+        selectActiveTranscriptIdentityRows(projection.database)
+          .select("active.active_position")
+          .where("identity.session_id", "=", projection.resolved.sessionId)
+          .where("identity.event_id", "=", candidateId)
+          .where("active.active_position", "<", latestBoundary.active_position),
+      );
+
+    let id = firstKeptEntryId;
+    let indexedFirstKept = lookup(id);
+    if (!indexedFirstKept) {
+      const target = resolveSqliteKeptId(
+        projection.database,
+        projection.resolved.sessionId,
+        id,
+        latestBoundary.seq,
+      );
+      if (target && target !== id) {
+        id = target;
+        indexedFirstKept = lookup(id);
+      }
+    }
     let unindexedFirstKept: UnindexedActiveTranscriptNavigation | undefined;
     for (const row of iterateUnindexedActiveTranscriptNavigation(projection, {
       beforeActivePosition: indexedFirstKept?.active_position ?? latestBoundary.active_position,
-      eventIds: [boundary.firstKeptEntryId],
+      eventIds: [id],
       first: true,
     })) {
-      if (row.event.id === boundary.firstKeptEntryId) {
+      if (row.event.id === id) {
         unindexedFirstKept = row;
         break;
       }

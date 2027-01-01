@@ -552,6 +552,52 @@ it("remaps the selected compaction start when the memory view omits its leaf con
   expect(branch[1]).toMatchObject({ type: "compaction", firstKeptEntryId: branch[0]!.id });
 });
 
+it.each(["initial", "live", "reset"])(
+  "keeps later turns after an excluded selection (%s)",
+  async (mode) => {
+    const { target } = await create(`selection-prefix-${mode}`);
+    const seed = await SessionManager.openAsync(target);
+    await seed.appendMessageAsync(makeUserMessage("before", 1));
+    const hidden = expectDefined(
+      await seed.appendMessageAsync(
+        Object.assign(makeUserMessage("/status", 2), { excludeFromContext: true as const }),
+      ),
+      "hidden",
+    );
+    const selection = await seed.appendLeafControlAsync({
+      targetId: hidden,
+      appendParentId: hidden,
+    });
+    const edit = expectDefined(await seed.appendMessageAsync(makeUserMessage("keep", 3)), "edit");
+
+    const openBounded = () =>
+      SessionManager.openAsync(target, undefined, { maxEvents: 20, maxBytes: 8192 });
+    const users = (reader: SessionManager) =>
+      reader.buildSessionContext().messages.filter((message) => message.role === "user");
+    if (mode === "reset") {
+      const bounded = await openBounded();
+      await bounded.appendResetBoundaryAsync("idle", selection.id);
+      const kept = users(bounded);
+      expect(kept).toContainEqual(expect.objectContaining({ content: "keep" }));
+      expect(kept).not.toContainEqual(expect.objectContaining({ content: "before" }));
+      expect(users(await openBounded())).toEqual(kept);
+      return;
+    }
+    const live = mode === "live" ? await openBounded() : undefined;
+    await (live ?? seed).appendCompactionAsync("summary", selection.id, 10);
+    const view = live ?? (await openBounded());
+    expect(users(view)).toMatchObject([{ content: "keep" }]);
+    await expect(
+      rewriteTranscriptEntriesInSessionManager({
+        sessionManager: view,
+        replacements: [{ entryId: edit, message: makeUserMessage("edited", 3) }],
+      }),
+    ).resolves.toMatchObject({ changed: true });
+    expect(users(view)).toMatchObject([{ content: "edited" }]);
+    expect(users(await openBounded())).toEqual(users(view));
+  },
+);
+
 it("records the replaced entry id on repeated incognito rewrites", async () => {
   const { target } = await create("rewrite-markers");
   const manager = await SessionManager.openAsync(target);
