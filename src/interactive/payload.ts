@@ -584,15 +584,32 @@ function normalizeChartSegments(value: unknown): MessagePresentationChartSegment
     : undefined;
 }
 
-function normalizeUniqueLabels(value: unknown): string[] | undefined {
+type UniqueLabelsResult =
+  | { labels: string[]; failedIndex?: undefined; duplicate?: undefined }
+  | { labels?: undefined; failedIndex: number; duplicate: boolean };
+
+function parseUniqueLabels(value: unknown): UniqueLabelsResult | undefined {
   if (!Array.isArray(value) || value.length === 0) {
     return undefined;
   }
-  const labels = value.map((entry) => normalizeOptionalString(entry));
-  if (!labels.every((entry): entry is string => Boolean(entry))) {
-    return undefined;
+  const labels: string[] = [];
+  const seen = new Set<string>();
+  for (const [index, entry] of value.entries()) {
+    const normalized = normalizeOptionalString(entry);
+    if (!normalized) {
+      return { failedIndex: index, duplicate: false };
+    }
+    if (seen.has(normalized)) {
+      return { failedIndex: index, duplicate: true };
+    }
+    seen.add(normalized);
+    labels.push(normalized);
   }
-  return new Set(labels).size === labels.length ? labels : undefined;
+  return { labels };
+}
+
+function normalizeUniqueLabels(value: unknown): string[] | undefined {
+  return parseUniqueLabels(value)?.labels;
 }
 
 function normalizeChartSeries(params: {
@@ -677,17 +694,16 @@ export function parsePresentationTableBlock(
   if (!Array.isArray(record.headers) || record.headers.length === 0) {
     return { error: `${prefix}.headers must be a non-empty array` };
   }
-  const headers: string[] = [];
-  for (const [index, header] of record.headers.entries()) {
-    const normalized = normalizeOptionalString(header);
-    if (!normalized) {
-      return { error: `${prefix}.headers[${index}] must not be empty` };
-    }
-    if (headers.includes(normalized)) {
-      return { error: `${prefix}.headers[${index}] duplicates an earlier header` };
-    }
-    headers.push(normalized);
+  const parsedHeaders = parseUniqueLabels(record.headers);
+  if (!parsedHeaders?.labels) {
+    const index = parsedHeaders?.failedIndex ?? 0;
+    return {
+      error: parsedHeaders?.duplicate
+        ? `${prefix}.headers[${index}] duplicates an earlier header`
+        : `${prefix}.headers[${index}] must not be empty`,
+    };
   }
+  const headers = parsedHeaders.labels;
   if (!Array.isArray(record.rows) || record.rows.length === 0) {
     return { error: `${prefix}.rows must be a non-empty array` };
   }

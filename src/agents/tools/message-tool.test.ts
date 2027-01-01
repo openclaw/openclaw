@@ -647,6 +647,16 @@ describe("poll vote echo guard", () => {
       }),
     ).rejects.toThrow("presentation.blocks[0].rows[0][1] must not be empty");
     expect(mocks.dispatch).toHaveBeenCalledTimes(1);
+
+    // The rejected send must not consume the one-shot guard: the next
+    // plain matching echo on the same route is still suppressed.
+    const result = await tool.execute("send-again", {
+      action: "send",
+      channel: "imessage",
+      message: "Blue",
+    });
+    expect(result.details).toMatchObject({ status: "suppressed", reason: "poll_vote_echo" });
+    expect(mocks.dispatch).toHaveBeenCalledTimes(1);
   });
 
   it("consumes the guard on the first same-route visible send", async () => {

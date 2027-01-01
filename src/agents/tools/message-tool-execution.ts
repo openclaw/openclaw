@@ -558,9 +558,9 @@ function* createMessageToolSteps(
         currentMessagingTarget: effectiveCurrentChannel.currentMessagingTarget,
         preparedMessageToolCatalog,
       });
+      parseJsonMessageParam(params, "presentation");
+      validatePresentationTables(params);
       if (suppressPollVoteEcho(pollEchoSessionKey, pollVoteEchoRoute, action, params)) {
-        parseJsonMessageParam(params, "presentation");
-        validatePresentationTables(params);
         decisions.recordPollVoteEchoSuppressed();
         return jsonResult({
           status: "suppressed",
