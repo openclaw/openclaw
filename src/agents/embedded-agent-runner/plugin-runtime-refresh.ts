@@ -47,7 +47,7 @@ import {
   mergeAttemptToolMediaPayloads,
 } from "./run/tool-media-payloads.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
-import { toNormalizedUsage } from "./usage-accumulator.js";
+import { buildRunToolSummary, toNormalizedUsage } from "./usage-accumulator.js";
 
 export type EmbeddedPluginRuntimeRefresh = ReturnType<
   typeof createEmbeddedAgentPluginRuntimeRefresh
@@ -144,6 +144,38 @@ function captureInputSends(receipts: InputDelivery) {
   };
 }
 
+export function attachInputSends(payloads: ReplyPayload[], attempt: InputDelivery) {
+  const segments = attempt.answerSegments;
+  if (!segments?.length) {
+    return;
+  }
+  const { previous, current } = splitInputSends(attempt);
+  for (const payload of payloads) {
+    const metadata = getReplyPayloadMetadata(payload);
+    if (metadata?.precedingInputSends) {
+      continue;
+    }
+    const input = metadata?.precedingInputAnswer
+      ? segments.findIndex(({ messageEnd }) => (metadata.assistantMessageIndex ?? 0) <= messageEnd)
+      : segments.length;
+    setReplyPayloadMetadata(payload, {
+      precedingInputSends: captureInputSends(previous[input] ?? current),
+      ...(attempt.toolMediaUrls?.length
+        ? {
+            carriedMediaSends: [
+              ...(metadata?.carriedMediaSends ?? []),
+              {
+                sources: attempt.toolMediaUrls,
+                messagingToolSentTargets: attempt.messagingToolSentTargets,
+                messagingToolSentMediaUrls: attempt.messagingToolSentMediaUrls,
+              },
+            ],
+          }
+        : {}),
+    });
+  }
+}
+
 function splitInputMedia(state: {
   answerSegments?: Attempt["answerSegments"];
   toolMediaUrls?: readonly string[];
@@ -165,6 +197,9 @@ function splitInputMedia(state: {
       toolAudioAsVoice: media?.audioAsVoice,
       toolVoiceMediaUrls: media && getReplyPayloadMetadata(media)?.toolVoiceMediaUrls,
       toolTrustedLocalMedia: media?.trustedLocalMedia,
+      toolCreatedMediaUrls: media?.mediaUrls?.filter(
+        (_, index) => media.attachments?.[index]?.trustedLocalMedia,
+      ),
     };
   };
 }
@@ -256,7 +291,7 @@ function currentInputSends(
 
 function continuationPrompt(source: PluginRuntimeRefreshSource | undefined): string {
   return source === "reload"
-    ? "A plugin was reloaded while you were working. Continue the current task from the transcript; do not repeat completed actions or the original user request."
+    ? "A plugin reload was requested. Use the tools available in this step. Continue the current task from the transcript; do not repeat completed actions or the original user request."
     : "The plugin runtime has been refreshed. Continue the current task from the transcript using the updated tools. Verify the requested change; do not repeat completed actions or the original user request.";
 }
 
@@ -364,10 +399,12 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       modelThinkingCapability: undefined,
       modelFallbackAvailability: undefined,
     };
+    const toolSummary = buildRunToolSummary(usage, undefined);
     return {
       meta: {
         durationMs: Date.now() - runInput.startedAtMs,
         terminalReply: { disposition: "empty" },
+        ...(toolSummary ? { toolSummary } : {}),
         agentMeta: {
           sessionId: session.sessionId,
           provider: input.provider,

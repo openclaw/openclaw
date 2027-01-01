@@ -26,6 +26,7 @@ import {
   shellWrapperPreludeReasons,
   stepReasons,
 } from "./exec-authorization-risks.js";
+import type { ShellLauncher } from "./exec-command-resolution.js";
 import {
   extractBindableShellWrapperInlineCommand,
   normalizeExecutableToken,
@@ -100,6 +101,7 @@ type CommandStepWithSegment = {
 
 type PlanningContext = {
   cwd?: string;
+  preparedDispatch?: ReadonlyMap<string, ShellLauncher>;
   env?: NodeJS.ProcessEnv;
   unknownInheritedEnv?: boolean;
   localFileBinding?: boolean;
@@ -258,12 +260,19 @@ async function commandSegmentFromStep(
     (programIndex !== null &&
       !homeScript &&
       (!source || hasUnquotedShellExpansionSource(source, step.zshEquals)));
-  for (const [token] of chain ?? [step.argv, argv]) {
+  for (const invocation of chain ?? [step.argv, argv]) {
+    const [token] = invocation;
+    const nodeLauncher =
+      context.preparedDispatch &&
+      segment.resolution?.dispatch?.some((entry) => entry.argv.length === invocation.length);
     if (
       !isExactShellPath(token) ||
       (token.startsWith("~") &&
         !(homeExecutable && token === executable && !/\/\.\.(?:\/|$)/u.test(token))) ||
-      (token.includes("/..") && !(await resolveShellScriptPath(token, context.cwd)))
+      (token.includes("/..") &&
+        (nodeLauncher
+          ? !context.preparedDispatch?.has(JSON.stringify(invocation))
+          : !(await resolveShellScriptPath(token, context.cwd))))
     ) {
       blocked = true;
       break;
@@ -342,6 +351,7 @@ async function commandSegmentFromArgv(
       context.cwd,
       context.env,
       normalizePlanningPlatform(context.platform),
+      { preparedDispatch: context.preparedDispatch },
     ),
   };
 }
@@ -372,17 +382,20 @@ function isUnresolvedPathScopedExecutable(segment: ExecCommandSegment): boolean 
 
 export function canUseReusableWrapperPayloadCandidates(
   segments: readonly ExecCommandSegment[],
+  options?: { allowAbsolutePaths?: boolean },
 ): boolean {
   const firstExecutable = segments[0]?.argv[0]?.trim() ?? "";
   if (!firstExecutable) {
     return false;
   }
-  if (segments.some((segment) => isPathScopedExecutableToken(segment.argv[0]?.trim() ?? ""))) {
-    return false;
-  }
-  return !segments.some((segment) =>
-    normalizeExecutableToken(segment.argv[0] ?? "").endsWith("-wrapper"),
-  );
+  return segments.every((segment) => {
+    const token = segment.argv[0]?.trim() ?? "";
+    return (
+      (!isPathScopedExecutableToken(token) ||
+        (options?.allowAbsolutePaths === true && path.isAbsolute(token))) &&
+      !normalizeExecutableToken(token).endsWith("-wrapper")
+    );
+  });
 }
 
 function isShellExecutable(argv: readonly string[]): boolean {

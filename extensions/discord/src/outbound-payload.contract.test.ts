@@ -1,4 +1,4 @@
-import { ChannelType, MessageType } from "discord-api-types/v10";
+import { ChannelType, ComponentType, MessageType } from "discord-api-types/v10";
 import { resetGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscordError } from "./internal/rest-errors.js";
@@ -192,9 +192,22 @@ describe("Discord forum outbound payload ownership", () => {
     {
       label: "embedded forum attachments",
       channelData: { embeds: [{ description: "forum embed" }] },
+      starterKind: "card",
+    },
+    {
+      label: "media channel attachments with native components",
+      channelType: ChannelType.GuildMedia,
+      channelData: { components: [{ type: ComponentType.TextDisplay, content: "Media details" }] },
+      starterKind: "card",
+    },
+    {
+      label: "forum attachments with empty components",
+      channelData: { components: [], embeds: [] },
+      starterKind: "text",
     },
     {
       label: "classic text components downgraded to forum messages",
+      starterKind: "text",
       channelData: {
         presentationComponents: {
           text: "one forum conversation",
@@ -216,7 +229,11 @@ describe("Discord forum outbound payload ownership", () => {
         threadId: "thread1",
         platformMessageIds: ["starter1", "media1", "media2"],
         primaryPlatformMessageId: "starter1",
+        parts: [{ kind: params.starterKind }, { kind: "media" }, { kind: "media" }],
       },
+    });
+    expect(delivery.onDeliveryResult.mock.calls[0]?.[0]).toMatchObject({
+      receipt: { parts: [{ kind: params.starterKind }] },
     });
     expect(
       delivery.onDeliveryResult.mock.calls.map(([progressResult]) => progressResult.messageId),

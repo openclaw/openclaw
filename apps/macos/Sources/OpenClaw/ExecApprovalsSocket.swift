@@ -81,6 +81,7 @@ struct ExecHostSocketRequest: Codable {
 
 struct ExecHostRequest: Codable {
     var command: [String]
+    var requestedExecutables: [Int: String]?
     var rawCommand: String?
     var cwd: String?
     var env: [String: String]?

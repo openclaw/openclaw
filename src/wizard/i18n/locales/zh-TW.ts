@@ -331,6 +331,11 @@ export const zh_TW = {
       laneCustomLabel: "自訂設定",
       laneCustomHint: "逐項選擇所有設定選項。",
       quickstartKeepRunningQuestion: "讓 OpenClaw 在背景持續執行？",
+      quickstartKeepRunningTitle: "背景服務",
+      quickstartKeepRunningDetailsForeground:
+        "是：將 Gateway 安裝並啟動為背景服務，讓你的應用程式與瀏覽器保持連線。\n否：讓 Gateway 在此終端機前景執行，直到按下 Ctrl+C。稍後可隨時安裝背景服務。",
+      quickstartKeepRunningDetails:
+        "是：將 Gateway 安裝並啟動為背景服務，讓你的應用程式與瀏覽器保持連線。\n否：略過安裝背景服務。稍後可執行下方指令安裝。",
       quickstartDashboard: "儀表板：{url}",
       quickstartForeground: "閘道正在前景執行。按 Ctrl+C 停止。",
       quickstartBackground: "如需日後讓閘道在背景持續執行，請執行：{command}",
@@ -1124,7 +1129,7 @@ export const zh_TW = {
       helpCopyToken: "3. 複製 token（以 'oauth:' 開頭）和 Client ID",
       helpCreateApp: "1. 在 https://dev.twitch.tv/console 建立 Twitch 應用",
       helpEnvVars: "支援環境變數：OPENCLAW_TWITCH_ACCESS_TOKEN",
-      helpGenerateToken: "2. 產生帶 chat:read 和 chat:write scopes 的 token",
+      helpGenerateToken: "2. 產生帶 chat:read 和 chat:edit scopes 的 token",
       helpRequiresBot: "Twitch 需要一個帶 OAuth token 的 bot 帳號。",
       helpTokenTools: "   可使用 https://twitchtokengenerator.com/ 或 https://twitchapps.com/tmi/",
       oauthTokenPrompt: "Twitch OAuth token（oauth:...）",

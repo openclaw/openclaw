@@ -3,6 +3,7 @@ import type { SimpleStreamOptions } from "@openclaw/llm-core";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { compactionSummaryMaxTokens } from "../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
+import { serializeConversation } from "../../../packages/agent-core/src/harness/compaction/utils.js";
 import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/reasoning.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
@@ -34,7 +35,8 @@ import {
   type PromptCacheIdleCompaction,
 } from "../prompt-cache-keep-warm-candidates.js";
 import { estimateContextTokens, type CompactionResult } from "../runtime/index.js";
-import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../usage.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE, type UsageLike } from "../usage.js";
+import type { UtilityCheckpointWriter } from "../utility-checkpoint.types.js";
 import { AgentSessionInspection } from "./agent-session-inspection.js";
 import {
   agentSessionAnnounceCompaction,
@@ -70,17 +72,56 @@ import {
   requiredReplyTokens,
 } from "./compaction/request-budget.js";
 import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "./context-token-pressure.js";
+import { findUnseenImageMessages } from "./image-omission.js";
 import { createSessionCompactionEntry } from "./session-compaction-persistence.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
 import type { CompactionEntry } from "./session-manager-types.js";
 import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
+import type { SessionManager } from "./session-manager.js";
 import { recordSessionModelUsage } from "./session-model-usage.js";
 import type { SettingsManager } from "./settings-manager.js";
 
 export type WarmCheckpointSummary = CheckpointRequest;
 
 const log = createSubsystemLogger("agents/session");
+
+export type BilledReply = {
+  usage: UsageLike;
+  provider: string;
+  model: string;
+  timestamp: number;
+};
+
+/**
+ * Records what each summary reply cost. A reply that ended early has incomplete token counts, so
+ * only its charge is kept, as a partial one unless the provider stated the total. A record that
+ * cannot be written does not stop the others.
+ */
+export async function recordBilledReplies(
+  manager: Pick<SessionManager, "appendCustomEntryAsync">,
+  billed: readonly BilledReply[],
+): Promise<void> {
+  for (const reply of billed) {
+    const { usage } = reply;
+    await manager
+      .appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, {
+        ...reply,
+        usage:
+          usage.usageReport?.state !== "unavailable"
+            ? usage
+            : {
+                cost:
+                  usage.cost?.totalOrigin === "provider-billed"
+                    ? usage.cost
+                    : { ...usage.cost, status: "partial" },
+              },
+      })
+      .catch((error: unknown) =>
+        log.warn(`Compaction summary usage was not recorded: ${formatErrorMessage(error)}`),
+      );
+  }
+}
 
 function checkpointContextWindow(model: Model, requestWindow?: number) {
   return minPositiveContextTokens(
@@ -98,6 +139,7 @@ const unselectedCheckpoint = {
 
 type CompactionReason = "manual" | "threshold" | "history_guard";
 type AutomaticCompactionOptions = CompactionRequestConstraints & {
+  transport?: CompactionTransportBudget;
   onSummaryReady?: () => void;
   precomputed?: PromptCacheIdleCompaction;
   itemId?: string;
@@ -120,7 +162,9 @@ type CompactionWorkOptions = {
   minimumTail?: true;
   onSummaryReady?: () => void;
   onCheckpointFits?: () => void;
+  onExtensionCancel?: () => void;
   warmSummary?: WarmCheckpointSummary;
+  writer?: UtilityCheckpointWriter;
   transport?: CompactionTransportBudget;
   precomputed?: PromptCacheIdleCompaction;
   /** Current size when a prepared summary is applied at the trigger, not on an idle return. */
@@ -401,11 +445,16 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     work: CompactionWorkOptions,
     precomputed: PromptCacheIdleCompaction,
   ): Promise<CompactionWorkOutcome | undefined> {
-    const isFinal = () => work.signal.aborted || precomputed.applicationAttempted === true;
+    let cancelled = false;
+    const isFinal = () =>
+      cancelled || work.signal.aborted || precomputed.applicationAttempted === true;
     try {
       const outcome = await this.runCompactionWork({
         ...work,
         precomputed,
+        onExtensionCancel: () => {
+          cancelled = true;
+        },
         // The budget under which the summary's own cut was chosen, so unchanged settings agree.
         requestBudget: work.requestBudget ?? this.modelWindowRequestBudget(),
         tokensBefore: estimateContextTokens(this.agent.state.messages).tokens,
@@ -421,23 +470,17 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
   }
 
   private async runCompactionWork(options: CompactionWorkOptions): Promise<CompactionWorkOutcome> {
-    const billed: Record<string, unknown>[] = [];
+    const billed: BilledReply[] = [];
     try {
       return await this.summarizeAndCommit(options, billed);
     } finally {
-      for (const data of billed) {
-        await this.sessionManager
-          .appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, data)
-          .catch((error: unknown) =>
-            log.warn(`Compaction summary usage was not recorded: ${formatErrorMessage(error)}`),
-          );
-      }
+      await recordBilledReplies(this.sessionManager, billed);
     }
   }
 
   private async summarizeAndCommit(
     options: CompactionWorkOptions,
-    billed: Record<string, unknown>[],
+    billed: BilledReply[],
   ): Promise<CompactionWorkOutcome> {
     const isManual = options.mode === "manual";
     const assertContextReplacementActive = this.assertContextReplacementActive;
@@ -545,6 +588,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           : {}),
       });
       if (extensionResult?.cancel) {
+        options.onExtensionCancel?.();
         return { status: "aborted" };
       }
       if (extensionResult?.compaction) {
@@ -553,6 +597,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       }
     }
 
+    const { writer } = options;
     const recoveryTools = () =>
       this.callableToolNames ?? new Set(this.agent.state.tools.map((tool) => tool.name));
     compactionResult ??= options.precomputed?.result;
@@ -564,7 +609,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         systemPrompt,
         tools,
       }).fixedTokens;
-      const knownWindow = checkpointContextWindow(model, requestBudget?.contextWindow);
+      const knownWindow = requestBudget?.replacementOnly
+        ? minPositiveContextTokens(
+            checkpointContextWindow(model) ?? requestBudget.contextWindow,
+            options.transport?.contextWindow,
+          )
+        : checkpointContextWindow(model, requestBudget?.contextWindow);
       const servingWindow = knownWindow ?? Number.POSITIVE_INFINITY;
       const { messages: sessionMessages } = this.agent.state;
       const { lastUsageIndex, usageTokens } = estimateContextTokens(sessionMessages);
@@ -670,6 +720,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           historyDropped:
             this.sessionManager.startsAfterOmittedHistory() &&
             !pathEntries.some((entry) => entry.type === "compaction"),
+          unseenImageMessages: findUnseenImageMessages(pathEntries, preparation.firstKeptEntryId),
         },
         toolNames: recoveryTools(),
         additionalInstructions: buildCoreCompactionInstructions(
@@ -677,10 +728,29 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           preparation.latestUnresolvedUserRequest,
         ),
         ...(warmSummary ? { warm: warmSummary } : {}),
-        cold: bound(cold),
+        optional: writer !== undefined,
+        lastingFacts: writer?.lastingFacts,
+        cold: bound(
+          writer
+            ? writer.createRequest(async (toolResultMaxChars) =>
+                serializeConversation(
+                  await this.agent.convertToLlm([
+                    ...preparation.messagesToSummarize,
+                    ...preparation.turnPrefixMessages,
+                  ]),
+                  toolResultMaxChars,
+                ),
+              )
+            : cold,
+        ),
         signal: options.signal,
         recordUsage: (usage) =>
-          billed.push({ usage, provider: model.provider, model: model.id, timestamp: Date.now() }),
+          billed.push({
+            usage,
+            provider: writer?.route.provider ?? model.provider,
+            model: writer?.route.model ?? model.id,
+            timestamp: Date.now(),
+          }),
       });
     }
     options.onSummaryReady?.();
@@ -818,10 +888,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           fromExtension,
           {
             itemId: options.itemId,
-            ...(preparedIdle && options.tokensBefore === undefined ? { idle: true as const } : {}),
+            ...((preparedIdle && options.tokensBefore === undefined) || options.writer
+              ? { idle: true as const }
+              : {}),
           },
           tokensAfter,
-          preparedIdle || options.historyGuard ? options.itemId : undefined,
+          preparedIdle || options.historyGuard || options.writer ? options.itemId : undefined,
         );
       const target = this.sessionManager.getSessionTarget();
       if (preparedIdle) {
@@ -840,20 +912,25 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           promptCacheKeepWarmState.held.settleAppend(preparedIdle);
         }
       } catch (error) {
-        if (!preparedIdle) {
+        if (!preparedIdle && !options.writer) {
           throw error;
         }
         if (error instanceof SqliteTranscriptMutationConflictError) {
-          promptCacheKeepWarmState.held.settleAppend(preparedIdle);
+          if (preparedIdle) {
+            promptCacheKeepWarmState.held.settleAppend(preparedIdle);
+          }
           throw error;
         }
         await this.sessionManager.reloadPersistedTranscriptAsync(options.signal);
         assertCommitCurrent();
-        const checkpoint = await this.reconcilePreparedAppend(
-          preparedIdle,
-          assertCommitCurrent,
-          options.signal,
-        );
+        const checkpoint = preparedIdle
+          ? await this.reconcilePreparedAppend(preparedIdle, assertCommitCurrent, options.signal)
+          : this.sessionManager
+              .getBranch()
+              .find(
+                (entry): entry is CompactionEntry =>
+                  entry.type === "compaction" && entry.id === options.itemId,
+              );
         if (!checkpoint) {
           throw error;
         }
@@ -894,10 +971,13 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     return { status: "completed", result: reported, tokensAfter };
   }
 
-  [agentSessionAnnounceCompaction](hooksHandled: boolean): AnnouncedCompaction {
+  [agentSessionAnnounceCompaction](
+    hooksHandled: boolean,
+    reason: "threshold" | "history_guard" = "threshold",
+  ): AnnouncedCompaction {
     const itemId = generateSessionEntryId();
     const event = {
-      reason: "threshold",
+      reason,
       itemId,
       ...(hooksHandled ? { hooksHandled } : {}),
     } as const;
@@ -920,13 +1000,15 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     options: {
       timeoutMs: number;
       transport?: CompactionTransportBudget;
-      reason?: "history_guard";
+      reason?: "threshold" | "history_guard";
       historyGuardLimits?: { maxBytes: number; maxEvents: number };
       hooksHandled?: boolean;
       precomputed?: PromptCacheIdleCompaction;
+      writer?: UtilityCheckpointWriter;
       tokensBefore?: number;
       announced?: AnnouncedCompaction;
       onError?: (error: unknown) => void;
+      onExtensionCancel?: () => void;
     },
   ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     const settings = this.settingsManager.getCompactionSettings();
@@ -959,7 +1041,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     this.autoCompactionAbortController = abortController;
 
     try {
-      if (options.reason === "history_guard") {
+      if (options.historyGuardLimits) {
         await this.sessionManager.loadCompactionHistory(abortController.signal);
       }
       const outcome = await this.runCompactionWork({
@@ -979,7 +1061,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         settings,
         signal: abortController.signal,
         summaryTimeoutMs: options.timeoutMs,
+        onExtensionCancel: options.onExtensionCancel,
         ...(summary ? { warmSummary: summary } : {}),
+        ...(options.writer ? { writer: options.writer } : {}),
         ...(options.precomputed
           ? { precomputed: options.precomputed, onCheckpointFits: start }
           : {}),

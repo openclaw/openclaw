@@ -206,7 +206,7 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
     };
     const credential = {
       ...buildApiKeyCredential(PROVIDER_ID, token.key, metadata),
-      displayName: token.userId ? `OpenRouter ${token.userId}` : "OpenRouter OAuth",
+      displayName: "OpenRouter",
     };
 
     return {

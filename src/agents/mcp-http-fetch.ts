@@ -16,6 +16,9 @@ import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool
 const MCP_HTTP_MAX_REDIRECTS = 20;
 
 type McpHttpFetchParams = {
+  preserveHostHeader?: boolean;
+  maxRedirects?: number;
+  returnRedirectResponse?: boolean;
   sslVerify?: boolean;
   clientCert?: string;
   clientKey?: string;
@@ -96,13 +99,35 @@ function buildMcpHttpFetchWithRedirectPolicy(
 
   async function fetchWithUndiciGuard(
     input: RequestInfo | URL,
-    init?: RequestInit,
+    init?: RequestInit & { dispatcher?: import("undici").Dispatcher },
   ): Promise<Response> {
     const url = input instanceof Request ? input.url : input;
-    const requestInit =
+    let requestInit: (RequestInit & { dispatcher?: import("undici").Dispatcher }) | undefined =
       propagateTraceparent && scopedOrigin
         ? withMcpTrace(url, init, scopedOrigin, params.propagateTraceState === true)
         : init;
+    const host = params.preserveHostHeader ? new Headers(init?.headers).get("host") : null;
+    if (host && init?.dispatcher && new URL(url).origin === scopedOrigin) {
+      const resource = new URL(url);
+      const dispatcher = init.dispatcher.compose(
+        (dispatch) => (options, handler) =>
+          dispatch(
+            {
+              ...options,
+              ...(resource.protocol === "https:"
+                ? { servername: resource.hostname.replace(/^\[|\]$/gu, "") }
+                : {}),
+              headers: Array.isArray(options.headers)
+                ? [...options.headers, "host", host]
+                : options.headers && Symbol.iterator in options.headers
+                  ? { ...Object.fromEntries(options.headers), host }
+                  : { ...options.headers, host },
+            },
+            handler,
+          ),
+      );
+      requestInit = { ...requestInit, dispatcher };
+    }
     const { fetch } = loadUndiciRuntimeDeps();
     return (await fetch(url, requestInit as Parameters<typeof fetch>[1])) as unknown as Response;
   }
@@ -147,7 +172,8 @@ function buildMcpHttpFetchWithRedirectPolicy(
         (() => {
           progress.receivedResponse = true;
         }),
-      maxRedirects: MCP_HTTP_MAX_REDIRECTS,
+      maxRedirects: params.maxRedirects ?? MCP_HTTP_MAX_REDIRECTS,
+      returnRedirectResponse: params.returnRedirectResponse,
       ...(redirectPolicy === "reject"
         ? { rejectCrossOriginUnsafeRedirectReplay: true }
         : { allowCrossOriginUnsafeRedirectReplay: true }),

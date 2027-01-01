@@ -861,6 +861,9 @@ describe("startGatewayMaintenanceTimers", () => {
           "retained-creation",
         );
       }
+      for (let i = 0; i < 5; i++) {
+        progress.record("orphans", "failed", "permission denied", `blocked-${i}`);
+      }
       progress.record("snapshots", "failed", "snapshot unavailable", "latest");
       const { result } = progress;
       const original = structuredClone(result);
@@ -870,13 +873,16 @@ describe("startGatewayMaintenanceTimers", () => {
       expect(message).toContain("task-0: Interrupted creation");
       expect(message).not.toContain("worktrees/task-1");
       expect(message).toContain("latest: snapshot unavailable");
-      expect(message).toContain("orphans (70 failed)");
+      expect(message).toContain("orphans (75 failed)");
+      expect(message).toContain("interrupted creations awaiting manual recovery: 70");
+      expect(message).toContain("blocked-4: permission denied");
       expect(message).toContain("plus 69 more");
       expect(result).toEqual(original);
       const full = formatWorktreeGcResult(result);
       expect(full).toContain("preserved checkout: worktrees/task-69");
       expect(full).toContain("task-1: Interrupted creation");
-      expect(full).toContain("plus 7 more");
+      expect(full).toContain("plus 12 more");
+      expect(full).not.toContain("interrupted creations awaiting manual recovery");
     } finally {
       await maintenance.stop();
       await deps.scheduler.stop();

@@ -109,7 +109,7 @@ Run `openclaw configure --section gateway` and select **Trusted Proxy**. If an a
 
 ### Changes that apply without a restart
 
-With live configuration reload, changes to `gateway.trustedProxies`, `gateway.allowRealIpFallback`, `gateway.auth.allowTailscale`, `gateway.auth.identityScopes`, and `gateway.auth.trustedProxy` apply without a restart. Clients may need to reconnect; accepted runs continue. Removing an identity from `allowUsers`, disabling its auth method, or changing its own scope grant applies from its next message or run. After you put an identity back in `allowUsers`, its chats and automations work again, except that automations that came due in the meantime can stay off. To stop an automation for good, turn it off or delete it.
+With live configuration reload, changes to `gateway.trustedProxies`, `gateway.allowRealIpFallback`, `gateway.auth.allowTailscale`, `gateway.auth.identityScopes`, and `gateway.auth.trustedProxy` apply without a restart. Clients may need to reconnect; accepted runs continue. Removing an identity from `allowUsers`, disabling its auth method, or changing its own scope grant applies from its next message or run. Without roles, a changed scope grant leaves [existing automations](/automation/cron-jobs/how-it-works#who-a-job-runs-as) unchanged. After you put an identity back in `allowUsers`, its chats and automations work again, except that automations that came due in the meantime can stay off. To stop an automation for good, turn it off or delete it.
 
 ## Enterprise browser delegation
 
@@ -420,6 +420,7 @@ Cloudflare Access is covered end to end, including the tunnel and node routes, i
 
         proxy_pass http://openclaw:18789;
         proxy_set_header X-Auth-Request-Email $user;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";

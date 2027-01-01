@@ -582,6 +582,23 @@ describe("renderChatComposer controls", () => {
   );
 
   it.each([
+    ["steer", "queue"],
+    ["queue", "steer"],
+  ] as const)(
+    "offers %s and %s while the agent waits for a result without a run to stop",
+    (followUpMode, alternateMode) => {
+      const { container, onSend } = renderComposer({
+        draft: "Next task",
+        followUpMode,
+        sendShortcut: "enter",
+        onQueueSteer: vi.fn(),
+      });
+      const action = pressComposerEnter(container, { ctrlKey: true });
+      expect(onSend).toHaveBeenCalledExactlyOnceWith(alternateMode, action);
+    },
+  );
+
+  it.each([
     ["modifier-enter", "steer", false],
     ["enter", "queue", true],
   ] as const)(

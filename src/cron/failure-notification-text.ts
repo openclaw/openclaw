@@ -1,7 +1,11 @@
 import type { FailoverReason } from "../agents/failover/signal.js";
-import { operatorRefusalGuidance } from "../gateway/operator-refusal.js";
-import { CRON_CREATOR_CHANNEL_RECOVERY } from "./scheduled-tool-policy.js";
-import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./types.js";
+import { operatorRefusalGuidance, type OperatorRefusalCause } from "../gateway/operator-refusal.js";
+import type {
+  CronFailureNotificationDetail,
+  CronJob,
+  CronStoredJob,
+  CronTriggerFailureCode,
+} from "./types.js";
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
 const CHECK_WHERE_RUN_STOPPED = "Check automation history to see where it stopped.";
@@ -93,11 +97,8 @@ const SCRIPT_FAILURE_COPY = {
   tool_budget_exceeded: "exceeded its tool budget",
 } satisfies Record<Exclude<CronTriggerFailureCode, "plugin_reload_failed">, string>;
 
-export function oneTimeRenewalStep(replace: boolean) {
-  return replace
-    ? "Leave the original disabled and choose a future time for the replacement one-time automation."
-    : "After saving, enable this one-time automation again for one fresh attempt. To run it later, choose a future time before enabling it.";
-}
+export const ONE_TIME_RENEWAL_STEP =
+  "After saving, enable this one-time automation again for one fresh attempt. To run it later, choose a future time before enabling it.";
 
 export function cronFailureDetailLines(
   errorReason: FailoverReason | undefined,
@@ -160,18 +161,24 @@ export function cronFailureDetailLines(
         ]
       : ["Ask an administrator to review the owner on the Automations page."];
   }
+  if (failureNotificationDetail.kind === "sender-not-owner") {
+    return [
+      "The person who set it up is no longer a Gateway owner.",
+      `Add them back to commands.ownerAllowFrom. ${options.endedOneTime ? "Then use Run Now." : "It then runs again by itself."}`,
+    ];
+  }
   if (failureNotificationDetail.kind === "invalid-target") {
     return [
       "Cause: invalid automation target. Update agentId or sessionTarget before re-enabling.",
     ];
   }
   if (failureNotificationDetail.kind === "missing-creator-channel") {
-    const replace = failureNotificationDetail.requiresGatewayAuthorization;
-    const lines = replace
-      ? [operatorRefusalGuidance("automation-channel-and-gateway")]
-      : ["The creator's channel is missing.", CRON_CREATOR_CHANNEL_RECOVERY];
+    const lines = [
+      "OpenClaw doesn't know which chat channel this automation belongs to.",
+      "In the chat where you created it, ask the agent to save this automation's tools again.",
+    ];
     if (options.endedOneTime) {
-      lines.push(oneTimeRenewalStep(replace));
+      lines.push(ONE_TIME_RENEWAL_STEP);
     }
     return lines;
   }
@@ -206,4 +213,37 @@ export function cronFailureDetailLines(
     ];
   }
   return [`Cause: ${label} ${SCRIPT_FAILURE_COPY[failureNotificationDetail.code]}`];
+}
+
+const OWNER_ACCESS_ENDED =
+  "The owner no longer has access. Restore their access, or have an administrator take it over on the Automations page.";
+
+const OWNER_REFUSAL_DETAIL: Partial<Record<OperatorRefusalCause, string>> = {
+  "role-denies":
+    "The owner's role no longer allows this automation. Ask a Gateway administrator to change the role or take it over on the Automations page.",
+  "requester-access-ended": OWNER_ACCESS_ENDED,
+  "sign-in-ended": OWNER_ACCESS_ENDED,
+};
+
+const ENDED_ACCESS_RECREATE =
+  "The owner no longer has access. Restore their access, or create this automation again from your own chat.";
+
+const RECREATE_REFUSAL_DETAIL: Partial<Record<OperatorRefusalCause, string>> = {
+  "role-denies":
+    "The owner's role no longer allows this automation. Ask a Gateway administrator to change the role, or create this automation again from your own chat.",
+  "requester-access-ended": ENDED_ACCESS_RECREATE,
+  "sign-in-ended": ENDED_ACCESS_RECREATE,
+  "automation-owner-removed":
+    "The automation's human owner no longer exists. Create this automation again from your own chat.",
+  "automation-owner-unrecorded":
+    "The automation's human owner is not recorded. Create this automation again from your own chat.",
+};
+
+export function cronRefusalDetail(
+  cause: OperatorRefusalCause,
+  job: CronJob & Partial<Pick<CronStoredJob, "runtimeAuthority" | "streamSandbox">>,
+): string {
+  const details =
+    job.runtimeAuthority || job.streamSandbox ? RECREATE_REFUSAL_DETAIL : OWNER_REFUSAL_DETAIL;
+  return details[cause] ?? operatorRefusalGuidance(cause);
 }

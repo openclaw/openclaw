@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { createRuntimePluginManifestLookup } from "./active-runtime-registry.js";
+import { readChannelRegistrationLookup } from "./channel-registration-lookup.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import {
   capturePluginLifecycleAuthority,
@@ -114,7 +115,11 @@ export function adoptRuntimeChannelRegistrations(
     }
     const scoped = local.wrap(runtime.wrap(registration));
     changed = true;
-    return { ...scoped, borrowedRuntimeRecord: donorRecord };
+    return {
+      ...scoped,
+      channelAliases: readChannelRegistrationLookup(registration).channelAliases,
+      borrowedRuntimeRecord: donorRecord,
+    };
   });
   return changed ? { ...target, channels } : target;
 }

@@ -130,6 +130,11 @@ export function hasRecordedUsageCost(value: unknown): boolean {
   );
 }
 
+/** Whether a reply used tokens or carries a charge, which a provider can report without tokens. */
+export function isBilledUsage(raw?: UsageLike | null): boolean {
+  return hasNonzeroUsage(normalizeUsage(raw)) || hasRecordedUsageCost(raw?.cost);
+}
+
 export function hasObservedModelUsage(usage?: NormalizedUsage | null): usage is NormalizedUsage {
   return (
     usage?.usageReport !== undefined || hasRecordedUsageCost(usage?.cost) || hasNonzeroUsage(usage)

@@ -19,7 +19,7 @@ import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
 import { waitForAgentRun } from "../../run-wait.js";
-import { withSubagentOutcomeTiming } from "../announce/subagent-announce-output.js";
+import { withSubagentOutcomeTiming } from "../subagent-run-outcome.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
@@ -252,6 +252,7 @@ export abstract class SubagentWaitManager {
       const observedStartedAt =
         asFiniteNumber(wait.startedAt) ??
         (await this.options.resolveSubagentSessionStartedAt({
+          runId,
           childSessionKey: entry.childSessionKey,
           childAgentId: entry.childAgentId,
           notBeforeMs: entry.execution.startedAt ?? entry.createdAt,
@@ -292,6 +293,7 @@ export abstract class SubagentWaitManager {
             ? hardDeadlineMs
             : undefined;
         const completion = await this.options.resolveSubagentSessionCompletion({
+          runId,
           childSessionKey: entry.childSessionKey,
           childAgentId: entry.childAgentId,
           fallbackEndedAt:

@@ -66,12 +66,24 @@ export function createSessionEventReplyDelivery(params: {
   prepareCurrent: () => Promise<void>;
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
-  sourceReplyDelivered: () => boolean;
+  shouldSuppressFinal: (payload: ReplyPayload) => boolean;
   onDelivered?: () => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
   let labeled = false;
+  const conversation = () => {
+    const target = params.target();
+    if (
+      params.options.deliver === false ||
+      params.options.execDelivery !== undefined ||
+      target?.deliver === false
+    ) {
+      return undefined;
+    }
+    const route = params.route() ?? target?.deliveryContext;
+    return { route: route?.channel === INTERNAL_MESSAGE_CHANNEL ? undefined : route };
+  };
   const state: {
     delivered: boolean;
     deliveryAttempted: boolean;
@@ -80,21 +92,19 @@ export function createSessionEventReplyDelivery(params: {
     deliveryError?: string;
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
+    readonly shownInSession: boolean;
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
     delivered: false,
     deliveryAttempted: false,
     deliveryAmbiguous: false,
     get channelRoute() {
-      const target = params.target();
-      const route = params.route() ?? target?.deliveryContext;
-      return params.options.deliver === false ||
-        params.options.execDelivery !== undefined ||
-        target?.deliver === false ||
-        !route?.channel ||
-        route.channel === INTERNAL_MESSAGE_CHANNEL
-        ? undefined
-        : route;
+      const route = conversation()?.route;
+      return route?.channel ? route : undefined;
+    },
+    get shownInSession() {
+      const current = conversation();
+      return current !== undefined && !current.route?.channel;
     },
     async deliver(payload, kind) {
       await params.prepareCurrent();
@@ -122,7 +132,7 @@ export function createSessionEventReplyDelivery(params: {
         ) {
           return;
         }
-        if (params.sourceReplyDelivered()) {
+        if (params.shouldSuppressFinal(payload)) {
           params.onDelivered?.();
           return;
         }
@@ -145,6 +155,14 @@ export function createSessionEventReplyDelivery(params: {
       if (!route) {
         if (
           terminalAnswer &&
+          state.shownInSession &&
+          params.options.source === "cron_failure_repair" &&
+          (metadata?.assistantTranscriptOwned || metadata?.assistantMessageIndex !== undefined)
+        ) {
+          state.delivered = true;
+        }
+        if (
+          terminalAnswer &&
           !saved &&
           params.options.deliver !== false &&
           params.target()?.deliver !== false &&
@@ -159,7 +177,7 @@ export function createSessionEventReplyDelivery(params: {
       if (
         (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
         (params.options.suppressErrorDelivery && payload.isError === true) ||
-        (kind === "final" && params.sourceReplyDelivered())
+        (kind === "final" && params.shouldSuppressFinal(payload))
       ) {
         return;
       }

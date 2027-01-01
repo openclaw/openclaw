@@ -18,6 +18,7 @@ import { encodeChatHistoryResponsePage } from "../chat-history-response-page.js"
 import { resolveCurrentUserProfileDisplay } from "../current-user-profile-display.js";
 import { createSessionActorTranscriptReader } from "../session-transcript-memory-reader.js";
 import * as sessionTranscriptReaders from "../session-transcript-readers.js";
+import { readSessionMessagesByIdsAsync } from "../session-transcript-readers.js";
 
 function prepareChatHistoryParams<Params extends ChatHistoryPageParams>(input: Params): Params {
   return getCliSessionBinding(input.entry, "claude-cli")?.sessionId
@@ -109,7 +110,7 @@ async function readChatHistoryPageUnprojected(
     isIncognitoSessionKey(params.canonicalKey)
   ) {
     const page = await readChatHistoryPageKernel(params, {
-      readers: sessionTranscriptReaders,
+      readers: { ...sessionTranscriptReaders, readSessionMessagesByIdsAsync },
       resolveCurrentUserProfileDisplay,
       resolveCronJobName: () => undefined,
     });

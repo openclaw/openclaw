@@ -20,6 +20,8 @@ import { STORAGE_FIELD_LABELS } from "./zod-schema.storage.js";
 import { TELEMETRY_FIELD_LABELS } from "./zod-schema.telemetry.js";
 
 export const FIELD_LABELS: Record<string, string> = {
+  timeouts: "Operation Timeouts",
+  "timeouts.*": "Timeout (ms)",
   repositoryBranchPrefix: "Repository Branch Prefix",
   ...META_FIELD_LABELS,
   ...BROWSER_FIELD_LABELS,
@@ -98,6 +100,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "diagnostics.otel.sampleRate": "OpenTelemetry Trace Sample Rate",
   "diagnostics.otel.flushIntervalMs": "OpenTelemetry Flush Interval (ms)",
   "diagnostics.otel.captureContent": "OpenTelemetry Content Capture",
+  "diagnostics.otel.captureModelServerAddress": "OpenTelemetry Model Server Address",
   "diagnostics.otel.controlUi": "OpenTelemetry Control UI Tracing",
   "diagnostics.otel.httpTraceparentProxies": "HTTP Trace Context Proxies",
   "diagnostics.otel.postgresTraceComment": "PostgreSQL Trace Comments",
@@ -122,6 +125,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "agents.entries.*.thinkingDefault": "Agent Thinking Default",
   "agents.entries.*.reasoningDefault": "Agent Reasoning Default",
   "agents.entries.*.fastModeDefault": "Agent Fast Mode Default",
+  "agents.defaults.cliLiveSessionMax": "Maximum Live CLI Sessions",
   "agents.defaults.cliLiveSessionMinFreeMiB": "CLI Live Session Minimum Free Memory (MiB)",
   "agents.defaults.fastModeDefault": "Default Agent Fast Mode",
   "agents.entries.*.contextInjection": "Agent Context Injection",
@@ -199,6 +203,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "tools.exec.applyPatch.workspaceOnly": "apply_patch Workspace-Only",
   "tools.exec.applyPatch.allowModels": "apply_patch Model Allowlist",
   "tools.loopDetection.enabled": "Tool Repeat Guard",
+  "tools.loopDetection.recoveryAttempts": "Tool Repeat Recovery Attempts",
   "tools.fs.workspaceOnly": "Workspace-only FS tools",
   "tools.sessions.visibility": "Session Tools Visibility",
   "tools.sessions.allowThreadTargets": "Allow Thread Send Targets",
@@ -538,6 +543,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "cron.creators": "Automations Per-creator Defaults",
   "cron.creators.*.delivery": "Creator Automations Default Delivery",
   "cron.creators.*.failureAlert": "Creator Automations Failure Alert Route",
+  "cron.retiredJobRetention": "Retired Automation Retention",
   "cron.sessionRetention": "Automations Session Retention",
   transcripts: "Transcripts",
   "transcripts.enabled": "Transcripts Enabled",
