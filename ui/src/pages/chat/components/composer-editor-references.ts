@@ -62,7 +62,7 @@ function pastedLinkHistory(
     }
     steps.push(next.before, next.after);
   }
-  if (!pastedLink && !paste.redo.length) {
+  if (typingOrigin && !pastedLink && !paste.redo.length) {
     for (const snapshot of [typingOrigin, previousInput]) {
       if (snapshot && snapshot.value !== steps.at(-1)?.value) {
         steps.push(snapshot);

@@ -732,6 +732,31 @@ describe.each(["chat", "new-session"] as const)(
       }
     });
 
+    it.each(["\n", " today"])("replays a typed URL and standalone %j only once", async (suffix) => {
+      const f = composerFixture(kind, "", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const url = "https://example.org/notes";
+      await userEvent.keyboard(url);
+      await vi.dynamicImportSettled();
+      expect(readComposerEditor(input)).toBeUndefined();
+      if (suffix === "\n") {
+        await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+      } else {
+        f.edit(url + suffix, { inputType: "insertFromPaste", data: suffix });
+      }
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      for (const expected of [url, ""]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(expected);
+      }
+      for (const expected of [url, url + suffix]) {
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+        f.expectValue(expected);
+      }
+    });
+
     it("undoes the trailing space separately after correcting a typed URL", async () => {
       const f = composerFixture(kind, "", []);
       vi.useRealTimers();
