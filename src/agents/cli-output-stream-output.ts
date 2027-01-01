@@ -1,7 +1,7 @@
 import { findCodeRegions, isInsideCode } from "../shared/text/code-regions.js";
 import type { CliJsonlStreamingParserOptions, CliOutput } from "./cli-output-contracts.js";
 import { isGeminiStreamJsonDialect, supportsCliJsonlToolEvents } from "./cli-output-records.js";
-import { withCliRawFinalText } from "./cli-output-results.js";
+import { appendCliResultText, withCliRawFinalText } from "./cli-output-results.js";
 
 export const CLI_STREAM_JSON_MISSING_RESULT_ERROR =
   "CLI stream-json output ended without a result event.";
@@ -45,7 +45,14 @@ export function resolveCliStreamOutput(
       errorText: parseErrorText,
     };
   }
-  const current = output ?? resolveIncompleteCliStreamOutput(state);
+  const tail =
+    !output || (state.restart && state.assistantText)
+      ? resolveIncompleteCliStreamOutput(state)
+      : null;
+  const current =
+    output && tail?.text
+      ? { ...output, ...appendCliResultText(output, tail.text) }
+      : (output ?? tail);
   const pending = state.pendingNativeText?.trimEnd();
   return current && (diagnosticUsage || pending)
     ? {
@@ -90,10 +97,12 @@ function resolveIncompleteCliStreamOutput(state: StreamOutputState): ParsedOutpu
     const codeRegions = findCodeRegions(text);
     for (const match of text.matchAll(/(?:^|\n)[ \t]*<(?:invoke|parameter)(?=[\s/>]|$)/gu)) {
       if (!isInsideCode(match.index + match[0].lastIndexOf("<"), codeRegions)) {
-        const prefix = text.slice(0, match.index).trim();
-        if (state.restart && prefix) {
+        if (state.restart) {
           state.pendingNativeText = state.pendingNativeText?.slice(0, match.index - text.length);
-          return { ...partialOutput, text: prefix };
+          const prefix = text.slice(0, match.index).trim();
+          if (prefix) {
+            return { ...partialOutput, text: prefix };
+          }
         }
         return {
           ...partialOutput,

@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import path from "node:path";
 import * as privateTempWorkspace from "@openclaw/fs-safe/temp";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
@@ -11,11 +10,13 @@ import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/ses
 import { createProcessAdapterEvents } from "../../process/supervisor/adapters/process-events.js";
 import * as processSupervisor from "../../process/supervisor/index.js";
 import { createProcessSupervisor } from "../../process/supervisor/supervisor.js";
+import { createSqliteTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
 import {
   claudeMessageStart,
   claudeTextDelta as delta,
+  createClaudeBackend,
   joinJsonlFrames,
 } from "../cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "../cli-runner.js";
@@ -215,12 +216,7 @@ describe("CLI execution cancellation", () => {
   ) {
     const root = tempDirs.make("cli-restart-");
     const { sessionId } = context.params;
-    const target = {
-      agentId: "main",
-      sessionKey: "agent:main:main",
-      sessionId,
-      storePath: path.join(root, "agents/main/agent/openclaw-agent.sqlite"),
-    };
+    const target = createSqliteTranscriptTarget({ dir: root, sessionId });
     await upsertSessionEntry({ ...target, entry: { sessionId, updatedAt: 1 } });
     Object.assign(context.params, target, {
       sessionTarget: target,
@@ -230,11 +226,7 @@ describe("CLI execution cancellation", () => {
     });
     context.workspaceDir = root;
     context.backendResolved.id = "claude-cli";
-    Object.assign(context.preparedBackend.backend, {
-      command: process.execPath,
-      output: "jsonl",
-      jsonlDialect: "claude-stream-json",
-    });
+    Object.assign(context.preparedBackend.backend, createClaudeBackend(process.execPath));
     const chunk = joinJsonlFrames(...frames, "");
     const adapter = createTestAdapter();
     if (transport === "node") {
@@ -313,13 +305,10 @@ describe("CLI execution cancellation", () => {
   const later = [firstFrame, delta("One."), secondFrame, delta("<think>private</think>Two.")];
   const done = { type: "result", result: "Done." };
   const saved = { ...interim, result: "Checking" };
+  const extension = { ...interim, result: "Checking the file." };
   it.each([
     ["short native record", [delta("Checking the file."), note], "the file."],
-    [
-      "settled interim extension",
-      [note, { ...interim, result: "Checking the file." }],
-      "the file.",
-    ],
+    ["settled interim extension", [note, extension], "the file."],
     ["completed native before result", [note, saved, done], "Done."],
     ["later reasoning", [note, tool, ...later], "One.\n\nTwo."],
     ["identical tail", [note, tool, secondFrame, delta("Checking")], "Checking"],
@@ -356,6 +345,8 @@ describe("CLI execution cancellation", () => {
     ["split reasoning", [delta("<think>private", 0), delta(" thought</think>Done.", 1)], "Done."],
     ["fenced example", [delta("```xml\n", 0), delta("<invoke>\n```", 1)], fence],
     ["partial after interim", [interim, delta("Next")], "First.\nNext"],
+    ["protocol after interim", [interim, delta("<invoke>")], "First."],
+    ["markup after interim", [interim, delta("Next\n<parameter>")], "First.\nNext"],
     [
       "unrecorded text before a tool",
       [delta("Looking."), tool, claudeMessageStart("answer"), delta("Partial")],

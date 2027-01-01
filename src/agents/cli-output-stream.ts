@@ -832,19 +832,16 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       return terminalResultCount > 0;
     },
     getOutput: (restart = false) => {
-      const tail = visibleText().slice(segmentStart).trim();
-      const current =
-        restart && output && tail ? { ...output, ...appendCliResultText(output, tail) } : output;
       const resolved = resolveCliStreamOutput({
         params,
-        output: current,
-        restart,
+        output,
+        restart: restart && claudeStreamJson,
         parseErrorText,
         diagnosticUsage: usageObserver.diagnosticUsage(),
         pendingNativeText:
           unrecordedFrom === undefined ? undefined : visibleText().slice(unrecordedFrom),
         texts,
-        assistantText: assistantText.slice(nativeReplies.rejectedAt),
+        assistantText: assistantText.slice(output ? segmentStart : nativeReplies.rejectedAt),
         afterRejection: nativeReplies.rejectedAt !== undefined,
         sessionId,
         usage,
@@ -855,7 +852,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         claudeStreamJson,
         finalStreamedMessageText,
       });
-      if (restart && resolved && !current && !resolved.pendingNativeText) {
+      if (restart && resolved && !output && !resolved.pendingNativeText) {
         resolved.coveredNativeReplies = nativeReplies.coveredByResult(
           finalStreamedMessageText(),
           resumeCheckpointId,
