@@ -44,7 +44,7 @@ A heartbeat is skipped while other work is active in the session.
 - The first five actions run the `command:stop` hook once.
 - Stopping subagents affects background subagents only. A child session that you opened as its own chat keeps running until you stop it there.
 - Messages that you send after a stop are kept and run later.
-- `pauseQueued: true` holds the messages that were waiting at the time of the stop, also after a restart. Newer messages still run. Stopping a subagent that hasn't started yet still cancels its waiting messages. The session row shows the time as `queuePausedAt`. To run the held messages in order, call `sessions.patch` with `queuePausedAt: null`.
+- `pauseQueued: true` holds the messages that were waiting at the time of the stop, also after a restart. Newer messages still run. The response has `queuePaused: false` when nothing was held, for example because another person's message is waiting too. Stopping a subagent that hasn't started yet still cancels its waiting messages. The session row shows the time as `queuePausedAt`. To run the held messages in order, call `sessions.patch` with `queuePausedAt: null`.
 - After a restart, while the Gateway is still waiting to check access for an interrupted turn, a session-wide stop ends that turn but not the messages queued before the restart. They run afterwards, in order. See [Restart recovery](/gateway/restart-recovery).
 - A stopped reply keeps the text it had already streamed. If the Gateway is killed within about two seconds of the stop, that text can be lost.
 - A run that is already finishing can no longer be canceled. A session-wide stop still clears the queue and stops subagents.
