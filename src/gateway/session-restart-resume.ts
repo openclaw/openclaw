@@ -361,8 +361,51 @@ class DeferredRestartInputs extends Map<string, () => Promise<void>> {
 type PendingRestartTurn = {
   stop: AbortController;
   policy?: RestartStopPolicy;
+  retryStop?: () => Promise<void>;
   finish: (error?: unknown) => void;
 };
+
+function registerPendingRestartTurn(
+  { context, signal }: Pick<RestartResumeParams, "context" | "signal">,
+  target: RestartStoreTarget,
+  sessionKey: string,
+  entry: InternalSessionEntry,
+): PendingRestartTurn {
+  const stop = new AbortController();
+  const finished = createDeferredCore();
+  void finished.promise.catch(() => {});
+  const pendingTurn: PendingRestartTurn = { stop, finish };
+  const unregister = registerWaitingRestartTurn(
+    {
+      agentId: parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId,
+      storePath: target.storePath,
+      sessionKey,
+      sessionId: entry.sessionId,
+      runId: restartTurnRunId(entry),
+      stop: async (policy) => {
+        // Concurrent Stop requests may broaden the scope, never narrow it.
+        if (!pendingTurn.policy || pendingTurn.policy === "run" || policy === "clear") {
+          pendingTurn.policy = policy;
+        }
+        stop.abort(new Error("The interrupted turn was stopped."));
+        await (pendingTurn.retryStop?.() ?? finished.promise);
+      },
+    },
+    context.resolveGatewayContext,
+  );
+  const shutdown = () => finish(signal.reason);
+  function finish(error?: unknown) {
+    unregister();
+    signal.removeEventListener("abort", shutdown);
+    if (error !== undefined) {
+      finished.reject(error);
+    } else {
+      finished.resolve();
+    }
+  }
+  signal.addEventListener("abort", shutdown, { once: true });
+  return pendingTurn;
+}
 
 function registerPreparedRestartTurns(
   { context, signal }: RestartResumeParams,
@@ -383,40 +426,10 @@ function registerPreparedRestartTurns(
       ) {
         continue;
       }
-      const stop = new AbortController();
-      const finished = createDeferredCore();
-      void finished.promise.catch(() => {});
-      const pendingTurn: PendingRestartTurn = { stop, finish };
-      const unregister = registerWaitingRestartTurn(
-        {
-          agentId: parseAgentSessionKey(sessionKey)?.agentId ?? store.target.agentId,
-          storePath: store.target.storePath,
-          sessionKey,
-          sessionId: entry.sessionId,
-          runId: restartTurnRunId(entry),
-          stop: async (policy) => {
-            // Concurrent Stop requests may broaden the scope, never narrow it.
-            if (!pendingTurn.policy || pendingTurn.policy === "run" || policy === "clear") {
-              pendingTurn.policy = policy;
-            }
-            stop.abort(new Error("The interrupted turn was stopped."));
-            await finished.promise;
-          },
-        },
-        context.resolveGatewayContext,
+      pending.set(
+        session,
+        registerPendingRestartTurn({ context, signal }, store.target, sessionKey, entry),
       );
-      const shutdown = () => finish(signal.reason);
-      function finish(error?: unknown) {
-        unregister();
-        signal.removeEventListener("abort", shutdown);
-        if (error !== undefined) {
-          finished.reject(error);
-        } else {
-          finished.resolve();
-        }
-      }
-      pending.set(session, pendingTurn);
-      signal.addEventListener("abort", shutdown, { once: true });
     }
   }
   return pending;
@@ -427,7 +440,7 @@ function resumePreparedRestartStores(
   agentId: string,
   prepared: PreparedRestartStore[],
   deferred: DeferredRestartInputs,
-  pendingTurns: ReadonlyMap<PreparedRestartSession, PendingRestartTurn>,
+  pendingTurns: Map<PreparedRestartSession, PendingRestartTurn>,
 ): Promise<void> {
   const recovery = getRestartRecovery(params.context);
   let work = recovery.agents.get(agentId);
@@ -643,7 +656,7 @@ async function resumeRestartStore(
   admissions: RestartAdmissionQueue,
   predecessors: ReadonlyMap<string, PreparedRestartSession>,
   previousCustody: Map<string, RestartCustodyPreparation>,
-  pendingTurns: ReadonlyMap<PreparedRestartSession, PendingRestartTurn>,
+  pendingTurns: Map<PreparedRestartSession, PendingRestartTurn>,
 ): Promise<void> {
   const { target, entries, orphaned, outOfScope, windows, sessions } = store;
   const summary = createRestartResumeSummary("startup");
@@ -780,7 +793,7 @@ async function resumeRestartStore(
       selection: RestartSelection,
       { assertCurrent: assertRecoveryCurrent, ownsInput }: RestartCompletionCustody,
       stop?: AbortSignal,
-    ): Promise<{ accessUnavailable: unknown } | { stopped: string } | undefined> => {
+    ): Promise<{ accessUnavailable: unknown } | { queueSessionId: string } | undefined> => {
       const snapshotEntry = selection.snapshot;
       const assertWanted = () => {
         signal.throwIfAborted();
@@ -1226,8 +1239,13 @@ async function resumeRestartStore(
               await settleRestartRetainedSubagentRun(sessionKey);
             }
             if (stopped && acknowledged) {
-              return { stopped: entry.sessionId };
+              return { queueSessionId: entry.sessionId };
             }
+          }
+          // Acceptance transfers the live turn, but Stop can still reach us during
+          // marker acknowledgement. Its saved queue belongs to this same occurrence.
+          if (!failed) {
+            return { queueSessionId: entry.sessionId };
           }
         }
       } catch (error) {
@@ -1360,15 +1378,19 @@ async function resumeRestartStore(
       }
     };
     const retryWhenAccessReturns = (
-      { sessionKey, own, isHuman }: (typeof plannedAdmissions)[number],
+      { sessionKey, session, own, isHuman }: (typeof plannedAdmissions)[number],
       selection: RestartSelection,
       reason: unknown,
     ) => {
       const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId;
-      const stop = new AbortController();
+      // A Stop may already have selected this turn before checking descendants.
+      // Keep its registration and transfer settlement to the access retry.
+      const turn =
+        pendingTurns.get(session) ??
+        registerPendingRestartTurn({ context, signal }, target, sessionKey, selection.snapshot);
+      const { stop } = turn;
       const finished = createDeferredCore();
       let waiting = true;
-      let clearSaved = false;
       let flight: Promise<void> | undefined;
       const resume = async () => {
         const custody = await own.prepare();
@@ -1377,12 +1399,13 @@ async function resumeRestartStore(
           throw result.accessUnavailable;
         }
         waiting = false;
-        unregister();
-        signal.removeEventListener("abort", unregister);
+        turn.finish();
         try {
           const queued = queuedByKey.get(sessionKey);
           const cleared =
-            clearSaved && result && (await clearSavedInputs(sessionKey, result.stopped));
+            turn.policy === "clear" &&
+            result &&
+            (await clearSavedInputs(sessionKey, result.queueSessionId));
           if (queued && !cleared) {
             await replayQueuedInputs(queued, custody, isHuman);
           }
@@ -1429,33 +1452,21 @@ async function resumeRestartStore(
         },
         { settled: finished.promise },
       );
-      const unregister = registerWaitingRestartTurn(
-        {
-          agentId,
-          storePath: target.storePath,
-          sessionKey,
-          sessionId: selection.snapshot.sessionId,
-          runId: restartTurnRunId(selection.snapshot),
-          stop: async (policy) => {
-            clearSaved ||= policy === "clear";
-            stop.abort(new Error("The interrupted turn was stopped."));
-            // A retry that reached queue settlement owns the Stop result. Only an
-            // access refusal before that point can be retried as a stopped turn.
-            try {
-              await flight;
-            } catch (error) {
-              if (!waiting || !isOperatorAuthorityUnavailable(error)) {
-                throw error;
-              }
-            }
-            if (waiting) {
-              await attempt();
-            }
-          },
-        },
-        context.resolveGatewayContext,
-      );
-      signal.addEventListener("abort", unregister, { once: true });
+      turn.retryStop = async () => {
+        // A retry that reached queue settlement owns the Stop result. Only an
+        // access refusal before that point can be retried as a stopped turn.
+        try {
+          await flight;
+        } catch (error) {
+          if (!waiting || !isOperatorAuthorityUnavailable(error)) {
+            throw error;
+          }
+        }
+        if (waiting) {
+          await attempt();
+        }
+      };
+      pendingTurns.delete(session);
       skipResume.add(own);
       deferred.set(sessionKey, retry);
       deferred.track(finished.promise);
@@ -1541,15 +1552,14 @@ async function resumeRestartStore(
             }
             if (result && "accessUnavailable" in result && selection) {
               retryWhenAccessReturns(planned, selection, result.accessUnavailable);
-              pendingTurn?.finish();
               return;
             }
             const queued = queuedByKey.get(sessionKey);
             if (
               pendingTurn?.policy === "clear" &&
               result &&
-              "stopped" in result &&
-              (await clearSavedInputs(sessionKey, result.stopped))
+              "queueSessionId" in result &&
+              (await clearSavedInputs(sessionKey, result.queueSessionId))
             ) {
               pendingTurn.finish();
               return;

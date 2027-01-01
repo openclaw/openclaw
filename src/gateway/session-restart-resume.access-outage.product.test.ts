@@ -28,7 +28,14 @@ const RUNNING = "INTERRUPTED_REQUEST";
 const FOLLOW_UP = "SAVED_FOLLOW_UP";
 const FRESH = "FRESH_MESSAGE";
 
-it.for(["new message", "stop", "failed stop", "handoff", "joined clear failure"] as const)(
+it.for([
+  "new message",
+  "stop",
+  "failed stop",
+  "handoff",
+  "accepted clear",
+  "joined clear failure",
+] as const)(
   "keeps an interrupted turn while access is unavailable after a restart (%s)",
   { timeout: 120_000 },
   async (scenario, { signal }) =>
@@ -112,14 +119,59 @@ it.for(["new message", "stop", "failed stop", "handoff", "joined clear failure"]
           await withinTest(attempted.promise, signal);
 
           const { sessionId } = (await readSessionEntryReadOnlyInWorker(target))!;
-          if (scenario === "joined clear failure") {
-            await withinTest(retryStarted.promise, signal);
+          if (scenario === "joined clear failure" || scenario === "accepted clear") {
+            if (scenario === "joined clear failure") {
+              await withinTest(retryStarted.promise, signal);
+            }
             const scope = { ...target, sessionId };
             const saved = (await listSessionPendingInputs(scope)).items.find(
               (input) =>
                 input.state === "queued" && JSON.stringify(input.message).includes(FOLLOW_UP),
             );
             expect(saved).toBeDefined();
+            if (scenario === "accepted clear") {
+              const accepted = createDeferred();
+              using receipt = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+              const acknowledge = restartRecovery.acknowledgeRestartResumeMarker;
+              // The live turn was accepted, but recovery still owns the saved replies.
+              using marker = vi
+                .spyOn(restartRecovery, "acknowledgeRestartResumeMarker")
+                .mockImplementationOnce(async (...args) => {
+                  accepted.resolve();
+                  await vi.waitFor(
+                    () =>
+                      expect(
+                        receipt.mock.calls.some(
+                          ([, options]) =>
+                            options.sessionKey === target.sessionKey &&
+                            options.abortSignal?.aborted,
+                        ),
+                      ).toBe(true),
+                    { timeout: 15_000 },
+                  );
+                  return await acknowledge(...args);
+                });
+              available = true;
+              await withinTest(accepted.promise, signal);
+              expect(
+                await fixture.client.request("sessions.abort", {
+                  key: target.sessionKey,
+                  agentId: target.agentId,
+                  clearQueued: true,
+                }),
+              ).toMatchObject({ ok: true, status: "aborted" });
+              expect(marker).toHaveBeenCalledOnce();
+              expect((await readSessionPendingInput(scope, saved!.id))?.state).toBe("cancelled");
+              await send(FRESH);
+              const sent = (text: string) =>
+                fixture.requests
+                  .slice(before)
+                  .some((body) => !body.includes("conversationLabelSource") && body.includes(text));
+              await vi.waitFor(() => expect(sent(FRESH)).toBe(true), { timeout: 30_000 });
+              expect(sent(FOLLOW_UP)).toBe(false);
+              expect(fixture.errors).toEqual([]);
+              return;
+            }
             using write = vi
               .spyOn(pendingStore, "preparePendingInputStore")
               .mockRejectedValue(new Error("Queue storage unavailable"));

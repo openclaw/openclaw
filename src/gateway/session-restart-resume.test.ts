@@ -132,7 +132,7 @@ it("requests original recorded custody only at the actual marked restart admissi
     }
   }));
 
-it.each(["original", "replacement", "replacement before retry"] as const)(
+it.each(["original", "captured before outage", "replacement", "replacement before retry"] as const)(
   "checks the committed restart marker when Stop follows an access outage (%s)",
   (scenario) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -156,9 +156,23 @@ it.each(["original", "replacement", "replacement before retry"] as const)(
         resumeAfterRestart: marker,
       });
       const controller = new AbortController();
+      const capture = () =>
+        captureWaitingRestartTurns(
+          {
+            sessionKeys: [target.sessionKey],
+            sessionId: target.sessionId,
+            agentId: target.agentId,
+            runId,
+          },
+          context.resolveGatewayContext,
+        );
+      let prepared: ReturnType<typeof capture> | undefined;
       using authority = vi
         .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
-        .mockRejectedValue(new GatewayOperatorAccessUnavailableError());
+        .mockImplementation(async () => {
+          prepared ??= capture();
+          throw new GatewayOperatorAccessUnavailableError();
+        });
       try {
         await resumeMarkedSessions({ context, signal: controller.signal, log: { warn: vi.fn() } });
         expect(authority).toHaveBeenCalled();
@@ -167,21 +181,11 @@ it.each(["original", "replacement", "replacement before retry"] as const)(
         expect(entry.lastRunId).toBe(runId);
         expect(entry.resumeAfterRestart).toEqual(marker);
         const replacement = { sourcePolicy: { context: "new" } };
-        const replaced = scenario !== "original";
+        const replaced = scenario === "replacement" || scenario === "replacement before retry";
         if (replaced) {
           replaceSessionEntrySync(target, { ...entry, resumeAfterRestart: replacement });
         }
-        const capture = () =>
-          captureWaitingRestartTurns(
-            {
-              sessionKeys: [target.sessionKey],
-              sessionId: target.sessionId,
-              agentId: target.agentId,
-              runId,
-            },
-            context.resolveGatewayContext,
-          );
-        const stop = capture();
+        const stop = scenario === "captured before outage" ? prepared! : capture();
         if (scenario === "replacement before retry") {
           expect(stop.turns).toHaveLength(1);
           authority.mockClear();
