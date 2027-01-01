@@ -74,7 +74,7 @@ Type `/` to open the command menu. `/help` lists **Available commands**.
 Select **+** beside the composer to attach images, videos, and other files.
 
 - **Camera** takes a photo, directly on Android or with a preview on desktop.
-- Pastes over 1,000 characters stay inline before trailing text. Otherwise, with text remaining, they become cards. **Send** appends, **Show in text field** expands, and **X** discards.
+- Pastes over 1,000 characters stay inline over selections or before trailing text. Otherwise, non-empty drafts get cards. **Send** appends their text; **Show in text field** expands it; **X** discards it.
 - Paste a URL or type one followed by a space. Select the globe chip to edit. Copy and send preserve the full URL.
 - Drag a sidebar [session link](#session-links-in-messages) into your draft. Existing session tool permissions still apply.
 

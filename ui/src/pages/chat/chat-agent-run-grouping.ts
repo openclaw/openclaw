@@ -42,6 +42,7 @@ export type AgentRunFrameRenderItem = {
     | { kind: "interrupted" }
     | { kind: "failed" };
   continuesAfterSend?: boolean;
+  sendContinues?: boolean;
   peerReplyOnly?: boolean;
   parts: AgentRunFramePart[];
   wakes?: ReadonlyMap<AgentRunFramePart, FrameWake>;

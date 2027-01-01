@@ -485,7 +485,8 @@ async function writeSystemdUnit(
             return (
               !(hasEnvironmentFileSource(source) && isUnresolvedShellReference(value)) &&
               !generated &&
-              (key === "OPENCLAW_STATE_DIR" ||
+              (key === "OPENCLAW_HOME" ||
+                key === "OPENCLAW_STATE_DIR" ||
                 key === "MALLOC_ARENA_MAX" ||
                 value.trim() !== stateDirDotEnvVars.get(key)?.trim())
             );
