@@ -1137,13 +1137,20 @@ void it("returns only output no acknowledged poll returned on the first poll aft
     acknowledgeInternalToolResult(acknowledged);
     await disposeDurableProcesses();
     resetProcessRegistryForTests();
-    await fs.appendFile(record!.logPath, "while down\n");
-    await initializeDurableProcesses();
+    await fs.appendFile(record!.logPath, "x".repeat(19_000) + "y".repeat(988) + "\nwhile down\n");
+    await withEnvAsync({ OPENCLAW_BASH_PENDING_MAX_OUTPUT_CHARS: "1000" }, () =>
+      initializeDurableProcesses(),
+    );
     const restored = await poll("restored");
-    assert.match(JSON.stringify(restored.content), /while down/);
+    assert.doesNotMatch(
+      JSON.stringify(restored.content),
+      /x{2}/,
+      "restored poll must retain only the configured pending tail",
+    );
+    assert.match(JSON.stringify(restored.content), /y{988}\\nwhile down/);
     assert.doesNotMatch(JSON.stringify(restored.content), /worker ready/);
     const log = await tool.execute("log", { action: "log", sessionId: id });
-    assert.match(JSON.stringify(log.content), /worker ready\\nwhile down/);
+    assert.match(JSON.stringify(log.content), /worker ready\\nx{19000}y{988}\\nwhile down/);
     acknowledgeInternalToolResult(restored);
     await fs.appendFile(record!.logPath, "direct only\n");
     const direct = await tool.execute("direct", { action: "poll", sessionId: id });

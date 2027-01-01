@@ -95,6 +95,15 @@ export function readEnvInt(key: string, legacyKey?: string) {
   return parseStrictInteger(raw);
 }
 
+export function resolvePendingMaxOutputChars() {
+  return clampWithDefault(
+    readEnvInt("OPENCLAW_BASH_PENDING_MAX_OUTPUT_CHARS"),
+    30_000,
+    1_000,
+    200_000,
+  );
+}
+
 export function chunkString(input: string) {
   const chunks: string[] = [];
   let i = 0;
