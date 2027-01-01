@@ -245,22 +245,12 @@ export type ComposerMentionSnapshot = ComposerEditorSnapshot & {
   mentions: readonly HumanMention[];
 };
 
-function precedesSelection(
+function matchesNativeHistory(
   { value: before, selection, steps }: ComposerMentionSnapshot & ComposerEditorHistory,
-  current: string,
+  after: string,
 ) {
-  const after = steps?.[0]?.value ?? current;
-  if (steps?.length && selection.start === selection.end && before.length > after.length) {
-    const removed = before.length - after.length;
-    for (const at of [selection.start - removed, selection.start]) {
-      if (
-        at >= 0 &&
-        at <= after.length &&
-        before.slice(0, at) + before.slice(at + removed) === after
-      ) {
-        return true;
-      }
-    }
+  if (steps?.length) {
+    return steps.at(-1)?.value === after;
   }
   if (
     selection.start < selection.end &&
@@ -299,7 +289,7 @@ export function mountMentionComposerEditor(
   extensions: Extension = [],
 ) {
   const initialHistory =
-    nativeHistory && precedesSelection(nativeHistory, input.value) ? nativeHistory : undefined;
+    nativeHistory && matchesNativeHistory(nativeHistory, input.value) ? nativeHistory : undefined;
   const canEdit = () => !input.disabled && !input.readOnly;
 
   let pendingTransfer: HumanMentionTransfer | undefined;

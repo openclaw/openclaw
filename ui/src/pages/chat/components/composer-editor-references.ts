@@ -26,11 +26,12 @@ export type NativeComposerHistory = {
 
 function nativeDraftHistory(
   paste: NativeComposerHistory,
-  value: string,
+  current: ComposerMentionSnapshot,
   links: ReturnType<typeof webLinkDecorations>,
   editOrigin: ComposerMentionSnapshot | undefined,
   beforeCompletion: ComposerMentionSnapshot | undefined,
 ) {
+  const { value } = current;
   const origin = paste.applied[0];
   if (!origin) {
     const restored = paste.redo.at(-1)?.before;
@@ -69,6 +70,9 @@ function nativeDraftHistory(
         steps.push(snapshot);
       }
     }
+  }
+  if (steps.at(-1)?.value !== value) {
+    steps.push(current);
   }
   return { ...origin.before, steps, redo: paste.redo.toReversed() };
 }
@@ -112,17 +116,21 @@ export function mountReferenceComposerEditor(
     links?.ranges.iter(boundary).to === boundary
       ? previousInput
       : undefined;
-  const draftHistory =
-    paste && nativeDraftHistory(paste, input.value, links, editOrigin, beforeCompletion);
-  const editHistory = () => {
+  const editHistory = (current: ComposerMentionSnapshot) => {
+    if (paste) {
+      const recorded = nativeDraftHistory(paste, current, links, editOrigin, beforeCompletion);
+      if (recorded) {
+        return recorded;
+      }
+    }
     if (!links?.ranges.size || !editOrigin) {
       return undefined;
     }
-    if (editing?.kind === "delete" && nativeHistory?.value === input.value) {
-      return { ...editOrigin, steps: [nativeHistory] };
+    if (editing?.kind === "delete") {
+      return { ...editOrigin, steps: [current] };
     }
     return beforeCompletion && editOrigin.value !== beforeCompletion.value
-      ? { ...editOrigin, steps: [beforeCompletion] }
+      ? { ...editOrigin, steps: [beforeCompletion, current] }
       : editOrigin;
   };
   const editor = mountMentionComposerEditor(
@@ -132,7 +140,7 @@ export function mountReferenceComposerEditor(
     reason === "transfer"
       ? undefined
       : nativeHistory?.value === input.value && !people.length
-        ? (draftHistory ?? editHistory() ?? previousInput)
+        ? (editHistory(nativeHistory) ?? previousInput)
         : nativeHistory,
     avatarUrls,
     [

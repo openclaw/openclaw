@@ -1036,6 +1036,46 @@ describe.each(["chat", "new-session"] as const)(
       },
     );
 
+    it.each(["", " today"])(
+      "replays a native correction outside the caret before a URL paste followed by %j",
+      async (suffix) => {
+        const initial = "teh ";
+        const corrected = "the ";
+        const f = composerFixture(kind, initial, []);
+        vi.useRealTimers();
+        const input = f.query("textarea") as HTMLTextAreaElement;
+        focusComposerInput(input);
+        f.edit(corrected, {
+          inputType: "insertReplacementText",
+          start: initial.length,
+          data: "the",
+        });
+        const url = "https://example.org/notes";
+        const pasted = corrected + url;
+        f.edit(pasted, { inputType: "insertFromPaste", data: url });
+        if (suffix) {
+          f.edit(pasted + suffix, { inputType: "insertText", data: suffix });
+        }
+        await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+        const values = [initial, corrected, pasted];
+        if (suffix) {
+          values.push(pasted + suffix);
+        }
+        for (const expected of values.slice(0, -1).toReversed()) {
+          await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+          f.expectValue(expected);
+        }
+        expect([input.selectionStart, input.selectionEnd]).toEqual([
+          initial.length,
+          initial.length,
+        ]);
+        for (const expected of values.slice(1)) {
+          await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+          f.expectValue(expected);
+        }
+      },
+    );
+
     it("preserves a committed IME replacement and selection as one edit before URL paste", async () => {
       const initial = "Review draft";
       const f = composerFixture(kind, initial, []);
