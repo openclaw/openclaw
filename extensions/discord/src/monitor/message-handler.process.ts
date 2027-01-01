@@ -577,6 +577,9 @@ async function processDiscordMessageWithHistory(
       },
       onNormalDelivered: isStatusNotice ? undefined : () => sourceReplyReference.markSent(),
     });
+    if (info.completedReply && deliveryResult.visibleReplySent) {
+      await draftStream?.clear();
+    }
     return deliveryResult;
   };
   const onDiscordDeliveryError = (err: unknown, info: { kind: string }) => {

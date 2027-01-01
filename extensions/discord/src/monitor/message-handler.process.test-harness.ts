@@ -93,7 +93,7 @@ const deliveryMocks = vi.hoisted(() => ({
       visibleReplySent: true,
     }),
   ),
-  createDiscordDraftStream: vi.fn<(params: unknown) => ReturnType<typeof createMockDraftStream>>(
+  createDiscordDraftStream: vi.fn<typeof import("../draft-stream.js").createDiscordDraftStream>(
     () => createMockDraftStream(),
   ),
 }));
@@ -154,7 +154,9 @@ vi.mock("../send.shared.js", async (importOriginal) => ({
 }));
 
 vi.mock("../draft-stream.js", () => ({
-  createDiscordDraftStream: (params: unknown) => deliveryMocks.createDiscordDraftStream(params),
+  createDiscordDraftStream: (
+    params: Parameters<typeof deliveryMocks.createDiscordDraftStream>[0],
+  ) => deliveryMocks.createDiscordDraftStream(params),
 }));
 
 vi.mock("./reply-delivery.js", async (importOriginal) => ({

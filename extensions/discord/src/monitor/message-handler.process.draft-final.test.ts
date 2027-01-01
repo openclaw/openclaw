@@ -1,3 +1,4 @@
+import { Routes } from "discord-api-types/v10";
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { DiscordAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -6,7 +7,7 @@ import {
   notifyDiscordActiveTurnThreadCreated,
   notifyDiscordActiveTurnThreadReplyDelivered,
 } from "../active-turn-thread-route.js";
-import { MessageType } from "../internal/discord.js";
+import { MessageType, RequestClient } from "../internal/discord.js";
 import { applyDiscordHistoryEdit } from "./history-edits.js";
 import { createDiscordMessageDispatcher } from "./message-dispatcher.js";
 import { createDiscordMessage } from "./message-handler.preflight.test-helpers.js";
@@ -16,6 +17,7 @@ import {
   createDiscordDraftStream,
   createNoQueuedDispatchResult,
   deliverDiscordReply,
+  dispatchBufferedReplyForTest,
   getGlobalHookRunnerForTest as getGlobalHookRunner,
   getLastDispatchReplyOptions,
   getSessionEntry,
@@ -33,7 +35,6 @@ import {
   getDeliveredFinalTexts,
   runSingleChunkFinalScenario,
   useProgressDraftStartDelay,
-  createBlockModeContext,
   firstDispatchParams,
   mockDispatch,
   runBase,
@@ -545,17 +546,104 @@ describe("processDiscordMessage draft streaming recovery", () => {
     });
   });
 
-  it("starts a new block preview at an assistant boundary", async () => {
-    const draftStream = createMockDraftStreamForTest();
-    mockDispatch(async (params) => {
-      await params?.replyOptions?.onPartialReply?.({ text: "Hello" });
-      await params?.replyOptions?.onAssistantMessageStart?.();
-      return createNoQueuedDispatchResult();
-    });
-    await runProcessDiscordMessage(await createBlockModeContext());
-    expect(draftStream.forceNewMessage).toHaveBeenCalledTimes(1);
-    expect(firstDispatchParams().replyOptions?.disableBlockStreaming).toBe(true);
-  });
+  it.each([false, true])(
+    "retires the old block preview only after completed delivery (delivered=%s)",
+    async (delivered) => {
+      const { createDiscordDraftStream: createRealDraft } =
+        await vi.importActual<typeof import("../draft-stream.js")>("../draft-stream.js");
+      const visible = new Map<string, string>();
+      let nextId = 0;
+      const rest = new RequestClient("test-token", {
+        queueRequests: false,
+        fetch: async (input, init) => {
+          const id = new URL(input instanceof Request ? input.url : input).pathname
+            .split("/")
+            .at(-1)!;
+          if (init?.method === "DELETE") {
+            visible.delete(id);
+            return new Response(null, { status: 204 });
+          }
+          if (typeof init?.body !== "string") {
+            throw new Error("Expected serialized Discord text");
+          }
+          const body: unknown = JSON.parse(init.body);
+          if (
+            !body ||
+            typeof body !== "object" ||
+            !("content" in body) ||
+            typeof body.content !== "string"
+          ) {
+            throw new Error("Expected Discord message content");
+          }
+          const messageId = init.method === "POST" ? String(++nextId) : id;
+          visible.set(messageId, body.content);
+          return Response.json({ id: messageId });
+        },
+      });
+      let stream: ReturnType<typeof createRealDraft> | undefined;
+      createDiscordDraftStream.mockImplementationOnce((params) => {
+        stream = createRealDraft({ ...params, rest });
+        return stream;
+      });
+      const first = "First completed answer. ".repeat(12).trim();
+      const second = "Second completed answer. ".repeat(12).trim();
+      const send = async (params: unknown) => {
+        if (
+          !params ||
+          typeof params !== "object" ||
+          !("replies" in params) ||
+          !Array.isArray(params.replies)
+        ) {
+          throw new Error("Expected Discord reply payloads");
+        }
+        const reply: unknown = params.replies[0];
+        if (
+          !reply ||
+          typeof reply !== "object" ||
+          !("text" in reply) ||
+          typeof reply.text !== "string"
+        ) {
+          throw new Error("Expected Discord reply text");
+        }
+        if (reply.text === first && !delivered) {
+          return { visibleReplySent: false };
+        }
+        await rest.post(Routes.channelMessages("c1"), { body: { content: reply.text } });
+        return { visibleReplySent: true };
+      };
+      deliverDiscordReply.mockImplementationOnce(send).mockImplementationOnce(send);
+      let originalId: string | undefined;
+      mockDispatch(async (params) => {
+        if (!stream) {
+          throw new Error("Expected the real draft stream");
+        }
+        const dispatch = dispatchBufferedReplyForTest.mock.calls.at(-1)?.[0];
+        if (!dispatch) {
+          throw new Error("Expected the Discord dispatch owner");
+        }
+        expect(params?.replyOptions?.disableBlockStreaming).toBe(true);
+        await params?.replyOptions?.onPartialReply?.({ text: first });
+        await stream.flush();
+        originalId = stream.messageId();
+        expect(originalId).toBeDefined();
+        expect(visible.get(originalId!)).toBe(first);
+        await dispatch.dispatcherOptions.deliver(
+          { text: first },
+          { kind: "block", completedReply: true },
+        );
+        await params?.replyOptions?.onAssistantMessageStart?.();
+        await params?.replyOptions?.onPartialReply?.({ text: second });
+        await stream.flush();
+        await sendFinal(params, { text: second });
+      });
+      await runDraft({
+        ...createDirectMessageContextOverrides(),
+        discordConfig: { streaming: { mode: "block", block: { enabled: false } } },
+      });
+      expect(visible.has(originalId!)).toBe(!delivered);
+      expect([...visible.values()]).toEqual([first, second]);
+    },
+  );
 });
 
 async function startToolProgress(params: DispatchInboundParams | undefined) {
