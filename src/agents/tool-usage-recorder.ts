@@ -145,6 +145,7 @@ export function createRunToolUsageRecorder(params: {
           storage ??= await import("../config/sessions/tool-usage.js");
           await storage.flushAgentToolUsage({
             agentId,
+            sessionKey: params.sessionKey,
             runId: params.runId,
             config: params.config,
             rows,

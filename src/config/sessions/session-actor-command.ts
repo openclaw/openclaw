@@ -7,6 +7,7 @@ import type {
 import type { SessionTurnPlan } from "./session-turn.types.js";
 
 export const transcriptOrderKey = (sessionId: string) => `turn-id:${sessionId}`;
+export const toolUsageOrderKey = "resource:tool-usage";
 
 export function transcriptWriteKeys(sessionKey: string, sessionId: string) {
   return [sessionKey, transcriptOrderKey(sessionId)];
@@ -28,7 +29,11 @@ export function sessionActorCommandKeys(
       : "eventJson" in input && "sessionId" in input
         ? input.sessionId
         : undefined;
-  return sessionId ? transcriptWriteKeys(sessionKey, sessionId) : [sessionKey];
+  const keys = sessionId ? transcriptWriteKeys(sessionKey, sessionId) : [sessionKey];
+  if ("append" in input && input.append?.toolUsage) {
+    keys.push(toolUsageOrderKey);
+  }
+  return keys;
 }
 
 export function sessionActorWriteKeys(sessionKey: string, turn?: SessionTurnPlan) {

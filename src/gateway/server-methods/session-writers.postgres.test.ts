@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client } from "pg";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { createRunToolUsageRecorder } from "../../agents/tool-usage-recorder.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { stageSessionPendingInput as stage } from "../../config/sessions/session-accessor.pending-inputs.js";
@@ -20,6 +21,10 @@ import { createUserPendingInput as userInput } from "../../config/sessions/sessi
 import { readSessionTranscriptCohort as readHistory } from "../../config/sessions/session-transcript-read-cohort.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir as waitForIndex } from "../../config/sessions/session-transcript-reconcile.js";
 import { appendSessionTurnInWorker } from "../../config/sessions/session-turn.js";
+import {
+  flushAgentToolUsage,
+  readAgentToolUsageForRanking,
+} from "../../config/sessions/tool-usage.js";
 import * as sqlite from "../../infra/bun-sqlite-library.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import * as pg from "../../infra/database-engine/conformance.test-support.js";
@@ -465,6 +470,73 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await poll(blocked).toBe(1);
     return blocked;
   }
+  it.each(["flush", "first seen"])(
+    "commits tool usage (%s) while another chat is blocked",
+    async (mode) => {
+      const [a, b] = pair();
+      const { agentId, sessionKey } = b.scope;
+      const toolId = "openclaw:synthetic:lookup";
+      const now = Date.now();
+      const blocked = await block(a);
+      if (mode === "flush") {
+        const recorder = createRunToolUsageRecorder({
+          agentId,
+          sessionKey,
+          runId: randomUUID(),
+          config: { agents: { defaults: { experimental: { usageRankedToolIndex: true } } } },
+          log: { warn: (message) => expect.fail(message) },
+        });
+        assert(recorder);
+        recorder.committed(0);
+        recorder.record(toolId);
+        expect(await inTime(recorder.settle())).not.toBe("blocked");
+        const sql = `select score from ${b.schema}.agent_tool_usage where tool_id=$1`;
+        expect((await client.query(sql, [toolId])).rows).toEqual([{ score: 1 }]);
+        const rows = [{ toolId, score: 1, updatedAt: now }];
+        const same = track(flushAgentToolUsage({ ...a.scope, generation: 0, rows, now }));
+        await poll(pending(a.scope.storePath)).toBe(1);
+        expect(await blocked()).toBe(1);
+        await gate!.query("ROLLBACK");
+        expect(await same).toBe(true);
+      } else {
+        const input = { agentId, sessionKey, now, sightings: { [toolId]: now } };
+        expect(await inTime(readAgentToolUsageForRanking(input))).toMatchObject({
+          firstSeen: { [toolId]: 0 },
+        });
+        expect(await blocked()).toBe(1);
+      }
+    },
+  );
+  it("orders standalone tool usage with transcript updates to the same score", async () => {
+    const [a, b] = pair();
+    const now = Date.now();
+    const toolId = "openclaw:synthetic:shared";
+    const rows = [{ toolId, score: 1, updatedAt: now }];
+    const usage = { generation: 0, now, rows };
+    const flush = () => flushAgentToolUsage({ ...b.scope, ...usage, startedAt: now });
+    expect(await flush()).toBe(true);
+    await using owner = await actorFor(a);
+    const blocked = await hold();
+    const sql = `select score from ${a.schema}.agent_tool_usage where tool_id=$1`;
+    await gate!.query(sql + " for update", [toolId]);
+    const messageJson = JSON.stringify({ role: "user", content: "next", timestamp: now });
+    const input = { scope: a.scope, cwd: "/synthetic", messageJson };
+    const toolUsage = { kind: "flush" as const, runId: randomUUID(), ...usage };
+    const append = { kind: "message" as const, input, toolUsage };
+    const command = { commandId: randomUUID(), phaseId: "turn", append };
+    const first = track(owner.actor.appendTranscriptEvent(command, authority));
+    let second: Promise<boolean>;
+    try {
+      await poll(blocked).toBe(1);
+      second = track(flush());
+      await poll(pending(a.scope.storePath)).toBe(1);
+    } finally {
+      await gate!.query("ROLLBACK");
+    }
+    expect(await first).toMatchObject({ kind: "committed" });
+    expect(await second).toBe(true);
+    expect((await client.query(sql, [toolId])).rows).toEqual([{ score: 3 }]);
+  });
   it.each(["main", "secondary", "prepare", "SDK", "compaction"])("beside A: %s", async (mode) => {
     const [a, b] = pair(mode === "secondary" ? mode : "main");
     const kept = mode === "compaction" ? await send(b, "keep") : undefined;
