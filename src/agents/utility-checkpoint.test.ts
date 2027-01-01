@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata.test-support.js";
 import { resolveInstalledPluginIndexPolicyHash } from "../plugins/installed-plugin-index-policy.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import { createUtilityCheckpointWriter } from "./utility-checkpoint.js";
 import * as utilityCompletion from "./utility-completion.js";
 
@@ -90,6 +91,26 @@ it.each<[string, AgentModelConfig | undefined]>([
       agentHarnessRuntimeOverride: "openclaw",
     }),
   );
+});
+
+it.each([
+  ["a failed connection", "Request timed out.", false, 2],
+  ["a refused request", "400 summary refused", false, 1],
+  ["a cancelled request", "Request timed out.", true, 1],
+])("sends the summary request again only after %s", async (_name, message, cancel, calls) => {
+  const controller = new AbortController();
+  const run = vi.spyOn(utilityCompletion, "runUtilityCompletion").mockImplementation(async () => {
+    if (cancel) {
+      controller.abort();
+    }
+    throw new IsolatedCompletionError("output-rejected", message, {
+      cause: { provider: "fixture", message },
+    });
+  });
+  const writer = await writerFor("fixture/small");
+  const request = writer!.createRequest(async () => "User: the codeword is copper");
+  await expect(request("Summarize.", controller.signal)).rejects.toThrow(message);
+  expect(run).toHaveBeenCalledTimes(calls);
 });
 
 it.each<[string, AgentModelConfig]>([

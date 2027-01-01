@@ -87,6 +87,7 @@
 ["workboard.detailLastDispatch","Last dispatch","पिछला प्रेषण","2026-10-14T14:20:13.973Z"]
 ["workboard.detailLastSeen","Last seen {time}","आखिरी बार देखा गया {time}","2026-10-14T14:20:06.080Z"]
 ["workboard.detailNoSessionYet","No session yet","अभी तक कोई सत्र नहीं है","2026-10-14T14:20:06.080Z"]
+["workboard.detailNoteUnconfirmed","Note not confirmed. Check Activity before posting again.","नोट की पुष्टि नहीं हुई है। दोबारा पोस्ट करने से पहले गतिविधि देखें।","2027-01-01T04:32:12.250Z"]
 ["workboard.detailNotifications","Notifications","सूचनाएँ","2026-10-14T14:20:06.080Z"]
 ["workboard.detailOccurrences","{count} occurrences","{count} बार हुआ","2026-10-14T14:20:06.080Z"]
 ["workboard.detailOpenManually","Open a session manually","मैन्युअल रूप से सत्र खोलें","2026-10-14T14:20:06.080Z"]
