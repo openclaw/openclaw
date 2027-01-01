@@ -36,8 +36,11 @@ import {
 } from "./constants.js";
 import { DOCKER_SANDBOX_ENGINE } from "./container-engine.js";
 import { handleHotSandboxConfigMismatch } from "./current-config.js";
+import { assertDockerBindsCurrent } from "./docker-mount-source.js";
 import {
   buildSandboxCreateArgs,
+  checkDockerBindReceipts,
+  startSandboxWithBinds,
   dockerContainerState,
   execDocker,
   formatDockerDaemonUnavailableError,
@@ -438,13 +441,37 @@ async function ensureSandboxBrowserContainer(
     ...browserDockerCfg,
     allowedSourceRoots: [params.workspaceDir, params.agentWorkspaceDir],
   };
-  if (!hasContainer || !running) {
-    if (hasContainer) {
+  const admitBrowser = async (observed: Awaited<ReturnType<typeof dockerContainerState>>) => {
+    params.assertCurrent?.();
+    const files = mountPlan.pinnedBinds;
+    if (observed.exists) {
+      if (files || browserDockerCfg.binds?.length) {
+        await checkDockerBindReceipts(containerName, observed, files);
+        params.assertCurrent?.();
+      }
+      if (observed.running) {
+        return;
+      }
       validateSandboxBindsBeforeRestart(containerName, bindCheck);
     }
-    params.assertCurrent?.();
-    await execDocker(["start", containerName], commandGuard);
-  }
+    if (files?.some((file) => !file.ordinaryDirectory)) {
+      await startSandboxWithBinds({
+        containerName,
+        containerId: observed.exists ? observed.id : undefined,
+        engine,
+        files,
+        ...commandGuard,
+      });
+    } else {
+      const assertCurrent = () => {
+        params.assertCurrent?.();
+        assertDockerBindsCurrent(files);
+      };
+      assertCurrent();
+      await execDocker(["start", containerName], { ...commandGuard, assertCurrent });
+    }
+  };
+  await admitBrowser(hasContainer ? state : { exists: false, running: false });
 
   const mappedCdp = await readDockerPort(containerName, params.cfg.browser.cdpPort);
   params.assertCurrent?.();
@@ -503,10 +530,8 @@ async function ensureSandboxBrowserContainer(
       const startTarget = async () => {
         const currentState = await dockerContainerState(containerName);
         params.assertCurrent?.();
-        if (currentState.exists && !currentState.running) {
-          validateSandboxBindsBeforeRestart(containerName, bindCheck);
-          params.assertCurrent?.();
-          await execDocker(["start", containerName], commandGuard);
+        if (currentState.exists) {
+          await admitBrowser(currentState);
         }
         const ok = await waitForSandboxCdp({
           cdpPort: mappedCdp,

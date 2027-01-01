@@ -141,9 +141,10 @@ async function resolveGatewayRunShellEnvFallbackPlan(
 async function loadGatewayRunShellEnvFallback(
   plan: Extract<GatewayRunShellEnvFallbackPlan, { enabled: true }>,
 ): Promise<Record<string, string>> {
-  const { loadShellEnvFallback } = await import("../../infra/shell-env.js");
+  const { loadShellEnvFallback, prepareLoginShellCheck } = await import("../../infra/shell-env.js");
   const valuesBeforeLoad = new Map(plan.expectedKeys.map((key) => [key, process.env[key]]));
   loadShellEnvFallback({
+    assertShell: await prepareLoginShellCheck(process.env, "environment-import"),
     env: process.env,
     expectedKeys: plan.expectedKeys,
     logger: gatewayLog,

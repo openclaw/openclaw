@@ -92,6 +92,7 @@ import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import { resolveExecLifetime } from "./exec-tool-timeout.js";
 import { hasObservedExit, isShellCleanupCertain } from "./shell-call-receipt.js";
 import { getShellConfig } from "./shell-utils.js";
+import { GatewayShellError } from "./workspace-write-scope.js";
 
 const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
   kind: "one-shot",
@@ -467,8 +468,12 @@ export async function processGatewayAllowlist(
           await params.shellBinding?.assertCurrent();
           let grantUse: Awaited<ReturnType<typeof consume>> | undefined;
           try {
-            grantUse = await consume(params.signal);
-          } catch {
+            grantUse = await consume(params.signal, params.shellBinding?.assertPinned);
+          } catch (error) {
+            if (error instanceof GatewayShellError) {
+              emitGrantEvent(false, error.message);
+              throw error;
+            }
             grantUse = undefined;
           }
           const grant = grantUse?.outcome === "consumed" ? grantUse.grant : undefined;
@@ -1026,7 +1031,10 @@ export async function processGatewayAllowlist(
           }
           try {
             await commitApprovalDecision(approvalDecision);
-          } catch {
+          } catch (error) {
+            if (error instanceof GatewayShellError) {
+              return { status: "operand-drift" as const, message: error.message };
+            }
             return { status: "approval-state-write-failed" as const };
           }
           if (params.signal?.aborted) {
@@ -1087,6 +1095,9 @@ export async function processGatewayAllowlist(
           } catch (error) {
             if (params.signal?.aborted) {
               return { status: "run-aborted" as const };
+            }
+            if (error instanceof GatewayShellError) {
+              return { status: "operand-drift" as const, message: error.message };
             }
             if (error === finalBindingDeniedError && finalBindingDenied) {
               return { status: "operand-drift" as const, message: finalBindingDenied };

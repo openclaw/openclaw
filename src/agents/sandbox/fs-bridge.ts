@@ -393,7 +393,19 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
         signal: params.signal,
       });
     const result =
-      kind === "write" ? await withRestrictedShellWrite(target.hostPath, buffer, run) : await run();
+      kind === "write"
+        ? await withRestrictedShellWrite(
+            this.resolveResolvedPath({
+              filePath: path.posix.join(
+                pinned.mountRootPath,
+                pinned.relativeParentPath,
+                pinned.basename,
+              ),
+            }).hostPath,
+            buffer,
+            run,
+          )
+        : await run();
     return { result, containerPath: target.containerPath };
   }
 

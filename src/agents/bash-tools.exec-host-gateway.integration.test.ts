@@ -121,6 +121,19 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn).toHaveBeenCalledOnce();
   });
 
+  it("does not let the command directory select a different relative shell", async () => {
+    const other = path.join(root, "other");
+    fs.mkdirSync(path.join(other, "bin"), { recursive: true });
+    for (const dir of [root, other]) {
+      fs.writeFileSync(path.join(dir, "bin/sh"), "initial", { mode: 0o700 });
+    }
+    vi.stubEnv("SHELL", "./bin/sh");
+    const result = await makeTool("ask").execute("other", { command: "ls", workdir: other });
+    expect(result.content[0]).toMatchObject({ text: expect.stringMatching(/relative.*shell/i) });
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it("rejects an outer shell changed during approval even when the command is unchanged", async () => {
     const shell = path.join(binDir, "sh");
     fs.writeFileSync(shell, "first", { mode: 0o700 });
@@ -129,12 +142,16 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       if (method === "exec.approval.request") {
         return { status: "accepted", id: "outer-shell" };
       }
+      expect(method).toBe("exec.approval.waitDecision");
       fs.writeFileSync(shell, "other");
       return { decision: "allow-once" };
     });
     const denied = await makeTool("ask").execute("change", { command: "ls" });
+    expect(fs.readFileSync(shell, "utf8")).toBe("other");
     expect(denied.details.status).toBe("failed");
-    expect(denied.content[0]).toMatchObject({ text: expect.stringMatching(/shell/i) });
+    expect(denied.content[0]).toMatchObject({
+      text: expect.stringMatching(/Gateway shell changed before launch/i),
+    });
     expect(spawn).not.toHaveBeenCalled();
   });
 

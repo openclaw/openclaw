@@ -39,7 +39,6 @@ import { EXEC_NODE_PATH_PREPEND_WARNING } from "./exec-node-path-prepend.js";
 import { prepareAgentExecScratch } from "./exec-scratch.js";
 import { prepareGitHubToolEnvironment } from "./github-tool-identity.js";
 import { sanitizeEnvVars } from "./sandbox/sanitize-env-vars.js";
-import { checkGatewayShellFile, type readGatewayShellWrites } from "./shell-utils.js";
 import {
   isSubagentEnvelopeSession,
   isVisibleSpawnedSession,
@@ -415,7 +414,7 @@ export function createExecRequestPreparation(params: {
 }
 
 export function resolvePreparedExecEnvironment(params: {
-  shellWrites?: Awaited<ReturnType<typeof readGatewayShellWrites>>;
+  assertLoginShell?: (file: string) => void;
   execParams: ExecToolArgs;
   host: ExecHost;
   sandbox?: BashSandboxConfig;
@@ -559,7 +558,7 @@ export function resolvePreparedExecEnvironment(params: {
   let shellPathBaseline: string | undefined;
   if (!params.sandbox && params.host === "gateway" && !requestedEnv?.PATH) {
     const shellPath = getShellPathFromLoginShell({
-      assertShell: (shell) => checkGatewayShellFile(shell, params.shellWrites),
+      assertShell: params.assertLoginShell,
       env: process.env,
       timeoutMs: resolveShellEnvFallbackTimeoutMs(process.env),
     });

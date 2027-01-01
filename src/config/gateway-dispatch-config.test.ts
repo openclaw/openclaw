@@ -13,6 +13,7 @@ import {
 
 const shellEnvMocks = vi.hoisted(() => ({
   loadShellEnvFallback: vi.fn(),
+  prepareLoginShellCheck: vi.fn(),
   resolveShellEnvFallbackTimeoutMs: vi.fn(() => 50),
   shouldDeferShellEnvFallback: vi.fn(() => false),
   shouldEnableShellEnvFallback: vi.fn(() => false),
@@ -20,9 +21,12 @@ const shellEnvMocks = vi.hoisted(() => ({
 
 vi.mock("../infra/shell-env.js", () => shellEnvMocks);
 
+const assertShell = vi.fn();
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 beforeEach(() => {
+  assertShell.mockReset();
+  shellEnvMocks.prepareLoginShellCheck.mockReset().mockResolvedValue(assertShell);
   shellEnvMocks.loadShellEnvFallback.mockReset().mockReturnValue([]);
   shellEnvMocks.resolveShellEnvFallbackTimeoutMs.mockReset().mockReturnValue(50);
   shellEnvMocks.shouldDeferShellEnvFallback.mockReset().mockReturnValue(false);
@@ -158,6 +162,9 @@ it.each([
   const readFile = vi.spyOn(fs, "readFileSync");
   const config = await readGatewayDispatchConfigWithShellEnvFallback({ configPath, env: {} });
   expect(config.gateway?.port).toBe(18888);
+  const probes = enabled && !deferred ? 1 : 0;
+  expect(shellEnvMocks.prepareLoginShellCheck).toHaveBeenCalledTimes(probes);
+  expect(shellEnvMocks.loadShellEnvFallback).toHaveBeenCalledTimes(probes);
   expect(readFile.mock.calls.filter(([file]) => file === configPath)).toHaveLength(1);
 });
 
@@ -174,8 +181,33 @@ it("loads only gateway credential shell env keys on explicit fallback", async ()
   const config = await readGatewayDispatchConfigWithShellEnvFallback({ env });
   expect(shellEnvMocks.loadShellEnvFallback).toHaveBeenCalledWith({
     env,
+    assertShell,
     expectedKeys: ["OPENCLAW_GATEWAY_TOKEN", "OPENCLAW_GATEWAY_PASSWORD"],
     timeoutMs: 123,
   });
   expect(config.gateway?.auth).toMatchObject({ mode: "token", token: "shell-token" });
 });
+
+it.skipIf(process.platform === "win32")(
+  "skips credential import when the login shell check fails",
+  async () => {
+    const { loadShellEnvFallback } =
+      await vi.importActual<typeof import("../infra/shell-env.js")>("../infra/shell-env.js");
+    shellEnvMocks.loadShellEnvFallback.mockImplementation(loadShellEnvFallback);
+    const configPath = configFile({
+      env: { shellEnv: { enabled: true } },
+      gateway: { port: 18888 },
+    });
+    const env = { OPENCLAW_CONFIG_PATH: configPath, SHELL: "/bin/sh" };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    assertShell.mockImplementation(() => {
+      throw new Error("changed shell");
+    });
+    const config = await readGatewayDispatchConfigWithShellEnvFallback({ env });
+    expect(shellEnvMocks.prepareLoginShellCheck).toHaveBeenCalledWith(env, "environment-import");
+    expect(assertShell).toHaveBeenCalledWith(env.SHELL);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("changed shell"));
+    expect(config.gateway?.port).toBe(18888);
+    expect(env).not.toHaveProperty("OPENCLAW_GATEWAY_TOKEN");
+  },
+);

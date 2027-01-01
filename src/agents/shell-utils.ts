@@ -12,14 +12,8 @@ import {
   resolveExecutableFromPathEnvAsync,
 } from "../infra/executable-path.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
-import { pendingLoginShell } from "../infra/shell-env.js";
-import {
-  matchRestrictedShellWrite,
-  readRestrictedShellWrites,
-  reconcileRestrictedShellWrites,
-} from "../state/restricted-shell-write.js";
 import { getBinDir } from "./config.js";
-import { assertShellOutsideWorkspaceWriters, GatewayShellError } from "./workspace-write-scope.js";
+import { verifyGatewayShellFile, GatewayShellError } from "./workspace-write-scope.js";
 
 type ShellConfig = {
   shell: string;
@@ -209,60 +203,11 @@ export async function getShellConfig(): Promise<ShellConfig> {
 const shellDrift =
   "The Gateway shell changed before launch. Check the shell installation and retry.";
 
-const evidenceUnavailable =
-  "Cannot verify file tool changes to the Gateway shell. Check Gateway storage and retry.";
-
-export async function readGatewayShellWrites(file?: string) {
-  try {
-    const writes = await readRestrictedShellWrites();
-    if (!writes.length) {
-      return writes;
-    }
-    const selected = file ?? pendingLoginShell();
-    return selected ? await reconcileRestrictedShellWrites(writes, selected) : writes;
-  } catch {
-    throw new GatewayShellError(evidenceUnavailable);
-  }
-}
-
-export function checkGatewayShellFile(
-  file: string,
-  writes: Awaited<ReturnType<typeof readGatewayShellWrites>> = [],
-) {
-  try {
-    const realPath = fs.realpathSync.native(file);
-    const stat = fs.statSync(realPath, { bigint: true });
-    if (!stat.isFile()) {
-      throw new GatewayShellError(shellDrift);
-    }
-    fs.accessSync(realPath, fs.constants.X_OK);
-    if (writes.length && matchRestrictedShellWrite(writes, realPath, stat)) {
-      throw new GatewayShellError(
-        "An agent may have changed the Gateway shell. Restrict its access and restore the shell from a trusted copy before you retry.",
-      );
-    }
-    assertShellOutsideWorkspaceWriters(realPath, stat);
-    return { realPath, stat };
-  } catch (error) {
-    if (error instanceof GatewayShellError) {
-      throw error;
-    }
-    throw new GatewayShellError(
-      "Cannot verify the Gateway shell. Check its path and executable permissions, then retry.",
-    );
-  }
-}
-
-async function resolveShellReceiver(
-  shell: string,
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-  first = false,
-) {
+async function resolveShellReceiver(shell: string, cwd: string, env: NodeJS.ProcessEnv) {
   const file = shell.includes("/")
     ? path.isAbsolute(shell)
       ? shell
-      : cwd + "/" + shell
+      : path.resolve(cwd) + "/" + shell
     : await resolveExecutableFromPathEnvAsync(shell, env.PATH ?? "/usr/bin:/bin", env, {
         cwd,
         useCache: false,
@@ -270,12 +215,21 @@ async function resolveShellReceiver(
   if (!file) {
     throw new GatewayShellError("Cannot find the Gateway shell. Check the shell path and retry.");
   }
-  return { file, ...checkGatewayShellFile(file, first ? await readGatewayShellWrites(file) : []) };
+  return { file, ...(await verifyGatewayShellFile(file)) };
 }
 
-export async function bindGatewayShell(cwd: string, env: NodeJS.ProcessEnv) {
-  const config = await getShellConfig();
-  const initial = await resolveShellReceiver(config.shell, cwd, env, true);
+export async function bindGatewayShell(cwd: string, env: NodeJS.ProcessEnv, defaultCwd = cwd) {
+  const selected = await getShellConfig();
+  const initial = await resolveShellReceiver(selected.shell, defaultCwd, env);
+  if (!path.isAbsolute(selected.shell) && cwd !== defaultCwd) {
+    const requested = await resolveShellReceiver(selected.shell, cwd, env);
+    if (requested.realPath !== initial.realPath) {
+      throw new GatewayShellError(
+        "The relative Gateway shell depends on the command directory. Use an absolute shell path or the default working directory and retry.",
+      );
+    }
+  }
+  const config = { ...selected, shell: initial.file };
   Object.freeze(config.args);
   Object.freeze(config);
   const { snapshotFileOperandAtPath } = await import("../infra/system-run-file-snapshot.js");
@@ -292,10 +246,10 @@ export async function bindGatewayShell(cwd: string, env: NodeJS.ProcessEnv) {
   let verified = initial.stat;
   const assertCurrent = async (launchEnv: NodeJS.ProcessEnv = env) => {
     const { shell } = await getShellConfig();
-    if (shell !== config.shell) {
+    if (shell !== selected.shell) {
       throw new GatewayShellError(shellDrift);
     }
-    const current = await resolveShellReceiver(shell, cwd, launchEnv);
+    const current = await resolveShellReceiver(shell, defaultCwd, launchEnv);
     if (
       current.file !== initial.file ||
       current.realPath !== initial.realPath ||

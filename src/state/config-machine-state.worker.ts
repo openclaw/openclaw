@@ -36,6 +36,9 @@ export const machineStateOperations = {
             const retained = writes.filter(
               (write) =>
                 !input.remove.includes(write.id) &&
+                (write.pending ||
+                  input.previous?.linked ||
+                  write.object !== input.previous?.object) &&
                 !(
                   input.add &&
                   !input.add.pending &&
@@ -44,6 +47,17 @@ export const machineStateOperations = {
                   write.object === input.add.object
                 ),
             );
+            if (input.previous?.linked && input.add) {
+              for (const write of retained) {
+                if (
+                  !write.pending &&
+                  write.object === input.previous.object &&
+                  input.add.object !== write.object
+                ) {
+                  write.aliased = true;
+                }
+              }
+            }
             if (input.add) {
               retained.push(input.add);
             }

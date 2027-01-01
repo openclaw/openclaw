@@ -164,7 +164,7 @@ export async function ensureSandboxContainer<T>(
   );
 }
 
-async function checkDockerBindReceipts(
+export async function checkDockerBindReceipts(
   name: string,
   state: Extract<Awaited<ReturnType<typeof containerState>>, { exists: true }>,
   files: readonly PinnedDockerBind[] = [],
@@ -184,13 +184,13 @@ async function checkDockerBindReceipts(
     }
     const entry = hashTextSha256(JSON.stringify([state.id, mount.source, mount.destination]));
     const bind = files.find((file) => file.destination === mount.destination);
-    if (!bind) {
+    if (!bind || bind.ordinaryDirectory) {
       if (previous?.[entry]) {
         throw unverifiedDockerBind(mount);
       }
       continue;
     }
-    if (!state.running || !state.startedAt || !Number.isFinite(Date.parse(state.startedAt))) {
+    if (!state.startedAt || !Number.isFinite(Date.parse(state.startedAt))) {
       throw unverifiedDockerBind(bind);
     }
     const receipt = hashTextSha256(JSON.stringify([state.startedAt, bind.identity]));
@@ -207,6 +207,48 @@ async function checkDockerBindReceipts(
     }
     assertDockerBindsCurrent(files);
     await writeConfigMachineStateAsync(key, receipts);
+  }
+}
+
+export async function startSandboxWithBinds(params: {
+  containerName: string;
+  containerId?: string;
+  files?: readonly PinnedDockerBind[];
+  engine: SandboxContainerEngine;
+  assertCurrent?: () => void;
+  prepareCurrent?: ExecContainerRawOptions["prepareCurrent"];
+}) {
+  const { containerName, engine, files } = params;
+  let id = params.containerId ?? containerName;
+  const tracked = files?.find((bind) => !bind.ordinaryDirectory);
+  if (tracked) {
+    const created = await containerState(engine, id, { strict: true });
+    if (
+      !created.exists ||
+      (params.containerId && created.id !== params.containerId) ||
+      created.running
+    ) {
+      throw unverifiedDockerBind(tracked);
+    }
+    assertDockerBindsCurrent(files, created.mounts);
+    id = created.id;
+  }
+  const assertCurrent = () => {
+    params.assertCurrent?.();
+    assertDockerBindsCurrent(files);
+  };
+  assertCurrent();
+  await execContainer(engine, ["start", id], {
+    assertCurrent,
+    prepareCurrent: params.prepareCurrent,
+  });
+  if (tracked) {
+    const current = await containerState(engine, id, { strict: true });
+    assertCurrent();
+    if (!current.exists || current.id !== id || !current.running) {
+      throw unverifiedDockerBind(tracked);
+    }
+    await checkDockerBindReceipts(containerName, current, files, true);
   }
 }
 
@@ -324,27 +366,13 @@ async function ensureSandboxContainerLifecycle<T>(
     const unsyncedRootArgs = rootIsReadOnly
       ? await resolvePodmanUnsyncedRootArgs(podmanRuntimeInfo?.volatileStorageConfigFile)
       : [];
-    if (files?.[0]) {
-      const created = await containerState(engine, containerId, { strict: true });
-      if (!created.exists || created.id !== containerId || created.running) {
-        throw unverifiedDockerBind(files[0]);
-      }
-      assertDockerBindsCurrent(files, created.mounts);
-    }
-    assertCurrent();
-    await execContainer(
-      { ...engine, globalArgs: [...(engine.globalArgs ?? []), ...unsyncedRootArgs] },
-      ["start", containerId],
-      { assertCurrent },
-    );
-    if (files?.[0]) {
-      const current = await containerState(engine, containerId, { strict: true });
-      assertCurrent();
-      if (!current.exists || current.id !== containerId) {
-        throw unverifiedDockerBind(files[0]);
-      }
-      await checkDockerBindReceipts(containerName, current, files, true);
-    }
+    await startSandboxWithBinds({
+      containerName,
+      containerId,
+      files,
+      engine: { ...engine, globalArgs: [...(engine.globalArgs ?? []), ...unsyncedRootArgs] },
+      assertCurrent: params.assertCurrent,
+    });
   };
   const now = Date.now();
   const needsSetupReservation =
@@ -365,10 +393,6 @@ async function ensureSandboxContainerLifecycle<T>(
       throw new Error(
         `Sandbox ${containerName} setup did not complete. Inspect the retained container and preserve needed data before explicitly recreating it.`,
       );
-    }
-    if (engine.id === "docker" && state.running && (files || params.cfg.docker.binds?.length)) {
-      await checkDockerBindReceipts(containerName, state, files);
-      assertCurrent();
     }
     currentHash = state.configHash ?? registryEntry?.configHash ?? null;
     hashMismatch = !currentHash || currentHash !== expectedHash;
@@ -438,6 +462,10 @@ async function ensureSandboxContainerLifecycle<T>(
         hasContainer = false;
         running = false;
       }
+    }
+    if (engine.id === "docker" && hasContainer && (files || params.cfg.docker.binds?.length)) {
+      await checkDockerBindReceipts(containerName, state, files);
+      assertCurrent();
     }
   }
   phases.mark("attempt.setup.sandbox.backend.registry_prepare");

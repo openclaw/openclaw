@@ -100,6 +100,24 @@ describe("async login-shell PATH preparation", () => {
     expect(probe.sync).not.toHaveBeenCalled();
   }
 
+  it("rejects a changed login shell before starting a shared probe and allows a fresh retry", async () => {
+    const probe = await holdProbe();
+    const options = { env: { SHELL: "relative-shell" } };
+    const prepareShell = vi.fn(async () => () => {
+      throw new Error("changed shell");
+    });
+    const pending = api.prepareShellPathFromLoginShell({ ...options, prepareShell });
+    expect(api.prepareShellPathFromLoginShell({ ...options, prepareShell })).toBe(pending);
+    await expect(pending).rejects.toThrow("changed shell");
+    expect(prepareShell).toHaveBeenCalledOnce();
+    expect(probe.exec).not.toHaveBeenCalled();
+    expect(probe.sync).not.toHaveBeenCalled();
+    const retry = api.prepareShellPathFromLoginShell(options);
+    expect(probe.exec).toHaveBeenCalledOnce();
+    probe.finish(null);
+    await expect(retry).resolves.toBe("/shell/bin");
+  });
+
   it("shares an in-flight probe and makes later synchronous resolution immediate", async () => {
     const probe = await holdProbe();
     const options = {

@@ -93,6 +93,7 @@ export async function readGatewayDispatchConfigWithShellEnvFallback(
   const firstRead = readRawGatewayDispatchConfig(options);
   const {
     loadShellEnvFallback,
+    prepareLoginShellCheck,
     resolveShellEnvFallbackTimeoutMs,
     shouldDeferShellEnvFallback,
     shouldEnableShellEnvFallback,
@@ -101,6 +102,7 @@ export async function readGatewayDispatchConfigWithShellEnvFallback(
     shouldEnableShellEnvFallback(env) || firstRead.config.env?.shellEnv?.enabled === true;
   if (enabled && !shouldDeferShellEnvFallback(env)) {
     const applied = loadShellEnvFallback({
+      assertShell: await prepareLoginShellCheck(env, "environment-import"),
       env,
       expectedKeys: [...GATEWAY_DISPATCH_SHELL_ENV_EXPECTED_KEYS],
       timeoutMs: firstRead.config.env?.shellEnv?.timeoutMs ?? resolveShellEnvFallbackTimeoutMs(env),

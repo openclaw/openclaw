@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, symlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -663,6 +663,32 @@ describe("sandbox browser lifecycle", () => {
     expect(BROWSER_BRIDGES.get("session:test")).toBe(bridge);
   });
 
+  it("rejects a replaced browser-only writable source before starting the browser", async () => {
+    const file = path.join(testWorkspaceDir, "runner");
+    writeFileSync(file, "initial");
+    const cfg = buildConfig(false);
+    cfg.workspaceAccess = "rw";
+    cfg.browser.binds = [file + ":/tools/runner:rw"];
+    const inspect = vi.fn(() => {
+      renameSync(file, file + ".old");
+      writeFileSync(file, "replacement");
+      return {
+        code: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          Id: "a".repeat(64),
+          State: { Running: false, Paused: false },
+          Mounts: [{ Type: "bind", Source: file, Destination: "/tools/runner", RW: true }],
+        }),
+      };
+    });
+    namespaceMocks.execContainer.mockImplementationOnce(async () => inspect());
+    await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(/runner.*recreate/i);
+    expect(inspect).toHaveBeenCalledOnce();
+    expect(dockerCalls("start")).toHaveLength(0);
+    expect(bridgeMocks.startBrowserBridgeServer).not.toHaveBeenCalled();
+  });
+
   it("restarts a stopped browser only while its bind sources pass the creation check", async () => {
     const outside = tempDirs.make("openclaw-browser-outside-");
     const source = path.join(testWorkspaceDir, "cache");
@@ -672,7 +698,12 @@ describe("sandbox browser lifecycle", () => {
     cfg.docker.binds = [`${source}:/cache:rw`];
     await ensureTestSandboxBrowser({ cfg });
     reuseCreatedBrowser();
-    dockerContainerState.mockResolvedValue({ exists: true, running: false });
+    dockerContainerState.mockResolvedValue({
+      exists: true,
+      running: false,
+      id: "a".repeat(64),
+      mounts: [{ type: "bind", source, destination: "/cache", writable: true }],
+    });
     await ensureTestSandboxBrowser({ cfg });
     expect(dockerCalls("start")).toHaveLength(2);
 

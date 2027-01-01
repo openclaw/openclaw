@@ -5,7 +5,7 @@ import {
   type SessionCatalog,
   validateSessionsCatalogListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { prepareShellPathFromLoginShell } from "../../infra/shell-env.js";
+import { prepareLoginShellCheck, prepareShellPathFromLoginShell } from "../../infra/shell-env.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { resolveSessionCatalogProfileRelation } from "../session-catalog-identity.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
@@ -314,7 +314,10 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       const finishProvider = diagnostics?.startWait("provider");
       let catalogList: SessionCatalog[];
       try {
-        await prepareShellPathFromLoginShell({ env: process.env });
+        await prepareShellPathFromLoginShell({
+          env: process.env,
+          prepareShell: prepareLoginShellCheck,
+        });
         progress.assertCurrent();
         catalogList = await Promise.all(
           selected.map(async (provider): Promise<SessionCatalog> => {

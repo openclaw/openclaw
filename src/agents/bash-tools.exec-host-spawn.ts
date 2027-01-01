@@ -41,7 +41,7 @@ function prepareShellPath(params: HostShellRequest) {
 
 export type GatewayShellBinding = Awaited<ReturnType<typeof bindHostExecShell>>;
 
-export async function bindHostExecShell(request: HostShellRequest) {
+export async function bindHostExecShell(request: HostShellRequest & { defaultCwd?: string }) {
   const expected = prepareShellPath({
     ...request,
     pathPrepend: request.pathPrepend?.slice(),
@@ -50,6 +50,7 @@ export async function bindHostExecShell(request: HostShellRequest) {
   const { config, assertCurrent, assertPinned } = await bindGatewayShell(
     request.workdir,
     expected.env,
+    request.defaultCwd ?? process.cwd(),
   );
   return {
     config,

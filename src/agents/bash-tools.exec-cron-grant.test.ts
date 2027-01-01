@@ -577,6 +577,55 @@ it.each([
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "leaves a standing grant unused when its shell changes on the way to write admission",
+  async () => {
+    await prepareCronRun();
+    const shell = path.join(workdir, "sh");
+    fs.copyFileSync("/bin/sh", shell);
+    vi.stubEnv("SHELL", shell);
+    const prepare = cronGrant.prepareCronStandingGrantConsumption;
+    const delayed = vi
+      .spyOn(cronGrant, "prepareCronStandingGrantConsumption")
+      .mockImplementation(async (...args) => {
+        const prepared = await prepare(...args);
+        if (!prepared) {
+          return prepared;
+        }
+        return {
+          ...prepared,
+          async consume(...input: Parameters<typeof prepared.consume>) {
+            fs.renameSync(shell, shell + ".old");
+            fs.copyFileSync("/bin/sh", shell);
+            return prepared.consume(...input);
+          },
+        };
+      });
+    try {
+      const tool = createExecTool({
+        agentId: "main",
+        runId: "cron-run-1",
+        cwd: workdir,
+        host: "gateway",
+        security: "allowlist",
+        ask: "on-miss",
+        notifyOnExit: false,
+      });
+      const result = await tool.execute(
+        "late",
+        { command: grantCommand, awaitResults: true },
+        controller.signal,
+      );
+      expect(fs.existsSync(shell + ".old")).toBe(true);
+      expect(result.details.status).toBe("failed");
+      await expectNoNativeEffects(0);
+    } finally {
+      delayed.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
 it("denies native execution when a committed grant expires before its consume reply returns", async ({
   signal,
 }) => {

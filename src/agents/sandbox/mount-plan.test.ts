@@ -96,6 +96,32 @@ describe("managed mount plan", () => {
     expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/runner.*recreate/i);
   });
 
+  it("checks a visible directory is still a directory at delayed start", async () => {
+    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue(undefined);
+    const source = path.join(root, "agent/data/extra");
+    fs.mkdirSync(source);
+    const plan = await prepare("rw", { binds: [source + ":/extra:rw"] });
+    fs.writeFileSync(path.join(source, "neighbor"), "ok");
+    assertDockerBindsCurrent(plan.pinnedBinds);
+    fs.renameSync(source, source + ".old");
+    fs.writeFileSync(source, "file");
+    expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/extra.*recreate/i);
+  });
+
+  it("recognizes a covering mount after following a source alias to a missing leaf", async () => {
+    const agent = path.join(root, "agent");
+    fs.symlinkSync("data", path.join(agent, "link"), "dir");
+    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+      namespaceBind("/host/state", root),
+      namespaceBind("/host/agent", agent),
+      namespaceBind("/host/cover", path.join(agent, "data")),
+      namespaceBind("/host/materialized skills", path.join(root, "materialized")),
+    ]);
+    await expect(
+      prepare("rw", { binds: ["/host/agent/link/runner:/tools/runner:rw"] }),
+    ).rejects.toThrow(/runner.*recreate/i);
+  });
+
   it.each(["file", "directory", "missing"])(
     "checks a covered writable source when the covering leaf is %s",
     async (kind) => {

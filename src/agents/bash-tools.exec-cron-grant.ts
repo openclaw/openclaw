@@ -123,7 +123,11 @@ export async function prepareCronStandingGrantConsumption(
         releaseSpawn();
       }
     },
-    async consume(this: void, signal?: AbortSignal): Promise<ConsumeCronStandingGrantResult> {
+    async consume(
+      this: void,
+      signal?: AbortSignal,
+      assertShell?: () => void,
+    ): Promise<ConsumeCronStandingGrantResult> {
       if (terminal) {
         throw new Error("Cron standing-grant launch cannot be replayed");
       }
@@ -134,6 +138,7 @@ export async function prepareCronStandingGrantConsumption(
         const assertAttempt = () => {
           assertOccurrence();
           signal?.throwIfAborted();
+          assertShell?.();
           if (grantExpired()) {
             refusedExpiredGrant = true;
             throw new Error("Cron standing grant expired before launch");

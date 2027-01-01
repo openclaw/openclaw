@@ -18,6 +18,7 @@ import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
 import { captureExecRequestProcessOwnership } from "../infra/exec-request-context.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
+import { prepareLoginShellCheck } from "../infra/shell-env.js";
 import { logInfo } from "../logger.js";
 import { parseAgentSessionKey, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import {
@@ -87,7 +88,6 @@ import {
 } from "./exec-tool-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import { bindShellProcess, markShellCallResult } from "./shell-call-receipt.js";
-import { readGatewayShellWrites } from "./shell-utils.js";
 import { resolveStoredSubagentCapabilities } from "./subagents/spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
@@ -502,9 +502,9 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           storeSecretEnv: useSecretEgress ? storeEnv.secretSentinels : undefined,
           ...preparedRunEnvironment,
           scratchEnv: await requestPreparation.prepareScratchEnv(host),
-          shellWrites:
+          assertLoginShell:
             host === "gateway" && !sandbox && process.platform !== "win32"
-              ? await readGatewayShellWrites()
+              ? await prepareLoginShellCheck(process.env, "path")
               : undefined,
           skillEnv: defaults?.skillEnv,
           warnings,
@@ -612,6 +612,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         const shellBinding =
           host === "gateway" && process.platform !== "win32"
             ? await bindHostExecShell({
+                defaultCwd: defaults?.cwd,
                 command: params.command,
                 workdir,
                 env,

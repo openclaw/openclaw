@@ -256,8 +256,13 @@ function probeLoginShellEnv(
     return { ok: true, shellEnv: new Map(cached) };
   }
 
-  params.assertShell?.(request.shell);
+  if (params.purpose === "path") {
+    params.assertShell?.(request.shell);
+  }
   try {
+    if (params.purpose === "environment-import") {
+      params.assertShell?.(request.shell);
+    }
     const spec = createLoginShellExecSpec(request);
     const stdout = execFileSync(spec.shell, spec.args, spec.options);
     const shellEnv = parseShellEnv(stdout);
@@ -283,8 +288,7 @@ export function loadShellEnvFallback(opts: ShellEnvFallbackOptions): string[] {
   }
 
   const probe = probeLoginShellEnv({
-    env: opts.env,
-    timeoutMs: opts.timeoutMs,
+    ...opts,
     purpose: "environment-import",
   });
   if (!probe.ok) {
@@ -327,10 +331,37 @@ export function resolveShellEnvFallbackTimeoutMs(env: NodeJS.ProcessEnv): number
   return resolveTimeoutMs(parsed);
 }
 
-export function pendingLoginShell() {
-  return cachedShellPath === undefined && process.platform !== "win32"
-    ? resolveShell(process.env)
-    : undefined;
+export async function prepareLoginShellCheck(
+  env: NodeJS.ProcessEnv,
+  purpose: LoginShellEnvProbePurpose,
+) {
+  if (process.platform === "win32" || (purpose === "path" && cachedShellPath !== undefined)) {
+    return undefined;
+  }
+  const shell = resolveShell(env);
+  const { verifyGatewayShellFile, GatewayShellError } =
+    await import("../agents/workspace-write-scope.js");
+  try {
+    const { stat } = await verifyGatewayShellFile(shell);
+    return (file: string) => {
+      const current = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+      if (
+        file !== shell ||
+        !current ||
+        current.dev !== stat.dev ||
+        current.ino !== stat.ino ||
+        current.ctimeNs !== stat.ctimeNs
+      ) {
+        throw new GatewayShellError(
+          "The Gateway login shell changed. Check its installation and retry.",
+        );
+      }
+    };
+  } catch (error) {
+    return () => {
+      throw error;
+    };
+  }
 }
 
 export function getShellPathFromLoginShell(opts: {
@@ -357,7 +388,9 @@ export function getShellPathFromLoginShell(opts: {
 }
 
 export function prepareShellPathFromLoginShell(
-  opts: Parameters<typeof getShellPathFromLoginShell>[0],
+  opts: Parameters<typeof getShellPathFromLoginShell>[0] & {
+    prepareShell?: typeof prepareLoginShellCheck;
+  },
 ): Promise<string | null> {
   if (cachedShellPath !== undefined) {
     return Promise.resolve(cachedShellPath);
@@ -371,16 +404,22 @@ export function prepareShellPathFromLoginShell(
   if (pending) {
     return pending;
   }
-  const probe = execLoginShellEnvZeroAsync(request).then(parseShellEnv);
-  const result = probe
-    .then((shellEnv) => {
+  const probe = async () => {
+    const assertShell = opts.prepareShell
+      ? await opts.prepareShell(opts.env, "path")
+      : opts.assertShell;
+    assertShell?.(request.shell);
+    try {
+      const shellEnv = parseShellEnv(await execLoginShellEnvZeroAsync(request));
       if (cachedShellPath === undefined) {
         cachedShellPath = shellEnv.get("PATH")?.trim() || null;
       }
       return cachedShellPath;
-    })
-    .catch(() => cachedShellPath ?? null)
-    .finally(() => pendingShellPathProbes.delete(cacheKey));
+    } catch {
+      return cachedShellPath ?? null;
+    }
+  };
+  const result = probe().finally(() => pendingShellPathProbes.delete(cacheKey));
   pendingShellPathProbes.set(cacheKey, result);
   return result;
 }

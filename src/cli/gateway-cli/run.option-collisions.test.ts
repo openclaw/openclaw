@@ -92,6 +92,7 @@ const mocks = vi.hoisted(() => ({
   ),
   beforeRun: vi.fn(async () => {}),
   refreshManagedProxy: vi.fn(async () => {}),
+  assertLoginShell: vi.fn(),
   loadShellEnvFallback: vi.fn((_opts?: unknown) => {}),
   clearShellEnvAppliedKeys: vi.fn((_keys: readonly string[]) => undefined),
   resolveShellEnvExpectedKeys: vi.fn((_env?: NodeJS.ProcessEnv, _config?: OpenClawConfig) => [
@@ -233,6 +234,7 @@ vi.mock("../../config/shell-env-expected-keys.js", () => ({
 // mock-isolation: Prevent login-shell execution in CLI option tests.
 vi.mock("../../infra/shell-env.js", () => ({
   clearShellEnvAppliedKeys: mocks.clearShellEnvAppliedKeys,
+  prepareLoginShellCheck: async () => mocks.assertLoginShell,
   loadShellEnvFallback: mocks.loadShellEnvFallback,
   resolveShellEnvFallbackTimeoutMs: () => 15_000,
   shouldDeferShellEnvFallback: mocks.shouldDeferShellEnvFallback,
@@ -552,6 +554,7 @@ describe("gateway run option collisions", () => {
       }
 
       expect(loadShellEnvFallback).toHaveBeenCalledWith({
+        assertShell: mocks.assertLoginShell,
         env: process.env,
         expectedKeys: ["OPENCLAW_GATEWAY_TOKEN"],
         logger: expect.any(Object),

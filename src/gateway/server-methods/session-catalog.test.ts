@@ -82,6 +82,7 @@ describe("session catalog Gateway methods", () => {
 
   it("prepares the login-shell PATH before synchronous catalog availability checks", () =>
     withMockedPlatform("linux", async () => {
+      const started = createDeferredCore();
       let finishProbe: (() => void) | undefined;
       type ShellProcess = childProcess.ChildProcessByStdio<null, PassThrough, PassThrough>;
       type ShellSpawnOptions = childProcess.SpawnOptionsWithStdioTuple<"ignore", "pipe", "pipe">;
@@ -107,6 +108,7 @@ describe("session catalog Gateway methods", () => {
           child.stdout?.emit("data", Buffer.from("\0PATH=/catalog/bin\0"));
           child.emit("close", 0, null);
         };
+        started.resolve();
         return child;
       });
       const syncExec = vi.fn<typeof childProcess.execFileSync>(() => {
@@ -122,8 +124,13 @@ describe("session catalog Gateway methods", () => {
         "../../infra/shell-env.js",
       );
       const options = { env: process.env };
-      hoisted.prepareShellPathFromLoginShell.mockImplementation(() =>
-        shell.prepareShellPathFromLoginShell(options),
+      hoisted.prepareShellPathFromLoginShell.mockImplementation(
+        (params?: Parameters<typeof shell.prepareShellPathFromLoginShell>[0]) => {
+          if (!params?.prepareShell) {
+            throw new Error("Missing Gateway login shell check");
+          }
+          return shell.prepareShellPathFromLoginShell(params);
+        },
       );
       const list = vi.fn(async () => {
         expect(shell.getShellPathFromLoginShell(options)).toBe("/catalog/bin");
@@ -132,6 +139,8 @@ describe("session catalog Gateway methods", () => {
       useCatalogs(provider("local", { list }));
       const pending = listCatalogs();
       try {
+        expect(asyncExec).not.toHaveBeenCalled();
+        await Promise.race([started.promise, pending]);
         expect(list).not.toHaveBeenCalled();
         expect(asyncExec).toHaveBeenCalledOnce();
         finishProbe?.();
