@@ -306,7 +306,8 @@ describe("CLI execution cancellation", () => {
   const done = { type: "result", result: "Done." };
   const saved = { ...interim, result: "Checking" };
   const extension = { ...interim, result: "Checking the file." };
-  const finish = [secondFrame, delta("Done."), answer];
+  const last = [secondFrame, delta("Done.")];
+  const finish = [...last, answer];
   const restored = ["Checking", "the file.", "Done."];
   const prior = record("prior", { type: "text", text: "Earlier." }, "before");
   const draft = record("draft", { type: "text", text: "Rejected." }, "draft");
@@ -342,7 +343,7 @@ describe("CLI execution cancellation", () => {
     ["rewrite after rejection", rewrite, ["Earlier.", ...restored]],
     ["interim with tail", [note, extension, delta("Next")], ["Checking", "the file.", "Next"]],
     ["later native prefix", partialNext, ["Checking", "the file.", "Ne", "xt"]],
-    ["unrecorded after markup", [raw, tool, secondFrame, delta("Done.")], ["Looking.", "Done."]],
+    ["unrecorded after markup", [raw, tool, ...last], ["Looking.", "Done."]],
     ["two clipped segments", [raw, tool, secondFrame, clipped], ["Looking.", "Done."]],
     ["narration before rejected markup", [raw, tool, ...finish], ["Looking.", "Done."]],
   ] as const)("keeps accepted rows on restart: %s", async (_, frames, texts) => {
@@ -374,6 +375,7 @@ describe("CLI execution cancellation", () => {
   });
   it.each([
     ["result after interim", [interim, done], "First.\nDone."],
+    ["after interim markup", [interim, raw, tool, ...last], "First.\nLooking.\n\nDone."],
     ["native opening fence", [delta(fence), opening], fence, "opening"],
     ["alternate process", [note], "Checking", "note", "process"],
     ["alternate node", [note], "Checking", "note", "node"],

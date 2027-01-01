@@ -866,24 +866,24 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         finalStreamedMessageText,
       };
       const notes: CliPreToolText[] = [];
-      if (restart && !output) {
-        for (const part of gaps.concat(preToolText ?? [])) {
-          if (part.offset + part.text.length > currentMessageStart) {
-            continue;
-          }
-          const text = resolveCliStreamOutput({ ...state, assistantText: part.text })?.text ?? "";
-          if (text !== part.text.trim()) {
-            start = currentMessageStart;
-          }
-          notes.push({ ...part, text });
+      for (const part of restart ? gaps.concat(preToolText ?? []) : []) {
+        if (part.offset < segmentStart || part.offset + part.text.length > currentMessageStart) {
+          continue;
         }
+        const segment = { ...state, output: null, assistantText: part.text };
+        const text = resolveCliStreamOutput(segment)?.text ?? "";
+        if (text !== part.text.trim()) {
+          start = currentMessageStart;
+        }
+        notes.push({ ...part, text });
       }
+      const prior = output && start > segmentStart ? notes.map((p) => p.text) : [];
       const from = Math.max(start, unrecordedFrom ?? 0);
       const pending =
         restart && unrecordedFrom !== undefined ? visibleText().slice(from) : undefined;
       const resolved = resolveCliStreamOutput({
         ...state,
-        assistantText: assistantText.slice(start),
+        assistantText: [...prior, assistantText.slice(start)].filter(Boolean).join("\n\n"),
         pendingNativeText: restart ? pending : claudeVisibleText(pendingNativeText ?? ""),
       });
       if (restart && resolved && !output) {
