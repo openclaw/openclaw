@@ -31,11 +31,12 @@ export function createChannelSetupDisabledHints(params: {
       return undefined;
     }
     const cfg = params.getConfig();
-    const account = await resolveChannelAccount({
-      plugin,
-      cfg,
-      accountId: accountId ?? resolveChannelDefaultAccountId({ plugin, cfg }),
-    });
+    const resolvedAccountId = accountId ?? resolveChannelDefaultAccountId({ plugin, cfg });
+    if (!plugin.config.isEnabled && plugin.config.inspectAccount) {
+      const inspected = await plugin.config.inspectAccount(cfg, resolvedAccountId);
+      return isAccountEnabled(inspected) ? undefined : "disabled";
+    }
+    const account = await resolveChannelAccount({ plugin, cfg, accountId: resolvedAccountId });
     const enabled = plugin.config.isEnabled
       ? plugin.config.isEnabled(account, params.getConfig())
       : isAccountEnabled(account);
