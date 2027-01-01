@@ -291,11 +291,12 @@ class ChatRealtimeTalkTest {
     }
     composeRule.waitUntil(timeoutMillis = 5_000) { runtime.talkSetupReadiness.value.webRtcCallConfigured == false }
     composeRule.waitForIdle()
+    composeRule.onNode(hasText("Desktop") and hasAnyAncestor(isDialog())).assertDoesNotExist()
   }
 
-  private fun dismissTalkFailure() {
-    val acknowledge = composeRule.onAllNodesWithText("OK")
-    if (acknowledge.fetchSemanticsNodes().isNotEmpty()) acknowledge.onFirst().performClick()
+  private fun closeTalkPage() {
+    val talkPage = composeRule.onAllNodesWithText("Open chat")
+    if (talkPage.fetchSemanticsNodes().isNotEmpty()) talkPage.onFirst().performClick()
   }
 
   private fun desktopCommand(open: Boolean) {
@@ -320,7 +321,7 @@ class ChatRealtimeTalkTest {
       desktopCommand(true)
       desktopCommand(false)
     }
-    dismissTalkFailure()
+    closeTalkPage()
     composeRule.onAllNodes(isDialog()).assertCountEquals(0)
     duringTalkStartup {
       desktopCommand(true)
@@ -332,16 +333,16 @@ class ChatRealtimeTalkTest {
         composeRule.mainClock.autoAdvance = true
       }
     }
-    dismissTalkFailure()
+    closeTalkPage()
     composeRule.onAllNodes(isDialog()).assertCountEquals(0)
     duringTalkStartup {
       desktopCommand(true)
       composeRule.runOnIdle { runtime.switchChatSession("another-session", "main") }
     }
-    dismissTalkFailure()
+    closeTalkPage()
     composeRule.onAllNodes(isDialog()).assertCountEquals(0)
     duringTalkStartup { desktopCommand(true) }
-    dismissTalkFailure()
+    closeTalkPage()
     composeRule.onNode(hasText("Desktop") and hasAnyAncestor(isDialog())).assertExists()
   }
 
@@ -360,10 +361,10 @@ class ChatRealtimeTalkTest {
         .performClick()
       composeRule.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
     }
-    composeRule.onNode(hasText("Ready to recheck") and hasAnyAncestor(isDialog())).assertDoesNotExist()
     composeRule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-    composeRule.onNodeWithText("OK").assertExists()
-    dismissTalkFailure()
+    composeRule.onAllNodes(isDialog()).assertCountEquals(1)
+    composeRule.onNodeWithText("Open chat").assertExists()
+    closeTalkPage()
     composeRule.onAllNodes(isDialog()).assertCountEquals(1)
     composeRule.onNode(hasText("Ready to recheck") and hasAnyAncestor(isDialog())).assertExists()
     assertFalse(gateway.requests.any { it.method == "question.resolve" })

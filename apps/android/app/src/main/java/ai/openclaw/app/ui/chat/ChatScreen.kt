@@ -46,6 +46,7 @@ import ai.openclaw.app.ui.ChatExecApprovalCard
 import ai.openclaw.app.ui.ProviderSignInDialog
 import ai.openclaw.app.ui.TabletopPaneBounds
 import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.sessionColor
 import ai.openclaw.app.ui.foldAwareSheet
@@ -353,7 +354,9 @@ internal fun ChatScreen(
   var desktopPromptOwner by remember(composerOwner, controlPage) { mutableStateOf<Any?>(null) }
   var dismissedDesktopOwners by remember(composerOwner, controlPage) { mutableStateOf<Set<Any>>(emptySet()) }
   val foreground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
-  val canPresentDesktop = foreground && composerOwnerReady && chatUnobscured && !talkEntry.occupied
+  val captureMode by viewModel.voiceCaptureMode.collectAsState()
+  val talkFailure by viewModel.talkFailureNotice.collectAsState()
+  val canPresentDesktop = foreground && composerOwnerReady && chatUnobscured && talkEntry.allowsDesktop(captureMode, talkFailure)
   val acceptsDesktopCommand = composerOwnerReady && chatUnobscured && gatewayConnectionDisplay.isConnected
   var presentedDesktopCommand by remember(composerOwner, controlPage, selectionGeneration, acceptsDesktopCommand) {
     mutableStateOf<DesktopCommandPresentation?>(null)
@@ -843,6 +846,7 @@ internal fun ChatScreen(
         title = if (talkMicrophoneMuted) nativeString("Talk · Microphone muted") else nativeString("Talk"),
         body = talkStatusText,
       ) {
+        if (!talkEntry.talkOpen) ClawTextButton(nativeString("Open"), { talkEntry.talkOpen = true })
         TalkMicrophoneButton(
           muted = talkMicrophoneMuted,
           onClick = { viewModel.setTalkMicrophoneMuted(!talkMicrophoneMuted) },
