@@ -433,10 +433,12 @@ it.each<{
   env?: NodeJS.ProcessEnv;
   patterns?: string[];
   output?: string;
+  absolute?: boolean;
   source: boolean;
 }>([
   { name: "listed files", args: [listed, `./${alsoListed}`], source: true },
   { name: "a listed plan", args: [], patterns: [listed], source: true },
+  { name: "an absolute path to a listed file", absolute: true, source: true },
   { name: "an unlisted file", args: [unlisted], source: false },
   { name: "a mix with one unlisted file", args: [listed, unlisted], source: false },
   { name: "an existing build", output: "dist", source: false },
@@ -450,7 +452,7 @@ it.each<{
   if (entry.output) {
     fs.mkdirSync(path.join(cwd, entry.output));
   }
-  const args = ["run", ...(entry.args ?? [listed])];
+  const args = ["run", ...(entry.args ?? [entry.absolute ? path.join(cwd, listed) : listed])];
   expect(canRunE2eFromSource(args, entry.env ?? {}, entry.patterns, cwd)).toBe(entry.source);
 });
 

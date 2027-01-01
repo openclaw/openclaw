@@ -303,7 +303,7 @@ function warnLegacyApprovalRouting(name: string): void {
   });
 }
 
-/** @deprecated Use resolveApprovalRequestAccountIdAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use resolveApprovalRequestAccountIdAsync; removal is pending until published plugins have migrated. */
 export function resolveApprovalRequestAccountId(
   params: Parameters<typeof resolveApprovalRequestAccountIdFromDelivery>[0],
 ): ReturnType<typeof resolveApprovalRequestAccountIdFromDelivery> {
@@ -326,7 +326,7 @@ export async function resolveApprovalRequestAccountIdAsync(
   );
 }
 
-/** @deprecated Use resolveApprovalRequestChannelAccountIdAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use resolveApprovalRequestChannelAccountIdAsync; removal is pending until published plugins have migrated. */
 export function resolveApprovalRequestChannelAccountId(
   params: Parameters<typeof resolveApprovalRequestChannelAccountIdFromDelivery>[0],
 ): ReturnType<typeof resolveApprovalRequestChannelAccountIdFromDelivery> {
@@ -351,7 +351,7 @@ export async function resolveApprovalRequestChannelAccountIdAsync(
   );
 }
 
-/** @deprecated Use doesApprovalRequestMatchChannelAccountAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use doesApprovalRequestMatchChannelAccountAsync; removal is pending until published plugins have migrated. */
 export function doesApprovalRequestMatchChannelAccount(
   params: Parameters<typeof doesApprovalRequestMatchChannelAccountFromDelivery>[0],
 ): ReturnType<typeof doesApprovalRequestMatchChannelAccountFromDelivery> {
@@ -374,7 +374,7 @@ export async function doesApprovalRequestMatchChannelAccountAsync(
   );
 }
 
-/** @deprecated Use doesApprovalRequestSelectChannelAccountAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use doesApprovalRequestSelectChannelAccountAsync; removal is pending until published plugins have migrated. */
 export function doesApprovalRequestSelectChannelAccount(
   params: Parameters<typeof doesApprovalRequestSelectChannelAccountFromDelivery>[0],
 ): ReturnType<typeof doesApprovalRequestSelectChannelAccountFromDelivery> {

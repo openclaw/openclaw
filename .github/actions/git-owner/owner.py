@@ -521,6 +521,7 @@ def checkout_harness(sha):
         "scripts/lib/ci-skills-python-plan.mjs",
         "scripts/lib/release-context.mjs",
         "scripts/lib/release-version.mjs",
+        "scripts/lib/schema-reader-floor-files.mjs",
     )
     npm_lock_scripts = (
         "scripts/ci-npm-lock-admission.mjs",
