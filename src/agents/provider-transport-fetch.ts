@@ -362,7 +362,7 @@ export function buildGuardedModelFetch(
       baseSignal && timeoutSignal
         ? AbortSignal.any([baseSignal, timeoutSignal])
         : (baseSignal ?? timeoutSignal);
-    const onEndpoint = getModelTransportContext()?.onEndpoint;
+    const { onEndpoint, onInputDropped } = getModelTransportContext() ?? {};
     let requestOrigin: string | undefined;
     if (ownedHeaders && matchesSelectedBearer) {
       const authorization = ownedHeaders.get("authorization");
@@ -397,13 +397,14 @@ export function buildGuardedModelFetch(
           ? baseSignal
           : AbortSignal.any([headersController.signal, ...(baseSignal ? [baseSignal] : [])]),
       allowCrossOriginUnsafeRedirectReplay: false,
-      onDispatch: requestOrigin
-        ? (origin: string) => {
-            dispatched = true;
-            crossedOrigin ||= origin !== requestOrigin;
-            return onEndpoint?.(origin);
-          }
-        : onEndpoint,
+      onDispatch: (origin: string, hasBody?: boolean) => {
+        if (!hasBody) {
+          onInputDropped?.();
+        }
+        dispatched ||= requestOrigin !== undefined;
+        crossedOrigin ||= origin !== requestOrigin;
+        return onEndpoint?.(origin);
+      },
       beforeRequest: () => {
         assertAuthCurrent?.();
         claimTargetedProbeFetch(model, baseInit?.headers);

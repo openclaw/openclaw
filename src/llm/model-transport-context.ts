@@ -6,6 +6,7 @@ type ModelTransportContext = {
   runId?: string;
   requestId: string;
   onEndpoint?: (endpoint: string) => void;
+  onInputDropped?: () => void;
   onBufferedResponse?: () => void;
   observeOutputTiming?: boolean;
   priority?: "interactive" | "background";

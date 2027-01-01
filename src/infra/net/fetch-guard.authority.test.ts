@@ -108,7 +108,7 @@ it.each(["success", "failed", "refused"])(
     }
     expect(fetchImpl).toHaveBeenCalledTimes(mode === "refused" ? 0 : 1);
     expect(onDispatch.mock.calls).toEqual(
-      mode === "refused" ? [] : [["https://public.example:8443"]],
+      mode === "refused" ? [] : [["https://public.example:8443", false]],
     );
   },
 );

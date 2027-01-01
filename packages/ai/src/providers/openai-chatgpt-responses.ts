@@ -476,6 +476,9 @@ export const streamOpenAICodexResponses: StreamFunction<
         }
 
         response = attemptResponse;
+        if (attemptResponse.redirected) {
+          reportModelInput(options, "input", "");
+        }
         if (attemptResponse.ok) {
           if (!attemptResponse.body) {
             throw new Error("No response body");
