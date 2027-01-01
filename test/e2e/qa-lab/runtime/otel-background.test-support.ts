@@ -432,6 +432,50 @@ export async function dispatchCopiedTurn(store: string) {
   return result;
 }
 
+export async function dispatchEarlyOutcome(mode: "database" | "operator" | "skip") {
+  const { dispatchInboundMessageWithBufferedDispatcher } =
+    await import("../../../../src/auto-reply/dispatch.js");
+  const { createAgentDatabaseInspectionRefusal, recordAgentDatabaseAdmissions } =
+    await import("../../../../src/state/agent-database-admission.js");
+  const channel = mode === "skip" ? "qqbot" : "discord";
+  const ctx = bufferedContext(channel, mode === "skip");
+  if (mode === "operator") {
+    const { bindRequesterProfile } =
+      await import("../../../../src/auto-reply/requester-profile.js");
+    bindRequesterProfile(ctx, {
+      id: "synthetic",
+      displayName: null,
+      isCurrent: () => true,
+      operatorAuthority: { state: "denied", refusal: "role-denies" },
+    });
+  }
+  if (mode === "database") {
+    recordAgentDatabaseAdmissions([
+      createAgentDatabaseInspectionRefusal({
+        agentId: "main",
+        paths: [],
+        reason: "private synthetic refusal",
+      }),
+    ]);
+  }
+  try {
+    return await dispatchInboundMessageWithBufferedDispatcher({
+      ctx,
+      cfg: { channels: { qqbot: { groupSenderAllowFrom: [] } } },
+      dispatcherOptions: {
+        deliver: async () => {
+          await deliverTestPayload(channel);
+        },
+      },
+    });
+  } finally {
+    if (mode === "database") {
+      recordAgentDatabaseAdmissions([]);
+    }
+    await waitForDiagnosticEventsDrained();
+  }
+}
+
 export async function rejectPlainDispatchSetup(error: Error) {
   const { dispatchInboundMessageWithDispatcher } =
     await import("../../../../src/auto-reply/dispatch.js");

@@ -5,15 +5,7 @@ import {
   recordAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../channels/turn/agent-run-terminal-outcome.js";
-import {
-  createDiagnosticTraceContextFromActiveScope,
-  runWithDiagnosticTraceContext,
-  runWithParticipantProcessingTrace,
-} from "../infra/diagnostic-trace-context.js";
-import {
-  hasActiveChannelTurnTrace,
-  runWithChannelTurnTrace,
-} from "../infra/diagnostic-trace-propagation.js";
+import { runWithChannelParticipantTrace } from "../infra/diagnostic-trace-propagation.js";
 import { buildAgentSessionKey } from "../routing/resolve-route.js";
 import {
   DEFAULT_ACCOUNT_ID,
@@ -307,15 +299,7 @@ export async function dispatchGroupThread(
       if (cfg.diagnostics?.enabled === false) {
         return runParticipant();
       }
-      if (!hasActiveChannelTurnTrace()) {
-        return runWithDiagnosticTraceContext(
-          createDiagnosticTraceContextFromActiveScope(),
-          runParticipant,
-        );
-      }
-      return runWithParticipantProcessingTrace(() =>
-        runWithChannelTurnTrace(channel, { participant: turn.agentId }, ctx, runParticipant),
-      );
+      return runWithChannelParticipantTrace(channel, turn.agentId, ctx, runParticipant);
     },
   });
   const all = (test: (result: DispatchFromConfigResult) => boolean) =>

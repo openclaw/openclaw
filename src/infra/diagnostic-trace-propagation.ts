@@ -12,6 +12,7 @@ import {
   isValidDiagnosticTraceFlags,
   runWithDiagnosticTraceContext,
   runWithDiagnosticSpanParent,
+  runWithParticipantProcessingTrace,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
 import { withSpanOrigin } from "./diagnostic-trace-origin.js";
@@ -52,6 +53,7 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
     channel: string,
     agentId?: string,
   ) => ((failed: boolean) => void) | undefined;
+  noteChannelTurnOutcome?: (trace: DiagnosticTraceContext, outcome: "skipped" | "error") => void;
   retryChannelTurn?: (
     trace: DiagnosticTraceContext,
     state: "provisional" | "waiting" | "cancelled",
@@ -118,9 +120,38 @@ const preparedTurn = new AsyncContext<{
   resume?: () => void;
 }>(Symbol.for("openclaw.preparedChannelTurnTrace"));
 
-export function hasActiveChannelTurnTrace(): boolean {
+export function noteChannelTurnOutcome(outcome: "skipped" | "error"): void {
   const turn = preparedTurn.getStore();
-  return turn?.resume !== undefined && turn.trace === getActiveDiagnosticTraceContext();
+  if (!turn?.resume || (turn.deliveryTrace ?? turn.trace) !== getActiveDiagnosticTraceContext()) {
+    return;
+  }
+  try {
+    turn.resume();
+    tracePropagationState.activeBridge?.noteChannelTurnOutcome?.(turn.trace, outcome);
+  } catch {}
+}
+
+export function runWithChannelParticipantTrace<T>(
+  channel: string,
+  agentId: string,
+  message: object,
+  run: () => Promise<T>,
+): Promise<T> {
+  const turn = preparedTurn.getStore();
+  const active = getActiveDiagnosticTraceContext();
+  if (!turn || turn.trace !== active) {
+    return runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), run);
+  }
+  if (turn.resume) {
+    return runWithParticipantProcessingTrace(() =>
+      runWithChannelTurnTrace(channel, { participant: agentId }, message, run),
+    );
+  }
+  const { traceId, parentSpanId, parentKind, traceFlags } = active;
+  return runWithDiagnosticTraceContext(
+    createDiagnosticTraceContext({ traceId, parentSpanId, parentKind, traceFlags }),
+    run,
+  );
 }
 
 export function runRetryableChannelAttempt<T>(
@@ -192,9 +223,16 @@ export async function runWithChannelTurnTrace<T>(
     if (origin === "prepared" && active) {
       return preparedTurn.run({ trace: active, message, originalMessage }, run);
     }
-    return origin === "inbound"
-      ? runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), run)
-      : run();
+    if (origin === "inbound") {
+      const trace = createDiagnosticTraceContextFromActiveScope();
+      return runWithDiagnosticTraceContext(trace, () =>
+        preparedTurn.run(
+          { trace: getActiveDiagnosticTraceContext() ?? trace, message: undefined },
+          run,
+        ),
+      );
+    }
+    return run();
   }
   const agentId = typeof origin === "object" ? origin.participant : undefined;
   const trace = agentId

@@ -22,6 +22,7 @@ import {
   getAgentEventLifecycleGeneration,
 } from "../../infra/agent-events.js";
 import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
+import { noteChannelTurnOutcome } from "../../infra/diagnostic-trace-propagation.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import {
   logMessageDispatchCompleted,
@@ -92,10 +93,13 @@ export async function gatherDispatchRequest(
   const ctx = isFinalizedInboundContext(params.ctx)
     ? params.ctx
     : finalizeInboundContext(params.ctx);
+  function recordEarlyOutcome(outcome: "skipped" | "error", reason: string) {
+    noteDispatchProcessedOutcome({ outcome, reason });
+    messageAuditTerminal?.note(outcome, { reason });
+    noteChannelTurnOutcome(outcome);
+  }
   if (!(await admitGroupSender(params.cfg, ctx))) {
-    const reason = "group-sender-not-allowed";
-    noteDispatchProcessedOutcome({ outcome: "skipped", reason });
-    messageAuditTerminal?.note("skipped", { reason });
+    recordEarlyOutcome("skipped", "group-sender-not-allowed");
     return {
       status: "complete" as const,
       result: { queuedFinal: false, counts: params.dispatcher.getQueuedCounts() },
@@ -196,8 +200,7 @@ export async function gatherDispatchRequest(
       });
     const outcome = aborted ? "skipped" : "error";
     const reason = aborted ? "reply_operation_aborted" : refusal.code;
-    noteDispatchProcessedOutcome({ outcome, reason });
-    messageAuditTerminal?.note(outcome, { reason });
+    recordEarlyOutcome(outcome, reason);
     throwIfDispatchInterrupted(params.replyOptions?.abortSignal?.reason);
     return {
       status: "complete" as const,
@@ -232,8 +235,7 @@ export async function gatherDispatchRequest(
       operatorRefusal.text !== undefined &&
       sendPolicy === "allow" &&
       dispatcher.sendFinalReply({ text: operatorRefusal.text, isError: true });
-    noteDispatchProcessedOutcome({ outcome: "error", reason: "operator-refused" });
-    messageAuditTerminal?.note("error", { reason: "operator-refused" });
+    recordEarlyOutcome("error", "operator-refused");
     return {
       status: "complete" as const,
       result: { queuedFinal, counts: dispatcher.getQueuedCounts() },

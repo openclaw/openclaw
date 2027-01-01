@@ -671,6 +671,18 @@ export function createDiagnosticsTraceRuntime(
     spanWithDuration,
     channelTurnBridge: {
       startChannelTurn,
+      noteChannelTurnOutcome(scope, outcome) {
+        const span = scope.spanId && activeTrustedSpans.get(scope.spanId);
+        if (span && channelTurnSpans.has(span) && !channelTurnSpans.get(span)) {
+          channelTurnSpans.set(span, () => {
+            if (outcome === "error") {
+              markChannelTurnFailed(span);
+            } else {
+              setSpanAttrs(span, { "openclaw.outcome": outcome });
+            }
+          });
+        }
+      },
       resolveDeliveryParent(scope) {
         if (exportedContext(scope, undefined, undefined, true)) {
           return "retained";

@@ -54,6 +54,7 @@ import {
   deliverTestPayload,
   dispatchWithoutDiagnostics,
   dispatchCopiedTurn,
+  dispatchEarlyOutcome,
   rejectPlainDispatchSetup,
   sendOtelCronAnnouncement,
   sendReplyWithDiagnosticsOff,
@@ -1194,25 +1195,86 @@ test.each(["generated", "explicit", "child", "error-only"] as const)(
   },
 );
 
-test("keeps event-only group deliveries on exported processing spans", async () => {
-  await startOtelService({
-    traces: true,
-    configure(fixture) {
-      delete fixture.internalDiagnostics!.registerTracePropagationBridge;
-    },
+test.each(["root", "run", "remote", "direct-remote"] as const)(
+  "keeps event-only group deliveries on exported processing spans: %s",
+  async (origin) => {
+    await startOtelService({
+      traces: true,
+      configure(fixture) {
+        delete fixture.internalDiagnostics!.registerTracePropagationBridge;
+      },
+    });
+    const run = { ...runBase, trace: createDiagnosticTraceContext() };
+    if (origin === "run") {
+      emit({ type: "run.started", ...run });
+      await waitForDiagnosticEventsDrained();
+    }
+    const remote = origin.endsWith("remote")
+      ? parseDiagnosticTraceparent(`00-${TRACE_ID}-${SPAN_ID}-01`)
+      : undefined;
+    await runWithDiagnosticTraceContext(origin === "run" ? run.trace : remote, () =>
+      sendOtelChannelReply("discord", origin === "direct-remote" ? "direct-group" : "group"),
+    );
+    if (origin === "run") {
+      emit({ type: "run.completed", ...run, ...completed });
+      await waitForDiagnosticEventsDrained();
+    }
+    const spans = sdk.exporter.getFinishedSpans();
+    const upstream = remote ?? spans.find((s) => s.name === "openclaw.run")?.spanContext();
+    if (origin !== "root") {
+      expect(upstream).toBeDefined();
+    }
+    const messages = spans.filter((s) => s.name === "openclaw.message.processed");
+    const deliveries = spans.filter((s) => s.name === "openclaw.message.delivery");
+    expect(deliveries).toHaveLength(2);
+    expect(messages).toHaveLength(2);
+    for (const [index, agent] of ["alice", "bob"].entries()) {
+      const sender = messages.find((s) => s.attributes["openclaw.agent"] === agent);
+      expect(sender, agent).toBeDefined();
+      if (upstream) {
+        expect(sender?.spanContext().traceId, agent).toBe(upstream.traceId);
+      }
+      expect(sender?.parentSpanContext?.spanId, agent).toBe(upstream?.spanId);
+      expect(deliveries[index]?.parentSpanContext?.spanId, agent).toBe(
+        sender?.spanContext().spanId,
+      );
+      expect(deliveries[index]?.spanContext().traceId, agent).toBe(sender?.spanContext().traceId);
+    }
+  },
+);
+
+test("keeps early refusal and sender skip outcomes separate from delivery", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "otel-admission-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  vi.stubEnv("OPENCLAW_STATE_DIR", dir);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
   });
-  await sendOtelChannelReply("discord", "group");
+  await startOtelService({ traces: true });
+  for (const refusal of ["database", "operator"] as const) {
+    await expect(dispatchEarlyOutcome(refusal)).resolves.toMatchObject({
+      queuedFinal: true,
+      counts: { final: 1 },
+    });
+  }
+  await expect(dispatchEarlyOutcome("skip")).resolves.toMatchObject({
+    queuedFinal: false,
+    counts: { final: 0 },
+  });
   const spans = sdk.exporter.getFinishedSpans();
-  const messages = spans.filter((s) => s.name === "openclaw.message.processed");
+  const turns = spans.filter((s) => s.name === "openclaw.message.processed");
   const deliveries = spans.filter((s) => s.name === "openclaw.message.delivery");
   expect(deliveries).toHaveLength(2);
-  expect(messages).toHaveLength(2);
-  for (const [index, agent] of ["alice", "bob"].entries()) {
-    const sender = messages.find((s) => s.attributes["openclaw.agent"] === agent);
-    expect(sender, agent).toBeDefined();
-    expect(deliveries[index]?.parentSpanContext?.spanId, agent).toBe(sender?.spanContext().spanId);
-    expect(deliveries[index]?.spanContext().traceId, agent).toBe(sender?.spanContext().traceId);
+  for (const [index, delivery] of deliveries.entries()) {
+    expect(delivery.parentSpanContext?.spanId).toBe(turns[index]?.spanContext().spanId);
+    expect(delivery.status.code).toBe(SpanStatusCode.OK);
   }
+  expect(JSON.stringify(turns.map((s) => s.attributes))).not.toContain("private synthetic refusal");
+  expect(turns.map((s) => [s.attributes["openclaw.outcome"], s.status])).toEqual([
+    ["error", { code: SpanStatusCode.ERROR }],
+    ["error", { code: SpanStatusCode.ERROR }],
+    ["skipped", { code: SpanStatusCode.UNSET }],
+  ]);
 });
 
 test("records the shared group adoption rejection on the owning turn", async () => {
