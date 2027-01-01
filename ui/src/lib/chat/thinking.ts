@@ -122,6 +122,10 @@ function resolveThinkingProfile(
     return undefined;
   }
   const choices = recovered ?? supplier;
+  const confirmedLevels =
+    recovered === supplier
+      ? undefined
+      : recovered?.thinkingLevels?.filter((level) => !level.fallback);
   const configured =
     !hasChoices(first) &&
     recovered?.thinkingLevels?.some(
@@ -132,6 +136,7 @@ function resolveThinkingProfile(
   return {
     agentRuntime: profile.agentRuntime,
     thinkingLevels:
+      confirmedLevels ??
       choices?.thinkingLevels ??
       choices?.thinkingOptions?.map((label) => ({
         id: normalizeThinkingOptionValue(label),

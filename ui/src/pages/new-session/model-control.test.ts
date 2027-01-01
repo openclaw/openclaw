@@ -1367,6 +1367,14 @@ it("keeps a saved Extra high that the recovered catalog offers", async () => {
 it.each([
   { name: "a level the recovered catalog omits", saved: "off", offered: recoveredSol },
   {
+    name: "a level the recovered catalog only holds as a placeholder",
+    saved: "off",
+    offered: {
+      ...recoveredSol,
+      thinkingLevels: [...placeholderLevels(["off"]).slice(0, 1), ...recoveredSol.thinkingLevels],
+    },
+  },
+  {
     name: "any level when the catalog has none",
     saved: "high",
     offered: { ...recoveredSol, thinkingLevels: [] },

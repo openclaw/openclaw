@@ -284,14 +284,17 @@ const recoveredIds = (session: SelectParams["session"], catalog: ModelCatalogEnt
 it.each([
   { ids: ["low", "medium", "high"], fallback: [] as string[] },
   { ids: ["off", "low", "high"], fallback: ["off"] },
-])("recovers confirmed catalog levels for New Session %j", ({ ids, fallback }) => {
+])("recovers only confirmed catalog levels for New Session %j", ({ ids, fallback }) => {
   const entry = model({
     agentRuntime: { id: "harness", source: "implicit" },
     thinkingLevels: ladder(ids).map((level) =>
       fallback.includes(level.id) ? Object.assign(level, { fallback: true }) : level,
     ),
   });
-  expect(recoveredIds(autoSession(entry, placeholder(["high"])), [entry])).toEqual(ids);
+  expect(recoveredIds(autoSession(entry, placeholder(["high"])), [entry])).toEqual(
+    ids.filter((id) => !fallback.includes(id)),
+  );
+  expect(recoveredIds(sessionFor(entry), [entry])).toEqual(ids);
 });
 
 it.each([{ ids: [] as string[] }, { ids: ["ultra"] }])(
