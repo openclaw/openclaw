@@ -20,9 +20,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each([false, true])(
-  "observes fresh traffic without skipping late duplicates: %s",
-  async (duplicate) => {
+it.each([
+  { duplicate: false, sendDelayMs: 0 },
+  { duplicate: true, sendDelayMs: 0 },
+  { duplicate: false, sendDelayMs: 9_000 },
+])(
+  "observes fresh traffic with send delay $sendDelayMs and late duplicate $duplicate",
+  async ({ duplicate, sendDelayMs }) => {
     vi.useFakeTimers({ now: 0 });
     vi.stubEnv("OPENCLAW_QA_MATRIX_NO_REPLY_WINDOW_MS", "8000");
     const roomId = "!room:matrix-qa.test";
@@ -77,6 +81,11 @@ it.each([false, true])(
           body: marker,
           id: restarted ? "$fresh-reply" : "$first-reply",
         });
+        if (restarted && sendDelayMs) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, sendDelayMs);
+          });
+        }
         return Response.json({ event_id: restarted ? "$fresh-driver" : "$first-driver" });
       }
       expect(url.pathname).toBe("/_matrix/client/v3/sync");
@@ -113,7 +122,11 @@ it.each([false, true])(
     await vi.advanceTimersByTimeAsync(85_000);
     expect(context.observedEvents.map((event) => event.eventId)).toContain("$fresh-reply");
     expect(completed).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(1_999);
+    if (!duplicate) {
+      expect(completed).not.toHaveBeenCalled();
+    }
+    await vi.advanceTimersByTimeAsync(3_001);
     if (duplicate) {
       expect(completed).toHaveBeenCalledWith(
         expect.objectContaining({

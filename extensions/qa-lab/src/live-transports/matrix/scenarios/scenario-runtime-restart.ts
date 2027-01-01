@@ -164,15 +164,29 @@ export async function runStaleSyncReplayDedupeScenario(context: MatrixQaScenario
         );
       }
     });
-  const [postRestart] = await Promise.all([
-    runAssertedDriverTopLevelScenario({
-      context,
-      label: "fresh post-stale-sync-restart reply",
+  const freshToken = buildMatrixQaToken("MATRIX_QA_STALE_SYNC_DEDUPE_FRESH");
+  const [freshMatch, freshDriverEventId] = await Promise.all([
+    client.waitForRoomEvent({
+      observedEvents: context.observedEvents,
+      predicate: (event) =>
+        isMatrixQaExactMarkerReply(event, {
+          roomId,
+          sutUserId: context.sutUserId,
+          token: freshToken,
+        }) && event.relatesTo === undefined,
       roomId,
-      tokenPrefix: "MATRIX_QA_STALE_SYNC_DEDUPE_FRESH",
+      since: firstMatchedSince ?? startSince,
+      timeoutMs: context.timeoutMs,
+    }),
+    client.sendTextMessage({
+      body: buildMentionPrompt(context.sutUserId, freshToken),
+      mentionUserIds: [context.sutUserId],
+      roomId,
     }),
     noDuplicate,
   ]);
+  const freshReply = buildMatrixReplyArtifact(freshMatch.event, freshToken);
+  assertTopLevelReplyArtifact("fresh post-stale-sync-restart reply", freshReply);
 
   return {
     details: [
@@ -182,8 +196,8 @@ export async function runStaleSyncReplayDedupeScenario(context: MatrixQaScenario
       `first driver event: ${replayDriverEventId}`,
       ...buildMatrixReplyDetails("first reply", firstReply),
       `duplicate replay window: ${noReplyWindowMs}ms`,
-      `fresh post-restart driver event: ${postRestart.driverEventId}`,
-      ...buildMatrixReplyDetails("fresh reply", postRestart.reply),
+      `fresh post-restart driver event: ${freshDriverEventId}`,
+      ...buildMatrixReplyDetails("fresh reply", freshReply),
     ].join("\n"),
   } satisfies MatrixQaScenarioExecution;
 }
