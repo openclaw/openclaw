@@ -1,14 +1,17 @@
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { createPluginStateSyncKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import { resetInboundDedupe } from "openclaw/plugin-sdk/reply-runtime";
+import {
+  createChannelIngressQueueForTests,
+  createPluginStateSyncKeyedStoreForTests,
+} from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { dispatchInboundMessage, resetInboundDedupe } from "openclaw/plugin-sdk/reply-runtime";
 import {
   getSessionBindingService,
   testing as sessionBindingTesting,
 } from "openclaw/plugin-sdk/session-binding-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTelegramBotCore } from "./bot-core.js";
 import {
   apiCalls,
@@ -20,10 +23,12 @@ import {
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { TelegramPollingSession } from "./polling-session.js";
+import { getTelegramRuntime, setTelegramRuntime } from "./runtime.js";
 import {
   resetTelegramMessageCacheForTest,
   resetTelegramSentMessageCacheForTest,
 } from "./runtime.test-support.js";
+import type { TelegramIngressWorkerMessage } from "./telegram-ingress-worker.js";
 import {
   TELEGRAM_THREAD_BINDINGS_MAX_ENTRIES,
   TELEGRAM_THREAD_BINDINGS_NAMESPACE,
@@ -278,3 +283,145 @@ it.each(["getMe", "deleteWebhook"])(
     expect(getTelegramThreadBindingManager(accountId)?.getIdleTimeoutMs()).toBe(86_400_000);
   },
 );
+
+it("keeps replacement polling session bindings and DM replies working when predecessor shutdown finishes late", async () => {
+  const runtime = getTelegramRuntime();
+  setTelegramRuntime({
+    ...runtime,
+    state: {
+      ...runtime.state,
+      openChannelIngressQueue: (options) =>
+        createChannelIngressQueueForTests({ ...options, channelId: "telegram" }),
+    },
+  });
+
+  const createPollingWorker = (holdStop?: {
+    entered: ReturnType<typeof createDeferred<void>>;
+    release: ReturnType<typeof createDeferred<void>>;
+  }) => {
+    const taskDone = createDeferred<void>();
+    const acks = new Map<string, ReturnType<typeof createDeferred<void>>>();
+    let stopped = false;
+    const worker = {
+      onMessage: undefined as ((message: TelegramIngressWorkerMessage) => void) | undefined,
+      ackSpooledUpdate(requestId: string) {
+        acks.get(requestId)?.resolve();
+      },
+      async stop() {
+        if (stopped) {
+          return;
+        }
+        stopped = true;
+        if (holdStop) {
+          holdStop.entered.resolve();
+          await holdStop.release.promise;
+        }
+        taskDone.resolve();
+      },
+      task: () => taskDone.promise,
+      async deliverUpdate(updateId: number, messageId: number, text: string) {
+        const requestId = `req-${updateId}`;
+        const acked = createDeferred<void>();
+        acks.set(requestId, acked);
+        worker.onMessage?.({
+          type: "updates",
+          requestId,
+          updates: [
+            {
+              update_id: updateId,
+              message: { message_id: messageId, date: 1736380800, chat, from, text },
+            },
+          ],
+          queued: 1,
+        });
+        await acked.promise;
+        worker.onMessage?.({ type: "spooled", updateId, queued: 0 });
+      },
+    };
+    return worker;
+  };
+
+  const holdStop = { entered: createDeferred<void>(), release: createDeferred<void>() };
+  const worker1Started = createDeferred<ReturnType<typeof createPollingWorker>>();
+  const worker2Started = createDeferred<ReturnType<typeof createPollingWorker>>();
+  const abort1 = new AbortController();
+  const abort2 = new AbortController();
+
+  const createSession = (
+    cfg: OpenClawConfig,
+    abortSignal: AbortSignal,
+    workerPromise: ReturnType<typeof createDeferred<ReturnType<typeof createPollingWorker>>>,
+    stopGate?: typeof holdStop,
+  ) =>
+    new TelegramPollingSession({
+      buildContext: buildChannelInboundEventContext,
+      dispatchReplyFromConfig: (params) =>
+        dispatchInboundMessage({ ...params, replyResolver: harness.replySpy }),
+      token,
+      config: cfg,
+      accountId,
+      botInfo: telegramBotInfoForTest,
+      runtime: undefined,
+      proxyFetch: undefined,
+      abortSignal,
+      telegramTransport: { fetch, sourceFetch: fetch, close: async () => {} },
+      getCommittedUpdateId: () => null,
+      persistUpdateId: async () => {},
+      log: () => {},
+      ingress: {
+        drainIntervalMs: 100,
+        createWorker: () => {
+          const worker = createPollingWorker(stopGate);
+          queueMicrotask(() => workerPromise.resolve(worker));
+          return worker;
+        },
+      },
+    });
+
+  const cfg1 = await prepareConfig("enabled", 1);
+  const run1 = createSession(cfg1, abort1.signal, worker1Started, holdStop).runUntilAbort();
+  let run2: Promise<void> | undefined;
+  try {
+    const worker1 = await worker1Started.promise;
+    expect(getTelegramThreadBindingManager(accountId)?.getIdleTimeoutMs()).toBe(3_600_000);
+    await worker1.deliverUpdate(2001, 201, "before overlapping restart");
+    await vi.waitFor(() => {
+      const sent = apiCalls.mock.calls.filter(([method]) => method === "sendMessage");
+      expect(sent).toHaveLength(1);
+    });
+
+    abort1.abort();
+    await holdStop.entered.promise;
+
+    const cfg2 = await prepareConfig("enabled", 24);
+    run2 = createSession(cfg2, abort2.signal, worker2Started).runUntilAbort();
+    const worker2 = await worker2Started.promise;
+    expect(getTelegramThreadBindingManager(accountId)?.getIdleTimeoutMs()).toBe(86_400_000);
+
+    holdStop.release.resolve();
+    await run1;
+
+    expect(service.getCapabilities(conversation).bindSupported).toBe(true);
+    await expect(service.resolveByConversationAsync(conversation)).resolves.toBeNull();
+    await worker2.deliverUpdate(2002, 202, "after overlapping restart");
+    await vi.waitFor(() => {
+      const sent = apiCalls.mock.calls.filter(([method]) => method === "sendMessage");
+      expect(sent).toEqual([
+        ["sendMessage", expect.objectContaining({ text: "ordinary reply" })],
+        ["sendMessage", expect.objectContaining({ text: "ordinary reply" })],
+      ]);
+    });
+
+    abort2.abort();
+    await run2;
+    run2 = undefined;
+    expect(getTelegramThreadBindingManager(accountId)).toBeNull();
+    await expectUnavailableOwner();
+  } finally {
+    holdStop.release.resolve();
+    abort1.abort();
+    abort2.abort();
+    await Promise.allSettled([run1, ...(run2 ? [run2] : [])]);
+    setTelegramRuntime(runtime);
+  }
+});
