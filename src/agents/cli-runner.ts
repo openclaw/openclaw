@@ -24,11 +24,7 @@ import {
   readRunOperatorAuthority,
 } from "./admitted-run-context.js";
 import type { CliOutput } from "./cli-output-contracts.js";
-import {
-  isClaudeForegroundAgentToolName,
-  isClaudeStreamJsonDialect,
-} from "./cli-output-records.js";
-import { cliNativeReplyKey } from "./cli-runner/assistant-identity.js";
+import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
@@ -104,7 +100,7 @@ import {
 import { assertParticipationRuntime } from "./participation-ceiling.js";
 import { isRequiredReplyExpectation, resolveReplyExpectation } from "./reply-completion.js";
 import { resolveRunCensusTrigger } from "./run-census-trigger.js";
-import { isAgentRunDirectAbortReason, readAgentRunAbortCause } from "./run-termination.js";
+import { isAgentRunDirectAbortReason } from "./run-termination.js";
 import { resolveEffectiveSessionReadOnly } from "./session-permission-exec-mode.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -540,56 +536,6 @@ async function runPreparedCliAgentOwned(
       params.assertCurrent?.();
     } catch (error) {
       await persistStoppedFirstCliSession(error, output, cliSessionIdToUse);
-      const { backend } = context.preparedBackend;
-      const providerId = context.backendResolved.id;
-      if (
-        !turnSideEffectsDisabled &&
-        readAgentRunAbortCause(params.abortSignal?.reason ?? error) === "restart" &&
-        isClaudeStreamJsonDialect({ backend, providerId })
-      ) {
-        const reply = prepareCliRunTerminalReply(context, output);
-        const { delivered } = reply.sourceReplyMirror;
-        const preserveNativeWrites =
-          params.privateCompletion ||
-          isHostGeneratedInputProvenance(params.inputProvenance) ||
-          hookRunner?.hasHooks("before_message_write");
-        const join = output.coveredNativeReplies && !preserveNativeWrites;
-        const rows = resolveCliAssistantRows({
-          preserveNativeWrites,
-          output: join ? { ...output, terminalInterruption: undefined } : output,
-          finalMessageText: reply.nativeFinalText,
-          cliSessionId: output.sessionId ?? cliSessionIdToUse,
-          nativeReplies: nativeReplies.replies.values(),
-          savedReplies: nativeReplies.turn.savedByReplyKey,
-          sourceReplyWasDelivered: delivered,
-        });
-        const { textParts, pendingNativeText: tail, resumeCheckpointId: id } = output;
-        const native = id && nativeReplies.replies.get(id);
-        const saved = native && nativeReplies.turn.savedByReplyKey.get(cliNativeReplyKey(native));
-        if (textParts && saved && !delivered && output.text.startsWith(saved.text)) {
-          const offset = saved.text.length;
-          const interim = tail ? textParts.slice(0, -1).join("\n") : output.text;
-          const text = interim.slice(offset).trim();
-          if (tail && text) {
-            rows.nativeReplies.unshift({ text, offset, line: 0, timestamp: native.timestamp });
-          } else if (!tail) {
-            rows.text = text;
-            rows.nativeIdentity = undefined;
-          }
-        } else if (output.terminalInterruption && !textParts && output.preToolText) {
-          rows.nativeReplies.push(...output.preToolText);
-          rows.nativeReplies.sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
-        }
-        await persistCliAssistantTranscript({
-          runParams: params,
-          turn: nativeReplies.turn,
-          ...rows,
-          text: rows.text.trim(),
-          modelId: context.modelId,
-          stopReason: "aborted",
-          tainted: turnTaint.observed,
-        });
-      }
       throw error;
     }
     diagnosticLifecycle?.setPhase("resolve");

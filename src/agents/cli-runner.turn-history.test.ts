@@ -13,7 +13,6 @@ import {
 } from "./cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
-import { createAgentRunRestartAbortError } from "./run-termination.js";
 
 const { execute } = vi.hoisted(() => ({ execute: vi.fn() }));
 // mock-isolation: play Claude's stream without spawning it.
@@ -29,13 +28,13 @@ const harness = createTurnHistoryHarness<
     stream: (text: string) => void;
     yieldTurn: () => void;
   },
-  { abortSignal?: AbortSignal; restartAfterResult?: AbortController; runId?: string },
+  { abortSignal?: AbortSignal },
   { terminal: { kind: string }; assistantTexts: string[] }
 >(async (run, play, options) => {
   const context = buildPreparedCliRunContext({
     sessionTarget: run.scope,
     workspaceDir: run.workspaceDir,
-    runId: options?.runId ?? run.runId,
+    runId: run.runId,
   });
   Object.assign(context.params, {
     config: {},
@@ -44,7 +43,6 @@ const harness = createTurnHistoryHarness<
     suppressNextUserMessagePersistence: true,
     userTurnTranscriptRecorder: run.promptRecorder,
     abortSignal: options?.abortSignal,
-    assertCurrent: () => options?.restartAfterResult?.signal.throwIfAborted(),
   });
   execute.mockImplementationOnce(
     async (_context: unknown, _session: unknown, callbacks: CliNativeReplyCallbacks) => {
@@ -139,7 +137,6 @@ const harness = createTurnHistoryHarness<
         );
       }
       parser.finish();
-      options?.restartAfterResult?.abort(createAgentRunRestartAbortError());
       return {
         ...parser.getOutput(),
         ...(aborted ? { terminalInterruption: { reason: "aborted" } } : {}),
@@ -158,31 +155,6 @@ const harness = createTurnHistoryHarness<
 });
 
 registerTurnHistoryContract(harness, { toolRows: false });
-
-it.each(["result", "sent", "failed"])("restart at settlement: %s", async (mode) => {
-  const restartAfterResult = new AbortController();
-  const opts = { restartAfterResult, abortSignal: restartAfterResult.signal };
-  const run = harness.run(async ({ stream, complete, say, send }) => {
-    if (mode === "result") {
-      stream("First.");
-      complete();
-    } else {
-      await say("Progress.");
-      send("Progress.", mode === "sent");
-    }
-    stream(mode === "result" ? "Done." : "Tail");
-  }, opts);
-  await expect(run).rejects.toMatchObject({ name: "AbortError" });
-  const answer = mode === "result" ? "First.\nDone." : "Tail";
-  const prior = mode === "failed" ? ["assistant:Progress."] : [];
-  const expected = ["user:PROMPT", ...prior, `assistant:${answer}`];
-  expect(await harness.rows()).toEqual(expected);
-  expect((await harness.messages()).at(-1)).toMatchObject({ stopReason: "aborted" });
-  if (mode === "result") {
-    await harness.run(async ({ stream }) => stream("Resumed."), { runId: "recovered-run" });
-    expect(await harness.rows()).toEqual([...expected, "assistant:Resumed."]);
-  }
-});
 
 it("saves each text once when the turn ends by yielding", async () => {
   await harness.run(async ({ say, tool, yieldTurn }) => {

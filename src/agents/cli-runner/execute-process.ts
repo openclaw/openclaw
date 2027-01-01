@@ -46,7 +46,6 @@ import type { FailoverError } from "../failover-error.js";
 import { classifyFailoverReason } from "../failover/classify.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
-import { readAgentRunAbortCause } from "../run-termination.js";
 import { cliInterimAssistantItemId, cliNativeReplyKey } from "./assistant-identity.js";
 import { createCliContextPublisher } from "./context-usage.js";
 import type { CliEventHandlers } from "./execute-events.js";
@@ -444,10 +443,9 @@ export async function executeCliProcess(params: {
   if (!onLaunch && !params.liveSessionStart) {
     signalSpawn();
   }
-  const isRestart = () => readAgentRunAbortCause(runParams.abortSignal?.reason) === "restart";
   const interruptedOutput = () => {
-    streamingParser?.finish(isRestart());
-    const output = streamingParser?.getOutput(isRestart());
+    streamingParser?.finish();
+    const output = streamingParser?.getOutput();
     if (output?.partialOutputRejected && output.errorText) {
       throw refuseStream(output.errorText, output, {
         code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
@@ -748,16 +746,11 @@ export async function executeCliProcess(params: {
     result.reason === "manual-cancel" &&
     !terminalInterruption
   ) {
-    const dialect = { backend: params.backend, providerId: context.backendResolved.id };
-    const partial = interruptedOutput();
-    const restart = isRestart() && isClaudeStreamJsonDialect(dialect);
-    if (!restart || !partial?.text.trim() || partial.errorText || partial.terminalFailure) {
-      throw createCliAbortError(runParams.abortSignal);
-    }
-    terminalInterruption = { reason: "aborted" };
+    interruptedOutput();
+    throw createCliAbortError(runParams.abortSignal);
   }
   params.options?.onPhase?.("resolve");
-  streamingParser?.finish(isRestart());
+  streamingParser?.finish();
   const streamingParserErrorText = streamingParser?.getErrorText();
   if (streamingParserErrorText) {
     throw refuseStream(streamingParserErrorText, streamingParser?.getOutput());
@@ -805,7 +798,7 @@ export async function executeCliProcess(params: {
     }
   }
 
-  const streamedJsonlOutput = streamingParser?.getOutput(isRestart());
+  const streamedJsonlOutput = streamingParser?.getOutput();
   const parseOutput = () =>
     parseCliOutput({
       raw: readStdout(),

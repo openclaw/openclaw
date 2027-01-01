@@ -13,7 +13,6 @@ import type {
 } from "./cli-output-contracts.js";
 import type { CliEventProjectionState, ThinkingTracker } from "./cli-output-events.js";
 import {
-  claudeVisibleText,
   createLeadingTaggedReasoningRouter,
   createToolUseTracker,
   dispatchClaudeCliStreamingToolEvent,
@@ -73,9 +72,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
   let pendingNativeText: string | undefined;
-  let unrecordedFrom: number | undefined;
-  const gaps: CliPreToolText[] = [];
-  const visibleText = () => assistantText + pendingClaudeText;
   const nativeReplies = createClaudeNativeReplies(
     params,
     () => assistantText.length + pendingClaudeText.length,
@@ -142,7 +138,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       sawToolUseSinceText = false;
       appendAssistantText(text);
     } else {
-      unrecordedFrom &&= Math.min(unrecordedFrom, assistantText.length);
       nativeReplies.flushCommentary(assistantText.length);
       if (text) {
         params.onCommentaryText?.(text);
@@ -201,13 +196,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     finishTaggedReasoningMessage();
     taggedReasoningRouter = createLeadingTaggedReasoningRouter();
     currentTaggedReasoningText = "";
-    const start = pendingMessageSeparator ? assistantText.length : currentMessageStart;
-    const offset = Math.max(start, unrecordedFrom ?? 0);
-    if (trackMissingText && !sawToolUseSinceText && offset < assistantText.length) {
-      const text = assistantText.slice(offset);
-      const tainted = params.turnTaint?.observed;
-      gaps.push({ text, offset, line: rawLines, timestamp: Date.now(), tainted });
-    }
     pendingMessageSeparator = true;
     finalItemText = undefined;
     previousMessageHadToolUse = currentMessageHadToolUse;
@@ -441,7 +429,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       params.onAssistantDelta({ text: assistantText, delta: "", replace: true, sessionId, usage });
       resumeCheckpointId = undefined;
       pendingNativeText = "";
-      unrecordedFrom = visibleText().length;
     }
     if (stopHook) {
       resetReplySegment();
@@ -457,7 +444,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     });
     if (result) {
       pendingNativeText &&= "";
-      unrecordedFrom = unrecordedFrom === undefined ? undefined : visibleText().length;
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
       if (result.errorText && !stoppedTurn) {
         output = result;
@@ -631,14 +617,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
     }
 
-    if (nativeSource) {
-      const visible = visibleText();
-      const text = claudeVisibleText(nativeSource);
-      const base = Math.max(currentMessageStart, flushedMessageStart);
-      const at = Math.max(unrecordedFrom ?? 0, base);
-      const pos = [at, base].find((i) => visible.startsWith(text, i));
-      unrecordedFrom = pos === undefined ? visible.length : Math.max(at, pos + text.length);
-    }
     if (trackMissingText && nativeSource && currentClaudeMessageText) {
       const previousEnd = coveredThrough;
       if (nativeSource === currentClaudeMessageText) {
@@ -821,7 +799,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
     },
     pushRecord: claudeStreamJson ? handleJsonlLine : undefined,
-    finish(restart = false) {
+    finish() {
       try {
         if (parseErrorText) {
           return;
@@ -831,9 +809,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         if (tail) {
           handleJsonlLine(tail);
         }
-        if (!restart || !claudeStreamJson) {
-          finishTaggedReasoningMessage();
-        }
+        finishTaggedReasoningMessage();
         flushPendingClaudeText("assistant");
       } finally {
         toolTracker.inputProgressById.clear();
@@ -847,59 +823,24 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     hasTerminalResult() {
       return terminalResultCount > 0;
     },
-    getOutput: (restart = false) => {
-      let start = output ? segmentStart : (nativeReplies.rejectedAt ?? 0);
-      const state = {
+    getOutput: () =>
+      resolveCliStreamOutput({
         params,
         output,
-        restart: restart && claudeStreamJson,
         parseErrorText,
         diagnosticUsage: usageObserver.diagnosticUsage(),
+        pendingNativeText,
         texts,
+        assistantText: assistantText.slice(nativeReplies.rejectedAt),
         afterRejection: nativeReplies.rejectedAt !== undefined,
         sessionId,
         usage,
-        resumeCheckpointId: restart && sawToolUseSinceText ? undefined : resumeCheckpointId,
+        resumeCheckpointId,
         rawLines,
         sawCustomJsonlEvent,
         sawGeminiStructuredOutput,
         claudeStreamJson,
         finalStreamedMessageText,
-      };
-      const notes: CliPreToolText[] = [];
-      for (const part of restart ? gaps.concat(preToolText ?? []) : []) {
-        if (part.offset < segmentStart || part.offset + part.text.length > currentMessageStart) {
-          continue;
-        }
-        const segment = { ...state, output: null, assistantText: part.text };
-        const text = resolveCliStreamOutput(segment)?.text ?? "";
-        if (text !== part.text.trim()) {
-          start = currentMessageStart;
-        }
-        notes.push({ ...part, text });
-      }
-      notes.sort((a, b) => a.offset - b.offset);
-      const prior = output && start > segmentStart ? notes.map((p) => p.text) : [];
-      const from = Math.max(start, unrecordedFrom ?? 0);
-      const tail = restart && unrecordedFrom !== undefined ? visibleText().slice(from) : undefined;
-      const resolved = resolveCliStreamOutput({
-        ...state,
-        assistantText: [...prior, assistantText.slice(start)].filter(Boolean).join("\n\n"),
-        pendingNativeText: restart ? tail : claudeVisibleText(pendingNativeText ?? ""),
-      });
-      if (restart && resolved && !output) {
-        const before = notes.filter((p) => p.text && p.offset + p.text.length < from);
-        const text = resolved.partialOutputRejected && before.pop()?.text;
-        if (text) {
-          return { text, sessionId, usage, pendingNativeText: text, preToolText: before };
-        }
-        resolved.preToolText = before;
-        if (!resolved.pendingNativeText) {
-          const body = finalStreamedMessageText();
-          resolved.coveredNativeReplies ??= nativeReplies.coveredByResult(body, resumeCheckpointId);
-        }
-      }
-      return resolved;
-    },
+      }),
   };
 }
