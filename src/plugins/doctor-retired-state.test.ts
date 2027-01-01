@@ -102,6 +102,37 @@ describe("retired plugin state admission", () => {
     }
   });
 
+  it("leaves files behind a linked folder outside the state folder and moves the rest", async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "retired-plugin-outside-"));
+    try {
+      const linked = path.join(stateDir, "records");
+      const external = path.join(linked, "state-1.json");
+      const local = path.join(stateDir, "state.json");
+      await fs.symlink(outside, linked, "junction");
+      await fs.writeFile(external, "external");
+      await fs.writeFile(local, "local");
+      const kept = path.join(stateDir, "retired-before-july-2026");
+      const detected = await migration.detectLegacyState(input());
+      expect(detected?.preview).toEqual([
+        expect.stringMatching(/: move .*state\.json\.$/u),
+        expect.stringMatching(/: leave .*state-1\.json\.$/u),
+      ]);
+      await expect(migration.collectBackupResources?.(input())).resolves.toEqual([
+        { path: local, kind: "file" },
+        { path: external, kind: "file" },
+        { path: kept, kind: "directory" },
+      ]);
+      await expect(migration.migrateLegacyState(input())).resolves.toMatchObject({
+        changes: [expect.stringContaining(path.join(kept, "state.json"))],
+        warnings: [expect.stringContaining(external)],
+        warningDisposition: "recoverable",
+      });
+      await expect(fs.readdir(outside)).resolves.toEqual(["state-1.json"]);
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
   it.each(["directory", "symlink"])("leaves a %s in place without traversing it", async (kind) => {
     const source = path.join(stateDir, "state.json");
     if (kind === "directory") {

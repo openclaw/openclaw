@@ -51,6 +51,23 @@ export function defineRetiredPluginStateMigration(params: {
     }
     return [...new Set(sources)].toSorted();
   };
+  const select = async (input: StateLocation) => {
+    const candidates = await params.findSources(input);
+    const directories = new Set(
+      candidates.flatMap((source) => (typeof source === "string" ? [] : [source.directory])),
+    );
+    const movable: string[] = [];
+    const left: string[] = [];
+    for (const source of await inspect(input, candidates)) {
+      const canMove =
+        !directories.has(source) &&
+        (await fs.lstat(source)).isFile() &&
+        isPathInside(await fs.realpath(input.stateDir), await fs.realpath(path.dirname(source)));
+      (canMove ? movable : left).push(source);
+    }
+    return { movable, left };
+  };
+  const keptDirectoryFor = (source: string) => path.join(path.dirname(source), KEPT_DIRECTORY_NAME);
   const recovery =
     params.recoveryInstructions ?? "Run openclaw doctor --fix there, then update again.";
   const describe = (sources: readonly string[]) =>
@@ -58,36 +75,38 @@ export function defineRetiredPluginStateMigration(params: {
   return {
     id: params.id,
     label: params.label,
-    collectBackupResources: async (input) =>
-      (await inspect(input)).map((source) => ({ path: source, kind: "file" as const })),
+    async collectBackupResources(input) {
+      const { movable, left } = await select(input);
+      return [
+        ...[...movable, ...left].map((source) => ({ path: source, kind: "file" as const })),
+        ...[...new Set(movable.map(keptDirectoryFor))].map((directory) => ({
+          path: directory,
+          kind: "directory" as const,
+        })),
+      ];
+    },
     async detectLegacyState(input) {
-      const sources = await inspect(input);
-      return sources.length
-        ? {
-            preview: [
-              `${params.label}: move files from before July 2026 that OpenClaw no longer uses to a ${KEPT_DIRECTORY_NAME} folder beside them: ${sources.join(", ")}.`,
-            ],
-          }
-        : null;
+      const { movable, left } = await select(input);
+      const preview = [
+        ...(movable.length
+          ? [
+              `${params.label}: move files from before July 2026 that OpenClaw no longer uses to a ${KEPT_DIRECTORY_NAME} folder beside them: ${movable.join(", ")}.`,
+            ]
+          : []),
+        ...(left.length
+          ? [
+              `${params.label}: leave these files from before July 2026 that OpenClaw no longer uses unchanged: ${left.join(", ")}.`,
+            ]
+          : []),
+      ];
+      return preview.length ? { preview } : null;
     },
     async migrateLegacyState(input) {
       const moved: string[] = [];
-      const left: string[] = [];
-      const candidates = await params.findSources(input);
-      const directories = new Set(
-        candidates.flatMap((source) => (typeof source === "string" ? [] : [source.directory])),
-      );
-      for (const source of await inspect(input, candidates)) {
+      const { movable, left } = await select(input);
+      for (const source of movable) {
         try {
-          const keptDirectory = path.join(path.dirname(source), KEPT_DIRECTORY_NAME);
-          if (
-            directories.has(source) ||
-            !isPathInside(input.stateDir, source) ||
-            !(await fs.lstat(source)).isFile()
-          ) {
-            left.push(source);
-            continue;
-          }
+          const keptDirectory = keptDirectoryFor(source);
           await fs.mkdir(keptDirectory, { recursive: true, mode: 0o700 });
           if (!(await fs.lstat(keptDirectory)).isDirectory()) {
             left.push(source);
