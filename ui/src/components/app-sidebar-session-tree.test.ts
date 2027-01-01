@@ -77,6 +77,9 @@ it("keeps side chats off the list and shows their activity on the main chat", ()
   const moved = { ...sideChat, createdSurface: undefined, sidebarRoot: true };
   expect(project([main, moved]).map((row) => row.key)).toEqual([conversationKey, sideChatKey]);
 
+  const shortcut = { ...sideChat, sidebarRoot: true };
+  expect(project([shortcut]).map((row) => row.key)).toEqual([sideChatKey]);
+
   const archived = { ...sideChat, archived: true };
   expect(project([archived]).map((row) => row.key)).toEqual([sideChatKey]);
   expect(project([{ ...main, archived: true }, archived]).map((row) => row.key)).toEqual([

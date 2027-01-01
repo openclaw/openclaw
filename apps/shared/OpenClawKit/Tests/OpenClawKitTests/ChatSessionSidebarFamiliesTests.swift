@@ -61,6 +61,28 @@ struct ChatSessionSidebarFamiliesTests {
         ])
     }
 
+    @Test func `a side chat shows on its main chat's row instead of its own`() {
+        var main = self.entry("agent:main:main-chat", at: 1, children: ["agent:main:side", "agent:main:fork"])
+        var side = self.entry("agent:main:side", at: 9, category: "Research", parent: main.key)
+        side.createdSurface = "side-chat"
+        side.unread = true
+        side.hasActiveRun = true
+        let fork = self.entry("agent:main:fork", at: 2, parent: main.key)
+        #expect(self.sections([main, side, fork], groups: ["Research"]) == [
+            "group:Research: ",
+            "recent: agent:main:main-chat,>agent:main:fork",
+        ])
+        let root = ChatSessionSidebarModel.familyTree(from: [main, side, fork], homeKeys: []).first
+        #expect(root?.session.unread == true)
+        #expect(root?.session.hasActiveRun == true)
+        #expect(root?.session.childSessions == [fork.key])
+
+        side.archived = true
+        #expect(ChatSessionSidebarModel.familyTree(from: [side], homeKeys: []).map(\.id) == [side.key])
+        main.archived = true
+        #expect(ChatSessionSidebarModel.familyTree(from: [main, side], homeKeys: []).map(\.id) == [main.key])
+    }
+
     @Test func `a child with its own group or pin is placed on its own`() {
         let outline = self.sections([
             self.entry("agent:main:parent", at: 3, category: "Research", children: ["agent:main:grouped"]),

@@ -26,6 +26,7 @@ function foldsIntoParent(
     row &&
     (isSubagentSessionKey(row.key) ||
       (row.createdSurface === "side-chat" &&
+        !row.sidebarRoot &&
         (row.archived !== true || rowsByKey?.get(row.parentSessionKey ?? "")?.archived))),
   );
 }
