@@ -1127,20 +1127,30 @@ it.each(["closed", "summary", "button"] as const)(
   },
 );
 
-it.each(["moved", "omitted"] as const)(
-  "keeps the recovered ninth creator visible after a partial ranking (%s)",
+it.each(["moved", "omitted", "closed", "closed and omitted", "closed and promoted"] as const)(
+  "preserves the ninth creator’s visibility after a partial ranking (%s)",
   async (scenario) => {
     const { page, actions, reads } = await fixture();
-    const omitted = scenario === "omitted";
-    if (omitted) {
+    const omitted = scenario.includes("omitted");
+    const promoted = scenario === "closed and promoted";
+    const closed = scenario.startsWith("closed");
+    const inMore = scenario !== "moved";
+    if (inMore) {
       page.querySelector<HTMLDetailsElement>(moreSelector)!.open = true;
     }
-    page.querySelectorAll<HTMLButtonElement>(".usage-creator-tokens")[omitted ? 8 : 7]!.click();
+    page.querySelectorAll<HTMLButtonElement>(".usage-creator-tokens")[inMore ? 8 : 7]!.click();
     actions.accepted();
     await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
-    const rows = omitted
-      ? entries.slice(0, 8)
-      : [...entries.slice(0, 8), session("8", [["cloud", 200, "Atlas"]])];
+    if (closed) {
+      page.querySelector<HTMLDetailsElement>(moreSelector)!.open = false;
+    }
+    const rows = promoted
+      ? entries.slice(1)
+      : omitted
+        ? entries.slice(0, 8)
+        : inMore
+          ? entries
+          : [...entries.slice(0, 8), session("8", [["cloud", 200, "Atlas"]])];
     actions.refresh();
     await waitForSolid(() => expect(reads).toHaveLength(3));
     reads[2]!.settled = true;
@@ -1150,14 +1160,20 @@ it.each(["moved", "omitted"] as const)(
     actions.refresh();
     await waitForSolid(() => expect(reads).toHaveLength(4));
     reads[3]!.settled = true;
-    reads[3]!.reply.resolve(report(reads[3]!.params, omitted ? entries : rows));
+    reads[3]!.reply.resolve(report(reads[3]!.params, omitted || promoted ? entries : rows));
     await waitForSolid(() => expect(reads).toHaveLength(5));
-    expect(reads[4]!.params.creatorKey).toBe(omitted ? "8" : "7");
+    expect(reads[4]!.params.creatorKey).toBe(inMore ? "8" : "7");
     actions.accepted();
     await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
     const detail = page.querySelector(".usage-creator-models")!;
     expect(detail.textContent).toContain("Atlas 91 · 100%");
-    expect(detail.closest("details:not([open])") === null).toBe(true);
+    if (closed) {
+      const more = page.querySelector<HTMLDetailsElement>(moreSelector)!;
+      expect(more.open).toBe(false);
+      expect(more.contains(detail)).toBe(true);
+    } else {
+      expect(detail.closest("details:not([open])") === null).toBe(true);
+    }
   },
 );
 

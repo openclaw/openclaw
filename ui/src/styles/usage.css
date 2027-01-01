@@ -1060,7 +1060,8 @@
   cursor: var(--cursor-action);
 }
 
-.usage-creator-tokens {
+.usage-creator-tokens,
+.usage-creator-tokens-paused {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1070,10 +1071,19 @@
   background: transparent;
   color: inherit;
   font: inherit;
+  letter-spacing: normal;
+}
+
+.usage-creator-tokens {
   cursor: var(--cursor-action);
 }
 
-.usage-creator-tokens svg {
+.usage-creator-tokens-paused svg {
+  visibility: hidden;
+}
+
+.usage-creator-tokens svg,
+.usage-creator-tokens-paused svg {
   width: 12px;
   height: 12px;
 }
@@ -1086,6 +1096,10 @@
   grid-column: 1 / -1;
   text-align: left;
   white-space: normal;
+}
+
+.usage-creator-models .daily-chart-legend {
+  contain: inline-size;
 }
 
 .usage-creator-models li span {

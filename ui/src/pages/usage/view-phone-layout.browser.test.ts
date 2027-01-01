@@ -54,9 +54,11 @@ describe("Usage at phone width", () => {
     expect(trigger(root)!.classList.contains("active")).toBe(active);
   });
 
-  it.each([false, true])(
-    "reserves model list height without stale shares when totals change (promoted: %s)",
-    async (promoted) => {
+  it.each(["same", "promoted", "demoted", "omitted", "overflow omitted"] as const)(
+    "reserves model list height without stale shares when totals change (%s)",
+    async (scenario) => {
+      const promoted = scenario === "promoted" || scenario === "overflow omitted";
+      const displaced = scenario === "demoted" || scenario === "omitted";
       const { page } = await import("vitest/browser");
       await page.viewport(400, 900);
       const group = (key: string, tokens: number) => ({
@@ -67,9 +69,15 @@ describe("Usage at phone width", () => {
         daily: [],
         sessionActivity: [],
       });
-      const rest = promoted
-        ? Array.from({ length: 8 }, (_, i) => group("Creator " + i, 65))
-        : [group("Jordan", 20)];
+      const rest = displaced
+        ? [
+            ...Array.from({ length: 7 }, (_, i) => group("Creator " + i, 90)),
+            group("Jordan", 20),
+            group("Casey", 10),
+          ]
+        : promoted
+          ? Array.from({ length: 8 }, (_, i) => group("Creator " + i, 65))
+          : [group("Jordan", 20)];
       const groups = [group("Avery", 60), ...rest];
       const rows = Array.from({ length: 6 }, (_, i) => ({
         model: "example-instruct-model-" + i,
@@ -100,8 +108,55 @@ describe("Usage at phone width", () => {
       const offset = details().nextElementSibling?.getBoundingClientRect().top;
       expect(height).toBeGreaterThan(80);
       expect(details().textContent).toContain("%");
+      if (scenario === "overflow omitted") {
+        const panel = container.querySelector(".usage-creators")!;
+        const before = panel.getBoundingClientRect().height;
+        update((previous) => ({
+          ...previous,
+          groups: rest,
+          onToggleBreakdown: undefined,
+          breakdown: { key: "Avery", status: "suspended", rows: undefined, retry: vi.fn() },
+        }));
+        flush();
+        expect(panel.textContent).not.toContain("example-instruct-model");
+        expect(panel.getBoundingClientRect().height).toBeCloseTo(before, 1);
+      } else if (displaced) {
+        const more = container.querySelector<HTMLDetailsElement>(".usage-creators-more")!;
+        const summaryTop = more.getBoundingClientRect().top;
+        expect(more.open).toBe(false);
+        update((previous) => ({
+          ...previous,
+          groups: scenario === "omitted" ? rest : [...rest, group("Avery", 15)],
+          onToggleBreakdown: undefined,
+          breakdown: { key: "Avery", status: "suspended", rows: undefined, retry: vi.fn() },
+        }));
+        flush();
+        expect(container.textContent).not.toContain("example-instruct-model");
+        expect(more.open).toBe(false);
+        expect(more.getBoundingClientRect().top).toBeCloseTo(summaryTop, 1);
+      } else if (!promoted) {
+        const following = details().nextElementSibling!;
+        const tokenPosition = () => {
+          const range = document.createRange();
+          const cell = following.querySelector("td")!;
+          range.selectNodeContents(cell.querySelector("button")?.firstChild ?? cell);
+          return range.getBoundingClientRect().left;
+        };
+        const tokenLeft = tokenPosition();
+        update((previous) => ({
+          ...previous,
+          onToggleBreakdown: undefined,
+          breakdown: { key: "Avery", status: "suspended", rows: undefined, retry: vi.fn() },
+        }));
+        flush();
+        expect(container.textContent).not.toContain("example-instruct-model");
+        expect(container.textContent).not.toContain("%");
+        expect(following.getBoundingClientRect().top).toBeCloseTo(offset!, 1);
+        expect(tokenPosition()).toBeCloseTo(tokenLeft, 1);
+      }
       update((previous) => ({
         ...previous,
+        onToggleBreakdown: vi.fn(),
         groups: [group("Avery", 70), ...rest],
         breakdown: { key: "Avery", status: "loading", rows: undefined, retry: vi.fn() },
       }));
@@ -110,7 +165,7 @@ describe("Usage at phone width", () => {
       expect(details().textContent).toContain("Loading usage");
       expect(details().textContent).not.toContain("%");
       expect(details().getBoundingClientRect().height).toBeCloseTo(height, 1);
-      if (!promoted) {
+      if (scenario === "same") {
         expect(details().nextElementSibling!.getBoundingClientRect().top).toBeCloseTo(offset!, 1);
       }
       update((previous) => ({
