@@ -129,12 +129,14 @@ type LaneSource = {
     closeEnd: number;
     hardBreakText: string;
     hardBreakFirstEnd: number;
+    hardBreakWhitespaceOwnDelta: boolean;
   };
   timestampSplit?: {
     chunkChars: number;
     closingBracketOffset: number;
     trailingSpaceInNextDelta: boolean;
   };
+  streamChunkOffsets?: number[];
 };
 
 type MinimaxQuotedRolloverState = {
@@ -204,6 +206,14 @@ type LaneRun = {
     firstLiveAnswerPrefix?: string;
     firstLiveAnswerMatches: boolean;
   };
+  utf16RolloverFlush?: {
+    headChars: number;
+    firstAppend: "B";
+    secondAppend: "C";
+    firstFrameWithBHasC: boolean;
+    firstFrameWithBStartsWithEmoji: boolean;
+    liveEndsWithBC: boolean;
+  };
 };
 
 type LaneResult = {
@@ -236,6 +246,14 @@ type LaneResult = {
     trailingSpaceInNextDelta: boolean;
     firstLiveAnswerPrefix?: string;
     firstLiveAnswerMatches: boolean;
+  };
+  utf16RolloverFlush?: {
+    headChars: number;
+    firstAppend: "B";
+    secondAppend: "C";
+    firstFrameWithBHasC: boolean;
+    firstFrameWithBStartsWithEmoji: boolean;
+    liveEndsWithBC: boolean;
   };
   historyPlaceholderOrVisibleContinuation: boolean;
   reconnectHistoryPlaceholderOrVisibleContinuation: boolean;
@@ -379,6 +397,7 @@ function buildLaneSource(
   let minimaxQuotedRollover: LaneSource["minimaxQuotedRollover"];
   let markdownCodeMedia: LaneSource["markdownCodeMedia"];
   let timestampSplit: LaneSource["timestampSplit"];
+  let streamChunkOffsets: number[] | undefined;
 
   if (lane === "runtime-context") {
     const sourcePrefix = `${startMarker}\n`;
@@ -452,10 +471,7 @@ function buildLaneSource(
       const chunkChars = options?.chunkChars ?? 4096;
       const hardBreakFirst = "Hard break first";
       const hardBreakWhitespace = "  \n";
-      const hardBreakWhitespacePad = "\n".repeat(
-        Math.max(0, chunkChars - hardBreakWhitespace.length),
-      );
-      const hardBreakText = `${hardBreakFirst}${hardBreakWhitespace}${hardBreakWhitespacePad}Hard break second`;
+      const hardBreakText = `${hardBreakFirst}${hardBreakWhitespace}Hard break second`;
       const beforeRestLength =
         [
           startMarker,
@@ -489,6 +505,21 @@ function buildLaneSource(
         standaloneLine,
         endMarker,
       ].join("\n");
+      const hardBreakFirstEnd = source.indexOf(hardBreakFirst) + hardBreakFirst.length;
+      const hardBreakWhitespaceEnd = hardBreakFirstEnd + hardBreakWhitespace.length;
+      const regularChunkOffsets = Array.from(
+        { length: Math.floor(source.length / chunkChars) },
+        (_, index) => (index + 1) * chunkChars,
+      );
+      streamChunkOffsets = [...new Set([...regularChunkOffsets, hardBreakWhitespaceEnd])]
+        .filter((offset) => offset < source.length)
+        .toSorted((left, right) => left - right);
+      const nextChunkAfterHardBreak = streamChunkOffsets.find(
+        (offset) => offset > hardBreakFirstEnd,
+      );
+      const hardBreakWhitespaceOwnDelta =
+        nextChunkAfterHardBreak === hardBreakWhitespaceEnd &&
+        source.slice(hardBreakFirstEnd, hardBreakWhitespaceEnd) === hardBreakWhitespace;
       const spanStart = source.indexOf(openLine);
       const spanEnd = source.indexOf(closeLine) + closeLine.length;
       assert(
@@ -511,7 +542,8 @@ function buildLaneSource(
         unmanagedLineEnd: unmanagedLineStart + unmanagedMediaLine.length + 1,
         closeEnd: spanEnd,
         hardBreakText,
-        hardBreakFirstEnd: source.indexOf(hardBreakFirst) + hardBreakFirst.length,
+        hardBreakFirstEnd,
+        hardBreakWhitespaceOwnDelta,
       };
       forbiddenTokens.push("MEDIA:", "tool-speech-synthesis", path.basename(audioPath));
     }
@@ -608,12 +640,13 @@ function buildLaneSource(
       RUNTIME_HEADER,
     );
   } else if (lane === "utf16-rollover-flush") {
-    const chunkChars = options?.chunkChars ?? 4096;
     const emoji = "😀";
-    const head = `${emoji}${makeProse(LIVE_CAP_CHARS).slice(0, LIVE_CAP_CHARS - emoji.length)}`;
-    const padding = (chunkChars - 1 - (head.length % chunkChars) + chunkChars) % chunkChars;
-    const paddingText = padding > 0 ? makeProse(padding).slice(0, padding) : "";
-    source = `${head}${paddingText}BC\n${endMarker}`;
+    const headPrefix = `${emoji}${endMarker}\n`;
+    const head = `${headPrefix}${makeProse(LIVE_CAP_CHARS).slice(
+      0,
+      LIVE_CAP_CHARS - headPrefix.length,
+    )}`;
+    source = `${head}BC`;
     requiredVisibleText = "BC";
   } else {
     const xmlHead = `<invoke name="exec">{"command":"printf `;
@@ -644,6 +677,7 @@ function buildLaneSource(
     minimaxQuotedRollover,
     markdownCodeMedia,
     timestampSplit,
+    streamChunkOffsets,
   };
 }
 
@@ -705,6 +739,7 @@ async function streamTextResponse(params: {
   source: string;
   chunkChars: number;
   intervalMs: number;
+  chunkOffsets?: readonly number[];
 }): Promise<boolean> {
   const { response, source } = params;
   const id = "msg_streaming_proof";
@@ -735,7 +770,9 @@ async function streamTextResponse(params: {
     if (response.destroyed) {
       return splitSentinel;
     }
-    let end = Math.min(source.length, offset + params.chunkChars);
+    let end =
+      params.chunkOffsets?.find((candidate) => candidate > offset) ??
+      Math.min(source.length, offset + params.chunkChars);
     const splitsHere = !splitSentinel && splitPoint > offset && end >= splitPoint;
     if (splitsHere) {
       end = splitPoint;
@@ -1015,17 +1052,21 @@ async function createModelServer(params: {
             (state.toolCalls > 0 ? await findGeneratedAudioFile(params.mediaDir) : undefined);
           if (audioPath) {
             state.audioPaths.add(audioPath);
-            const source = buildLaneSource(lane, audioPath, {
+            const laneSource = buildLaneSource(lane, audioPath, {
               benchmark: params.benchmark,
               benchmarkChars: params.benchmarkChars,
               chunkChars: params.chunkChars,
-            }).source;
+            });
+            const source = laneSource.source;
             if (
               await streamTextResponse({
                 response,
                 source,
                 chunkChars: params.chunkChars,
                 intervalMs: params.intervalMs,
+                ...(laneSource.streamChunkOffsets
+                  ? { chunkOffsets: laneSource.streamChunkOffsets }
+                  : {}),
               })
             ) {
               state.splitSentinelResponses += 1;
@@ -1067,12 +1108,17 @@ async function createModelServer(params: {
         benchmarkChars: params.benchmarkChars,
         chunkChars: params.chunkChars,
       }).source;
+      const chunkOffsets =
+        lane === "utf16-rollover-flush"
+          ? [params.chunkChars, LIVE_CAP_CHARS, LIVE_CAP_CHARS + 1]
+          : undefined;
       if (
         await streamTextResponse({
           response,
           source,
           chunkChars: params.chunkChars,
-          intervalMs: params.intervalMs,
+          intervalMs: chunkOffsets ? 0 : params.intervalMs,
+          ...(chunkOffsets ? { chunkOffsets } : {}),
         })
       ) {
         state.splitSentinelResponses += 1;
@@ -1654,6 +1700,9 @@ async function runSingleLane(params: {
   let markdownLivePreserved = false;
   let markdownHardBreakLive = false;
   let firstLiveAnswerPrefix: string | undefined;
+  let utf16FirstFrameWithB:
+    | { hasC: boolean; startsWithEmoji: boolean; liveEndsWithBC: boolean }
+    | undefined;
   const snapshots: DeltaPublication[] = [];
   for (const frame of frames) {
     if (frame.state === "delta") {
@@ -1668,6 +1717,17 @@ async function runSingleLane(params: {
       }
       if (timestampSplit && firstLiveAnswerPrefix === undefined && liveText.length > 0) {
         firstLiveAnswerPrefix = liveText.slice(0, ORDINARY_CONTEXT_ANSWER.length);
+      }
+      if (
+        params.lane === "utf16-rollover-flush" &&
+        utf16FirstFrameWithB === undefined &&
+        liveText.includes("B")
+      ) {
+        utf16FirstFrameWithB = {
+          hasC: liveText.includes("C"),
+          startsWithEmoji: liveText.startsWith("😀"),
+          liveEndsWithBC: liveText.endsWith("BC"),
+        };
       }
       const liveForLeak = markdown ? liveText.replaceAll(markdown.span, "") : liveText;
       if (liveForLeak.includes(PRIVATE_SENTINEL)) {
@@ -1784,13 +1844,7 @@ async function runSingleLane(params: {
         hardBreakSplitAtChunkBoundary:
           markdown.hardBreakFirstEnd % params.harness.chunkChars === 0 &&
           source.source[markdown.hardBreakFirstEnd] === " ",
-        hardBreakWhitespaceOwnDelta:
-          source.source
-            .slice(
-              markdown.hardBreakFirstEnd,
-              markdown.hardBreakFirstEnd + params.harness.chunkChars,
-            )
-            .trim() === "",
+        hardBreakWhitespaceOwnDelta: markdown.hardBreakWhitespaceOwnDelta,
       }
     : undefined;
   const quoted = source.minimaxQuotedRollover;
@@ -1854,6 +1908,17 @@ async function runSingleLane(params: {
           firstLiveAnswerMatches: firstLiveAnswerPrefix === ORDINARY_CONTEXT_ANSWER,
         }
       : undefined,
+    utf16RolloverFlush:
+      params.lane === "utf16-rollover-flush"
+        ? {
+            headChars: LIVE_CAP_CHARS,
+            firstAppend: "B" as const,
+            secondAppend: "C" as const,
+            firstFrameWithBHasC: utf16FirstFrameWithB?.hasC ?? false,
+            firstFrameWithBStartsWithEmoji: utf16FirstFrameWithB?.startsWithEmoji ?? true,
+            liveEndsWithBC: utf16FirstFrameWithB?.liveEndsWithBC ?? false,
+          }
+        : undefined,
     latencyMs,
   };
 }
@@ -1979,6 +2044,22 @@ function assertLaneResult(result: LaneResult): void {
       result.requiredVisibleTextPreserved,
       `${result.lane}: appended characters were not preserved in live text`,
     );
+    const flush = result.utf16RolloverFlush;
+    check(flush !== undefined, `${result.lane}: missing UTF-16 rollover flush state`);
+    if (flush) {
+      check(
+        flush.firstFrameWithBHasC,
+        `${result.lane}: first appended character and the following character were not in the same live flush`,
+      );
+      check(
+        !flush.firstFrameWithBStartsWithEmoji,
+        `${result.lane}: emoji was not evicted before the first appended character`,
+      );
+      check(
+        flush.liveEndsWithBC,
+        `${result.lane}: live text did not end with both appended characters`,
+      );
+    }
   }
   check(
     result.historyPlaceholderOrVisibleContinuation,
@@ -2233,6 +2314,7 @@ async function runProof(params: {
         minimaxQuotedRollover: run.minimaxQuotedRollover,
         markdownCodeMedia: run.markdownCodeMedia,
         timestampSplit: run.timestampSplit,
+        utf16RolloverFlush: run.utf16RolloverFlush,
         historyPlaceholderOrVisibleContinuation: historyHasContinuation(
           run.initialHistory,
           run.endMarker,
@@ -2898,7 +2980,10 @@ function renderMarkdown(summary: {
                   ? "pass"
                   : "FAIL"
                 : lane.lane === "utf16-rollover-flush"
-                  ? lane.requiredVisibleTextPreserved
+                  ? lane.requiredVisibleTextPreserved &&
+                    lane.utf16RolloverFlush?.firstFrameWithBHasC &&
+                    !lane.utf16RolloverFlush.firstFrameWithBStartsWithEmoji &&
+                    lane.utf16RolloverFlush.liveEndsWithBC
                     ? "pass"
                     : "FAIL"
                   : "n/a";
