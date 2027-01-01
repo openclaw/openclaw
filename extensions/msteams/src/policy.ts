@@ -25,8 +25,23 @@ function matchMSTeamsPolicyEntry<T>(entries: Record<string, T>, ...keys: (string
   });
 }
 
-function selectMSTeamsPolicyEntry<T>(entries: Record<string, T>, key?: string | null) {
-  const match = matchMSTeamsPolicyEntry(entries, key?.trim());
+function selectMSTeamsPolicyEntry<T>(
+  entries: Record<string, T>,
+  key?: string | null,
+  options?: { allowWildcard?: boolean },
+) {
+  const trimmed = key?.trim();
+  const allowWildcard = options?.allowWildcard ?? true;
+  if (!allowWildcard && trimmed === "*") {
+    return undefined;
+  }
+  const match = allowWildcard
+    ? matchMSTeamsPolicyEntry(entries, trimmed)
+    : resolveChannelEntryMatchWithFallback({
+        entries,
+        keys: buildChannelKeyCandidates(trimmed),
+        normalizeKey: normalizeChannelSlug,
+      });
   return (match.matchKey ?? match.key) ? match.entry : undefined;
 }
 
@@ -112,7 +127,9 @@ export function resolveMSTeamsGroupToolPolicy(
   }
   if (params.groupId?.trim()) {
     for (const candidate of Object.values(teams)) {
-      const matched = selectMSTeamsPolicyEntry(candidate.channels ?? {}, params.groupId);
+      const matched = selectMSTeamsPolicyEntry(candidate.channels ?? {}, params.groupId, {
+        allowWildcard: false,
+      });
       if (matched) {
         const policy = resolve(candidate, matched);
         return { ...policy, deny: policy?.deny ?? [] };
