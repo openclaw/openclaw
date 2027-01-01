@@ -4,8 +4,9 @@ import { formatCliJsonFailure } from "../cli/failure-output.js";
 import { normalizeProfileName } from "../cli/profile-name.js";
 import { promptYesNo } from "../cli/prompt.js";
 import { readConfigFileSnapshot } from "../config/config.js";
-import { isLoopbackGatewayUrl } from "../gateway/net.js";
+import { isControlUiTunnelUrl } from "../gateway/control-ui-links.js";
 import { openUrlPrivately } from "../infra/browser-handoff.js";
+import type { BrowserOpenResult } from "../infra/browser-open.js";
 import { copyToClipboard } from "../infra/clipboard.js";
 import { resolveControlUiBrowser } from "../infra/control-ui-browser.js";
 import { isRemoteEnvironment } from "../infra/remote-env.js";
@@ -366,7 +367,7 @@ export async function dashboardCommand(
     copied ? "One-time browser pairing URL copied to clipboard." : "Copy to clipboard unavailable.",
   );
 
-  let opened = false;
+  let opened: BrowserOpenResult = false;
   let hint: string | undefined;
   if (!options.noOpen) {
     const browserSupport = await detectBrowserOpenSupport({ localFile: true });
@@ -380,10 +381,10 @@ export async function dashboardCommand(
         : await openUrlPrivately(browserUrl);
     }
     const pairingUrl = copied ? "the copied one-time pairing URL" : "a fresh one-time pairing URL";
-    const noConfirmedOpener = !(await detectBrowserOpenSupport()).ok;
+    const noConfirmedOpener = opened === "unconfirmed" || !(await detectBrowserOpenSupport()).ok;
     if (noConfirmedOpener || (!opened && (!copied || !browser.canOpen) && isRemoteEnvironment())) {
       hint = opened
-        ? isLoopbackGatewayUrl(links.httpUrl)
+        ? isControlUiTunnelUrl(links.httpUrl)
           ? formatControlUiTunnelRetry(port, `Then open ${pairingUrl}.`)
           : `If the page does not load, open ${pairingUrl} on a device that can reach the Gateway address.`
         : formatControlUiSshHint({

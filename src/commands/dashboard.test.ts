@@ -225,12 +225,17 @@ it("keeps SSH tunnel advice when only the Windows opener was available and it fa
   expect(formatControlUiSshHint).toHaveBeenCalledOnce();
 });
 
-it.each([true, false])(
-  "keeps manual recovery after an unconfirmed Windows browser launch (copied=%s)",
-  async (copied) => {
+it.each([
+  { copied: true, linuxOpener: false },
+  { copied: false, linuxOpener: false },
+  { copied: true, linuxOpener: true },
+])(
+  "keeps manual recovery after an unconfirmed Windows browser launch (%o)",
+  async ({ copied, linuxOpener }) => {
     detectBrowserOpenSupport.mockImplementation(async (options) => ({
-      ok: options?.localFile === true,
+      ok: linuxOpener || options?.localFile === true,
     }));
+    openUrlPrivately.mockResolvedValue("unconfirmed");
     copyToClipboard.mockResolvedValue(copied);
 
     await dashboardCommand(runtime);
@@ -248,22 +253,30 @@ it.each([true, false])(
   },
 );
 
-it.each([true, false])(
-  "does not offer a tunnel the pairing link would bypass (copied=%s)",
-  async (copied) => {
-    mockSnapshot("abc", { tls: { enabled: true }, bind: "custom", customBindHost: "192.0.2.10" });
+it.each([
+  { host: "192.0.2.10", copied: true, tunnel: false },
+  { host: "192.0.2.10", copied: false, tunnel: false },
+  { host: "127.0.0.2", copied: true, tunnel: false },
+  { host: "127.0.0.1", copied: true, tunnel: true },
+])(
+  "offers a tunnel only when the pairing link goes through it (%o)",
+  async ({ host, copied, tunnel }) => {
+    mockSnapshot("abc", { tls: { enabled: true }, bind: "custom", customBindHost: host });
     detectBrowserOpenSupport.mockImplementation(async (options) => ({
       ok: options?.localFile === true,
     }));
+    openUrlPrivately.mockResolvedValue("unconfirmed");
     copyToClipboard.mockResolvedValue(copied);
 
     await dashboardCommand(runtime);
 
-    expect(output()).toContain("Dashboard URL: https://192.0.2.10:18789/");
-    expect(output()).not.toContain("ssh -N -L");
-    expect(output()).toContain(
-      `open ${copied ? "the copied" : "a fresh"} one-time pairing URL on a device that can reach the Gateway address.`,
-    );
+    expect(output()).toContain(`Dashboard URL: https://${host}:18789/`);
+    expect(output().includes("ssh -N -L 18789:127.0.0.1:18789")).toBe(tunnel);
+    expect(
+      output().includes(
+        `open ${copied ? "the copied" : "a fresh"} one-time pairing URL on a device that can reach the Gateway address.`,
+      ),
+    ).toBe(!tunnel);
     expect(output().includes("dashboard --json --browser-only")).toBe(!copied);
   },
 );

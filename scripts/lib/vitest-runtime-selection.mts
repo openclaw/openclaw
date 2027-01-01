@@ -7,7 +7,7 @@ import {
   loadPatternListFromEnv,
   matchesVitestCliSelection,
 } from "../../test/vitest/vitest.pattern-file.ts";
-import { boundaryTestFiles } from "../../test/vitest/vitest.unit-paths.mjs";
+import { boundaryTestFiles, e2eSourceTestFiles } from "../../test/vitest/vitest.unit-paths.mjs";
 import {
   includesRuntimeConfig,
   resolveVitestRuntimeConfigScopes,
@@ -342,6 +342,24 @@ export function shouldUseRuntimeOnlyVitestWorkers(
 }
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
+const e2eSourceFiles = new Set<string>(e2eSourceTestFiles);
+
+export function canRunE2eFromSource(
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  includePatterns?: readonly string[] | null,
+  cwd = root,
+): boolean {
+  const files = selectedFiles(args, env, includePatterns ?? undefined);
+  return (
+    env.OPENCLAW_E2E_SKIP_BUILD !== "1" &&
+    env.OPENCLAW_E2E_USE_PREBUILT_DIST !== "1" &&
+    files.length > 0 &&
+    ["dist", "dist-runtime"].every((output) => !fs.existsSync(path.join(cwd, output))) &&
+    files.every((file) => e2eSourceFiles.has(file))
+  );
+}
+
 const declarationNames = (entries: Record<string, string>) =>
   Object.values(entries).map((source) => path.basename(source).replace(/\.[cm]?ts$/u, ""));
 const runtimeNames = declarationNames(runtimeProcessDeclarationEntries);

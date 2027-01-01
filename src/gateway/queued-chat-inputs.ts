@@ -50,11 +50,12 @@ import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import { captureSourcePolicy } from "../sessions/source-policy.js";
 import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
+import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.metadata.js";
 import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { withAgentInputRecovery } from "../state/agent-database-preparation-context.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
-import { isBrowserCopilotClient } from "../utils/message-channel.js";
+import { INTERNAL_MESSAGE_CHANNEL, isBrowserCopilotClient } from "../utils/message-channel.js";
 import { UNDELIVERED_SEND_NOTICE_SOURCE } from "./chat-display-projection.sanitize.js";
 import { decodeQueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
@@ -173,6 +174,36 @@ export async function noticeUndeliveredSend(
   );
   if (!result.ok) {
     throw new Error(`Undelivered message notice could not be appended: ${result.error.code}`);
+  }
+}
+
+export async function deliverUnreadSend(
+  context: GatewayRequestContext,
+  target: Target,
+  runId: string,
+): Promise<boolean> {
+  let page = await readSessionQueuedInputPage(target);
+  const key = buildRunUserTurnIdempotencyKey(runId);
+  const find = () => page.rows.find((entry) => entry.idempotency_key === key);
+  while (!find() && page.nextBefore !== undefined) {
+    page = await readSessionQueuedInputPage(target, { before: page.nextBefore });
+  }
+  const row = find();
+  if (!row) {
+    return true;
+  }
+  const assertCurrent = () => {};
+  try {
+    if (!row.origin_source_json) {
+      throw new Error("The sender's sign-in was not saved with the message.");
+    }
+    const message = parseSessionPendingInputMessage(row.message_json);
+    await recoverSessionSend(context, target, row, message, undefined, assertCurrent);
+    return true;
+  } catch (error) {
+    context.logGateway.warn(`Unread message ${runId} was not delivered: ${String(error)}`);
+    await failQueuedInput(context, target, row, assertCurrent, "failed");
+    return false;
   }
 }
 
@@ -615,10 +646,12 @@ export async function continueSessionQueuedInputs(
         throw new Error("Queued input has no original operator source; submit a new request.");
       }
       // A person's message never waits for older command results: each of those can take a turn.
+      const source = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json));
+      const agentRequest = "agentRequest" in source ? source.agentRequest : undefined;
       admitted = await restoreGatewayQueuedOperatorRecovery({
         agentId: target.agentId,
         context,
-        source: decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json)),
+        source,
         assertCurrent,
       });
       const { authority } = admitted;
@@ -632,6 +665,16 @@ export async function continueSessionQueuedInputs(
         operatorRunAuthority: authority,
         scopes: [...authority.scopes],
       });
+      const agentReplay = agentRequest && {
+        ...agentRequest,
+        agentId: target.agentId,
+        sessionKey: target.sessionKey,
+        sessionId: target.sessionId,
+        expectedExistingSessionId: target.sessionId,
+        replyChannel: INTERNAL_MESSAGE_CHANNEL,
+        idempotencyKey: row.run_id,
+        message: extractTextFromChatContent(message.content, { normalizeText: (text) => text }),
+      };
       let execution: Promise<void> | undefined;
       try {
         dispatchAttempted = true;
@@ -644,7 +687,9 @@ export async function continueSessionQueuedInputs(
               runId: row.run_id,
               message,
               requestHash: row.request_hash,
+              acceptedAt: row.accepted_at,
             },
+            recoverQueuedInput: agentRequest && row,
             stopQueuedInput: async (assertStopCurrent) => {
               let entered = false;
               const withdraw = () =>
@@ -689,8 +734,8 @@ export async function continueSessionQueuedInputs(
           },
           () =>
             dispatchGatewayRequestInProcess(
-              "chat.send",
-              {
+              agentReplay ? "agent" : "chat.send",
+              agentReplay ?? {
                 agentId: target.agentId,
                 sessionKey: target.sessionKey,
                 sessionId: target.sessionId,

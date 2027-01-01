@@ -5,7 +5,7 @@ import path from "node:path";
 import { escapeHtml } from "../shared/html-escape.js";
 import { openClawMascotStyles, renderOpenClawMascot } from "../shared/openclaw-mascot.js";
 import { openClawWordmarkTextSvg } from "../shared/openclaw-wordmark.js";
-import { openLocalFile, type BrowserOpenOptions } from "./browser-open.js";
+import { openLocalFile, type BrowserOpenOptions, type BrowserOpenResult } from "./browser-open.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
 import {
   createPrivateWindowsDirectory,
@@ -68,7 +68,7 @@ async function removeHandoffDirectory(directory: string): Promise<void> {
 export async function openUrlPrivately(
   targetUrl: string,
   options?: BrowserOpenOptions,
-): Promise<boolean> {
+): Promise<BrowserOpenResult> {
   const parsed = URL.parse(targetUrl);
   if (parsed?.protocol !== "http:" && parsed?.protocol !== "https:") {
     return false;
@@ -127,5 +127,5 @@ export async function openUrlPrivately(
     void removeHandoffDirectory(directory);
   }, HANDOFF_CLEANUP_DELAY_MS);
   cleanup.unref?.();
-  return true;
+  return opened;
 }

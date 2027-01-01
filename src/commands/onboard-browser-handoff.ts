@@ -6,10 +6,12 @@ import {
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { callGateway } from "../gateway/call.js";
+import { isControlUiTunnelUrl } from "../gateway/control-ui-links.js";
 import { buildControlUiSessionEntryUrl } from "../gateway/control-ui-session-entry-path.js";
 import { resolveGatewayCredentialsWithSecretInputs } from "../gateway/credentials-secret-inputs.js";
 import { READ_SCOPE } from "../gateway/operator-scopes.js";
 import { openUrlPrivately } from "../infra/browser-handoff.js";
+import type { BrowserOpenResult } from "../infra/browser-open.js";
 import { resolveControlUiBrowser } from "../infra/control-ui-browser.js";
 import type { SystemPresence } from "../infra/system-presence.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -40,7 +42,7 @@ type BrowserHatchTarget = {
   config: OpenClawConfig;
   links: ControlUiHandoffTarget["links"];
   documentUrl: string;
-  sshHint?: string;
+  sshHint: string;
   port: number;
   loopbackAliasHost?: string;
   tlsConfig?: ControlUiHandoffTarget["tlsConfig"];
@@ -156,15 +158,11 @@ export async function runBrowserHatchHandoff(params: {
       port: shared.port,
       ...(shared.loopbackAliasHost ? { loopbackAliasHost: shared.loopbackAliasHost } : {}),
       ...(shared.tlsConfig ? { tlsConfig: shared.tlsConfig } : {}),
-      ...(shared.bind === "loopback" || shared.tlsConfig?.enabled !== true
-        ? {
-            sshHint: formatControlUiSshHint({
-              port: shared.port,
-              ...(shared.basePath ? { basePath: shared.basePath } : {}),
-              tlsEnabled: shared.tlsConfig?.enabled === true,
-            }),
-          }
-        : {}),
+      sshHint: formatControlUiSshHint({
+        port: shared.port,
+        ...(shared.basePath ? { basePath: shared.basePath } : {}),
+        tlsEnabled: shared.tlsConfig?.enabled === true,
+      }),
       ...(token ? { token } : {}),
     };
     if (setupAuthValue) {
@@ -217,7 +215,7 @@ export async function runBrowserHatchHandoff(params: {
     return false;
   }
 
-  let opened = false;
+  let opened: BrowserOpenResult = false;
   if (browser.notice) {
     await params.prompter.note(browser.notice, t("wizard.guided.browserHandoffTitle"));
   }
@@ -230,7 +228,8 @@ export async function runBrowserHatchHandoff(params: {
       opened = false;
     }
   }
-  const noConfirmedOpener = !canOpenBrowser || !(await detectBrowserOpenSupport()).ok;
+  const noConfirmedOpener =
+    !canOpenBrowser || opened === "unconfirmed" || !(await detectBrowserOpenSupport()).ok;
   if (opened) {
     await params.prompter.note(
       t("wizard.guided.browserHandoffOpening"),
@@ -247,32 +246,20 @@ export async function runBrowserHatchHandoff(params: {
       env.REMOTE_CONTAINERS ||
       env.CODESPACES,
     );
-    const directRemoteDisplay = remoteBind && target.tlsConfig?.enabled === true;
+    const visibleLinks =
+      remoteBind && target.tlsConfig?.enabled === true
+        ? await resolveAdvertisedControlUiLinks({
+            bind,
+            port: target.port,
+            customBindHost: target.config.gateway?.customBindHost,
+            basePath: target.config.gateway?.controlUi?.basePath,
+            tlsEnabled: true,
+          })
+        : target.links;
     const tunnelHint =
-      !directRemoteDisplay && (noConfirmedOpener || remoteSession)
-        ? opened
-          ? formatControlUiTunnelRetry(target.port, "Then open the link above again.")
-          : (target.sshHint ??
-            (remoteBind
-              ? formatControlUiSshHint({
-                  port: target.port,
-                  ...(target.config.gateway?.controlUi?.basePath
-                    ? { basePath: target.config.gateway.controlUi.basePath }
-                    : {}),
-                  tlsEnabled: target.tlsConfig?.enabled === true,
-                })
-              : undefined))
-        : undefined;
-    const sshHint = tunnelHint ? `\n\n${tunnelHint}` : "";
-    const visibleLinks = directRemoteDisplay
-      ? await resolveAdvertisedControlUiLinks({
-          bind,
-          port: target.port,
-          customBindHost: target.config.gateway?.customBindHost,
-          basePath: target.config.gateway?.controlUi?.basePath,
-          tlsEnabled: target.tlsConfig?.enabled === true,
-        })
-      : target.links;
+      isControlUiTunnelUrl(visibleLinks.httpUrl) && (noConfirmedOpener || remoteSession)
+        ? `\n\n${opened ? formatControlUiTunnelRetry(target.port, "Then open the link above again.") : target.sshHint}`
+        : "";
     const issued = new URL(browserUrl);
     const visible = new URL(visibleLinks.httpUrl);
     const fragment = new URLSearchParams(issued.hash.slice(1));
@@ -288,7 +275,10 @@ export async function runBrowserHatchHandoff(params: {
         })
       : t("wizard.guided.browserHandoffCopy", { url: visibleUrl });
     const intro = opened ? `${t("wizard.guided.browserHandoffFallback")}\n\n` : "";
-    await params.prompter.note(`${intro}${copy}${sshHint}`, t("wizard.guided.browserHandoffTitle"));
+    await params.prompter.note(
+      `${intro}${copy}${tunnelHint}`,
+      t("wizard.guided.browserHandoffTitle"),
+    );
   }
 
   const baselineClientKeys = new Set(baseline);

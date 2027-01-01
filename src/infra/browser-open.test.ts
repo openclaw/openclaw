@@ -240,7 +240,7 @@ describe("browser support and launch", () => {
 
     it("hands the Windows browser the private handoff file through the distro share", async () => {
       await expect(detectSupport({ localFile: true })).resolves.toEqual({ ok: true });
-      await expect(openLocalFile(handoffFile)).resolves.toBe(true);
+      await expect(openLocalFile(handoffFile)).resolves.toBe("unconfirmed");
 
       openedWith(rundll32, "url.dll,FileProtocolHandler", sharedHandoffUrl);
       expect(detect).not.toHaveBeenCalledWith("rundll32.exe");
@@ -253,7 +253,7 @@ describe("browser support and launch", () => {
       ['{"infra.wsl-path-conversion":0}', 2_000],
     ])("bounds both path conversions with the operation timeout (%j)", async (env, timeout) => {
       vi.stubEnv("OPENCLAW_TIMEOUTS", env);
-      await expect(openLocalFile(handoffFile)).resolves.toBe(true);
+      await expect(openLocalFile(handoffFile)).resolves.toBe("unconfirmed");
       for (const flag of ["-u", "-w"]) {
         expect(execFile).toHaveBeenCalledWith(
           "/bin/wslpath",
@@ -270,10 +270,51 @@ describe("browser support and launch", () => {
       expect(detect).not.toHaveBeenCalledWith(rundll32);
     });
 
+    it.each([
+      ["exits with an error", async () => ({ ...success, code: 3 })],
+      [
+        "cannot start",
+        async () => {
+          throw new Error("EACCES");
+        },
+      ],
+    ] as const)("tries the Windows opener when xdg-open %s", async (_case, xdgOpen) => {
+      detect.mockImplementation(async (binary) => binary === "xdg-open" || binary === rundll32);
+      launch.mockImplementationOnce(xdgOpen);
+
+      await expect(openLocalFile(handoffFile)).resolves.toBe("unconfirmed");
+      expect(launch.mock.calls.map(([argv]) => argv)).toEqual([
+        ["xdg-open", `file://${handoffFile}`],
+        [rundll32, "url.dll,FileProtocolHandler", sharedHandoffUrl],
+      ]);
+    });
+
+    it("does not open a second page after xdg-open times out", async () => {
+      detect.mockImplementation(async (binary) => binary === "xdg-open" || binary === rundll32);
+      launch.mockResolvedValueOnce({
+        ...success,
+        code: null,
+        killed: true,
+        termination: "timeout",
+      });
+
+      await expect(openLocalFile(handoffFile)).resolves.toBe(false);
+      openedWith("xdg-open", `file://${handoffFile}`);
+    });
+
+    it("stays off the Windows host when xdg-open fails in a remote WSL session", async () => {
+      vi.stubEnv("SSH_CONNECTION", "1");
+      detect.mockImplementation(async (binary) => binary === "xdg-open" || binary === rundll32);
+      launch.mockResolvedValueOnce({ ...success, code: 3 });
+
+      await expect(openLocalFile(handoffFile)).resolves.toBe(false);
+      openedWith("xdg-open", `file://${handoffFile}`);
+    });
+
     it("uses WSL interop when xdg-open has no display", async () => {
       vi.stubEnv("DISPLAY", "");
       detect.mockImplementation(async (binary) => binary === "xdg-open" || binary === rundll32);
-      await expect(openLocalFile(handoffFile)).resolves.toBe(true);
+      await expect(openLocalFile(handoffFile)).resolves.toBe("unconfirmed");
       openedWith(rundll32, "url.dll,FileProtocolHandler", sharedHandoffUrl);
     });
 

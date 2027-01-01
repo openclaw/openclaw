@@ -40,6 +40,12 @@ network chunk. The built-in stream timestamps output before it queues events for
 the reader. Custom iterators without those timestamps use delivery time, which
 can include time spent waiting for the reader. Reasoning separators do not count.
 
+`openclaw.model_call.time_to_first_text_delta_ms` measures from the same start to
+the first nonblank live text delta. Reasoning and tool arguments do not count.
+The field is absent if no live text delta arrives. Compare it with first-token
+time to see how long output precedes text. Neither measures when a channel
+delivers the reply or a browser displays it.
+
 Older provider plugins can emit a completed reply as unmarked deltas. OpenClaw
 treats these as live fragments for compatibility, so the first-output time can
 be too high and generation can look nearly instantaneous. The HTTP content type

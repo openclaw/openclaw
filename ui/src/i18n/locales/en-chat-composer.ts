@@ -108,6 +108,8 @@ const catalog = {
         quotaAccountUnknown: "Quota account unknown",
         openUsage: "Open usage dashboard",
         resets: "Resets {time}",
+        runsOut: "Runs out ~{time}",
+        runsOutHint: "Runs out around {time} at this pace. Resets {reset}.",
         usageCredits: "Usage credits",
         budgetValue: "{used} of {limit}",
         limitFiveHour: "5-hour",
@@ -143,6 +145,8 @@ const catalog = {
       microphoneStopped: "Microphone input stopped. Choose an available input and start again.",
       microphoneFallback: "Microphone {number}",
       recordAudio: "Record audio",
+      sideChatQuotedSkill:
+        "Not sent. The quote could activate a skill. Cancel the reply and send your question again.",
       recordingMainChatOnly:
         "Side chat cannot send recordings. Remove the command to send this recording in the main chat.",
       recordingAudio: "Recording…",
@@ -225,6 +229,9 @@ const catalog = {
         "The saved destination doesn’t match this queued message. Nothing was sent. Review or discard it.",
       recordingDestinationUnknown:
         "Chat couldn’t verify this recording’s destination. Choose Play to listen or Retry to send it here.",
+      savedRecording: "Saved on this device",
+      sendRecording: "Send",
+      recordingStorageFull: "This recording is only in this tab. Download it before leaving.",
       editSourceChanged:
         "The queued message changed. Your edit is still here. Copy it, cancel editing, then review the queue and try again.",
       editStorageFailed:

@@ -12,6 +12,8 @@ export type BrowserOpenOptions = {
   browserCommand?: readonly string[];
 };
 
+export type BrowserOpenResult = boolean | "unconfirmed";
+
 const WSL_WINDOWS_RUNDLL32 = "C:\\Windows\\System32\\rundll32.exe";
 
 async function resolveWslWindowsOpener(): Promise<string[] | null> {
@@ -83,13 +85,13 @@ export async function openUrl(url: string): Promise<boolean> {
   if (!opener) {
     return false;
   }
-  return await launchBrowser(opener, parsed.toString());
+  return (await launchBrowser(opener, parsed.toString())) === "opened";
 }
 
 export async function openLocalFile(
   filePath: string,
   options?: BrowserOpenOptions,
-): Promise<boolean> {
+): Promise<BrowserOpenResult> {
   if (process.env.VITEST || process.env.NODE_ENV === "test") {
     return false;
   }
@@ -99,33 +101,37 @@ export async function openLocalFile(
     return false;
   }
   const resolvedPath = platformPath.resolve(filePath);
+  const fileUrl = pathToFileURL(resolvedPath, { windows }).toString();
   if (options?.browserCommand) {
-    return await launchBrowser(
-      options.browserCommand,
-      pathToFileURL(resolvedPath, { windows }).toString(),
-      { detached: process.platform !== "darwin" },
-    );
+    const launch = await launchBrowser(options.browserCommand, fileUrl, {
+      detached: process.platform !== "darwin",
+    });
+    return launch === "opened";
   }
   const opener = await resolveBrowserOpenCommand();
   if (opener) {
-    return await launchBrowser(opener, pathToFileURL(resolvedPath, { windows }).toString());
+    const launch = await launchBrowser(opener, fileUrl);
+    if (launch !== "failed") {
+      return launch === "opened";
+    }
   }
   const windowsOpener = await resolveWslWindowsOpener();
   const windowsPath = windowsOpener && convertWslPath("toWindows", resolvedPath);
   if (!windowsPath) {
     return false;
   }
-  return await launchBrowser(
+  const launch = await launchBrowser(
     windowsOpener,
     pathToFileURL(windowsPath, { windows: true }).toString(),
   );
+  return launch === "opened" && "unconfirmed";
 }
 
 async function launchBrowser(
   argv: readonly string[],
   target: string,
   options?: { detached?: boolean },
-): Promise<boolean> {
+): Promise<"opened" | "failed" | "timed-out"> {
   const command = [...argv, target];
   try {
     if (options?.detached) {
@@ -134,11 +140,14 @@ async function launchBrowser(
         options: { detached: true, stdio: "ignore", windowsHide: false },
       });
       child.unref();
-      return true;
+      return "opened";
     }
     const result = await runCommandWithTimeout(command, { timeoutMs: 5_000 });
-    return result.code === 0 && result.termination === "exit";
+    if (result.termination === "timeout") {
+      return "timed-out";
+    }
+    return result.code === 0 && result.termination === "exit" ? "opened" : "failed";
   } catch {
-    return false;
+    return "failed";
   }
 }

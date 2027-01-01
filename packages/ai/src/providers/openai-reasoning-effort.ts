@@ -195,11 +195,13 @@ export function resolveOpenAIReasoningEffortMapping(
   mapping: Record<string, string> | undefined,
 ): string | undefined {
   const requested = normalizeOpenAIReasoningEffort(effort);
+  const direct = mapping && Object.hasOwn(mapping, requested) ? mapping[requested] : undefined;
   return (
-    mapping?.[requested] ??
+    (typeof direct === "string" ? direct : undefined) ??
     (mapping && CANONICAL_REASONING_EFFORTS.has(requested)
       ? Object.entries(mapping).find(
-          ([key]) => normalizeOpenAIReasoningEffort(key) === requested,
+          ([key, value]) =>
+            typeof value === "string" && normalizeOpenAIReasoningEffort(key) === requested,
         )?.[1]
       : undefined)
   );

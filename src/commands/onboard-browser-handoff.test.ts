@@ -227,29 +227,52 @@ it("keeps SSH tunnel advice when only the Windows opener was available and it fa
   expect(displayedNotes()).toContain("ssh -N -L 18789:127.0.0.1:18789");
 });
 
-it("leads back to the pairing link after an unconfirmed Windows browser launch", async () => {
+it.each([false, true])(
+  "leads back to the pairing link after an unconfirmed Windows browser launch (Linux opener=%s)",
+  async (linuxOpener) => {
+    sharedMocks.detectBrowserOpenSupport.mockImplementation(async (options) => ({
+      ok: linuxOpener || options?.localFile === true,
+    }));
+    sharedMocks.openUrlPrivately.mockResolvedValue("unconfirmed");
+    sharedMocks.callGateway.mockReset().mockResolvedValue([]);
+    const result = runBrowserHatchHandoff({ config: {}, prompter, continuesInTerminal: true });
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(await result).toBe(false);
+    expect(Date.now()).toBe(300_000);
+    expect(sharedMocks.openUrlPrivately).toHaveBeenCalledOnce();
+    const displayed = displayedNotes();
+    expect(displayed).toContain("Opening the Control UI dashboard");
+    expect(displayed).toContain("If no page opened, use the link below.");
+    expect(displayed).toContain(links.httpUrl);
+    expect(displayed).toContain("#bootstrapToken=one-time-bootstrap");
+    expect(displayed).toContain(
+      "Waiting up to 5 minutes for the dashboard, then setup continues in this terminal.",
+    );
+    expect(displayed).toContain(
+      "ssh -N -L 18789:127.0.0.1:18789 <user>@<host>\nThen open the link above again.",
+    );
+    expect(displayed).not.toContain("http://localhost:18789");
+    expect(displayed).not.toContain("No GUI detected");
+  },
+);
+
+it.each([
+  { host: "127.0.0.1", opened: false, tunnel: true },
+  { host: "127.0.0.1", opened: true, tunnel: true },
+  { host: "127.0.0.2", opened: false, tunnel: false },
+  { host: "127.0.0.2", opened: true, tunnel: false },
+])("offers a tunnel only when the pairing link goes through it (%o)", async (testCase) => {
+  const { host, opened, tunnel } = testCase;
   sharedMocks.detectBrowserOpenSupport.mockImplementation(async (options) => ({
     ok: options?.localFile === true,
   }));
-  sharedMocks.callGateway.mockReset().mockResolvedValue([]);
-  const result = runBrowserHatchHandoff({ config: {}, prompter, continuesInTerminal: true });
-  await vi.advanceTimersByTimeAsync(300_000);
-  expect(await result).toBe(false);
-  expect(Date.now()).toBe(300_000);
-  expect(sharedMocks.openUrlPrivately).toHaveBeenCalledOnce();
+  sharedMocks.openUrlPrivately.mockResolvedValue(opened && "unconfirmed");
+  await runHandoff({
+    config: { gateway: { bind: "custom", customBindHost: host, tls: { enabled: true } } },
+  });
   const displayed = displayedNotes();
-  expect(displayed).toContain("Opening the Control UI dashboard");
-  expect(displayed).toContain("If no page opened, use the link below.");
-  expect(displayed).toContain(links.httpUrl);
-  expect(displayed).toContain("#bootstrapToken=one-time-bootstrap");
-  expect(displayed).toContain(
-    "Waiting up to 5 minutes for the dashboard, then setup continues in this terminal.",
-  );
-  expect(displayed).toContain(
-    "ssh -N -L 18789:127.0.0.1:18789 <user>@<host>\nThen open the link above again.",
-  );
-  expect(displayed).not.toContain("http://localhost:18789");
-  expect(displayed).not.toContain("No GUI detected");
+  expect(displayed).toContain(`https://${host}:18789/`);
+  expect(displayed.includes("ssh -N -L 18789:127.0.0.1:18789")).toBe(tunnel);
 });
 
 it.each([false, true])("uses secure headless custom-bind links (TLS=%s)", async (tls) => {

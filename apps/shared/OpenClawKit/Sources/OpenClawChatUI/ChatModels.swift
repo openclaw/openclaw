@@ -1202,6 +1202,13 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     private static let streamErrorFallbackText = "[assistant turn failed before producing content]"
     private static let transcriptTruncationMarker = "\n...(truncated)..."
 
+    var branchEntryID: String? {
+        guard self.sourceMetadata?.transcriptPosition != nil || self.sourceMetadata?.importedFrom == nil else {
+            return nil
+        }
+        return ChatPayloadDecoding.trimmedNonEmptyString(self.transcriptMessageID)
+    }
+
     var inlinePreviewID: String? {
         guard self.isTruncated, self.role.lowercased() == "assistant" else { return nil }
         if self.presentationBlockIndex != nil,
@@ -1545,6 +1552,10 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         return runIDs.filter { !held.contains($0) }
     }
 
+    var answersInputReceipts: Bool {
+        self.inputReceipts != nil
+    }
+
     func hasInputReceipt(for runID: String) -> Bool {
         self.inputReceipts?.contains { $0.runId == runID && ($0.state == "pending" || $0.state == "consumed") } == true
     }
@@ -1556,7 +1567,8 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
 
     public let sessionKey: String
     public let sessionId: String?
-    public let messages: [AnyCodable]?
+    public internal(set) var messages: [AnyCodable]?
+    private(set) var stateRevision: StateRevision?
     public let thinkingLevel: String?
     public let sessionInfo: OpenClawChatSessionInfo?
     /// The same `sessionInfo` object read as a full row, so a chat outside the capped roster keeps its title.
@@ -1614,6 +1626,7 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         }
         self.sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
         self.messages = try values.decodeIfPresent([AnyCodable].self, forKey: .messages)
+        self.stateRevision = try values.decodeIfPresent(StateRevision.self, forKey: .stateRevision)
         self.thinkingLevel = try values.decodeIfPresent(String.self, forKey: .thinkingLevel)
         self.sessionRow = try? values.decodeIfPresent(OpenClawChatSessionEntry.self, forKey: .sessionInfo)
         self.sessionInfo = if let sessionRow = self.sessionRow {
@@ -1635,7 +1648,7 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case sessionKey, sessionId, messages, thinkingLevel, sessionInfo, inFlightRun, inputConsumptions
+        case sessionKey, sessionId, messages, stateRevision, thinkingLevel, sessionInfo, inFlightRun, inputConsumptions
         case inFlightRunUnclipped
         case pendingInputs, inputReceipts, activity, kind, deltaCursor, olderCursor, hasMore, windowReset
     }
@@ -1673,14 +1686,37 @@ public struct OpenClawChatSendResponse: Codable, Sendable {
 }
 
 public struct OpenClawChatCreateSessionResponse: Codable, Sendable {
+    /// Why the created session refused the first message sent with it.
+    public struct RunError: Codable, Sendable {
+        public let code: String?
+        public let message: String?
+    }
+
     public let ok: Bool?
     public let key: String
     public let sessionId: String?
+    /// The first message sent with the request started a run.
+    public let runStarted: Bool?
+    public let runId: String?
+    public let runError: RunError?
+    /// Answered from the stored creation record, which doesn't say what became of the first message.
+    public let creationReplayed: Bool?
 
-    public init(ok: Bool?, key: String, sessionId: String?) {
+    public init(
+        ok: Bool?,
+        key: String,
+        sessionId: String?,
+        runStarted: Bool? = nil,
+        runId: String? = nil,
+        runError: RunError? = nil)
+    {
         self.ok = ok
         self.key = key
         self.sessionId = sessionId
+        self.runStarted = runStarted
+        self.runId = runId
+        self.runError = runError
+        self.creationReplayed = nil
     }
 }
 

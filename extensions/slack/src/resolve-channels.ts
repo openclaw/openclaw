@@ -19,7 +19,7 @@ export type SlackChannelResolution = {
   archived?: boolean;
 };
 
-function parseSlackChannelMention(raw: string): { id?: string; name?: string } {
+export function parseSlackChannelMention(raw: string): { id?: string; name?: string } {
   const trimmed = raw.trim();
   const mention = trimmed.match(/^<#([A-Z0-9]+)(?:\|([^>]+))?>$/i);
   if (mention) {

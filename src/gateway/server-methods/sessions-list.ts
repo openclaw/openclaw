@@ -7,6 +7,7 @@ import {
   errorShape,
   validateSessionsListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveConfiguredAgentIdSelector } from "../../agents/agent-scope.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import { listProjectedSessions } from "../session-utils.js";
 import { createPreparedReadHandler } from "./prepared-read.js";
@@ -24,6 +25,18 @@ export const sessionsListHandler = createPreparedReadHandler((args) => {
   const respondToCaller = diagnostics?.respond ?? args.respond;
   try {
     if (!assertValidParams(params, validateSessionsListParams, "sessions.list", respondToCaller)) {
+      diagnostics?.finish("returned");
+      return undefined;
+    }
+    if (
+      params.agentId?.trim() &&
+      resolveConfiguredAgentIdSelector(context.getRuntimeConfig(), params.agentId) === undefined
+    ) {
+      respondToCaller(
+        false,
+        undefined,
+        errorShape(ErrorCodes.INVALID_REQUEST, `Unknown agent id "${params.agentId}"`),
+      );
       diagnostics?.finish("returned");
       return undefined;
     }
