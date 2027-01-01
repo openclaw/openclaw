@@ -607,14 +607,16 @@ describe("hardenApprovedExecutionPaths", () => {
         pattern: path.join(path.dirname(fs.realpathSync("/bin/echo")), "*"),
         argPattern: "^two$",
       };
-      const prepare = async (text: string, pty = false) => {
-        const prepared = await buildSystemRunApprovalPlan(
+      const request = (text: string, pty = false) =>
+        buildSystemRunApprovalPlan(
           { command: ["/bin/sh", "-lc", text], rawCommand: text, cwd: tmp, agentId: "main", pty },
           true,
           allowlist,
           "node-1",
           { allowlist, file: { version: 1, agents: { main: { allowlist } } } },
         );
+      const prepare = async (text: string, pty = false) => {
+        const prepared = await request(text, pty);
         requireSuccess(prepared);
         expect(prepared.plan.loginOperation).toBeDefined();
         return prepared.loginRule;
@@ -688,7 +690,8 @@ describe("hardenApprovedExecutionPaths", () => {
 
       const shellAlias = path.join(tmp, "shell-alias");
       fs.symlinkSync("/bin/sh", shellAlias);
-      expect(await prepare(`${shellAlias} -lc true`)).toBeUndefined();
+      expect(await request(`${shellAlias} -lc true`)).toEqual(DENIED_RUNTIME_APPROVAL);
+      expect(await prepare("/bin/sh -lc true")).toBeUndefined();
 
       for (const [name, ext] of [
         ["lua5.4", "lua"],
