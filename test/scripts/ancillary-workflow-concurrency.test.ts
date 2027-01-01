@@ -103,6 +103,7 @@ type GithubEvent = {
     head: { sha: string };
     user?: { login?: string; type?: string };
     author_association?: string;
+    labels?: { name: string }[];
   };
   issue?: { number: number; author_association?: string };
   changes?: Record<string, unknown>;
@@ -216,27 +217,28 @@ function expectRejected(run: Admission) {
 function expression(source: string, context: Record<string, unknown>): unknown {
   return runInNewContext(
     source.replace(
-      /\b(?:github|needs|steps|vars|inputs)(?:\.[A-Za-z_][\w-]*)+/gu,
+      /\b(?:github|needs|steps|vars|inputs)(?:\.(?:[A-Za-z_][\w-]*|\*))+/gu,
       (reference) => `lookup(${JSON.stringify(reference)})`,
     ),
     {
       lookup: (reference: string) =>
-        reference
-          .split(".")
-          .reduce<unknown>(
-            (value, key) =>
-              value !== null && typeof value === "object"
-                ? ((value as Record<string, unknown>)[key] ?? "")
-                : "",
-            context,
-          ),
+        reference.split(".").reduce<unknown>((value, key) => {
+          if (Array.isArray(value)) {
+            return key === "*" ? value : value.map((item) => item?.[key] ?? "");
+          }
+          return value !== null && typeof value === "object"
+            ? ((value as Record<string, unknown>)[key] ?? "")
+            : "";
+        }, context),
       format: (template: string, ...values: unknown[]) =>
         template.replace(/\{(\d+)\}/gu, (_match, index: string) => String(values[Number(index)])),
       always: () => true,
       cancelled: () => context.cancelled === true,
       fromJSON: JSON.parse,
-      contains: (values: string[], value: string) =>
-        values.some((item) => item.toLowerCase() === value.toLowerCase()),
+      contains: (values: string[] | string, value: string) =>
+        typeof values === "string"
+          ? values.toLowerCase().includes(value.toLowerCase())
+          : values.some((item) => item.toLowerCase() === value.toLowerCase()),
       startsWith: (value: string, prefix: string) =>
         value.toLowerCase().startsWith(prefix.toLowerCase()),
       endsWith: (value: string, suffix: string) =>
@@ -575,7 +577,7 @@ describe("Auto response admission", () => {
   );
 
   it.each(["OWNER", "MEMBER", "COLLABORATOR"])(
-    "rejects the owner's known %s exemption before allocation",
+    "allocates only stale quota cleanup for the owner's known %s exemption",
     async (association) => {
       for (const eventName of ["issues", "pull_request_target"] as const) {
         const github = event(100, "opened");
@@ -604,6 +606,24 @@ describe("Auto response admission", () => {
             core: { info() {} },
           }),
         ).resolves.toBeUndefined();
+        for (const action of ["opened", "reopened", "synchronize", "edited", "labeled"]) {
+          for (const labels of [
+            [],
+            [{ name: "r: too-many-prs" }],
+            [{ name: "r: too-many-prs-override" }],
+          ]) {
+            const candidate = structuredClone(github);
+            candidate.event.action = action;
+            if (candidate.event.pull_request) {
+              candidate.event.pull_request.labels = labels;
+            }
+            const cleanup =
+              eventName === "pull_request_target" &&
+              ["opened", "reopened", "synchronize"].includes(action) &&
+              labels[0]?.name === "r: too-many-prs";
+            expect((await eligibleJobs(workflow, candidate)).jobs["auto-response"]).toBe(cleanup);
+          }
+        }
       }
     },
   );

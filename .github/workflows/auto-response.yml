@@ -17,7 +17,12 @@ jobs:
   auto-response:
     if: >-
       ${{ (
-        !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.issue.author_association || github.event.pull_request.author_association) &&
+        (
+          !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.issue.author_association || github.event.pull_request.author_association) ||
+          (github.event_name == 'pull_request_target' &&
+            contains(fromJSON('["opened", "reopened", "synchronize"]'), github.event.action) &&
+            contains(github.event.pull_request.labels.*.name, 'r: too-many-prs'))
+        ) &&
         (github.event_name != 'issue_comment' || github.event.comment.user.type != 'Bot') &&
         (github.event.action != 'edited' || !github.event.changes ||
           github.event.changes.title || github.event.changes.body || github.event.changes.base) &&

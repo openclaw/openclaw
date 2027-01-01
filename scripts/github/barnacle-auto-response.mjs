@@ -825,7 +825,7 @@ async function applyResponseRule(
   const live = await freshTarget(github, context, issueNumber);
   const kind = live.head ? "pull-request" : "issue";
   const key = protectionPolicy === "capacity" ? capacityAdmissionKey : admissionKey;
-  const observation = [github, github, io, issueNumber, kind, false];
+  const observation = [github, github, io, issueNumber, kind, false, "current-head", key];
   const observe = () => snapshotOf(...observation);
   const before = await observe();
   const protection = (snapshot) =>

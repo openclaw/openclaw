@@ -643,8 +643,9 @@ describe("protected contributor capacity", () => {
       "snapshot",
       "quota-label",
       "notice",
+      "post-notice-snapshot",
     ]) {
-      for (const count of [20, 21]) {
+      for (const count of phase === "post-notice-snapshot" ? [21] : [20, 21]) {
         it(`settles ${count}-PR admission when Labeler changes ${previousLabel} to ${nextLabel} at ${phase}`, async () => {
           const h = harness(inventory(count));
           const target = h.state.get(count);
@@ -683,6 +684,19 @@ describe("protected contributor capacity", () => {
             h.github.graphql = async (query, variables) => {
               if (variables.number === count && !relabeled) {
                 relabel();
+              }
+              return read(query, variables);
+            };
+          } else if (phase === "post-notice-snapshot") {
+            let notified = false;
+            h.onComment = () => {
+              notified = true;
+            };
+            const read = h.github.graphql;
+            h.github.graphql = async (query, variables) => {
+              if (notified && variables.number === count && !relabeled) {
+                relabel();
+                target.pr.updated_at = new Date(Date.now() + 2000).toISOString();
               }
               return read(query, variables);
             };
@@ -802,22 +816,44 @@ describe("protected contributor capacity", () => {
     "security",
     "p1",
   ]) {
-    it(`does not ignore a concurrent ${label} change as cosmetic`, async () => {
-      const h = harness(inventory(21));
-      const read = h.github.rest.issues.getLabel;
-      h.github.rest.issues.getLabel = async (params) => {
-        if (params.name === "r: too-many-prs") {
+    for (const phase of ["quota-label", "post-notice-snapshot"]) {
+      it(`does not ignore a concurrent ${label} change as cosmetic at ${phase}`, async () => {
+        const h = harness(inventory(21));
+        let changed = false;
+        const relabel = () => {
+          changed = true;
           h.state.get(21).pr.labels.push({ name: label });
+        };
+        if (phase === "quota-label") {
+          const read = h.github.rest.issues.getLabel;
+          h.github.rest.issues.getLabel = async (params) => {
+            if (params.name === "r: too-many-prs") {
+              relabel();
+            }
+            return read(params);
+          };
+        } else {
+          let notified = false;
+          h.onComment = () => {
+            notified = true;
+          };
+          const read = h.github.graphql;
+          h.github.graphql = async (query, variables) => {
+            if (notified && variables.number === 21 && !changed) {
+              relabel();
+            }
+            return read(query, variables);
+          };
         }
-        return read(params);
-      };
-      try {
-        await h.run();
-      } catch (error) {
-        assert.match(error.message, /target changed during response admission/);
-      }
-      assert.deepEqual(closed(h), []);
-    });
+        try {
+          await h.run();
+        } catch (error) {
+          assert.match(error.message, /target changed (during response admission|after notice)/);
+        }
+        assert.ok(changed);
+        assert.deepEqual(closed(h), []);
+      });
+    }
   }
   it("admits 20 total with eight verified handoffs and records the remaining slots", async () => {
     const h = harness(inventory(20, 8));

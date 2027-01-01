@@ -369,7 +369,7 @@ describe("barnacle-auto-response", () => {
     expect(labels).not.toContain(candidateLabels.dirtyCandidate);
   });
 
-  it("leaves stale Barnacle labels alone on maintainer-authored PRs", async () => {
+  it("removes only the stale quota label from maintainer-authored PRs", async () => {
     const calls = await runBarnacle(
       barnacleContext(
         {
@@ -380,7 +380,8 @@ describe("barnacle-auto-response", () => {
       ),
       broadFiles(),
     );
-    expectNoActions(calls, ["addLabels", "createComment", "removeLabel", "update"]);
+    expect(calls.removeLabel).toStrictEqual([expectedRemoveLabel(123, "r: too-many-prs")]);
+    expectNoActions(calls, ["addLabels", "createComment", "update"]);
   });
 
   const pings = "@openclaw/maintainer testflight";

@@ -965,6 +965,7 @@ export async function snapshotOf(
   kind = "pull-request",
   checkPolicy = true,
   reviewScope = "current-head",
+  changeKey = admissionKey,
 ) {
   const get = () =>
     io.call(
@@ -1098,9 +1099,9 @@ export async function snapshotOf(
     : [];
   const { data: observed } = await get();
   const unstable =
-    observed.updated_at !== pr.updated_at ||
+    (observed.updated_at !== pr.updated_at && admissionKey(observed) === admissionKey(pr)) ||
     observed.head?.sha !== pr.head?.sha ||
-    admissionKey(observed) !== admissionKey(pr);
+    changeKey(observed) !== changeKey(pr);
   return {
     pr,
     kind,
