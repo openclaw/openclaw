@@ -97,14 +97,13 @@ internal fun ChatApprovalCard(
       ClawRow(
         title = approval.reviewText(),
         titleFontFamily = if (approval.kind == GatewayApprovalKind.Exec) FontFamily.Monospace else null,
-        titleMaxLines = 4,
         detail = listOfNotNull(commandApprovalHost(approval, gatewayName), agentName).joinToString(" · "),
         icon = symbol(R.drawable.ic_symbol_terminal),
         horizontalPadding = 0.dp,
         trailing = { TrailingIcon(R.drawable.ic_symbol_open_in_full, 16.dp, nativeString("Review command")) },
         onClick = onReview,
       )
-      commandApprovalNotes(approval).filter { it.second }.forEach { (text, _) -> ApprovalNote(text, warning = true, horizontalPadding = 0.dp) }
+      commandApprovalNotes(approval.copy(commandPreview = null)).forEach { (text, warning) -> ApprovalNote(text, warning, horizontalPadding = 0.dp) }
       DecisionButtons(approval, decisions, Modifier.padding(top = 4.dp), onResolve)
     }
   }
@@ -127,6 +126,7 @@ internal fun ChatCommandReceiptRow(
     }
   ClawRow(
     title = command,
+    titleMaxLines = 2,
     detail = label,
     leading = { ClawRowIcon(symbol(icon), tint = if (allowed) ClawTheme.colors.success else ClawTheme.colors.warning) },
     trailing = { TrailingIcon(R.drawable.ic_symbol_expand_more, 18.dp, nativeString("Review command")) },

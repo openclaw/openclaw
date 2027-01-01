@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.GatewayApprovalScope
 import ai.openclaw.app.GatewayApprovalTerminalStatus
 import ai.openclaw.app.GatewayExecApprovalInboxState
 import ai.openclaw.app.GatewayExecApprovalRecord
@@ -61,6 +62,13 @@ class ChatCommandReviewTest {
     composeRule.onNodeWithText("Allow once").assertDoesNotExist()
     composeRule.onNodeWithText("Deny").assertDoesNotExist()
     assertTrue(decided.isEmpty())
+  }
+
+  @Test
+  fun cardShowsScopeWarningAndErrorBeforeTheDecision() {
+    val approval = request().copy(scope = GatewayApprovalScope(verbatimText("Posts externally to server")), warningText = "Deletes remote files.", errorText = "Try again.")
+    composeRule.setContent { ClawDesignTheme { ChatApprovalCard(approval, "Molty", "Studio", {}, {}) } }
+    listOf("npm run build", "Posts externally to server", "Deletes remote files.", "Try again.", "Allow once").forEach { composeRule.onNodeWithText(it).assertIsDisplayed() }
   }
 
   @Test
