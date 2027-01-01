@@ -320,7 +320,7 @@ async function wakeOnce(
     }
     head.outcome = undefined;
     if (!unread || stopping) {
-      return finish(waiting, head, outcome.status === "completed");
+      return finish(waiting, head, outcome.status === "completed" || outcome.answered === true);
     }
     if (isStopped(head)) {
       return await end(waiting, head, stopCause(ownersOf(head)));

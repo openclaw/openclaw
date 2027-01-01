@@ -311,7 +311,7 @@ test.each<Partial<SessionEventOutcome>>([
   const result = owed("a");
   await vi.advanceTimersByTimeAsync(10 * 60_000);
   expect(mocks.enqueue).toHaveBeenCalledOnce();
-  await expect(result.settled).resolves.toBe(false);
+  await expect(result.settled).resolves.toBe(outcome.answered === true);
 });
 
 test("Stop while the next try is being saved ends the result", async () => {
