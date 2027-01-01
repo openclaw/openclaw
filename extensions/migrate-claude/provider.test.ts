@@ -754,6 +754,29 @@ it.each([
 
 const remoteWithHeaders = { url: remote.url, headers: { Region: "east" } };
 it.each([
+  { saved: commandServer, incoming: remoteWithHeaders },
+  { saved: remoteWithHeaders, incoming: commandServer },
+])(
+  "leaves a single-source transport switch from $saved for manual review",
+  async ({ saved, incoming }) => {
+    const { context } = await sharedMcp(incoming, {});
+    context.config.mcp = { servers: { filesystem: { ...saved } } };
+    const ctx = { ...context, overwrite: true };
+    const plan = await provider.plan(ctx);
+    expect(planItemById(plan.items, "manual:mcp-server:filesystem")).toMatchObject({
+      message: expect.stringContaining("openclaw mcp set"),
+    });
+    const result = await provider.apply(ctx, plan);
+    expect(result.summary.errors).toBe(0);
+    expect(await readText(workspaceDir, "USER.md")).toContain("# Instructions");
+    expect(context.config.mcp?.servers).toEqual({
+      filesystem: saved,
+      time: { command: "uvx", args: ["mcp-server-time"] },
+    });
+  },
+);
+
+it.each([
   { sibling: undefined, replace: false },
   { sibling: {}, replace: false },
   { sibling: { type: "stdio" }, replace: false },

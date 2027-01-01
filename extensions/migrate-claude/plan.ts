@@ -16,7 +16,11 @@ import type {
   MigrationPlan,
   MigrationProviderContext,
 } from "openclaw/plugin-sdk/plugin-entry";
-import { asNonArrayRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asNonArrayRecord,
+  isRecord,
+  readNonBlankString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readJsonObject, sanitizeName } from "./helpers.js";
 import { buildMemoryItems } from "./memory.js";
 import { buildSkillItems } from "./skills.js";
@@ -188,20 +192,33 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
       const path = ["mcp", "servers"];
       const supported = isSafeMigrationConfigPath([...path, name]);
       const settings = comparableMcpSettings(first);
-      if (
-        !supported ||
+      const saved =
+        supported && ctx.overwrite && others.length === 0
+          ? ctx.config.mcp?.servers?.[name]
+          : undefined;
+      let reason: string | undefined;
+      let recommendation: string | undefined;
+      if (!supported) {
+        reason = `OpenClaw migration cannot import an MCP server named "${name}". Rename it in Claude and retry.`;
+      } else if (
         others.some((other) => !isDeepStrictEqual(comparableMcpSettings(other), settings))
       ) {
         const recovery = "Add the one you want with openclaw mcp set.";
-        const reason = supported
-          ? `Claude MCP server "${name}" was not imported because its settings differ between ${[first, ...others].map(({ sourceLabel }) => sourceLabel).join(" and ")}. ${recovery}`
-          : `OpenClaw migration cannot import an MCP server named "${name}". Rename it in Claude and retry.`;
+        recommendation = `The settings for "${name}" differ. ${recovery}`;
+        reason = `Claude MCP server "${name}" was not imported because its settings differ between ${[first, ...others].map(({ sourceLabel }) => sourceLabel).join(" and ")}. ${recovery}`;
+      } else if (
+        (readNonBlankString(saved?.url) && readNonBlankString(first.value.command)) ||
+        (readNonBlankString(saved?.command) && readNonBlankString(first.value.url))
+      ) {
+        reason = `Importing "${name}" would combine a local command and a remote URL. Use openclaw mcp set to replace the saved server.`;
+      }
+      if (reason) {
         items.push(
           createMigrationManualItem({
             id: `manual:mcp-server:${sanitizeName(name)}`,
             source: first.sourcePath,
             message: reason,
-            recommendation: supported ? `The settings for "${name}" differ. ${recovery}` : reason,
+            recommendation: recommendation ?? reason,
           }),
         );
         continue;
