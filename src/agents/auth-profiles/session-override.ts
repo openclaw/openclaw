@@ -317,7 +317,27 @@ async function resolveSessionAuthProfileOverride(
     isNewSession,
   } = params;
   if (!sessionEntry || !sessionStore || !sessionKey) {
-    return { profileId: sessionEntry?.authProfileOverride, store: undefined };
+    const profileId = sessionEntry?.authProfileOverride;
+    if (!profileId || params.nativeAuthProfileIds?.includes(profileId)) {
+      return { profileId, store: undefined };
+    }
+    const store = await ensureAuthProfileStoreAsync(agentDir, {
+      allowKeychainPrompt: false,
+      profileId,
+    });
+    return {
+      profileId:
+        store.profiles[profileId] &&
+        !isProfileForProvider({
+          cfg,
+          providers: uniqueProviders(provider, params.acceptedProviderIds),
+          profileId,
+          store,
+        })
+          ? undefined
+          : profileId,
+      store,
+    };
   }
 
   let current = sessionEntry.authProfileOverride?.trim();
