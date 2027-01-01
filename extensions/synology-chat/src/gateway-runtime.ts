@@ -220,14 +220,17 @@ function describeAttachmentFailure(error: unknown): string {
   return `The file could not be loaded${details.length > 0 ? ` (${details.join(", ")})` : ""}.`;
 }
 
+type AttachmentNoticeState = { owed: boolean; signal?: AbortSignal };
+
 async function deliverSynologyReply(
   params: Omit<Parameters<typeof sendSynologyAttachment>[0], "mediaUrl" | "caption"> & {
     payload: ReplyPayload;
     isFinal: boolean;
+    noticeState: AttachmentNoticeState;
     log?: WebhookHandlerDeps["log"];
   },
 ) {
-  const { payload, isFinal, log, ...target } = params;
+  const { payload, isFinal, noticeState, log, ...target } = params;
   const sendText = async (text: string, beforePost?: () => Promise<void>) =>
     Boolean(
       await sendMessage(
@@ -288,12 +291,18 @@ async function deliverSynologyReply(
     } catch (error) {
       noticeError = error;
     }
-    if (!noticeSent && !target.signal?.aborted) {
+    if (noticeSent) {
+      noticeState.owed = false;
+    } else if (!target.signal?.aborted) {
       const failure = attachmentUnconfirmed
         ? new Error("Synology Chat did not confirm an attachment or accept the failure notice")
         : toErrorObject(noticeError, "Synology Chat did not accept the attachment failure notice");
       if (!visibleReplySent && (isFinal || noticeError || attachmentUnconfirmed)) {
+        noticeState.owed = !isFinal;
         throw failure;
+      }
+      if (visibleReplySent) {
+        noticeState.owed = !isFinal;
       }
       partialError ??= createChannelPartialDeliveryError(failure, {
         visibleReplySent: true,
@@ -306,6 +315,34 @@ async function deliverSynologyReply(
     throw partialError;
   }
   return { visibleReplySent };
+}
+
+async function sendOwedAttachmentNotice(
+  account: ResolvedSynologyChatAccount,
+  to: string,
+  noticeState: AttachmentNoticeState,
+  log?: WebhookHandlerDeps["log"],
+) {
+  if (!noticeState.owed || noticeState.signal?.aborted) {
+    return;
+  }
+  try {
+    const sent = await sendMessage(
+      account.incomingUrl,
+      ATTACHMENT_FAILURE_NOTICE,
+      to,
+      account.allowInsecureSsl,
+      async () => noticeState.signal?.throwIfAborted(),
+    );
+    if (sent) {
+      return;
+    }
+  } catch {
+    if (noticeState.signal?.aborted) {
+      return;
+    }
+  }
+  log?.error?.("Reply attachment failure notice could not be sent");
 }
 
 export async function registerSynologyWebhookRoute(params: {
@@ -356,6 +393,7 @@ export async function registerSynologyWebhookRoute(params: {
             identityLinks: currentCfg.session?.identityLinks,
           });
 
+          const noticeState: AttachmentNoticeState = { owed: false };
           await rt.channel.inbound.run({
             channel: CHANNEL_ID,
             accountId: account.accountId,
@@ -429,17 +467,20 @@ export async function registerSynologyWebhookRoute(params: {
                     durable: () => ({
                       to: sendUserId,
                     }),
-                    deliver: async (payload, info) =>
-                      await deliverSynologyReply({
+                    deliver: async (payload, info) => {
+                      noticeState.signal = info.abortSignal;
+                      return await deliverSynologyReply({
                         account,
                         to: sendUserId,
                         payload,
                         isFinal: info.kind === "final",
+                        noticeState,
                         log: logAdapter,
                         signal: info.abortSignal,
                         mediaAccess: resolveOutboundMediaAccessForConfig(currentCfg),
                         mediaLocalRoots: getAgentScopedMediaLocalRoots(currentCfg, route.agentId),
-                      }),
+                      });
+                    },
                   },
                   dispatcherOptions: {
                     onReplyStart: () => {
@@ -455,6 +496,7 @@ export async function registerSynologyWebhookRoute(params: {
               },
             },
           });
+          await sendOwedAttachmentNotice(account, sendUserId, noticeState, logAdapter);
         },
       });
     },

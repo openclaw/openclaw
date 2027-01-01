@@ -330,6 +330,7 @@ describe("Synology channel wiring integration", () => {
         sendText?: (text: string) => { messageIds: string[] } | false | void | Promise<never>;
         fileStatus?: "accepted" | "rejected" | "indeterminate";
         beforeNotice?: () => void;
+        afterDeliver?: () => void;
         abortSignal?: AbortSignal;
         kind?: "block" | "final";
       } = {},
@@ -361,6 +362,7 @@ describe("Synology channel wiring integration", () => {
         outcome = await dispatcherOptions
           .deliver(payload, { kind: options.kind ?? "final", abortSignal: options.abortSignal })
           .catch((error: unknown) => error);
+        options.afterDeliver?.();
         return { counts: {} };
       });
       const { ctx, stop } = startAccount(config());
@@ -525,11 +527,31 @@ describe("Synology channel wiring integration", () => {
           { mediaUrls: ["chart"] },
           { kind: "block", fileStatus: "indeterminate", sendText: sendNotice },
         );
-        expect(posts).toEqual([file("chart"), notice]);
+        expect(posts).toEqual([file("chart"), notice, notice]);
         expect(outcome).toBeInstanceOf(Error);
         expect(isChannelPartialDeliveryError(outcome)).toBe(false);
       },
     );
+
+    it.each([
+      { name: "once after the turn", stopped: false, sent: ["Hi.", file("chart"), notice, notice] },
+      { name: "never after a stop", stopped: true, sent: ["Hi.", file("chart"), notice] },
+    ])("repeats the refused notice of a streamed reply $name", async ({ stopped, sent }) => {
+      const turn = new AbortController();
+      let notices = 0;
+      const { posts, errors } = await deliverReply(
+        { text: "Hi.", mediaUrls: ["chart"] },
+        {
+          kind: "block",
+          fileStatus: "rejected",
+          abortSignal: turn.signal,
+          sendText: (text) => (text === "Hi." || ++notices > 1 ? undefined : false),
+          afterDeliver: () => stopped && turn.abort(),
+        },
+      );
+      expect(posts).toEqual(sent);
+      expect(errors).not.toContainEqual(expect.stringContaining("notice could not be sent"));
+    });
 
     it("leaves a streamed file to the final reply when the file and the notice are refused", async () => {
       const { posts, outcome } = await deliverReply(
