@@ -113,14 +113,17 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   const pending = (path: string) => () => state.queues.get(path)?.pending.length ?? 0;
   const blockerSql = "select pid from pg_stat_activity where $1=any(pg_blocking_pids(pid))";
   let gate: Client | undefined;
+  async function lockWindow(locker: Client, target: Chat) {
+    const sql = `select session_id from ${target.schema}.session_windows where session_id=$1 for update`;
+    expect((await locker.query(sql, [target.scope.sessionId])).rowCount).toBe(1);
+  }
   async function hold(...targets: Chat[]) {
     await Promise.all(targets.map((target) => send(target, "seed")));
     gate = new Client({ connectionString: connection });
     await gate.connect();
     await gate.query("BEGIN");
     for (const target of targets) {
-      const sql = `select session_id from ${target.schema}.session_windows where session_id=$1 for update`;
-      expect((await gate.query(sql, [target.scope.sessionId])).rowCount).toBe(1);
+      await lockWindow(gate, target);
     }
     const { rows } = await gate.query<{ pid: number }>("select pg_backend_pid() as pid");
     return () => blockedBy(rows[0]!.pid);
@@ -631,42 +634,68 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       });
     },
   );
-  it("replies to Stop and saves C as killed while A and B are blocked", async () => {
-    const runId = randomUUID();
-    const [a, b, c] = [...pair(), chat({ runId })] as const;
-    const blocked = await block(a, b);
-    void send(b, "blocked B");
-    const { sessionId, sessionKey, agentId } = c.scope;
-    const active = rpc.createActiveRun(sessionKey, { agentId, sessionId, runId });
-    const context = rpc.createChatAbortContext({ getRuntimeConfig, sources: [[runId, active]] });
-    const { chatRunState } = context;
-    const params = createSubscriptionTestFixture().createParams();
-    const { toolEventRecipients } = chatRunState;
-    const subs = startGatewayEventSubscriptions({ ...params, chatRunState, toolEventRecipients });
-    try {
-      await poll(blocked).toBe(2);
-      const blockedAtStop = await blocked();
-      const row = { status: "killed", run: runId };
-      const request = { sessionKey, runId };
-      const admin = { connect: { scopes: ["operator.admin"] } };
-      const stop = rpc.invokeChatAbortHandler({ handler, context, request, client: admin });
-      let replied = false;
-      const reply = stop.then(({ mock }) => {
-        replied = mock.calls.some(([ok, r]) => ok && isRecord(r) && Boolean(r.aborted));
-      });
-      void track(reply);
-      await poll(async () => {
-        const sql = `select status,entry_json::jsonb->>'lastRunId' as run from ${c.schema}.session_nodes where current_session_id=$1`;
-        const saved = await client.query(sql, [sessionId]);
-        return { blockedAtStop, replied, row: saved.rows[0], blocked: await blocked() };
-      }).toEqual({ blockedAtStop: 2, replied: true, row, blocked: 2 });
-    } finally {
-      await gate?.query("ROLLBACK");
-      await subs.agentUnsub();
-      subs.transcriptUnsub();
-      subs.lifecycleUnsub();
-    }
-  });
+  it.each([2, 3])(
+    "replies to Stop and saves the run as killed with %i writers blocked",
+    async (count) => {
+      const runId = randomUUID();
+      const [a, b] = pair();
+      const d = chat({ runId });
+      const queued = count === 3 ? pair() : [];
+      const c = count === 3 ? chat() : undefined;
+      if (c) {
+        await send(c, "seed");
+      }
+      const blocked = await block(a, b, ...queued);
+      void send(b, "blocked B");
+      if (c) {
+        await gate!.query("SAVEPOINT release_c");
+        await lockWindow(gate!, c);
+        void send(c, "blocked C");
+      }
+      const { sessionId, sessionKey, agentId } = d.scope;
+      const active = rpc.createActiveRun(sessionKey, { agentId, sessionId, runId });
+      const context = rpc.createChatAbortContext({ getRuntimeConfig, sources: [[runId, active]] });
+      const { chatRunState } = context;
+      const params = createSubscriptionTestFixture().createParams();
+      const { toolEventRecipients } = chatRunState;
+      const subs = startGatewayEventSubscriptions({ ...params, chatRunState, toolEventRecipients });
+      try {
+        await poll(blocked).toBe(count);
+        for (const target of queued) {
+          void send(target, "ordinary");
+        }
+        const waiting = () =>
+          (state.queues.get(d.scope.storePath)?.postgresWriters ?? state).waiting.length;
+        if (c) {
+          await poll(waiting).toBe(queued.length);
+        }
+        const blockedAtStop = await blocked();
+        const row = { status: "killed", run: runId };
+        const request = { sessionKey, runId };
+        const admin = { connect: { scopes: ["operator.admin"] } };
+        const stop = rpc.invokeChatAbortHandler({ handler, context, request, client: admin });
+        let replied = false;
+        const reply = stop.then(({ mock }) => {
+          replied = mock.calls.some(([ok, r]) => ok && isRecord(r) && Boolean(r.aborted));
+        });
+        void track(reply);
+        if (c) {
+          await poll(waiting).toBe(queued.length + 1);
+          await gate!.query("ROLLBACK TO SAVEPOINT release_c");
+        }
+        await poll(async () => {
+          const sql = `select status,entry_json::jsonb->>'lastRunId' as run from ${d.schema}.session_nodes where current_session_id=$1`;
+          const saved = await client.query(sql, [sessionId]);
+          return { blockedAtStop, replied, row: saved.rows[0], blocked: await blocked() };
+        }).toEqual({ blockedAtStop: count, replied: true, row, blocked: count });
+      } finally {
+        await gate?.query("ROLLBACK");
+        await subs.agentUnsub();
+        subs.transcriptUnsub();
+        subs.lifecycleUnsub();
+      }
+    },
+  );
   function boundary({ scope }: Chat, parentId: string, initializeEntry = false) {
     const base = { id: randomUUID(), parentId, timestamp: new Date().toISOString() };
     const summary = { summary: "summary", firstKeptEntryId: parentId, tokensBefore: 1 };

@@ -312,7 +312,7 @@ async function patchSessionEntryTargetInScope(
       resolved,
       sessionKey: scope.target.canonicalKey,
       storePath,
-      sharedWriteReserved,
+      sharedWriteReserved: sharedWriteReserved || options.sharedWriteReserved,
       update,
     });
   return source
