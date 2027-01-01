@@ -1,6 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi, type Mock } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
+import { runExclusiveSessionStoreWrite } from "../../config/sessions/store-writer.js";
+import { isCompetingSessionControllerWorkActive } from "../../sessions/session-controller.context.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import * as gatewaySessionWorker from "../session-utils-store-worker.js";
 import { chatHandlers } from "./chat.js";
@@ -177,6 +180,56 @@ export function registerChatInjectSessionFenceTests(fixture: InjectFenceFixture)
       releaseMutation.resolve();
       await mutation;
       readSession.mockRestore();
+    }
+  });
+
+  it.each([
+    { name: "versioned", fenced: true },
+    { name: "key-only", fenced: false },
+  ])("chat.inject refuses a $name note when a reset preempts it", async ({ fenced }) => {
+    await createTranscriptFixture("openclaw-chat-inject-reset-preempt-");
+    const { sessionId, storePath } = mockState;
+    const writerHeld = createDeferred();
+    const releaseWriter = createDeferred();
+    const writer = runExclusiveSessionStoreWrite(storePath, async () => {
+      writerHeld.resolve();
+      await releaseWriter.promise;
+    });
+    await writerHeld.promise;
+    const { context, respond, inject } = createChatRequestFixture();
+    try {
+      const pending = inject({
+        sessionKey: "main",
+        message: "must not move",
+        ...(fenced ? { sessionId } : {}),
+      });
+      await vi.waitFor(() =>
+        expect(isCompetingSessionControllerWorkActive(storePath, ["main", sessionId])).toBe(true),
+      );
+      await runSessionMutation({
+        scope: storePath,
+        identities: ["main", sessionId],
+        kind: "reset",
+        policy: "preempt",
+        preempt: {
+          activeRun: "abort",
+          waitingInputs: "cancel",
+          reason: createAgentRunDirectAbortError("reset"),
+        },
+        run: async () => {},
+      });
+      await pending;
+      expect(respond).toHaveBeenCalledOnce();
+      expect(respond.mock.calls[0]?.[0]).toBe(false);
+      expect(respond.mock.calls[0]?.[2]).toMatchObject({ code: "INVALID_REQUEST" });
+      expect(respond.mock.calls[0]?.[2]?.details).toEqual(
+        fenced ? { reason: "session-changed" } : undefined,
+      );
+      expect(readTranscriptJsonLines(mockState.transcriptPath)).toHaveLength(1);
+      expect(context.broadcast).not.toHaveBeenCalled();
+    } finally {
+      releaseWriter.resolve();
+      await writer;
     }
   });
 

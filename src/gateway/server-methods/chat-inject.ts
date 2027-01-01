@@ -6,6 +6,7 @@ import {
   type ErrorShape,
   type HumanMention,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { isAgentRunResetAbortReason } from "../../agents/run-termination.js";
 import { resolveSessionWorkStartError } from "../../config/sessions.js";
 import {
   SESSION_LIFECYCLE_CHANGED_ERROR_REASON,
@@ -219,7 +220,10 @@ export async function injectGatewayAssistantMessage(
       admission.release();
     }
   } catch (error) {
-    if (hasFence && error instanceof SessionWorkStartChangedError) {
+    if (
+      hasFence &&
+      (error instanceof SessionWorkStartChangedError || isAgentRunResetAbortReason(error))
+    ) {
       return err(changedError());
     }
     return err(errorShape(ErrorCodes.INVALID_REQUEST, formatForLog(error)));
