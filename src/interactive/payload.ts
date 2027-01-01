@@ -705,7 +705,12 @@ export function parsePresentationTableBlock(
             : undefined
           : normalizeOptionalString(cell);
       if (normalized === undefined) {
-        return { error: `${prefix}.rows[${rowIndex}][${cellIndex}] must not be empty` };
+        return {
+          error:
+            typeof cell === "string"
+              ? `${prefix}.rows[${rowIndex}][${cellIndex}] must not be empty`
+              : `${prefix}.rows[${rowIndex}][${cellIndex}] must be a non-empty string or finite number`,
+        };
       }
       cells.push(normalized);
     }
