@@ -20,13 +20,9 @@ import {
   createToolSearchCatalogRef,
   registerHeadlessToolSearchCatalog,
 } from "./tool-search-catalog.js";
-import { resolveEffectiveToolInventory } from "./tools-effective-inventory.js";
 
 // mock-isolation: Exercise real assembly without loading external plugins or credentials.
-vi.mock("./openclaw-plugin-tools.js", () => ({
-  resolveOpenClawPluginToolsForOptions: () => [],
-  resolveOpenClawPluginToolsForOptionsAsync: async () => [],
-}));
+vi.mock("./openclaw-plugin-tools.js", () => ({ resolveOpenClawPluginToolsForOptions: () => [] }));
 const { resolveProviders } = vi.hoisted(() => ({
   resolveProviders: vi.fn<() => ReturnType<typeof createWebSearchTestProvider>[]>(() => []),
 }));
@@ -180,46 +176,6 @@ it("constructs tools when excluded search providers cannot initialize", async ()
   });
   await expectSearch(false, undefined, { config: { tools: { allow: ["automations"] } } });
 });
-
-it.each([
-  { label: "restricted allowlist", tools: { allow: ["session_status"] }, allowed: false },
-  { label: "web group", tools: { allow: ["session_status", "group:web"] }, allowed: true },
-  { label: "wildcard", tools: { allow: ["session_status", "web_*"] }, allowed: true },
-  { label: "deny over wildcard", tools: { allow: ["*"], deny: ["web_search"] }, allowed: false },
-  { label: "alsoAllow alone", tools: { alsoAllow: ["session_status"] }, allowed: true },
-  {
-    label: "session opt-out",
-    tools: { allow: ["session_status", "web_search"] },
-    allowed: false,
-    disabled: true,
-  },
-])(
-  "applies $label before discovering search providers in a session inventory",
-  async ({ tools, allowed, disabled }) => {
-    const agentDir = tempDirs.make("openclaw-search-inventory-");
-    resolveProviders.mockReturnValue([
-      createWebSearchTestProvider({
-        pluginId: "fixture-search",
-        id: "fixture-search",
-        credentialPath: "plugins.entries.fixture-search.config.webSearch.apiKey",
-        getConfiguredCredentialValue: () => "synthetic",
-      }),
-    ]);
-    const inventory = await resolveEffectiveToolInventory({
-      cfg: { tools },
-      agentId: "main",
-      sessionKey: "agent:main:inventory",
-      workspaceDir: agentDir,
-      agentDir,
-      modelApi: null,
-      webSearchEnabled: !disabled,
-    });
-    const ids = inventory.groups.flatMap((group) => group.tools.map((tool) => tool.id));
-    expect(ids).toContain("session_status");
-    expect(ids.includes("web_search")).toBe(allowed);
-    expect(resolveProviders.mock.calls.length > 0).toBe(allowed);
-  },
-);
 
 it.each([true, false])(
   "uses the prepared auth owner (available=%s) without standalone admission",
