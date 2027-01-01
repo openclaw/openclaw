@@ -499,7 +499,10 @@ describe("opt-in tool repeat recovery", () => {
 
   it("charges once for two streamed batches and still requests an answer beside text", async () => {
     const executed: string[] = [];
-    const calls = ["first", "second"].map((id) => ({ ...makeCall("read", id), async: true }));
+    const calls: AgentToolCall[] = [
+      { ...makeCall("read", "first"), async: true },
+      { ...makeCall("read", "second"), async: true },
+    ];
     const message = makeAssistantMessage([...calls, { type: "text", text: "not the answer" }]);
     const stream = createTurnSequenceStream(reads(19));
     let request = 0;
