@@ -422,6 +422,9 @@ async function executeAgentRun(
           : params.agentId;
         const { runtimePluginToolGrant, pluginSubagentToolsAllow } =
           resolveGatewayPluginSubagentToolPolicy(params.client);
+        if (prepared.activeRunAbort.entry) {
+          prepared.activeRunAbort.entry.adapter.toolsAllow = pluginSubagentToolsAllow;
+        }
         const directUserRequest =
           isDirectGatewayUserClient(params.client) &&
           !params.client?.internal?.agentToolCaller &&

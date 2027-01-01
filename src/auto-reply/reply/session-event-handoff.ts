@@ -35,6 +35,7 @@ import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { setReplyOperationVisibleGatewayOwners } from "../../gateway/session-runtime-scope.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
+import { runWithCronJobDiagnostics } from "../../infra/diagnostic-events.js";
 import {
   createDiagnosticTraceContextFromActiveScope,
   getActiveDiagnosticTraceContext,
@@ -724,11 +725,18 @@ export function enqueueSessionEventForHost(
     prepareCurrent,
     assertCurrent,
     assertEffectCurrent,
-    sourceReplyDelivered: () =>
+    shouldSuppressFinal: (payload) =>
       sourceDeliveryOutcome?.satisfiesSourceDelivery === true ||
       (options.execDelivery?.reportRoute !== undefined &&
         sourceReplyDelivery === "delivered" &&
-        !hasUnansweredSteeredUserInput(operation)),
+        !hasUnansweredSteeredUserInput(operation)) ||
+      (options.source === "cron" &&
+        options.scheduledAutomation !== undefined &&
+        !hasUnansweredSteeredUserInput(operation) &&
+        ((terminalOutcome !== undefined && terminalOutcome.status !== "ok") ||
+          (payload.isError === true &&
+            (terminalOutcome === undefined ||
+              !getReplyPayloadMetadata(payload)?.toolErrorWarning)))),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliveredReplies: ReplyPayload[] = [];
@@ -955,18 +963,24 @@ export function enqueueSessionEventForHost(
     const permissionCeiling = readSessionEventTargetPermissionCeiling(target);
     const requesterGateway = operatorAuthority && getGatewayContextResolver(target);
     const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) => {
-      const dispatch = () => {
-        if (automationJob) {
-          noteCronAttemptTrace(getActiveDiagnosticTraceContext(), automationJob.id);
-        }
-        return dispatchInboundMessageWithRoutedChannelDispatcher(params);
-      };
+      const dispatch = () => dispatchInboundMessageWithRoutedChannelDispatcher(params);
       const run = requesterGateway
         ? () => withPluginRuntimeGatewayContextResolver(requesterGateway, dispatch)
         : dispatch;
-      return hasDiagnosticTracePropagationConsumer() && !getActiveDiagnosticTraceContext()?.spanId
-        ? runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), run)
-        : run();
+      if (!hasDiagnosticTracePropagationConsumer()) {
+        return run();
+      }
+      if (automationJob) {
+        const { id, displayName } = automationJob;
+        const trace = createDiagnosticTraceContextFromActiveScope();
+        noteCronAttemptTrace(trace, id);
+        return runWithDiagnosticTraceContext(trace, () =>
+          runWithCronJobDiagnostics({ id, name: displayName }, () => false, run),
+        );
+      }
+      return getActiveDiagnosticTraceContext()?.spanId
+        ? run()
+        : runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), run);
     };
     const result = await dispatchTurn({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },

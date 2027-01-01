@@ -166,6 +166,7 @@ export type SubagentRunRecord = Omit<
   requesterOperatorSource?: QueuedOperatorRecoverySource;
   /** The parent run's tool limits. The turn that reads the result never gets more. */
   requesterSourcePolicy?: unknown;
+  toolsAllow?: string[];
   progressOrigin?: SubagentProgressOrigin;
   requesterDisplayKey: string;
   task: string;

@@ -52,6 +52,7 @@ import {
   sessionControllerEntriesByAlias,
 } from "./session-controller.storage.js";
 import { captureSessionTarget, type SessionTarget } from "./session-controller.target.js";
+import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 export {
   bindSessionControllerInputOperation,
@@ -146,6 +147,7 @@ export function resumeSessionControllerMailboxes(target: SessionTarget) {
 }
 
 export function reorderSessionControllerInputs(target: SessionTarget, order: readonly string[]) {
+  let changed = false;
   const position = (input: SessionControllerInput) => {
     const index = input.protocolRunId ? order.indexOf(input.protocolRunId) : -1;
     return index < 0 ? order.length : index;
@@ -165,6 +167,7 @@ export function reorderSessionControllerInputs(target: SessionTarget, order: rea
       sequence: input.sequence,
     }));
     const ordered = waiting.toSorted((a, b) => position(a) - position(b));
+    changed ||= ordered.some((input, index) => input !== waiting[index]);
     for (const { index, sequence } of slots) {
       const input = ordered.shift();
       if (input) {
@@ -173,6 +176,14 @@ export function reorderSessionControllerInputs(target: SessionTarget, order: rea
       }
     }
     mailbox.wake();
+  }
+  if (changed) {
+    emitSessionLifecycleEvent({
+      sessionKey: target.sessionKey,
+      agentId: target.agentId,
+      reason: "agent.input.queue-status",
+      scope: "runtime",
+    });
   }
 }
 

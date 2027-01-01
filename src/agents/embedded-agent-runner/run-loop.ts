@@ -13,6 +13,7 @@ import {
 import { resolveSessionAgentIds } from "../agent-scope.js";
 import { isStrictAgenticExecutionContractActive } from "../execution-contract.js";
 import type { FailoverReason } from "../failover/signal.js";
+import { runWithAgentHarnessUserInputContinuation } from "../harness/user-input-continuation.js";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
@@ -356,6 +357,7 @@ export async function runPreparedEmbeddedLoop(
         resolvedToolResultFormat: input.resolvedToolResultFormat,
       });
       let dispatch: Awaited<ReturnType<typeof prepareAndDispatchEmbeddedRunAttempt>>;
+      let unconsumedUserInput: readonly string[] | undefined;
       const dispatchHandoff = nextHandoff;
       nextHandoff = undefined;
       try {
@@ -416,7 +418,13 @@ export async function runPreparedEmbeddedLoop(
           );
         dispatch = await withProviderRateLimitRetryDeadline(
           failoverRetryController.sharedTpmRetryDeadline,
-          () => sessionPromptState.withSessionWriterContext(dispatchAttempt),
+          () =>
+            runWithAgentHarnessUserInputContinuation(
+              (acceptedInput) => {
+                unconsumedUserInput = acceptedInput;
+              },
+              () => sessionPromptState.withSessionWriterContext(dispatchAttempt),
+            ),
         );
       } catch (error) {
         accounting.close();
@@ -547,6 +555,7 @@ export async function runPreparedEmbeddedLoop(
         } = normalizedAttempt;
         const recovery = await recoverEmbeddedRunAttempt({
           runInput: admittedRunInput,
+          unconsumedUserInput,
           preparedRuntime,
           runtime,
           normalizedAttempt,
@@ -610,7 +619,10 @@ export async function runPreparedEmbeddedLoop(
           return providerReview.finish(supersededContinuation);
         }
         if (recovery.action === "retry") {
-          if (attempt.requestBoundaryCompacted && attempt.answerSegments?.length) {
+          if (
+            unconsumedUserInput?.length ||
+            (attempt.requestBoundaryCompacted && attempt.answerSegments?.length)
+          ) {
             refresh.retainAttempt(attempt);
           }
           if (recovery.authRetryPending) {

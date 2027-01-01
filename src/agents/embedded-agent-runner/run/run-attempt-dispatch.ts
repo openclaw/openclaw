@@ -10,6 +10,7 @@ import * as runAdmission from "../../admitted-run-context.js";
 import { createAgentHarnessCompletionScope } from "../../agent-harness-completion-scope.js";
 import { resizeExecApprovalContinuationPrompt } from "../../bash-tools.exec-approval-output.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
+import { fingerprintResolvedProviderAuth } from "../../execution-auth-binding.js";
 import { agentHarnessBuildsOpenClawTools } from "../../harness/tool-surface.js";
 import { applyAuthHeaderOverride, applyLocalNoAuthHeaderOverride } from "../../model-auth.js";
 import {
@@ -619,6 +620,13 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       runtime.transportConfig,
     ),
     resolvedApiKey: resolvedAttemptApiKey,
+    exchangedKeyHash: fingerprintResolvedProviderAuth(
+      runtime.runtimeAuthState && {
+        apiKey: runtime.runtimeAuthState.sourceApiKey,
+        mode: "api-key",
+        source: "attempt",
+      },
+    ),
     authProfileId: runtime.lastProfileId,
     authProfileIdSource: explicitAuthProfile ? "user" : "auto",
     initialReplayState: input.replayState,

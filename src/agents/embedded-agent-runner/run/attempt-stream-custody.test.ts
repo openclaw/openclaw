@@ -46,6 +46,7 @@ import {
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
 import { createTestCheckpoint } from "../../entered-gate.test-support.js";
+import { withContextHandoff } from "../../harness/context-handoff.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../../harness/tool-authority.runtime.js";
 import { observeSettlement } from "../../promise-settlement.test-support.js";
 import { createAgentCleanupScope } from "../../run-cleanup-timeout.js";
@@ -64,6 +65,7 @@ import {
 import { checkpointSummaryRequest } from "../provider-prompt-state.js";
 import { detachActiveEmbeddedRun } from "../runs.js";
 import { testing as embeddedRecoveryTesting } from "../runs.test-support.js";
+import { buildSystemPromptRouteKey } from "../session-prompt-state.js";
 import { abortable } from "./abortable.js";
 import {
   createEmbeddedAttemptIdleInterruption,
@@ -204,6 +206,13 @@ describe("provider count at the start of a turn", () => {
   type Context = Parameters<StreamFn>[1];
   type Fixture = Awaited<ReturnType<typeof createFixture>>;
   const otherModel = { ...testModel, id: "other-model" };
+  const official = {
+    ...testModel,
+    provider: "openai",
+    baseUrl: "https://api.openai.com/v1",
+    textTokenProfile: "openai" as const,
+  };
+  const officialSibling = { ...official, id: "other-model" };
   const tool = (name: string) => ({ name, description: name, parameters: { type: "object" } });
   const user = { role: "user" as const, content: "continue", timestamp: 1 };
   const reply = (model = testModel) => ({
@@ -220,6 +229,7 @@ describe("provider count at the start of a turn", () => {
   const row = (
     reason: string,
     change: {
+      model?: typeof testModel;
       earlier?: Context;
       compacted?: boolean;
       measured?: boolean;
@@ -236,6 +246,24 @@ describe("provider count at the start of a turn", () => {
       source: "transcript_estimate",
     });
   };
+  const switched =
+    (source: Partial<typeof official> = {}, toolPolicy = "same") =>
+    async ({ input, manager }: Fixture) => {
+      const { state } = input.prepared.sessionRuntime;
+      state.restoredTools = undefined;
+      state.systemPromptSeries = "restarted:route:model";
+      state.toolPolicy = "same";
+      const save = (model: typeof official, description: string) =>
+        manager.appendCustomEntryAsync("openclaw.system-prompt", {
+          prefix: "",
+          toolPolicy,
+          routeKey: buildSystemPromptRouteKey({ ...model, model: model.id }),
+          tools: [{ ...tool("read"), description }],
+        });
+      await save({ ...officialSibling, ...source }, "read");
+      await manager.appendMessageAsync(reply(officialSibling));
+      await save(official, "x".repeat(8_000));
+    };
   const restart = (fixture: Fixture) => {
     fixture.input.prepared.sessionRuntime.state.systemPromptSeries = "restarted:model-change";
   };
@@ -297,8 +325,71 @@ describe("provider count at the start of a turn", () => {
     }),
     row("partial-measurement", {
       arrange: async ({ manager }) => {
+        await manager.appendMessageAsync({
+          ...createAssistant(otherModel, "other"),
+          provider: "other-provider",
+        });
+      },
+    }),
+    row("partial-measurement", {
+      arrange: async ({ manager }) => {
+        await manager.appendMessageAsync(
+          withContextHandoff(createAssistant(otherModel, "other"), { omitted: 2 }),
+        );
+      },
+    }),
+    row("partial-measurement", {
+      arrange: async ({ manager }) => {
+        const mirrored = { __openclaw: { mirrorOrigin: "codex-app-server" } };
+        await manager.appendMessageAsync(
+          Object.assign(createAssistant(otherModel, "other"), mirrored),
+        );
+      },
+    }),
+    row("reused after an earlier answer of a sibling model", {
+      arrange: async ({ manager }) => {
         await manager.appendMessageAsync(createAssistant(otherModel, "other"));
       },
+      reused: 22001,
+    }),
+    row("reused from a sibling model", {
+      model: official,
+      context: { messages: [user, reply(officialSibling), user] },
+      arrange: switched(),
+      reused: 22001,
+    }),
+    row("reused from a sibling model that was sent a smaller tool", {
+      model: official,
+      context: {
+        messages: [user, reply(officialSibling), user],
+        tools: [{ ...tool("read"), description: `read${"x".repeat(4_000)}` }],
+      },
+      arrange: switched(),
+      reused: 23201,
+    }),
+    row("tools-not-restored", {
+      model: official,
+      context: { messages: [user, reply(officialSibling), user] },
+      arrange: switched({ baseUrl: "https://proxy.example/v1" }),
+      counted: "none",
+    }),
+    row("tools-not-restored", {
+      model: official,
+      context: { messages: [user, reply(officialSibling), user] },
+      arrange: switched({}, "another"),
+      counted: "none",
+    }),
+    row("tools-not-restored", {
+      model: official,
+      context: { messages: [user, reply(officialSibling), user] },
+      arrange: ({ input }) => {
+        input.prepared.sessionRuntime.state.restoredTools = undefined;
+      },
+      counted: "none",
+    }),
+    row("no-usable-reply-from:0", {
+      context: { messages: [user, reply(otherModel), user] },
+      counted: "none",
     }),
     row("system-prompt:restarted:model-change", { arrange: restart }),
     row("system-prompt:restarted:model-change", {
@@ -314,7 +405,9 @@ describe("provider count at the start of a turn", () => {
       },
     }),
     row("no-usable-reply-from:0", {
-      context: { messages: [user, reply(), user, reply(otherModel), user] },
+      context: {
+        messages: [user, reply(), user, reply(otherModel), user],
+      },
     }),
     row("no-usable-reply-from:0", {
       context: {
@@ -354,7 +447,8 @@ describe("provider count at the start of a turn", () => {
           cacheTelemetry: { state: "unavailable" },
         });
       }
-      const fixture = await createFixture(provider, { deferStreamGuards: true });
+      const model = change.model ?? testModel;
+      const fixture = await createFixture(provider, { deferStreamGuards: true, model });
       const { state } = fixture.input.prepared.sessionRuntime;
       state.systemPromptSeries = "pinned";
       state.restoredTools = { names: new Set(["read"]) };
@@ -363,7 +457,7 @@ describe("provider count at the start of a turn", () => {
       await change.arrange?.(fixture);
       fixture.prepareStreamGuards();
       info.mockClear();
-      const { previousRequest } = await fixture.streamGuards.onModelRequest(testModel, {
+      const { previousRequest } = await fixture.streamGuards.onModelRequest(model, {
         ...base,
         ...change.context,
       });
