@@ -488,13 +488,20 @@ it.for(["config.set", "config.apply"] as const)(
     });
     expect(await request("unchanged", "config.get", {})).toEqual(replacement);
     const scripted = { ok: true, hash: "scripted", config: replacement.config };
+    const followUp = { ok: true, hash: "next", config: {} };
     const scriptedRaw = JSON.stringify(replacement.config);
     getGateway(gatewayPage.window).setMethodResponse(method, {
-      cases: [{ match: { raw: scriptedRaw }, response: scripted }],
+      cases: [
+        { match: { raw: scriptedRaw }, response: scripted },
+        { match: { baseHash: scripted.hash }, response: followUp },
+      ],
     });
     expect(
       await request("custom", method, { baseHash: replacement.hash, raw: scriptedRaw }),
     ).toEqual(scripted);
+    expect(await request("follow-up", method, { baseHash: scripted.hash, raw: "{}" })).toEqual(
+      followUp,
+    );
     expect(await request("after-custom", "config.get", {})).toEqual(replacement);
     const saved = await request("write", method, { baseHash: replacement.hash, raw: "{}" });
     expect(saved).toEqual({ ok: true, config: {}, hash: "mock-config-hash-2" });
@@ -961,12 +968,20 @@ it.for(["absent", "null", "explicit"] as const)(
     const reconnected = gatewayPage.connect();
     await flushMockTimers();
     expect(await reconnected.request("get-replaced", "config.get", {})).toMatchObject(persisted);
+    getGateway(gatewayPage.window).setMethodResponse("config.set", {
+      sequence: [{ marker: "first", hash: "scripted" }, { marker: "second" }],
+    });
+    await reconnected.request("stale-replacement", "config.set", { baseHash: "stale", raw: "{}" });
+    expect(reconnected.frames.find((frame) => frame.id === "stale-replacement")).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST" },
+    });
     expect(
       await reconnected.request("set-after-replacement", "config.set", {
         raw: JSON.stringify(replacement),
         baseHash: "replacement-hash",
       }),
-    ).toMatchObject({ ok: true, hash: "mock-config-hash-4" });
+    ).toMatchObject({ ok: true, hash: "mock-config-hash-4", marker: "first" });
   },
 );
 it("publishes a catalog adoption only after its deferred response succeeds", async ({

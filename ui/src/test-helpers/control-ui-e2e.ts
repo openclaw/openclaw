@@ -1423,6 +1423,11 @@ function installControlUiMockGateway(
           ? readMockSnapshot(seed, true)
           : null);
       if (snapshot) {
+        // Parsed-only scripts own their revision chain. A stale stateful write must not consume a reply.
+        const scripted = configState ? undefined : responseFixtures.select(method, params);
+        if (scripted?.found) {
+          return scripted.value;
+        }
         const baseHash = isRecord(params) ? params.baseHash : undefined;
         if (baseHash !== snapshot.hash) {
           return {
@@ -1432,9 +1437,8 @@ function installControlUiMockGateway(
             },
           };
         }
-        const configured = responseFixtures.select(method, params);
-        // A parsed-only fixture can script the whole reply until a default write owns the snapshot.
-        if ((!configState && configured.found) || fixtureRejected(configured.value)) {
+        const configured = scripted ?? responseFixtures.select(method, params);
+        if (fixtureRejected(configured.value)) {
           return configured.value;
         }
         const raw = isRecord(params) ? params.raw : undefined;
