@@ -8,7 +8,14 @@ import type { AnyAgentTool } from "./common.js";
 
 type LoadVideo = (signal: AbortSignal) => Promise<Buffer>;
 type VideoSources = Map<string, { load: LoadVideo; blockImages: boolean }>;
-const turns = new WeakMap<AbortSignal, VideoSources>();
+const turns = new WeakMap<
+  AbortSignal,
+  { sources: VideoSources; sound: boolean; inspected: boolean }
+>();
+
+export function hasInspectedVideo(owner: AbortSignal) {
+  return turns.get(owner)?.inspected === true;
+}
 // Only the live receipt can carry its frame. Serialized history contains text alone.
 const frames = new WeakMap<
   TextContent,
@@ -23,21 +30,29 @@ export function videoFrameFor(block: TextContent, owner: AbortSignal): ImageCont
 }
 
 /** Replaces the turn's readable videos; undefined when the turn has no video_view tool. */
-export function prepareVideoView(owner: AbortSignal, blockImages = false) {
-  const sources = turns.get(owner);
+export function prepareVideoView(owner: AbortSignal, blockImages = false, supportsAudio = true) {
+  const turn = turns.get(owner);
+  const sound = supportsAudio && turn?.sound;
+  const sources = turn?.sources;
   sources?.clear();
   return (
     sources &&
     ((identity: string, load: LoadVideo): TextContent => {
+      if (blockImages && !sound) {
+        return { type: "text", text: "Video omitted: both frames and sound are unavailable." };
+      }
       const ref = createHash("sha256").update(identity).digest("hex").slice(0, 24);
       sources.set(ref, { load, blockImages });
       if (blockImages) {
         return {
           type: "text",
-          text: `Video attachment: Image reading is disabled. Only request sound with video_view if supported. source_ref=${ref}.`,
+          text: `Video attachment: Image reading is disabled. Use video_view for sound only. source_ref=${ref}.`,
         };
       }
-      return { type: "text", text: `Video attachment: use video_view with source_ref=${ref}.` };
+      return {
+        type: "text",
+        text: `Video attachment: use video_view${sound ? "" : " for frames only"} with source_ref=${ref}.`,
+      };
     })
   );
 }
@@ -62,7 +77,8 @@ export function createVideoViewTool({
   config?: OpenClawConfig;
   onAudio?: ReadToolOptions["onReadAudio"];
 }): AnyAgentTool {
-  turns.set(owner, new Map());
+  const turn = { sources: new Map(), sound: Boolean(onAudio), inspected: false };
+  turns.set(owner, turn);
   return {
     name: "video_view",
     label: "View video",
@@ -72,7 +88,7 @@ export function createVideoViewTool({
     parameters,
     async execute(_callId, args, signal) {
       const { source_ref, show, start = 0, end, fps = 1 } = args as Static<typeof parameters>;
-      const source = turns.get(owner)?.get(source_ref);
+      const source = turns.get(owner)?.sources.get(source_ref);
       if (!source) {
         throw new Error("Unknown video. Use a source_ref from this conversation.");
       }
@@ -108,6 +124,7 @@ export function createVideoViewTool({
       if (part.sound && onAudio) {
         content.push(markVideoSound(onAudio({ data: part.sound, mimeType: "audio/wav" })));
       }
+      turn.inspected = true;
       return { content, details: undefined };
     },
   };

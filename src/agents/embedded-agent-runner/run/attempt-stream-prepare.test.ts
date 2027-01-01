@@ -190,6 +190,62 @@ describe("prepareEmbeddedAttemptStream", () => {
   });
 
   registerPreparationSteeringTests();
+  it.each([true, false])(
+    "video steering after decoding persistent=%s",
+    async (persistent) => {
+      const { createVideoViewTool, prepareVideoView } =
+        await import("../../tools/video-view-tool.js");
+      const { execFileSync } = await import("node:child_process");
+      const { session } = await createTestSession();
+      const runAbortController = new AbortController();
+      const prepared = prepareCatalogExecutor({
+        runAbortController,
+        activeSession: session,
+        attempt: { thinkLevel: persistent ? "persistent" : "high" },
+      });
+      try {
+        const owner = runAbortController.signal;
+        const tool = createVideoViewTool({ owner });
+        const block = prepareVideoView(owner)!("synthetic", async () =>
+          execFileSync("ffmpeg", [
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=96x64:d=2:r=5",
+            "-c:v",
+            "mpeg4",
+            "-movflags",
+            "frag_keyframe+empty_moov",
+            "-f",
+            "mp4",
+            "pipe:1",
+          ]),
+        );
+        const ref = block.text.match(/source_ref=([0-9a-f]+)/)![1];
+        const result = await tool.execute("view", {
+          source_ref: ref,
+          show: "frames",
+          start: 0,
+          end: 1,
+        });
+        expect(result.content.length).toBeGreaterThan(1);
+        const call = prepared.queueHandle.queueMessage("continue");
+        if (persistent) {
+          await expect(call).rejects.toThrow();
+          expect(session.getSteeringMessages()).toEqual([]);
+        } else {
+          await call;
+          expect(session.getSteeringMessages()).toEqual(["continue"]);
+        }
+      } finally {
+        prepared.subscription.unsubscribe();
+      }
+    },
+    60000,
+  );
 
   it("checks an incoming recording against the serving endpoint before steering", async () => {
     const { session } = await createTestSession();

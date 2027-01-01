@@ -23,6 +23,7 @@ export function projectEmbeddedMessageContext(
     currentThreadTs: run.currentThreadTs,
     currentMessageId: run.currentMessageId,
     currentInboundAudio: run.currentInboundAudio,
+    mediaIngress: run.mediaIngress,
     replyToMode: run.replyToMode,
   };
 }

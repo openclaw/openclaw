@@ -39,6 +39,7 @@ import {
   createAgentRunSupersededAbortError,
   isAgentRunRestartAbortReason,
 } from "../../run-termination.js";
+import { hasInspectedVideo } from "../../tools/video-view-tool.js";
 import { log } from "../logger.js";
 import { readSessionForkContext } from "../provider-prompt-state.js";
 import {
@@ -525,7 +526,12 @@ function prepareStream(
     return isCurrentRegistration();
   };
   const ceiling = readRunOperatorAuthority(attempt)?.participationCeiling;
-  const canInject = () => !ceiling && isSteeringAdmissionOpen() && hasCurrentRegistration();
+  // Steering would drop video blocks from the accepted persistent prefix. Defer to a fresh turn.
+  const canInject = () =>
+    !ceiling &&
+    isSteeringAdmissionOpen() &&
+    hasCurrentRegistration() &&
+    !(attempt.thinkLevel === "persistent" && hasInspectedVideo(input.runAbortController.signal));
   const instance = attempt.admittedRunContext?.operationalRunInstance;
   const runContext = getAgentRunContext(attempt.runId);
   const supportsUserReplyPromotion =

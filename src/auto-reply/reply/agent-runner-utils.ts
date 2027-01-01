@@ -303,6 +303,12 @@ function buildEmbeddedContextFromTemplate(params: {
       hasRepliedRef: params.hasRepliedRef,
     }),
     currentInboundAudio: hasInboundAudio(sessionCtx),
+    mediaIngress: {
+      Surface: params.sessionCtx.Surface,
+      Provider: params.sessionCtx.Provider,
+      ChatType: params.sessionCtx.ChatType,
+      SessionKey: params.run.sessionKey,
+    },
   };
 }
 

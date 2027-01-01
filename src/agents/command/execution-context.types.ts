@@ -48,6 +48,7 @@ export type AgentRunMessageContext = Pick<
   currentConversationOrigin?: import("../../gateway/mcp-grant-store.js").McpCurrentConversationOrigin;
   currentMessageId?: string | number;
   currentInboundAudio?: boolean;
+  mediaIngress?: { Surface?: string; Provider?: string; ChatType?: string; SessionKey?: string };
   replyToMode?: ReplyToMode;
   requireExplicitMessageTarget?: boolean;
   messageToolFinalByDefault?: boolean;

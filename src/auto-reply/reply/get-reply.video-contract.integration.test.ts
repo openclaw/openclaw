@@ -32,6 +32,7 @@ const ffprobe = resolveSystemBin("ffprobe", { trust: "standard" });
 async function converse(options: {
   allow: boolean;
   scopeProbe?: string;
+  routed?: boolean;
   removeAfterFirst?: boolean;
   quoted?: boolean;
   forwarded?: boolean;
@@ -124,7 +125,7 @@ async function converse(options: {
           };
         }
         const cases = {
-          channel: { channel: "discord" },
+          channel: { channel: options.routed ? "webchat" : "discord" },
           direct: { chatType: "direct" },
           key: { keyPrefix: "discord:123" },
         } as const;
@@ -173,10 +174,10 @@ async function converse(options: {
                 : {}),
               From: "discord:123",
               To: "discord:123",
-              Provider: options.forwarded ? "telegram" : "discord",
-              Surface: "discord",
-              OriginatingChannel: "discord",
-              OriginatingTo: "discord:123",
+              Provider: options.routed ? "webchat" : options.forwarded ? "telegram" : "discord",
+              Surface: options.routed ? "webchat" : "discord",
+              OriginatingChannel: options.routed ? "telegram" : "discord",
+              OriginatingTo: options.routed ? "telegram:123" : "discord:123",
               SenderId: "123",
               ChatType: "direct",
               CommandAuthorized: true,
@@ -773,4 +774,29 @@ it.skipIf(!ffmpeg || !ffprobe)(
     expect(Math.max(width, height)).toBeLessThanOrEqual(128);
   },
   60000,
+);
+it("video unavailable when both modes disabled", async () => {
+  const owner = new AbortController().signal;
+  createVideoViewTool({ owner });
+  const block = prepareVideoView(owner, true)!("synthetic", shortAudioVideo);
+
+  expect(block.text).not.toContain("source_ref=");
+  expect(block.text).toMatch(/unavailable|omitted/i);
+});
+
+it.skipIf(!ffmpeg || !ffprobe).each(["allowed", "channel"] as const)(
+  "ingress audio policy %s",
+  async (mode) => {
+    const requests = await converse({
+      allow: true,
+      routed: true,
+      scopeProbe: mode,
+      input: ["text", "image", "audio"],
+      turns: [{ text: "What sound?", call: { show: "sound", start: 0, end: 1 } }],
+    });
+    const last = requests.at(-1)!;
+    expect(last).toContain("function_call_output");
+    expect(last.includes('"type":"input_audio"')).toBe(mode === "allowed");
+  },
+  180000,
 );

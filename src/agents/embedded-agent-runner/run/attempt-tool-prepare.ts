@@ -291,7 +291,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     audioScope &&
     (await import("../../../media-understanding/resolve.js")).resolveScopeDecision({
       scope: audioScope,
-      ctx: {
+      ctx: attempt.mediaIngress ?? {
         Surface: attempt.messageChannel,
         Provider: attempt.messageProvider,
         ChatType: attempt.chatType,
