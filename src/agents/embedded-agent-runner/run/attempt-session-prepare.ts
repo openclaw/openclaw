@@ -14,7 +14,7 @@ import {
 import { trackSteeredRecording } from "../../../sessions/reply-operation-steered-input.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../../agent-project-settings.js";
-import { isAgentToolRepeatGuardEnabled } from "../../agent-scope.js";
+import { resolveAgentToolRepeatPolicy } from "../../agent-scope.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import { resolveUserTimezone } from "../../date-time.js";
 import { bootstrapHarnessContextEngine } from "../../harness/context-engine-lifecycle.js";
@@ -169,7 +169,8 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
       input.sessionAgentId,
     ),
     toolRepeatPolicy: {
-      enabled: isAgentToolRepeatGuardEnabled(attempt.config, input.sessionAgentId),
+      ...resolveAgentToolRepeatPolicy(attempt.config, input.sessionAgentId),
+      recoveryBudget: attempt.toolRepeatRecovery,
       onVerdict: toolRepeatDiagnostics({ ...attempt, agentId: input.sessionAgentId }),
     },
   });
@@ -653,6 +654,9 @@ export async function prepareEmbeddedAttemptSessionManager(
     ? undefined
     : resolveSessionBoundaryPromptCacheKey({
         api: attempt.model.api,
+        sessionId: attempt.sessionId,
+        lifecycleRevision: attempt.promptCacheLifecycleRevision,
+        promptCacheKeyScope: attempt.model.promptCacheKeyScope,
         agentId: input.sessionAgentId,
         provider: attempt.provider,
         modelId: attempt.modelId,

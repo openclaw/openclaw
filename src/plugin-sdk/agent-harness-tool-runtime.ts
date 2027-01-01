@@ -107,7 +107,7 @@ type ToolSurfaceParams = Omit<
   toolsAllow?: ToolGrant<readonly string[]>;
 };
 
-/** @deprecated Await createAgentHarnessToolSurfaceRuntimeAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await createAgentHarnessToolSurfaceRuntimeAsync. Removal is pending until published plugins have migrated. */
 export function createAgentHarnessToolSurfaceRuntime(
   params: AgentHarnessToolSurfaceRuntimeParams,
 ): AgentHarnessToolSurfaceRuntime {

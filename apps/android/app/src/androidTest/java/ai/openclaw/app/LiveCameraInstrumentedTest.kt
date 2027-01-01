@@ -79,42 +79,42 @@ class LiveCameraInstrumentedTest {
         ),
       )
       qualify()
-      if (!ui.device.hasObject(By.desc("Start Talk"))) clickText(ui, "Chat")
-      ui.requireObject(By.desc("Start Talk"), "Open the prequalified test conversation")
+      if (!ui.device.hasObject(By.desc("Start voice conversation"))) clickText(ui, "Chat")
+      ui.requireObject(By.desc("Start voice conversation"), "Open the prequalified test conversation")
       qualify()
       qualified = true
       stage = "open-call"
       assertTrue("Camera action must stay inside the call", !ui.device.hasObject(By.desc("Start live camera")))
       capture("android-talk-idle-chat")
-      ui.requireObject(By.desc("Start Talk"), "Talk action is unavailable").click()
+      ui.requireObject(By.desc("Start voice conversation"), "Talk action is unavailable").click()
       allowPermission(ui.device)
       ui.requireObject(By.text("Connected · Camera off"), "Live camera did not connect with accepted video", 60_000)
-      ui.requireObject(By.text("Voice conversation"), "Talk did not open a voice conversation")
+      ui.requireObject(By.text("Voice call"), "Talk did not open a voice call")
       capture("android-talk-call-camera-off")
       stage = "share-camera"
-      clickControl(ui, "Share camera")
+      shareCamera(ui)
       allowPermission(ui.device)
-      ui.requireObject(By.text("Sharing camera · GPT-Live-1.2"), "Live camera capture did not start", 30_000)
+      ui.requireObject(By.text("Sharing front camera"), "Live camera capture did not start", 30_000)
       observeMedia("sharing")
-      ui.requireObject(By.text("Video conversation"), "Sharing did not update the conversation state")
+      ui.requireObject(By.text("Video call"), "Sharing did not update the call state")
       capture("android-talk-call-shared")
       stage = "switch-camera"
-      clickControl(ui, "Switch camera")
-      ui.requireObject(By.desc("Switch camera").enabled(true), "Camera switch did not settle", 30_000)
-      ui.requireObject(By.text("Sharing camera · GPT-Live-1.2"), "Switching camera interrupted sharing")
+      clickControl(ui, "Use rear camera")
+      ui.requireObject(By.desc("Use front camera").enabled(true), "Camera switch did not settle", 30_000)
+      ui.requireObject(By.text("Sharing rear camera"), "Switching camera interrupted sharing")
       observeMedia("switched")
       capture("android-camera-switched")
       stage = "stop-camera"
-      clickControl(ui, "Stop sharing")
+      clickControl(ui, "Stop sharing camera")
       ui.requireObject(By.text("Connected · Camera off"), "Stopping camera did not preserve the voice call")
       observeMedia("stopped")
       capture("android-camera-stopped-voice-connected")
       stage = "resume-camera"
-      clickControl(ui, "Share camera")
-      ui.requireObject(By.text("Sharing camera · GPT-Live-1.2"), "Camera sharing did not resume in the same conversation")
+      shareCamera(ui)
+      ui.requireObject(By.text("Sharing rear camera"), "Camera sharing did not resume in the same call")
       observeMedia("resumed")
       capture("android-camera-resumed")
-      clickControl(ui, "Stop sharing")
+      clickControl(ui, "Stop sharing camera")
       ui.requireObject(By.text("Connected · Camera off"), "Voice did not survive resumed camera sharing")
       stage = "end-call"
       clickControl(ui, "End conversation")
@@ -146,6 +146,12 @@ class LiveCameraInstrumentedTest {
     label: String,
   ) {
     ui.requireObject(By.desc(label).enabled(true), "Live camera control was not available").click()
+  }
+
+  private fun shareCamera(ui: ReleaseValidationUi) {
+    clickControl(ui, "Share camera")
+    ui.requireObject(By.text("Share your camera?"), "Sharing did not ask first")
+    clickText(ui, "Share camera")
   }
 
   private fun allowPermission(device: UiDevice) {

@@ -387,7 +387,7 @@ describe("transient outbox delivery recovery", () => {
   });
 
   it.each(["sibling", "original", "both", "before refusal", "epoch", "navigation"] as const)(
-    "rechecks guarded busy retry ownership after pane retirement (%s)",
+    "rechecks retry ownership after pane retirement (%s)",
     async (retired) => {
       useFakeClock();
       const offline = makeChatHost({
@@ -407,22 +407,17 @@ describe("transient outbox delivery recovery", () => {
         throw gatewayRequestError("UNAVAILABLE", "Busy", {
           retryable: true,
           retryAfterMs: delay,
-          details: { reason: "chat-session-busy" },
         });
       });
       const original = makeChatHost({
         currentSessionId: "original",
         requestHandlers: { "chat.send": send },
       });
-      original.hello = {
-        ...original.hello!,
-        features: { capabilities: ["chat.send.requireIdle"] },
-      };
       const detachOriginal = chatOutboxOwner(original).subscribe(original);
       onTestFinished(detachOriginal);
       await resumeStoredChatOutboxes(original);
       expect(send).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ requireIdle: true, idempotencyKey: runId }),
+        expect.objectContaining({ idempotencyKey: runId }),
       );
       await vi.advanceTimersByTimeAsync(200);
       const sibling = makeChatHost({
@@ -467,13 +462,12 @@ describe("transient outbox delivery recovery", () => {
   );
 
   it.each(["sibling", "disconnected", "unmounted", "moved", "other client"])(
-    "retains a single claimant across consecutive guarded busy delays (%s)",
+    "retains a single claimant across consecutive retry delays (%s)",
     async (mode) => {
       useFakeClock();
       const busy = gatewayRequestError("UNAVAILABLE", "Busy", {
         retryable: true,
         retryAfterMs: 500,
-        details: { reason: "chat-session-busy" },
       });
       const send = vi.fn(started).mockRejectedValueOnce(busy).mockRejectedValueOnce(busy);
       const original = makeChatHost({
@@ -485,10 +479,6 @@ describe("transient outbox delivery recovery", () => {
       });
       await handleSendChat(original);
       const runId = original.chatQueue[0]!.sendRunId;
-      original.hello = {
-        ...original.hello!,
-        features: { capabilities: ["chat.send.requireIdle"] },
-      };
       original.connected = true;
       const retire = chatOutboxOwner(original).subscribe(original);
       onTestFinished(retire);
@@ -553,7 +543,6 @@ describe("transient outbox delivery recovery", () => {
       await handleSendChat(host);
       const key = host.chatQueue[0]!.sendRunId;
       host.connected = true;
-      host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
       const stop = chatOutboxOwner(host).subscribe(host);
       const startedResume = resumeStoredChatOutboxes(host);
       stop();
@@ -568,7 +557,6 @@ describe("transient outbox delivery recovery", () => {
         expect(send).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({
             idempotencyKey: key,
-            requireIdle: true,
             sessionId: "original",
             expectedLeafEntryId: "anchor",
           }),

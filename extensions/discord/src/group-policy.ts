@@ -13,6 +13,7 @@ import {
   findDiscordChannelPolicyKey,
   findDiscordGuildPolicyKey,
   getDiscordChannelPolicyBinding,
+  isDiscordChannelIdKey,
 } from "./channel-policy-state.js";
 
 function resolveDiscordGuildKey(
@@ -51,7 +52,7 @@ function resolveDiscordChannelNameKey(
   groupChannel?: string | null,
 ): string | undefined {
   const channelSlug = normalizeDiscordSlug(groupChannel);
-  if (!channelEntries || !channelSlug) {
+  if (!channelEntries || !channelSlug || isDiscordChannelIdKey(channelSlug)) {
     return undefined;
   }
   if (channelEntries[channelSlug]) {
@@ -60,9 +61,10 @@ function resolveDiscordChannelNameKey(
   return channelEntries[`#${channelSlug}`] ? `#${channelSlug}` : undefined;
 }
 
-function resolveDiscordPolicyScope(params: ChannelGroupContext): {
+export function resolveDiscordPolicyScope(params: ChannelGroupContext): {
   tree: ScopeTree;
   path: string[];
+  channelKey?: string;
 } {
   const guilds =
     (params.accountId
@@ -98,6 +100,7 @@ function resolveDiscordPolicyScope(params: ChannelGroupContext): {
   return {
     tree: { scopes: { guild, ...(channel ? { channel } : {}) } },
     path: channel ? ["guild", "channel"] : ["guild"],
+    channelKey,
   };
 }
 

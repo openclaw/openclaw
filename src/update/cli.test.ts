@@ -652,7 +652,7 @@ it.each([true, false])(
       expect(output).toHaveBeenCalledWith(
         expect.objectContaining({ status: "running", phase: "activating", finishedAtMs: null }),
       );
-      expect(log).not.toHaveBeenCalled();
+      expect(log.mock.calls).toEqual([["activating"]]);
     } else {
       expect(log.mock.calls.map(([message]) => message)).toContain(
         "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result.",
@@ -1666,6 +1666,16 @@ it.each(["pending", "trial", "restoring"] as const)(
   },
 );
 
+it.each(["lab", "default"])("keeps --profile %s in update hints", async (profile) => {
+  vi.stubEnv("OPENCLAW_PROFILE", profile);
+  expect(await waitForReleaseUpdateFailure()).toContain(
+    `\`openclaw --profile ${profile} update status\``,
+  );
+  expect(new installationIdentity.UnverifiedForegroundUpdateOwnerError(123).message).toContain(
+    `\`openclaw --profile ${profile} update\``,
+  );
+});
+
 it("waits for activation of an old pending trial instead of expiring its preparation clock", async () => {
   const trial = await createTrialPending({
     runId: "delayed-adoption",
@@ -1750,7 +1760,7 @@ it("logs phases once and deduplicates preparation progress across the restart", 
   expect(json).not.toHaveBeenCalled();
 });
 
-it("routes preparation progress to stderr for --tag --json", async () => {
+it("logs preparation progress as information for --tag --json", async () => {
   install.kind = "package";
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
   const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
@@ -1774,7 +1784,7 @@ it("routes preparation progress to stderr for --tag --json", async () => {
     tag: "./openclaw-next.tgz",
   });
 
-  expect(log).not.toHaveBeenCalled();
-  expect(error).toHaveBeenCalledWith("staging: prepare:install");
+  expect(log).toHaveBeenCalledWith("staging: prepare:install");
+  expect(error).not.toHaveBeenCalled();
   expect(json).toHaveBeenCalledTimes(1);
 });

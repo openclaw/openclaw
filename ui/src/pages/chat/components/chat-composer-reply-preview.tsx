@@ -33,7 +33,7 @@ export function ComposerReplyPreview(view: {
         replyPreview: { text: "", senderLabel },
       },
       createReplyPreviewResolver(loaded, composer),
-      composer.userId,
+      composer,
       false,
     );
   });

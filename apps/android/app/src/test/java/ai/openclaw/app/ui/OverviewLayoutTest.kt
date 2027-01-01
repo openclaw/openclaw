@@ -10,8 +10,6 @@ import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.closeNodeRuntimeTestFixture
-import ai.openclaw.app.gateway.GatewayRegistryEntry
-import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import android.content.Context
 import android.graphics.Bitmap
 import android.provider.Settings
@@ -116,7 +114,7 @@ class OverviewLayoutTest {
     composeRule.runOnIdle { model.requestHomeDestination(HomeDestination.Connect) }
 
     composeRule.onNode(overview("Talk settings")).performScrollTo().performClick()
-    composeRule.onNodeWithText("Configure wake words, talk, and playback.").assertIsDisplayed()
+    composeRule.onNodeWithText("Status chimes").assertIsDisplayed()
     composeRule.onNodeWithContentDescription("Back").performClick()
 
     composeRule.onNode(overview("New chat")).performClick()

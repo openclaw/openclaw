@@ -285,7 +285,7 @@ export function readNativeSessionBindingEntries<T>(
   );
 }
 
-/** @deprecated Use createPreparedNativeSessionBindingAuthority with retained lineage or createNativeSessionBindingScope; removed in the first January 2027 stable release, after the final compatibility day 2026-12-31. */
+/** @deprecated Use createPreparedNativeSessionBindingAuthority with retained lineage or createNativeSessionBindingScope; removal is pending until published plugins have migrated. */
 export function createNativeSessionBindingAuthority(
   lineage: readonly NativeSessionBindingLineage[],
   assertCurrent: () => void,
@@ -525,7 +525,7 @@ export function combinePreparedNativeSessionBindingAuthority(
   });
 }
 
-/** @deprecated Use combinePreparedNativeSessionBindingAuthority; removed in the first January 2027 stable release, after the final compatibility day 2026-12-31. */
+/** @deprecated Use combinePreparedNativeSessionBindingAuthority; removal is pending until published plugins have migrated. */
 export function combineNativeSessionBindingAuthority(
   ...authorities: readonly (NativeSessionBindingAuthority | undefined)[]
 ): NativeSessionBindingAuthority {

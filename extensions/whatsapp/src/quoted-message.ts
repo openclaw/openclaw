@@ -173,10 +173,15 @@ export function cacheInboundMessageEdit(
     }
     return;
   }
-  cacheInboundMessageMeta(accountId, remoteJid, messageId, {
-    ...lookupInboundMessageMeta(accountId, remoteJid, messageId),
-    ...edit,
-  });
+  const cached = lookupInboundMessageMeta(accountId, remoteJid, messageId);
+  if (cached) {
+    getCache().set(makeCacheKey(accountId, remoteJid, messageId), {
+      meta: { ...cached, ...edit },
+      ts: Date.now(),
+    });
+  } else {
+    cacheInboundMessageMeta(accountId, remoteJid, messageId, edit);
+  }
 }
 
 function readCachedMessageMeta(cacheKey: string): QuotedMeta | undefined {
