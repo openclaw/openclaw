@@ -1,4 +1,5 @@
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
+import { normalizeGooglePreviewModelId } from "@openclaw/model-catalog-core/provider-model-id-normalize";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentDir, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import {
@@ -328,7 +329,10 @@ export async function resolveProviderExecutionAuth(params: {
     const auth = await resolveApiKeyForProviderCore({
       provider: params.providerId,
       capability: params.capability,
-      modelId: params.modelId,
+      modelId:
+        params.modelId && (params.providerId === "google" || params.providerId === "google-vertex")
+          ? normalizeGooglePreviewModelId(params.modelId)
+          : params.modelId,
       cfg: params.cfg,
       profileId: params.entry.profile,
       preferredProfile: params.entry.preferredProfile,

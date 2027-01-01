@@ -19,7 +19,6 @@ import {
   resolveVideoMaxBase64Bytes,
 } from "../../packages/media-understanding-common/src/video.js";
 import { resolveImageCompressionModelPolicy } from "../agents/image-compression-policy.js";
-import { normalizeModelRef } from "../agents/model-selection-normalize.js";
 import type { RuntimeMsgContext as MsgContext, TemplateContext } from "../auto-reply/templating.js";
 import { applyTemplate } from "../auto-reply/templating.js";
 import { formatCliCommand } from "../cli/command-format.js";
@@ -495,7 +494,7 @@ export async function runProviderEntry(params: {
     entry: await resolveEntryRequest(),
     providerId,
   });
-  const requestedModel =
+  const model =
     entry.model?.trim() ||
     (await import("./defaults.js")).resolveDefaultMediaModel({
       cfg,
@@ -505,9 +504,6 @@ export async function runProviderEntry(params: {
       providerRegistry: params.providerRegistry,
     }) ||
     entry.model;
-  const model = requestedModel
-    ? normalizeModelRef(providerId, requestedModel, { cfg }).model
-    : requestedModel;
   const auth = await resolveProviderExecutionAuth({
     ...params,
     providerId,

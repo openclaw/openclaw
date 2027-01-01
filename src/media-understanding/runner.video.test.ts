@@ -144,7 +144,7 @@ describe("runCapability video", () => {
           expect(describeVideo).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({
               apiKey: expected,
-              ...(override ? {} : { model: videoModel }),
+              model: override ?? videoModel,
             }),
           );
         },
@@ -225,19 +225,33 @@ describe("runCapability video", () => {
   const text = `${prefix}${String.fromCodePoint(0x1f600)}tail`;
   it.each([
     [
+      "moonshot",
       videoConfig([{ provider: "moonshot", model: "kimi-k2.5", maxChars: 80 }]),
       undefined,
       "kimi-k2.5",
       prefix,
     ],
-    [videoConfig(), { provider: "moonshot" }, undefined, text],
+    ["moonshot", videoConfig(), { provider: "moonshot" }, undefined, text],
+    [
+      "qwen",
+      videoConfig([
+        {
+          provider: "qwen",
+          model: "qwen/qwen3.6-plus",
+          baseUrl: "https://custom.example.test/v1",
+        },
+      ]),
+      undefined,
+      "qwen/qwen3.6-plus",
+      text,
+    ],
   ] as const)(
     "resolves video models and output limits: %#",
-    async (cfg, activeModel, model, expectedText) => {
+    async (provider, cfg, activeModel, model, expectedText) => {
       let seenModel: string | undefined;
       const result = await runVideo(
         {
-          id: "moonshot",
+          id: provider,
           capabilities: ["video"],
           describeVideo: async (req) => {
             seenModel = req.model;
@@ -249,7 +263,7 @@ describe("runCapability video", () => {
       );
       expect(result.decision.outcome).toBe("success");
       expect(result.outputs[0]).toMatchObject({
-        provider: "moonshot",
+        provider,
         model: model ?? "provider-default",
         text: expectedText,
       });
