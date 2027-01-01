@@ -462,6 +462,7 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
         });
       const common = createAppServerOptions();
       const next = renewed ? bearerConfig(url, "Bearer refreshed") : config;
+      using retire = vi.spyOn(mcpRoutes, "retireReplacedCodexMcpRoutes");
       const project = mcpProjection.buildCodexUserMcpServersThreadConfigPatchForRun;
       using projection = vi.spyOn(mcpProjection, "buildCodexUserMcpServersThreadConfigPatchForRun");
       if (renewed) {
@@ -506,6 +507,7 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
         vi.useRealTimers();
         request.mockRestore();
       }
+      expect(retire).not.toHaveBeenCalled();
       await fixture.reconnect(started.threadId);
       const changed = scenario === "changed policy";
       const retry = await run(fixture.request, next, {
@@ -528,6 +530,12 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
       }
       expect(retry.threadId).toBe(started.threadId);
       expect(retry.lifecycle.action).toBe("resumed");
+      expect(retry.clientId).not.toBe(before?.clientId);
+      expect(retire).toHaveBeenCalledExactlyOnceWith(
+        before?.clientId,
+        started.threadId,
+        expect.any(String),
+      );
       expect((await readCodexAppServerBinding(sessionFile))?.mcpOAuthIdentityVersion).toBe(1);
     },
   );
@@ -572,6 +580,7 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
         };
       },
     });
+    using retire = vi.spyOn(mcpRoutes, "retireReplacedCodexMcpRoutes");
     const migrated = await run(fixture.request, config, {
       client: fixture.wire.client,
       mcpOAuthProjection: projection(),
@@ -588,6 +597,7 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
       mcpOAuthProjection: projection(),
     });
     expect(renewed.threadId).toBe("thread-upgrade");
+    expect(retire).not.toHaveBeenCalled();
     const after = await readCodexAppServerBinding(sessionFile);
     expect(after?.mcpOAuthFingerprint).toBe(saved?.mcpOAuthFingerprint);
     expect(after?.userMcpServersFingerprint).not.toBe(saved?.userMcpServersFingerprint);

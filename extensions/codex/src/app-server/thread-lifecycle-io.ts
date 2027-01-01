@@ -379,6 +379,13 @@ export async function resumeExistingCodexThread(
         "committing a resumed thread",
       );
     }
+    if (resumeBinding.clientId && resumeBinding.clientId !== resumePatch.clientId) {
+      retireReplacedCodexMcpRoutes(
+        resumeBinding.clientId,
+        resumeBinding.threadId,
+        bindingStoreKey(bindingIdentity),
+      );
+    }
     assertHandoffCurrent();
     recordCodexThreadReady(params, context, response.thread.id, "resumed");
     const activeTurnIds = readActiveCodexTurnIdsFromResume(response);
