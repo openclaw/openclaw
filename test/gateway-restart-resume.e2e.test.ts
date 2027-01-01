@@ -1624,6 +1624,16 @@ it
           ).toBe("guarded");
         }
         expect(resumedCycles()).toEqual(crash ? [1, 2, 3, 4, 4, 5] : [1, 2]);
+        if (crash) {
+          const refusal = instance
+            .logs()
+            .split("\n")
+            .find((line) =>
+              line.includes(`Skipped restart resume for ${sessionKeyFor(refusedWake)}:`),
+            );
+          expect(refusal).toContain('"admissionStage":"principal"');
+          expect(refusal).not.toContain("operatorRecoveryUnavailableReason");
+        }
         expect(instance.logs()).toContain(sessionKeyFor(0));
         expect(instance.logs()).toContain(
           "OpenClaw did not run your queued request. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.",

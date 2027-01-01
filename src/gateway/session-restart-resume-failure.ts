@@ -83,9 +83,9 @@ export async function recordRestartResumeFailure(params: {
   noteContext?: GatewayRequestContext;
 }): Promise<void> {
   const { target, entry, runId, admissionStage, error, signal, log, noteContext } = params;
-  const operatorSource = entry.resumeAfterRestart?.operatorSource;
+  const source = selectRestartResumeOperatorSource(entry, entry.resumeAfterRestart ?? {});
   const operatorRecoveryUnavailableReason =
-    operatorSource?.kind === "unavailable" ? operatorSource.reason : undefined;
+    source.kind === "unavailable" ? source.reason : undefined;
   const diagnostic = truncateSessionRunError(
     sanitizeSessionRunError(
       `${readErrorName(error) ?? "Error"}: ${formatErrorMessageWithCode(error)}`,
@@ -124,7 +124,6 @@ export async function recordRestartResumeFailure(params: {
   if (!cfg || !channel || !to || !accountId || !noteRunId) {
     return;
   }
-  const source = selectRestartResumeOperatorSource(entry, entry.resumeAfterRestart ?? {});
   const own = parseSessionDeliveryRoute(target.sessionKey);
   const peerId = normalizeConversationPeerId(channel, to);
   const isOwnChat = own && own.peerId === normalizeSessionPeerId({ ...own, peerId });
