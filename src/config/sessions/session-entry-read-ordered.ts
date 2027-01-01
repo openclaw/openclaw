@@ -262,7 +262,7 @@ function captureNativeMutationState(
     return {
       database,
       native,
-      token: readToken(database),
+      token: native && readToken(database),
       revision: native && readSqliteNativeMutationRevision(native.db),
     };
   });
