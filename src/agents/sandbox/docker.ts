@@ -40,8 +40,8 @@ import {
   resolvePodmanSandboxConfigHash,
   resolvePodmanSandboxContainerPrefix,
   resolvePodmanSandboxRuntimeInfo,
-  resolvePodmanUnsyncedRootArgs,
 } from "./podman-runtime.js";
+import { resolvePodmanUnsyncedRootArgs } from "./podman-unsynced-root.js";
 import {
   completeSandboxRegistryReservation,
   readRegistryEntry,
@@ -257,7 +257,7 @@ async function ensureSandboxContainerLifecycle<T>(
       : genericConfigHash;
   const start = async (rootIsReadOnly: boolean) => {
     const unsyncedRootArgs = rootIsReadOnly
-      ? await resolvePodmanUnsyncedRootArgs(podmanRuntimeInfo)
+      ? await resolvePodmanUnsyncedRootArgs(podmanRuntimeInfo?.volatileStorageConfigFile)
       : [];
     return execContainer(
       { ...engine, globalArgs: [...(engine.globalArgs ?? []), ...unsyncedRootArgs] },

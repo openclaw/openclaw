@@ -1,4 +1,5 @@
 import type { Result } from "@openclaw/normalization-core/result";
+import type { CustomMessage } from "../../../packages/agent-core/src/types.js";
 import type { AssistantMessage } from "../../llm/types.js";
 import type {
   TranscriptAppendRefusal,
@@ -26,7 +27,7 @@ export type AbortedSessionTranscriptPartialResult =
 export type CustomMessageReport = { customType: string; content: unknown; details?: unknown };
 export type CustomMessageReportAppend = {
   customType: string;
-  content: string;
+  content: CustomMessage["content"];
   display: boolean;
   excludeFromContext?: boolean;
   details?: unknown;

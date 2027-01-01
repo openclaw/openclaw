@@ -7,12 +7,17 @@ import {
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
-import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
+import {
+  CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+  findErrorProperty,
+  isFailoverError,
+} from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import {
   isAgentRunRestartAbortReason,
   isQueueClearedWithoutStop,
+  readAgentRunAbortCause,
 } from "../../agents/run-termination.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
@@ -204,7 +209,8 @@ export function enqueueSessionEventForHost(
   const acceptance = createDeferredCore<Awaited<SessionEventReceipt["accepted"]>>();
   let accepted = false;
   let startedAtMs: number | undefined;
-  let nativeWorkStarted = false;
+  let resultRead = false;
+  let warning = options.execWarnings?.startup;
   let errorNoticeShown: true | undefined;
   let admissionStarted = false;
   let deferred = false;
@@ -214,26 +220,44 @@ export function enqueueSessionEventForHost(
   let abandoned = false;
   let checkInteraction: (() => Promise<void>) | undefined;
   let senderPolicyChanged = false;
+  let operation: ReplyOperation | undefined;
+  const terminalFailover = () =>
+    operation?.result?.kind === "failed"
+      ? findErrorProperty(operation.result.cause, (candidate) =>
+          isFailoverError(candidate) ? candidate : undefined,
+        )
+      : undefined;
+  const canRetryResult = () => {
+    // Only the final refusal reaches the operation. Never give it a second CLI slot wait.
+    const error = options.execResultStored ? terminalFailover() : undefined;
+    return (
+      !resultRead &&
+      error?.code !== CLI_LIVE_SESSION_LIMIT_ERROR_CODE &&
+      !error?.attempts?.some((attempt) => attempt.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE)
+    );
+  };
   const admissionPolicy = {
     get changed() {
       return senderPolicyChanged || input.configPolicy.changed;
     },
-    canReadmit: (attempt: number) => !staysOwed && input.configPolicy.canReadmit(attempt),
+    canReadmit: (attempt: number) =>
+      !staysOwed && canRetryResult() && input.configPolicy.canReadmit(attempt),
   };
   let readmittedReceipt: SessionEventReceipt | undefined;
-  let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
   let queuedInputSignal: AbortSignal | undefined;
   let staysOwed = false;
+  let paused = false;
   const leaveOwed = async (recorder: UserTurnTranscriptRecorder | undefined) => {
+    const reason = (signal.aborted ? signal : (operation?.abortSignal ?? queuedInputSignal))
+      ?.reason;
     staysOwed ||=
       options.execResultStored === true &&
+      canRetryResult() &&
       !recorder?.isPendingInputConsumed?.() &&
-      ((admissionPolicy.changed && !signal.aborted) ||
-        isQueueClearedWithoutStop(
-          (signal.aborted ? signal : (operation?.abortSignal ?? queuedInputSignal))?.reason,
-        ));
+      ((admissionPolicy.changed && !signal.aborted) || isQueueClearedWithoutStop(reason));
     if (staysOwed) {
+      paused ||= admissionPolicy.changed || readAgentRunAbortCause(reason) === "provider-review";
       recorder?.relinquishPendingInput?.();
       await recorder?.waitForPendingInputSettlement?.();
     }
@@ -465,7 +489,7 @@ export function enqueueSessionEventForHost(
   const inputFailurePolicy = (sourceSignal?: AbortSignal, error?: unknown) =>
     options.source === "exec" &&
     options.execResultStored &&
-    !nativeWorkStarted &&
+    canRetryResult() &&
     !signal.aborted &&
     !sourceSignal?.aborted &&
     !operation?.abortSignal.aborted &&
@@ -530,7 +554,7 @@ export function enqueueSessionEventForHost(
           inputSettled,
           accepted,
           adopted,
-          started: startedAtMs !== undefined,
+          started: startedAtMs !== undefined || resultRead,
           conversationResultCommitted,
           previouslyCommitted,
           delivery,
@@ -570,18 +594,24 @@ export function enqueueSessionEventForHost(
         status === "failed" &&
         (errorReason === "auth" || errorReason === "auth_permanent") &&
         terminalOutcome.stopReason !== "auth-revoked" &&
-        readmission.failure === undefined &&
-        operation?.result?.kind === "failed"
+        readmission.failure === undefined
       ) {
-        const failover = findErrorProperty(operation.result.cause, (candidate) =>
-          isFailoverError(candidate) ? candidate : undefined,
-        );
+        const failover = terminalFailover();
         if (failover) {
           automationResult = {
             ...automationResult,
             terminalAuthRecovery: resolveCronAuthRecovery(failover),
           };
         }
+      }
+      paused ||=
+        options.execResultStored === true &&
+        !resultRead &&
+        failure instanceof SessionWorkStartError &&
+        failure.reason === "provider_review";
+      if (warning && status === "failed") {
+        warning.noticeShown ||= errorNoticeShown;
+        warning.messageAttempted ||= delivery.deliveryAttempted;
       }
       resolve({
         status,
@@ -591,7 +621,6 @@ export function enqueueSessionEventForHost(
         errorReason: status === "failed" ? errorReason : undefined,
         interruptedByRestart: terminalOutcome.stopReason === "restart",
         delivered: delivery.delivered,
-        errorNoticeShown,
         conversationResultCommitted,
         deliveryAttempted: delivery.deliveryAttempted,
         deliveryAmbiguous: delivery.deliveryAmbiguous,
@@ -599,9 +628,11 @@ export function enqueueSessionEventForHost(
         deliverySuppressionReason,
         admissionDeferredReason:
           startedAtMs === undefined ? automationAdmission.admissionDeferredReason : undefined,
+        paused: paused || undefined,
         admissionDeferred:
           staysOwed ||
           (startedAtMs === undefined &&
+            !resultRead &&
             (automationAdmission.admissionDeferred ||
               (operation?.result?.kind === "aborted" &&
                 operation.result.code === "aborted_for_supersession"))),
@@ -611,13 +642,12 @@ export function enqueueSessionEventForHost(
         automationResult,
         ...(failure ? { error: String(failure) } : {}),
         ...(failure instanceof SessionWorkStartError
-          ? {
-              retryable:
-                failure.retryable ||
-                (options.execResultStored === true && failure.reason === "provider_review"),
-            }
+          ? { retryable: failure.retryable || paused }
           : {}),
-        ...(startedAtMs === undefined && !signal.aborted && isOperatorAuthorityUnavailable(failure)
+        ...(startedAtMs === undefined &&
+        !resultRead &&
+        !signal.aborted &&
+        isOperatorAuthorityUnavailable(failure)
           ? { retryable: true }
           : {}),
       });
@@ -634,6 +664,8 @@ export function enqueueSessionEventForHost(
       finish();
     }
   };
+  const resultUnread = () =>
+    options.execResultStored === true && !resultRead && !inputRecorder?.isPendingInputConsumed?.();
   const delivery = createSessionEventReplyDelivery({
     options,
     agentId,
@@ -645,6 +677,7 @@ export function enqueueSessionEventForHost(
     assertCurrent,
     assertEffectCurrent,
     sourceReplyDelivered: () => sourceDeliveryOutcome?.satisfiesSourceDelivery === true,
+    suppressExecWarning: () => warning?.messageAttempted === true && resultUnread(),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliver = delivery.deliver;
@@ -973,9 +1006,25 @@ export function enqueueSessionEventForHost(
             ? { beforeScheduledStart: prepareStart, onCliLaunch: () => start(undefined, "cli") }
             : {}),
           onStarted,
-          suppressErrorNotice: options.suppressErrorNotice,
-          onNativeWorkStarted: () => {
-            nativeWorkStarted = true;
+          get reportResultFailure() {
+            // Recovery errors stay visible; ordinary exec turns keep their usual policy.
+            return options.retryingExecResult === true || resultUnread();
+          },
+          get suppressErrorNotice() {
+            return warning?.noticeShown === true && resultUnread();
+          },
+          ...(options.source === "exec" && options.execResultStored === true
+            ? {
+                onResultRead: () => {
+                  resultRead = true;
+                  input.configPolicy.start();
+                },
+              }
+            : {}),
+          onResultFailure: (reason) => {
+            if (reason === "auth" || reason === "auth_permanent") {
+              warning = options.execWarnings?.signIn;
+            }
           },
           onTerminalEvent: (event) => {
             if (event.data.phase === "error" && event.data.suppressErrorNotice !== true) {

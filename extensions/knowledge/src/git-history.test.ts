@@ -1,9 +1,10 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs, { existsSync, realpathSync } from "node:fs";
-import { mkdir, writeFile, readFile, rm, rename, symlink } from "node:fs/promises";
+import { copyFile, mkdir, writeFile, readFile, rm, rename, symlink } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Check } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { GitHistory } from "./git-history.js";
@@ -109,6 +110,48 @@ it("default repository, exact grouped content, clean index, actor, and one commi
   expect(git(f.root, "rev-list", "--count", "HEAD")).toBe("2");
   expect(Check(GitStatus, f.service.history(f.access, {}).git)).toBeTruthy();
   expect(git(f.root, "remote")).toBe("");
+});
+
+it("finds outstanding checkpoints through an index after reopening a store from an older build", async () => {
+  const f = await fixture();
+  expect((await f.service.save(draft(), f.access, "agent")).git!.state).toBe("committed");
+  const jobs = () =>
+    f.store.withDatabase((db) => Number(db.prepare("SELECT count(*) AS n FROM git_jobs").get()!.n));
+  f.store.withDatabase((db) =>
+    db.exec(`DROP INDEX IF EXISTS git_jobs_unsettled;
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500)
+      INSERT INTO git_jobs(scope,token,batch,state,commit_id,message)
+      SELECT scope,token||'-'||i,batch,state,commit_id,message FROM git_jobs, n`),
+  );
+  const before = jobs();
+  await copyFile(f.config.statePath, `${f.config.statePath}.restored`);
+  await rename(`${f.config.statePath}.restored`, f.config.statePath);
+  const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+  expect((await f.service.save(draft(), f.access, "agent")).git!.state).toBe("committed");
+  const status = f.service.history(f.access, {}).git;
+  const queue = new Set(
+    prepare.mock.calls
+      .map(([sql]) => sql)
+      .filter((sql) => sql.includes("FROM git_jobs WHERE scope=? AND state!='committed'")),
+  );
+  prepare.mockRestore();
+  expect(status).toMatchObject({ state: "committed", pending: 0 });
+  expect(jobs()).toBe(before + 1);
+  expect(queue.size).toBe(3);
+  f.store.withDatabase((db) => {
+    const { scope } = db.prepare("SELECT scope FROM git_jobs LIMIT 1").get()!;
+    for (const sql of queue) {
+      const plan = db
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(scope!)
+        .map((row) => row.detail);
+      expect(plan, sql).toStrictEqual([
+        expect.stringMatching(
+          /^SEARCH git_jobs USING (COVERING )?INDEX git_jobs_unsettled \(scope=\?\)$/,
+        ),
+      ]);
+    }
+  });
 });
 
 it("missing Git is nonfatal and later availability catches up every version in order", async () => {

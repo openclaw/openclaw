@@ -130,9 +130,22 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   const fallbackOrigin = params.effectiveRun.hasAutoFallbackProvenance
     ? resolveFallbackOriginModel({ run: params.effectiveRun, fallbackStateEntry: speedEntry })
     : undefined;
-  const beforePrompt =
+  const beforeNotice =
     eventExecution &&
     scheduledNoticeStarts.get(eventExecution.onStarted)?.bind(undefined, params.runId);
+  const onResultRead = eventExecution?.onResultRead;
+  const beforePrompt = onResultRead
+    ? async (source?: "transport") => {
+        await beforeNotice?.(source);
+        params.runAbortSignal?.throwIfAborted();
+        turn.replyOperation?.abortSignal.throwIfAborted();
+        eventExecution?.assertCurrent?.();
+        // Transport preparation can precede spawn. Input submission signals native work.
+        if (source !== "transport") {
+          onResultRead();
+        }
+      }
+    : beforeNotice;
   const runtimeSessionEntry = params.liveModelSwitchRuntimeEntry ?? speedEntry;
   const { effectiveRun, runtimeConfig } = params;
   const trigger = resolveReplyRunTrigger(turn);
@@ -165,7 +178,10 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       implicitChildSettlement: turn.implicitChildSettlement,
       modelResolve: {
         prompt: turn.commandBody,
-        onDispatch: () => eventExecution?.onStarted(params.runId),
+        onDispatch: () => {
+          eventExecution?.onResultRead?.();
+          eventExecution?.onStarted(params.runId);
+        },
         awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
         images: params.currentTurnImages.images,
         cwd: turn.followupRun.run.cwd,
@@ -433,7 +449,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             notifyAgentRunStart: runStart.notifyAgentRunStart,
             notifyScheduledExecutionStarted: async (lifecycleBackstop, resolveSessionKey) => {
               try {
-                if (beforePrompt) {
+                if (beforeNotice) {
                   await eventExecution?.beforeStart?.();
                 } else {
                   await eventExecution?.beforeScheduledStart?.(params.runId);

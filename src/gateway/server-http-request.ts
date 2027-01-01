@@ -5,10 +5,6 @@ import { isCoreCanvasHostEnabled } from "../canvas/config.js";
 import { isCanvasDocumentHttpPath } from "../canvas/constants.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import {
-  createDiagnosticTraceContext,
-  runWithDiagnosticTraceContext,
-} from "../infra/diagnostic-trace-context.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { readTailscaleWhoisIdentity } from "../infra/tailscale.js";
 import { parseDevicePairingJoinRequestPath } from "../pairing/join-code.js";
@@ -101,6 +97,7 @@ import {
   shouldEnforceDefaultPluginGatewayAuth,
 } from "./server-http-plugin-auth.js";
 import { handleGatewayProbeRequest } from "./server-http-probes.js";
+import { runWithGatewayHttpTrace } from "./server-http-trace.js";
 import type { GatewayHttpRequestHandler, GatewayHttpServerOptions } from "./server-http.types.js";
 import { runWithGatewayHttpWorkAdmission } from "./server/http-work-admission.js";
 import { resolvePluginRoutePathContext } from "./server/plugins-http/path-context.js";
@@ -150,8 +147,8 @@ export function createGatewayHttpRequestHandler(
     if (!readGatewayIngressTransport(req)) {
       markGatewayIngressTransport(req, opts.ingressTransport ?? { kind: "ordinary" });
     }
-    return runGatewayHttpRequest(req, res, opts.httpRequestLifetime, () =>
-      runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+    return runWithGatewayHttpTrace(req, res, () =>
+      runGatewayHttpRequest(req, res, opts.httpRequestLifetime, () =>
         runWithMainThreadTask("gateway:http", () => handleRequest(req, res, expectation)),
       ),
     ).catch((error: unknown) => {

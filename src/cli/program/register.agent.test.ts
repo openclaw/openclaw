@@ -236,6 +236,8 @@ describe("backup registration", () => {
       "--limit must be a positive integer.",
     ],
     ["verify x --namespace n --json", handlers.verify, ExpectedCliError],
+    ["verify x --namespace= --json", handlers.verify, ExpectedCliError],
+    ["restore x --target t --namespace= --json", handlers.restore, ExpectedCliError],
   ] as const)(
     "rejects invalid backup options before dispatch: %s",
     async (args, command, error) => {

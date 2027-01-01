@@ -69,7 +69,7 @@ async function observeOpen(page: Page, sessionKey: string, durationMs: number) {
         let clicked = false;
         const lineOf = (text: string | null | undefined) =>
           Number(/Cached thread line (\d+):/.exec(text ?? "")?.[1] ?? 0);
-        // Prepared rows stay in the DOM at zero opacity or hidden; only count what a reader sees.
+        // Only count what a reader sees.
         const readable = (element: Element) => {
           for (let node: Element | null = element; node; node = node.parentElement) {
             const style = getComputedStyle(node);

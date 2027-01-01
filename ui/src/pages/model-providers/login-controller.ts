@@ -1,6 +1,7 @@
 import { createSignal, onSettled } from "solid-js";
 import type { ModelAuthStatusResult, ModelCatalogEntry } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import type { OpenClawModalDialog } from "../../components/modal-dialog.tsx";
 import { createWizardLogin } from "../../components/wizard-login-controller.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
@@ -66,6 +67,7 @@ export function createModelProviderLogin(options: {
   let methodChoices: HTMLDivElement | undefined;
   let apiKeyChoice: HTMLButtonElement | undefined;
   let focusPicker: "search" | "method" | null = null;
+  let returnFocusTarget: HTMLElement | undefined;
   let generation = 0;
   let mutationActive = false;
   let presentationReady: (() => void) | undefined;
@@ -212,7 +214,17 @@ export function createModelProviderLogin(options: {
 
   async function open(
     providers?: string[],
-    { pluginId, select, signInAs }: { pluginId?: string; select?: string; signInAs?: string } = {},
+    {
+      pluginId,
+      select,
+      signInAs,
+      returnTarget,
+    }: {
+      pluginId?: string;
+      select?: string;
+      signInAs?: string;
+      returnTarget?: HTMLElement;
+    } = {},
   ): Promise<void> {
     if (!options.canStart() || busy()) {
       return;
@@ -222,6 +234,7 @@ export function createModelProviderLogin(options: {
     if (!client || !scope.agentId) {
       return;
     }
+    returnFocusTarget = returnTarget;
     const allowSetup = signInAs === undefined && !pluginId && !selection().modelRef;
     const currentGeneration = ++generation;
     const request = {
@@ -303,6 +316,7 @@ export function createModelProviderLogin(options: {
     inventoryRequest = undefined;
     currentPicker = null;
     focusPicker = null;
+    returnFocusTarget = undefined;
     searchInput = undefined;
     methodChoices = undefined;
     apiKeyChoice = undefined;
@@ -317,6 +331,12 @@ export function createModelProviderLogin(options: {
     wizard.reset();
     signIn.forget();
     notify();
+  }
+
+  function setDialog(element: OpenClawModalDialog): void {
+    if (returnFocusTarget) {
+      element.setReturnFocusTarget(returnFocusTarget);
+    }
   }
 
   function focusPickerTarget() {
@@ -683,6 +703,7 @@ export function createModelProviderLogin(options: {
       });
       return {
         ...current,
+        onDialogRef: setDialog,
         admissionPending: mutationActive && current.state.phase === "idle",
       };
     },
@@ -696,6 +717,10 @@ export function createModelProviderLogin(options: {
     synchronize: signIn.synchronize,
     recoveryView,
     pickerView,
+    setDialog,
+    setReturnFocusTarget(target: HTMLElement) {
+      returnFocusTarget = target;
+    },
     setSearchInput(element: HTMLInputElement) {
       searchInput = element;
     },

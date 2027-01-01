@@ -41,7 +41,7 @@ export function appendLegacyOwedOutputInTransaction(
   const message = parseSessionPendingInputMessage(row.message_json);
   if (
     !isOwedExecOutputForRetirement(message) ||
-    typeof message.content !== "string" ||
+    (typeof message.content !== "string" && !Array.isArray(message.content)) ||
     !isMissingOwedExecRequester(
       asOptionalRecord(asOptionalRecord(message)?.originFacts)?.operatorSource,
     ) ||
@@ -66,6 +66,8 @@ export function appendLegacyOwedOutputInTransaction(
   if (row.state !== "queued" || row.consumed_event_id !== null) {
     throw new SessionPendingInputCustodyError("Legacy output input was already retired");
   }
+  const notice =
+    "Command output recovered after restart. The agent didn't see this output, and no reply was started.";
   appendSelectedTranscriptReportInTransaction(
     database,
     resolved,
@@ -73,7 +75,10 @@ export function appendLegacyOwedOutputInTransaction(
     prepareCustomTranscriptReport(
       {
         customType,
-        content: `Command output recovered after restart. The original requester could not be restored, so this output was saved without starting another turn.\n\n${message.content}`,
+        content:
+          typeof message.content === "string"
+            ? `${notice}\n\n${message.content}`
+            : [{ type: "text", text: notice }, ...message.content],
         display: true,
         excludeFromContext: true,
         details: { inputId: row.input_id, source: "legacy-exec-output" },

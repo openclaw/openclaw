@@ -47,7 +47,7 @@ export type NodeClaudePlacement = { nodeId: string; cwd?: string };
 export type CliExecutionTarget =
   | { kind: "node"; placement: NodeClaudePlacement }
   | { kind: "plugin"; execute: CliBackendExecuteV2 }
-  | { kind: "process" };
+  | { kind: "process"; commitSubmittedInput?: () => Promise<void> };
 
 type CliSessionRetryParams = {
   provider: string;

@@ -2,15 +2,24 @@ import { randomUUID } from "node:crypto";
 import { renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as quiet } from "node:timers/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { isCompletionCheckRequest } from "../../test/helpers/openai-responses-sse.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import * as contextWindow from "../agents/context-window-guard.js";
+import * as embeddedAgent from "../agents/embedded-agent.js";
+import * as beforeAgentRun from "../agents/harness/before-agent-run.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { compareSessionProviderReview } from "../config/sessions/provider-review-store.js";
-import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  loadTranscriptEvents,
+  patchSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import type { SessionConfig } from "../config/types.base.js";
+import type { PluginHookBeforePromptBuildEvent } from "../plugins/hook-types.js";
+import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { recordSessionProviderReview } from "../sessions/provider-review.js";
 import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -110,6 +119,7 @@ async function withBackgroundCommands(
     expire: () => Promise<void>;
     /** Starts over with a chat message instead of the button. */
     typeNew: () => Promise<unknown>;
+    failureDisplays: () => Promise<unknown[]>;
     shown: () => Promise<unknown[]>;
     pause: () => Promise<() => Promise<unknown>>;
   }) => Promise<void>,
@@ -269,6 +279,12 @@ async function withBackgroundCommands(
               { timeout: 60_000 },
             );
           },
+          failureDisplays: async () =>
+            (await loadTranscriptEvents({ ...scope, sessionId })).flatMap((event) =>
+              isRecord(event) && event.customType === "run-failed-before-reply"
+                ? [event.display]
+                : [],
+            ),
           shown: async () =>
             (
               await fixture.client.request<{ messages: Array<{ role: string; content: unknown }> }>(
@@ -321,18 +337,23 @@ async function withBackgroundCommands(
 const eventually = <T>(check: () => T | Promise<T>, timeout = 90_000) =>
   vi.waitFor(check, { timeout, interval: 50 });
 
-it.skipIf(process.platform === "win32")(
-  "shows one WebChat error card after two failed starts, then delivers the result",
+it.skipIf(process.platform === "win32").each([false, true])(
+  "records one WebChat error per Gateway across three failed starts, restart=%s",
   { timeout: 90_000 },
-  () =>
+  (restart) =>
     withBackgroundCommands("exec-wake-error-card", 1, async (chat) => {
       const before = (await chat.shown()).length;
       const small = { tokens: 1_024, source: "modelsConfig" } as const;
       using windows = vi
         .spyOn(contextWindow, "resolveContextWindowInfo")
         .mockReturnValueOnce(small)
+        .mockReturnValueOnce(small)
         .mockReturnValueOnce(small);
       chat.finish(1);
+      if (restart) {
+        await eventually(async () => expect(await chat.failureDisplays()).toEqual([true]));
+        await chat.restart();
+      }
       await eventually(() => expect(chat.wakes()).toHaveLength(1));
       expect(chat.seen(chat.wakes()[0])).toEqual([1]);
       const history = await eventually(async () => {
@@ -343,9 +364,117 @@ it.skipIf(process.platform === "win32")(
         });
         return messages;
       });
-      expect(windows.mock.calls.length).toBeGreaterThanOrEqual(3);
+      expect(windows.mock.calls.length).toBeGreaterThanOrEqual(4);
+      expect(await chat.results()).toEqual([]);
+      expect(history.filter((item) => item === "error card")).toHaveLength(restart ? 2 : 1);
+      expect(history.filter((item) => isRecord(item) && item.role === "assistant")).toHaveLength(1);
+      expect(await chat.failureDisplays()).toEqual(restart ? [true, true] : [true]);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "asks a before_prompt_build hook once when setup fails before prompt submission",
+  { timeout: 90_000 },
+  () =>
+    withBackgroundCommands("exec-wake-prompt-build-hook", 1, async (chat) => {
+      const seenPrompts: string[] = [];
+      const registry = getActivePluginRegistry();
+      expect(registry).not.toBeNull();
+      const hook = {
+        hookName: "before_prompt_build" as const,
+        pluginId: "prompt-hook",
+        source: "test",
+        handler: ({ prompt }: PluginHookBeforePromptBuildEvent) => {
+          seenPrompts.push(prompt);
+          return undefined;
+        },
+      };
+      registry!.typedHooks.push(hook);
+      using gate = vi
+        .spyOn(beforeAgentRun, "runBeforeAgentRunGate")
+        .mockRejectedValueOnce(new Error("Setup check failed before prompt submission."));
+      try {
+        chat.finish(1);
+        await eventually(async () => {
+          expect(seenPrompts.length).toBeGreaterThanOrEqual(1);
+          const rows = await chat.results();
+          expect(rows.length === 0 || rows[0]?.state === "cancelled").toBe(true);
+        });
+        await quiet(2_000);
+        expect(await chat.results()).toEqual([{ state: "cancelled", endCause: "failed" }]);
+        expect(seenPrompts).toHaveLength(1);
+        expect(chat.seen(seenPrompts[0])).toEqual([1]);
+        expect(gate).toHaveBeenCalledOnce();
+        expect(chat.wakes()).toEqual([]);
+      } finally {
+        const index = registry!.typedHooks.indexOf(hook);
+        if (index >= 0) {
+          registry!.typedHooks.splice(index, 1);
+        }
+      }
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "asks a before_agent_run hook once about a command result it blocks",
+  { timeout: 90_000 },
+  () =>
+    withBackgroundCommands("exec-wake-hook-block", 1, async (chat) => {
+      using gate = vi
+        .spyOn(beforeAgentRun, "runBeforeAgentRunGate")
+        .mockResolvedValue({ blockedBy: "policy", message: "Blocked by policy." });
+      chat.finish(1);
+      await eventually(async () =>
+        expect(await chat.results()).toEqual([{ state: "cancelled", endCause: "failed" }]),
+      );
+      expect(gate).toHaveBeenCalledOnce();
+      expect(await chat.failureDisplays()).toEqual([true]);
+      expect(chat.wakes()).toEqual([]);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "shows one WebChat error for three returned preflight timeouts, then delivers the result",
+  { timeout: 90_000 },
+  () =>
+    withBackgroundCommands("exec-wake-returned-timeout", 1, async (chat) => {
+      const before = (await chat.shown()).length;
+      const timeout: typeof embeddedAgent.runEmbeddedAgent = async (params) => {
+        await params.preparedRunAdmission?.admit("gateway", params.runId);
+        await params.onExecutionStarted?.();
+        await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
+        const message = "Request timed out before a response was generated.";
+        return {
+          payloads: [{ text: message, isError: true }],
+          meta: {
+            durationMs: 1,
+            modelFallbackStopReason: "agent_run_terminal_timeout",
+            timeoutPhase: "preflight",
+            providerStarted: false,
+            error: { kind: "incomplete_turn", message, fallbackSafe: false },
+          },
+        };
+      };
+      using run = vi
+        .spyOn(embeddedAgent, "runEmbeddedAgent")
+        .mockImplementationOnce(timeout)
+        .mockImplementationOnce(timeout)
+        .mockImplementationOnce(timeout);
+      chat.finish(1);
+      await eventually(() => expect(chat.wakes()).toHaveLength(1));
+      const history = await eventually(async () => {
+        const messages = (await chat.shown()).slice(before);
+        expect(messages.at(-1)).toMatchObject({
+          role: "assistant",
+          content: [{ type: "text", text: "Noted." }],
+        });
+        return messages;
+      });
+      expect(run).toHaveBeenCalledTimes(4);
+      expect(chat.seen(chat.wakes()[0])).toEqual([1]);
       expect(await chat.results()).toEqual([]);
       expect(history.filter((item) => item === "error card")).toHaveLength(1);
+      expect(await chat.failureDisplays()).toEqual([true]);
     }),
 );
 

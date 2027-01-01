@@ -114,7 +114,7 @@ export function createApplicationGateway(
   const selfProfile = createGatewaySelfProfile({
     getSnapshot: () => snapshot,
     getConnection: () => connection,
-    publish: (selfUser) => setSnapshot({ selfUser }),
+    publish: (selfUser) => setSnapshot({ selfUser, selfProfileFailed: false }),
     resourceBasePath: options.resourceBasePath,
   });
   const canvasSurface = createGatewayCanvasSurfaceLease(
@@ -201,6 +201,7 @@ export function createApplicationGateway(
       pluginCapabilities: null,
       canvasPluginSurfaceUrl: null,
       selfUser: undefined,
+      selfProfileFailed: false,
       accessLost: false,
       ...CLEARED_CONNECT_FAILURE,
       ...patch,
@@ -236,7 +237,7 @@ export function createApplicationGateway(
             }
           }, error.retryAfterMs);
         } else {
-          setSnapshot({ lastError: formatUiError(error) });
+          setSnapshot({ lastError: formatUiError(error), selfProfileFailed: true });
         }
       },
     );

@@ -31,7 +31,7 @@ import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-w
 import { chatRef } from "../sessions/chat-ref.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
-import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
+import { hasPersistedMedia, MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
@@ -337,6 +337,50 @@ async function recoverScriptWake(
   return undefined;
 }
 
+function hasValidMediaContentBlock(content: unknown): boolean {
+  if (!Array.isArray(content)) {
+    return false;
+  }
+  return content.some((entry) => {
+    const block = asOptionalRecord(entry);
+    if (!block) {
+      return false;
+    }
+    if (block.type === "image" || block.type === "audio" || block.type === "video") {
+      const source = asOptionalRecord(block.source);
+      const mimeType =
+        normalizeOptionalString(block.mimeType) ??
+        normalizeOptionalString(block.mediaType) ??
+        normalizeOptionalString(block.media_type) ??
+        normalizeOptionalString(source?.mimeType) ??
+        normalizeOptionalString(source?.mediaType) ??
+        normalizeOptionalString(source?.media_type);
+      const urlOrPath =
+        normalizeOptionalString(block.url) ??
+        normalizeOptionalString(block.path) ??
+        normalizeOptionalString(source?.url);
+      const data = normalizeOptionalString(block.data) ?? normalizeOptionalString(source?.data);
+      return Boolean(urlOrPath || (data && mimeType));
+    }
+    if (block.type === "file") {
+      return Boolean(
+        normalizeOptionalString(block.data) ??
+        normalizeOptionalString(block.url) ??
+        normalizeOptionalString(block.path),
+      );
+    }
+    if (block.type === "attachment") {
+      const attachment = asOptionalRecord(block.attachment);
+      return Boolean(
+        normalizeOptionalString(attachment?.url) ??
+        normalizeOptionalString(attachment?.path) ??
+        normalizeOptionalString(attachment?.fileName),
+      );
+    }
+    return false;
+  });
+}
+
 export async function continueSessionQueuedInputs(
   context: GatewayRequestContext,
   target: Target,
@@ -361,18 +405,29 @@ export async function continueSessionQueuedInputs(
     assertCurrent();
     const message = parseSessionPendingInputMessage(row.message_json);
     const owedKind = readOwedKind(row.message_json);
-    const owedText =
-      owedKind && Array.isArray(message.content)
+    const isRetirementExec = isOwedExecOutputForRetirement(message);
+    const extractedOwedText =
+      (owedKind || isRetirementExec) && Array.isArray(message.content)
         ? extractTextFromChatContent(message.content, {
             joinWith: "\n",
             normalizeText: (value) => value,
           })
-        : message.content;
+        : typeof message.content === "string"
+          ? message.content
+          : null;
+    const owedText =
+      owedKind || isRetirementExec
+        ? extractedOwedText?.trim()
+          ? extractedOwedText
+          : hasValidMediaContentBlock(message.content) || hasPersistedMedia(message)
+            ? MEDIA_ONLY_USER_TEXT
+            : ""
+        : undefined;
     const originFacts = asOptionalRecord(asOptionalRecord(message)?.originFacts);
     const owedSource = originFacts?.operatorSource;
     if (
-      isOwedExecOutputForRetirement(message) &&
-      typeof message.content === "string" &&
+      isRetirementExec &&
+      (typeof message.content === "string" || Boolean(owedText?.trim())) &&
       isMissingOwedExecRequester(owedSource) &&
       row.origin_source_json === null &&
       (options.endCause === undefined || options.endCause === "restart-unrecoverable")
@@ -394,6 +449,9 @@ export async function continueSessionQueuedInputs(
     let recoveringScriptWake = false;
     try {
       if (owedKind && typeof owedText === "string") {
+        if (!owedText.trim()) {
+          throw new Error("The saved result is blank after a message hook changed it.");
+        }
         const requester = JSON.stringify(owedSource) ?? "";
         const admitRequester =
           admitOwed.get(requester) ??
@@ -417,6 +475,9 @@ export async function continueSessionQueuedInputs(
           requester,
           admit: admitRequester,
           options:
+            // Older rows lack a marker, but raw exec strings never have blocks or an exclusion.
+            Array.isArray(message.content) ||
+            message.excludeFromContext === true ||
             asOptionalRecord(message)?.execWritePrepared === true
               ? { recoverQueuedInput: row }
               : undefined,

@@ -38,13 +38,13 @@ import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 
+type ExecWarning = { messageAttempted?: boolean; noticeShown?: boolean };
+
 export type SessionEventOutcome = {
   status: "completed" | "failed" | "cancelled";
   executionStarted: boolean;
   previouslyCommitted?: true;
   delivered: boolean;
-  /** The run's failure is visible in the chat history, on any channel. */
-  errorNoticeShown?: true;
   conversationResultCommitted?: true;
   summary?: string;
   nextCheckMs?: number;
@@ -72,6 +72,8 @@ export type SessionEventOutcome = {
   deliveryError?: string;
   deliverySuppressionReason?: NormalizeReplySkipReason;
   admissionDeferred?: boolean;
+  /** Put off by a provider review or a settings change: not a failed try. */
+  paused?: true;
   admissionDeferredReason?: CronRunOutcome["admissionDeferredReason"];
 };
 export type SessionEventReceipt = {
@@ -137,6 +139,7 @@ export type SessionEventOptions = {
   sourceRunId?: string;
   resumesRunId?: string;
   execResultStored?: boolean;
+  retryingExecResult?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];
   mcpTask?: true;
   handoffLane?: ReplyRunLane;
@@ -169,7 +172,8 @@ export type SessionEventOptions = {
   preserveOccurrenceOnRejection?: true;
   deliver?: boolean;
   suppressErrorDelivery?: true;
-  suppressErrorNotice?: true;
+  /** Shared only by attempts to wake the same saved result. */
+  execWarnings?: { startup: ExecWarning; signIn: ExecWarning };
   replyExpectation?: "optional";
   assertCurrent?: () => void;
   recoverScriptWake?: { row: SessionPendingInputRow; origin: ScriptWakeOrigin };
@@ -258,8 +262,10 @@ export type SessionEventExecution = {
     reason: "send-policy" | "room-event" | "silent" | "message-tool-only" | "aborted",
   ) => void;
   onStarted: (runId: string) => void;
-  onNativeWorkStarted?: () => void;
-  suppressErrorNotice?: true;
+  onResultRead?: () => void;
+  onResultFailure?: (reason: string | undefined) => void;
+  readonly reportResultFailure?: boolean;
+  readonly suppressErrorNotice?: boolean;
   onTerminalEvent?: (event: Omit<AgentEventPayload, "seq" | "ts">) => void;
   onTerminal: (
     runId: string,

@@ -153,10 +153,8 @@ export async function handleAgentExecutionError(params: {
     return terminal;
   };
   // A retry that failed to start again adds nothing to the notice the chat already has.
-  const retryNotice =
-    run.internalEventExecution?.suppressErrorNotice && !params.nativeWorkStarted
-      ? { suppressErrorNotice: true }
-      : {};
+  const retryNotice = () =>
+    run.internalEventExecution?.suppressErrorNotice ? { suppressErrorNotice: true } : {};
   const currentExpectation = () =>
     resolveReplyExpectation({
       ...run,
@@ -187,7 +185,9 @@ export async function handleAgentExecutionError(params: {
         ? payload.text
         : appendAudienceFailureDetail(payload.text, err, turn.sessionCtx, runtimeConfig),
       inputProvenance: run.inputProvenance,
-      replyExpectation: currentExpectation(),
+      replyExpectation: run.internalEventExecution?.reportResultFailure
+        ? "required"
+        : currentExpectation(),
       isGenericRunnerFailure,
       visibleReplyDelivered,
     });
@@ -204,7 +204,7 @@ export async function handleAgentExecutionError(params: {
               : {}),
           }),
       ...terminalMetadata,
-      ...(suppressErrorNotice ? { suppressErrorNotice: true } : retryNotice),
+      ...(suppressErrorNotice ? { suppressErrorNotice: true } : retryNotice()),
     });
     turn.replyOperation?.fail("run_failed", err);
     await failModelPatch();
@@ -388,6 +388,7 @@ export async function handleAgentExecutionError(params: {
     config: params.runtimeConfig,
   });
   const failoverReason = failoverFacts.reason;
+  run.internalEventExecution?.onResultFailure?.(failoverReason);
   const isBilling = failureSummary?.kind === "billing";
   const isContextOverflow =
     !isBilling && (failoverReason === "context_overflow" || isLikelyContextOverflowError(message));
@@ -415,7 +416,7 @@ export async function handleAgentExecutionError(params: {
     return await settleFailure(buildExternalRunFailureReply({ message, error: err }));
   }
   if (isCompactionFailure) {
-    takePendingLifecycleTerminal().emit("error", err, retryNotice);
+    takePendingLifecycleTerminal().emit("error", err, retryNotice());
     defaultRuntime.error(
       `Auto-compaction failed (${message}). Preserving existing session mapping for ${turn.sessionKey ?? turn.followupRun.run.sessionId}.`,
     );

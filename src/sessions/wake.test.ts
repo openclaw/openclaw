@@ -158,7 +158,7 @@ test("results that finish close together share one turn", async () => {
   expect(turns()).toEqual(["a\nb\nc", "d"]);
 });
 
-test("a result stays owed through any number of failed wakes", async () => {
+test("a result stays owed through different failed wakes", async () => {
   const failures = [
     () => turn({ status: "failed", executionStarted: false, error: "provider unavailable" }),
     () => {
@@ -176,25 +176,90 @@ test("a result stays owed through any number of failed wakes", async () => {
   await expect(result.settled).resolves.toBe(true);
 });
 
-test("a failure the chat already shows is not sent again on every retry", async () => {
-  mocks.enqueue
-    .mockImplementationOnce(() =>
-      turn({ status: "failed", executionStarted: false, delivered: false, errorNoticeShown: true }),
-    )
-    .mockImplementationOnce(notStarted)
-    .mockImplementation(readsRow);
-  owed("a");
-  await vi.advanceTimersByTimeAsync(7_000);
-  expect(
-    mocks.enqueue.mock.calls.map(([, options]) => [
-      options.suppressErrorDelivery,
-      options.suppressErrorNotice,
-    ]),
-  ).toEqual([
-    [undefined, undefined],
-    [undefined, true],
-    [true, true],
+const HOUR_MS = 60 * 60_000;
+
+test.each([
+  ["its turn never starts", () => mocks.enqueue.mockImplementation(notStarted)],
+  ["the queue stays full", () => mocks.enqueue.mockImplementation(queueFull)],
+  [
+    "the saved row cannot be read",
+    () => vi.mocked(owedStore.readPendingOwed).mockRejectedValue(new Error("disk error")),
+  ],
+])("a result is closed after half an hour when %s", async (_, breakIt) => {
+  breakIt();
+  const first = owed("a", { sourceRunId: "first" });
+  const second = owed("b", { sourceRunId: "second" });
+  await vi.advanceTimersByTimeAsync(25 * 60_000);
+  expect(withheld).toEqual([]);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  // The second result waited through the same tries, so it gets one of its own, not another half hour.
+  expect(withheld).toEqual([
+    ["a", "failed"],
+    ["b", "failed"],
   ]);
+  const tries = mocks.enqueue.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(HOUR_MS);
+  expect(mocks.enqueue).toHaveBeenCalledTimes(tries);
+  await expect(Promise.all([first.settled, second.settled])).resolves.toEqual([false, false]);
+});
+
+test("a late result gets one try after the preceding result exhausts the wait", async () => {
+  mocks.enqueue.mockImplementation(notStarted);
+  owed("a", { sourceRunId: "first" });
+  await vi.advanceTimersByTimeAsync(28 * 60_000);
+  owed("b", { sourceRunId: "second" });
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+  expect(turns().filter((text) => text === "b")).toEqual(["b"]);
+  expect(withheld).toEqual([
+    ["a", "failed"],
+    ["b", "failed"],
+  ]);
+});
+
+test("an admission cleared repeatedly without Stop cannot keep a result forever", async () => {
+  mocks.enqueue.mockImplementation(() =>
+    turn({ status: "cancelled", executionStarted: false, admissionDeferred: true }),
+  );
+  owed("a");
+  await vi.advanceTimersByTimeAsync(HOUR_MS);
+  expect(withheld).toEqual([["a", "failed"]]);
+});
+
+test("a provider review freezes the remaining tries without replenishing them", async () => {
+  mocks.enqueue.mockImplementation(notStarted);
+  owed("a");
+  await vi.advanceTimersByTimeAsync(25 * 60_000);
+  mocks.enqueue.mockImplementation(() =>
+    turn({ status: "failed", executionStarted: false, paused: true }),
+  );
+  await vi.advanceTimersByTimeAsync(2 * HOUR_MS);
+  expect(withheld).toEqual([]);
+  mocks.enqueue.mockImplementation(notStarted);
+  await vi.advanceTimersByTimeAsync(8 * 60_000);
+  expect(withheld).toEqual([["a", "failed"]]);
+});
+
+test("the tries also end when the result cannot be closed", async () => {
+  mocks.enqueue.mockImplementation(notStarted);
+  vi.mocked(owedStore.withhold).mockRejectedValue(new Error("disk error"));
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(HOUR_MS);
+  expect(owedStore.withhold).toHaveBeenCalledOnce();
+  await expect(result.settled).resolves.toBe(false);
+  // The row is still there for the next Gateway start.
+  expect(rows.has("a")).toBe(true);
+});
+
+test("a paused chat keeps its result for as long as the pause lasts", async () => {
+  mocks.enqueue.mockImplementation(() =>
+    turn({ status: "failed", executionStarted: false, paused: true }),
+  );
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(2 * HOUR_MS);
+  expect(withheld).toEqual([]);
+  mocks.enqueue.mockImplementation(readsRow);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await expect(result.settled).resolves.toBe(true);
 });
 
 test("a result keeps the Gateway busy until its turn takes over, but not between retries", async () => {

@@ -14,6 +14,7 @@ extension OpenClawChatViewModel {
         var historyMutationGeneration: UInt64
         var progressCardGeneration: UInt64
         var runOwnershipGeneration: UInt64
+        var settingsPatchRevision: UInt64
         var latestUserTurn: LatestUserTurn?
 
         struct SharingKey: Equatable {
@@ -181,6 +182,9 @@ extension OpenClawChatViewModel {
                        original.sharingKey == request.sharingKey)
                 {
                     admittedOpeningPage = nil
+                }
+                if admittedOpeningPage != nil {
+                    request.settingsPatchRevision = original.settingsPatchRevision
                 }
             }
             let admitted = request

@@ -93,7 +93,13 @@ export function createFollowedMcpTask(params: {
       throw new Error("the server did not report in time that the job ended");
     }
   };
-  const cancel = () => runInDetachedAsyncContext(stop);
+  const cancel = async () => {
+    await runInDetachedAsyncContext(stop);
+    if (task.status !== "completed") {
+      return undefined;
+    }
+    return await readCompletedTask(task.result, params.validateResult).catch(() => undefined);
+  };
   const stopAndFail = async (error: unknown): Promise<never> => {
     try {
       await cancel();

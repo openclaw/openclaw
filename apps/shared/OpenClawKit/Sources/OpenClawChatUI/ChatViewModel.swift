@@ -91,6 +91,11 @@ public final class OpenClawChatViewModel {
     var modelAvailabilityIsSessionScoped = false
     var modelSelectionPolicy: OpenClawChatModelSelectionPolicy?
     var modelCatalogInvalidated = false
+    #if os(iOS)
+    var refreshingConfirmedModel = false
+    var isAwaitingModelCatalog = false
+    var historyModelMetadataGeneration: UInt64?
+    #endif
     var hasReceivedModelCatalog = false
     var modelCatalogIssue: ChatModelCatalogIssue?
     /// The last effort, speed or model change that could not be saved, for the app's toast.
@@ -137,6 +142,15 @@ public final class OpenClawChatViewModel {
     public internal(set) var isSubmittingDraft = false
     /// The user message shown at the Send tap while its send is still checked, prepared and saved.
     var optimisticSendMessageID: UUID?
+    /// That message takes the outbox route offline or behind another reply (`prepareLiveRoute`), so it shows in
+    /// the queue from the tap.
+    var optimisticSendWaitsForReply = false
+    /// Sends the Gateway reported holding for a later turn on the last outbox confirmation read.
+    var gatewayHeldInputRunIDs = Set<String>()
+    /// Held sends the Gateway already withdrew while the outbox still has to record it.
+    var withdrawnQueuedCommandIDs = Set<String>()
+    /// Outbox commands whose `chat.send` has started. Before that a send may still be uploading its attachments.
+    var outboxDispatchedCommandIDs = Set<String>()
     /// Attachments and preparing tiles that send took. They stay in `attachments`, `preparingAttachments`
     /// and the stored draft, hidden from the composer, until the send takes them or gives them back.
     var heldAttachmentIDs: Set<UUID> = []
@@ -891,13 +905,27 @@ public final class OpenClawChatViewModel {
     public func abort() {
         guard !self.usesWebConversation else { return }
         let runIDs = self.abortableRunIDs
+        let replying = self.replyingRunIDs
         let abortKey = self.currentAbortKey
         guard !runIDs.isEmpty, self.abortingSessions.insert(abortKey).inserted else { return }
         let sessionKey = self.sessionKey
         let transport = self.transport
         Task {
             defer { self.abortingSessions.remove(abortKey) }
-            for runID in runIDs {
+            var stopping = replying ?? []
+            if replying == nil {
+                do {
+                    let history = try await transport.requestHistory(
+                        sessionKey: sessionKey, cursor: nil, inputRunIDs: runIDs)
+                    stopping = history.replyingRunIDs(among: runIDs)
+                } catch {
+                    if self.currentAbortKey == abortKey {
+                        self.reportFailure(
+                            String(localized: "Couldn’t stop the reply. Try again."), error, while: "stop")
+                    }
+                }
+            }
+            for runID in stopping {
                 try? await transport.abortRun(sessionKey: sessionKey, runId: runID)
             }
         }
@@ -1160,6 +1188,9 @@ extension OpenClawChatViewModel {
         self.bootstrapTask?.cancel()
         self.cancelTranscriptCacheRead()
         self.cancelHistoryInvalidationRefresh()
+        #if os(iOS)
+        self.refreshingConfirmedModel = self.hasCurrentSessionMetadata
+        #endif
         self.isLoading = true
         self.errorText = nil
         self.invalidateSessionMetadataReadiness()
@@ -1187,6 +1218,9 @@ extension OpenClawChatViewModel {
         self.pauseOutboxBranchScope(context.session)
         if paintCachedTranscript {
             paintFromCacheIfNeeded(session: context.session, transcriptAlreadyRead: transcriptAlreadyRead)
+            #if os(iOS)
+            self.restoreSavedModelName()
+            #endif
         }
         restoreOutboxMessages(session: context.session)
         self.bootstrapTask = Task { [weak self] in
@@ -1212,6 +1246,9 @@ extension OpenClawChatViewModel {
             preBootstrapBranchState: preBootstrapBranchState)
 
         let request = context.historyRequest
+        #if os(iOS)
+        let openingRecoveryID = self.pendingTransportRecoveryID
+        #endif
         let openingPage = await self.syncActiveSessionSubscription(
             startingWith: context.session.key,
             requestingOpeningPage: request.deltaCursor == nil && request.outboxReceiptIDs.isEmpty)
@@ -1236,6 +1273,11 @@ extension OpenClawChatViewModel {
             }
             return
         }
+        #if os(iOS)
+        if self.pendingTransportRecoveryID == nil || self.pendingTransportRecoveryID == openingRecoveryID {
+            _ = self.presentationModelCatalogRead(session: context.session)
+        }
+        #endif
         _ = await branchRefresh
         guard self.isCurrentBootstrap(context) else { return }
         await pollHealthIfNeeded(
@@ -1252,7 +1294,15 @@ extension OpenClawChatViewModel {
             context.session,
             fallbackEntry: activationEntry)
         guard self.isCurrentBootstrap(context) else { return }
+        #if os(iOS)
+        if let current = self.presentationModelCatalogRequest,
+           current.session == context.session, current.requestID == self.nextModelCatalogRequestID
+        {
+            await current.task.value
+        }
+        #else
         await self.presentationModelCatalogRead(session: context.session).value
+        #endif
         guard self.isCurrentBootstrap(context) else { return }
         // An optional progress fetch may already have reported a required Gateway update.
         if self.errorText != OpenClawChatTransportUpgradeMessage.progressCardAgentScope {
@@ -1801,7 +1851,11 @@ extension OpenClawChatViewModel {
     }
 
     func syncSelectedModel() {
+        #if os(iOS)
+        let currentSession = self.activeSessionEntry()
+        #else
         let currentSession = currentSessionEntry()
+        #endif
         let target = currentModelPatchTarget()
         let explicitModelID = self.normalizedModelSelectionID(
             currentSession?.model,

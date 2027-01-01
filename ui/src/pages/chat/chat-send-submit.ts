@@ -32,6 +32,7 @@ import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import {
   dispatchChatSlashCommand,
+  localSlashCommandKeepsDraftInput,
   requireChatSessionAction,
   shouldQueueLocalSlashCommand,
 } from "./chat-commands.ts";
@@ -172,8 +173,11 @@ async function submitChat(
     !intent && !widgetPrompt && isChatStopCommand(rawMessage)
       ? []
       : snapshotChatAttachments(draftAttachments ?? []);
-  const helpCommand = !widgetPrompt && rawParsedCommand?.command.key === "help";
-  const draft = foldPastedTextAttachments(rawMessage, helpCommand ? [] : attachmentsToSend);
+  const keepsDraftInput =
+    !widgetPrompt &&
+    rawParsedCommand != null &&
+    localSlashCommandKeepsDraftInput(rawParsedCommand.command.key);
+  const draft = foldPastedTextAttachments(rawMessage, keepsDraftInput ? [] : attachmentsToSend);
   const submitted = trimHumanMentions(draft.text, draftMentions);
   let userMessage = intent ? draft.text : submitted.text;
   const submittedAtMs = performance.now();
@@ -208,7 +212,7 @@ async function submitChat(
           attachmentsToSend,
           previousMentions,
           previousReplyTarget,
-          helpCommand ? "draft" : retainAttachments,
+          keepsDraftInput ? "draft" : retainAttachments,
           sentReplyTarget,
         )
       : {};

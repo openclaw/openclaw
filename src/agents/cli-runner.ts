@@ -11,7 +11,10 @@ import {
 } from "../plugins/hook-agent-context.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { chatRef } from "../sessions/chat-ref.js";
-import { isHostGeneratedInputProvenance } from "../sessions/input-provenance.js";
+import {
+  isExecCompletionInputProvenance,
+  isHostGeneratedInputProvenance,
+} from "../sessions/input-provenance.js";
 import { sleep } from "../utils/sleep.js";
 import {
   hasAcceptedSessionSpawn,
@@ -894,7 +897,19 @@ async function runPreparedCliAgentOwned(
       return finishBlockedRun(block.message, block.blockedBy);
     }
 
-    userTurnHandled = await persistApprovedCliUserTurnTranscript(params);
+    // Promoting a saved result consumes its queue row. Preparing argv or stdin is not delivery.
+    const commitUserTurn = async () => {
+      userTurnHandled = await persistApprovedCliUserTurnTranscript(params);
+    };
+    if (
+      context.executionTarget.kind === "process" &&
+      params.beforePrompt &&
+      isExecCompletionInputProvenance(params.inputProvenance)
+    ) {
+      context.executionTarget.commitSubmittedInput = commitUserTurn;
+    } else {
+      await commitUserTurn();
+    }
     if (params.beforePrompt && hookRunner?.hasHooks("llm_input")) {
       await params.beforePrompt();
     }

@@ -979,6 +979,7 @@ describe("session event target custody", () => {
       await lifecycle.onSettled?.();
       const outcome = await receipt.settled;
       expect(outcome.admissionDeferred).toBe(state === "queued" && ending !== "restart");
+      expect(outcome.paused === true).toBe(ending === "provider-review");
       // The shutdown that follows must not bring a finished row back.
       waiting.abort(createAgentRunRestartAbortError());
       expect(rows()).toEqual([{ state, end_cause: endCause }]);

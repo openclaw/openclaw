@@ -301,7 +301,7 @@ Before OpenClaw removes a worktree, it saves a snapshot and keeps it for **30 da
 | Remove only after a session ended long enough ago | `--owner-terminal-before <ms>`: an epoch cutoff at least 24 hours old. Implies `--if-lossless` and rechecks session activity. |
 | Remove even if the snapshot fails                 | `openclaw worktrees remove <id> --force`. Unsaved work can be lost.                                                           |
 
-`--owner-terminal-before` keeps a worktree with any ignored or untracked files, including `node_modules`. If removal reports a pending integration, finish the `github_publish` action (`prepare_pr` or `refresh_base`) first.
+`--owner-terminal-before` keeps a worktree with any ignored or untracked files, including `node_modules`. If removal reports a pending integration, finish the `github_publish` action first.
 
 Removal also deletes the branch, and restore recreates it. A worktree whose branch was renamed, moved, or checked out elsewhere is kept as `branch-moved`. Disk space can take a while to come back.
 
@@ -318,7 +318,7 @@ Runs after startup, hourly, and when a session is archived:
 | Retention | Deletes snapshots after 30 days unless a sandbox has unaccepted edits.                                                                                                                                                                                                          |
 | Locks     | Keeps worktrees with foreign Git locks and nested user repositories.                                                                                                                                                                                                            |
 
-Live or queued work protects a checkout. If `pending-merge` blocks an archived sandbox session, finish the original `github_publish` action and retry.
+Live or queued work and `pending-merge` protect a checkout.
 
 ### Preserved worktrees
 
@@ -441,6 +441,8 @@ Requests with `expectedOwnerId` need `operator.admin` and the matching [capabili
 | `worktrees.gc`             | Optional `jobId` to poll; `retryDeferred: true` when queuing                                                                                                                   | Job receipt.                                                                                                                                        |
 | `worktrees.recoverRemoval` | `id`, `snapshot` (the expected pending snapshot OID)                                                                                                                           | `removed: true`, optional `snapshotRef`.                                                                                                            |
 | `worktrees.retireSnapshot` | `id`, `expectedSnapshotRef`, `expectedSnapshotOid`, `expectedRemovedAt`, `retainedSourceRef`, `expectedRetainedSourceOid`                                                      | `retired: true`, `id`.                                                                                                                              |
+
+Plain `worktrees.remove` refuses a pending integration with `details.code: "WORKSPACE_INTEGRATION_PENDING"`; sandbox runtimes may already be stopped.
 
 `exactState` and `recoverExactState` carry the JSON object, not a path. `ownerKind` is `manual`, `session`, or `workboard`. OIDs are 40 or 64 lowercase hex characters; `indexSha256` is 64. Retained refs must be under `refs/heads/` or `refs/remotes/`.
 

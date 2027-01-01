@@ -644,11 +644,13 @@ async function mountWorkingRun() {
   run.append(text, indicator);
   messages.append(run);
   body.replaceChildren(messages);
-  onTestFinished(
-    host.transcript.renderSession("agent:main:end-follow", (session) =>
-      session.messageElements.workingIndicator(indicator),
-    ),
-  );
+  const register = (element: HTMLElement) =>
+    onTestFinished(
+      host.transcript.renderSession("agent:main:end-follow", (session) =>
+        session.messageElements.workingIndicator(element),
+      ),
+    );
+  register(indicator);
   await settleFrames();
   await expect.poll(distance).toBe(0);
   const resized = <T>(read: () => T, target: Element = row) =>
@@ -662,7 +664,7 @@ async function mountWorkingRun() {
     });
   const clip = (element: Element) => getComputedStyle(element).clipPath;
   const top = (element: Element) => element.getBoundingClientRect().top;
-  return { host, thread, row, distance, text, indicator, resized, clip, top };
+  return { host, thread, row, distance, text, indicator, register, resized, clip, top };
 }
 
 it("keeps the working indicator steady while a tool row appears above it", async () => {
@@ -692,6 +694,54 @@ it("keeps the working indicator steady while a tool row appears above it", async
   expect(reveal.textClip).toBe("none");
   expect(row.offsetHeight).toBeGreaterThan(height);
   expect(distance()).toBe(0);
+});
+
+const followOffset = (element: Element) =>
+  Number.parseFloat(getComputedStyle(element).getPropertyValue("--chat-follow-offset"));
+
+it("moves only the column and its working indicators while a reply grows", async () => {
+  const { row, text, indicator, register, resized } = await mountWorkingRun();
+  const column = row.closest(".chat-virtual-sizer")!;
+  const measured = resized(() => ({
+    column: followOffset(column),
+    indicator: followOffset(indicator),
+    text: followOffset(text),
+  }));
+  text.style.height = "120px";
+  const started = await measured;
+  expect(started.column).toBeGreaterThan(0);
+  expect(started.indicator).toBe(started.column);
+  expect(started.text).toBe(0);
+
+  const [growth] = column.getAnimations();
+  await growth!.ready;
+  growth!.currentTime = 40;
+  const replacement = indicator.cloneNode(true) as HTMLElement;
+  indicator.replaceWith(replacement);
+  register(replacement);
+  const moving = { column: followOffset(column), replacement: followOffset(replacement) };
+  expect(moving.column).toBeGreaterThan(0);
+  expect(moving.column).toBeLessThan(started.column);
+  expect(moving.replacement).toBe(moving.column);
+});
+
+it("settles a working indicator that mounts before the column starts moving", async () => {
+  const { row, text, indicator, register, resized } = await mountWorkingRun();
+  const column = row.closest(".chat-virtual-sizer")!;
+  const replacement = indicator.cloneNode(true) as HTMLElement;
+  const mounted = resized(() => {
+    const [growth] = column.getAnimations();
+    const pending = growth!.pending;
+    indicator.replaceWith(replacement);
+    register(replacement);
+    return { growth: growth!, pending, offset: followOffset(replacement) };
+  });
+  text.style.height = "120px";
+  const { growth, pending, offset } = await mounted;
+  expect(pending).toBe(true);
+  expect(offset).toBeGreaterThan(0);
+  await growth.finished;
+  expect(followOffset(replacement)).toBe(0);
 });
 
 it("keeps the working row intact while another active row grows", async () => {
