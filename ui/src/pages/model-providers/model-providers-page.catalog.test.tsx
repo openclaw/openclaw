@@ -409,7 +409,7 @@ async function openDetectedCatalog(options: Partial<typeof detection> = {}) {
 }
 
 const localModel = {
-  kind: "provider-auto:ollama",
+  kind: "provider-auto:ollama" as const,
   brandId: "ollama",
   label: "Ollama",
   modelRef: "ollama/example",
@@ -475,3 +475,27 @@ it.each(["utilityModel", "setupModel"] as const)(
     );
   },
 );
+
+it.each([
+  [false, "Test & use for this agent"],
+  [true, "Use for setup"],
+] as const)("names the activation target before acting (utility: %s)", async (utility, label) => {
+  const { page, request } = await openDetectedCatalog({
+    candidates: [utility ? { ...localModel, modelTarget: "utility" } : localModel],
+  });
+  const button = () =>
+    page.querySelector<HTMLButtonElement>('button[data-candidate-kind="provider-auto:ollama"]');
+  await waitForSolid(() => expect(button()?.disabled).toBe(false));
+  expect(button()!.textContent?.trim()).toBe(label);
+  expect(button()!.getAttribute("aria-label")).toContain(label);
+  expect(button()!.getAttribute("aria-label")).toContain(localModel.modelRef);
+  expect(request.mock.calls.some(([method]) => method === "openclaw.setup.activate.start")).toBe(
+    false,
+  );
+  button()!.click();
+  await waitForSolid(() =>
+    expect(
+      request.mock.calls.filter(([method]) => method === "openclaw.setup.activate.start"),
+    ).toHaveLength(1),
+  );
+});

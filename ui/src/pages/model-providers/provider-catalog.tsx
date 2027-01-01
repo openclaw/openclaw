@@ -183,7 +183,15 @@ export function ProviderCatalog(props: {
         id: `candidate:${candidate.kind}:${candidate.modelRef}`,
         candidateKind: candidate.kind,
         hint: candidate.modelRef,
-        action: t("modelSetup.discovery.useForAgent"),
+        action: t(
+          candidate.modelTarget === "utility"
+            ? detected.configuredModel
+              ? "modelSetup.utility.useUtility"
+              : "modelSetup.utility.useSetup"
+            : setup.embedded
+              ? "modelSetup.discovery.useForAgent"
+              : "modelSetup.candidates.testAndUse",
+        ),
         disabled: disabled || setup.detecting === true,
         select: () => setup.onActivateCandidate(candidate),
       });
@@ -254,7 +262,9 @@ export function ProviderCatalog(props: {
               <h3 title={optionLabel(entry())}>{optionLabel(entry())}</h3>
             </div>
             <span>{entry().hint}</span>
-            <span class="model-provider-catalog__action">{entry().action}</span>
+            <Show when={!entry().candidateKind}>
+              <span class="model-provider-catalog__action">{entry().action}</span>
+            </Show>
           </div>
           <div class="plugin-catalog-card__action">
             <button
@@ -263,13 +273,20 @@ export function ProviderCatalog(props: {
               data-auth-choice={entry().authChoice}
               data-prepare-choice={entry().prepareChoice}
               data-candidate-kind={entry().candidateKind}
-              aria-label={t("modelProviders.catalog.installNamed", {
-                provider: optionLabel(entry()),
-              })}
+              aria-label={
+                entry().candidateKind
+                  ? t("modelProviders.actionNamed", {
+                      action: entry().action,
+                      name: entry().hint ?? optionLabel(entry()),
+                    })
+                  : t("modelProviders.catalog.installNamed", {
+                      provider: optionLabel(entry()),
+                    })
+              }
               disabled={entry().disabled}
               onClick={(event) => entry().select(event.currentTarget)}
             >
-              {t("modelProviders.catalog.install")}
+              {entry().candidateKind ? entry().action : t("modelProviders.catalog.install")}
             </button>
           </div>
         </div>
