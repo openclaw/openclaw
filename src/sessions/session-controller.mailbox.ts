@@ -270,6 +270,7 @@ export function submitSessionControllerTask(
     signal?: AbortSignal;
     target?: SessionTarget;
     projectSessionActive?: false;
+    optionalMaintenance?: true;
     requester?: SessionControllerSourceAdapter["requester"];
     onCancelled?: (reason?: unknown) => void;
     onSettled?: () => Promise<void>;
@@ -283,6 +284,7 @@ export function submitSessionControllerTask(
       signal: params.signal,
       requester: params.requester,
       projectSessionActive: params.projectSessionActive,
+      optionalMaintenance: params.optionalMaintenance,
       cancel: params.onCancelled,
       onSettled: params.onSettled,
     },
