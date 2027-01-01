@@ -112,11 +112,18 @@ describe("which results go on after a restart", () => {
     }),
   );
 
+  it("a result its parent had finished with is cleaned up on the next start", () =>
+    withParent({ status: "done" }, async () => {
+      storedHelper("helper", { delivery: { status: "delivered" }, cleanupCompletedAt: undefined });
+      (await afterRestart()).custody.resume();
+      expect(resumedRuns()).toEqual(["helper"]);
+    }));
+
   it("a result stays open until the turn that goes on with it has ended", () =>
     withParent({}, async () => {
       storedHelper("read", { delivery: { status: "pending", readByRunId: "cut-off" } });
       storedHelper("other");
-      const turn = createDeferredCore<void>();
+      const turn = createDeferredCore();
       const { custody } = await afterRestart();
       custody.holdReadBy("cut-off", turn.promise);
       custody.resume();

@@ -61,9 +61,10 @@ type RestartStorePreparation = Pick<RestartResumeParams, "signal" | "log"> & {
   context: Pick<GatewayRequestContext, "restartResumeWindows">;
 };
 
-function hasPendingRequesterChild(sessionKey: string): boolean {
+function hasOpenRequesterChild(sessionKey: string): boolean {
   for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
-    if (child.delivery?.status === "pending") {
+    const status = child.delivery?.status;
+    if (status === "pending" || (status === "delivered" && !child.cleanupCompletedAt)) {
       return true;
     }
   }
@@ -138,7 +139,7 @@ async function prepareRestartStore(
           signal,
           sessionKeys: [
             ...orphanedKeys,
-            ...[...listSubagentRequesterSessionKeys()].filter(hasPendingRequesterChild),
+            ...[...listSubagentRequesterSessionKeys()].filter(hasOpenRequesterChild),
           ],
           select: ({ sessionKey, entry }) => {
             if (orphanedKeys.has(sessionKey)) {
@@ -154,7 +155,7 @@ async function prepareRestartStore(
               (entry.status === undefined &&
                 (entry.lifecycleRunId ||
                   (orphanedKeys.has(sessionKey) && isSubagentSessionKey(sessionKey)))) ||
-              hasPendingRequesterChild(sessionKey),
+              hasOpenRequesterChild(sessionKey),
             );
           },
         },
