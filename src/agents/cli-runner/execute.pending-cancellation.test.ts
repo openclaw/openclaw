@@ -324,6 +324,7 @@ describe("CLI execution cancellation", () => {
           externalId: "receipt",
           cliToolUseId: "send-1",
           cliAssistantId: "send",
+          cliStreamPosition: 2,
         },
       };
       if (mode !== "declined") {

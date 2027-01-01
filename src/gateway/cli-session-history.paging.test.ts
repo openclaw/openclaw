@@ -7,7 +7,12 @@ import {
   formatCliImageTurnContext,
   hashCliImageTurnEntryId,
 } from "../agents/cli-image-turn-correlation.js";
-import { createClaudeParser, finishCliFrames } from "../agents/cli-output.test-helpers.js";
+import {
+  createClaudeParser,
+  finishCliFrames,
+  claudeMessageStart,
+  claudeTextDelta,
+} from "../agents/cli-output.test-helpers.js";
 import { resolveCliRestartRows } from "../agents/cli-runner/assistant-rows.js";
 import {
   collectCliNativeReplies,
@@ -352,12 +357,12 @@ it.each([
   }
   await withPagingHistory("captured-restart", async (fixture) => {
     const missing = mode === "unflushed restart turn";
-    const loopback = !missing && mode !== "live Haiku";
+    const loopback = mode !== "live Haiku";
     const resumed = mode === "progress then same CLI session";
     const recovered = mode === "progress then new CLI session" || resumed;
     const source =
       mode === "live Haiku" ? capturedInterleavings.haiku : capturedInterleavings.loopback;
-    const frames = (missing ? source.slice(-1) : source).map(({ type, uuid, message }, i) => ({
+    const frames = (missing ? source.slice(-3) : source).map(({ type, uuid, message }, i) => ({
       type,
       uuid,
       message,
@@ -392,6 +397,14 @@ it.each([
     }
     const replies = collectCliNativeReplies(runParams, "fixture");
     const parser = createClaudeParser(replies.callbacks);
+    if (missing) {
+      finishCliFrames(
+        parser,
+        { type: "init", session_id: fixture.nativeId },
+        claudeMessageStart(note),
+        claudeTextDelta("Checking.", 0),
+      );
+    }
     finishCliFrames(parser, ...frames);
     const tail = resumed ? ["Second.", "Third.", "Fourth."] : [];
     if (resumed) {
@@ -413,11 +426,13 @@ it.each([
       }
       output.deliveryCheckpoints = [
         {
-          mirrorKey: "captured-delivery",
-          cliSessionId: fixture.nativeId,
-          toolCallId: "toolu_send_fixture",
-          assistantId: "fb238318-5bcb-48c7-a8f4-750f1e90b621",
-          resultId: receipt,
+          sourceReplyCheckpointKey: "captured-delivery",
+          nativeIdentity: {
+            cliSessionId: fixture.nativeId,
+            cliToolUseId: "toolu_send_fixture",
+            cliAssistantId: "fb238318-5bcb-48c7-a8f4-750f1e90b621",
+            externalId: receipt,
+          },
         },
       ];
       expect(
@@ -465,7 +480,7 @@ it.each([
           .flatMap((b) => (b?.type === "toolcall" ? [b.id] : b?.type === "text" ? [b.text] : []));
       });
     const expected = missing
-      ? ["Earlier.", "Working.", "Resume complete."]
+      ? ["Earlier.", "Checking.", "Ready.", "Working.", "Resume complete."]
       : loopback
         ? [
             "Checking.",

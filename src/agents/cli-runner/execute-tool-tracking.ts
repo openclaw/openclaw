@@ -583,27 +583,23 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       !activeTool?.loopbackAmbiguous
     ) {
       const delivery = {
-        mirrorKey,
-        cliSessionId,
-        toolCallId: event.toolCallId,
-        assistantId: checkpoint.assistantId,
-        resultId: checkpoint.resultId,
+        sourceReplyCheckpointKey: mirrorKey,
+        nativeIdentity: {
+          cliSessionId,
+          externalId: checkpoint.resultId,
+          cliAssistantId: checkpoint.assistantId,
+          cliToolUseId: event.toolCallId,
+        },
       };
       deliveryCheckpoints.push(delivery);
       deliveryWrites = deliveryWrites.then(async () => {
-        const nativeIdentity = {
-          cliSessionId: delivery.cliSessionId,
-          externalId: delivery.resultId,
-          cliAssistantId: delivery.assistantId,
-          cliToolUseId: delivery.toolCallId,
-        };
         await persistCliAssistantTranscript({
           runParams: context.params,
           modelId: context.modelId,
           text: "",
           stopReason: "toolUse",
-          nativeIdentity,
-          sourceReplyCheckpointKey: delivery.mirrorKey,
+          restartPosition: checkpoint.position,
+          ...delivery,
         });
       });
     }

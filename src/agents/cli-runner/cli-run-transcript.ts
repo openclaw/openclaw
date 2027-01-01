@@ -276,6 +276,7 @@ export async function persistCliAssistantTranscript(params: {
   text: string;
   narrationOffset?: number;
   restartPosition?: number;
+  restartSessionId?: string;
   modelId: string;
   usage?: Usage;
   stopReason: StopReason;
@@ -306,15 +307,20 @@ export async function persistCliAssistantTranscript(params: {
   let committedCheckpointId: string | undefined;
   const roomEvent = runParams.currentInboundEventKind === "room_event";
   const usageOnly = roomEvent || !params.text;
+  const binding = runParams.cliSessionBinding;
+  const cliSessionId =
+    params.nativeIdentity?.cliSessionId ?? params.restartSessionId ?? binding?.sessionId;
+  const restart = params.restartPosition !== undefined && {
+    cliSessionId,
+    cliStreamPosition: params.restartPosition,
+    ...(binding &&
+      binding.sessionId === cliSessionId && { cliPreviousId: binding.resumeCheckpointId }),
+  };
   const nativeMetadata = !usageOnly &&
-    params.nativeIdentity && {
+    (params.nativeIdentity || restart) && {
       importedFrom: "claude-cli",
       ...params.nativeIdentity,
-      ...(params.restartPosition !== undefined &&
-        runParams.cliSessionBinding?.sessionId === params.nativeIdentity.cliSessionId &&
-        runParams.cliSessionBinding.resumeCheckpointId && {
-          cliPreviousId: runParams.cliSessionBinding.resumeCheckpointId,
-        }),
+      ...restart,
     };
   if (!roomEvent && runParams.persistAssistantTranscript && runParams.sessionKey) {
     if (params.nativeIdentity && params.sourceReplyCheckpointKey) {
@@ -323,7 +329,7 @@ export async function persistCliAssistantTranscript(params: {
           { ...writeTarget, sessionKey: runParams.sessionKey, sessionId: runParams.sessionId },
           params.sourceReplyCheckpointKey,
           runParams.runId,
-          params.nativeIdentity,
+          { ...restart, ...params.nativeIdentity },
         );
         if (bound) {
           committedCheckpointId = params.nativeIdentity.externalId;

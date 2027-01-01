@@ -130,7 +130,6 @@ function nativeAnswerCoverage() {
   return {
     positions,
     restartRuns,
-    nativeTools,
     covered,
     activity,
     flush,
@@ -185,11 +184,11 @@ function nativeAnswerCoverage() {
       }
       const meta = asOptionalRecord(row["__openclaw"]);
       const key = resolveImportedExternalIdentityKey(meta);
-      if (key && meta?.importedFrom === "claude-cli" && typeof meta.cliBlockIndex === "number") {
+      if (meta?.importedFrom === "claude-cli" && typeof meta.cliStreamPosition === "number") {
         if (row.stopReason === "aborted" && typeof meta.runId === "string") {
           restartRuns.add(meta.runId);
         }
-        if (row.stopReason === "aborted" && Array.isArray(meta.cliToolUseIds)) {
+        if (key && typeof meta.cliBlockIndex === "number" && Array.isArray(meta.cliToolUseIds)) {
           const before: unknown[] = [];
           const after: unknown[] = [];
           for (const id of meta.cliToolUseIds) {
@@ -231,81 +230,52 @@ function orderRestartHistory(
   }
   const rows = index.rows(0, index.count);
   const sessions = new Map<string, number>([[currentSession, Number.POSITIVE_INFINITY]]);
-  const runEnds = new Map<string, number>();
-  const orderedSlots: {
-    slot: number;
-    session: string;
-    position?: number;
-    run?: string;
-    block: number;
-  }[] = [];
-  for (const [slot, row] of rows.entries()) {
+  const anchors = new Map<string, number>();
+  const slots = rows.flatMap((row, slot) => {
     const meta = row.metadata ? asOptionalRecord(JSON.parse(row.metadata)) : undefined;
     const session = meta?.cliSessionId;
-    const run = typeof meta?.runId === "string" ? meta.runId : undefined;
-    if (
-      typeof session !== "string" ||
-      (row.local_seq !== null && (!run || !coverage.restartRuns.has(run)))
-    ) {
-      continue;
+    if (typeof session !== "string") {
+      return [];
     }
-    if (session !== currentSession && row.local_seq !== null) {
-      sessions.set(
-        session,
-        Math.min(sessions.get(session) ?? Number.POSITIVE_INFINITY, row.local_seq),
-      );
+    const positionOf = (externalId: unknown) => {
+      const key = resolveImportedExternalIdentityKey({ ...meta, externalId });
+      return key ? coverage.positions.get(key) : undefined;
+    };
+    const position = positionOf(meta?.externalId);
+    if (row.local_seq === null) {
+      return position === undefined ? [] : [{ slot, session, position, stream: -1, run: "" }];
     }
-    const key = resolveImportedExternalIdentityKey(meta);
-    const assistant =
-      typeof meta?.cliAssistantId === "string"
-        ? resolveImportedExternalIdentityKey({ ...meta, externalId: meta.cliAssistantId })
-        : undefined;
-    const tool =
-      assistant && typeof meta?.cliToolUseId === "string"
-        ? coverage.nativeTools.get(assistant)?.get(meta.cliToolUseId)
-        : undefined;
-    const position =
-      (key ? coverage.positions.get(key) : undefined) ??
-      (tool && assistant ? coverage.positions.get(assistant) : undefined);
-    if (position === undefined && row.local_seq === null) {
-      continue;
+    const run = meta?.runId;
+    const stream = meta?.cliStreamPosition;
+    if (typeof run !== "string" || !coverage.restartRuns.has(run) || typeof stream !== "number") {
+      return [];
     }
-    if (run) {
-      const prior =
-        typeof meta?.cliPreviousId === "string"
-          ? resolveImportedExternalIdentityKey({ ...meta, externalId: meta.cliPreviousId })
-          : undefined;
-      const anchor = position ?? (prior ? coverage.positions.get(prior) : undefined);
-      if (anchor !== undefined) {
-        runEnds.set(run, Math.max(runEnds.get(run) ?? -1, anchor));
-      }
+    if (session !== currentSession) {
+      sessions.set(session, Math.min(sessions.get(session) ?? row.local_seq, row.local_seq));
     }
-    orderedSlots.push({
-      slot,
-      session,
-      position,
-      run,
-      block: tool
-        ? tool.index + 1
-        : position !== undefined && typeof meta?.cliBlockIndex === "number"
-          ? meta.cliBlockIndex
-          : 0,
-    });
-  }
-  const rank = (row: (typeof orderedSlots)[number]) =>
-    row.position ??
-    ((row.run ? runEnds.get(row.run) : undefined) ?? Number.POSITIVE_INFINITY) + 0.5;
-  const sorted = orderedSlots.toSorted(
-    (a, b) =>
+    const native = position ?? positionOf(meta?.cliAssistantId);
+    const anchor = native ?? positionOf(meta?.cliPreviousId);
+    if (anchor !== undefined) {
+      anchors.set(run, Math.max(anchors.get(run) ?? -1, anchor));
+    }
+    return [{ slot, session, position: native, stream, run }];
+  });
+  const boundary = (row: (typeof slots)[number]) => row.position ?? anchors.get(row.run) ?? -1;
+  const sorted = slots.toSorted((a, b) => {
+    if (a.run && a.run === b.run) {
+      return a.stream - b.stream;
+    }
+    return (
       (a.session === b.session
         ? 0
         : (sessions.get(a.session) ?? 0) - (sessions.get(b.session) ?? 0)) ||
-      rank(a) - rank(b) ||
-      a.block - b.block ||
-      a.slot - b.slot,
-  );
+      boundary(a) - boundary(b) ||
+      Number(a.position === undefined) - Number(b.position === undefined) ||
+      a.slot - b.slot
+    );
+  });
   const ordered = rows.slice();
-  orderedSlots.forEach(({ slot }, i) => {
+  slots.forEach(({ slot }, i) => {
     ordered[slot] = rows[sorted[i]!.slot]!;
   });
   const ordinals = new Map(ordered.map((row, ordinal) => [row.ordinal, ordinal]));
@@ -505,7 +475,7 @@ export async function prepareCliSessionHistoryReader(
           if (
             meta?.importedFrom === "claude-cli" &&
             typeof meta.cliSessionId === "string" &&
-            typeof meta.cliBlockIndex === "number" &&
+            typeof meta.cliStreamPosition === "number" &&
             asOptionalRecord(message)?.stopReason === "aborted"
           ) {
             await importSession(meta.cliSessionId);

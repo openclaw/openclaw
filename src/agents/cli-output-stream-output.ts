@@ -64,6 +64,7 @@ export function createClaudeRestartStream() {
   const put = (block: CliRestartBlock) => {
     current.set(block.index, block);
     blocks.push(block);
+    return block;
   };
   const text = (index: number, value: string, streamed: boolean) => {
     const previous = current.get(index);
@@ -71,9 +72,7 @@ export function createClaudeRestartStream() {
       previous.text = streamed ? previous.text + value : value;
       return previous;
     }
-    const block: CliRestartBlock = { kind: "text", messageId, index, text: value };
-    put(block);
-    return block;
+    return put({ kind: "text", messageId, index, position: blocks.length, text: value });
   };
   const tool = (index: number, toolUseId: string) => {
     const prior = tools.get(toolUseId);
@@ -87,7 +86,13 @@ export function createClaudeRestartStream() {
       }
       previous.phase = "commentary";
     }
-    const block: CliRestartBlock = { kind: "tool", messageId, index, toolUseId };
+    const block: CliRestartBlock = {
+      kind: "tool",
+      messageId,
+      index,
+      position: blocks.length,
+      toolUseId,
+    };
     tools.set(toolUseId, block);
     put(block);
     return block;
@@ -154,6 +159,7 @@ export function createClaudeRestartStream() {
       if (block) {
         block.resultId = resultId;
       }
+      return block?.position;
     },
     reject() {
       blocks.length = messageStart;

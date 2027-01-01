@@ -9,15 +9,10 @@ import { cliNativeReplyKey } from "./assistant-identity.js";
 type RestartRow = {
   text: string;
   restartPosition: number;
+  restartSessionId?: string;
   phase?: "commentary";
   sourceReplyCheckpointKey?: string;
-  nativeIdentity?: {
-    cliSessionId: string;
-    externalId: string;
-    cliBlockIndex?: number;
-    cliToolUseId?: string;
-    cliAssistantId?: string;
-  };
+  nativeIdentity?: { cliSessionId: string; externalId: string; cliToolUseId?: string };
 };
 
 export function resolveCliRestartRows(
@@ -34,34 +29,30 @@ export function resolveCliRestartRows(
     }));
   }
   const rows: RestartRow[] = [];
-  for (const [restartPosition, block] of output.restartBlocks.entries()) {
+  for (const block of output.restartBlocks) {
+    const restartPosition = block.position;
     if (block.kind === "tool") {
       const checkpoint = output.deliveryCheckpoints?.find(
-        (delivery) =>
-          delivery.toolCallId === block.toolUseId &&
-          delivery.resultId === block.resultId &&
-          delivery.cliSessionId === block.native?.cliSessionId &&
-          delivery.assistantId === block.native.externalId,
+        ({ nativeIdentity: id }) =>
+          id.cliToolUseId === block.toolUseId &&
+          id.externalId === block.resultId &&
+          id.cliSessionId === block.native?.cliSessionId &&
+          id.cliAssistantId === block.native.externalId,
       );
-      if (checkpoint && block.native) {
-        rows.push({
-          text: "",
-          restartPosition,
-          sourceReplyCheckpointKey: checkpoint.mirrorKey,
-          nativeIdentity: {
-            cliSessionId: block.native.cliSessionId,
-            externalId: checkpoint.resultId,
-            cliToolUseId: block.toolUseId,
-            cliAssistantId: block.native.externalId,
-            cliBlockIndex: block.native.cliBlockIndex,
-          },
-        });
+      if (checkpoint) {
+        rows.push({ text: "", restartPosition, ...checkpoint });
       }
       continue;
     }
     const text = applyPluginTextReplacements(block.text, replacements);
     if (text.trim()) {
-      rows.push({ restartPosition, text, phase: block.phase, nativeIdentity: block.native });
+      rows.push({
+        restartPosition,
+        restartSessionId: output.sessionId,
+        text,
+        phase: block.phase,
+        nativeIdentity: block.native,
+      });
     }
   }
   return rows;

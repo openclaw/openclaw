@@ -234,7 +234,10 @@ describe("runPreparedCliAgent directly stopped first turn", () => {
       throw createCliStreamRefusalError(
         "protocol",
         context.params,
-        { ...partialOutput("aborted"), restartBlocks: [{ kind: "text", index: 0, text: "Kept." }] },
+        {
+          ...partialOutput("aborted"),
+          restartBlocks: [{ kind: "text", index: 0, position: 0, text: "Kept." }],
+        },
         { code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE },
       );
     });

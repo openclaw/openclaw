@@ -52,6 +52,7 @@ export type CliPreToolText = Pick<
 };
 
 export type CliRestartBlock = {
+  position: number;
   index: number;
   messageId?: string;
   native?: {
@@ -67,11 +68,13 @@ export type CliRestartBlock = {
 
 export type CliOutput = {
   deliveryCheckpoints?: {
-    mirrorKey: string;
-    toolCallId: string;
-    cliSessionId: string;
-    assistantId: string;
-    resultId: string;
+    sourceReplyCheckpointKey: string;
+    nativeIdentity: {
+      cliSessionId: string;
+      externalId: string;
+      cliAssistantId: string;
+      cliToolUseId: string;
+    };
   }[];
   restartBlocks?: CliRestartBlock[];
   text: string;
@@ -162,7 +165,7 @@ export type CliToolUseStartDelta = {
 export type CliToolInputDelta = LiveEditDiffProgress;
 
 export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name"> & {
-  nativeCheckpoint?: { resultId: string; assistantId?: string };
+  nativeCheckpoint?: { resultId: string; assistantId?: string; position?: number };
   webSearchResults?: Array<{ url: string; title: string }>;
   isError: boolean;
   result?: unknown;
