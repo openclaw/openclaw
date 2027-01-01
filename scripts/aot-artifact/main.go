@@ -192,7 +192,9 @@ func inspectOutput(root string) error {
 	if version.Minimum != minimumOS {
 		return fmt.Errorf("output requires macOS %s, expected %s", version.Minimum, minimumOS)
 	}
-	return nil
+	return json.NewEncoder(os.Stdout).Encode(map[string]string{
+		"bunCommit": bunCommit, "webkitCommit": webkitCommit, "executableSha256": compilerHash,
+	})
 }
 
 func run(root string, args []string) error {

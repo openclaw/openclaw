@@ -26,6 +26,11 @@ for (const options of [[], ["--timeout-ms", "150000"]]) {
       for (const dir of ["tmp", "evidence", "output/runtime", "unpacked"]) {
         fs.mkdirSync(join(dir), { recursive: true });
       }
+      const pins = {
+        bunCommit: "b".repeat(40),
+        webkitCommit: "c".repeat(40),
+        executableSha256: "d".repeat(64),
+      };
       const env = {
         PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
         AOT_ROOT: root,
@@ -65,17 +70,13 @@ for (const options of [[], ["--timeout-ms", "150000"]]) {
           '  test -d "$AOT_ROOT/smoke-home"',
           "fi",
           'echo \'{"minimumOperatingSystem":"27.0","sdk":"27.2"}\' > "$AOT_ROOT/evidence/output-mach-o.json"',
+          `echo '${JSON.stringify(pins)}'`,
         ].join("\n") + "\n",
         { mode: 0o755 },
       );
-      fs.writeFileSync(
-        join("evidence/compiler.json"),
-        JSON.stringify({
-          bunCommit: "b".repeat(40),
-          webkitCommit: "c".repeat(40),
-          executableSha256: "d".repeat(64),
-        }),
-      );
+      const compiler = (data) =>
+        fs.writeFileSync(join("evidence/compiler.json"), JSON.stringify(data));
+      compiler(pins);
       const resource = join("output/runtime/output-resource");
       fs.writeFileSync(resource, "original");
       fs.symlinkSync("output-resource", join("output/runtime/link"));
@@ -106,6 +107,24 @@ for (const options of [[], ["--timeout-ms", "150000"]]) {
         assert.deepEqual(smokeHomes(), []);
       }
       save(manifest);
+      for (const key of ["OPENCLAW_BUILD_TIMESTAMP", "OPENCLAW_MACOS_DEPLOYMENT_TARGET"]) {
+        const value = env[key];
+        delete env[key];
+        const result = launch();
+        assert.equal(result.status, 1, result.stderr);
+        assert.ok(result.stderr.includes(key));
+        assert.equal(fs.existsSync(archive), false);
+        env[key] = value;
+      }
+      for (const key of Object.keys(pins)) {
+        compiler({ ...pins, [key]: "0".repeat(pins[key].length) });
+        const result = launch();
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stderr, /Compiler identity/u);
+        assert.equal(fs.existsSync(archive), false);
+      }
+      compiler({ ...pins, revision: "verified" });
+      assert.equal(fs.existsSync(join("evidence/smoke.log")), false);
       for (const invalid of ["0", "1s", "2147483648"]) {
         const result = launch("--timeout-ms", invalid);
         assert.equal(result.status, 1);
@@ -137,6 +156,11 @@ for (const options of [[], ["--timeout-ms", "150000"]]) {
       assert.equal(descriptor.signed, false);
       assert.equal(descriptor.notarized, false);
       assert.equal(descriptor.sourceSha, env.SOURCE_SHA);
+      assert.equal(descriptor.buildTimestamp, env.OPENCLAW_BUILD_TIMESTAMP);
+      assert.equal(descriptor.requestedDeploymentTarget, env.OPENCLAW_MACOS_DEPLOYMENT_TARGET);
+      assert.equal(descriptor.bunCommit, pins.bunCommit);
+      assert.equal(descriptor.webkitCommit, pins.webkitCommit);
+      assert.equal(descriptor.compilerSha256, pins.executableSha256);
       const receipt = JSON.parse(fs.readFileSync(join("evidence/output.json"), "utf8"));
       assert.equal(receipt.archiveSha256, await sha256File(archive));
       assert.equal(receipt.archiveBytes, fs.statSync(archive).size);

@@ -54,23 +54,45 @@ async function verify(root, home, timeout) {
   });
   assert.equal(manifest.executable.path, "openclaw");
 
+  const buildTimestamp = process.env.OPENCLAW_BUILD_TIMESTAMP;
+  assert(
+    buildTimestamp && Number.isFinite(Date.parse(buildTimestamp)),
+    "Invalid OPENCLAW_BUILD_TIMESTAMP",
+  );
   const binary = path.join(root, "output/openclaw");
   assert.equal(await sha256File(binary), manifest.executable.sha256);
-  execFileSync(path.join(root, "helper"), ["inspect-output"], { stdio: "inherit" });
+  const pins = JSON.parse(
+    execFileSync(path.join(root, "helper"), ["inspect-output"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+    }),
+  );
+  const { bunCommit, webkitCommit, executableSha256 } = read("evidence/compiler.json");
+  assert.deepEqual(
+    { bunCommit, webkitCommit, executableSha256 },
+    pins,
+    "Compiler identity mismatch",
+  );
+  const machOBuildVersion = read("evidence/output-mach-o.json");
+  const requestedDeploymentTarget = process.env.OPENCLAW_MACOS_DEPLOYMENT_TARGET;
+  assert.equal(
+    requestedDeploymentTarget,
+    machOBuildVersion.minimumOperatingSystem,
+    "Invalid OPENCLAW_MACOS_DEPLOYMENT_TARGET",
+  );
   const runtime = await describeStandaloneRuntime(path.join(root, "output/runtime"));
   for (const [key, value] of Object.entries(runtime)) {
     assert.equal(manifest.runtime[key], value, "Runtime manifest mismatch for " + key);
   }
-  const compiler = read("evidence/compiler.json");
   const descriptor = {
     sourceSha: process.env.SOURCE_SHA,
-    buildTimestamp: process.env.OPENCLAW_BUILD_TIMESTAMP,
-    requestedDeploymentTarget: process.env.OPENCLAW_MACOS_DEPLOYMENT_TARGET,
-    machOBuildVersion: read("evidence/output-mach-o.json"),
+    buildTimestamp,
+    requestedDeploymentTarget,
+    machOBuildVersion,
     compatibility: "macOS 27-only experiment. macOS 15 unsupported.",
-    bunCommit: compiler.bunCommit,
-    webkitCommit: compiler.webkitCommit,
-    compilerSha256: compiler.executableSha256,
+    bunCommit,
+    webkitCommit,
+    compilerSha256: executableSha256,
     profile: "emitted-js-standard",
     signed: false,
     notarized: false,
