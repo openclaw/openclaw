@@ -381,17 +381,20 @@ export function quotaReadiness(snapshot, now = Date.now()) {
 export function quotaCiRun(snapshot) {
   const { pr } = snapshot;
   const { baseChangedAt } = snapshot;
-  const selected = snapshot.workflowRuns
+  const matching = snapshot.workflowRuns.filter(
+    (run) =>
+      run.path?.split("@", 1)[0] === ".github/workflows/ci.yml" &&
+      run.head_sha === pr.head.sha &&
+      sourceMatches(pr, run),
+  );
+  if (matching.some((run) => typeof run.event !== "string")) {
+    return undefined;
+  }
+  const selected = matching
     .filter(
       (run) =>
-        run.path?.split("@", 1)[0] === ".github/workflows/ci.yml" &&
-        !(
-          run.event === "pull_request" &&
-          run.status === "completed" &&
-          run.conclusion === "skipped"
-        ) &&
-        run.head_sha === pr.head.sha &&
-        sourceMatches(pr, run) &&
+        run.event === "pull_request" &&
+        !(run.status === "completed" && run.conclusion === "skipped") &&
         Number.isSafeInteger(run.id) &&
         run.id > 0 &&
         Number.isSafeInteger(run.check_suite_id) &&
@@ -405,8 +408,7 @@ export function quotaCiRun(snapshot) {
             item.base?.ref === pr.base.ref &&
             item.base?.repo?.id === pr.base.repo.id,
         ) ||
-          (run.event === "pull_request" &&
-            Array.isArray(run.pull_requests) &&
+          (Array.isArray(run.pull_requests) &&
             run.pull_requests.length === 0 &&
             time(run.created_at) >= time(pr.created_at))),
     )

@@ -2142,6 +2142,12 @@ describe("protected contributor capacity", () => {
     };
     s.workflowRuns.push(newer);
     assert.equal(quotaReadiness(s, NOW).state, "ready");
+    newer.event = "workflow_dispatch";
+    newer.conclusion = "failure";
+    assert.equal(quotaReadiness(s, NOW).state, "ready");
+    delete newer.event;
+    assert.equal(quotaReadiness(s, NOW).state, "unknown");
+    newer.event = "pull_request";
     newer.status = "in_progress";
     newer.conclusion = null;
     assert.equal(quotaReadiness(s, NOW).state, "not-ready");
