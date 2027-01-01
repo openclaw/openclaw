@@ -4,6 +4,7 @@ import * as globals from "../globals.js";
 import { resolveStorePath, upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { expectCollected } from "../test-utils/retention.js";
 const getCurrentPluginConversationBinding = vi.hoisted(() => vi.fn(async () => null));
 vi.mock("./conversation-binding.js", () => ({
   getCurrentPluginConversationBinding,
@@ -400,13 +401,15 @@ describe("plugin command runtime", () => {
       registerCommand(first, { name: "swap", handler: retired });
       registerCommand(first, { name: "gone", handler: retired });
       setActivePluginRegistry(first);
+      let published = first;
+      bindPluginRegistryGatewayOwner(first, { current: () => published });
       const [stay, swap, gone] = createPluginCommandRuntime().listNativeCandidates("telegram");
       const preparedBefore = requirePluginDispatch(stay!);
 
       const next = createEmptyPluginRegistry();
       next.commands.push(first.commands[0]!);
       registerCommand(next, { name: "swap", handler: async () => ({ text: "new" }) });
-      bindPluginRegistryGatewayOwner(first, { current: () => next });
+      published = next;
       setActivePluginRegistry(next);
       if (retire) {
         markPluginRegistryRetired(first);
@@ -426,6 +429,32 @@ describe("plugin command runtime", () => {
       expect(retired).not.toHaveBeenCalled();
     },
   );
+
+  it("releases each replaced Gateway registry while a retained command still answers", async () => {
+    const replaced: WeakRef<object>[] = [];
+    const source = createEmptyPluginRegistry();
+    registerCommand(source, { name: "stay", handler: async () => ({ text: "retained" }) });
+    const createGeneration = () => {
+      const registry = createEmptyPluginRegistry();
+      registry.commands.push(...source.commands);
+      setActivePluginRegistry(registry);
+      return registry;
+    };
+    const owner = createPluginRegistryOwner(createGeneration());
+    const [stay] = createPluginCommandRuntime().listNativeCandidates("telegram");
+    try {
+      for (let reload = 0; reload < 5; reload += 1) {
+        replaced.push(new WeakRef(owner.registry));
+        owner.publish(createGeneration());
+        await expectCollected(...replaced);
+        await expect(requirePluginDispatch(stay!).execute(executionContext)).resolves.toEqual({
+          text: "retained",
+        });
+      }
+    } finally {
+      await owner.close();
+    }
+  });
 
   it("keeps an agent workspace's command in its own registry across a Gateway reload", async () => {
     const gateway = createEmptyPluginRegistry();

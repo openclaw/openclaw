@@ -167,6 +167,14 @@ export function getPluginRegistrySuccessor(registry: PluginRegistry): PluginRegi
   return current !== publication && gatewayPublications.has(publication) ? current : undefined;
 }
 
+export function capturePluginRegistrySelection(
+  registry: PluginRegistry,
+): () => PluginRegistry | undefined {
+  const publication = getPluginRegistryResourceOwner(registry);
+  const owner = gatewayPublications.has(publication) && getPluginRegistryGatewayOwner(publication);
+  return owner ? owner.current : () => registry;
+}
+
 export function getPluginRegistryGatewayChannelRegistration(
   registry: PluginRegistry,
   channel: string,

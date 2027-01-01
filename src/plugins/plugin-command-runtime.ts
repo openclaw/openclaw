@@ -14,7 +14,13 @@ import {
   projectPluginCommandNativeMetadata,
 } from "./plugin-command-metadata.js";
 import { listRegisteredPluginCommands } from "./plugin-command-registry.js";
-import { getPluginRegistrySuccessor, isPluginRegistryRetired } from "./registry-lifecycle.js";
+import { createEmptyPluginRegistry } from "./registry-empty.js";
+import {
+  capturePluginRegistrySelection,
+  getPluginRegistrySuccessor,
+  isPluginRegistryRetired,
+  markPluginRegistryRetired,
+} from "./registry-lifecycle.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import { getPluginRegistryForContext } from "./runtime/gateway-request-scope.js";
 import type { PluginCommandContext, PluginCommandResult } from "./types.js";
@@ -179,6 +185,8 @@ export async function takeContinuedPluginCommandResult(
   return refusal ? { text: refusal } : result;
 }
 
+const supersededRegistry = createEmptyPluginRegistry();
+markPluginRegistryRetired(supersededRegistry);
 const runtimeStates = new WeakMap<PluginCommandRuntime, PluginCommandRuntimeState>();
 
 const INVALID_SELECTION_REPLY = {
@@ -288,6 +296,29 @@ export async function executeScheduledPluginCommandDispatch(
   );
 }
 
+function createNativeCandidate(
+  selectRegistry: () => PluginRegistry | undefined,
+  registration: PluginRegistry["commands"][number],
+  command: RegisteredPluginCommand,
+  channel: string,
+): PluginCommandNativeCandidate {
+  return Object.freeze({
+    ...projectPluginCommandNativeMetadata(command, channel),
+    prepareDispatch(rawArgs?: string): PluginCommandCatalogDecision {
+      const args = rawArgs?.trim();
+      if (args && !command.acceptsArgs) {
+        return Object.freeze({ kind: "non-plugin" as const });
+      }
+      const current = selectRegistry();
+      return createSelectedPluginCommandDispatch(
+        { registry: current?.commands.includes(registration) ? current : supersededRegistry },
+        { availability: "loaded", command, args },
+        channel,
+      );
+    },
+  });
+}
+
 export function createPluginCommandRuntime(): PluginCommandRuntime {
   const registry = resolveCurrentRegistry();
   if (!registry) {
@@ -298,6 +329,7 @@ export function createPluginCommandRuntime(): PluginCommandRuntime {
     commands: listRegisteredPluginCommands(registry),
   };
   const registrations = [...registry.commands];
+  const selectRegistry = capturePluginRegistrySelection(registry);
 
   const assertCurrent = () => {
     if (isPluginRegistryRetired(state.registry)) {
@@ -311,27 +343,11 @@ export function createPluginCommandRuntime(): PluginCommandRuntime {
       const channel = normalizeOptionalLowercaseString(provider) ?? "";
       return Object.freeze(
         state.commands
-          .map((command, index) => ({ command, registration: registrations[index] }))
+          .map((command, index) => ({ command, registration: registrations[index]! }))
           .filter(({ command }) => pluginCommandSupportsChannel(command, channel))
-          .map(({ command, registration }) => {
-            const metadata = projectPluginCommandNativeMetadata(command, channel);
-            return Object.freeze({
-              ...metadata,
-              prepareDispatch(rawArgs?: string): PluginCommandCatalogDecision {
-                const args = rawArgs?.trim();
-                if (args && !command.acceptsArgs) {
-                  return Object.freeze({ kind: "non-plugin" as const });
-                }
-                const current = resolveCurrentRegistry(state.registry);
-                const retained = current?.commands.some((entry) => entry === registration);
-                return createSelectedPluginCommandDispatch(
-                  current && retained ? { registry: current } : state,
-                  { availability: "loaded", command, args },
-                  channel,
-                );
-              },
-            });
-          }),
+          .map(({ command, registration }) =>
+            createNativeCandidate(selectRegistry, registration, command, channel),
+          ),
       );
     },
     retainNativeCatalog: assertCurrent,
