@@ -92,6 +92,7 @@ export interface AgentOptions {
   afterToolOutcome?: NonNullable<AgentLoopConfig["afterToolOutcome"]>;
   prepareNextTurn?: (
     signal?: AbortSignal,
+    context?: PrepareNextTurnContext,
   ) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
   prepareNextTurnWithContext?: (
     context: PrepareNextTurnContext,
@@ -485,7 +486,7 @@ export class Agent {
               if (this.prepareNextTurnWithContext) {
                 return await this.prepareNextTurnWithContext(context, this.signal);
               }
-              return await this.prepareNextTurn?.(this.signal);
+              return await this.prepareNextTurn?.(this.signal, context);
             }
           : undefined,
       convertToLlm: this.convertToLlm,

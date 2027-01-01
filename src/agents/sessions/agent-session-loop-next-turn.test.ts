@@ -858,6 +858,13 @@ describe("AgentSession queue and next-turn lifecycle correctness", () => {
       });
       expect(update?.context).toEqual(context);
       expect(hook).toHaveBeenCalledOnce();
+      expect(hook).toHaveBeenCalledWith(
+        undefined,
+        expect.objectContaining({
+          message: expect.objectContaining({ role: "assistant" }),
+          toolResults: [],
+        }),
+      );
       if (fields === "explicit") {
         expect(update).toMatchObject(snapshot);
         expect(await prepareNextTurn(update?.context ?? context)).toMatchObject(snapshot);

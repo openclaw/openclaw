@@ -65,7 +65,7 @@ function createSessionPrepareNextTurnWithContext(
       effectiveThinkingLevel = agent.state.thinkingLevel;
     }
 
-    const previousSnapshot = await agent.prepareNextTurn?.(signal);
+    const previousSnapshot = await agent.prepareNextTurn?.(signal, turn);
     const sessionPrompt = agent.state.systemPrompt;
     const sessionTools = agent.state.tools;
     const sessionModelChanged = firstTurnInRun || agent.state.model !== lastSessionModel;
