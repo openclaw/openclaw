@@ -243,6 +243,9 @@ export function createExecRequestPreparation(params: {
     if (host === "sandbox" && params.defaults?.sandbox?.workdirValidation === "backend") {
       return execParams;
     }
+    if (host === "gateway") {
+      await params.defaults?.sandbox?.settleWorkspace?.();
+    }
     const resolution = await resolveExecWorkdir({
       host,
       workdir: execParams.workdir,

@@ -52,7 +52,7 @@ type RpcParams = Record<string, unknown>;
 
 vi.mock(import("./server-lifecycle-runtime-context.js"), async (importOriginal) => ({
   ...(await importOriginal()),
-  bindGatewayLifecycleRequest: () => async (request: CallGatewayOptions) => {
+  bindGatewayLifecycleRequest: () => async (request: Pick<CallGatewayOptions, "signal">) => {
     const signal = request.signal
       ? AbortSignal.any([request.signal, lifecycleRequests.controller.signal])
       : lifecycleRequests.controller.signal;

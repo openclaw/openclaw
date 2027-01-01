@@ -114,7 +114,6 @@ const enUpdateHistory = {
       facts: {
         running: "Running",
         installedAs: "Installed as",
-        installedOn: "{kind} on {branch}",
         typical: "Typical update",
         typicalValue: "About {total}",
         typicalOffline: "Gateway offline about {downtime}",

@@ -210,6 +210,71 @@ extension ChatViewModelOutboxTests {
         #expect(await transport.state.startedMessages.isEmpty)
     }
 
+    @Test(arguments: [("other", false), ("other", true), ("main", false)])
+    @MainActor
+    func `a stuck message is asked about once per connection`(chat: String, startsChat: Bool) async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "stuck", text: "stuck", createdAt: Date().timeIntervalSince1970 - 60, sessionKey: chat,
+            newChatSettings: startsChat ? .init(model: "openai/other") : nil)))
+        let stuck = try #require(await store.claimNextCommand())
+        try #require(await store.markCommandFailedIfPresent(
+            id: stuck.id, attemptVersion: stuck.attemptVersion, retryCount: 0,
+            lastError: OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError) == .updated)
+        let transport = OutboxTestTransport(healthy: true)
+        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { model.detachTransport() }
+        func timesAsked(after change: () async -> Void) async -> Int {
+            let before = await transport.state.requestedInputIDs.count { $0 == stuck.id }
+            await change()
+            await model.outboxFlushTask?.value
+            await model.outboxConfirmationTask?.value
+            return await transport.state.requestedInputIDs.count { $0 == stuck.id } - before
+        }
+        func flush() async -> Int {
+            await timesAsked { model.flushOutboxIfNeeded() }
+        }
+        model.load()
+        try await waitForOutboxState { model.healthOK && model.hasRestoredOutboxMessages }
+        await transport.state.waitForState { $0.requestedInputIDs.contains(stuck.id) }
+        _ = await flush()
+        // An older Gateway sends the page without saying whether it has the message.
+        #expect(await flush() == 1)
+        await transport.state.update { $0.failsRequestedInput = true }
+        #expect(await flush() == 1)
+        #expect(await flush() == 1)
+
+        await transport.state.update {
+            $0.failsRequestedInput = false
+            $0.answersRequestedInput = true
+            $0.pendingInputID = stuck.id
+        }
+        #expect(await flush() == 1)
+        #expect(await flush() == 1)
+        await transport.state.update { $0.pendingInputID = nil }
+        #expect(await flush() == 1)
+        #expect(await flush() == 0)
+        func open(_ key: String) async -> Int {
+            await timesAsked {
+                model.switchSession(to: key)
+                await model.bootstrapTask?.value
+                model.flushOutboxIfNeeded()
+            }
+        }
+        #expect(await open("third") == 0)
+        #expect(await open(chat) >= 1)
+        #expect(await flush() == 0)
+        #expect(await open("third") == 0)
+
+        let asked = await transport.state.requestedInputIDs.count { $0 == stuck.id }
+        model.handleTransportEvent(.seqGap)
+        await transport.state.waitForState { $0.requestedInputIDs.count { $0 == stuck.id } > asked }
+    }
+
     @Test @MainActor func `refused settings of a new chat hold only that chat`() async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer {

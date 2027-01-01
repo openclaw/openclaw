@@ -21,7 +21,7 @@ const UPGRADE: &str = "Update the installed OpenClaw CLI before selecting the bu
 const UNHEALTHY: &str = "The Gateway did not become healthy on the bundled runtime.";
 
 enum ActivationError {
-    ContainerRefused(String),
+    Guidance(String),
     Failed(String),
 }
 
@@ -345,7 +345,7 @@ pub(crate) fn select_cli(
 
 /// Read-only: safe to use while displaying or refreshing the runtime action.
 pub(crate) fn inspect(cli: &OpenClawCli) -> Result<Observation, String> {
-    capture(cli, false)
+    parse_status(status_output(cli, false)?)
 }
 
 /// Explicit first-run setup records an existing managed launcher only after successful health checks.
@@ -353,7 +353,7 @@ pub(crate) fn fresh(
     cli: &OpenClawCli,
     runtime: &BundledRuntime,
     is_current: &dyn Fn() -> bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let launcher = read_launcher(cli)?;
     let terminal_cli = cli;
     let selected_cli = select_cli(cli, runtime)?;
@@ -402,14 +402,17 @@ pub(crate) fn fresh(
         return Err("Baseline setup did not succeed.".into());
     }
     let confirmed = inspect(cli)?;
-    let healthy = perform(
+    let Some(healthy) = perform(
         cli,
         runtime,
         &confirmed,
         true,
         is_current,
         Duration::from_secs(600),
-    )?;
+    )?
+    else {
+        return Ok(false);
+    };
     if let Some(launcher) = launcher {
         check_current(is_current)?;
         publish_launcher(&launcher, runtime, Purpose::Gateway).map_err(|error| {
@@ -417,7 +420,7 @@ pub(crate) fn fresh(
         })?;
     }
     collect_after_healthy(cli, runtime, &confirmed, &healthy, is_current);
-    Ok(())
+    Ok(true)
 }
 
 /// An explicit confirmation is the only admission path for an existing service.
@@ -437,7 +440,8 @@ pub(crate) fn activate(
         false,
         is_current,
         Duration::from_secs(600),
-    )?;
+    )?
+    .ok_or(UNHEALTHY)?;
     if let Some(launcher) = launcher {
         check_current(is_current)?;
         publish_launcher(&launcher, runtime, Purpose::Gateway)?;
@@ -453,7 +457,7 @@ fn perform(
     fresh: bool,
     is_current: &dyn Fn() -> bool,
     health_timeout: Duration,
-) -> Result<Observation, String> {
+) -> Result<Option<Observation>, String> {
     check_current(is_current)?;
     validate_runtime(runtime)?;
     confirmed.admit(fresh)?;
@@ -463,18 +467,31 @@ fn perform(
         let deadline = Instant::now() + health_timeout;
         loop {
             check_current(is_current)?;
-            let observed = capture(cli, true)?;
-            if observed.check_health(runtime, fresh)? {
-                return Ok(observed);
+            let output = status_output(cli, true)?;
+            let maintenance = cfg!(target_os = "linux")
+                && fresh
+                && !output.status.success()
+                && serde_json::from_slice::<Value>(&output.stdout).is_ok_and(|failure| {
+                    failure["ok"] == false
+                        && failure["error"]["code"] == "STATE_DATABASE_OFFLINE_MAINTENANCE"
+                });
+            if !maintenance {
+                let observed = parse_status(output)?;
+                if observed.check_health(runtime, fresh)? {
+                    return Ok(Some(observed));
+                }
             }
             if Instant::now() >= deadline {
+                if maintenance {
+                    return Ok(None);
+                }
                 return Err(UNHEALTHY.into());
             }
             thread::sleep(Duration::from_secs(2));
         }
     });
     result.map_err(|error| match error {
-        ActivationError::ContainerRefused(guidance) => {
+        ActivationError::Guidance(guidance) => {
             format!("Bundled runtime activation failed: {guidance}")
         }
         ActivationError::Failed(error) => {
@@ -600,8 +617,8 @@ fn install(
         command.arg("--allow-unconfigured");
     }
     let output = run_output(command, "Gateway runtime installation")?;
-    if let Some(guidance) = container_refusal(&output.stdout) {
-        return Err(ActivationError::ContainerRefused(guidance));
+    if let Some(guidance) = install_guidance(&output.stdout, confirmed.absent()) {
+        return Err(ActivationError::Guidance(guidance));
     }
     let output = require_success(output, "Gateway runtime installation")?;
     let result: Value = serde_json::from_slice(&output.stdout)
@@ -612,12 +629,15 @@ fn install(
     Ok(())
 }
 
-fn container_refusal(stdout: &[u8]) -> Option<String> {
+fn install_guidance(stdout: &[u8], fresh: bool) -> Option<String> {
     let result: Value = serde_json::from_slice(stdout).ok()?;
-    if result.get("ok").and_then(Value::as_bool) == Some(true)
-        || result.get("result").and_then(Value::as_str) != Some("container-shares-host-manager")
-    {
+    if result["ok"] != false {
         return None;
+    }
+    match result["result"].as_str()? {
+        "container-shares-host-manager" => {}
+        "unsafe-permissions" if fresh && cfg!(target_os = "linux") => {}
+        _ => return None,
     }
     let mut lines = vec![result.get("error")?.as_str()?];
     lines.extend(
@@ -631,14 +651,18 @@ fn container_refusal(stdout: &[u8]) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-fn capture(cli: &OpenClawCli, probe: bool) -> Result<Observation, String> {
+fn status_output(cli: &OpenClawCli, probe: bool) -> Result<Output, String> {
     let mut command = cli
         .command(["gateway", "status", "--deep", "--json"])
         .map_err(|error| error.to_string())?;
     if !probe {
         command.arg("--no-probe");
     }
-    let output = checked_output(command, "Gateway runtime inspection")?;
+    run_output(command, "Gateway runtime inspection")
+}
+
+fn parse_status(output: Output) -> Result<Observation, String> {
+    let output = require_success(output, "Gateway runtime inspection")?;
     let state: Value = serde_json::from_slice(&output.stdout)
         .map_err(|_| "Gateway status returned invalid JSON.")?;
     if !state.get("service").is_some_and(Value::is_object) {
@@ -775,7 +799,8 @@ pub(crate) fn install_launcher(
         return Err("The CLI entry point must belong to its managed installation.".into());
     }
     let path = crate::cli::managed_launcher(prefix);
-    fs::create_dir_all(path.parent().ok_or(CHANGED)?).map_err(|error| error.to_string())?;
+    crate::bundled_runtime::create_runtime_dir(path.parent().ok_or(CHANGED)?, true)
+        .map_err(|error| error.to_string())?;
     let original = match fs::symlink_metadata(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => LauncherFile {
             path,

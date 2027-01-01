@@ -61,6 +61,7 @@ import {
   resolveOperatorRolePolicyForProfile,
 } from "./operator-role-policy.js";
 import { APPROVALS_SCOPE } from "./operator-scopes.js";
+import { captureOperatorRequesterOrigin } from "./server-methods/gateway-client-identity.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -92,6 +93,7 @@ import {
   assertGatewayUploadsEnabled,
   GATEWAY_UPLOADS_DISABLED_MESSAGE,
 } from "./upload-policy.js";
+import { formatPeerTextForLog } from "./ws-log.js";
 
 const MEMORY_TOOL_NAMES = new Set(["memory_search", "memory_get"]);
 
@@ -197,6 +199,10 @@ function resolveToolInputErrorStatus(err: unknown): number | null {
     return status;
   }
   return name === "ToolAuthorizationError" ? 403 : 400;
+}
+
+function quoteMcpNameForLog(name: string): string {
+  return JSON.stringify(formatPeerTextForLog(name));
 }
 
 function resolveToolSource(tool: AnyAgentTool): "core" | "plugin" | "mcp" | "channel" {
@@ -525,6 +531,13 @@ async function invokeGatewayToolWithSignal(
           ? () => ({ ...nativeSearch, operatorAuthority: readOperatorToolRunAuthority() })
           : undefined,
         messageProvider: params.messageChannel,
+        requesterOrigin: captureOperatorRequesterOrigin(
+          params.senderIsOwner ? undefined : profile,
+          {
+            sessionKey,
+            agentAccountId: params.accountId,
+          },
+        ),
         accountId: params.accountId,
         agentTo: params.agentTo,
         agentThreadId: params.agentThreadId,
@@ -706,7 +719,11 @@ async function invokeGatewayToolWithSignal(
       );
     }
     if (!params.signal?.aborted) {
-      logWarn(`tools-invoke: tool execution failed: ${String(err)}`);
+      const mcp = getPluginToolMeta(tool)?.mcp;
+      const source = mcp
+        ? ` (MCP server ${quoteMcpNameForLog(mcp.serverName)}, tool ${quoteMcpNameForLog(mcp.toolName)})`
+        : "";
+      logWarn(`tools-invoke: tool execution failed${source}: ${String(err)}`);
     }
     return failure(500, "tool_error", "tool execution failed");
   }

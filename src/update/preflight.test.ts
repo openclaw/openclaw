@@ -7,9 +7,19 @@ import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as serviceAccounts from "../daemon/systemd-service-account-command.js";
 import * as processExec from "../process/exec.js";
 import {
+  closeOpenClawAgentDatabasesForTest,
+  openOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db.js";
+import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
+  WITHDRAWN_STATE_SCHEMA_VERSION,
 } from "../state/openclaw-schema-versions.js";
+import { CONTENT_VERSION_KEY } from "../state/openclaw-state-db-schema-version.js";
+import {
+  closeOpenClawStateDatabaseForTest,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { preflight } from "./preflight.js";
 
@@ -283,3 +293,97 @@ it.each([
     expect(result).toMatchObject({ ok: false, reason, message: expect.stringContaining(detail) });
   });
 });
+
+const olderState = OPENCLAW_STATE_SCHEMA_VERSION - 1;
+const olderAgent = OPENCLAW_AGENT_SCHEMA_VERSION - 1;
+const futureStateVersion =
+  Math.max(OPENCLAW_STATE_SCHEMA_VERSION, WITHDRAWN_STATE_SCHEMA_VERSION) + 1;
+
+it.each([
+  { name: "both readable", state: olderState, agent: olderAgent, needs: undefined },
+  {
+    name: "state from a newer build, so no agent was checked",
+    state: olderState,
+    stateVersion: futureStateVersion,
+    agent: OPENCLAW_AGENT_SCHEMA_VERSION,
+    needs: `state schema ${futureStateVersion}.`,
+  },
+  {
+    name: "state readable, but its agent list is not",
+    state: olderState,
+    agent: OPENCLAW_AGENT_SCHEMA_VERSION,
+    breakAgentList: true,
+    needs: `state schema ${OPENCLAW_STATE_SCHEMA_VERSION}.`,
+  },
+  {
+    name: "agent too new",
+    state: olderState,
+    agent: OPENCLAW_AGENT_SCHEMA_VERSION,
+    needs: `agent schema ${OPENCLAW_AGENT_SCHEMA_VERSION}.`,
+  },
+  {
+    name: "state too new",
+    state: OPENCLAW_STATE_SCHEMA_VERSION,
+    agent: olderAgent,
+    needs: `state schema ${OPENCLAW_STATE_SCHEMA_VERSION}.`,
+  },
+  {
+    name: "agent minimum missing",
+    state: olderState,
+    agent: null,
+    needs: `agent schema ${OPENCLAW_AGENT_SCHEMA_VERSION}.`,
+  },
+  {
+    name: "state minimum missing",
+    state: null,
+    agent: olderAgent,
+    needs: `state schema ${OPENCLAW_STATE_SCHEMA_VERSION}.`,
+  },
+  {
+    name: "state minimum unreadable",
+    state: OPENCLAW_STATE_SCHEMA_VERSION + 1,
+    agent: olderAgent,
+    needs: `state schema ${OPENCLAW_STATE_SCHEMA_VERSION}.`,
+  },
+])(
+  "decides an older target by the minimum reader: $name",
+  async ({ state, agent, needs, breakAgentList, stateVersion = OPENCLAW_STATE_SCHEMA_VERSION }) => {
+    await withOpenClawTestState({ label: "older-target" }, async ({ root, env, configPath }) => {
+      await fs.writeFile(configPath, '{"agents":{"entries":{"main":{}}}}');
+      openOpenClawAgentDatabase({ agentId: "main", env })
+        .db.prepare("UPDATE schema_meta SET min_reader = ? WHERE meta_key = 'primary'")
+        .run(agent);
+      const stateDb = openOpenClawStateDatabase({ env }).db;
+      const columns = stateDb.prepare("PRAGMA table_info(config_machine_state)").all();
+      if (!columns.some((column) => (column as { name: string }).name === "min_reader")) {
+        stateDb.exec("ALTER TABLE config_machine_state ADD COLUMN min_reader INTEGER");
+      }
+      stateDb
+        .prepare(
+          `INSERT INTO config_machine_state (state_key, value_json, updated_at_ms, min_reader)
+         VALUES (?, ?, 1, ?) ON CONFLICT(state_key) DO UPDATE
+           SET value_json = excluded.value_json, min_reader = excluded.min_reader`,
+        )
+        .run(CONTENT_VERSION_KEY, String(stateVersion), state);
+      stateDb.exec(`PRAGMA user_version = ${stateVersion}`);
+      if (breakAgentList) {
+        stateDb.exec("ALTER TABLE agent_databases RENAME COLUMN path TO broken_path");
+      }
+      closeOpenClawAgentDatabasesForTest();
+      closeOpenClawStateDatabaseForTest();
+      const schemaVersions = { state: olderState, agent: olderAgent };
+      const target = { kind: "package" as const, spec: "openclaw@1", version: "1", schemaVersions };
+      const statfs = async () => ({ bavail: 2_000_000_000, bsize: 1 });
+      const result = await preflight({ runningRoot: root, target, prefix: root, env, statfs });
+      if (needs === undefined) {
+        expect(result).toEqual({ ok: true });
+      } else {
+        expect(result).toMatchObject({
+          ok: false,
+          reason: "database-schema-preflight",
+          message: expect.stringContaining(`a version that supports at least ${needs}`),
+        });
+      }
+    });
+  },
+);

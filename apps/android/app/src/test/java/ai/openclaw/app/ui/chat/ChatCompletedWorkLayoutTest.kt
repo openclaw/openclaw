@@ -320,18 +320,25 @@ class ChatCompletedWorkLayoutTest {
 
   @Test
   fun liveToolActivityStartsCollapsed() {
-    showToolResults(emptyList())
+    showToolResults(emptyList(), inFlightRun = "live-run")
     composeRule.runOnIdle {
       controller.handleGatewayEvent(
         "agent",
-        """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"read","toolCallId":"live-read","args":{"path":"README.md"}}}""",
+        """{"sessionKey":"$SESSION","runId":"live-run","stream":"tool","data":{"phase":"start","name":"read","toolCallId":"live-read","args":{"path":"README.md"}}}""",
       )
       controller.handleGatewayEvent(
         "agent",
-        """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"live-exec","args":{"command":"pnpm test"}}}""",
+        """{"sessionKey":"$SESSION","runId":"live-run","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"live-exec","args":{"command":"pnpm test"}}}""",
       )
     }
     composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.size == 2 } }
+    showToolResults(
+      listOf(Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"live-read","name":"read","arguments":{"path":"README.md"}}],"__openclaw":{"id":"running-call"}}""").jsonObject),
+      Json.parseToJsonElement("""[{"messageId":"running-call","items":[{"itemId":"tool:live-read","toolCallId":"live-read","kind":"tool","phase":"end","title":"Read","name":"read"}]}]""") as JsonArray,
+      inFlightRun = "live-run",
+    )
+    composeRule.runOnIdle { assertEquals(2, model.chatPendingToolCalls.value.size) }
+    composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).assert(hasText(nativeString("OpenClaw is working")))
     capture("live-tools-collapsed")
     composeRule
       .onNode(hasText(nativeString("Tool activity")) and hasClickAction())
@@ -344,7 +351,7 @@ class ChatCompletedWorkLayoutTest {
     command.performClick()
     capture("live-tools-expanded")
     composeRule.runOnIdle {
-      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"live-exec"}}""")
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","runId":"live-run","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"live-exec"}}""")
     }
     composeRule.waitUntil { composeRule.runOnIdle { model.chatPendingToolCalls.value.size == 1 } }
     group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
@@ -679,6 +686,7 @@ class ChatCompletedWorkLayoutTest {
       ),
     )
     val group = composeRule.onNode(hasClickAction() and hasText(nativeString("Tool error")))
+    group.assert(hasText("Read files, commands"))
     capture("failed-group-collapsed")
     group.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
     composeRule.onNodeWithText(nativeString("Failed"), useUnmergedTree = true).assertDoesNotExist()
@@ -703,16 +711,28 @@ class ChatCompletedWorkLayoutTest {
         toolResult("command-ok", "exec", "Command succeeded.", isError = false),
       ),
     )
-    val group = composeRule.onNode(hasClickAction() and hasText(nativeString("Tool details")))
+    val group = composeRule.onNode(hasClickAction() and hasText("Read files, ran commands"))
     group.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
     composeRule.onNodeWithText(nativeString("Tool error"), useUnmergedTree = true).assertDoesNotExist()
     group.performClick()
     composeRule.onNodeWithText(nativeString("Failed"), useUnmergedTree = true).assertDoesNotExist()
     composeRule.onNode(hasClickAction() and hasText("Read")).performClick()
     composeRule.onNodeWithText("Read succeeded.").assertIsDisplayed()
+    showToolResults(
+      listOf(toolResult("unknown", "exec", "Retained output", isError = false)),
+      Json.parseToJsonElement("""[{"messageId":"unknown","items":[{"itemId":"tool:unknown","toolCallId":"unknown","kind":"tool","phase":"end","title":"Outcome unknown"}]}]""") as JsonArray,
+    )
+    composeRule
+      .onNode(hasClickAction() and hasText(nativeString("Tool activity")))
+      .assertIsDisplayed()
+      .assert(hasText("Commands"))
   }
 
-  private fun showToolResults(results: List<JsonObject>) {
+  private fun showToolResults(
+    results: List<JsonObject>,
+    activity: JsonArray? = null,
+    inFlightRun: String? = null,
+  ) {
     val history = Json.parseToJsonElement(HISTORY).jsonObject
     val expectedEntryIds =
       results.map {
@@ -724,7 +744,14 @@ class ChatCompletedWorkLayoutTest {
           .content
       }
     // No later answer: exercise the retained failure rows through the real timeline owner.
-    historyResponse = JsonObject(history + ("messages" to JsonArray(results))).toString()
+    val live =
+      inFlightRun?.let { runId ->
+        buildJsonObject {
+          put("runId", runId)
+          put("text", "")
+        }
+      }
+    historyResponse = JsonObject(history + ("messages" to JsonArray(results)) + (activity?.let { mapOf("activity" to it) } ?: emptyMap()) + (live?.let { mapOf("inFlightRun" to it) } ?: emptyMap())).toString()
     composeRule.runOnIdle { model.refreshChat() }
     // History is published from IO, then bridged to the ViewModel on Main.
     val historyRefresh =

@@ -3,6 +3,12 @@ import { createTestOperatorAuthority } from "../../agents/admitted-run-context.t
 import { FailoverError } from "../../agents/failover-error.js";
 import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
+import {
+  createDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../../infra/diagnostic-trace-propagation.js";
 import { createDiagnosticLogRecordCapture } from "../../logging/test-helpers/diagnostic-log-capture.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -85,10 +91,25 @@ beforeEach(() => {
 });
 
 describe("generateConversationLabel", () => {
-  it("uses utility backups for implicit thread and topic labels", async () => {
-    runIsolatedCompletion
-      .mockRejectedValueOnce(unavailable())
-      .mockResolvedValueOnce({ text: "Garden planning" });
+  it("uses utility backups for implicit thread and topic labels", async ({ onTestFinished }) => {
+    const exported: (string | undefined)[] = [];
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => undefined,
+        startBackgroundCompletion(trace) {
+          exported.push(trace.spanId);
+          return () => {};
+        },
+      }),
+    );
+    const parents = new Set<string | undefined>();
+    runIsolatedCompletion.mockImplementation(async ({ model }) => {
+      parents.add(getActiveDiagnosticTraceContext()?.spanId);
+      if (model === "gpt-mini") {
+        throw unavailable();
+      }
+      return { text: "Garden planning" };
+    });
 
     await expect(
       generate({
@@ -96,10 +117,28 @@ describe("generateConversationLabel", () => {
         agentId: "main",
       }),
     ).resolves.toBe("Garden planning");
+    expect([...parents]).toEqual([expect.any(String)]);
+    expect(exported).toEqual([...parents]);
     expect(attemptedRoutes("model", "streamParamsMode")).toEqual([
       ["gpt-mini", undefined],
       ["utility-backup", undefined],
     ]);
+  });
+
+  it("marks an empty label attempt as failed without changing its result", async ({
+    onTestFinished,
+  }) => {
+    const end = vi.fn();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => undefined,
+        startBackgroundCompletion: () => end,
+      }),
+    );
+    runIsolatedCompletion.mockResolvedValue({ text: "  " });
+    await expect(generate({ modelRef: "openai/gpt-main" })).resolves.toBeNull();
+    expect(runIsolatedCompletion).toHaveBeenCalledOnce();
+    expect(end).toHaveBeenCalledExactlyOnceWith(true);
   });
 
   it("does not try another model after a policy blocks the text", async () => {
@@ -124,8 +163,11 @@ describe("generateConversationLabel", () => {
       prompt: "Generate a title",
       userMessage: "Private title source",
     };
+    const request = createDiagnosticTraceContext();
     const expectFailure = () =>
-      expect(generate(warningParams)).rejects.toThrow("conversation label generation failed");
+      expect(runWithDiagnosticTraceContext(request, () => generate(warningParams))).rejects.toThrow(
+        "conversation label generation failed",
+      );
     try {
       await expectFailure();
       now += 30_000;
@@ -138,6 +180,7 @@ describe("generateConversationLabel", () => {
       );
       expect(warnings).toHaveLength(2);
       for (const warning of warnings) {
+        expect(warning.trace).toEqual(request);
         expect(warning.message).toContain("warning-provider/always-thinking");
         expect(warning.message).toContain("utilityModel");
         expect(JSON.stringify(warning)).not.toMatch(
@@ -458,18 +501,23 @@ describe("generateConversationLabelWithFallback", () => {
         "label-test/utility",
         ["label-test/utility-backup"],
       );
+      const parents = new Set<string | undefined>();
       runIsolatedCompletion.mockImplementation(async ({ model }) => {
+        parents.add(getActiveDiagnosticTraceContext()?.spanId);
         if (model === "main" && outcome === "regular model") {
           return { text: "Garden planning" };
         }
         throw unavailable();
       });
 
-      const label = fallback({
-        cfg,
-        utilityModelRef: "label-test/utility",
-        regularModelRef: "label-test/main",
-      });
+      const dashboard = createDiagnosticTraceContext();
+      const label = runWithDiagnosticTraceContext(dashboard, () =>
+        fallback({
+          cfg,
+          utilityModelRef: "label-test/utility",
+          regularModelRef: "label-test/main",
+        }),
+      );
 
       if (outcome === "exhausted") {
         await expect(label).rejects.toThrow("conversation label generation failed");
@@ -477,6 +525,7 @@ describe("generateConversationLabelWithFallback", () => {
         await expect(label).resolves.toBe("Garden planning");
       }
       expect(attemptedModels()).toEqual(["utility", "utility-backup", "main"]);
+      expect([...parents]).toEqual([dashboard.spanId]);
     },
   );
 

@@ -1,6 +1,7 @@
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import * as sessionEntryReadRuntime from "../../config/sessions/session-entry-read-runtime.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { normalizeCommandBody } from "../commands-registry-normalize.js";
@@ -70,6 +71,26 @@ describe("goal commands", () => {
     expect(takeCommandSessionMetadataChanges(params.ctx)).toEqual([
       { sessionKey, agentId: "main", reason: "command-metadata" },
     ]);
+  });
+
+  it("discloses the saved goal when refreshing the session fails", async () => {
+    const storePath = await seedGoalStore();
+    const params = buildGoalParams("/goal start finish the report", storePath);
+    params.sessionStore = {};
+    const refresh = vi
+      .spyOn(sessionEntryReadRuntime, "readSessionEntryReadOnlyInWorker")
+      .mockRejectedValueOnce(new Error("synthetic session read refusal"));
+    try {
+      const result = await handleGoalCommand(params, true);
+
+      expect(result?.shouldContinue).toBe(false);
+      expect(result?.reply?.text).toContain("Goal change saved, but the next step failed:");
+      expect(result?.reply?.text).toContain("synthetic session read refusal");
+      expect(readGoal(storePath)?.objective).toBe("finish the report");
+      expect(refresh).toHaveBeenCalledOnce();
+    } finally {
+      refresh.mockRestore();
+    }
   });
 
   it.each([

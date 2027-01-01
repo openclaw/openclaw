@@ -8,7 +8,10 @@ import { isArchivedSessionLabelInUseError } from "../lib/gateway-errors.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import { resolveSessionRenamePatch } from "../lib/session-rename.ts";
-import { expectedSessionPlacement } from "../lib/sessions/placement-guards.ts";
+import {
+  expectedSessionPlacement,
+  keepsThreadOnGroupChange,
+} from "../lib/sessions/placement-guards.ts";
 import { sessionDeleteConfirmationMessage } from "../lib/sessions/session-delete-confirmation.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
 import { canPromoteSidebarSession } from "../lib/sessions/sidebar-placement.ts";
@@ -29,10 +32,7 @@ import {
 } from "./cloud-worker-stop.runtime.ts";
 import { showConfirmDialog, type ConfirmDialogSkipPreference } from "./confirm-dialog.ts";
 import { showInputDialog } from "./input-dialog.tsx";
-import {
-  confirmWithBoundAutomations,
-  withBoundAutomationNotice,
-} from "./session-automation-confirm.tsx";
+import { confirmAutomationDelete } from "./session-automation-delete.ts";
 import type { SessionMenuAction } from "./session-menu-solid.tsx";
 import { archiveSessionsWithUndo } from "./session-organizer-archive.runtime.ts";
 import {
@@ -83,30 +83,6 @@ function sessionDeleteSkipPreference(
   };
 }
 
-function confirmSessionDelete(
-  sessions: readonly SessionActionRow[],
-  options: { title: string; message: string; skipPreference?: ConfirmDialogSkipPreference },
-  scope: SidebarSessionMutationScope,
-): Promise<boolean> {
-  const dialog = {
-    ...options,
-    confirmLabel: t("common.delete"),
-    danger: true,
-    signal: scope.signal,
-  };
-  return confirmWithBoundAutomations(
-    {
-      action: "delete",
-      sessions,
-      gateway: scope.gateway,
-      selectedAgentId: scope.selectedAgentId,
-      signal: scope.signal,
-    },
-    (notice) => showConfirmDialog(notice ? withBoundAutomationNotice(dialog, notice) : dialog),
-    Boolean,
-  );
-}
-
 export async function deleteSessionsBatch(
   deps: SessionOrganizerDependencies,
   rows: readonly SidebarRecentSession[],
@@ -115,16 +91,17 @@ export async function deleteSessionsBatch(
   if (rows.length === 0) {
     return;
   }
-  const confirmed = await confirmSessionDelete(
+  const confirmed = await confirmAutomationDelete(
+    scope,
     rows,
     {
       title: t("sessionsView.deleteSessionsTitle", { count: String(rows.length) }),
       message: sessionDeleteConfirmationMessage(rows),
       skipPreference: sessionDeleteSkipPreference(scope),
     },
-    scope,
+    () => deps.sessionData.isSessionMutationScopeCurrent(scope),
   );
-  if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
+  if (confirmed !== undefined && !deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     showToast({
       severity: "error",
       message: t("sessionsView.deleteSessionsStale", { count: String(rows.length) }),
@@ -210,8 +187,12 @@ async function acknowledgeUnreadHiddenRuns(
   });
 }
 
+function leavesThreadOnGroupChange(session: SessionActionRow) {
+  return !keepsThreadOnGroupChange(session) && canPromoteSidebarSession(session);
+}
+
 function groupAssignment(session: SessionActionRow, category: string | null) {
-  return canPromoteSidebarSession(session)
+  return leavesThreadOnGroupChange(session)
     ? { category, sidebarRoot: true as const, ...expectedSessionPlacement(session) }
     : { category };
 }
@@ -224,9 +205,9 @@ async function moveSessionRowsToCategory(
 ): Promise<SessionActionRow[] | null> {
   const successful: SessionActionRow[] = [];
   for (let start = 0; start < rows.length;) {
-    const promote = canPromoteSidebarSession(rows[start]!);
+    const promote = leavesThreadOnGroupChange(rows[start]!);
     let end = start + 1;
-    while (end < rows.length && canPromoteSidebarSession(rows[end]!) === promote) {
+    while (end < rows.length && leavesThreadOnGroupChange(rows[end]!) === promote) {
       end += 1;
     }
     const result = await patchSessionRows(
@@ -269,7 +250,7 @@ export async function runBatchSessionAction(
       }
       const toMove: SidebarRecentSession[] = [];
       for (const row of rows) {
-        if ((row.category ?? null) !== action.category || canPromoteSidebarSession(row)) {
+        if ((row.category ?? null) !== action.category || leavesThreadOnGroupChange(row)) {
           toMove.push(row);
         } else if (action.category !== null) {
           deps.pruneSidebarSessionEntry(row.key);
@@ -453,7 +434,10 @@ export async function assignSessionCategory(
   const unpin = options.unpinOnMove
     ? () => deps.pruneSidebarSessionEntry(currentSession.key)
     : undefined;
-  if ((currentSession.category ?? null) === category && !canPromoteSidebarSession(currentSession)) {
+  if (
+    (currentSession.category ?? null) === category &&
+    !leavesThreadOnGroupChange(currentSession)
+  ) {
     unpin?.();
     return "completed";
   }
@@ -482,7 +466,7 @@ export async function createChildSession(
             ? { forkFrom: "last-completed" as const }
             : {}),
         }
-      : {}),
+      : { nestUnderParent: true as const }),
     agentId,
   };
   if (
@@ -588,16 +572,17 @@ export async function deleteSession(
   scope: SidebarSessionMutationScope,
   options: { offerSkip?: boolean } = {},
 ) {
-  const confirmed = await confirmSessionDelete(
+  const confirmed = await confirmAutomationDelete(
+    scope,
     [session],
     {
       title: t("sessionsView.deleteSessionTitle", { session: session.label }),
       message: sessionDeleteConfirmationMessage([session]),
       ...(options.offerSkip ? { skipPreference: sessionDeleteSkipPreference(scope) } : {}),
     },
-    scope,
+    () => deps.sessionData.isSessionMutationScopeCurrent(scope),
   );
-  if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
+  if (confirmed !== undefined && !deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     showToast({
       severity: "error",
       message: t("sessionsView.deleteSessionStale", { session: session.label }),

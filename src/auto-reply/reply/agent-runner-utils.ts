@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -184,6 +185,11 @@ export function buildRunEntryThinking(
   sessionThinkLevel: SessionEntry["thinkingLevel"],
 ): RunEntryThinkingInput {
   const preference = resolveThinkingPreference(run.thinkLevelOverride, sessionThinkLevel);
+  const overrideTarget = run.thinkLevelOverrideTarget;
+  const overrideTargetsCurrentModel =
+    !overrideTarget ||
+    (normalizeProviderId(overrideTarget.provider) === normalizeProviderId(run.provider) &&
+      overrideTarget.model === run.model);
   return {
     pinnedLevel: preference.level,
     // A live switch or queued probe can replace the model after admission. Only an
@@ -195,6 +201,10 @@ export function buildRunEntryThinking(
             model: run.model,
             level: preference.source === "turn" ? preference.level : run.thinkLevel,
             explicit: true,
+            turnExplicit:
+              preference.source === "turn" &&
+              run.normalizeThinkingLevelOverride !== true &&
+              overrideTargetsCurrentModel,
           }
         : undefined,
     catalog: run.thinkingCatalog,
