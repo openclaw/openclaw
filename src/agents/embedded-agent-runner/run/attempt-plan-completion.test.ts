@@ -478,16 +478,27 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
   expect(payloadsFor(prepared).map((payload) => payload.text)).toEqual([final]);
 });
 
-it("does not checkpoint a final history page reached across a gap", () => {
+function conversationWork(scope = "from any time") {
+  const prompt = `Use knowledge_plan_conversations.\n- Conversations: active only, ${scope}.`;
+  return ConversationScribeWork.fromPrompt("agent:main:scribe", prompt)!;
+}
+
+it.each(["since 1970-01-01", "from the last 7 days"])("rejects scope %s", (scope) => {
+  expect(() => conversationWork(scope)).toThrow("Scribe settings");
+});
+
+function plannedConversation(updatedAt: number) {
   const key = "agent:main:source";
-  const work = ConversationScribeWork.fromPrompt(
-    "agent:main:scribe",
-    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
-  )!;
+  const work = conversationWork();
   const observe = (name: string, details: Record<string, unknown>) =>
     work.observe(name, { details }, false);
-  observe("sessions_list", { sessions: [{ key, updatedAt: 1046 }], hasMore: false });
+  observe("sessions_list", { sessions: [{ key, updatedAt }], hasMore: false });
   observe("knowledge_plan_conversations", { pending: [key], covered: [] });
+  return { key, work, observe };
+}
+
+it("does not checkpoint a final history page reached across a gap", () => {
+  const { key, work, observe } = plannedConversation(1046);
   const page = (offset: number, hasMore: boolean) =>
     observe("sessions_history", {
       sessionKey: key,
@@ -717,15 +728,7 @@ it.each([false, true, "unstamped", "stale", "lost"])("slots: %s", async (emptyRe
 });
 
 it("does not skip a terminal empty page after readable messages", () => {
-  const key = "agent:main:source";
-  const work = ConversationScribeWork.fromPrompt(
-    "agent:main:scribe",
-    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
-  )!;
-  const observe = (name: string, details: Record<string, unknown>) =>
-    work.observe(name, { details }, false);
-  observe("sessions_list", { sessions: [{ key, updatedAt: 2000 }], hasMore: false });
-  observe("knowledge_plan_conversations", { pending: [key], covered: [] });
+  const { key, work, observe } = plannedConversation(2000);
   observe("sessions_history", {
     sessionKey: key,
     messages: [{ timestamp: 1000 }],
@@ -740,10 +743,7 @@ it("does not skip a terminal empty page after readable messages", () => {
 
 it("rejects repeated Scribe success with an unread planned source", async () => {
   const key = "agent:main:unfinished";
-  const work = ConversationScribeWork.fromPrompt(
-    "agent:main:scribe",
-    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
-  )!;
+  const work = conversationWork();
   for (const nextOffset of [200, 400, 600]) {
     work.observe("sessions_list", { details: { sessions: [], hasMore: true, nextOffset } }, false);
     expect(work.check()).toContain(`offset ${nextOffset}`);

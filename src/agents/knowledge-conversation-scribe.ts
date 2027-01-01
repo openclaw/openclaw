@@ -156,7 +156,7 @@ export class ConversationScribeWork {
         prompt,
       );
     if (!settings) {
-      return undefined;
+      throw new Error("Unknown conversation scope. Reset the scope in Scribe settings and retry.");
     }
     const activeOnly = settings[1] === "active only";
     const earliest = settings[3] ? now - Number(settings[3]) * 86_400_000 : undefined;
