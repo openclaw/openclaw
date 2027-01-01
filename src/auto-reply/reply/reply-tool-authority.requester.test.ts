@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { resolveConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
+import { isConversationToolAllowed } from "../../agents/conversation-tool-policy-pipeline.js";
+import { buildEmbeddedAttemptToolRunContext } from "../../agents/embedded-agent-runner/run/attempt-tool-run-context.js";
 import { decodeRequesterOrigin } from "../../agents/requester-origin.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -9,6 +12,7 @@ import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { buildReplyRunStateParams } from "./agent-runner-run-params.js";
 import {
   createTestReplyOperation,
   queueCurrentReplyRunMessage,
@@ -358,6 +362,22 @@ describe("reply requester authority", () => {
       channels: { telegram: { groups: { "-100123": { tools: { deny: ["exec"] } } } } },
     };
     expect(inboundRequesterRestrictsTools({ ctx, config })).toBe(restricted);
+
+    const { run } = createQueueTestRun({ prompt: "hello" });
+    const state = buildReplyRunStateParams({
+      ...run,
+      senderIsOwner: !restricted,
+      requesterOrigin: captureInboundRequesterOrigin(ctx),
+    });
+    const profile = resolveConversationCapabilityProfile({
+      ...buildEmbeddedAttemptToolRunContext(state),
+      config,
+      sessionKey: ctx.SessionKey,
+      messageProvider: "webchat",
+      chatType: "direct",
+      preparedSessionCapabilityStore: { [ctx.SessionKey]: {} },
+    });
+    expect(isConversationToolAllowed(profile, "exec")).toBe(!restricted);
   });
 
   it("passes the thread's parent conversation to the channel group policy", () => {
