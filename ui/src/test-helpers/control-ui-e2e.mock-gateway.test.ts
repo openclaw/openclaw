@@ -404,7 +404,9 @@ it.for(["empty", "raw", "parsed"] as const)(
     const snapshotSeed = {
       config: original,
       hash: "initial",
-      ...(seed === "raw" ? { raw: JSON.stringify(original) } : {}),
+      ...(seed === "raw"
+        ? { raw: JSON.stringify(original) }
+        : { sourceConfig: original, resolved: original }),
     };
     const script = createControlUiMockGatewayInitScript({
       methodResponses: seed === "empty" ? {} : { "config.get": snapshotSeed },
@@ -451,9 +453,36 @@ it.for(["empty", "raw", "parsed"] as const)(
       appliedConfigHash: reset.hash,
     });
     expect(snapshot.config).toEqual(config);
+    if (seed === "parsed") {
+      expect(snapshot.sourceConfig).toEqual(config);
+      expect(snapshot.resolved).toEqual(config);
+    }
     const replacement = { config: original, hash: "external" };
     getGateway(gatewayPage.window).setMethodResponse("config.get", replacement);
     expect(await reloaded.request("latest", "config.get", {})).toMatchObject(replacement);
+  },
+);
+
+it.for(["config.set", "config.apply"] as const)(
+  "keeps the saved preference revision when %s is rejected",
+  async (method, { gatewayPage }) => {
+    const error = { code: "FORBIDDEN", message: "Write rejected" };
+    gatewayPage.execute(
+      createControlUiMockGatewayInitScript({
+        methodResponses: { [method]: { __mockError: error } },
+      }),
+    );
+    const { request, frames } = gatewayPage.connect();
+    await flushMockTimers();
+    const config = { ui: { prefs: { themeMode: "dark" } } };
+    const saved = await request("save", "config.patch", { raw: JSON.stringify(config) });
+    await request("rejected", method, { baseHash: saved.hash, raw: "{}" });
+    expect(frames.find((frame) => frame.id === "rejected")).toMatchObject({ ok: false, error });
+    expect(await request("read", "config.get", {})).toMatchObject({
+      config,
+      hash: saved.hash,
+      appliedConfigHash: saved.hash,
+    });
   },
 );
 
