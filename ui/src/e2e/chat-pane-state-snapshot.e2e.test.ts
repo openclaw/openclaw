@@ -13,7 +13,7 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { getInitialHistoryRequests } from "./chat-initial-history.test-support.ts";
-import { readOutboxQueue } from "./chat-outbox-payloads.test-support.ts";
+import { readOutboxPayloadBytes, readOutboxQueue } from "./chat-outbox-payloads.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Cached session state presentation" });
@@ -864,7 +864,7 @@ suite.define(() => {
       });
     });
   });
-  it("preserves tagged stable user state while rebuilding obsolete snapshot projection", async () => {
+  it.each([0, 1])("upgrades stable user state after %i send attempts", async (sendAttempts) => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       const key = "agent:main:matrix:direct:@alice:example.org:thread:$ab";
       const session = createControlUiSessionRow(key, "Stable saved thread", 1);
@@ -896,7 +896,7 @@ suite.define(() => {
       );
       await page.goto(new URL("stable-upgrade-seed", suite.server.baseUrl).href);
       const seed = await page.evaluate(
-        async ({ key: sessionKey, sessionId, gatewayOwner, settingsKey }) => {
+        async ({ key: sessionKey, sessionId, gatewayOwner, settingsKey, attempts }) => {
           const recoveryScope = "e2e-recovery-scope";
           const ownerKey = JSON.stringify([gatewayOwner, recoveryScope]);
           const scopeKey = `chat:v3:${sessionKey}\u0000agent:main`;
@@ -1008,7 +1008,7 @@ suite.define(() => {
                       agentId: "main",
                       sessionId,
                       sendRunId: runId,
-                      sendAttempts: 1,
+                      sendAttempts: attempts,
                       sendState: "waiting-reconnect",
                       storageScope: ownerKey,
                       attachments: [
@@ -1049,6 +1049,7 @@ suite.define(() => {
           sessionId: session.sessionId,
           gatewayOwner: controlUiBundledGatewayUrl(suite.server.baseUrl),
           settingsKey: controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+          attempts: sendAttempts,
         },
       );
       await page.addInitScript(() => {
@@ -1137,10 +1138,11 @@ suite.define(() => {
         const saved = await readOutboxQueue(page);
         expect(saved).toHaveLength(1);
         expect(saved[0]!.routingSessionKey).toBeUndefined();
+        const match = { sessionKey: key, limit: 1, inputRunIds: [seed.runId] };
+        await gateway.deferNext("chat.history", match);
         await gateway.resolveDeferred("connect");
         connected = true;
-        const request = await gateway.waitForRequest("chat.send");
-        expect(request.params).toMatchObject({
+        const expected = {
           sessionKey: key,
           sessionId: session.sessionId,
           idempotencyKey: seed.runId,
@@ -1153,12 +1155,26 @@ suite.define(() => {
               content: Buffer.from("Stable attachment bytes").toString("base64"),
             },
           ],
-        });
-        await gateway.resolveDeferred("chat.send", {
-          status: "ok",
-          runId: seed.runId,
-          messageSeq: 1,
-        });
+        };
+        const { sessionId, idempotencyKey: runId, message: text } = expected;
+        if (sendAttempts) {
+          await gateway.waitForRequest("chat.history", { match });
+          const [pending] = await readOutboxQueue(page);
+          expect(pending).toMatchObject({
+            sessionKey: key,
+            sessionId,
+            sendRunId: runId,
+            sendAttempts,
+            text,
+          });
+          const bytes = await readOutboxPayloadBytes(page, pending!.attachmentPayload!.key);
+          expect(bytes).toEqual([expected.attachments[0]!.content]);
+          const inputReceipts = [{ runId, state: "consumed", consumedByEventId: "saved-input" }];
+          await gateway.resolveDeferred("chat.history", { sessionId, inputReceipts }, { match });
+        } else {
+          expect((await gateway.waitForRequest("chat.send")).params).toMatchObject(expected);
+          await gateway.resolveDeferred("chat.send", { status: "ok", runId, messageSeq: 1 });
+        }
         acknowledged = true;
         await expect.poll(async () => (await readOutboxQueue(page)).length).toBe(0);
         await expectFreshHistory();
@@ -1172,7 +1188,7 @@ suite.define(() => {
         expect(await page.evaluate(() => Reflect.get(window, "stableUpgradeSawOldReply")())).toBe(
           false,
         );
-        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(sendAttempts ? 0 : 1);
         expect(await readStableState()).toMatchObject({
           controlDbVersion: 2,
           snapshotDbVersion: 8,

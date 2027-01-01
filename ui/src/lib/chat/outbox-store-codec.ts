@@ -60,6 +60,17 @@ export type StoredComposerSession = StoredGoalDraft & {
   updatedAt: number;
 };
 
+export function unconfirmedChatSend(item: ChatQueueItem) {
+  return ((item.sendAttempts ?? 0) > 0 || item.sendRequestStartedAtMs !== undefined) &&
+    (item.sendState === "sending" ||
+      item.sendState === "waiting-reconnect" ||
+      (item.sendState === "held" &&
+        !item.retryAbortedAttempt &&
+        (item.heldForReceipt || item.attachmentStorageError)))
+    ? item.sendRunId
+    : undefined;
+}
+
 export function sameQueuedDeliveryDestination(left: ChatQueueItem, right: ChatQueueItem): boolean {
   return (
     left.agentId === right.agentId &&
@@ -84,6 +95,7 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     left.savedRecording === right.savedRecording &&
     JSON.stringify(recordingTarget(left.attachments)) ===
       JSON.stringify(recordingTarget(right.attachments)) &&
+    left.heldForReceipt === right.heldForReceipt &&
     left.retryAbortedAttempt === right.retryAbortedAttempt &&
     left.supersededFailureRunId === right.supersededFailureRunId &&
     left.offlineTarget === right.offlineTarget &&
@@ -379,11 +391,9 @@ export function normalizeStoredQueueItem(
   }
   const attempted =
     item.sendRunId && ((item.sendAttempts ?? 0) > 0 || entry.sendRequestStartedAtMs !== undefined);
-  if (
-    attempted &&
-    item.offlineTarget === "guarded" &&
-    (entry.sendState === "held" || entry.sendState === "sending")
-  ) {
+  if (attempted && entry.sendState === "held" && entry.heldForReceipt === true) {
+    item.heldForReceipt = true;
+  } else if (attempted && item.offlineTarget === "guarded" && entry.sendState === "held") {
     const stopped = normalizeOptionalString(entry.retryAbortedAttempt);
     if (stopped) {
       item.retryAbortedAttempt = stopped;
@@ -393,7 +403,10 @@ export function normalizeStoredQueueItem(
   if (
     attempted &&
     item.sendState !== "failed" &&
-    !(entry.sendState === "waiting-idle" && item.retryLifecycleRevision === null) &&
+    !(
+      (item.sendState === "waiting-idle" || item.sendState === "waiting-reconnect") &&
+      (item.routingSessionKey || item.retryLifecycleRevision === null)
+    ) &&
     !item.sessionId &&
     !item.localCommandName &&
     !item.intent

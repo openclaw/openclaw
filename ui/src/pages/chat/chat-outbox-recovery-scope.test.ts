@@ -84,7 +84,7 @@ async function retainMemoryOnlySend() {
 }
 
 it.each(["retained", "recreated"] as const)(
-  "replays a memory-only send after recovery in a %s pane",
+  "checks a memory-only send after recovery in a %s pane",
   async (pane) => {
     const { host, firstSend, unsubscribe } = await retainMemoryOnlySend();
     if (pane === "recreated") {
@@ -100,12 +100,13 @@ it.each(["retained", "recreated"] as const)(
     recoveryReady.mockReturnValue(false);
     await resumeStoredChatOutboxes(target);
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    const { sessionId, idempotencyKey: runId } = requireRecord(firstSend, "original");
+    host.request.mockResolvedValueOnce({ sessionId, inputReceipts: [{ runId, state: "pending" }] });
     recoveryReady.mockReturnValue(true);
     await resumeStoredChatOutboxes(target);
-
-    const sends = requestCalls(host.request, "chat.send");
-    expect(sends).toHaveLength(2);
-    expect(sends[1]?.[1]).toEqual(firstSend);
+    const query = { sessionKey: host.sessionKey, limit: 1, inputRunIds: [runId] };
+    expect(requestCalls(host.request, "chat.history").map(([, p]) => p)).toEqual([query]);
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
     expect(target.chatQueue).toEqual([]);
   },
 );
@@ -157,7 +158,7 @@ it.each(["acknowledged", "rejected"] as const)(
   },
 );
 
-it("replays a recorded Matrix destination after reopening its sibling", async () => {
+it("checks the recorded Matrix destination after reopening its sibling", async () => {
   vi.useFakeTimers();
   onTestFinished(() => {
     vi.useRealTimers();
@@ -218,10 +219,16 @@ it("replays a recorded Matrix destination after reopening its sibling", async ()
   });
   expect(sibling.client).not.toBe(host.client);
   onTestFinished(chatOutboxOwner(sibling).subscribe(sibling));
+  const { sessionId, idempotencyKey: runId } = requireRecord(original, "original");
+  const inputReceipts = [{ runId, state: "pending" }];
+  const history = (key: string) => ({ sessionInfo: { key, sessionId }, inputReceipts });
+  sibling.request.mockResolvedValueOnce(history(second)).mockResolvedValueOnce(history(first));
   await resumeStoredChatOutboxes(sibling);
-  const sends = requestCalls(sibling.request, "chat.send");
-  expect(sends).toHaveLength(1);
-  expect(sends[0]?.[1]).toEqual(original);
+  expect(listStoredChatOutboxes(sibling)[0]?.queue[0]?.sendRunId).toBe(runId);
+  await vi.advanceTimersByTimeAsync(500);
+  const query = { sessionKey: first, limit: 1, inputRunIds: [runId] };
+  expect(requestCalls(sibling.request, "chat.history").map(([, p]) => p)).toEqual([query, query]);
+  expect(requestCalls(sibling.request, "chat.send")).toHaveLength(0);
   expect(listStoredChatOutboxes(sibling)).toEqual([]);
   expect(sibling.chatRunId).toBeNull();
 });

@@ -18,6 +18,10 @@ import type { TypefaceId } from "./typography.ts";
 export const TEXT_SCALE_STOPS = [90, 100, 110, 125, 140] as const;
 export type TextScaleStop = (typeof TEXT_SCALE_STOPS)[number];
 
+export function normalizeTypefaceOverride(value: unknown): TypefaceId | undefined {
+  return normalizeUiAppearancePreference("ui.fontUi", value);
+}
+
 const CHAT_SEND_SHORTCUTS = ["enter", "modifier-enter"] as const;
 export type ChatSendShortcut = (typeof CHAT_SEND_SHORTCUTS)[number];
 

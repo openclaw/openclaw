@@ -935,9 +935,10 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     ["retained cancel", 11, 2400, 0],
     ["stall", 4, 6000, 26000],
     ["prior ping", 1, 6000, 47000],
-    ["cancel", 4, 6000, 26000],
+    ["cancel", 4, 6000, 57000],
+    ["direct", 11, 6000, 0],
     ["unconfirmed", 3, 6000, 20000],
-    ["absolute", 9, 6000, 60000],
+    ["absolute", 9, 6000, 74000],
     ["expiry with ticks", 19, 3000, 60000],
     ["late parts after cancel", 2, 500, 60000],
     ["late parts after timeout", 2, 500, 60000],
@@ -955,7 +956,8 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     const abort = new AbortController();
     const late = scenario.startsWith("late");
     const tick = { type: "event", event: "tick" };
-    const timeoutMs = scenario === "expiry with ticks" ? 30_000 : late ? 1000 : undefined;
+    const fallback = scenario === "direct" ? null : undefined;
+    const timeoutMs = scenario === "expiry with ticks" ? 30_000 : late ? 1000 : fallback;
     const retainSentResultOnAbort = scenario === "retained cancel";
     const options = { signal: abort.signal, timeoutMs, retainSentResultOnAbort };
     const request = client.request("sessions.messages.subscribe", { key: "main" }, options);
@@ -970,7 +972,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       const offset = scenario === "stall" ? 0 : i * 8192;
       const part = [cap, id, offset, text.length, text.slice(offset, offset + 8192)];
       ws.emitMessage(scenario === "expiry with ticks" ? tick : part);
-      if (late && !i) {
+      if ((late || scenario === "direct") && !i) {
         void client.request("chat.send", {}).catch(() => {});
       }
       if (scenario.endsWith("cancel") && !i) {
@@ -989,7 +991,8 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       await vi.advanceTimersByTimeAsync(deadline - count * interval - 1);
       expect(ws.lastClose).toBeNull();
       await vi.advanceTimersByTimeAsync(1);
-      const reason = deadline >= 60000 ? "gateway first reply" : "inbound silence probe";
+      const missed = deadline >= 60000 && scenario !== "absolute";
+      const reason = missed ? "gateway first reply" : "inbound silence probe";
       expect(ws.lastClose).toEqual({ code: 4000, reason: `${reason} timeout` });
       await vi.advanceTimersByTimeAsync(1);
       expect(wsInstances).toHaveLength(2);

@@ -141,6 +141,7 @@ async function emitSessionMessage(
 type ChatSendParams = {
   attachments?: Array<{ content?: string; mimeType?: string }>;
   idempotencyKey?: string;
+  sessionKey: string;
 };
 
 async function openChatAndSubmitProbe(
@@ -424,10 +425,11 @@ suite.define(() => {
           sessions: [{ key: "main", sessionId, label: "Synthetic PR landing" }],
           heldRequests: [{ method: "chat.history", match: { cursor: "older-handoff" } }],
         });
-        const { runId } = await openChatAndSubmitProbe(page, gateway, {
+        const { runId, sendParams } = await openChatAndSubmitProbe(page, gateway, {
           deferSend: true,
           probeText: prompt,
         });
+        expect(sendParams).toMatchObject({ idempotencyKey: runId, message: prompt, sessionId });
         await stopFrameSampler(page);
         await gateway.setOnline(false);
         await page
@@ -505,20 +507,23 @@ suite.define(() => {
           nextOffset: 80,
           olderCursor: "older-handoff",
         };
-        await gateway.setMethodResponse("chat.startup", latestPage);
+        const match = { sessionKey: sendParams.sessionKey, inputRunIds: [runId] };
+        const inputReceipts = [{ runId, state: "consumed", consumedByEventId: USER_ECHO_ENTRY_ID }];
+        const latest = [
+          { match, response: { ...latestPage, inputReceipts } },
+          { match: {}, response: latestPage },
+        ];
+        await gateway.setMethodResponse("chat.startup", { cases: latest });
         await gateway.setMethodResponse("chat.history", {
           cases: [
             {
               match: { cursor: "older-handoff" },
               response: { ...response, messages: older, hasMore: false },
             },
-            { match: {}, response: latestPage },
+            ...latest,
           ],
         });
-        await gateway.setMethodResponse("chat.send", { runId, status: "ok", messageSeq: 489 });
         await gateway.setOnline(true);
-        const replay = await gateway.waitForRequest("chat.send", { after: 1 });
-        expect(replay.params).toMatchObject({ idempotencyKey: runId, message: prompt });
         const finalReply = page
           .locator(".chat-group.assistant .chat-bubble")
           .getByText(finalText, { exact: true });
@@ -549,7 +554,7 @@ suite.define(() => {
         expect(await userBubbles.count()).toBe(1);
         expect(await page.locator(".chat-send-status").count()).toBe(0);
         expect(await page.getByRole("button", { name: "Stop", exact: true }).count()).toBe(0);
-        expect(await gateway.getRequests("chat.send")).toHaveLength(2);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       },
     );
   });

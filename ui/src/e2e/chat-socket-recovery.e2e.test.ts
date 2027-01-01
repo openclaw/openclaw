@@ -9,11 +9,12 @@ import {
   requireRecord,
   requireString,
 } from "./chat-flow.test-support.ts";
+import { getInitialHistoryRequests } from "./chat-initial-history.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 
 suite.define(() => {
-  it("keeps a responsive socket until a lost chat acknowledgment needs one retry", async () => {
+  it("recovers a lost acknowledgment after 60 seconds without resending", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const sessionKey = "agent:main:main";
       const sessionId = "schedule-conversation";
@@ -67,17 +68,28 @@ suite.define(() => {
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       await advanceTo(60_000);
       expect((await sockets())?.[0]).toBe("closed");
+      const subscription = "sessions.messages.subscribe";
+      const after = (await gateway.getRequests(subscription)).length;
+      await gateway.resolveDeferred("chat.send");
       await page.clock.resume();
 
-      const retry = await gateway.waitForRequest("chat.send", { after: 1 });
-      expect(retry.params).toEqual({ ...first, __controlUiReconnectResume: true });
+      await gateway.waitForRequest(subscription, { after });
+      await expectBrowser(page.locator(".chat-send-status")).toHaveCount(0);
+      await expectBrowser(user).toBeVisible();
+      const opening = await getInitialHistoryRequests(gateway, sessionKey);
+      const history = await gateway.getRequests("chat.history", { sessionKey });
+      const reads = [...opening, ...history].map(
+        ({ params }) => requireRecord(params).initialHistory ?? params,
+      );
+      expect(reads).toContainEqual(expect.objectContaining({ inputRunIds: [runId] }));
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       await gateway.emitChatFinal({ runId, text: reply });
       const assistant = page.locator(".chat-group.assistant").getByText(reply, { exact: true });
       await expectBrowser(assistant).toBeVisible();
       await expectBrowser(user).toBeVisible();
       await expectBrowser(page.locator(".chat-send-status")).toHaveCount(0);
       expect(await sockets()).toEqual(["closed", "open"]);
-      expect(await gateway.getRequests("chat.send")).toHaveLength(2);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
     });
   });
 });

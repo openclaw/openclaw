@@ -209,7 +209,13 @@ export class GatewayBrowserClient {
   #pendingOwner: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   #connectDispatch = Promise.withResolvers<boolean>();
   readonly #initialConnectDispatch = this.#connectDispatch.promise.then(() => undefined);
-  readonly #chatEvents = new GatewayChatEvents((reason) => this.forceReconnect(reason));
+  #lastProgress?: WatchTime;
+  readonly #chatEvents = new GatewayChatEvents(
+    (reason) => this.forceReconnect(reason),
+    () => {
+      this.#lastProgress = this.#lastInboundActivityAt;
+    },
+  );
   #scopeUpgradeRuntime: Promise<GatewayScopeUpgrade> | null = null;
   #helloFeatureCatalog?: GatewayHelloFeatureCatalog | false;
   #pendingFeatures?: GatewayHelloOk["features"];
@@ -275,7 +281,14 @@ export class GatewayBrowserClient {
         if (!this.#controlUiHandshake || !webchat || isNativeMobileHost()) {
           return createBrowserGatewaySocket(this.#opts.url, handlers, timeoutMs);
         }
-        const parts = new SessionReplyParts();
+        const parts = new SessionReplyParts((progress) => {
+          this.#lastInboundActivityAt = watchTime();
+          if (progress) {
+            this.#lastProgress = this.#lastInboundActivityAt;
+          }
+          this.#clearInboundSilenceProbe();
+          this.#silentSendAt = this.#client.hasPendingRequests ? this.#lastInboundActivityAt : null;
+        });
         this.#replyParts = parts;
         const message = (raw: string) => {
           if (parts !== this.#replyParts) {
@@ -283,7 +296,7 @@ export class GatewayBrowserClient {
           }
           const frame = parts.receive(raw);
           if (frame === false) {
-            this.#lastInboundActivityAt = this.#silentSendAt = watchTime();
+            this.#lastProgress = this.#lastInboundActivityAt = this.#silentSendAt = watchTime();
             const gap = elapsedMs(this.#lastPart, this.#lastInboundActivityAt);
             this.#lastPart = this.#lastInboundActivityAt;
             const read = this.#awaitingReply.get(parts.receivingId()!);
@@ -291,6 +304,9 @@ export class GatewayBrowserClient {
             delete read?.chat;
             this.#clearInboundSilenceProbe();
           } else if (frame !== undefined) {
+            if (frame !== raw) {
+              this.#lastProgress = watchTime();
+            }
             handlers.message(frame);
           }
         };
@@ -446,11 +462,14 @@ export class GatewayBrowserClient {
         this.#chatEvents.dispatch(event, this.#opts.onEvent);
       },
       onGap: (info) => this.#opts.onGap?.(info),
-      onActivity: (responseId) => {
+      onActivity: (responseId, ok) => {
         this.#lastInboundActivityAt = watchTime();
         this.#silentSendAt = null;
         this.#clearInboundSilenceProbe(responseId);
         if (responseId !== undefined) {
+          if (this.#replyParts?.consumeLateStatus(responseId) && ok) {
+            this.#lastProgress = this.#lastInboundActivityAt;
+          }
           this.#retireReplyDeadline(responseId);
         }
       },
@@ -489,7 +508,15 @@ export class GatewayBrowserClient {
             }
           });
         }
-        this.#replyParts?.retire(id);
+        const status = method === "sessions.describe";
+        if (status && timing.ok) {
+          this.#lastProgress = this.#lastInboundActivityAt;
+        }
+        const expired = errorCode === "CLIENT_TIMEOUT" || errorCode === "CLIENT_ABORTED";
+        this.#replyParts?.retire(
+          id,
+          expired && (status || method === "sessions.messages.subscribe"),
+        );
         this.#opts.onRequestTiming?.(timing);
       },
       traceRequest: traceGatewayRequest,
@@ -859,14 +886,22 @@ export class GatewayBrowserClient {
         this.#armFirstReplyTimer();
       }
     }
+    const idleBudget = chatTimeout(this.#opts.chatTimeouts?.idleMs) ?? CHAT_WAIT_MS;
     if (!this.#firstReplyTimer) {
+      const quiet =
+        this.#replyParts && this.#lastProgress ? elapsedMs(this.#lastProgress, now) : Infinity;
       for (const [id, sent] of this.#awaitingReply) {
         if (
           (id !== this.#replyParts?.receivingId() ||
             (elapsedMs(this.#lastPart, now) >= 5_000 && !sent.window)) &&
           elapsedMs(sent, now) >= Math.max(FIRST_REPLY_TIMEOUT_MS, (sent.historyMs ?? 0) * 2)
         ) {
-          return this.forceReconnect("gateway first reply timeout");
+          if (quiet >= Math.min(elapsedMs(sent, now), idleBudget)) {
+            return this.forceReconnect("gateway first reply timeout");
+          }
+          if (sent.done) {
+            this.#retireReplyDeadline(id);
+          }
         }
       }
     }
@@ -903,7 +938,6 @@ export class GatewayBrowserClient {
     const gapMs = elapsedMs(this.#lastInboundActivityAt, now);
     const idleMs = this.#replyParts ? Math.min(gapMs, elapsedMs((this.#shownAt ??= now), now)) : 0;
     const age = probe ? elapsedMs(probe.started, now) : 0;
-    const idleBudget = chatTimeout(this.#opts.chatTimeouts?.idleMs) ?? CHAT_WAIT_MS;
     const delay = Math.max(
       INBOUND_SILENCE_CHECK_INTERVAL_MS,
       Math.min(
@@ -1133,6 +1167,7 @@ export class GatewayBrowserClient {
     this.#pendingPairing = null;
     this.#replyParts?.dispose();
     this.#replyParts = undefined;
+    this.#lastProgress = undefined;
     this.#connectionHello = null;
     this.#chatEvents.clear();
     this.#recovery = { ...this.#recovery, generation, resolved: false };

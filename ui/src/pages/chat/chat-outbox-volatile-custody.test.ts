@@ -195,6 +195,8 @@ it.each([
       const sendState = mode === "held" ? "held" : "waiting-reconnect";
       expect(host.chatQueue).toMatchObject([{ id, text, sendRunId, sendState }]);
       expect(host.chatQueue[0]?.sendAttempts).toBe(1);
+      const inputReceipts = [{ runId: sendRunId, state: "pending" }];
+      host.request.mockResolvedValueOnce({ sessionId: original.sessionId, inputReceipts });
       await resumeStoredChatOutboxes(host);
     }
   } finally {
@@ -205,14 +207,13 @@ it.each([
       await sending;
     }
   }
-  expect(requestCalls(host.request, "chat.send")).toHaveLength(mode === "replay" ? 2 : 1);
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
   if (mode === "held") {
     expect(host.chatQueue[0]?.sendState).toBe("held");
     expect(removeQueuedMessage(host, original.id, { discard: true })).toBe("removed");
   } else if (mode === "replay") {
-    expect(requestCalls(host.request, "chat.send")[1]?.[1]).toMatchObject({
-      idempotencyKey: original.sendRunId,
-    });
+    const query = { sessionKey: "agent:main", limit: 1, inputRunIds: [original.sendRunId] };
+    expect(requestCalls(host.request, "chat.history").map(([, p]) => p)).toEqual([query]);
   }
   expect(host.chatMessage).toBe("");
   expect(host.chatError ?? null).toBeNull();

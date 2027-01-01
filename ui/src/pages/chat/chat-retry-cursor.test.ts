@@ -79,13 +79,15 @@ it.each([
     "restored-during-admission",
     "missing-input-coverage",
   ].includes(mode);
-  if (!hasSavedAnswer && mode !== "partial") {
+  const refused = !hasSavedAnswer && mode !== "partial";
+  if (refused) {
     opening.deltaCursor = "before-question";
     opening.messages = [];
     opening.inputReceipts = [];
     opening.sessionInfo = {
       ...opening.sessionInfo,
       hasActiveRun: true,
+      lastRunId: "earlier-run",
       status: "running",
       activeLeafEntryId: "old",
     };
@@ -128,11 +130,12 @@ it.each([
   cacheChatSessionSnapshot(state.chatMessagesBySession!, state, { sessionKey }, snapshot);
   const restore = () => {
     state.chatQueue = [
-      queued("train", user.content, 1, "waiting-reconnect", {
+      queued("train", user.content, 1, refused ? "waiting-idle" : "waiting-reconnect", {
         sessionKey,
         sessionId,
         sendRunId: runId,
         sendAttempts: 1,
+        sendRequestStartedAtMs: 1,
       }),
     ];
     admitHostQueueItems(state);
@@ -177,9 +180,12 @@ it.each([
     chatOutboxOwner(state).syncHost(state);
   }
   const drain = resumeStoredChatOutboxes(state);
-  await deliveryStarted.promise;
+  if (refused) {
+    await deliveryStarted.promise;
+  }
   await vi.dynamicImportSettled();
-  expect(delivery).toHaveBeenCalled();
+  expect(delivery).toHaveBeenCalledTimes(refused ? 1 : 0);
+  expect(requestCalls(request, "chat.history")).toHaveLength(0);
   const load = chatHistoryRequests(state).historyLoad;
   expect(load.phase).toBe("in-flight");
   if (load.phase !== "in-flight") {
@@ -200,6 +206,7 @@ it.each([
     expect(requestCalls(request, "chat.history")).toHaveLength(0);
     expect(requestCalls(request, "chat.startup")).toHaveLength(covers ? 0 : 1);
     await drain;
+    expect(state.chatQueue).toHaveLength(0);
     return;
   }
   if (mode === "partial") {

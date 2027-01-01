@@ -126,6 +126,7 @@ function samePayloadInput(
 class ChatOutboxGatewayOwner {
   readonly admissions = new ChatOutboxAdmissions(() => this.prune());
   readonly savedInputs = new Map<string, PromptReceipt>();
+  readonly deferredPriorities = new Map<string, { host: Host; after: string; resume(): void }>();
   attentionRevision = 0;
   private readonly hosts = new Map<Host, HostProjection>();
   private readonly panes = new Set<Host>();
@@ -817,9 +818,16 @@ class ChatOutboxGatewayOwner {
       }
       projectedPrompts.delete(located.item);
       this.savedInputs.delete(id);
+      this.deferredPriorities.delete(id);
       this.admissions.release(id);
       this.projectLive(host, located.scope, id);
       this.change(host, id);
+      for (const [next, priority] of this.deferredPriorities) {
+        if (priority.after === id) {
+          this.deferredPriorities.delete(next);
+          priority.resume();
+        }
+      }
     }
     this.publish(undefined, true);
     if (located && options?.discard) {
@@ -882,6 +890,11 @@ class ChatOutboxGatewayOwner {
     }
   }
   resetSending(host: Host): void {
+    for (const [id, priority] of this.deferredPriorities) {
+      if (priority.host === host) {
+        this.deferredPriorities.delete(id);
+      }
+    }
     for (const pending of this.pendingSends) {
       if (pending.host === host) {
         this.pendingSends.delete(pending);

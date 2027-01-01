@@ -2,6 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { BrowserContext, Page } from "playwright/test";
 import { assert, expect, inject, it } from "vitest";
+import { createControlUiAttachmentFacts } from "../test-helpers/control-ui-attachment-fixtures.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   waitForControlUiGatewayReady,
@@ -70,7 +71,7 @@ const duplicateTab = async (context: BrowserContext, page: Page) => {
 };
 
 suite.define(() => {
-  it("automatically retries an attachment with its original key after a non-local plain HTTP reload", () =>
+  it("reconciles an attachment without resending after a non-local plain HTTP reload", () =>
     suite.withPage({ ...pageOptions, locale: "en-US" }, async ({ context, page }) => {
       const url = await chatUrl(context, suite.server.baseUrl, "plain HTTP");
       const gateway = await installGateway(page, true);
@@ -89,9 +90,12 @@ suite.define(() => {
 
       await send(page);
       const sent = await gateway.waitForRequest("chat.send");
-      expectAttachmentSend(sent.params, { message });
       const original = (await readQueue(page))[0]!;
       assert(original.attachmentPayload);
+      const runId = requireString(original.sendRunId, "attachment submission key");
+      const { key: sessionKey, sessionId } = await gateway.getSessionRow("main");
+      expectAttachmentSend(sent.params, { message, idempotencyKey: runId, sessionKey, sessionId });
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       const releasePreviewReads = await holdOutboxPreviewReads(page);
       await page.reload();
       await waitForControlUiGatewayReady(page);
@@ -100,6 +104,8 @@ suite.define(() => {
       await status.filter({ hasText: "Restoring…" }).waitFor();
       expect(await retainedTurn.locator("time, .chat-send-status button").count()).toBe(0);
       await expectRequestCountStable(gateway, "chat.send", 0);
+      const match = { sessionKey, limit: 1, inputRunIds: [runId] };
+      const after = await gateway.deferNext("chat.history", match);
       expect(await releasePreviewReads()).toBeGreaterThan(0);
       await expect
         .poll(async () => (await readQueue(page))[0]?.attachmentPayload?.key)
@@ -107,18 +113,33 @@ suite.define(() => {
       const recovered = (await readQueue(page))[0]!;
       assert(recovered.attachmentPayload);
       expect(recovered.sendRunId).toBe(original.sendRunId);
+      expect(recovered.sessionId).toBe(sessionId);
       expect(recovered.attachmentPayload.tabId).not.toBe(original.attachmentPayload.tabId);
       expect(recovered.attachmentPayload.key).not.toBe(original.attachmentPayload.key);
       await expectPayload(page, original.attachmentPayload.key);
       await expectPayload(page, recovered.attachmentPayload.key);
-      const retried = await gateway.waitForRequest("chat.send");
-      expect(retried.params).toEqual(sent.params);
+      await gateway.waitForRequest("chat.history", { match, after });
+      const id = "plain-http-attachment";
+      const inputReceipts = [{ runId, state: "consumed", consumedByEventId: id }];
+      await gateway.resolveDeferred("chat.history", { sessionId, inputReceipts }, { match });
+      const media = createControlUiAttachmentFacts([attachment]);
+      const metadata = { id, seq: 2, media };
+      const idempotencyKey = `${runId}:user`;
+      const turn = { role: "user", content: message, idempotencyKey, __openclaw: metadata };
+      await gateway.setHistoryMessages([...history, { ...turn, timestamp: Date.now() }]);
+      const event = { sessionKey, sessionId, messageId: id, messageSeq: 2 };
+      await gateway.emitGatewayEvent("session.message", {
+        ...event,
+        hasActiveRun: false,
+        status: "done",
+      });
+      await retainedTurn.locator(`[data-entry-id="${id}"]`).waitFor();
       await expect.poll(() => retainedTurn.locator(".chat-send-status").count()).toBe(0);
       expect(await retainedTurn.locator("time").count()).toBe(1);
-      await gateway.resolveDeferred("chat.send");
       await expect.poll(async () => (await readQueue(page)).length).toBe(0);
       await expect.poll(() => readPayloadBytes(page, recovered.attachmentPayload!.key)).toBeNull();
       await expectPayload(page, original.attachmentPayload.key);
+      await expectRequestCountStable(gateway, "chat.send", 0);
     }));
 
   it("sends an offline attachment once after its tab closes and the chat reopens", () =>

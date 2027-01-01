@@ -155,7 +155,7 @@ it.each(["ready", "discard"])(
     const original = JSON.parse(fixture.attempts[0]!) as RequestFrame;
     await vi.advanceTimersByTimeAsync(GATEWAY_STARTUP_ADMISSION_WAIT_MS);
     await fixture.sending;
-    expect(fixture.host.chatQueue[0]).toMatchObject({ sendState: "waiting-reconnect" });
+    expect(fixture.host.chatQueue[0]).toMatchObject({ sendState: "waiting-idle", sendAttempts: 1 });
     expect(fixture.host.chatError).toBeNull();
     expect(fixture.writes).toHaveLength(0);
     if (ending === "discard") {
@@ -303,7 +303,7 @@ describe("held history fixture lifetime", () => {
     const oldSends = [...history.sendRunIds];
     expect(history.storage).not.toBe(sessionStorage);
     expect(history.requests).toBe(1);
-    expect(queued).toMatchObject({ sendState: "waiting-reconnect", sendAttempts: 1 });
+    expect(queued).toMatchObject({ sendState: "waiting-idle", sendAttempts: 1 });
     expect(fixture.pending.hasPending).toBe(false);
     expect(retained.host.connected).toBe(false);
     expect(retained.host.connectionEpoch).toBeGreaterThan(retained.connectionEpoch);

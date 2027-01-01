@@ -41,6 +41,7 @@ import {
   admitHostQueueItems,
   createQueuedLocalCommand,
   idleChatHistory,
+  unsent,
 } from "./chat-outbox-recovery.test-support.ts";
 import { admitAndSubscribe } from "./chat-outbox-subscription.test-support.ts";
 import { shouldRenderQueuedSendInThread } from "./chat-progress.ts";
@@ -749,6 +750,7 @@ it.each([false, true])(
         ...item,
         routingSessionKey: undefined,
         sendAttempts: 1,
+        sendState: "waiting-idle",
         offlineTarget: "guarded",
       }));
     }
@@ -801,8 +803,8 @@ it("keeps a busy retry with its chat when the idle update reaches another open c
   expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
 });
 
-it("sends a busy replay when the session becomes idle after a lost receipt", async () => {
-  const { sent } = await loseGuardedAck();
+it("retries a refused send when the busy session becomes idle", async () => {
+  const { sent } = await refuseGuardedSend();
   useFakeClock();
   const send = vi.fn(ack("ok")).mockRejectedValueOnce(busyRefusal());
   const history = idleChatHistory();
@@ -811,7 +813,7 @@ it("sends a busy replay when the session becomes idle after a lost receipt", asy
   await subscribeAndResumeIdle(host);
   expect(send.mock.calls).toEqual([[sent]]);
   expect(host.chatError).toBeNull();
-  expect(host.chatQueue[0]).toMatchObject({ sendAttempts: 1, sendState: "waiting-reconnect" });
+  expect(host.chatQueue[0]).toMatchObject({ sendAttempts: 1, sendState: "waiting-idle" });
   expect(host.chatQueue[0]?.sendError).toBeUndefined();
   await resumeStoredChatOutboxes(host, {
     type: "event",
@@ -1094,12 +1096,12 @@ it("keeps the first guarded terminal timeout on the original key without admissi
   expect(host.chatQueue).toHaveLength(2);
 });
 
-async function loseGuardedAck() {
-  const [input] = await saveOffline("anchor", "Lost receipt");
+async function refuseGuardedSend() {
+  const [input] = await saveOffline("anchor", "Guarded input");
   const offlineHost = makeChatHost({
     requestHandlers: {
       "chat.send": () => {
-        throw new Error("gateway closed (1006)");
+        throw unsent();
       },
     },
   });
@@ -1107,6 +1109,7 @@ async function loseGuardedAck() {
   const stop = chatOutboxOwner(offlineHost).subscribe(offlineHost);
   await resumeStoredChatOutboxes(offlineHost);
   stop();
+  expect(offlineHost.chatQueue[0]?.sendState).toBe("waiting-idle");
   const before = requestCalls(offlineHost.request, "chat.send");
   expect(before).toHaveLength(1);
   expect(before[0]?.[1]).toMatchObject({
@@ -1132,7 +1135,7 @@ it.each([
   "live receipt",
   "late proof",
 ])("requires live user consent after a proven guarded stop (%s)", async (scenario) => {
-  const { input, sent } = await loseGuardedAck();
+  const { input, sent } = await refuseGuardedSend();
   const retryAbortedAttempt = crypto.randomUUID();
   const stopped = {
     runId: input.sendRunId,
@@ -1153,9 +1156,10 @@ it.each([
     inputReceipts: [{ runId: input.sendRunId, state: "consumed", consumedByEventId: "turn" }],
   };
   history.sessionInfo.sessionId = "original";
+  let receiptReady = true;
   const host = makeAnchoredHost({
     "chat.send": send,
-    "chat.history": history,
+    "chat.history": () => (receiptReady ? history : { ...history, inputReceipts: [] }),
     "chat.abort": { aborted: true },
   });
   advertiseIdle(host);
@@ -1173,6 +1177,7 @@ it.each([
   await retryQueuedChatMessage(host, input.id, { source: "automatic", canDispatch: () => true });
   await resumeStoredChatOutboxes(host);
   expect(send.mock.calls).toEqual([[sent]]);
+  const uncertain = { sendRunId: input.sendRunId, sendState: "waiting-reconnect" };
   if (scenario === "live disconnect" || scenario === "live receipt") {
     const response = createDeferred();
     send.mockImplementationOnce(() =>
@@ -1191,9 +1196,12 @@ it.each([
       await waiting;
     }
     host.connected = true;
+    receiptReady = false;
     await resumeStoredChatOutboxes(host);
+    receiptReady = true;
+    expect(host.chatQueue[0]?.retryAbortedAttempt).toBeUndefined();
     expect(send).toHaveBeenCalledTimes(2);
-    expect(host.chatQueue[0]).toMatchObject(held);
+    expect(host.chatQueue[0]).toMatchObject(uncertain);
     if (scenario === "live receipt") {
       await loadChatHistory(host, { deferBranches: true });
       expect(listStoredChatOutboxes(host)).toEqual([]);
@@ -1205,15 +1213,19 @@ it.each([
     reloadChatDocumentStorage([]);
     const next = makeChatHost({
       currentSessionId: "original",
-      requestHandlers: { "chat.send": send },
+      requestHandlers: {
+        "chat.send": send,
+        "chat.history": vi.fn().mockReturnValueOnce({ messages: [] }).mockReturnValue(history),
+      },
     });
     onTestFinished(chatOutboxOwner(next).subscribe(next));
     await resumeStoredChatOutboxes(next);
     expect(send).toHaveBeenCalledTimes(2);
-    expect(next.chatQueue[0]).toMatchObject(held);
+    expect(next.chatQueue[0]).toMatchObject(uncertain);
     await retryQueuedChatMessage(next, input.id, { source: "user" });
     const confirmation = { ...requireRecord(sent, "original"), retryAbortedAttempt };
-    expect(send.mock.calls).toEqual([[sent], [confirmation], [confirmation]]);
+    expect(send.mock.calls).toEqual([[sent], [confirmation]]);
+    await loadChatHistory(next, { deferBranches: true });
     expect(listStoredChatOutboxes(next)).toEqual([]);
     return;
   }
@@ -1235,7 +1247,9 @@ it.each([
       onTestFinished(chatOutboxOwner(next).subscribe(next));
       await resumeStoredChatOutboxes(next);
       expect(send).toHaveBeenCalledTimes(2);
-      expect(next.chatQueue[0]).toMatchObject(held);
+      expect(next.chatQueue[0]).toMatchObject(uncertain);
+      await retryQueuedChatMessage(next, input.id, { source: "user" });
+      expect(send).toHaveBeenCalledTimes(2);
     } finally {
       response.resolve();
       await waiting;
@@ -1330,7 +1344,7 @@ it.each([
 it.each(["original", "another"])(
   "waits for the visible reply subscription after disconnecting in %s",
   async (disconnected) => {
-    const { sent } = await loseGuardedAck();
+    const { sent } = await refuseGuardedSend();
     const subscribed = createDeferred<{ key: string }>();
     const host = makeChatHost({
       currentSessionId: "original",
@@ -1360,9 +1374,9 @@ it.each(["original", "another"])(
 );
 
 it.each(["failed", "superseded"] as const)(
-  "keeps a lost-ack replay queued for a new observer after a %s subscription",
+  "keeps a refused send queued for a new observer after a %s subscription",
   async (outcome) => {
-    const { input } = await loseGuardedAck();
+    const { input } = await refuseGuardedSend();
     const initialReply = createDeferred<{ key: string }>();
     const replacementReply = createDeferred<{ key: string }>();
     const subscribe = vi
@@ -1409,7 +1423,7 @@ it.each(["failed", "superseded"] as const)(
 it.each(["pending", "failed"] as const)(
   "keeps the original retry when switching from a %s subscription to an unavailable chat",
   async (phase) => {
-    const { sent } = await loseGuardedAck();
+    const { sent } = await refuseGuardedSend();
     const original = createDeferred<{ key: string }>();
     const other = "agent:main:other";
     const host = makeChatHost({
@@ -1453,8 +1467,8 @@ it.each(["pending", "failed"] as const)(
   },
 );
 
-it("keeps a guarded send identical after losing the ACK and reconnecting without the capability", async () => {
-  const { sent } = await loseGuardedAck();
+it("preserves a refused guarded send after loss of the idle capability", async () => {
+  const { sent } = await refuseGuardedSend();
   const next = makeChatHost({
     currentSessionId: "different",
     chatDisplayedLeafEntryId: "different-leaf",
@@ -1467,7 +1481,7 @@ it("keeps a guarded send identical after losing the ACK and reconnecting without
 });
 
 it("keeps a guarded replay under review after legacy validation until its receipt arrives", async () => {
-  const { input, sent } = await loseGuardedAck();
+  const { input, sent } = await refuseGuardedSend();
   const send = vi.fn((params: unknown) => {
     if ("requireIdle" in requireRecord(params, "legacy send")) {
       throw gatewayRequestError(
@@ -1525,7 +1539,7 @@ it.each(["payload", "attachment", "capable peer"])(
       chatAttachments: [createStagedAttachment("retained")],
       requestHandlers: {
         "chat.send": () => {
-          throw new Error("gateway closed (1006)");
+          throw unsent();
         },
       },
     });
@@ -1596,7 +1610,7 @@ it.each(["payload", "attachment", "capable peer"])(
 it.each(["retry", "receipt", "unattempted"])(
   "preserves guarded custody across reload during a picker wait (%s)",
   async (scenario) => {
-    const replay = scenario === "unattempted" ? undefined : await loseGuardedAck();
+    const replay = scenario === "unattempted" ? undefined : await refuseGuardedSend();
     const input = replay?.input ?? (await saveOffline("anchor", "New input"))[0]!;
     if (replay) {
       const legacy = makeChatHost({
@@ -1696,7 +1710,7 @@ it.each(["failed history", "active run", "failed subscription", "an active roste
             ])
           : null,
       chatQueue: [
-        queued("retry", "Retained retry", 1, attempted ? "waiting-reconnect" : "waiting-idle", {
+        queued("retry", "Retained retry", 1, "waiting-idle", {
           sessionKey: second,
           sessionId: "saved-session",
           retryLifecycleRevision: "reviewed",
@@ -1758,7 +1772,7 @@ it.each(["original", "replacement"])(
       sessionKey,
       currentSessionId: "original",
       chatQueue: [
-        queued("retained-input", "Lost receipt", 1, "waiting-reconnect", {
+        queued("retained-input", "Refused input", 1, "waiting-idle", {
           sendRunId: "retained-matrix-send",
           sendAttempts: 1,
           offlineTarget: "guarded",
@@ -1996,7 +2010,7 @@ it("replays attempted durable and memory-only sends FIFO with their original key
     id,
     text,
     createdAt,
-    sendState: "waiting-reconnect",
+    sendState: "waiting-idle",
     sendRunId: `run-${id}`,
     sessionId: "original-physical-session",
     sendAttempts: 1,
@@ -3690,7 +3704,7 @@ it("settles a consumed memory-only retry while durable storage is unreadable", a
   keepVolatileQueuedMessage(
     host,
     host.sessionKey,
-    queued("memory-consumed", "Memory input", 1, "waiting-reconnect", {
+    queued("memory-consumed", "Memory input", 1, "waiting-idle", {
       sendRunId: "memory-consumed-run",
       sendAttempts: 1,
       sessionId: "memory-physical",

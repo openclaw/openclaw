@@ -233,6 +233,7 @@ export function reconcilePendingInputPage(
   page: ChatPendingInputsPage | undefined,
   receipts?: ChatInputReceipts,
   queriedRunIds?: readonly string[],
+  lifecycleRevision?: string | null,
 ): ChatPendingInputsPage {
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
   const stopped = new Set<string>();
@@ -259,7 +260,14 @@ export function reconcilePendingInputPage(
   }
   for (const item of state.chatQueue) {
     const runId = item.sendRunId;
-    if (!runId || (item.sessionId && item.sessionId !== state.currentSessionId)) {
+    if (
+      !runId ||
+      (item.sessionId && item.sessionId !== state.currentSessionId) ||
+      (item.retryLifecycleRevision !== undefined &&
+        (item.sessionId
+          ? item.retryLifecycleRevision !== lifecycleRevision
+          : !item.sendAttempts || !state.currentSessionId || !acceptedRunIds.has(runId)))
+    ) {
       continue;
     }
     const accepted = acceptedRunIds.has(runId);
@@ -335,6 +343,7 @@ export function applyChatPendingInputs(
   options: {
     receipts?: ChatInputReceipts;
     queriedRunIds?: readonly string[];
+    lifecycleRevision?: string | null;
   } = {},
 ): void {
   let view = getChatPendingInputs(state);
@@ -348,7 +357,8 @@ export function applyChatPendingInputs(
     return;
   }
   const { receipts } = update;
-  const displayPage = reconcilePendingInputPage(state, update.page, receipts, ids);
+  const revision = options.lifecycleRevision;
+  const displayPage = reconcilePendingInputPage(state, update.page, receipts, ids, revision);
   if (view?.ownOnly) {
     view.ownOnly = undefined;
     view.request = undefined;

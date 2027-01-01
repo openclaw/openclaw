@@ -46,7 +46,7 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 | Visible browser tab, silent connection, nothing pending      | Check at about 18 seconds; retry at about 33 seconds  |
 | Silent connection, request pending                           | Checked after about 5 seconds                         |
 | Return to the tab, or wake from sleep of more than 3 seconds | Checked at once                                       |
-| Request with no reply or acceptance                          | Connection treated as failed after 60 seconds         |
+| Request with no reply or acceptance                          | Checked at 60 seconds; live replies can delay retry   |
 
 A missing reply to a presence or viewer update does not disconnect an otherwise
 responsive tab. If a session status check times out, a later successful ping
@@ -54,7 +54,9 @@ keeps that missed reply from disconnecting the tab.
 
 If a chat history request stalls, the browser checks the
 connection before the deadline. A successful check keeps live replies flowing
-while history recovers.
+while history recovers. Incoming history, assistant text, or session details can
+also keep the connection open while another request waits. Requests with a
+timeout still time out. Late history does not reopen a canceled request.
 
 Hidden tabs do not check the connection. They recover when you return to them or
 when the network comes back.
@@ -80,7 +82,7 @@ conversation before you try again. The browser does not resend it.
 After a reconnect, the open conversation loads first. Other lists can take up to
 two minutes to refresh. Opening a picker or refreshing a list loads it at once.
 
-Reconnecting resends only the queues described below. Repeat plugin installs,
+Reconnecting resumes only the queues described below. Repeat plugin installs,
 setup answers, and Usage exports yourself.
 
 ### Incompatible protocol after an update
@@ -149,10 +151,10 @@ Personal sidebar pins work offline.
 ## Chat messages while offline
 
 During the first connection, your draft stays in the composer. After that, text and
-attachment messages queue in the tab and send automatically after reconnect.
+attachment messages queue in the tab and normally send automatically after reconnect.
 
 If you close the tab or browser first, reopen the chat in the same browser. The
-queued messages return to their conversations and send once the Gateway is back.
+queued messages return to their conversations when the Gateway is back.
 This needs HTTPS or localhost. Closing the tab discards them over plain HTTP, in an
 OpenClaw incognito chat, when the browser's storage is full, or after you switch
 accounts or choose **Forget this browser**.
@@ -168,14 +170,19 @@ download the recording before leaving the tab.
 
 | State                     | Meaning                                                                                    |
 | ------------------------- | ------------------------------------------------------------------------------------------ |
-| **Waiting for reconnect** | Not yet acknowledged; resends automatically                                                |
+| **Waiting for reconnect** | Waiting to send a queued message or confirm one the browser already sent                   |
+| **Restoring…**            | Checking whether a sent message arrived; later messages in that conversation wait          |
 | **Needs review**          | Its conversation is unknown, or an earlier send could not be verified; **Retry** to decide |
 | **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                                      |
 
 - **Retry** on a message with an unknown conversation sends it to the conversation
   you are viewing.
 - If the chat was reset, check the current chat before you choose **Retry**.
-- An automatic resend does not start a second turn.
+- If the connection drops before the Gateway acknowledges a message, the browser
+  checks for confirmation instead of sending it again. If confirmation never
+  arrives, the message can stay pending. Later messages in that conversation also
+  wait; other conversations can continue. Check the conversation before sending
+  a new copy. Messages that never went out send automatically when their turn comes.
 - **Discard** removes only this browser's copy. It does not cancel work the
   Gateway already accepted.
 - Edit, reorder, or remove queued messages above the composer. Messages the

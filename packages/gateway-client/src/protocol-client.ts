@@ -555,7 +555,7 @@ export class GatewayProtocolClient<TPlan> {
         return;
       }
     }
-    this.opts.onActivity?.(parsed.id);
+    this.opts.onActivity?.(parsed.id, parsed.ok);
     this.#requests.handleResponse(parsed, receivedAt);
   }
 

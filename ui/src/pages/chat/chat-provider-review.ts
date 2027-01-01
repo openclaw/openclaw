@@ -1,5 +1,6 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
+import { unconfirmedChatSend } from "../../lib/chat/outbox-store-codec.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import {
   isUiGlobalSessionKey,
@@ -100,6 +101,7 @@ export function holdProviderReviewQueuedInputs(
       update: (entry: typeof item) => ({
         ...entry,
         sendState: "held" as const,
+        heldForReceipt: unconfirmedChatSend(entry) ? (true as const) : undefined,
         sendError: t("chat.providerReview.queuedInputHeld"),
       }),
     }));

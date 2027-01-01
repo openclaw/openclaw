@@ -737,7 +737,7 @@ it.each(["legacy", "captured"])(
       connected: false,
       currentSessionId: sessionId,
       chatQueue: [
-        queued("restore", "Question", 1, "waiting-reconnect", {
+        queued("restore", "Question", 1, "waiting-idle", {
           sendRunId: runId,
           sendAttempts: 1,
           sessionId,

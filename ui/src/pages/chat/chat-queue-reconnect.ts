@@ -123,11 +123,7 @@ export function reconnectChatRunId(host: ChatHost, row?: GatewaySessionRow) {
 }
 
 function disconnectedSend(item: ChatQueueItem): ChatQueueItem {
-  return {
-    ...item,
-    sendState:
-      item.offlineTarget === "guarded" && item.retryAbortedAttempt ? "held" : "waiting-reconnect",
-  };
+  return { ...item, sendState: "waiting-reconnect", retryAbortedAttempt: undefined };
 }
 
 export function markQueuedChatSendsWaitingForReconnect(host: ChatQueueScopedSessionHost) {
@@ -143,9 +139,9 @@ export function markQueuedChatSendsWaitingForReconnect(host: ChatQueueScopedSess
     }
     if (
       item.sendState === "waiting-idle" &&
-      item.sendAttempts === 0 &&
-      item.sendRequestStartedAtMs === undefined &&
-      isQueuedMessageBeingEdited(host, item.id)
+      ((item.sendAttempts ?? 0) > 0 ||
+        item.sendRequestStartedAtMs !== undefined ||
+        (item.sendAttempts === 0 && isQueuedMessageBeingEdited(host, item.id)))
     ) {
       continue;
     }

@@ -227,6 +227,7 @@ export type ChatQueueItem = {
   sendAttempts?: number;
   sendError?: string;
   sendRunId?: string;
+  heldForReceipt?: true;
   retryAbortedAttempt?: string;
   retryLifecycleRevision?: string | null;
   supersededFailureRunId?: string;

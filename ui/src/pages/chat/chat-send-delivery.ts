@@ -133,7 +133,7 @@ export async function sendQueuedChatMessage(
     return preparationFailure ?? "failed";
   }
   let expectedLeafEntryId = resolveQueuedChatLeaf(host, queued, options);
-  if (queued.sendAttempts && queued.sendState === "waiting-reconnect") {
+  if (queued.sendAttempts && queued.sendState === "waiting-idle") {
     const requests = chatHistoryRequests(host);
     while (requests.subscriptionReady && onRetryRoute()) {
       const subscription = requests.subscriptionReady;

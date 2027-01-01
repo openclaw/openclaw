@@ -1,3 +1,7 @@
+import {
+  GatewayPayloadLimitError,
+  GatewayProtocolRequestTimeoutError,
+} from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
@@ -342,7 +346,7 @@ export async function sendPreparedChatQueueItem(
           ? { offlineTarget: "guarded" as const }
           : {}),
         sendError: undefined,
-        retryAbortedAttempt: options?.retryAbortedAttempt,
+        retryAbortedAttempt: undefined,
         sendRunId: runId,
         sendState: "sending",
         sendRequestStartedAtMs: requestStartedAtMs,
@@ -681,7 +685,13 @@ export async function sendPreparedChatQueueItem(
             details.reason === "chat-input-cancelled" ? `retry:${runId}` : null,
           );
         }
-        if (options?.retryAbortedAttempt) {
+        if (
+          options?.retryAbortedAttempt &&
+          (err instanceof GatewayRequestError ||
+            err instanceof GatewayPayloadLimitError ||
+            (err instanceof GatewayProtocolRequestTimeoutError && !err.requestSent) ||
+            (err instanceof Error && err.message === "gateway not connected"))
+        ) {
           const current = readQueuedMessageById(host, id);
           if (current && sameQueuedDeliveryVersion(current, sendingItem)) {
             const error = formatConnectError(err);
@@ -721,6 +731,8 @@ export async function sendPreparedChatQueueItem(
             const retry = updateQueuedSendItem(host, storageMode, id, (item) => ({
               ...item,
               sendRunId: retryRunId,
+              sendAttempts: 0,
+              sendRequestStartedAtMs: undefined,
               sendError: undefined,
               sessionId: restriction.recovery?.sessionId,
               sendState: "sending",

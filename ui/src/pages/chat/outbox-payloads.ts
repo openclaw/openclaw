@@ -25,6 +25,7 @@ export function outboxPayloadError(reason: OutboxPayloadFailure): string {
 export function failOutboxPayload(item: ChatQueueItem, reason: OutboxPayloadFailure) {
   const awaitingDelivery =
     item.sendState !== "failed" &&
+    item.sendState !== "waiting-idle" &&
     ((item.sendAttempts ?? 0) > 0 || item.sendRequestStartedAtMs !== undefined);
   return {
     ...item,

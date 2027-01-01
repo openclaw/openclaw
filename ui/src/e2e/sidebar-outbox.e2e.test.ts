@@ -8,6 +8,7 @@ import {
   controlUiSessionUrl,
   createChatFlowE2eSuite,
   installMockGateway,
+  reconnectPastUnrelatedReceipt,
   requireRecord,
   requireString,
 } from "./chat-flow.test-support.ts";
@@ -202,33 +203,36 @@ suite.define(() => {
       expect(await gateway.getRequests("chat.send")).toHaveLength(2);
     });
   });
-  it("keeps pending submissions out of System and retires them on duplicate acknowledgment", async () => {
+  it("keeps pending sends out of System until a matching receipt retires them", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       const sessionKey = "agent:main:late-custody";
+      const sessionId = "late-custody-conversation";
       const { gateway, composer } = await openOutbox(page, {
         sessionKey,
+        sessions: [{ key: sessionKey, sessionId, kind: "direct" }],
         heldMethods: ["chat.send"],
       });
-      await composer.fill("Reconcile this pending input");
+      const message = "Reconcile this pending input";
+      await composer.fill(message);
       await page.getByRole("button", { name: "Send message", exact: true }).click();
       const first = await gateway.waitForRequest("chat.send");
+      expect(first.params).toMatchObject({ sessionKey, sessionId, message });
       const runId = requireString(requireRecord(first.params).idempotencyKey, "submission id");
       await gateway.setOnline(false);
       const pending = page.locator('.chat-send-status[data-send-state="waiting-reconnect"]');
       await pending.getByText("Waiting for reconnect", { exact: true }).waitFor();
       await expectReservedInbox(page);
-      await gateway.setOnline(true);
-      const replay = await gateway.waitForRequest("chat.send", { after: 1 });
-      expect(replay.params).toEqual({
-        ...requireRecord(first.params),
-        __controlUiReconnectResume: true,
-      });
+      const match = { sessionKey, limit: 1, inputRunIds: [runId] };
+      await reconnectPastUnrelatedReceipt(gateway, match, "another-session", runId);
+      const inputReceipts = [{ runId, state: "pending", queued: true }];
+      await pending.getByText("Restoring…", { exact: true }).waitFor();
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       await expectCount(page.locator(".sidebar-issues-button__count"), 0);
       await page.locator(".sidebar-issues-button").click();
       await page.locator("#sidebar-issues-tab-system").click();
       await expectCount(page.locator('[data-attention-kind="outbox"]'), 0);
       await page.keyboard.press("Escape");
-      await gateway.resolveDeferred("chat.send", { runId, status: "queued" });
+      await gateway.resolveDeferred("chat.history", { sessionId, inputReceipts }, { match });
       await expect
         .poll(() =>
           page.evaluate(
@@ -242,8 +246,9 @@ suite.define(() => {
         )
         .toBe(false);
       expect(await page.locator(".chat-send-status").count()).toBe(0);
+      await expectCount(page.locator(".sidebar-issues-button:enabled"), 1);
       await expectCount(page.locator(".sidebar-issues-button__count"), 0);
-      expect(await gateway.getRequests("chat.send")).toHaveLength(2);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
     });
   });
 });

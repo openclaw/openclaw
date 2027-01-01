@@ -8,6 +8,7 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
 import {
   hasValidQueuedRoutingSessionKey,
+  unconfirmedChatSend,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
 import {
@@ -140,8 +141,8 @@ export function scheduleStoredChatOutboxRetry(
   delayMs: number,
   dependencies: ChatOutboxDrainDependencies,
   guard?: RetryGuard,
+  key = storedChatOutboxScopeKey(scope),
 ) {
-  const key = storedChatOutboxScopeKey(scope);
   scheduleChatOutboxRetry(
     host,
     key,
@@ -259,16 +260,28 @@ async function reconcileStoredChatOutboxHead(
   if (!isCurrent()) {
     return "stop";
   }
-  return recovery.reconcileStoredChatOutboxHead(
+  const receipt = unconfirmedChatSend(item);
+  const key = receipt && JSON.stringify([item.id, receipt, connectionEpoch]);
+  if (key && consumeChatOutboxRetry(host, key, false)) {
+    return "blocked";
+  }
+  const resolveOwner = () =>
+    isCurrent() && readQueuedMessageById(host, item.id)?.sendRunId === receipt ? host : undefined;
+  const guard = key ? { resolveOwner } : undefined;
+  const result = await recovery.reconcileStoredChatOutboxHead(
     host,
     outbox,
     item,
     client,
     isCurrent,
-    (delayMs: number) => scheduleStoredChatOutboxRetry(host, outbox, delayMs, dependencies),
+    (ms) => scheduleStoredChatOutboxRetry(host, outbox, ms, dependencies, guard, key),
     ownsOfflineDelivery,
     description,
   );
+  if (key) {
+    settleChatOutboxRetry(client, key);
+  }
+  return result;
 }
 
 export function chatOutboxItemWaits(
@@ -342,7 +355,8 @@ async function drainStoredChatOutbox(
       const key = chatOutboxConversationKey(host, outbox, entry);
       return key === undefined || !blockedRoutes.has(key);
     };
-    const priorityItem = outbox.queue.find(
+    const receipt = outbox.queue.find((entry) => eligible(entry) && unconfirmedChatSend(entry));
+    const priority = outbox.queue.filter(
       (entry) =>
         lane.freshAdmissions.has(entry.id) &&
         (entry.queueMode === "steer" ||
@@ -350,11 +364,54 @@ async function drainStoredChatOutbox(
           (entry.intent && lane.pendingOptions.get(entry.id)?.allowActiveRunSend)) &&
         eligible(entry),
     );
+    if (receipt && priority.length) {
+      const owner = chatOutboxOwner(host);
+      const key = chatOutboxConversationKey(host, outbox, receipt);
+      const connected = captureChatConnectionOwner(host);
+      const { currentSessionId, sessions, sessionKey } = host;
+      for (const entry of priority) {
+        if (entry === receipt || !key || chatOutboxConversationKey(host, outbox, entry) !== key) {
+          continue;
+        }
+        const { id, queueMode } = entry;
+        const options = lane.pendingOptions.get(id);
+        lane.freshAdmissions.delete(id);
+        lane.pendingOptions.delete(id);
+        owner.deferredPriorities.set(id, {
+          host,
+          after: receipt.id,
+          resume() {
+            if (
+              !connected() ||
+              host.sessions !== sessions ||
+              host.sessionKey !== sessionKey ||
+              host.currentSessionId !== currentSessionId ||
+              outboxOwnerKey(host) !== owner.ownerGatewayKey
+            ) {
+              return;
+            }
+            const current = readQueuedMessageById(host, id);
+            const expected =
+              entry.sendState === "submitting" && current?.sendState === "waiting-idle"
+                ? { ...entry, sendState: "waiting-idle" as const }
+                : entry;
+            if (
+              current &&
+              current.queueMode === queueMode &&
+              sameQueuedDeliveryVersion(current, expected)
+            ) {
+              void scheduleStoredChatOutboxDrain(host, scope, dependencies, id, options);
+            }
+          },
+        });
+      }
+    }
     const dispatch = pendingReconnectDispatch(host.client);
     const selected = dispatch && outbox.queue.find((entry) => entry.sendRunId === dispatch.runId);
     const preferred = selected && chatOutboxConversationKey(host, outbox, selected);
     const storedItem =
-      priorityItem ??
+      receipt ??
+      priority[0] ??
       (preferred === undefined
         ? undefined
         : chatOutboxHead(
@@ -435,6 +492,7 @@ async function drainStoredChatOutbox(
       saved && item.sendState === "waiting-idle"
         ? { ...saved.item, sendState: item.sendState }
         : saved && saved.item;
+    const checkReceipt = Boolean(unconfirmedChatSend(item));
     if (item.sendState === "failed" && !freshItem) {
       blockRoute();
       continue;
@@ -443,6 +501,7 @@ async function drainStoredChatOutbox(
       (savedAttempt && !sameQueuedDeliveryVersion(item, savedAttempt)) ||
       (!freshItem && chatOutboxOwner(host).hasPendingSubmission(outbox, storedItem)) ||
       (item.sendState === "held" &&
+        !checkReceipt &&
         !(
           freshItem &&
           item.retryAbortedAttempt &&
@@ -465,7 +524,7 @@ async function drainStoredChatOutbox(
       continue;
     }
     holds.delete(item.id);
-    if (item.localCommandName) {
+    if (item.localCommandName && !checkReceipt) {
       // Commands execute against the current pane, including a legacy row's stored destination.
       const commandVisible = visibleSessionMatches(host, route, outbox.agentId);
       if (!commandVisible || isChatBusy(host)) {
@@ -610,7 +669,7 @@ async function drainStoredChatOutbox(
     if (!freshAdmission || !visible) {
       lane.reconcileActiveRun = false;
     }
-    if (!backgroundRetry && (!freshAdmission || !visible)) {
+    if (checkReceipt || (!backgroundRetry && (!freshAdmission || !visible))) {
       const reconciled = await reconcileStoredChatOutboxHead(
         host,
         outbox,
@@ -618,6 +677,7 @@ async function drainStoredChatOutbox(
         dependencies,
         reconcileActiveRun,
         offline?.isCurrent,
+        checkReceipt,
       );
       if (reconciled === "stop" || reconciled === "blocked") {
         if (offline && !offline.isCurrent() && transferOfflineHead()) {

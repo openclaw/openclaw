@@ -7,6 +7,7 @@ import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   hasValidQueuedRoutingSessionKey,
+  unconfirmedChatSend,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
@@ -26,7 +27,11 @@ import {
 import { isUiGlobalSessionKey } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { reviewedChatRetryMatches, setChatError } from "./chat-history-state.ts";
+import {
+  getChatHistoryLoadState,
+  reviewedChatRetryMatches,
+  setChatError,
+} from "./chat-history-state.ts";
 import {
   scheduleStoredChatOutboxDrain,
   type QueuedChatSendOptions,
@@ -44,8 +49,10 @@ import {
 import {
   clearPendingQueueItemsForRun,
   readQueuedMessageById,
+  removeQueuedMessage,
   updateQueuedMessage,
 } from "./chat-queue.ts";
+import { retainReconnectReply, settleStoppedReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { chatOutboxDrainDependencies, deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { canSendVolatileQueueItem, reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
@@ -184,6 +191,7 @@ export async function retryChatDelivery(
       : item;
   if (
     !visible ||
+    unconfirmedChatSend(visible) ||
     (reviewPaused && confirmingHeldRetry) ||
     !sameQueuedDeliveryVersion(visible, clicked) ||
     isQueuedMessageBeingEdited(host, id) ||
@@ -360,6 +368,14 @@ export async function reconcileStoredChatOutboxHead(
   const sessionId = host.currentSessionId;
   const sessions = host.sessions;
   const visible = matches(host, route, outbox.agentId);
+  const receiptId = unconfirmedChatSend(item);
+  const wait = (delay = CHAT_OUTBOX_RETRY_DEFAULT_MS): "blocked" => {
+    scheduleRetry(delay);
+    return "blocked";
+  };
+  if (receiptId && visible && getChatHistoryLoadState(host).phase === "in-flight") {
+    return wait();
+  }
   const readRecoveryAgentId = () => {
     if (outbox.agentId || isUiGlobalSessionKey(outbox.sessionKey)) {
       return outbox.agentId;
@@ -415,8 +431,12 @@ export async function reconcileStoredChatOutboxHead(
               ? { agentId: outbox.agentId }
               : {}),
             limit: 1,
+            ...(receiptId ? { inputRunIds: [receiptId] } : {}),
           },
-          { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+          {
+            timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+            ...(receiptId ? { background: true } : {}),
+          },
         );
     if (!ownerIsCurrent()) {
       return "stop";
@@ -429,6 +449,33 @@ export async function reconcileStoredChatOutboxHead(
       return "continue";
     }
     const row = history.sessionInfo;
+    if (receiptId) {
+      const receipt = history.inputReceipts?.find((entry) => entry.runId === receiptId);
+      const target = row?.sessionId ?? history.sessionId;
+      if (
+        !receipt ||
+        (receipt.state !== "pending" && receipt.state !== "consumed") ||
+        host.sessions !== sessions ||
+        (visible && !ownsRecovery()) ||
+        (row &&
+          (!keysMatch(row.key, route) ||
+            (outbox.agentId && row.agentId && outbox.agentId !== row.agentId))) ||
+        (item.sessionId
+          ? target !== item.sessionId ||
+            (reviewedRetry && (row?.lifecycleRevision ?? null) !== item.retryLifecycleRevision)
+          : !target || (visible && sessionId && target !== sessionId))
+      ) {
+        return wait();
+      }
+      if (receipt.state === "pending" && receipt.cancelled) {
+        if (visible) {
+          settleStoppedReconnectReply(host, new Set([receiptId]));
+        }
+      } else {
+        retainReconnectReply(host, receiptId, outbox, item.routingSessionKey, target);
+      }
+      return removeQueuedMessage(host, item.id) === "removed" ? "continue" : storageFailed();
+    }
     // An offline anchor can vouch for the conversation only while this pane still shows it.
     const targetSessionId =
       row?.sessionId ??
@@ -554,6 +601,9 @@ export async function reconcileStoredChatOutboxHead(
       error instanceof GatewayProtocolRequestTimeoutError
         ? CHAT_OUTBOX_RETRY_DEFAULT_MS
         : retryableGatewayDelayMs(error);
+    if (receiptId) {
+      return wait(delay ?? undefined);
+    }
     if (delay !== null) {
       scheduleRetry(delay);
     } else if (error instanceof GatewayRequestError) {
