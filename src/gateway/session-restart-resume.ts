@@ -831,6 +831,7 @@ async function resumeRestartStore(
               skip: ReturnType<typeof restartResumeSkipReason>;
               childResume: boolean;
             }
+          | { queueSessionId: string }
           | undefined
         >({
           ...target,
@@ -943,7 +944,11 @@ async function resumeRestartStore(
                   : {}),
             };
             return {
-              result: marker ? { entry, marker, parked, skip, childResume } : undefined,
+              result: marker
+                ? { entry, marker, parked, skip, childResume }
+                : reason === "reply-completed"
+                  ? { queueSessionId: entry.sessionId }
+                  : undefined,
               replacements:
                 orphanedRun ||
                 selected.mainRestartRecovery ||
@@ -953,7 +958,7 @@ async function resumeRestartStore(
             };
           },
         });
-        if (!resumed) {
+        if (!resumed || "queueSessionId" in resumed) {
           if (skipReason === "scope-changed") {
             ended.add(sessionKey);
           }
@@ -961,7 +966,7 @@ async function resumeRestartStore(
           if (skipReason === "scope-changed" || skipReason === "orphaned-run-interrupted") {
             await settleRestartRetainedSubagentRun(sessionKey);
           }
-          return undefined;
+          return resumed;
         }
         const { entry, marker, parked, skip, childResume } = resumed;
         selection.committed = entry;

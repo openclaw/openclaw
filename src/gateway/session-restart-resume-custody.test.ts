@@ -86,6 +86,7 @@ it.each([
   { requester: "preserved without a row", ended: false, correction: false },
   { requester: "retry preserves unstaged", ended: false, correction: false },
   { requester: "retry clears unstaged", ended: false, correction: false },
+  { requester: "delivered clear", ended: false, correction: false },
   { requester: "generic marker", ended: false, correction: false },
   { requester: "replaced terminal run", ended: false, correction: false },
   { requester: "missed during discovery", ended: false, correction: false },
@@ -160,7 +161,8 @@ it.each([
         const replacedTerminal = requester === "replaced terminal run";
         const generic = requester === "generic marker" || replacedTerminal;
         const missed = requester === "missed during discovery";
-        const clear = requester === "generic marker" || missed || retryClear;
+        const delivered = requester === "delivered clear";
+        const clear = delivered || requester === "generic marker" || missed || retryClear;
         const replaced =
           requester === "replaced without a row" ||
           requester === "replaced before selection" ||
@@ -189,6 +191,18 @@ it.each([
         if (stopped) {
           replaceSessionEntrySync(target, {
             ...entry,
+            ...(delivered
+              ? {
+                  lifecycleRunId: "interrupted",
+                  pendingFinalDelivery: {
+                    kind: "transport-only",
+                    intentId: "intent-interrupted",
+                    sourceRunId: "interrupted",
+                    createdAt: 1,
+                    deliveries: [{ id: "delivery-0", state: "delivered" }],
+                  },
+                }
+              : {}),
             ...(generic
               ? {
                   lifecycleRunId: "interrupted",
@@ -464,6 +478,9 @@ it.each([
                 const saved = await readSessionEntryReadOnlyInWorker(target);
                 expect(saved).toBeDefined();
                 expect(saved?.resumeAfterRestart).toBeUndefined();
+                if (delivered) {
+                  expect(saved).toMatchObject({ status: "done", lastRunId: "interrupted" });
+                }
                 if (generic) {
                   expect(saved?.lastRunId).toBe("interrupted");
                 }
