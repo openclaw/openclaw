@@ -5,6 +5,7 @@ import { sleepWithAbort } from "../../../infra/backoff.js";
 import { emitDiagnosticsTimelineEvent } from "../../../infra/diagnostics-timeline.js";
 import { isNetworkOffline } from "../../../infra/net/network-offline.js";
 import type { Model } from "../../../llm/types.js";
+import { getSessionControllerEntryForOperation } from "../../../sessions/session-controller.state.js";
 import { monotonicNow } from "../../../shared/monotonic-time.js";
 import {
   type AuthProfileFailureReason,
@@ -52,8 +53,11 @@ const MAX_OUTPUT_LIMIT_RETRIES = 1;
 const DEFAULT_TRANSIENT_RETRY_WINDOW_MS = 90_000;
 const TRANSIENT_RETRY_BASE_DELAY_MS = 1_000;
 const TRANSIENT_RETRY_MAX_DELAY_MS = 30_000;
+const SILENT_MODEL_MAX_DELAY_MS = 300_000;
+const SILENT_MODEL_NOTICE_RETRY = 6;
 const RATE_LIMIT_RETRY_MAX_DELAY_MS = 60_000;
 const NETWORK_CHECK_INTERVAL_MS = 3_000;
+const SILENT_MODEL_CHECK_INTERVAL_MS = 1_000;
 const SHARED_TPM_FALLBACK_MAX_RETRIES = 2;
 const SHARED_TPM_FALLBACK_RETRY_TIME_MS = 15_000;
 
@@ -66,7 +70,7 @@ function resolveTransientRetryDelayMs(params: {
   retryAfterMs?: number;
   retryDelaysMs?: readonly number[];
   remainingMs: number;
-  rateLimit: boolean;
+  maxDelayMs: number;
 }): number | undefined {
   const { remainingMs } = params;
   if (
@@ -79,9 +83,7 @@ function resolveTransientRetryDelayMs(params: {
   if (scheduledDelay !== undefined) {
     return scheduledDelay <= remainingMs ? scheduledDelay : undefined;
   }
-  const maxDelayMs = params.rateLimit
-    ? RATE_LIMIT_RETRY_MAX_DELAY_MS
-    : TRANSIENT_RETRY_MAX_DELAY_MS;
+  const { maxDelayMs } = params;
   const exponentialMs = Math.min(
     maxDelayMs,
     TRANSIENT_RETRY_BASE_DELAY_MS * 2 ** Math.max(0, params.retryNumber - 1),
@@ -316,12 +318,17 @@ export function createEmbeddedRunFailoverRetryController(input: {
     );
   };
 
-  const waitForNetwork = async (onWait?: () => void | Promise<void>): Promise<void> => {
-    log.info(`network offline; waiting to continue runId=${JSON.stringify(params.runId)}`);
+  const waitWithoutCapacity = async (
+    cause: string,
+    onWait: (() => void | Promise<void>) | undefined,
+    checkIntervalMs: number,
+    keepWaiting: () => boolean | Promise<boolean>,
+  ): Promise<void> => {
+    log.info(`${cause}; waiting to continue runId=${JSON.stringify(params.runId)}`);
     try {
       await onWait?.();
     } catch {
-      log.warn("network wait status callback failed; continuing to wait");
+      log.warn("wait status callback failed; continuing to wait");
     }
     const ownedWait = params.replyOperation?.watchdog.beginWait({
       kind: "runtime_owned",
@@ -331,8 +338,8 @@ export function createEmbeddedRunFailoverRetryController(input: {
     try {
       await outsideExecutionCapacity(async () => {
         do {
-          await sleepWithAbort(NETWORK_CHECK_INTERVAL_MS, params.abortSignal);
-        } while (await isOffline());
+          await sleepWithAbort(checkIntervalMs, params.abortSignal);
+        } while (await keepWaiting());
       });
     } catch (error) {
       params.abortSignal?.throwIfAborted();
@@ -340,7 +347,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
     } finally {
       ownedWait?.close();
     }
-    log.info(`network back; continuing runId=${JSON.stringify(params.runId)}`);
+    log.info(`wait over; continuing runId=${JSON.stringify(params.runId)}`);
   };
 
   return {
@@ -470,7 +477,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         delayMs: number;
         reason: TransientRetryReason;
       }) => void | Promise<void>;
-      onNetworkWait?: () => void | Promise<void>;
+      onWait?: (reason: "offline" | "silent", tellPerson?: boolean) => void | Promise<void>;
     }): Promise<boolean> => {
       params.abortSignal?.throwIfAborted();
       rateLimitRetriesExhausted = undefined;
@@ -488,7 +495,8 @@ export function createEmbeddedRunFailoverRetryController(input: {
           | "retry_delay_exceeds_cap"
           | "wait_interrupted"
           | "backoff_completed"
-          | "network_returned",
+          | "network_returned"
+          | "silent_model_wait",
       ) =>
         emitDiagnosticsTimelineEvent(
           {
@@ -523,7 +531,12 @@ export function createEmbeddedRunFailoverRetryController(input: {
         connectionFailed &&
         (await isOffline())
       ) {
-        await waitForNetwork(retry.onNetworkWait);
+        await waitWithoutCapacity(
+          "network offline",
+          () => retry.onWait?.("offline"),
+          NETWORK_CHECK_INTERVAL_MS,
+          isOffline,
+        );
         recordDecision("accepted", "network_returned");
         return true;
       }
@@ -558,6 +571,39 @@ export function createEmbeddedRunFailoverRetryController(input: {
       if (retry.sameModelRetry === false) {
         recordDecision("rejected", "non_transient");
         return false;
+      }
+      if (
+        retry.idleTimedOut &&
+        noFallbackAvailable &&
+        transientRetryBudget === undefined &&
+        !params.oneShotCliRun
+      ) {
+        const now = monotonicNow();
+        const delayMs = resolveTransientRetryDelayMs({
+          retryNumber: retries.idleRetryCount + 1,
+          maxDelayMs: SILENT_MODEL_MAX_DELAY_MS,
+          remainingMs:
+            params.timeoutMs > 0
+              ? runInput.startedAtMs + params.timeoutMs - Date.now()
+              : Number.POSITIVE_INFINITY,
+        });
+        if (delayMs === undefined) {
+          recordDecision("rejected", "retry_delay_unavailable");
+          return false;
+        }
+        retries.idleRetryCount += 1;
+        const mailbox =
+          params.replyOperation &&
+          getSessionControllerEntryForOperation(params.replyOperation).mailbox;
+        const arrivals = mailbox?.nextSequence;
+        await waitWithoutCapacity(
+          "model silent",
+          () => retry.onWait?.("silent", retries.idleRetryCount === SILENT_MODEL_NOTICE_RETRY),
+          SILENT_MODEL_CHECK_INTERVAL_MS,
+          () => monotonicNow() - now < delayMs && mailbox?.nextSequence === arrivals,
+        );
+        recordDecision("accepted", "silent_model_wait");
+        return true;
       }
       const retryDelayCapDisabled = retry.maxRetryDelayMs === 0;
       const retryDelayCapMs =
@@ -661,7 +707,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         retryNumber: retryCount + 1,
         retryAfterMs: retry.retryAfterMs,
         retryDelaysMs: retry.retryDelaysMs,
-        rateLimit,
+        maxDelayMs: rateLimit ? RATE_LIMIT_RETRY_MAX_DELAY_MS : TRANSIENT_RETRY_MAX_DELAY_MS,
         remainingMs: windowed && !honorStatedWait ? windowRemainingMs : Infinity,
       });
       const reserveFallback =
