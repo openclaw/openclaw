@@ -90,6 +90,9 @@ beforeEach(() => {
     rows.set(first.id, first.text);
     others.forEach((other) => rows.delete(other.id));
   });
+  vi.spyOn(owedStore, "mayOweAgain").mockImplementation(
+    async (item) => !withheld.some(([id]) => id === item.id),
+  );
   vi.spyOn(owedStore, "withhold").mockImplementation(async (item, cause) => {
     if (rows.delete(item.id)) {
       withheld.push([item.id, cause]);
@@ -281,6 +284,20 @@ test("a turn that keeps failing is tried five more times and then ends", async (
   ]);
   await expect(result.settled).resolves.toBe(false);
   expect(rows.size).toBe(0);
+});
+
+test("a result refused before the turn read it is not tried again", async () => {
+  readsRowThenFails();
+  const fails = mocks.enqueue.getMockImplementation()!;
+  mocks.enqueue.mockImplementation((text: string, options: SessionEventOptions) => {
+    withheld.push([options.sourceTurnId!, "policy-refused"]);
+    return fails(text, options);
+  });
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(mocks.enqueue).toHaveBeenCalledOnce();
+  expect(rows.size).toBe(0);
+  await expect(result.settled).resolves.toBe(false);
 });
 
 test("a new result keeps its own tries beside one on its last try", async () => {

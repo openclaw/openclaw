@@ -352,6 +352,7 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "exact
         await vi.waitFor(() => expect(retries).toHaveLength(1), { timeout: 10_000 });
         const retry = expectDefined(retries[0], "retry after the permissions were restricted");
         expect(retry.permissionMode).toBe("read-only");
+        expect(retry.tools).toContain("session_status");
         expect(toolsAllow).toEqual(expect.arrayContaining(retry.tools));
         expect(retry.write).toMatchObject({ status: 200, body: { result: { isError: true } } });
         await expectMissing(`denied-${sessionId}.txt`);

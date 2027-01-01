@@ -45,7 +45,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
-import { fold, owe, readPendingOwed, withhold, type Owed } from "./owed.js";
+import { fold, mayOweAgain, owe, readPendingOwed, withhold, type Owed } from "./owed.js";
 import {
   resolvePendingInputEndCause,
   resolveStoppedResultEndCause,
@@ -248,9 +248,10 @@ async function saveOwed(item: Waiting): Promise<void> {
 }
 
 async function oweAgain(item: Waiting): Promise<boolean> {
-  const again = item.outcome && !isStopped(item) && afterFailedTurn(item.owed, item.outcome);
+  const again = item.outcome && afterFailedTurn(item.owed, item.outcome);
+  const allowed = again && (await mayOweAgain(item.owed));
   item.outcome = undefined;
-  if (!again) {
+  if (!again || !allowed || isStopped(item)) {
     return false;
   }
   item.owed = again;
