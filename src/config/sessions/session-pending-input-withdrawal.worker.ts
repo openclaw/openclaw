@@ -26,7 +26,7 @@ import type {
   PendingInputOrphansWorkerInput,
   PendingInputOrphanTarget,
 } from "./session-pending-input-history.types.js";
-import { parseSessionPendingInputMessage } from "./session-pending-input-value.js";
+import { parseSessionPendingInputMessage, withoutPolicy } from "./session-pending-input-value.js";
 
 export function readOrphanedSessionPendingInputTargetsInWorker(
   request: PendingInputOrphansWorkerInput,
@@ -169,7 +169,7 @@ export function discardSessionPendingInputInWorker(
               state: "cancelled",
               end_cause: input.endCause,
               origin_source_json: null,
-              message_json: JSON.stringify({ ...message, display: false }),
+              message_json: withoutPolicy(JSON.stringify({ ...message, display: false })),
             })
             .where("input_id", "=", row.input_id)
             .where("session_key", "=", input.sessionKey)

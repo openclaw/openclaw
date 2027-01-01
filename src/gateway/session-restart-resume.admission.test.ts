@@ -72,13 +72,14 @@ import {
 } from "../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
-import { readUserProfileIdentity } from "../state/user-profile-list.js";
+import { readUserProfileId } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "./chat-abort.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-principal.js";
 import { gatewayWithRole } from "./operator-role.test-support.js";
+import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
@@ -372,7 +373,11 @@ it.each(["gateway", "channel-owner"] as const)(
         },
         target: { ...target, sessionEntry: entry },
       });
-      await recorder.stageApproved!({ runId, assertCurrent() {} });
+      await recorder.stageApproved!({
+        runId,
+        assertCurrent() {},
+        recoverySource: captureQueuedOperatorRecoverySource(operatorAuthority),
+      });
       await using actor = createReplyActorFixture({
         ...target,
         getSessionId: () => target.sessionId,
@@ -399,6 +404,7 @@ it.each(["gateway", "channel-owner"] as const)(
         followupRun.controllerInput = rpc.entry!.input;
         followupRun.operatorAuthority = operatorAuthority;
         followupRun.originatingChannel = "webchat";
+        followupRun.toolsAllow = ["read"];
         await createReplyInputAdmission({
           ...target,
           followupRun,
@@ -410,7 +416,11 @@ it.each(["gateway", "channel-owner"] as const)(
         await recorder.persistApproved();
         expect(loadExactSessionEntry(target)?.entry).toMatchObject({
           lifecycleRunId: runId,
-          resumeAfterRestart: { sourceRunId: runId, admittedSource: { kind } },
+          resumeAfterRestart: {
+            sourceRunId: runId,
+            admittedSource: { kind },
+            sourcePolicy: { toolsAllow: ["read"] },
+          },
         });
       } finally {
         rpc.cleanup();
@@ -633,6 +643,31 @@ it.each([
       { retained, parked: undefined, skip: "subagent", windows: undefined },
     ).marker,
   ).toEqual(custody === "matching" ? { ...marker, operatorSource: recordedRestartSource } : marker);
+});
+
+it.each([
+  ["its own run", "child", true],
+  ["an unnamed run", undefined, true],
+  ["another run", "other", false],
+])("keeps a helper's tool list for a saved turn of %s", (_label, sourceRunId, limited) => {
+  const marker = {
+    sourceRunId,
+    operatorSource: recordedRestartSource,
+    sourcePolicy: { sender: { senderId: "111" }, toolsAllow: ["exec"] },
+  };
+  const { marker: resolved } = resolveStartupRestartMarker(
+    { sessionId: "child-session", updatedAt: 1, status: "killed", resumeAfterRestart: marker },
+    true,
+    {
+      retained: createSubagentRunRecord({ runId: "child", toolsAllow: [] }),
+      parked: undefined,
+      skip: "subagent",
+      windows: undefined,
+    },
+  );
+  expect(resolved).toEqual(
+    limited ? { ...marker, sourcePolicy: { sender: { senderId: "111" }, toolsAllow: [] } } : marker,
+  );
 });
 
 it("records one refusal and ends a yielded run whose requester was not saved", () =>
@@ -1200,7 +1235,7 @@ it.each(["current", "revoked", "replaced"] as const)(
             return grant;
           });
           await expect(restart(fixture.assertCurrent)).rejects.toThrow("Recovery claim retired");
-          expect(readUserProfileIdentity(person.id)).toBeUndefined();
+          expect(readUserProfileId(person.id)).toBeUndefined();
           await restart();
         } else {
           await expect(restart()).rejects.toThrow();

@@ -338,7 +338,10 @@ export async function handleEmbeddedPromptFailure(input: {
       : undefined;
   if (failoverDecision.action === "fallback_model") {
     const fallbackReason = failoverDecision.reason;
-    const status = resolveFailoverStatus(fallbackReason, promptErrorDetails.code);
+    const status =
+      normalizedPromptFailover?.reason === fallbackReason
+        ? normalizedPromptFailover.status
+        : resolveFailoverStatus(fallbackReason, promptErrorDetails.code);
     recordFailoverDecision("fallback_model", fallbackReason, status);
     throw withAgentTerminalSnapshot(
       retryExhaustionFailure ??

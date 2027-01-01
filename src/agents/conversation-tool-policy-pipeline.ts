@@ -11,14 +11,11 @@ import {
   buildDefaultToolPolicyPipelineSteps,
   type ToolPolicyPipelineStep,
 } from "./tool-policy-pipeline.js";
-import { isToolExecutionAllowlist } from "./tool-policy-shared.js";
 import {
-  attachToolAllowlistIntersection,
-  attachToolExecutionAllowlist,
   buildPluginToolGroups,
   expandPolicyWithPluginGroups,
+  extendToolAllowlist,
   mergeAlsoAllowPolicy,
-  readToolAllowlistIntersection,
   type ToolPolicyLike,
 } from "./tool-policy.js";
 
@@ -55,29 +52,9 @@ function mergePolicyAllowlist<TPolicy extends ToolPolicyLike>(
 export function withSourceBoundCompletionMessage(
   policy: ToolPolicyLike | undefined,
 ): ToolPolicyLike | undefined {
-  const allow = policy?.allow;
-  if (
-    !isToolExecutionAllowlist(allow) &&
-    !readToolAllowlistIntersection(allow ?? [])?.some(isToolExecutionAllowlist)
-  ) {
-    return mergePolicyAllowlist(policy, ["message"]);
-  }
-  if (!allow?.length || isFrozenTemplateToolAllowPolicy(policy)) {
-    return policy;
-  }
-  const extend = (limit: string[]) => {
-    if (!limit.length || limit.includes("message")) {
-      return limit;
-    }
-    const names = limit.concat("message");
-    return isToolExecutionAllowlist(limit) ? attachToolExecutionAllowlist(names) : names;
-  };
-  const limits = readToolAllowlistIntersection(allow);
-  if (!limits) {
-    return { ...policy, allow: extend(allow) };
-  }
-  const extended = limits.map(extend);
-  return { ...policy, allow: attachToolAllowlistIntersection(extended.flat(), extended) };
+  return !policy?.allow?.length || isFrozenTemplateToolAllowPolicy(policy)
+    ? policy
+    : { ...policy, allow: extendToolAllowlist(policy.allow, ["message"]) };
 }
 
 export function resolveConversationToolPolicies(params: {
