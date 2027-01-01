@@ -301,23 +301,14 @@ export async function assertValidCronCreateDelivery(
     defaultAgentId,
   };
   await assertValidCronAnnounceDelivery({ ...validation, replayedFailureChannel });
-  const explicitAlert =
-    replayedFailureChannel && !hasCronFailureAlertRoute(requestedFailureAlert)
-      ? undefined
-      : requestedFailureAlert;
-  if (
-    replayedFailureChannel &&
-    explicitAlert &&
-    !isDeepStrictEqual(explicitAlert, job.failureAlert)
-  ) {
-    await assertValidCronFailureAlert({ ...validation, failureAlert: explicitAlert });
+  const requestsRoute = hasCronFailureAlertRoute(requestedFailureAlert);
+  if (requestsRoute && !isDeepStrictEqual(requestedFailureAlert, job.failureAlert)) {
+    await assertValidCronFailureAlert({ ...validation, failureAlert: requestedFailureAlert });
   }
   await assertValidCronFailureAlert({
     ...validation,
     replayedFailureChannel,
     retainedFrom:
-      explicitAlert !== undefined || (job.enabled && previousJob?.enabled === false)
-        ? undefined
-        : previousJob,
+      requestsRoute || (job.enabled && previousJob?.enabled === false) ? undefined : previousJob,
   });
 }

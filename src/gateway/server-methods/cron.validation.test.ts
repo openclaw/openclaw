@@ -36,6 +36,7 @@ import type { CronServiceDeps } from "../../cron/service/state.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { resolveCronJobGrantDefinitionRevision } from "../../cron/store/job-config-codec.js";
 import { cronStoreKey } from "../../cron/store/key.js";
+import { readCronRunHistoryCandidates } from "../../cron/store/read-only.js";
 import { loadCronRows } from "../../cron/store/row-codec.js";
 import type { CronRunRecord } from "../../cron/store/run-history.types.js";
 import type { CronDelivery, CronJob, CronStoredJob } from "../../cron/types.js";
@@ -2447,8 +2448,29 @@ describe("cron method validation", () => {
         expect.objectContaining({ created: true }),
       );
       const original = expectDefined((await loadCronStore(storePath)).jobs[0], "original job");
+      await cron.run(original.id, "force");
+      const history = async () =>
+        (await readCronRunHistoryCandidates(cronStoreKey(storePath), original.id)).records;
+      const priorRuns = await history();
+      expect(priorRuns).toHaveLength(1);
       setRuntimeConfig(slackConfig());
       const edited = { ...params, payload };
+      for (const [message, policy] of [
+        ["Threshold only", { after: 2 }],
+        ["No route selected", false],
+      ] as const) {
+        expectCronReply(
+          await invoke("cron.add", {
+            ...params,
+            payload: { ...payload, message },
+            failureAlert: policy,
+          }),
+          expect.objectContaining({ created: false, updated: true }),
+        );
+        expect((await loadCronStore(storePath)).jobs).toMatchObject([
+          { id: original.id, payload: { message }, failureAlert, delivery },
+        ]);
+      }
       expectCronReply(
         await invoke("cron.add", edited),
         expect.objectContaining({ created: false, updated: true }),
@@ -2496,10 +2518,52 @@ describe("cron method validation", () => {
       expect((await loadCronStore(storePath)).jobs).toMatchObject([
         { id: original.id, enabled: false, payload, delivery, failureAlert },
       ]);
+      expect(await history()).toStrictEqual(priorRuns);
     } finally {
       cron.stop();
     }
   });
+
+  it.each([{ channel: "slack", to: "channel:C456" }, undefined, false] as const)(
+    "rejects an unavailable requested channel before editing a keyed Slack job with saved alert %j",
+    async (savedAlert) => {
+      setRuntimeConfig(slackConfig());
+      const { cron, storePath, invoke } = await storedCronGateway(() => ["slack"]);
+      const params = agentTurnCronParams({
+        agentId: "main",
+        declarationKey: "standalone-request",
+        delivery: { mode: "announce", channel: "slack", to: "channel:C123" },
+      });
+      try {
+        expectCronReply(
+          await invoke(
+            "cron.add",
+            savedAlert === undefined ? params : { ...params, failureAlert: savedAlert },
+          ),
+          expect.objectContaining({ created: true }),
+        );
+        const before = await loadCronStore(storePath);
+        const payload = { ...params.payload, message: "Do not save this edit" };
+        for (const failureAlert of [{ channel: "telegram", to: "123" }, { to: "telegram:123" }]) {
+          expectResponseError(
+            await invoke("cron.add", { ...params, payload, failureAlert }),
+            failureAlertChannelError,
+          );
+        }
+        expectResponseError(
+          await invoke("cron.add", {
+            ...params,
+            payload,
+            failureAlert: { channel: "slack", to: "telegram:123" },
+          }),
+          { code: "INVALID_REQUEST", messageIncludes: "belongs to telegram, not slack" },
+        );
+        expect(await loadCronStore(storePath)).toStrictEqual(before);
+      } finally {
+        cron.stop();
+      }
+    },
+  );
 
   it("validates an alert whose recipient changes when a keyed report moves to another channel", async () => {
     setRuntimeConfig(telegramSlackConfig());
