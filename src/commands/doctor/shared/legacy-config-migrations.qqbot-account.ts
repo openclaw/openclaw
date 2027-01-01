@@ -1,4 +1,6 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { getRecord } from "../../../config/legacy.shared.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isBlockedObjectKey } from "../../../infra/prototype-keys.js";
 import { normalizeAccountId } from "../../../routing/account-id.js";
 
@@ -40,6 +42,38 @@ export function listQQBotConfigEntries(qqbot: Record<string, unknown>) {
     }
   }
   return entries;
+}
+
+export function resolveNamedQQBotDefaultAccount(config: unknown): string | undefined {
+  const qqbot = getRecord(getRecord(getRecord(config)?.channels)?.qqbot);
+  const accountId = normalizeOptionalString(qqbot?.defaultAccount)?.toLowerCase();
+  const account = accountId ? getRecord(getRecord(qqbot?.accounts)?.[accountId]) : undefined;
+  return accountId !== "default" && account?.appId ? accountId : undefined;
+}
+
+export function namesQQBot(channel: string | undefined, to: string): boolean {
+  return channel === "qqbot" || ((channel ?? "last") === "last" && /^\s*qqbot:/iu.test(to));
+}
+
+export function listUnnamedQQBotCronDefaults(cfg: OpenClawConfig): string[] {
+  const cron = getRecord(cfg.cron);
+  const scopes = ["agents", "creators"].flatMap((group) =>
+    Object.entries(getRecord(cron?.[group]) ?? {}).map(
+      ([id, value]) => [`cron.${group}.${id}`, value] as const,
+    ),
+  );
+  return [["cron", cron] as const, ...scopes].flatMap(([path, scope]) =>
+    ["delivery", "failureAlert"].flatMap((field) => {
+      const route = getRecord(getRecord(scope)?.[field]);
+      const to = normalizeOptionalString(route?.to);
+      const unnamed =
+        to &&
+        namesQQBot(normalizeOptionalString(route?.channel), to) &&
+        route?.mode !== "webhook" &&
+        !route?.accountId;
+      return unnamed ? [`${path}.${field}`] : [];
+    }),
+  );
 }
 
 function parkDisabledMainBot(

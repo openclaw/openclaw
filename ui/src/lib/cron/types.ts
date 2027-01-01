@@ -155,6 +155,7 @@ export type CronState<Row = CronJob> = CronJobsState<Row> & {
   cronNotice: string | null;
   cronForm: CronFormState;
   cronFormEdited: boolean;
+  cronDraftConflict: string | null;
   cronCreateOpen: boolean;
   cronFieldErrors: CronFieldErrors;
   cronEditingJob: CronJob | null;

@@ -65,6 +65,10 @@ export function getSteeringAtCheckpoint(
   return getInternalSyncSteeringGetter(callback)?.() ?? callback.call(config);
 }
 
+export function hasUndeliveredSteering(config: AgentLoopConfig): boolean {
+  return getInternalSteeringQueueObserver(config.getSteeringMessages)?.hasPendingInput?.() === true;
+}
+
 /** Between the tools of one batch, only input that may skip the remaining calls is taken. */
 export function getSteeringBetweenTools(
   config: AgentLoopConfig,
