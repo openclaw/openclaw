@@ -146,21 +146,45 @@ describe("MCP OAuth provider", () => {
           return { capture };
         };
         const aborted = new AbortController();
-        const { capture: cancelled } = await waitForCapture(aborted.signal, () =>
-          captureMcpOAuthMigration(servers, aborted.signal),
-        );
-        aborted.abort(new Error("cancel migration"));
-        await expect(cancelled).rejects.toThrow("cancel migration");
-        const { capture: pending } = await waitForCapture(client.signal, () =>
-          captureMcpOAuthMigration(servers, client.signal),
-        );
-        settle(true);
-        expect([...(await pending).keys()]).toEqual(["docs", "other"]);
-        const project = () =>
+        const project = (signal = client.signal) =>
           buildCodexUserMcpServersThreadConfigPatchForRuntime(
             { mcp: { servers } },
-            { localCodex: { signal: client.signal, bindingKey: "migration" } },
+            { localCodex: { signal, bindingKey: "migration" } },
           );
+        const cancelled = captureMcpOAuthMigration(servers, aborted.signal);
+        aborted.abort(new Error("cancel migration"));
+        await expect(cancelled).rejects.toThrow("cancel migration");
+        const migrationSignal = new AbortController();
+        using subscription = vi.spyOn(migrationSignal.signal, "addEventListener");
+        subscription.mockImplementation(() => {
+          throw new Error("waited for excluded server");
+        });
+        const evidence = await captureMcpOAuthMigration(servers, migrationSignal.signal);
+        expect(subscription).not.toHaveBeenCalled();
+        expect([...evidence.keys()]).toEqual(["other"]);
+        const allowed = await buildCodexUserMcpServersThreadConfigPatchForRuntime(
+          { mcp: { servers } },
+          {
+            localCodex: { signal: client.signal, bindingKey: "migration" },
+            migration: evidence,
+            preparedNativeMcpPolicy: {
+              servers: {
+                other: {
+                  serverName: "other",
+                  safeServerName: "other",
+                  allowedTools: ["read"],
+                  deniedTools: [],
+                },
+              },
+            },
+          },
+        );
+        expect(Object.keys(allowed?.mcp_servers ?? {})).toEqual(["other"]);
+        settle(true);
+        expect([...(await captureMcpOAuthMigration(servers, client.signal)).keys()]).toEqual([
+          "docs",
+          "other",
+        ]);
         const original = await project();
         expect(original?.mcp_servers.docs).toBeDefined();
         const finish = writer.fence();

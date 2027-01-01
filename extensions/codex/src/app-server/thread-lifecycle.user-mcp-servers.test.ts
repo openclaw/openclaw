@@ -430,6 +430,52 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
     };
   }
 
+  it("resumes a saved user-home thread after normal native idle unload", async () => {
+    registerCodexTestSessionIdentity(sessionFile, "session-1", "agent:main:session-1");
+    const config = bearerConfig(await startPolicyHttpServer(), "Bearer synthetic");
+    const fixture = await session("thread-user-home", config);
+    const started = await fixture.run();
+    const client = fixture.wire.client;
+    expect(
+      await retainCodexAppServerLiveThread(
+        client,
+        started.threadId,
+        started.liveThreadOwnership?.release,
+        started.liveThreadConfigFingerprint,
+      ),
+    ).toBe(true);
+    const unsubscribed = createDeferred<void>();
+    const native = client.request.bind(client);
+    using request = vi.spyOn(client, "request").mockImplementation((method, params, options) => {
+      if (method === "thread/unsubscribe") {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        unsubscribed.resolve();
+        return Promise.resolve({ status: "unsubscribed" });
+      }
+      return native(method, params, options);
+    });
+    const common = createAppServerOptions();
+    const outcome = run(fixture.request, config, {
+      client,
+      mcpOAuthProjection: stagedOAuth(),
+      appServer: { ...common, start: { ...common.start, homeScope: "user" } },
+    }).catch((error: unknown) => error);
+    try {
+      expect(await Promise.race([unsubscribed.promise, outcome])).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(60_005);
+      expect(request.mock.calls.some(([method]) => method === "thread/resume")).toBe(false);
+      fixture.wire.notify({ method: "thread/closed", params: { threadId: started.threadId } });
+      vi.useRealTimers();
+      expect(await outcome).toMatchObject({
+        threadId: started.threadId,
+        lifecycle: { action: "resumed" },
+      });
+      expect((await readCodexAppServerBinding(sessionFile))?.mcpOAuthIdentityVersion).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["unchanged", "renewed", "changed policy"])(
     "does not publish migration while loaded, retry: %s",
     async (scenario) => {
