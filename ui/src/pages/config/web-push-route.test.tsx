@@ -42,11 +42,12 @@ it("leaves the notifications route before an admitted Web Push command settles",
   };
   Object.defineProperty(navigator, "serviceWorker", {
     configurable: true,
-    value: {
+    value: Object.assign(new EventTarget(), {
       getRegistration: async () => ({
+        getNotifications: async () => [],
         pushManager: { getSubscription: async () => subscription },
       }),
-    },
+    }),
   });
   vi.stubGlobal("PushManager", vi.fn());
   vi.stubGlobal("Notification", { permission: "granted" });

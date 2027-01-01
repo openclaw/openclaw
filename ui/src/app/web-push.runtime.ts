@@ -7,6 +7,7 @@ import type {
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { readErrorDisplayOverride, UserFacingError } from "../lib/connection-error.ts";
 import { t } from "../lib/local-error-catalog.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import { showToast } from "../lib/toast.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { ApplicationGateway } from "./gateway.ts";
@@ -254,7 +255,11 @@ export function createWebPushCapabilityRuntime(params: {
       reconcileQuestionNotifications();
     }
   };
-  navigator.serviceWorker.addEventListener("message", onQuestionNotification);
+  const stopQuestionNotifications = listen(
+    navigator.serviceWorker,
+    "message",
+    onQuestionNotification,
+  );
   const retire = () => {
     pendingRead?.resolve();
     pendingRead = undefined;
@@ -437,7 +442,7 @@ export function createWebPushCapabilityRuntime(params: {
       retire();
       stopGateway();
       stopEvents();
-      navigator.serviceWorker.removeEventListener("message", onQuestionNotification);
+      stopQuestionNotifications();
     },
   };
 }
