@@ -19,10 +19,12 @@ import {
   GPT5_BEHAVIOR_CONTRACT,
   GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,
 } from "../gpt5-prompt-overlay.js";
+import * as profilePrompts from "../model-profile-prompt.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import type { PreparedModelProfile } from "../model-profile.types.js";
 import * as modelProfiles from "../model-profiles/built-in.js";
+import { buildSystemPromptReport } from "../system-prompt-report.js";
 import { buildAgentRuntimePlan } from "./build.js";
 
 const resolveProviderIdForAuth = vi.hoisted(() => vi.fn((provider: string) => provider));
@@ -90,6 +92,7 @@ describe("AgentRuntimePlan", () => {
     try {
       const deferred = buildPlan({ config, harnessRuntime: "codex", modelProfile: undefined });
       expect(deferred.modelProfile).toBeUndefined();
+      expect(deferred.prompt.formatModelProfileInstructions?.("Caller")).toBe("Caller");
       expect(
         deferred.prompt.resolveSystemPromptContribution({
           provider: "openai",
@@ -178,6 +181,21 @@ describe("AgentRuntimePlan", () => {
       void plan.transport.extraParams;
       expect(plan.modelProfile).toBe(prepared.modelProfile);
       expect(contribution?.stablePrefix).toContain("<persona_latch>");
+      const report = buildSystemPromptReport({
+        source: "run",
+        generatedAt: 0,
+        modelProfile: plan.modelProfile,
+        bootstrapMaxChars: 100,
+        injectedWorkspaceFiles: [],
+        systemPrompt: contribution?.stablePrefix ?? "",
+        skillsPrompt: "",
+        tools: [],
+      });
+      expect(report.modelProfile).toMatchObject({
+        profileId: "openclaw/gpt-5",
+        selectionSource: "class",
+      });
+      expect(JSON.stringify(report)).not.toContain("<persona_latch>");
       expect(resolve).not.toHaveBeenCalled();
     } finally {
       resolve.mockRestore();
@@ -303,6 +321,7 @@ describe("AgentRuntimePlan", () => {
         parallel_tool_calls: true,
         text_verbosity: "low",
       });
+      expect(plan.prompt.formatModelProfileInstructions?.("Caller")).toBe("Caller");
       expect(resolve).not.toHaveBeenCalled();
     } finally {
       resolve.mockRestore();
@@ -369,6 +388,14 @@ describe("AgentRuntimePlan", () => {
         modelProfile: undefined,
         providerRuntimeHandle: handle,
       });
+      expect(plan.prompt.formatModelProfileInstructions?.("Caller")).toBe(
+        cleared ? "Caller" : "Supplied style.\n\nSupplied instructions.\n\nCaller",
+      );
+      expect(plan.prompt.formatModelProfileInstructions?.("Next")).toBe(
+        cleared ? "Next" : "Supplied style.\n\nSupplied instructions.\n\nNext",
+      );
+      expect(deferred.prompt.formatModelProfileInstructions?.("Caller")).toBe("Caller");
+      expect(owner).not.toHaveBeenCalled();
       for (const contribution of [
         plan.prompt.resolveSystemPromptContribution(context),
         deferred.prompt.resolveSystemPromptContribution(context, { modelProfile: supplied }),
@@ -397,6 +424,7 @@ describe("AgentRuntimePlan", () => {
       resolveSystemPromptContribution: owner,
     });
     const plan = buildPlan({ providerRuntimeHandle: handle });
+    const instructions = plan.prompt.formatModelProfileInstructions?.("Caller");
     const nativeProfile = modelProfiles.resolveBuiltInModelProfile({
       providerId: "openclaw_token_sharing",
       canonicalModelId: "gpt-5.4",
@@ -421,11 +449,59 @@ describe("AgentRuntimePlan", () => {
             modelProfile: prepared ? prepared.modelProfile : plan.modelProfile,
           }),
         );
+        expect(plan.prompt.formatModelProfileInstructions?.("Caller")).toBe(instructions);
       }
       expect(owner).toHaveBeenCalledTimes(3);
     } finally {
       resolve.mockRestore();
     }
+  });
+
+  it.each(["gpt-5.4", "another-model"])(
+    "lazily captures native profile guidance once for %s",
+    (modelId) => {
+      const resolve = vi.spyOn(profilePrompts, "resolveModelProfilePrompt");
+      try {
+        const config = { plugins: { entries: { openai: { config: { personality: "off" } } } } };
+        const plan = buildPlan({ config, modelId, model: { ...gpt54Model, id: modelId } });
+        expect(resolve).not.toHaveBeenCalled();
+        const first = plan.prompt.formatModelProfileInstructions?.("First");
+        expect(first).toBe(modelId === "gpt-5.4" ? `${GPT5_BEHAVIOR_CONTRACT}\n\nFirst` : "First");
+        expect(plan.prompt.formatModelProfileInstructions?.("Next")).toBe(
+          first?.replace(/First$/u, "Next"),
+        );
+        expect(resolve).toHaveBeenCalledTimes(1);
+        const contribution = resolve.mock.results[0]?.value;
+        if (modelId === "gpt-5.4") {
+          expect(contribution?.sectionOverrides).toEqual({});
+          expect(Object.isFrozen(contribution)).toBe(true);
+          expect(Object.isFrozen(contribution?.sectionOverrides)).toBe(true);
+        } else {
+          expect(contribution).toBeUndefined();
+        }
+      } finally {
+        resolve.mockRestore();
+      }
+    },
+  );
+
+  it("uses the chosen profile provider for native personality policy", () => {
+    const modelProfile = modelProfiles.resolveBuiltInModelProfile(
+      {
+        providerId: "openrouter",
+        canonicalModelId: "openai/gpt-5.4",
+        runtime: "acp-opencode",
+        task: "chat",
+      },
+      { agent: "openclaw/gpt-5" },
+    );
+    const plan = buildPlan({
+      config: { plugins: { entries: { openai: { config: { personality: "off" } } } } },
+      modelProfile,
+    });
+    expect(plan.prompt.formatModelProfileInstructions?.("Caller")).toContain(
+      "Warm, collaborative, quietly supportive teammate.",
+    );
   });
 
   it.each(["gpt-5.4", "another-model"])(

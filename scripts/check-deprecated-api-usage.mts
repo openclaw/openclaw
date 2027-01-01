@@ -214,19 +214,34 @@ const scans = selectedRules.map((rule) => ({
       : createIdentifierRuleCollector(rule)),
 }));
 
-for (const root of new Set(scans.flatMap((scan) => [...scan.byRoot.keys()]))) {
-  const rootScans = scans.filter((scan) => scan.byRoot.has(root));
-  for (const filePath of walk(path.join(repoRoot, root))) {
-    const repoPath = toRepoPath(filePath);
-    const fileScans = rootScans.filter((scan) => !scan.allowedFiles.has(repoPath));
-    if (fileScans.length === 0) {
-      continue;
-    }
-    const source = fs.readFileSync(filePath, "utf8");
-    for (const scan of fileScans) {
-      scan.byRoot.get(root)!.push(...scan.collectFile({ repoPath, source }));
+const report = process.argv.includes("--report-sdk-imports")
+  ? (await import("./lib/deprecated-plugin-sdk-report.mts")).createSdkImportReport()
+  : undefined;
+const roots = new Set(scans.flatMap((scan) => [...scan.byRoot.keys()]));
+if (report) {
+  for (const root of ["src", "extensions", "packages"]) {
+    roots.add(root);
+  }
+}
+try {
+  for (const root of roots) {
+    const rootScans = scans.filter((scan) => scan.byRoot.has(root));
+    for (const filePath of walk(path.join(repoRoot, root))) {
+      const repoPath = toRepoPath(filePath);
+      const fileScans = rootScans.filter((scan) => !scan.allowedFiles.has(repoPath));
+      if (!report && fileScans.length === 0) {
+        continue;
+      }
+      const source = fs.readFileSync(filePath, "utf8");
+      report?.add(repoPath, source);
+      for (const scan of fileScans) {
+        scan.byRoot.get(root)!.push(...scan.collectFile({ repoPath, source }));
+      }
     }
   }
+  report?.print();
+} finally {
+  report?.close();
 }
 
 const violations = scans.flatMap(({ rule, violations: collected, byRoot }) =>
@@ -238,7 +253,7 @@ if (violations.length > 0) {
   for (const violation of violations) {
     console.error(`- ${violation}`);
   }
-  process.exit(1);
+  process.exitCode = 1;
+} else {
+  console.log("deprecated API usage guard passed");
 }
-
-console.log("deprecated API usage guard passed");

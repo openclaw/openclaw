@@ -1,9 +1,6 @@
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { createGatewayStartupOperations } from "../cli/gateway-cli/run-loop-startup.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { startGatewayServerCore } from "./server-start.js";
@@ -23,7 +20,7 @@ it("stops a ready Tailscale claim while the Gateway is still preparing its close
   const stopped = createDeferred();
   const cleanup = vi.fn(async () => stopped.resolve());
   const wait = (gate: Promise<void>, work: Promise<unknown>, message: string) =>
-    withinTest(awaitGateBeforeSettlement(gate, work, message), signal);
+    waitForGate(gate, work, message, signal);
   vi.spyOn(tailscale, "startGatewayTailscaleExposure").mockResolvedValue(cleanup);
   vi.spyOn(startup, "finishGatewayStartup").mockImplementation(async (params) => {
     await params.kernelRuntime.startListening();

@@ -10,6 +10,10 @@ metadata:
       revision: 93ed1ed07dcef725a2b5197204098efe704c8aa9
     - uri: https://github.com/openclaw/openclaw/blob/bad276bfbcfd2949c84c13a5ff644bc7a937afaa/extensions/xai/tts.ts#L87
       revision: bad276bfbcfd2949c84c13a5ff644bc7a937afaa
+    - uri: https://github.com/openclaw/openclaw/blob/06ab10a7bc6aa550eddc3752d75ff329e3829fda/extensions/xai/speech-provider-metadata-factory.ts#L66
+      revision: 06ab10a7bc6aa550eddc3752d75ff329e3829fda
+    - uri: https://github.com/openclaw/openclaw/blob/06ab10a7bc6aa550eddc3752d75ff329e3829fda/extensions/xai/tts.ts#L84
+      revision: 06ab10a7bc6aa550eddc3752d75ff329e3829fda
 extends: openclaw/base
 appliesTo:
   providers: [xai]
@@ -21,3 +25,4 @@ spec:
       synthesis:
         voice: eve
         language: en
+        outputFormat: mp3

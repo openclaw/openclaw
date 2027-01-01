@@ -10,7 +10,7 @@ import { derivedRemoteSandboxOrigin } from "../../../components/board/board-widg
 import { resolveSandboxHostUrl } from "../../../components/sandbox-host.ts";
 import { registerBoardEnglish } from "../../../i18n/locales/en-board.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
-import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
+import { registerFilePreviewOptionalEnglish } from "../../../i18n/locales/en-file-preview-optional.ts";
 import type { EmbedSandboxMode } from "../../../lib/chat/canvas-embed-policy.ts";
 import { getCanvasWidgetFrameConnectionGeneration } from "../../../lib/chat/canvas-widget-frame-generation.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -27,7 +27,7 @@ import type { SessionFileSource } from "./chat-sidebar-content-types.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
-registerEnglishCatalog(registerFilePreviewEnglish);
+registerEnglishCatalog(registerFilePreviewOptionalEnglish);
 registerEnglishCatalog(registerBoardEnglish);
 
 function prepareHtmlPreviewLinks(source: string, allowScripts: boolean): string {

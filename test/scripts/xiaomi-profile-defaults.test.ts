@@ -16,14 +16,27 @@ import {
   registerProviderPlugin,
   requireRegisteredProvider,
 } from "../../src/test-utils/plugin-registration.js";
+import {
+  expectedThinking,
+  expectedProfileThinking,
+} from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
+const mimo25 = { modelId: "mimo-v2.5", profileId: "openclaw/xiaomi-mimo-2-5" };
+const mimo25Pro = { modelId: "mimo-v2.5-pro", profileId: "openclaw/xiaomi-mimo-2-5-pro" };
 const pro = { modelId: "mimo-v2.6-pro", profileId: "openclaw/xiaomi-mimo-2-6-pro" };
 const flash = { modelId: "mimo-v2.6-flash", profileId: "openclaw/xiaomi-mimo-2-6-flash" };
+const ultraSpeed = {
+  modelId: "mimo-v2.6-pro-ultraspeed",
+  profileId: "openclaw/xiaomi-mimo-2-6-pro-ultraspeed",
+};
 const routes = ["xiaomi", "xiaomi-token-plan"].flatMap((provider) => [
+  { provider, ...mimo25, sibling: pro },
+  { provider, ...mimo25Pro, sibling: mimo25 },
   { provider, ...pro, sibling: flash },
   { provider, ...flash, sibling: pro },
 ]);
+routes.push({ provider: "xiaomi", ...ultraSpeed, sibling: pro });
 
 it.each(routes)("binds $provider/$modelId and inherits base tools", (scenario) => {
   const { provider, modelId, profileId, sibling } = scenario;
@@ -54,7 +67,10 @@ it.each(routes)("binds $provider/$modelId and inherits base tools", (scenario) =
   for (const change of [
     { provider: "mimo" },
     { modelId: "mimo-v2.6-flash-preview" },
-    { modelId: "mimo-v2.6-pro-ultraspeed" },
+    { provider: "xiaomi-token-plan", modelId: ultraSpeed.modelId },
+    { modelId: "MIMO-V2.6-PRO-ULTRASPEED" },
+    { modelId: "MIMO-V2.5" },
+    { modelId: "MIMO-V2.5-PRO" },
     { modelId: "MIMO-V2.6-PRO" },
     { modelId: "MIMO-V2.6-FLASH" },
     { runtime: "fixture-native" },
@@ -74,6 +90,9 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
   const result = await runProviderStaticCatalog({ provider: owner });
   assert(result && "provider" in result);
   const providerConfig = result.provider;
+  if (provider === "xiaomi-token-plan") {
+    expect(providerConfig.models.some((row) => row.id === ultraSpeed.modelId)).toBe(false);
+  }
   const model = expectDefined(
     providerConfig.models.find((entry) => entry.id === modelId),
     modelId,
@@ -82,10 +101,14 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
   expect(row).toMatchObject({
     api: "openai-completions",
     reasoning: true,
-    compat: { codeMode: "preferred" },
   });
-  expect(row.compat).not.toHaveProperty("defaultThinkingLevel");
-  expect(row.compat).not.toHaveProperty("thinkingLevels");
+  if (modelId === mimo25Pro.modelId || modelId === ultraSpeed.modelId) {
+    expect(row.compat ?? {}).not.toHaveProperty("codeMode");
+  } else {
+    expect(row.compat).toMatchObject({ codeMode: "preferred" });
+  }
+  expect(row.compat ?? {}).not.toHaveProperty("defaultThinkingLevel");
+  expect(row.compat ?? {}).not.toHaveProperty("thinkingLevels");
   const query = {
     provider,
     model: modelId,
@@ -103,11 +126,9 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
   const stale = prepareCandidateModelProfile({ ...route, modelId: sibling.modelId });
   expect(select({ preparedModelProfile: stale })).toStrictEqual(high);
   expect(select({ catalog: [{ ...row, thinkingLevelMap: { high: null } }] })).toStrictEqual(medium);
-  expect(select({ catalog: [{ ...row, compat: { defaultThinkingLevel: "low" } }] })).toStrictEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-  });
+  expect(select({ catalog: [{ ...row, compat: { defaultThinkingLevel: "low" } }] })).toStrictEqual(
+    expectedThinking("low", "low", true),
+  );
   const ordinary = select();
   expect(ordinary).toStrictEqual({ ...high, requestedProfileDefault: true });
   const namedPro = prepareCandidateModelProfile({
@@ -123,22 +144,12 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
     prepareThinkingProfileFixture({ provider, modelId, wireModelId, level });
   const preparedMax = alternate(modelId);
   const maximum = select({ preparedModelProfile: preparedMax });
-  expect(maximum).toStrictEqual({
-    requestedLevel: "max",
-    level: "max",
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  expect(maximum).toStrictEqual(expectedProfileThinking("max", "max", true));
   expect(
     select({
       preparedModelProfile: alternate(modelId, "adaptive"),
     }),
-  ).toStrictEqual({
-    requestedLevel: "adaptive",
-    level: "high",
-    supported: false,
-    requestedProfileDefault: true,
-  });
+  ).toStrictEqual(expectedProfileThinking("adaptive", "high", false));
   const alias = { ...row, id: "deployment" };
   const catalogResolver = () => alias;
   expect(select({ catalogResolver, preparedModelProfile: preparedMax })).toStrictEqual(high);

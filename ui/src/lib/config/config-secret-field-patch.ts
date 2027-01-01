@@ -32,12 +32,12 @@ export function secretRowMatchesSavedList(params: {
       if (!Array.isArray(base) || sameValue(base, draft)) {
         return true;
       }
-      const saved = base;
+      const current = draft;
       return (
         typeof segment === "number" &&
-        Array.isArray(draft) &&
-        draft.length > saved.length &&
-        saved.every((item, row) => sameValue(item, (draft as unknown[])[row]))
+        Array.isArray(current) &&
+        current.length > base.length &&
+        base.every((item, row) => sameValue(item, current[row]))
       );
     }
     if (index === params.path.length - 1) {

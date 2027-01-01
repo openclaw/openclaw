@@ -8,6 +8,21 @@ import { XAI_BASE_URL } from "./model-definitions.js";
 import { buildXaiSpeechProvider } from "./speech-provider.js";
 import { listXaiTtsVoices, xaiTTS, xaiTTSStream } from "./tts.js";
 
+const profileFormat = vi.hoisted(() => vi.fn<() => "wav" | undefined>());
+// mock-isolation: vary the generated fallback without changing the provider's format policy.
+vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+  return {
+    ...actual,
+    XAI_SPEECH_DEFAULTS: {
+      ...actual.XAI_SPEECH_DEFAULTS,
+      get outputFormat() {
+        return profileFormat() ?? actual.XAI_SPEECH_DEFAULTS.outputFormat;
+      },
+    },
+  };
+});
+
 const ttsRequest = {
   text: "hello",
   apiKey: "dummy",
@@ -92,6 +107,7 @@ describe("xai tts", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     resolveKey.mockReset().mockResolvedValue({ apiKey: undefined });
+    profileFormat.mockReset();
     fetchMock.mockReset();
     vi.unstubAllEnvs();
   });
@@ -262,6 +278,26 @@ describe("xai tts", () => {
       },
     );
 
+    it.each([
+      ["audio-file", {}, "wav"],
+      ["audio-file", { responseFormat: "mulaw" }, "mulaw"],
+      ["voice-note", {}, "mp3"],
+      ["voice-note", { responseFormat: "alaw" }, "mp3"],
+    ] as const)(
+      "selects the codec and extension for %s with %j",
+      async (target, config, expected) => {
+        profileFormat.mockReturnValue("wav");
+        audioResponse();
+        const result = await provider.synthesize(
+          request({ target, providerConfig: { apiKey: "xai-key", ...config } }),
+        );
+        expect(result).toMatchObject({ outputFormat: expected, fileExtension: `.${expected}` });
+        expect(await capturedRequest().json()).toMatchObject({
+          output_format: { codec: expected },
+        });
+      },
+    );
+
     it("streams alaw when requested by a compatible caller", async () => {
       const created = new Promise<InstanceType<typeof FakeWebSocket>>((resolve) => {
         FakeWebSocket.onCreate = resolve;
@@ -279,6 +315,7 @@ describe("xai tts", () => {
     });
 
     it("honors voice, language, and speed overrides for telephony output", async () => {
+      profileFormat.mockReturnValue("wav");
       audioResponse();
       const result = await provider.synthesizeTelephony?.(
         request({
@@ -405,6 +442,22 @@ describe("xai tts", () => {
     const { result, ws } = await openStream(input);
     try {
       expect(new URL(ws?.url ?? "").searchParams.get("language")).toBe(expected);
+    } finally {
+      await result.release();
+    }
+  });
+
+  it.each([
+    [{}, "wav"],
+    [{ responseFormat: "alaw" }, "alaw"],
+  ] as const)("uses the same codec over HTTP and WebSocket for %j", async (input, expected) => {
+    profileFormat.mockReturnValue("wav");
+    audioResponse();
+    await synthesize(input);
+    expect(await capturedRequest().json()).toMatchObject({ output_format: { codec: expected } });
+    const { result, ws } = await openStream(input);
+    try {
+      expect(new URL(ws?.url ?? "").searchParams.get("codec")).toBe(expected);
     } finally {
       await result.release();
     }

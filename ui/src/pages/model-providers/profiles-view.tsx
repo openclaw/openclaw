@@ -6,6 +6,7 @@ import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { moveArrayEntry } from "../../lib/array-order.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
+import { profileIdentity } from "../../lib/model-account-label.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPointerDrag } from "../../lib/reactive/pointer-drag.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -21,9 +22,16 @@ import type { ModelProviderCard, ModelProviderPendingLogout } from "./data.ts";
 import { profileMeta } from "./profile-meta.ts";
 import { ProfileNameEditor } from "./profile-name-editor.tsx";
 import { reorderByArrow, startProfileRowDrag } from "./profile-reorder.ts";
-import { needsOAuthSignIn, profileStatus, providerStatusCoversAccount } from "./view-status.tsx";
+import {
+  accountUsageMethod,
+  needsOAuthSignIn,
+  profileStatus,
+  providerStatusCoversAccount,
+} from "./view-status.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
+
+export { profileIdentity };
 
 export function showProfileActionError(error: unknown): void {
   showToast({
@@ -58,7 +66,10 @@ export function configOrderBusyKey(provider: string): string {
 type ProviderProfile = ModelProviderCard["profiles"][number];
 
 export type ProviderProfilesViewProps = {
-  accountUsage?: AccountUsageScope | null;
+  accountUsage?: (
+    method: AccountUsageScope["method"],
+    profileId: string,
+  ) => AccountUsageScope | undefined;
   busy: Record<string, boolean>;
   logoutSaving?: Record<string, boolean>;
   canMutate: boolean;
@@ -142,45 +153,12 @@ function profileGroups(card: ModelProviderCard, drafts: Record<string, string[]>
   });
 }
 
-const PROFILE_KIND_KEYS = {
-  api_key: "modelProviders.profiles.kindApiKey",
-  token: "modelProviders.profiles.kindToken",
-  oauth: "modelProviders.profiles.kindOauth",
-} as const;
-
-export function profileIdentity(
-  profile: ProviderProfile,
-  profiles: readonly ProviderProfile[],
-  displayName = profile.displayName,
-): string {
-  const named = displayName || profile.email;
-  if (named) {
-    const duplicate = profiles.some(
-      (other) =>
-        other.profileId !== profile.profileId &&
-        other.type === profile.type &&
-        (other.displayName || other.email) === named,
-    );
-    return duplicate
-      ? `${named} (${profile.profileId.slice(profile.profileId.indexOf(":") + 1)})`
-      : named;
-  }
-  const kind = t(PROFILE_KIND_KEYS[profile.type]);
-  const sameKind = profiles.filter(
-    (candidate) =>
-      candidate.type === profile.type &&
-      !candidate.email &&
-      !(candidate === profile ? displayName : candidate.displayName),
-  );
-  return sameKind.length > 1
-    ? t("modelProviders.profiles.kindNumbered", {
-        kind,
-        number: String(sameKind.indexOf(profile) + 1),
-      })
-    : kind;
-}
-
-function ProfileIdentity(props: { profile: ProviderProfile; identity: string; avatar?: boolean }) {
+function ProfileIdentity(props: {
+  profile: ProviderProfile;
+  identity: string;
+  avatar?: boolean;
+  title?: string;
+}) {
   const meta = () => profileMeta(props.profile);
   return (
     <>
@@ -191,7 +169,7 @@ function ProfileIdentity(props: { profile: ProviderProfile; identity: string; av
       </Show>
       <div class="model-providers__profile-copy">
         <div class="filters">
-          <strong title={props.profile.profileId}>{props.identity}</strong>
+          <strong title={props.title}>{props.identity}</strong>
           <Show when={props.profile.planLabel}>
             {(label) => <span class="chip">{label()}</span>}
           </Show>
@@ -289,14 +267,12 @@ export function ProviderProfiles(
   );
   const subscriptionGroup = createMemo(() => groups().find((group) => group.provider === "openai"));
   const readings = mapArray(
-    () => {
-      const scope = props.accountUsage;
-      return scope
-        ? (subscriptionGroup()?.profiles ?? [])
-            .filter((profile) => profile.type !== "api_key")
-            .map((profile) => ({ profile, scope }))
-        : [];
-    },
+    () =>
+      rows().flatMap(({ profile, group }) => {
+        const method = accountUsageMethod(group.provider, profile);
+        const scope = method && props.accountUsage?.(method, profile.profileId);
+        return scope ? [{ profile, scope }] : [];
+      }),
     (entry) => {
       const name = createMemo(() => {
         const profile = entry().profile;
@@ -322,7 +298,7 @@ export function ProviderProfiles(
   const reads = createMemo(
     () => new Map(readings().map((read) => [read.account().profileId, read])),
   );
-  const grouped = () => readings().length > 1;
+  const grouped = () => card().id === "openai" && readings().length > 1;
   const canReorderBars = () =>
     props.canMutate && Boolean(subscriptionGroup()?.complete) && !subscriptionGroup()?.lock;
   const hasOrder = () =>
@@ -569,7 +545,13 @@ function ProviderProfileRow(
       </Show>
       <Show
         when={renaming()}
-        fallback={<ProfileIdentity profile={profile()} identity={props.identity} />}
+        fallback={
+          <ProfileIdentity
+            profile={profile()}
+            identity={props.identity}
+            title={profile().profileId}
+          />
+        }
       >
         <ProfileNameEditor
           name={draft() ?? ""}

@@ -1,4 +1,5 @@
 import { createSubsystemLogger } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import { hashText } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
 import {
   sessionPathForSessionIdentity,
   streamSessionEntries,
@@ -10,17 +11,25 @@ import {
   runWithConcurrency,
   type MemorySource,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import {
+  listHistoricalMemoryArtifactWrites,
+  normalizeMemoryArtifactRelativePath,
+} from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { withMemoryWorkspaceLock } from "../memory-workspace-lock.js";
 import { MemoryIndexRevisionConflictError } from "./manager-db-kernel.js";
 import type { MemoryIndexEntry } from "./manager-index-preparation.js";
+import { readMemoryIndexSource } from "./manager-index-source.js";
 import { MemoryManagerSessionSyncOps } from "./manager-session-sync-ops.js";
 import {
   isMemorySessionIndexable,
   resolveMemorySessionSyncPlan,
 } from "./manager-session-sync-state.js";
 import {
+  createUnreadableMemoryRowRetention,
+  describeUnreadableMemoryDirectory,
   resolveMemorySourceFileEntries,
   type MemorySourceFileStateRow,
+  type UnreadableMemoryDirectories,
 } from "./manager-source-state.js";
 import type {
   MemoryIndexWorkItem,
@@ -58,6 +67,7 @@ function createSourceSyncYield(total: number): () => Promise<void> {
 }
 
 export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyncOps {
+  protected reportedUnreadableDirectories: UnreadableMemoryDirectories = new Map();
   protected async deleteIndexedFile(
     pathname: string,
     source: MemorySource,
@@ -91,18 +101,20 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     });
   }
 
-  private async deleteStaleSourceFiles(
+  protected async deleteStaleSourceFiles(
     source: MemorySource,
     rows: MemorySourceFileStateRow[],
     activePaths: Set<string> | null,
+    retainedBy?: (rowPath: string) => string | undefined,
   ): Promise<void> {
     if (activePaths === null) {
       return;
     }
     const yieldAfterRow = createSourceSyncYield(rows.length);
     for (const row of rows) {
+      this.cliSignal?.throwIfAborted();
       try {
-        if (!activePaths.has(row.path)) {
+        if (!activePaths.has(row.path) && retainedBy?.(row.path) === undefined) {
           await this.deleteIndexedFile(row.path, source, row.hash);
         }
       } finally {
@@ -118,12 +130,39 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
   }): Promise<MemorySourceSyncPlan | undefined> {
     this.clearMemoryRetryState();
 
+    const unreadableDirectories = new Map<string, string | undefined>();
     const fileEntries = await resolveMemorySourceFileEntries({
+      signal: this.cliSignal,
       files: this.memoryFiles,
       workspaceDir: this.workspaceDir,
       settings: this.settings,
       concurrency: this.getIndexConcurrency(),
+      onUnreadableDirectory: (directory, code) => unreadableDirectories.set(directory, code),
     });
+    const listedPaths = new Set(fileEntries.map((entry) => entry.path));
+    const retainedBy = createUnreadableMemoryRowRetention({
+      workspaceDir: this.workspaceDir,
+      settings: this.settings,
+      unreadableDirectories,
+      listedPaths,
+    });
+    if (unreadableDirectories.size && this.database !== this.publishedDatabase) {
+      for (const row of await this.publishedDatabase.readSourceState({ source: "memory" })) {
+        const directory = retainedBy(row.path);
+        if (directory !== undefined) {
+          const code = unreadableDirectories.get(directory);
+          throw new Error(
+            `memory index rebuild stopped: memory folder "${directory || "."}" cannot be read${code ? ` (${code})` : ""} and has indexed notes such as ${row.path}, so rebuilding would remove them. Make the folder readable or remove it from the memory paths, then rebuild.`,
+          );
+        }
+      }
+    }
+    for (const [directory, code] of unreadableDirectories) {
+      if (!this.reportedUnreadableDirectories.has(directory)) {
+        log.warn(`memory sync: ${describeUnreadableMemoryDirectory(directory, code)}`);
+      }
+    }
+    this.reportedUnreadableDirectories = unreadableDirectories;
     log.debug("memory sync: indexing memory files", {
       files: fileEntries.length,
       needsFullReindex: params.needsFullReindex,
@@ -132,9 +171,26 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     });
     const existingRows = await this.database.readSourceState({
       source: "memory",
+      includeFileQuarantine: true,
     });
+    this.cliSignal?.throwIfAborted();
     const existingByPath = new Map(existingRows.map((row) => [row.path, row]));
-    const activePaths = new Set(fileEntries.map((entry) => entry.path));
+    const isFileQuarantine = (row: MemorySourceFileStateRow) =>
+      row.fileQuarantine && normalizeMemoryArtifactRelativePath(row.path) !== undefined;
+    const retainedHistory = existingRows.some(isFileQuarantine)
+      ? await listHistoricalMemoryArtifactWrites({
+          workspaceDir: this.workspaceDir,
+          resourceId: this.memoryFiles ? undefined : null,
+        }).catch((error: unknown) => {
+          log.warn("memory sync: retained file provenance is unavailable: " + String(error));
+          return undefined;
+        })
+      : [];
+    const historicalQuarantine = new Set(
+      retainedHistory
+        ?.filter((entry) => entry.provenance.originClass === "untrusted")
+        .map((entry) => JSON.stringify([entry.relativePath, entry.provenance.fileHash])),
+    );
     if (params.progress) {
       params.progress.total += fileEntries.length;
       params.progress.report({
@@ -144,17 +200,79 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       });
     }
 
-    const deleteStaleRows = () => this.deleteStaleSourceFiles("memory", existingRows, activePaths);
+    const deleteStaleRows = () =>
+      this.deleteStaleSourceFiles("memory", existingRows, listedPaths, retainedBy);
 
     const indexItems: MemoryIndexWorkItem[] = [];
     for (const entry of fileEntries) {
+      this.cliSignal?.throwIfAborted();
       const existing = existingByPath.get(entry.path);
-      if (
-        !params.needsFullReindex &&
-        existing?.hash === entry.hash &&
-        existing.mtime === entry.mtimeMs &&
-        existing.size === entry.size
-      ) {
+      if (!params.needsFullReindex && existing?.hash === entry.hash) {
+        const fileQuarantine = isFileQuarantine(existing);
+        const repairCandidate =
+          fileQuarantine &&
+          typeof existing.mtime === "number" &&
+          entry.kind !== "multimodal" &&
+          historicalQuarantine.has(JSON.stringify([entry.path, entry.hash]));
+        const indexedSource = repairCandidate
+          ? await readMemoryIndexSource({
+              absolutePath: entry.absPath,
+              workspaceDir: this.workspaceDir,
+              source: "memory",
+              memoryFiles: this.memoryFiles,
+            })
+          : undefined;
+        const restoreProvenance =
+          indexedSource?.pathClassification.originClass === "agent" &&
+          hashText(indexedSource.content) === entry.hash;
+        const unresolvedRepair =
+          (fileQuarantine && retainedHistory === undefined) ||
+          (repairCandidate && !restoreProvenance);
+        if (unresolvedRepair) {
+          this.dirty = true;
+        }
+        const refreshMetadata =
+          (!fileQuarantine || restoreProvenance) &&
+          (existing.mtime !== entry.mtimeMs || existing.size !== entry.size);
+        if (restoreProvenance || refreshMetadata) {
+          await withMemoryWorkspaceLock(this.workspaceDir, async () => {
+            this.cliSignal?.throwIfAborted();
+            const database = this.database;
+            const assertCurrent = () => this.assertDatabaseMutationCurrent(database);
+            assertCurrent();
+            if (restoreProvenance && typeof existing.mtime === "number") {
+              const restored = await database.restoreFileProvenance(
+                {
+                  path: entry.path,
+                  expectedHash: entry.hash,
+                  observedAt: Math.max(0, Math.floor(existing.mtime)),
+                },
+                assertCurrent,
+              );
+              if (!restored) {
+                return;
+              }
+            }
+            if (
+              refreshMetadata &&
+              !(await database.refreshSourceState(
+                {
+                  path: entry.path,
+                  source: "memory",
+                  hash: entry.hash,
+                  mtime: entry.mtimeMs,
+                  size: entry.size,
+                  expectedHash: existing.hash,
+                },
+                assertCurrent,
+              ))
+            ) {
+              throw new MemoryIndexRevisionConflictError(
+                `Memory source ${entry.path} changed during metadata refresh; retry incremental sync.`,
+              );
+            }
+          });
+        }
         this.advanceSyncProgress(params.progress);
         continue;
       }
@@ -167,6 +285,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       await this.indexQueuedFiles(indexItems, params.progress);
     } else {
       const tasks = indexItems.map(({ entry }) => async () => {
+        this.cliSignal?.throwIfAborted();
         await this.indexFile(entry, "memory");
         this.advanceSyncProgress(params.progress);
       });
@@ -279,7 +398,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       }
       const activeCorpusPaths = new Set(
         corpusEntries
-          .filter((entry) => entry.artifactKind === "active-session")
+          .filter((entry) => entry.transcriptSource === "sqlite")
           .map((entry) => this.sessionPathForCorpusEntry(entry)),
       );
       const staleLivePaths = Array.from(targetArchiveFiles)
@@ -375,10 +494,12 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         hash,
         sessionId: corpusEntry.sessionId,
         streamSessionExport: (stream: Parameters<typeof streamSessionEntry>[2]) =>
-          streamSessionEntry(absPath, options, stream),
+          streamSessionEntry(absPath, options, stream, this.cliSignal),
       });
     };
     const syncFiles = async (batch: string[]) => {
+      const signal = this.cliSignal;
+      signal?.throwIfAborted();
       const selected = batch.filter((file) => {
         if (indexAll || this.sessionsDirtyFiles.has(file)) {
           return true;
@@ -391,10 +512,12 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
           absPath,
           options: this.buildSessionEntryOptions(corpusEntryForPath(absPath)),
         })),
+        signal,
       );
       return await runWithConcurrency(
         selected.map((absPath, index) => async () => {
           try {
+            this.cliSignal?.throwIfAborted();
             const entry = await resolveSessionIndexEntry(absPath, entries[index] ?? null);
             if (!entry) {
               rebuild?.completedSessionFiles.add(absPath);

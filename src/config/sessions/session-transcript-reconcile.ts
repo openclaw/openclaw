@@ -12,7 +12,10 @@ import { recordWorkerMessage } from "../../infra/worker-message-metrics.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { AgentDatabaseExecutionAdmissionClosedError } from "../../state/agent-database-admission-error.js";
+import {
+  AgentDatabaseExecutionAdmissionClosedError,
+  AgentDatabaseExecutionCaptureRetiredError,
+} from "../../state/agent-database-admission-error.js";
 import { TRANSCRIPT_PLANNER_LEASE_PREFIX } from "../../state/openclaw-agent-db-contract.js";
 import {
   borrowOpenClawAgentDatabase,
@@ -110,10 +113,13 @@ export function reconcileRewrittenTranscriptIndex(
   database: OpenClawAgentDatabase,
   sessionId: string,
   rebuildSynchronously: boolean,
+  onProjectionReconcileNeeded?: () => void,
 ): void {
   markSessionTranscriptIndexDirtyInTransaction(database.db, sessionId);
   if (rebuildSynchronously) {
     reconcileSessionTranscriptIndexInTransaction(database.db, sessionId);
+  } else if (onProjectionReconcileNeeded) {
+    onProjectionReconcileNeeded();
   } else {
     scheduleTranscriptProjectionReconcile(database, sessionId, true, {});
   }
@@ -234,7 +240,12 @@ async function reconcilePreparedTranscriptIndexesPass(
       publication = {
         execute: (command) => client.execute(command, assertCurrent, { signal: operation.signal }),
       };
-      const status = await readTranscriptIndexBacklog(client, assertCurrent, operation.signal);
+      const status = await readTranscriptIndexBacklog(
+        databaseOptions,
+        client,
+        assertCurrent,
+        operation.signal,
+      );
       sessionIds = status.sessionIds;
       pending = status.hasMore;
       if (sessionIds.length === 0) {
@@ -580,12 +591,27 @@ export async function waitForSessionTranscriptProjection(
     return;
   }
   const resolved = resolveSqliteTranscriptReadScope(scope);
+  if (runningReconciles.size === 0) {
+    return;
+  }
   const databaseOptions = prepareReconcileParams(toDatabaseOptions(resolved));
   return waitForPreparedSessionTranscriptProjection(
     resolved.sessionId,
     databaseOptions,
     abortSignal,
   );
+}
+
+export async function catchUpSessionTranscriptIndexes(
+  input: OpenClawAgentDatabaseOptions,
+  sessionIds: readonly string[],
+  signal: AbortSignal,
+): Promise<void> {
+  const params = prepareReconcileParams(input);
+  for (const sessionId of sessionIds) {
+    startSessionTranscriptIndexReconcile({ ...params, preferredSessionId: sessionId });
+    await waitForPreparedSessionTranscriptProjection(sessionId, params, signal);
+  }
 }
 
 export async function waitForPreparedSessionTranscriptProjection(
@@ -609,8 +635,21 @@ export async function waitForPreparedSessionTranscriptProjection(
     abortSignal?.throwIfAborted();
     if (!running.signal?.aborted) {
       running.assertCurrent?.();
-      if (!(await readSessionTranscriptProjectionStatus(databaseOptions, sessionId, abortSignal))) {
-        return;
+      try {
+        if (
+          !(await readSessionTranscriptProjectionStatus(databaseOptions, sessionId, abortSignal))
+        ) {
+          return;
+        }
+      } catch (error) {
+        // Closing the database can revoke this pass during the async identity check.
+        // Join its existing waiter without opening a successor or losing caller cancellation.
+        if (
+          !running.signal?.aborted ||
+          !(error instanceof AgentDatabaseExecutionCaptureRetiredError)
+        ) {
+          throw error;
+        }
       }
     }
     await racePromiseWithAbortSignal(promise, abortSignal);

@@ -5,7 +5,10 @@ import type {
   ApprovalPresentation,
   ApprovalSnapshot,
 } from "../../../../packages/gateway-protocol/src/approval-result-validators.js";
-import { escapeApprovalReviewText } from "../../../../src/infra/exec-approval-text-sanitize.ts";
+import {
+  escapeApprovalReviewJson,
+  escapeApprovalReviewText,
+} from "../../../../src/infra/exec-approval-text-sanitize.ts";
 import {
   approvalHostLabel,
   grantsForSession,
@@ -25,6 +28,7 @@ type ApprovalPageView = {
   read: () => {
     resolutionOrigin: ResolutionOrigin;
     requestError: "access" | "connection" | "unavailable" | null;
+    decisionError?: string | null;
     canDecide?: boolean;
     pluginReviewEvidence: string | null;
     systemAgentEvidence: string | null;
@@ -80,9 +84,6 @@ function decisionLabel(decision: ApprovalDecision, presentation: ApprovalPresent
 }
 
 function terminalTitle(approval: ApprovalSnapshot, origin: ResolutionOrigin): string {
-  if (origin === "elsewhere" && (approval.status === "allowed" || approval.status === "denied")) {
-    return t("approvalPage.resolvedElsewhere");
-  }
   if (origin === "here" && approval.status === "allowed") {
     return t("approvalPage.approvedHere");
   }
@@ -323,7 +324,7 @@ export function ApprovalContent(props: {
             <Show when={props.page.read().systemAgentEvidence !== null}>
               <div class="approval-page__preview-label">{t("approvalPage.requestLabel")}</div>
               <pre class="approval-page__preview mono" dir="ltr" data-system-agent-evidence>
-                {escapeApprovalReviewText(props.page.read().systemAgentEvidence ?? "")}
+                {escapeApprovalReviewJson(props.page.read().systemAgentEvidence ?? "")}
               </pre>
             </Show>
           </>
@@ -369,6 +370,11 @@ export function ApprovalContent(props: {
           </div>
         }
       >
+        <Show when={!props.page.resolvingDecision() && props.page.read().decisionError}>
+          <div class="approval-page__callout" role="alert">
+            {props.page.read().decisionError}
+          </div>
+        </Show>
         <div
           class="approval-page__actions"
           role="group"

@@ -24,7 +24,10 @@ import {
 } from "./data.ts";
 import { apiKeySource, profileIdentity, ProviderProfiles } from "./profiles-view.tsx";
 import {
+  accountUsageMethod,
+  hasIndependentUsage,
   hasSeparateAccountLimits,
+  isOrganizationUsage,
   isProviderUsable,
   needsAuthAttention,
   renderMutationMessage,
@@ -163,11 +166,14 @@ function renderProbeResult(result: ModelsProbeResult | undefined) {
   if (!result) {
     return undefined;
   }
+  const summary = probeStatus(result);
   return (
     <div class="model-providers__probe" role="status">
-      <div class="model-providers__probe-summary">
-        <SettingsStatus {...probeStatus(result)} />
-      </div>
+      {summary && (
+        <div class="model-providers__probe-summary">
+          <SettingsStatus {...summary} />
+        </div>
+      )}
       <For each={result.results}>
         {(target) => (
           <div class="model-providers__probe-target">
@@ -186,7 +192,11 @@ function renderProbeResult(result: ModelsProbeResult | undefined) {
   );
 }
 
-export function createKeyReplacement(props: ModelProvidersViewProps, provider: () => string) {
+export function createKeyReplacement(
+  props: ModelProvidersViewProps,
+  provider: () => string,
+  target?: () => string | undefined,
+) {
   const keys = createMemo(() => {
     const id = normalizeProviderId(provider());
     if (!id || !props.canViewProfiles) {
@@ -205,6 +215,7 @@ export function createKeyReplacement(props: ModelProvidersViewProps, provider: (
       label: profileIdentity(profile, profiles),
       profileId: profile.profileId,
       configured: profile.configuredForProvider,
+      shared: profile.configuredForProvider || profile.shared === true,
       named: Boolean(profile.displayName || profile.email || profiles.length > 1),
     }));
     if (owner?.apiKey?.source !== "config") {
@@ -220,6 +231,7 @@ export function createKeyReplacement(props: ModelProvidersViewProps, provider: (
           : t("modelProviders.credentials.configKey"),
         profileId: undefined,
         configured: true,
+        shared: true,
         named: false,
       },
     ];
@@ -227,22 +239,34 @@ export function createKeyReplacement(props: ModelProvidersViewProps, provider: (
   const [choice, setChoice] = createSignal<string | undefined>((previous) =>
     provider() ? (previous ?? (keys().length === 1 ? keys()[0]!.value : undefined)) : undefined,
   );
-  const selected = createMemo(() => keys().find((key) => key.value === choice()));
-  const needsChoice = () => !selected() && (keys().length > 1 || choice() !== undefined);
+  const selected = createMemo(() => {
+    const profileId = target?.();
+    return keys().find((key) => (profileId ? key.profileId === profileId : key.value === choice()));
+  });
+  const needsChoice = () =>
+    !selected() && (target?.() !== undefined || keys().length > 1 || choice() !== undefined);
   return {
     profileId: () => (selected()?.configured ? undefined : selected()?.profileId),
     needsChoice,
+    shared: () => {
+      const key = selected();
+      if (key) {
+        return key.shared;
+      }
+      const providers = props.authStatus?.sharedApiKeyProviders;
+      return providers === "all" || providers?.includes(normalizeProviderId(provider()));
+    },
     label: () => {
       const key = selected();
       if (!key) {
         return undefined;
       }
-      return key.named
+      return key.named || target?.()
         ? t("modelProviders.apiKey.replaceFor", { account: key.label })
         : t("modelProviders.apiKey.replaceNamed");
     },
     picker: (disabled: boolean) => (
-      <Show when={keys().length > 1 || needsChoice()}>
+      <Show when={!target?.() && (keys().length > 1 || needsChoice())}>
         <SettingsSelect
           aria-label={t("modelProviders.apiKey.replaceNamed")}
           disabled={disabled}
@@ -614,24 +638,29 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
     keyEditorOpen(props) &&
     message()?.kind === "error" &&
     props.probeResults[card().id]?.status === "auth";
-  const organizationUsage = () =>
-    card().usage?.costHistory || card().usage?.billing?.some((entry) => entry.type === "spend");
+  const organizationUsage = () => isOrganizationUsage(card());
   const accountScoped = () => hasSeparateAccountLimits(card()) && !organizationUsage();
   const shownByAccount = createMemo(() => {
     const { id, profiles, profileProviderIds, usage } = card();
     return (
       props.canViewProfiles &&
-      props.accountUsage &&
       usage &&
-      canonicalModelAuthProviderId(usage.provider) === "openai" &&
-      id === "openai" &&
+      canonicalModelAuthProviderId(usage.provider) === id &&
       !organizationUsage() &&
-      profiles.some(
-        ({ profileId, type }) =>
-          type !== "api_key" &&
-          (profileProviderIds[profileId] ?? id) === "openai" &&
-          (usage.authProfileId === profileId || (!usage.authProfileId && !usage.error)),
-      )
+      !usage.error &&
+      !hasIndependentUsage(card()) &&
+      profiles.some((profile) => {
+        const { profileId } = profile;
+        const owner = profileProviderIds[profileId] ?? id;
+        const method = accountUsageMethod(owner, profile);
+        return (
+          method &&
+          (method !== "usage.account" || usage.accountUsage !== false) &&
+          props.accountUsage?.(method, profileId) &&
+          canonicalModelAuthProviderId(owner) === id &&
+          (!usage.authProfileId || usage.authProfileId === profileId)
+        );
+      })
     );
   });
   const limits = () =>

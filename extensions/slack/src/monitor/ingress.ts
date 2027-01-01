@@ -1,4 +1,5 @@
 import type { App, Receiver, ReceiverEvent } from "@slack/bolt";
+import { WebAPIPlatformError } from "@slack/web-api";
 import {
   createChannelIngressError,
   createChannelIngressMonitor,
@@ -185,6 +186,12 @@ function resolveSlackIngressNonRetryableFailure(error: unknown) {
     ) {
       return { reason: "slack-auth", message: formatErrorMessage(candidate) };
     }
+    if (
+      candidate instanceof WebAPIPlatformError &&
+      (candidate.data.error === "not_enabled" || candidate.data.error === "not_allowed_token_type")
+    ) {
+      return { reason: "slack-api", message: formatErrorMessage(candidate) };
+    }
   }
   return null;
 }
@@ -215,7 +222,10 @@ export function createSlackDurableIngress(
   let relayDispatch: SlackRelayIngressDispatch | undefined;
   const activeSessionTurns = new Map<string, Promise<void>>();
   const activeChannelTurns = new Map<string, Set<Promise<void>>>();
-  const bufferedDms = new Map<string, { key: string; routed: Promise<boolean>; failed: boolean }>();
+  const bufferedMessages = new Map<
+    string,
+    { key: string; routed: Promise<boolean>; failed: boolean }
+  >();
   const monitor = createChannelIngressMonitor<
     SlackIngressRawEvent,
     SlackIngressBody,
@@ -265,21 +275,22 @@ export function createSlackDurableIngress(
     },
     deliver: async (raw, lifecycle, claim) => {
       const laneKey = claim.laneKey ?? inspectSlackIngress(raw).laneKey;
-      const predecessor = bufferedDms.get(laneKey);
+      const predecessor = bufferedMessages.get(laneKey);
       if (predecessor?.failed) {
-        bufferedDms.delete(laneKey);
+        bufferedMessages.delete(laneKey);
         return { kind: "pending" };
       }
       const event = raw.kind === "events-api" ? asOptionalRecord(raw.body)?.event : undefined;
       const message = parseSlackMessageEvent(event);
-      const dmKey =
-        message?.channel.startsWith("D") && !message.subtype && !message.bot_id && message.user
+      const debounceKey =
+        message && !message.subtype && !message.bot_id && message.user
           ? buildSlackDebounceKey(message, options.accountId)
           : null;
       let releaseBuffer: ((ready: boolean) => void) | undefined;
       let releaseSession: (() => void) | undefined;
       let releaseChannel: (() => void) | undefined;
       let routedSession: string | undefined;
+      let retainedAbortSignal = lifecycle.abortSignal;
       let adoptOnCompletion = false;
       const settleSession = () => {
         adoptOnCompletion = false;
@@ -289,7 +300,7 @@ export function createSlackDurableIngress(
         releaseBuffer?.(false);
         settleSession();
         releaseChannel?.();
-        lifecycle.abortSignal.removeEventListener("abort", settleTurn);
+        retainedAbortSignal.removeEventListener("abort", settleTurn);
       };
       const settleRoutedTurn = async (settle: () => void | Promise<void>) => {
         try {
@@ -313,7 +324,7 @@ export function createSlackDurableIngress(
             activeChannelTurns.delete(laneKey);
           }
         });
-        lifecycle.abortSignal.addEventListener("abort", settleTurn, { once: true });
+        retainedAbortSignal.addEventListener("abort", settleTurn, { once: true });
       };
       const deferBeforeRouting = () => {
         lifecycle.abortSignal.throwIfAborted();
@@ -325,19 +336,30 @@ export function createSlackDurableIngress(
       const routedLifecycle: SlackIngressTurnLifecycle & ChannelIngressMonitorLifecycle = {
         ...lifecycle,
         debouncePredecessor: predecessor?.routed,
-        onDebounceBuffered: dmKey
+        onDebounceBuffered: debounceKey
           ? () => {
               deferBeforeRouting();
               const routed = createDeferred<boolean>();
-              const buffer = { key: dmKey, routed: routed.promise, failed: false };
-              bufferedDms.set(laneKey, buffer);
-              releaseBuffer = (ready) => {
-                releaseBuffer = undefined;
+              const buffer = { key: debounceKey, routed: routed.promise, failed: false };
+              bufferedMessages.set(laneKey, buffer);
+              const settleBuffer = (ready: boolean) => {
                 buffer.failed = !ready;
-                if (ready && bufferedDms.get(laneKey) === buffer) {
-                  bufferedDms.delete(laneKey);
+                if (ready && bufferedMessages.get(laneKey) === buffer) {
+                  bufferedMessages.delete(laneKey);
                 }
                 routed.resolve(ready);
+              };
+              releaseBuffer = (ready) => {
+                releaseBuffer = undefined;
+                if (
+                  !ready &&
+                  extractErrorCode(lifecycle.abortSignal.reason) === "superseded" &&
+                  predecessor?.key === debounceKey
+                ) {
+                  void predecessor.routed.then(settleBuffer);
+                } else {
+                  settleBuffer(ready);
+                }
               };
               return { laneKey, lifecycle: routedLifecycle };
             }
@@ -347,14 +369,21 @@ export function createSlackDurableIngress(
           releaseBuffer?.(true);
           lifecycle.onAdoptionFinalizing();
         },
-        onSessionRouted: async (sessionKey, onWaiting) => {
+        onSessionRouted: async (sessionKey, onWaiting, abortSignal = lifecycle.abortSignal) => {
           if (routedSession !== undefined) {
             if (routedSession !== sessionKey) {
               throw new Error("Slack ingress session ownership changed after routing.");
             }
             return;
           }
-          lifecycle.abortSignal.throwIfAborted();
+          abortSignal.throwIfAborted();
+          if (retainedAbortSignal !== abortSignal) {
+            retainedAbortSignal.removeEventListener("abort", settleTurn);
+            retainedAbortSignal = abortSignal;
+            if (releaseChannel) {
+              retainedAbortSignal.addEventListener("abort", settleTurn, { once: true });
+            }
+          }
           routedSession = sessionKey;
           adoptOnCompletion = true;
           const previousTurn = activeSessionTurns.get(sessionKey);
@@ -377,7 +406,7 @@ export function createSlackDurableIngress(
           }
           monitor.requestDrain();
           await previousTurn;
-          lifecycle.abortSignal.throwIfAborted();
+          abortSignal.throwIfAborted();
         },
         onAdopted: () =>
           settleRoutedTurn(async () => {
@@ -398,7 +427,7 @@ export function createSlackDurableIngress(
           ),
       };
       try {
-        if (predecessor && predecessor.key !== dmKey) {
+        if (predecessor && predecessor.key !== debounceKey) {
           if (!(await predecessor.routed)) {
             return { kind: "pending" };
           }
@@ -449,13 +478,35 @@ export function createSlackDurableIngress(
     deferredClaims: "wait-on-stop",
     onActivityChange: (active) => {
       if (!active) {
-        bufferedDms.clear();
+        bufferedMessages.clear();
       }
     },
     pollIntervalMs: options.pollIntervalMs ?? SLACK_INGRESS_POLL_INTERVAL_MS,
     retention: "standard",
     appendRetryDelaysMs: [0],
     drain: {
+      shouldSupersedePending: (candidate, pending) => {
+        if (candidate.payload.kind !== "events-api" || pending.payload.kind !== "events-api") {
+          return false;
+        }
+        const deletionBody = asOptionalRecord(candidate.payload.body);
+        const originalBody = asOptionalRecord(pending.payload.body);
+        const deletion = asOptionalRecord(deletionBody?.event);
+        const original = asOptionalRecord(originalBody?.event);
+        const deletedTs = normalizeOptionalString(deletion?.deleted_ts);
+        return Boolean(
+          deletion?.type === "message" &&
+          deletion.subtype === "message_deleted" &&
+          deletedTs &&
+          deletedTs === original?.ts &&
+          deletion.channel === original?.channel &&
+          (original?.type === "message" || original?.type === "app_mention") &&
+          normalizeOptionalString(deletionBody?.team_id) &&
+          deletionBody?.team_id === originalBody?.team_id &&
+          normalizeOptionalString(deletionBody?.api_app_id) &&
+          deletionBody?.api_app_id === originalBody?.api_app_id,
+        );
+      },
       resolveNonRetryableFailure: resolveSlackIngressNonRetryableFailure,
       deferredLaneOccupancy: "release",
       deriveLaneKey: (record) =>

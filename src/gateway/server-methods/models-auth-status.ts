@@ -23,6 +23,7 @@ import {
   resolveExplicitAuthOrderSelection,
 } from "../../agents/auth-profiles.js";
 import { resolveAuthProfileDisplayNameTarget } from "../../agents/auth-profiles/display-name.js";
+import { readCredentialDisplayName } from "../../agents/auth-profiles/identity.js";
 import { buildAuthProfileUnusableHint } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { getPreparedSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.js";
 import { personalSignInStatus } from "../../agents/auth-profiles/personal-store.js";
@@ -31,6 +32,7 @@ import { readPersonalCatalogProfiles } from "../../agents/auth-profiles/sqlite-r
 import type { RuntimeAuthProfileStore } from "../../agents/auth-profiles/types.js";
 import {
   hasPermanentSignInFailure,
+  hasRejectedSetupSignIn,
   isActiveUnusableWindow,
   readAuthProfileUsageStats,
 } from "../../agents/auth-profiles/usage-state.js";
@@ -38,6 +40,7 @@ import { resolveLegacyInheritedAuthAgentId } from "../../agents/legacy-inherited
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
 import { signInNeedsApiKeyForVoice } from "../../agents/voice-sign-in-policy.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
@@ -85,15 +88,22 @@ import { assertValidParams } from "./validation.js";
 
 const log = createSubsystemLogger("models-auth-status");
 const PROFILE_PLAN_LABELS = new Map([
-  ["free", "Free"],
-  ["plus", "Plus"],
-  ["pro", "Pro"],
+  ["prolite", "Pro Lite"],
+  ["promax", "Pro Max"],
   ["team", "Business"],
-  ["business", "Business"],
-  ["enterprise", "Enterprise"],
-  ["edu", "Edu"],
   ["google-ai-ultra", "Google AI Ultra plan"],
 ]);
+
+function formatProfilePlanLabel(plan: string | undefined): string | undefined {
+  const normalized = plan?.trim().toLowerCase();
+  if (!normalized) {
+    return undefined;
+  }
+  return (
+    PROFILE_PLAN_LABELS.get(normalized) ??
+    normalized.replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
+  );
+}
 
 const PROVIDER_REVOKE_TIMEOUT_MS = 30_000;
 
@@ -232,7 +242,7 @@ async function refreshAfterCredentialMutation(
     return undefined;
   } catch (error) {
     log.warn(`credential change saved but auth refresh failed: ${formatForLog(error)}`);
-    return "Model auth changes were saved, but the Gateway could not refresh them. Run `openclaw gateway restart` to apply the saved changes.";
+    return `Model auth changes were saved, but the Gateway could not refresh them. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply the saved changes.`;
   }
 }
 
@@ -270,7 +280,7 @@ async function readPersonalAccountStatus(options: GatewayRequestHandlerOptions, 
       selected.reconnect = {
         provider: provider.id,
         displayName: provider.label,
-        account: credential.email || credential.displayName,
+        account: credential.email || readCredentialDisplayName(credential),
         lastUsedAt: profile.usageStats?.lastUsed,
         type: credential.type,
       };
@@ -335,25 +345,36 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         respond(false, undefined, scope.error);
         return;
       }
-      const { saveModelProviderApiKey } = await import("../../commands/models/auth-api-key.js");
+      const { ProviderKeySetInConfigError, saveModelProviderApiKey } =
+        await import("../../commands/models/auth-api-key.js");
       const requestedProfileId =
         typeof params.profileId === "string" && params.profileId.trim()
           ? params.profileId.trim()
           : undefined;
-      const {
-        profileId,
-        warning: configWarning,
-        billingRouteWarnings,
-        modelAccess,
-      } = await saveModelProviderApiKey({
+      const saved = await saveModelProviderApiKey({
         config,
         provider,
         apiKey: params.apiKey,
         ...(requestedProfileId ? { profileId: requestedProfileId } : {}),
+        ...(params.agentId ? { agentSelector: params.agentId } : {}),
+        tokenPasteSurface: expectedOwnerId !== undefined ? "cli-via-gateway" : "gateway-rpc",
         agentId: scope.agentId,
         agentDir: scope.agentDir,
+        ...(expectedOwnerId !== undefined ? { keepSharedKey: true } : {}),
         assertCurrent,
+      }).catch((error: unknown) => {
+        if (!(error instanceof ProviderKeySetInConfigError)) {
+          throw error;
+        }
+        respondError(respond, ErrorCodes.INVALID_REQUEST, error.message, {
+          details: { mutationAccepted: false },
+        });
+        return undefined;
       });
+      if (!saved) {
+        return;
+      }
+      const { profileId, warning: configWarning, billingRouteWarnings, modelAccess } = saved;
       if (modelAccess) {
         log.info(modelAccess);
       }
@@ -618,6 +639,10 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           !explicitConfigApiKeyProviders.has(providerKey)
             ? { ...rawApiKey, shadowedByProfiles: true as const }
             : rawApiKey;
+        const rejected =
+          (!apiKey || apiKey.shadowedByProfiles) &&
+          effectiveProfileOrder.length > 0 &&
+          effectiveProfileOrder.every((id) => hasRejectedSetupSignIn(store, id));
         const hasRefreshableProfile = prov.profiles.some(
           (profile) => profile.type === "oauth" || profile.type === "token",
         );
@@ -625,8 +650,9 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           provider: prov.provider,
           authProvider: authProviderKey,
           displayName: resolveProviderDisplayName(prov.provider, nameSources),
-          status:
-            apiKey && !hasRefreshableProfile && rollup.status === "missing"
+          status: rejected
+            ? "missing"
+            : apiKey && !hasRefreshableProfile && rollup.status === "missing"
               ? "static"
               : rollup.status,
           expiry: buildExpiry(rollup.remainingMs, rollup.expiresAt),
@@ -665,7 +691,10 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
             const profile: ModelAuthStatusProvider["profiles"][number] = {
               profileId: prof.profileId,
               type: prof.type,
-              status: prof.status,
+              status:
+                rejected && effectiveProfileOrder.includes(prof.profileId)
+                  ? "missing"
+                  : prof.status,
               reasonCode: prof.reasonCode,
               source: configBoundProfileIds.has(prof.profileId)
                 ? "config"
@@ -729,12 +758,22 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
                 profile.configuredForProvider = true;
               }
               const credential = store.profiles[prof.profileId];
+              const storedProvider = resolveProviderIdForAuth(
+                credential?.provider ?? prof.provider,
+                { ...authAliasLookupParams, storedCredential: true },
+              );
+              if (storedProvider !== authProviderKey) {
+                profile.provider = storedProvider;
+              }
+              if (providerUsageRuntime.accountProviders.has(prof.profileId)) {
+                profile.accountUsage = true;
+              }
               profile.refreshExpiresAt =
                 credential?.type === "oauth" ? credential.refreshExpiresAt : undefined;
               const planLabel =
                 credential?.type === "oauth"
-                  ? (PROFILE_PLAN_LABELS.get(credential.chatgptPlanType?.toLowerCase() ?? "") ??
-                    PROFILE_PLAN_LABELS.get(credential.subscriptionType?.toLowerCase() ?? ""))
+                  ? (formatProfilePlanLabel(credential.chatgptPlanType) ??
+                    formatProfilePlanLabel(credential.subscriptionType))
                   : undefined;
               const renameTarget = resolveAuthProfileDisplayNameTarget({
                 cfg,
@@ -793,7 +832,9 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
             usage && usageKey
               ? {
                   providerId: usageKey,
+                  ...(usage.updatedAt ? { updatedAt: usage.updatedAt } : {}),
                   windows: usage.windows,
+                  ...(usage.usageSource ? { usageSource: usage.usageSource } : {}),
                   ...(usage.summary ? { summary: usage.summary } : {}),
                   ...(usage.plan ? { plan: usage.plan } : {}),
                   ...(usage.billing?.length ? { billing: usage.billing } : {}),
@@ -830,6 +871,11 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         providerCapabilities,
         usageRefreshAt,
       };
+      if (includeProfileIdentity) {
+        result.sharedApiKeyProviders = sharedStore
+          ? "all"
+          : Object.keys(cfg.models?.providers ?? {}).map(normalizeProviderId);
+      }
       try {
         const personal = await readPersonalAccountStatus(options, now);
         Object.assign(result, personal);

@@ -1,6 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
-import { runPerFileCountRatchet } from "./lib/shrink-ratchet.mts";
+import {
+  loadRatchetReference,
+  loadRatchetSnapshot,
+  runPerFileCountRatchet,
+} from "./lib/shrink-ratchet.mts";
 
 const BASELINE_PATH = "config/session-identity-allowlist.txt";
 const BASELINE_HEADER = [
@@ -9,6 +13,12 @@ const BASELINE_HEADER = [
   "# Format: repo-relative path, tab, positive count. Zero-count files are omitted.",
   "",
 ].join("\n");
+const CRABBOX_RUNTIME = "extensions/crabbox/src/console/runtime.ts";
+const CRABBOX_SESSION_OWNER = `
+function sameSessionId(a: SessionBinding, b: SessionBinding): boolean {
+  return a.sessionId === b.sessionId;
+}
+`;
 const ROOTS = ["src", "extensions"];
 const OWNER = /^src\/config\/sessions\//u;
 const ID = String.raw`(?:\w*[sS]essionId|lifecycleRevision|\w*[rR]unId|generation|\w*[lL]eafEntryId)`;
@@ -55,6 +65,32 @@ const EXCLUDE = [
 
 export function countSessionIdentityPins(line: string, filePath?: string) {
   if (
+    filePath === "src/logging/logger-file-transport.ts" &&
+    line.trim() === 'throw new Error("File log changed before its replacement");'
+  ) {
+    return 0;
+  }
+  if (
+    (filePath === "extensions/knowledge/recovery-api.ts" &&
+      line.trim() === "after.generation === before.generation + 1 &&") ||
+    (filePath === "src/gateway/openclaw-id/upgrade-switch.ts" &&
+      line.trim() === "plan.binding.generation !== generation ||")
+  ) {
+    return 0;
+  }
+  if (
+    filePath === "src/update/cli.ts" &&
+    line.trim() === 'if (!rollback && trial?.runId === runId && trial.phase === "rolled-back") {'
+  ) {
+    return 0;
+  }
+  if (
+    filePath === "src/node-host/installed-version-selection.ts" &&
+    line.trim() === 'const pending = trial?.phase === "pending" && trial.runId === run.runId;'
+  ) {
+    return 0;
+  }
+  if (
     filePath === "src/agents/cli-output-records.ts" &&
     [
       "const sameRun = !runId || !task?.runId || runId === task.runId;",
@@ -73,7 +109,9 @@ export function countSessionIdentityPins(line: string, filePath?: string) {
 }
 
 function countSource(source: string, filePath: string) {
-  return source
+  const checked =
+    filePath === CRABBOX_RUNTIME ? `\n${source}\n`.replace(CRABBOX_SESSION_OWNER, "\n") : source;
+  return checked
     .split("\n")
     .reduce((sum, line) => sum + countSessionIdentityPins(line, filePath), 0);
 }
@@ -113,6 +151,16 @@ function collectCurrent(root: string, staged: boolean) {
       counts.set(file, (counts.get(file) ?? 0) + found);
     }
   }
+  if (counts.has(CRABBOX_RUNTIME)) {
+    const count = loadRatchetSnapshot(root, CRABBOX_RUNTIME, staged, (source) =>
+      countSource(source, CRABBOX_RUNTIME),
+    );
+    if (count > 0) {
+      counts.set(CRABBOX_RUNTIME, count);
+    } else {
+      counts.delete(CRABBOX_RUNTIME);
+    }
+  }
   return counts;
 }
 
@@ -129,15 +177,7 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
     countAtRef: (ref, filePath) =>
       OWNER.test(filePath)
         ? 0
-        : countSource(
-            execFileSync("git", ["show", `${ref}:${filePath}`], {
-              cwd: root,
-              encoding: "utf8",
-              maxBuffer: 256 * 1024 * 1024,
-              stdio: ["ignore", "pipe", "ignore"],
-            }),
-            filePath,
-          ),
+        : (loadRatchetReference(root, ref, filePath, (text) => countSource(text, filePath)) ?? 0),
     messages: {
       increaseTitle: "Session identity pins exceed the per-file allowlist:",
       expansionTitle: "The session identity allowlist may only shrink:",

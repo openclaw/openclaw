@@ -1,7 +1,6 @@
 import { resolveDefaultAgentDir } from "../agents/agent-scope-config.js";
 import { externalCliDiscoveryForProviderAuth } from "../agents/auth-profiles/external-cli-discovery.js";
 import { resolveAuthProfileOrder } from "../agents/auth-profiles/order.js";
-import { listProfilesForProvider } from "../agents/auth-profiles/profile-list.js";
 import { resolveStoredCredentialReadOnlyAvailability } from "../agents/auth-profiles/read-only-availability.js";
 import type { createAuthProfileStoreRuntime } from "../agents/auth-profiles/store.js";
 import type { AuthProfileStore, AuthProfileCredential } from "../agents/auth-profiles/types.js";
@@ -259,11 +258,16 @@ export function createProviderAuthAvailability(
       ensureAuthProfileStore(agentDir, {
         allowKeychainPrompt: false,
       });
-    const profileIds = listProfilesForProvider(store, params.provider);
+    const profileIds = resolveAuthProfileOrder({
+      cfg: params.cfg,
+      store,
+      provider: params.provider,
+      readinessMode: "read-only",
+    });
     return filterAuthProfileIds(store, profileIds, params).length > 0;
   }
 
-  /** @deprecated Use isProviderApiKeyConfiguredAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use isProviderApiKeyConfiguredAsync. Removal is pending until published plugins have migrated. */
   function isProviderApiKeyConfigured(
     params: Parameters<typeof isProviderApiKeyConfiguredFromStore>[0],
   ): boolean {
@@ -308,7 +312,7 @@ export function createProviderAuthAvailability(
     return isProviderApiKeyConfiguredFromStore({ ...params, store }, persistedCredential);
   }
 
-  /** @deprecated Use listUsableProviderAuthProfileIdsAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use listUsableProviderAuthProfileIdsAsync. Removal is pending until published plugins have migrated. */
   function listUsableProviderAuthProfileIds(params: ProviderAuthProfileLookup): {
     agentDir: string;
     profileIds: string[];
@@ -326,7 +330,7 @@ export function createProviderAuthAvailability(
     }
   }
 
-  /** @deprecated Use isProviderAuthProfileConfiguredAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use isProviderAuthProfileConfiguredAsync. Removal is pending until published plugins have migrated. */
   function isProviderAuthProfileConfigured(params: ProviderAuthProfileLookup): boolean {
     warnPluginSdkDeprecation({
       family: "auth-profile-sync-operations",

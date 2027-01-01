@@ -22,6 +22,7 @@ export type AgentDatabaseRequestExecutionSource = {
   createAdmission(params: {
     attachment: {
       kind: "agent-execution";
+      transcriptStorage?: "v1" | "v2";
       startupJournal: boolean;
       readCustody?: readonly SessionStoreReadCustody[];
       workspaceEvidence?: readonly WorkspaceFilesystemEvidence[];

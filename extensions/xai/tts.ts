@@ -76,12 +76,13 @@ type XaiTtsRequest = {
   speed?: number;
   responseFormat?: XaiSpeechResponseFormat;
   timeoutMs: number;
+  signal?: AbortSignal;
   maxBytes?: number;
 };
 
 function prepareXaiTtsRequest({
   language: rawLanguage,
-  responseFormat = "mp3",
+  responseFormat = XAI_SPEECH_DEFAULTS.outputFormat,
   maxBytes = DEFAULT_TTS_MAX_BYTES,
   ...request
 }: XaiTtsRequest) {
@@ -387,6 +388,7 @@ export async function xaiTTS(request: XaiTtsRequest): Promise<Buffer> {
       ...(params.speed != null && { speed: params.speed }),
     },
     timeoutMs: params.timeoutMs,
+    signal: params.signal,
     fetchFn: fetch,
     ssrfPolicy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(ttsBaseUrl),
     auditContext: "xai tts",

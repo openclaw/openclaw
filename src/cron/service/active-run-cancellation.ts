@@ -8,7 +8,7 @@ const activeCronTaskRunsByRunId = new Map<
 const settlingCronTaskRuns = new Map<Promise<unknown>, { retirementTimer?: NodeJS.Timeout }>();
 const activeCronTaskRunDrainWaiters = new Set<() => void>();
 const suspensionVisibleCronTaskRuns = new Map<Promise<unknown>, string | undefined>();
-const CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS = 60_000;
+export const CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS = 60_000;
 
 function notifyActiveCronTaskRunDrainWaitersIfEmpty(): void {
   if (activeCronTaskRunsByRunId.size > 0 || settlingCronTaskRuns.size > 0) {
@@ -75,12 +75,11 @@ export function abortActiveCronTaskRuns(
 ): number {
   let aborted = 0;
   for (const handle of activeCronTaskRunsByRunId.values()) {
-    if (handle.controller.signal.aborted) {
-      continue;
+    if (!handle.controller.signal.aborted) {
+      handle.controller.abort(reason);
+      aborted += 1;
     }
-    handle.controller.abort(reason);
     handle.onCancel?.(typeof reason === "string" ? reason : reason.message);
-    aborted += 1;
   }
   for (const promise of settlingCronTaskRuns.keys()) {
     startActiveCronTaskRunSettlementGrace(promise);

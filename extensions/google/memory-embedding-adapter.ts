@@ -1,7 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
 import {
-  buildGeminiEmbeddingRequest,
   DEFAULT_GEMINI_EMBEDDING_MODEL,
   isGeminiEmbedding2Model,
+  normalizeGeminiModel,
 } from "openclaw/plugin-sdk/embedding-native-runtime";
 import {
   hasNonTextEmbeddingParts,
@@ -10,22 +11,33 @@ import {
   type MemoryEmbeddingProviderAdapter,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { runGeminiEmbeddingBatches } from "./embedding-batch.js";
-import { createGeminiEmbeddingProvider } from "./embedding-provider.js";
+import { buildGeminiDocumentRequest, createGeminiEmbeddingProvider } from "./embedding-provider.js";
 
 export const geminiMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter = {
   id: "gemini",
   aliases: ["google"],
   defaultModel: DEFAULT_GEMINI_EMBEDDING_MODEL,
+  resolveIndexModel: normalizeGeminiModel,
   transport: "remote",
   authProviderId: "google",
   autoSelectPriority: 30,
   mediaModalities: ({ model }) => (isGeminiEmbedding2Model(model) ? ["image", "audio"] : []),
   create: async (options) => {
+    const { taskType } = options;
     const { provider, client } = await createGeminiEmbeddingProvider({
       ...options,
       provider: "gemini",
       fallback: "none",
     });
+    // Stable Embedding 2 encodes tasks in text. Compare the empty document requests once
+    // so query-only choices keep the default index without copying the SDK's task mapping.
+    const empty = { text: "" };
+    const customDocumentTask =
+      taskType !== undefined &&
+      !isDeepStrictEqual(
+        buildGeminiDocumentRequest(client, empty, taskType),
+        buildGeminiDocumentRequest(client, empty),
+      );
     return {
       provider,
       runtime: {
@@ -34,6 +46,7 @@ export const geminiMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
           provider: "gemini",
           baseUrl: client.baseUrl,
           model: client.model,
+          ...(customDocumentTask ? { documentTaskType: taskType } : {}),
           outputDimensionality: client.outputDimensionality,
           headers: sanitizeEmbeddingCacheHeaders(client.headers, [
             "authorization",
@@ -50,15 +63,12 @@ export const geminiMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
             gemini: client,
             requests: batch.chunks.map((chunk, index) => ({
               custom_id: String(index),
-              request: buildGeminiEmbeddingRequest({
-                input: chunk.embeddingInput ?? { text: chunk.text },
-                model: client.model,
-                role: "document",
-                documentFormatApplied: batch.documentFormatApplied,
-                taskType: "RETRIEVAL_DOCUMENT",
-                modelPath: client.modelPath,
-                outputDimensionality: client.outputDimensionality,
-              }),
+              request: buildGeminiDocumentRequest(
+                client,
+                chunk.embeddingInput ?? { text: chunk.text },
+                taskType,
+                batch.documentFormatApplied,
+              ),
             })),
           });
           return mapBatchEmbeddingsByIndex(byCustomId, batch.chunks.length);

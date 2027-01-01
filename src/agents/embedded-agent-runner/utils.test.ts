@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Model } from "../../llm/types.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
+import { mapThinkingLevel, prepareEmbeddedThinking } from "./utils.js";
 
 describe("mapThinkingLevel", () => {
   it("maps adaptive to the provider-owned high effort default", () => {
@@ -8,14 +8,17 @@ describe("mapThinkingLevel", () => {
   });
 
   it("maps logical Ultra to provider max effort", () => {
-    const level = mapThinkingLevelForProvider("ultra", {
-      provider: "custom",
-      id: "max-model",
-      reasoning: true,
-      thinkingLevelMap: { max: "max" },
-    });
+    const { providerThinkingLevel: level, agentCoreThinkingLevel } = prepareEmbeddedThinking(
+      "ultra",
+      {
+        provider: "custom",
+        id: "max-model",
+        reasoning: true,
+        thinkingLevelMap: { max: "max" },
+      },
+    );
     expect(level).toBe("max");
-    expect(mapThinkingLevel(level)).toBe("max");
+    expect(agentCoreThinkingLevel).toBe("max");
   });
 
   it("accepts transport-only compat without losing Anthropic effort support", () => {
@@ -31,12 +34,13 @@ describe("mapThinkingLevel", () => {
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       compat: { supportsEagerToolInputStreaming: false },
     };
-    expect(mapThinkingLevelForProvider("ultra", model)).toBe("high");
+    expect(prepareEmbeddedThinking("ultra", model).providerThinkingLevel).toBe("high");
   });
 
   it("preserves provider-native adaptive outside agent-core", () => {
     expect(
-      mapThinkingLevelForProvider("adaptive", { provider: "custom", id: "adaptive-model" }),
+      prepareEmbeddedThinking("adaptive", { provider: "custom", id: "adaptive-model" })
+        .providerThinkingLevel,
     ).toBe("adaptive");
   });
 });

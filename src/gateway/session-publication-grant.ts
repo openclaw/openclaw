@@ -5,7 +5,13 @@ import {
 } from "../config/sessions/session-public-share.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
+import { withHookTimeout } from "../plugins/hook-timeout.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
+import {
+  publicSessionCardPublicationId,
+  publicSessionEntryTitle,
+} from "./control-ui-public-session-card-input.js";
 
 export function prepareSessionPublicShareGrant(
   entry: SessionEntry,
@@ -21,4 +27,24 @@ export function prepareSessionPublicShareGrant(
   };
   registerSecretValueForRedaction(grant.id);
   return grant;
+}
+
+export async function notifyPublicSessionPublished(
+  agentId: string,
+  shareId: string,
+  entry: SessionEntry,
+) {
+  const hooks = getGlobalHookRunner();
+  if (hooks?.hasHooks("public_session_published")) {
+    await withHookTimeout(
+      hooks.runPublicSessionPublished(
+        {
+          publicationId: publicSessionCardPublicationId(agentId, shareId),
+          title: publicSessionEntryTitle(entry),
+        },
+        { agentId },
+      ),
+      100,
+    ).catch(() => {});
+  }
 }

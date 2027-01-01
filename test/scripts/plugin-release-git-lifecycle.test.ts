@@ -144,6 +144,9 @@ posixIt.for(
     const report = await pluginRun(signal, mode, {
       commandResults: { [`show ${sha}:${packageDir}/package.json`]: { code, output } },
     });
+    if (mode === "npm-preflight-read") {
+      expect(report.fetches).toEqual([]);
+    }
     expect(report, report.output).toMatchObject({
       code,
       pluginSourcePackage: code ? "" : packageJson,
@@ -151,11 +154,26 @@ posixIt.for(
   },
 );
 
-posixIt.for(["npm-preflight-read", "npm-publish-read"] as const)(
-  "%s retries a timed-out exact-source fetch before reading the package once",
+posixIt(
+  "npm preflight refuses a mismatched checkout before reading the manifest",
+  async ({ signal }) => {
+    const report = await pluginRun(signal, "npm-preflight-read", {
+      revisions: { HEAD: mainTip },
+      commandResults: {
+        [`show ${sha}:${packageDir}/package.json`]: { code: 0, output: packageJson },
+      },
+    });
+    expect(report.code).not.toBe(0);
+    expect(report.pluginSourcePackage).toBe("");
+    expect(gitCommands(report)).toEqual([["rev-parse", "HEAD"]]);
+  },
+);
+
+posixIt(
+  "npm-publish-read retries a timed-out exact-source fetch before reading the package once",
   { timeout: 55_000 },
-  async (mode, { signal }) => {
-    const report = await pluginRun(signal, mode, {
+  async ({ signal }) => {
+    const report = await pluginRun(signal, "npm-publish-read", {
       fetchResults: ["hang", 0],
       commandResults: {
         [`show ${sha}:${packageDir}/package.json`]: { code: 0, output: packageJson },

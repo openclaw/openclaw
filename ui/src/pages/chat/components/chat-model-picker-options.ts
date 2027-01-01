@@ -7,6 +7,8 @@ export type ChatModelPickerOption = {
   catalogBacked?: true;
   catalogName?: string;
   presentation?: ProviderPresentation;
+  /** The model's maker (modelMakerIconHint), for its icon when the provider has none. Presentation only. */
+  family?: string;
   agentRuntimeId?: string;
   agentRuntime?: string | null;
   runtimeOverride?: string;
@@ -17,29 +19,14 @@ export type ChatModelPickerOption = {
   unavailableReason?: ModelCatalogEntry["unavailableReason"];
   unavailableUntil?: number;
   isDefault: boolean;
+  resetsHiddenModel?: boolean;
   label: string;
   provider: string;
   recommended?: boolean;
+  supportsAudio?: boolean;
   supportsTools?: boolean;
   value: string;
 };
-
-export function modelCooldownDeadline(
-  options: readonly ChatModelPickerOption[],
-): number | undefined {
-  return options.reduce<number | undefined>((soonest, option) => {
-    const until = option.unavailableUntil;
-    return until === undefined ? soonest : Math.min(soonest ?? until, until);
-  }, undefined);
-}
-
-export function modelPickerOptionKey(option: ChatModelPickerOption): string {
-  return JSON.stringify([option.value, option.agentRuntime ?? null]);
-}
-
-export const FAVORITES_GROUP = "$favorites";
-export const modelRowKey = (option: ChatModelPickerOption, provider: string) =>
-  `${provider === FAVORITES_GROUP ? "favorite:" : ""}${modelPickerOptionKey(option)}`;
 
 export function isModelPickerOptionSelected(
   option: ChatModelPickerOption,

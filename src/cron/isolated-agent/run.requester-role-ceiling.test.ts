@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.async.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../../agents/test-helpers/tool-construction-plan.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -35,6 +36,7 @@ import {
   bindGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { toolGrantNames } from "../../shared/tool-grant.js";
 import {
   linkUserChannelIdentity,
   unlinkUserChannelIdentity,
@@ -322,18 +324,12 @@ async function observeRun(
       operationalRunInstance: admitted.operationalRunInstance,
       workspaceDir: params.workspaceDir,
       cwd: params.cwd,
-      runtimeToolAllowlist: params.toolsAllow,
+      runtimeToolAllowlist: toolGrantNames(params.toolsAllow),
       scheduledToolPolicy: params.scheduledToolPolicy,
       trigger: params.trigger,
       jobId: params.jobId,
       senderIsOwner: params.senderIsOwner,
-      toolConstructionPlan: {
-        includeBaseCodingTools: false,
-        includeShellTools: false,
-        includeChannelTools: false,
-        includeOpenClawTools: true,
-        includePluginTools: false,
-      },
+      toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
     });
     const call = async (name: string, args: Record<string, unknown>) => {
       const tool = expectDefined(
@@ -486,7 +482,7 @@ const UNCAPPED_ROW = {
   "run client": expect.stringContaining('"actor":"system","profile":null,"runAuthority":false'),
 };
 const OWNER_REMOVED =
-  "OpenClaw did not run this automation. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.";
+  "OpenClaw did not run this automation. The automation's human owner no longer exists. An administrator can take it over on the Automations page.";
 const admissionFailure = (cause: string) => `Error: ${cause}`;
 
 it.each(["main", "isolated"] as const)(
@@ -645,13 +641,7 @@ it("a member's interactive turn cannot read another person's session", async () 
               operationalRunInstance: run.operationalRunInstance,
               workspaceDir: stateDir,
               senderIsOwner: false,
-              toolConstructionPlan: {
-                includeBaseCodingTools: false,
-                includeShellTools: false,
-                includeChannelTools: false,
-                includeOpenClawTools: true,
-                includePluginTools: false,
-              },
+              toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
             });
             const invoke = async (name: string, args: Record<string, unknown>) => {
               const tool = expectDefined(

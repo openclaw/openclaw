@@ -2,7 +2,7 @@ import type { ThemeColor } from "../theme-color.ts";
 
 type Rgb = readonly [number, number, number];
 type LuminanceRange = readonly [darkest: number, lightest: number];
-export type Oklch = { l: number; c: number; h: number };
+type Oklch = { l: number; c: number; h: number };
 type ParticipantPalette = {
   mode: "light" | "dark";
   background: Oklch;

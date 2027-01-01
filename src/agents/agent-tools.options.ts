@@ -97,6 +97,9 @@ export type OpenClawCodingToolsOptions = {
   AgentRunChannelContext;
 
 export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
+  onReadAudio?: import("./sessions/tools/read.js").ReadToolOptions["onReadAudio"];
+  sessionSendPermissionPolicy?: PreparedSessionPermissionPolicy;
+  exactToolGrant?: import("../shared/tool-grant.js").ExactToolGrant;
   childToolPolicyCapture?: { refresh?: (tools: Array<{ name: string }>) => void };
   deferToolAbortWrapping?: true;
   readDelegationConfig?: OpenClawToolsOptions["readDelegationConfig"];
@@ -110,14 +113,17 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   pluginExecutionSkillsSnapshot?: SkillSnapshot;
   recordedInputProvenance?: InputProvenance;
   awaitSessionDiffBaseline?: () => Promise<void>;
+  settleSandboxWorkspace?: () => Promise<void>;
   watchdogAttempt?: HookContext["watchdogAttempt"];
   getRunAbortDeadlineAtMs?: () => number | undefined;
   additionalInheritedToolNamesRef?: string[];
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   toolPolicyScope?: "conversation" | "turn";
+  childToolPolicyScope?: () => "conversation" | "restricted-conversation" | undefined;
   sessionEventSteerEligible?: true | (() => boolean);
   sessionEventSteerNarrowed?: () => boolean;
   runWaitsForJobs?: true;
+  skillEnv?: import("../skills/runtime/env-overrides.js").SkillEnv;
 };
 
 export type PluginCodingToolsOptions = Omit<

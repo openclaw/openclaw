@@ -32,6 +32,7 @@ import type { ReplyTurnParticipants } from "../../sessions/session-controller.co
 import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
 import { AsyncContext } from "../../shared/async-context.js";
 import { runWithAsyncStore } from "../../shared/async-store.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import {
   resolveAdmittedRunActiveAssertion,
   getAdmittedRunDelegatedAuthority,
@@ -62,6 +63,7 @@ type GatewayToolCallerIdentity = {
   readOnly?: boolean;
   webchatMcpRequester?: WebchatMcpRequester;
   watchdogAttempt?: SessionControllerWatchdogAttempt;
+  collectorWaitDeadlineMs?: number;
   personalToolParticipants?: ReplyTurnParticipants;
   personalToolUser?: string;
   personalToolIdentityScoped?: true;
@@ -71,7 +73,7 @@ type GatewayToolCallerIdentity = {
   runtimePolicySessionKey?: string;
   userTurnEntryId?: string | (() => string | undefined);
   requesterOrigin?: RequesterOrigin;
-  sessionEventToolsAllow?: readonly string[];
+  sessionEventToolsAllow?: ToolGrant<readonly string[]>;
   sessionEventToolsAllowSessionScoped?: true;
   sessionEventToolsAllowHostPrepared?: true;
   sessionEventSteerEligible?: true | (() => boolean);
@@ -502,6 +504,7 @@ export async function withGatewayToolCallerIdentity<T>(
       runtimePolicySessionKey: inheritedValue("runtimePolicySessionKey"),
       userTurnEntryId: inheritedValue("userTurnEntryId"),
       watchdogAttempt: identity.watchdogAttempt ?? inheritedOwner?.watchdogAttempt,
+      collectorWaitDeadlineMs: inheritedValue("collectorWaitDeadlineMs"),
       requesterOrigin: inheritedOwner?.requesterOrigin ?? identity.requesterOrigin,
       sessionEventDelivery:
         inheritedOwner?.sessionEventDelivery === false || identity.sessionEventDelivery === false

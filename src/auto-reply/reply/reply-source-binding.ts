@@ -1,10 +1,7 @@
-import { resolveSessionAgentId } from "../../agents/agent-scope.js";
-import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import {
   resolveExplicitSessionStorePathForScope,
   resolveSessionStorePathCore,
 } from "../../config/sessions/paths.js";
-import { resolveSessionKey } from "../../config/sessions/session-key.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -15,8 +12,13 @@ import {
   retireSessionControllerInput,
   type SessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
+import { isPersonInput } from "../../sessions/session-participant-input.js";
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
-import { resolveCommandBody, resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
+import {
+  isExplicitFollowupCommandTurn,
+  resolveCommandBody,
+  resolveCommandTurnTargetSessionKey,
+} from "../command-turn-context.js";
 import { resolveDetectedCommandTurnContext } from "../command-turn-detection.js";
 import {
   isActiveRunSafeCommandTurn,
@@ -37,6 +39,7 @@ import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveQueueSettingsCore } from "./queue/settings.js";
 import type { FollowupRun } from "./queue/types.js";
 import { extractInlineSimpleCommand, stripInlineStatus } from "./reply-inline.js";
+import { selectReplySession, selectStoredSession } from "./reply-session-selection.js";
 import {
   readReplyInputLane,
   replySource,
@@ -141,8 +144,11 @@ export async function prepareReplySourceInput(
       ? "serialized"
       : false;
   };
+  // /followup asks to run after the work already queued, so it keeps its place.
+  const fromPerson = isPersonInput(ctx) && !isExplicitFollowupCommandTurn(ctx);
   if (existing) {
     existing.resolvingControl ??= classifyControl();
+    existing.fromPerson ??= fromPerson;
     const signal = existing.claim?.operation?.abortSignal ?? existing.abortSignal;
     prepared.abortSignal =
       prepared.abortSignal && prepared.abortSignal !== signal
@@ -153,20 +159,9 @@ export async function prepareReplySourceInput(
   if (!sourceSessionKey) {
     return { options: prepared, created: false };
   }
-  const agentId = resolveSessionAgentId({
-    sessionKey: sourceSessionKey,
-    config: cfg,
-    fallbackAgentId: ctx.AgentId,
-  });
-  const sessionKey = canonicalizeMainSessionAlias({
-    cfg,
-    agentId,
-    sessionKey: resolveSessionKey(
-      cfg.session?.scope ?? "per-sender",
-      { ...ctx, SessionKey: sourceSessionKey },
-      cfg.session?.mainKey,
-      agentId,
-    ),
+  const { agentId, sessionKey } = selectReplySession(cfg, {
+    ...ctx,
+    SessionKey: sourceSessionKey,
   });
   const storePath =
     resolveExplicitSessionStorePathForScope({ agentId, sessionKey: sourceSessionKey }) ??
@@ -208,10 +203,14 @@ export async function prepareReplySourceInput(
       signal,
       authority: options?.operatorAuthority,
       initiatingPersonalOperator: options?.operatorAuthority,
+      ...(options?.senderPermissionMode ? { permissionCeiling: options.senderPermissionMode } : {}),
     },
   });
   prepared.abortSignal = input.abortSignal;
   input.resolvingControl = resolvingControl;
+  input.fromPerson = fromPerson;
+  input.sentByChat = ctx.InputProvenance?.sourceTool === "sessions_send";
+  input.paused = options?.internalEventExecution?.isInputPaused?.() || undefined;
   return { options: bindReplySourceInput(prepared, input), input, created: true };
 }
 
@@ -229,6 +228,7 @@ export function bindReplySourceToFollowup(
 }
 
 export function retargetReplySourceForExecution(params: {
+  cfg: OpenClawConfig;
   ctx: MsgContext;
   options: InternalGetReplyOptions | undefined;
   sessionKey?: string;
@@ -248,7 +248,13 @@ export function retargetReplySourceForExecution(params: {
   ) {
     return;
   }
-  if (resolveCommandTurnTargetSessionKey(params.ctx) !== params.sessionKey) {
+  const commandTarget = resolveCommandTurnTargetSessionKey(params.ctx);
+  const selected = commandTarget && selectStoredSession(params.cfg, params.ctx, commandTarget);
+  if (
+    !selected ||
+    selected.sessionKey !== params.sessionKey ||
+    (selected.sessionKey !== commandTarget && selected.agentId !== params.agentId)
+  ) {
     throw new Error("Reply execution target differs from its captured source");
   }
   retargetSessionControllerSource(

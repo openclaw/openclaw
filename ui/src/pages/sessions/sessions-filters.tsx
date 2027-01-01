@@ -33,11 +33,12 @@ registerSessionMenuEnglish();
 registerSessionOrganizationEnglish();
 registerEnglishCatalog(registerCronEnglish);
 
-export type SessionFilterValues = {
+type SessionFilterValues = {
   activeMinutes: string;
   limit: string;
   includeGlobal: boolean;
   includeUnknown: boolean;
+  deviceFilter: string | null;
   groupFilter: string | null;
   ownerFilter: string | null;
 };
@@ -59,6 +60,8 @@ export type SessionsAdvancedFiltersProps = SessionFilterValues & {
   preparingArchivedDelete: boolean;
   categoryCatalog: readonly string[];
   ownerOptions: readonly SessionOwnerOption[];
+  deviceOptions: readonly { value: string; label: string }[];
+  onFiltersOpen: () => void;
   deleteArchivedDisabledReason?: string;
   personGroupingAvailable: boolean;
   groupWriteDisabledReason?: string;
@@ -86,6 +89,7 @@ export function countActiveSessionFilters(values: SessionFilterValues): number {
     values.limit.trim() !== String(SESSIONS_PAGE_DEFAULT_LIMIT),
     !values.includeGlobal,
     values.includeUnknown,
+    values.deviceFilter !== null,
     values.groupFilter !== null,
     values.ownerFilter !== null,
   ].filter(Boolean).length;
@@ -155,6 +159,7 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
       limit: props.limit,
       includeGlobal: props.includeGlobal,
       includeUnknown: props.includeUnknown,
+      deviceFilter: props.deviceFilter,
       groupFilter: props.groupFilter,
       ownerFilter: props.ownerFilter,
       [key]: value,
@@ -168,6 +173,20 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
     return [
       { value: "", label: t("sessionsView.allGroups") },
       ...groups.map((group) => ({ value: group, label: group })),
+    ];
+  });
+  const deviceOptions = createMemo(() => {
+    const devices = new Map(props.deviceOptions.map(({ value, label }) => [value, label]));
+    if (!devices.has("gateway")) {
+      devices.set("gateway", t("sessionsView.gatewayDevice"));
+    }
+    devices.set("unassigned", t("sessionsView.noDevice"));
+    if (props.deviceFilter && !devices.has(props.deviceFilter)) {
+      devices.set(props.deviceFilter, props.deviceFilter);
+    }
+    return [
+      { value: "", label: t("sessionsView.allDevices") },
+      ...Array.from(devices, ([value, label]) => ({ value, label })),
     ];
   });
   const personOptions = createMemo(() => [
@@ -233,6 +252,16 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
               onChange={(event) => updateFilter("ownerFilter", event.currentTarget.value || null)}
             />
           </Show>
+          <label class="sessions-filter-popover__label" for="sessions-filter-device">
+            {t("sessionsView.device")}
+          </label>
+          <SettingsSelect
+            id="sessions-filter-device"
+            class="sessions-filter-popover__select"
+            value={props.deviceFilter ?? ""}
+            options={deviceOptions()}
+            onChange={(event) => updateFilter("deviceFilter", event.currentTarget.value || null)}
+          />
           <span
             class="sessions-filter-popover__label sessions-filter-popover__label--top"
             id="sessions-filter-include"
@@ -416,6 +445,7 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
           placement="bottom-end"
           onOpenChange={(open) => {
             if (open) {
+              props.onFiltersOpen();
               popover?.overlay.surface.focus({ preventScroll: true });
             }
           }}
@@ -429,6 +459,11 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
         triggerId="sessions-filter-popover-trigger"
         triggerClass={triggerClass()}
         triggerTitle={triggerLabel()}
+        onOpenChange={(open) => {
+          if (open) {
+            props.onFiltersOpen();
+          }
+        }}
         trigger={trigger()}
         label={t("sessionsView.filters")}
         class="sessions-filter-popover"

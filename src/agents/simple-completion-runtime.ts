@@ -33,7 +33,7 @@ import { createAgentRuntimeMetadataPluginIdScope } from "./harness/runtime-plugi
 import { resolveProviderModelAuthPolicy } from "./model-auth-policy.js";
 import { resolveSelectedModelCredential } from "./model-auth-selected-credential.js";
 import {
-  applySecretRefHeaderSentinels,
+  applyAuthHeaderOverride,
   applyLocalNoAuthHeaderOverride,
   formatMissingAuthError,
   getApiKeyForModelCore,
@@ -322,6 +322,7 @@ async function prepareModelWithCredentialsCore(
     if (preparedAuth && (authStore || pluginOwnedAuth)) {
       const resolvedAuth = await resolvePreparedRuntimeAuthAttempts({
         attempts: preparedAuth.attempts,
+        authAliasLookupParams: authParams,
         store: authStore,
         modelId: initialModel.id,
         model: initialModel,
@@ -397,6 +398,7 @@ async function prepareModelWithCredentialsCore(
 
   resolvedModel = attachProviderAuthAuthority(resolvedModel, getProviderAuthAuthority(auth));
   let authValue = rawApiKey;
+  let hasRuntimeAuthExchange = false;
   if (rawApiKey) {
     const runtimeAuth = await prepareProviderRuntimeAuth({
       provider: resolvedModel.provider,
@@ -422,6 +424,7 @@ async function prepareModelWithCredentialsCore(
       provider: resolvedModel.provider,
       preparedAuth: runtimeAuth,
     });
+    hasRuntimeAuthExchange = Boolean(preparedAuth?.apiKey);
     authValue = preparedAuth?.apiKey?.trim() || rawApiKey;
     resolved.authStorage.setRuntimeApiKey(resolvedModel.provider, authValue);
     resolvedModel = applyPreparedRuntimeAuthToModel(resolvedModel, preparedAuth);
@@ -460,8 +463,9 @@ async function prepareModelWithCredentialsCore(
   assertCurrent?.();
   params.signal?.throwIfAborted();
   const modelRuntime = getModelRegistryRuntime(resolved.modelRegistry);
-  const model = applySecretRefHeaderSentinels(
+  const model = applyAuthHeaderOverride(
     applyLocalNoAuthHeaderOverride(resolvedModel, resolvedAuth),
+    hasRuntimeAuthExchange ? null : resolvedAuth,
     params.cfg,
   );
   const providerRuntimeHandle = resolveProviderRuntimePluginHandle({
@@ -523,7 +527,10 @@ export async function acquireSimpleCompletionModelForAgent(
     Pick<SimpleCompletionAcquisitionParams, "profileFailover" | "assertSelectionAllowed">,
 ): Promise<AcquiredSimpleCompletionModelForAgent> {
   return await acquireSimpleCompletionModelWithSelection(params, (manifestPlugins) =>
-    resolveSimpleCompletionSelectionRequest({ ...params, manifestPlugins }),
+    resolveSimpleCompletionSelectionRequest(
+      { ...params, manifestPlugins },
+      manifestPlugins === undefined ? "tentative" : "selected",
+    ),
   );
 }
 
@@ -595,15 +602,11 @@ async function acquireCommittedSimpleCompletionModel(
   if (!selection) {
     return { error: `No model configured for agent ${agentId}.` };
   }
-  const canonicalPluginIdScope = resolvePluginIdScope(
-    selection,
-    selection.provider === tentativeSelection.provider &&
-      selection.modelId === tentativeSelection.modelId
-      ? tentativeRequest.shorthandModelId
-      : undefined,
-  );
-  if (canonicalPluginIdScope.key !== pluginIdScope.key) {
-    metadataSnapshot = resolveMetadata(canonicalPluginIdScope);
+  if (
+    selection.provider !== tentativeSelection.provider ||
+    selection.modelId !== tentativeSelection.modelId
+  ) {
+    metadataSnapshot = resolveMetadata(resolvePluginIdScope(selection));
     selection = resolveSelection();
     if (!selection) {
       return { error: `No model configured for agent ${agentId}.` };
@@ -611,7 +614,6 @@ async function acquireCommittedSimpleCompletionModel(
   }
   params.assertSelectionAllowed?.(selection);
   const { cfg: config, signal, modelResolver } = params;
-  const requestedWorkspaceDir = resolveAgentWorkspaceDir(config, agentId);
   let releaseRuntime: (() => Promise<void>) | undefined;
   let setupSettled = false;
   let callerReleased = true;
@@ -636,7 +638,7 @@ async function acquireCommittedSimpleCompletionModel(
         config,
         agentId,
         agentDir,
-        workspaceDir: requestedWorkspaceDir,
+        workspaceDir,
         loadRuntimePlugins: true,
         runtimePluginPurpose: "isolated-completion",
         runtimePluginSelections: [
@@ -663,7 +665,7 @@ async function acquireCommittedSimpleCompletionModel(
       });
     const context = createPreparedSimpleCompletionResolverContext({
       preparedModelRuntime: lease.snapshot,
-      workspaceDir: lease.snapshot.workspaceDir ?? requestedWorkspaceDir,
+      workspaceDir: lease.snapshot.workspaceDir ?? workspaceDir,
       modelResolver,
       selectedModelStores: !modelResolver,
     });

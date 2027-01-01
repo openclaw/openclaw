@@ -34,9 +34,11 @@ import type {
   SenderFacts,
   SupplementalContextFacts,
 } from "../turn/types.js";
+import type { BuiltChannelInboundEventContext } from "./context.types.js";
 import { createHostChannelInboundEventContextBuilder } from "./host-context-builder.js";
-import type { InboundEventKind } from "./kind.js";
 import { buildChannelInboundMediaPayload } from "./media.js";
+
+export type { BuiltChannelInboundEventContext };
 
 type MaybePromise<T> = T | Promise<T>;
 type ChannelInboundSupplementalMediaResolver = () => MaybePromise<
@@ -51,7 +53,7 @@ type ChannelInboundSupplementalFacts = Omit<SupplementalContextFacts, "quote"> &
 };
 /**
  * @deprecated Prefer passing `resolveSupplementalMedia: true` directly to
- * `buildChannelInboundEventContext` without naming this compatibility type.
+ * `runtime.channel.inbound.buildContext` without naming this compatibility type.
  */
 export type ChannelInboundSupplementalResolutionOptions = {
   resolveSupplementalMedia: true;
@@ -114,19 +116,6 @@ export type BuildChannelInboundEventContextAsyncParams = BuildChannelInboundEven
   ChannelInboundSupplementalResolutionOptions;
 
 type ChannelStructuredContextEntries = NonNullable<FinalizedMsgContext["ChannelStructuredContext"]>;
-export type BuiltChannelInboundEventContext = FinalizedMsgContext & {
-  Body: string;
-  BodyForAgent: string;
-  BodyForCommands: string;
-  ChatType: ConversationFacts["kind"];
-  CommandAuthorized: boolean;
-  CommandBody: string;
-  From: string;
-  RawBody: string;
-  SessionKey: string;
-  To: string;
-  InboundEventKind: InboundEventKind;
-};
 type FinalizeInboundContextFn = (
   ctx: Record<string, unknown>,
   opts?: FinalizeInboundContextOptions,
@@ -134,7 +123,7 @@ type FinalizeInboundContextFn = (
 
 /**
  * @deprecated Used by deprecated `finalizeChannelInboundContext`; new channel
- * code should pass facts to `buildChannelInboundEventContext`.
+ * code should pass facts to `runtime.channel.inbound.buildContext`.
  */
 export type FinalizeChannelInboundContextParams<T extends Record<string, unknown>> = {
   context: T;
@@ -226,7 +215,7 @@ export function filterChannelInboundQuoteContext(
 
 /**
  * @deprecated Public compatibility for callers that already prepared legacy
- * prompt fields. New channel code should use `buildChannelInboundEventContext`.
+ * prompt fields. New channel code should use `runtime.channel.inbound.buildContext`.
  */
 export function finalizeChannelInboundContext<T extends Record<string, unknown>>(
   params: FinalizeChannelInboundContextAsyncParams<T>,

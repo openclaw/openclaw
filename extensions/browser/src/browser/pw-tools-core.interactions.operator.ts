@@ -25,6 +25,7 @@ export type BrowserOperatorInput =
 export type BrowserOperatorInputResult = {
   sent: number;
   navigated?: true;
+  openedTargetId?: string;
   blockedByDialog?: true;
   selectMenu?: PanelSelectMenu;
   browserState?: unknown;
@@ -86,6 +87,7 @@ export async function sendOperatorInputViaPlaywright(
 ): Promise<BrowserOperatorInputResult> {
   const { inputs, ...executionOpts } = opts;
   let sent = 0;
+  let openedTargetId: string | undefined;
   let openedSelect: { page: Page; menu: PanelSelectMenu } | undefined;
   let navigated = false;
   let subframeDenied = false;
@@ -115,16 +117,44 @@ export async function sendOperatorInputViaPlaywright(
         markNavigated();
       }
     };
+    const discovery = inputs.some(
+      (input) => input.kind === "clickCoords" || (input.kind === "press" && input.key === "Enter"),
+    )
+      ? await page
+          .context()
+          .newCDPSession(page)
+          .catch(() => undefined)
+      : undefined;
     page.on("framenavigated", onFrameNavigated);
     page.on("request", onRequest);
     try {
-      await runGuardedPageInteraction(page, execution, async () => {
+      if (discovery) {
+        await discovery
+          .send("Target.setDiscoverTargets", { discover: true })
+          .then(() => {
+            discovery.on("Target.targetCreated", ({ targetInfo }) => {
+              if (
+                targetInfo.type === "page" &&
+                targetInfo.openerId &&
+                targetInfo.openerId === execution.targetId
+              ) {
+                openedTargetId = targetInfo.targetId;
+              }
+            });
+          })
+          .catch(() => {});
+      }
+      const guarded = { ...execution, failOnDeniedSubframe: true };
+      await runGuardedPageInteraction(page, guarded, async () => {
         for (const input of inputs) {
           if (navigated || subframeDenied || execution.signal?.aborted) {
             return;
           }
           const opened = await dispatchOperatorInput(page, input, execution.signal);
           sent += 1;
+          if (openedTargetId) {
+            return;
+          }
           if (opened) {
             openedSelect = { page, menu: opened };
             return;
@@ -134,6 +164,7 @@ export async function sendOperatorInputViaPlaywright(
     } finally {
       page.off("framenavigated", onFrameNavigated);
       page.off("request", onRequest);
+      await discovery?.detach().catch(() => {});
     }
     return {};
   });
@@ -151,6 +182,7 @@ export async function sendOperatorInputViaPlaywright(
       : undefined;
   return {
     sent,
+    ...(openedTargetId ? { openedTargetId } : {}),
     ...(navigated ? { navigated: true as const } : {}),
     ...(selectMenu ? { selectMenu } : {}),
     ...(outcome.targetId ? { targetId: outcome.targetId } : {}),

@@ -1,30 +1,25 @@
 import Foundation
 
 /// When the chat can't take a message, the composer leaves and one status strip line takes its place
-/// (ui/src/pages/chat/chat-pane-session-creation.ts, chat-worktree-restore-notice.tsx): one sentence and the one
-/// action that resolves it. It gives way only to the connection.
+/// (ui/src/pages/chat/chat-pane-session-creation.ts): one sentence and any action that resolves it. It gives way
+/// only to the connection.
 struct ChatComposerReplacement {
     static let stripID = "composer-replacement"
 
-    /// Whether the composer gives its place to the line: an archived chat, or a workspace that isn't ready.
+    /// Whether the composer gives its place to the line: an archived chat, or a workspace that can't be restored.
+    /// Sending a message restores any other removed workspace.
     static func replacesComposer(_ row: OpenClawChatSessionEntry?) -> Bool {
         guard let row else { return false }
         if row.isArchived { return true }
-        guard let state = row.worktreeState else { return false }
-        return state != "ready"
+        return row.worktreeState == "unavailable"
     }
 
-    /// `canUnarchive` is whether this person may unarchive the chat; `canRestore` is whether they can restore
-    /// the workspace, nil while it is unknown.
+    /// `canUnarchive` is whether this person may unarchive the chat.
     @MainActor
     static func status(
         row: OpenClawChatSessionEntry?,
-        phase: ChatWorktreeRestorePhase,
         canUnarchive: Bool,
-        canRestore: Bool?,
-        fresh: Bool,
-        unarchive: @escaping @MainActor @Sendable () async -> Void,
-        restore: @escaping @MainActor @Sendable () async -> Void) -> OpenClawChatStatus?
+        unarchive: @escaping @MainActor @Sendable () async -> Void) -> OpenClawChatStatus?
     {
         guard let row, self.replacesComposer(row) else { return nil }
         func status(
@@ -52,28 +47,9 @@ struct ChatComposerReplacement {
                     ? OpenClawChatStatus.Action(title: String(localized: "Unarchive"), perform: unarchive)
                     : nil)
         }
-        if phase == .restoring(sessionKey: row.key) {
-            return status(String(localized: "Restoring workspace…"), tone: .progress)
-        }
-        if phase == .failed(sessionKey: row.key), canRestore == true {
-            return status(
-                String(localized: "Workspace not restored"),
-                tone: .error,
-                systemImage: "exclamationmark.circle",
-                action: OpenClawChatStatus.Action(title: String(localized: "Try again"), perform: restore))
-        }
-        // Unavailable can't be restored automatically, and only the creator or an administrator can restore.
-        if row.worktreeState == "unavailable" || canRestore == false {
-            return status(
-                String(localized: "Workspace removed · Ask an admin"),
-                tone: .info,
-                systemImage: "folder.badge.minus")
-        }
-        let restoreTitle = fresh ? String(localized: "Restore fresh checkout") : String(localized: "Restore")
         return status(
-            String(localized: "Workspace removed"),
+            String(localized: "Workspace removed · Ask an admin"),
             tone: .info,
-            systemImage: "folder.badge.minus",
-            action: canRestore == true ? OpenClawChatStatus.Action(title: restoreTitle, perform: restore) : nil)
+            systemImage: "folder.badge.minus")
     }
 }

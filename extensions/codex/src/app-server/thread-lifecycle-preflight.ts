@@ -53,6 +53,7 @@ import {
   type CodexServiceTier,
   type JsonObject,
 } from "./protocol.js";
+import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
 import { readScheduledCodexAppManagedRequirementsFingerprint } from "./scheduled-app-authority.js";
 import { resolveCodexUltrafastServiceTier } from "./service-tier.js";
 import {
@@ -101,10 +102,15 @@ function assertCodexThreadInferenceAuthority(
     return;
   }
   const host = params.params.hostCapabilities;
-  const unavailable = () =>
-    new AgentHarnessPreflightError(
-      "This Codex connection cannot enforce your operator role's model policy. Use an OpenClaw-managed connection with an owned inference route; no turn was sent.",
+  const unavailable = (accessOnly = false) => {
+    const message = accessOnly
+      ? "This Codex connection can't enforce your role's Access limits. Ask an admin to change the Access programs allowed for your role or choose a compatible connection. No turn was sent. Learn more: https://docs.openclaw.ai/gateway/operator-scopes#access-program-grants"
+      : "This Codex connection cannot enforce your operator role's model policy. Use an OpenClaw-managed connection with an owned inference route; no turn was sent.";
+    return new AgentHarnessPreflightError(
+      message,
+      accessOnly ? { userMessage: message, summaryAsTitle: true } : undefined,
     );
+  };
   if (!host.retainSourceAuthority) {
     throw unavailable();
   }
@@ -115,7 +121,7 @@ function assertCodexThreadInferenceAuthority(
   try {
     source.assertCurrent();
     if (source.modelPolicyRequired !== false) {
-      throw unavailable();
+      throw unavailable(source.modelPolicyConfigured === false);
     }
   } finally {
     source.release();
@@ -392,6 +398,7 @@ export async function publishCodexThreadInferenceBinding(
         params.inferenceProviderRoutes,
       );
     }
+    params.mcpOAuthProjection?.commit(binding.threadId);
     return {
       ...binding,
       preparedServiceTier: params.appServer.serviceTier,
@@ -435,6 +442,7 @@ export function buildCodexThreadBindingPolicy(
     | "dynamicToolsContainDeferred"
     | "nativeSkillIsolationFingerprint"
     | "userMcpServersFingerprint"
+    | "mcpOAuthFingerprint"
     | "networkProxyConfigFingerprint"
     | "contextEngineBinding"
     | "environmentSelectionFingerprint"
@@ -445,6 +453,8 @@ export function buildCodexThreadBindingPolicy(
     dynamicToolsContainDeferred: preflight.dynamicToolsContainDeferred,
     nativeSkillIsolationFingerprint: preflight.nativeSkillIsolationFingerprint,
     userMcpServersFingerprint: preflight.userMcpServersFingerprint,
+    mcpOAuthIdentityVersion: params.mcpOAuthProjection?.hasRoutes ? 1 : undefined,
+    mcpOAuthFingerprint: preflight.mcpOAuthFingerprint,
     configuredMcpOwnershipVersion: params.configuredMcpOwnershipVersion,
     networkProxyProfileName: params.appServer.networkProxy?.profileName,
     networkProxyConfigFingerprint: preflight.networkProxyConfigFingerprint,
@@ -474,8 +484,9 @@ export function buildCodexThreadRequestConfig(
   context: Pick<CodexThreadRequestContext, "userMcpServersConfigPatch" | "nativeSkillIsolation">,
   pluginConfigPatch: JsonObject | undefined,
   finalConfigPatch: JsonObject | undefined,
+  resumeThreadId?: string,
 ): JsonObject | undefined {
-  return applyCodexNativeSkillIsolation(
+  const config = applyCodexNativeSkillIsolation(
     mergeCodexThreadConfigs(
       params.config,
       context.userMcpServersConfigPatch,
@@ -484,9 +495,14 @@ export function buildCodexThreadRequestConfig(
     ),
     context.nativeSkillIsolation,
   );
+  params.mcpOAuthProjection?.select(config, resumeThreadId);
+  return config;
 }
 
-export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrResumeThreadParams) {
+export async function prepareCodexThreadLifecyclePreflight(
+  params: CodexStartOrResumeThreadParams,
+  migrateOAuth = false,
+) {
   let effectiveConfig = await assertCodexModelBackedReviewerEffectiveConfig({
     client: params.client,
     approvalsReviewer: params.appServer.approvalsReviewer,
@@ -531,7 +547,9 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     resolveCodexWebSearchPlan({
       config: params.params.config,
       disableTools: params.params.disableTools,
-      nativeToolSurfaceEnabled: params.nativeCodeModeEnabled,
+      nativeToolSurfaceEnabled:
+        params.hostedWebSearchSurfaceEnabled ??
+        (isCodexResponsesOAuthRun(params.params) || params.nativeCodeModeEnabled),
       nativeProviderWebSearchSupport: params.nativeProviderWebSearchSupport,
       webSearchAllowed: webSearchDenied ? false : params.webSearchAllowed,
     }),
@@ -541,6 +559,8 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
   const contextEngineBinding = lifecycleTiming.measureSync("context-engine-binding", () =>
     buildContextEngineBinding(params.params, params.contextEngineProjection),
   );
+  let originalConfig: JsonObject | undefined;
+  let migrationFingerprint: string | undefined;
   const userMcpServersConfigPatch =
     params.userMcpServersEnabled === false
       ? undefined
@@ -549,6 +569,17 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
           cwd: params.cwd,
           agentId: params.agentId ?? params.params.agentId,
           allowLiteralOAuthProjection: params.appServer.connectionClass !== "remote",
+          localCodex:
+            params.appServer.connectionClass === "local-loopback"
+              ? params.mcpOAuthProjection?.connection
+              : undefined,
+          migrateOAuth,
+          onOriginalConfig: (config, previousHeaders) => {
+            originalConfig = config;
+            if (previousHeaders) {
+              migrationFingerprint = fingerprintUserMcpServersConfigPatch(config, previousHeaders);
+            }
+          },
           warn: (message) => embeddedAgentLog.warn(message),
           onServerUnavailable: (serverName, error) =>
             embeddedAgentLog.warn("skipping unavailable MCP OAuth server", {
@@ -556,6 +587,14 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
               error: formatErrorMessage(error),
             }),
         });
+  if (params.mcpOAuthProjection?.hasRoutes) {
+    await params.mcpOAuthProjection.register(async (registration) => {
+      await params.client.request("environment/add", registration, {
+        signal: params.signal,
+        timeoutMs: params.appServer.requestTimeoutMs,
+      });
+    });
+  }
   const nativeSkillIsolation = await lifecycleTiming.measure("native-skill-isolation", () =>
     resolveCodexNativeSkillIsolation({
       client: params.client,
@@ -572,9 +611,18 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
         disabledUserSkillPaths: nativeSkillIsolation.disabledUserSkillPaths,
       })
     : undefined;
-  const legacyUserMcpServersFingerprint =
-    legacyFingerprintUserMcpServersConfigPatch(userMcpServersConfigPatch);
-  const userMcpServersFingerprint = fingerprintUserMcpServersConfigPatch(userMcpServersConfigPatch);
+  const legacyUserMcpServersFingerprint = legacyFingerprintUserMcpServersConfigPatch(
+    originalConfig ?? userMcpServersConfigPatch,
+  );
+  const identityPatch = params.mcpOAuthProjection?.identity(userMcpServersConfigPatch);
+  const userMcpServersFingerprint = fingerprintUserMcpServersConfigPatch(
+    originalConfig ?? userMcpServersConfigPatch,
+  );
+  const mcpOAuthFingerprint = params.mcpOAuthProjection?.hasRoutes
+    ? fingerprintUserMcpServersConfigPatch(
+        isJsonObject(identityPatch) ? identityPatch : userMcpServersConfigPatch,
+      )
+    : undefined;
   const environmentSelectionFingerprint = fingerprintEnvironmentSelection(
     params.environmentSelection,
   );
@@ -714,6 +762,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     hostSystemAgentActive,
     legacyDynamicToolsFingerprint,
     legacyUserMcpServersFingerprint,
+    migrationFingerprint,
     lifecycleTiming,
     nativeSkillIsolation,
     nativeSkillIsolationFingerprint,
@@ -725,6 +774,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     restrictedToolSurfaceInheritedMcpServerNames,
     userMcpServersConfigPatch,
     userMcpServersFingerprint,
+    mcpOAuthFingerprint,
     webSearchThreadConfigFingerprint,
   };
 }

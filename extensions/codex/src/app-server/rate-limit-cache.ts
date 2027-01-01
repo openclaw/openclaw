@@ -8,6 +8,7 @@ const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] 
 type CodexRateLimitCacheState = {
   value: JsonValue;
   updatedAtMs: number;
+  codexUpdatedAtMs?: number;
   revision: number;
 };
 
@@ -22,10 +23,13 @@ export function rememberCodexRateLimitsRead(
 ): void {
   if (value !== undefined) {
     const currentState = rateLimitsByClient.get(client);
+    const now = Date.now();
+    const hasCodex = hasCodexRateLimit(value);
     rateLimitsByClient.set(client, {
       value,
-      updatedAtMs: Date.now(),
-      revision: (currentState?.revision ?? 0) + Number(hasCodexRateLimit(value)),
+      updatedAtMs: now,
+      codexUpdatedAtMs: hasCodex ? now : currentState?.codexUpdatedAtMs,
+      revision: (currentState?.revision ?? 0) + Number(hasCodex),
     });
   }
 }
@@ -42,11 +46,17 @@ export function mergeCodexRateLimitsUpdate(
   const currentState = rateLimitsByClient.get(client);
   const current = currentState?.value;
   const limitId = readLimitId(update);
+  const now = Date.now();
   rateLimitsByClient.set(client, {
     value: mergeRateLimitUpdate(current, update),
-    updatedAtMs: Date.now(),
+    updatedAtMs: now,
+    codexUpdatedAtMs: limitId === "codex" ? now : currentState?.codexUpdatedAtMs,
     revision: (currentState?.revision ?? 0) + Number(limitId === "codex"),
   });
+}
+
+export function readCodexRateLimitsObservedAt(client: CodexAppServerClient): number | undefined {
+  return rateLimitsByClient.get(client)?.codexUpdatedAtMs;
 }
 
 export function readCodexRateLimitsRevision(client: CodexAppServerClient): number {

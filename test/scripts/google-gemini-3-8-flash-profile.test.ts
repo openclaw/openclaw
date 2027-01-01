@@ -1,8 +1,11 @@
 import { assert, beforeAll, expect, it, vi } from "vitest";
 import { resolveProviderModelInput } from "../../src/agents/embedded-agent-runner/model.inline-provider.js";
-import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../../src/agents/model-profile-thinking.test-support.js";
 import { resolveModelRefWithConfiguredAliases } from "../../src/agents/model-selection-shared.js";
 import { resolveThinkingSelection } from "../../src/agents/model-thinking-default.js";
 import { applyModelDefaults } from "../../src/config/defaults.js";
@@ -19,11 +22,19 @@ const flashes = [
     modelId: "gemini-3.8-flash",
     profileId: "openclaw/google-gemini-3-8-flash",
     alias: "gemini-flash",
+    offLevel: "low",
   },
   {
     modelId: "gemini-3.7-flash",
     profileId: "openclaw/google-gemini-3-7-flash",
     alias: undefined,
+    offLevel: "low",
+  },
+  {
+    modelId: "gemini-3.6-flash",
+    profileId: "openclaw/google-gemini-3-6-flash",
+    alias: undefined,
+    offLevel: "minimal",
   },
 ] as const;
 const studio = "https://generativelanguage.googleapis.com/v1beta";
@@ -46,7 +57,7 @@ beforeAll(async () => {
   googleCatalog = await loadGoogle();
 });
 
-function prepareFlash({ modelId, alias }: (typeof flashes)[number]) {
+function prepareFlash({ modelId, alias, offLevel }: (typeof flashes)[number]) {
   const { google, models, api, baseUrl } = googleCatalog;
   const key = `google/${modelId}`;
   const cfg = applyModelDefaults({
@@ -63,7 +74,8 @@ function prepareFlash({ modelId, alias }: (typeof flashes)[number]) {
   const { provider } = selected.ref;
   assert(provider === "google" && selected.ref.model === modelId);
   const row = models.find(({ id }) => id === modelId);
-  assert(row?.reasoning && row.thinkingLevelMap?.minimal === null);
+  assert(row?.reasoning);
+  expect(row.thinkingLevelMap?.minimal).toBe(offLevel === "minimal" ? undefined : null);
   const model = {
     ...row,
     provider,
@@ -98,7 +110,7 @@ it.each(flashes)("selects the exact embedded Google $modelId leaf", (flash) => {
   });
   for (const other of [
     { ...candidate, modelId: `${modelId}-preview` },
-    { ...candidate, modelId: "gemini-3.6-flash", wireModelId: "gemini-3.6-flash" },
+    { ...candidate, modelId: "gemini-3.6-flash-001", wireModelId: "gemini-3.6-flash-001" },
     { ...candidate, provider: "google-vertex" },
     { ...candidate, provider: "google-gemini-cli" },
     { ...candidate, runtime: "google-gemini-cli" },
@@ -108,14 +120,26 @@ it.each(flashes)("selects the exact embedded Google $modelId leaf", (flash) => {
   }
 });
 
-it.each(flashes)("declines stale or unsupported defaults and honors $modelId policy", (entry) => {
+it.each(flashes)("honors supported $modelId defaults and preserves fallbacks", (entry) => {
   const { query, model, candidate } = prepareFlash(entry);
   const preparedModelProfile = prepareThinkingProfileFixture({
     ...candidate,
     runtime: "embedded",
     level: "high",
   });
-  expect(resolveThinkingSelection({ ...query, catalog: [model], preparedModelProfile })).toEqual({
+  const input = { ...query, catalog: [model], preparedModelProfile };
+  expect(resolveThinkingSelection(input)).toEqual({
+    level: "high",
+    requestedLevel: "high",
+    supported: true,
+    requestedProfileDefault: true,
+  });
+  expect(
+    resolveThinkingSelection({
+      ...input,
+      catalog: [{ ...model, thinkingLevelMap: { ...model.thinkingLevelMap, high: null } }],
+    }),
+  ).toEqual({
     level: "medium",
     requestedLevel: "medium",
     supported: true,
@@ -125,7 +149,7 @@ it.each(flashes)("declines stale or unsupported defaults and honors $modelId pol
     [{ params: { canonicalModelId: "other" } }, "medium"],
     [{ reasoning: false }, "off"],
     [{ reasoning: undefined }, "off"],
-    [{ thinkingLevelMap: { medium: null } }, "adaptive"],
+    [{ thinkingLevelMap: { medium: null } }, "low"],
     [{ compat: { defaultThinkingLevel: "low", thinkingLevels: ["off", "low"] } }, "low"],
   ] as const) {
     const catalogResolver = () => ({ ...model, ...change });
@@ -192,12 +216,14 @@ it.each(requests)("sends $entry.modelId via $baseUrl with $api", async (params) 
     const thinkingLevel = selected.level;
     assert(thinkingLevel === expected);
     const initial = { ...route, config, requested, model, agentRuntime: query.agentRuntime };
-    expect(resolveInitialThinkLevel(initial)).toBe(expected);
+    expect(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(initial))).toBe(expected);
     expect(
-      resolveInitialThinkLevel({
-        ...initial,
-        preparedModelProfile: query.preparedModelProfile,
-      }),
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({
+          ...initial,
+          preparedModelProfile: query.preparedModelProfile,
+        }),
+      ),
     ).toBe(thinkingLevel);
     const wrapped = google.wrapStreamFn?.({ ...route, model, streamFn, thinkingLevel });
     assert(wrapped);
@@ -226,7 +252,7 @@ it.each(requests)("sends $entry.modelId via $baseUrl with $api", async (params) 
       expect(body).toHaveProperty("model", modelId);
       expect(body).toHaveProperty("generation_config", {
         max_output_tokens: 64,
-        thinking_level: expected === "off" ? "low" : expected,
+        thinking_level: expected === "off" ? entry.offLevel : expected,
         thinking_summaries: expected === "off" ? "none" : "auto",
       });
     } else {
@@ -237,7 +263,7 @@ it.each(requests)("sends $entry.modelId via $baseUrl with $api", async (params) 
         maxOutputTokens: 64,
         thinkingConfig:
           expected === "off"
-            ? { thinkingLevel: "LOW" }
+            ? { thinkingLevel: entry.offLevel.toUpperCase() }
             : { includeThoughts: true, thinkingLevel: expected.toUpperCase() },
       });
     }

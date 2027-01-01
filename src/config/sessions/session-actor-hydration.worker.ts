@@ -1,11 +1,7 @@
 import { expressionBuilder, sql, type Expression } from "kysely";
 import { jsonArrayFrom, jsonObjectFrom } from "../../infra/database-engine/json-values.js";
 import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  sqliteStringSet,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../../infra/sqlite-schema-facts.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
@@ -36,12 +32,12 @@ import { sessionEntrySnapshotColumnsForKeys } from "./session-entry-snapshots.js
 import { sessionEntryWindowColumns } from "./session-entry-window.types.js";
 import { sessionMemberWithAccess } from "./session-member-access-facts.js";
 import { projectTranscriptNavigationSql } from "./session-model-context-projection.js";
-import { projectSessionPendingInputCustody } from "./session-pending-input-value.js";
 import { projectSessionTranscriptFacts } from "./session-transcript-projection-facts.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
 import { transcriptEventNavigationSql, transcriptPredicateSql } from "./transcript-payload.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 function decodeJsonProjection<T>(value: T | string): T {
   if (typeof value !== "string") {
@@ -71,7 +67,7 @@ export function hydrateSessionActorState(
   previous?: SessionActorStoredState,
 ): SessionActorStoredState {
   const keys = collectSessionEntryLookupKeys(target.sessionKey);
-  const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db);
+  const db = getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db);
   const tables =
     getAdmittedSqliteSchemaFacts(database.db)?.tables ??
     new Set(
@@ -521,7 +517,7 @@ export function hydrateSessionActorState(
       hasBoard: Boolean(selected?.actor_has_board),
       participants,
       members,
-      pendingInputs: [],
+      hasUnconsumedInputs: false,
       completionKeys: [],
       transcript: {
         version: contextVersion,
@@ -578,7 +574,7 @@ export function projectSessionActorHotState(state: SessionActorStoredState): Ses
     writeToken: state.hot.writeToken,
     hasBoard: state.hasBoard,
     dependencySessionIds: [],
-    pendingInputs: [],
+    hasUnconsumedInputs: false,
     completionKeys: [],
     transcript: {
       version: { ...state.hot.transcript.version },
@@ -602,7 +598,12 @@ export function projectSessionActorHotState(state: SessionActorStoredState): Ses
       ...(hot.entry ? [hot.entry.sessionId] : []),
     ]),
   ].toSorted();
-  hot.pendingInputs = [...state.pendingInputs.values()].map(projectSessionPendingInputCustody);
+  for (const row of state.pendingInputs.values()) {
+    if (row.consumed_event_id === null) {
+      hot.hasUnconsumedInputs = true;
+      break;
+    }
+  }
   hot.transcript.modelContext = {
     kind: "unavailable",
     reason: state.transcript.coldArchive ? "cold" : "projection",

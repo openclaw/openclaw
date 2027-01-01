@@ -119,6 +119,7 @@ export async function persistUserTurnTranscript(
       messages: [
         {
           message,
+          recordingLeaf: params.recordingLeaf,
           idempotencyLookup: "scan",
           workerPreparation: {
             beforeFreshMessageCommit: params.beforeFreshMessageCommit,

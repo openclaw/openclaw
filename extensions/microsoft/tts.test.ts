@@ -12,7 +12,7 @@ import plugin from "./index.js";
 import { buildMicrosoftSpeechProvider } from "./speech-provider.js";
 
 const profileFixture = vi.hoisted(() =>
-  vi.fn<() => { voice?: string; language?: string } | undefined>(),
+  vi.fn<() => { voice?: string; language?: string; outputFormat?: "mp3" | "opus" } | undefined>(),
 );
 vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
@@ -146,6 +146,41 @@ describe("Microsoft speech synthesis", () => {
       expect(stream).toHaveBeenCalledExactlyOnceWith(text);
       expect(stream.mock.contexts[0]).toMatchObject({ voice: expectedVoice, lang });
     }
+  });
+
+  it("uses the profile codec only for omitted playback and retains MP3 recovery", async () => {
+    profileFixture.mockReturnValue({ outputFormat: "opus" });
+    const opus = "ogg-24khz-16bit-mono-opus";
+    const context = { cfg: {}, timeoutMs: 1_000 };
+    const talk = (outputFormat?: string) =>
+      provider.resolveTalkConfig?.({
+        ...context,
+        baseTtsConfig: {},
+        talkProviderConfig: { outputFormat },
+      });
+    const omitted = talk(" ");
+    const explicit = talk(" custom-format ");
+    assert(omitted && explicit);
+    expect(omitted.outputFormat).toBe(opus);
+    expect(explicit.outputFormat).toBe("custom-format");
+    const tts = vi.spyOn(EdgeTTS.prototype, "ttsPromise").mockImplementation(writeAudio);
+    const play = (providerConfig: NonNullable<typeof omitted>, outputFormat?: string) =>
+      provider.synthesize({ ...request(), providerConfig, providerOverrides: { outputFormat } });
+    await expect(play(omitted)).resolves.toMatchObject({
+      outputFormat: opus,
+      fileExtension: ".ogg",
+    });
+    await expect(play(explicit)).resolves.toMatchObject({ outputFormat: "custom-format" });
+    await expect(play(omitted, " override ")).resolves.toMatchObject({ outputFormat: "override" });
+    tts.mockRejectedValueOnce(new Error("unsupported format"));
+    await expect(play(omitted)).resolves.toMatchObject(expectedAudio);
+    expect(tts.mock.contexts).toMatchObject([
+      { outputFormat: opus },
+      { outputFormat: "custom-format" },
+      { outputFormat: "override" },
+      { outputFormat: opus },
+      { outputFormat: expectedAudio.outputFormat },
+    ]);
   });
 
   it("uses the supported Microsoft synthesis endpoint and authentication parameter", async () => {

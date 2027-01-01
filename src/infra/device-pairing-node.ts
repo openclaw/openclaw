@@ -18,6 +18,7 @@ import {
   type NodePairingSupersededRequest,
   type PairedDeviceNode,
   type RecordPairedNodeConnectionResult,
+  type ReportedNodeVersions,
   type RequestNodePairingResult,
 } from "./device-pairing-node.records.js";
 import type { DevicePairingCommitReceipt } from "./device-pairing-read.types.js";
@@ -282,9 +283,22 @@ export function recordPairedNodeConnection(
   connectedAtMs: number,
   baseDir?: string,
   expectedPairingGeneration?: NodePairingGeneration,
+  reportedVersions?: ReportedNodeVersions,
 ): Promise<RecordPairedNodeConnectionResult> {
   return executeDevicePairingMutation(
-    { type: "node.recordConnection", input: { nodeId, connectedAtMs, expectedPairingGeneration } },
+    {
+      type: "node.recordConnection",
+      input: {
+        nodeId,
+        connectedAtMs,
+        expectedPairingGeneration,
+        reportedVersions: reportedVersions && {
+          version: reportedVersions.version,
+          coreVersion: reportedVersions.coreVersion,
+          uiVersion: reportedVersions.uiVersion,
+        },
+      },
+    },
     { baseDir },
   );
 }

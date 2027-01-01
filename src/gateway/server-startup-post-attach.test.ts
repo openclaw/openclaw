@@ -35,6 +35,7 @@ import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
+import { LEGACY_IMPLICIT_AGENT_ID } from "../routing/session-key.js";
 import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredWorkTracker } from "../shared/async-work-scope.test-support.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
@@ -103,21 +104,27 @@ function composeTrackedPublisher(
   };
 }
 
+function sidecarInputs(params: PostAttachParams) {
+  return {
+    pluginRegistry: params.pluginRegistry,
+    defaultWorkspaceDir: params.defaultWorkspaceDir,
+    deps: params.deps,
+    log: params.log,
+    logHooks: params.logHooks,
+    logChannels: params.logChannels,
+  };
+}
+
 function createSidecarParams(
   overrides: Partial<GatewaySidecarsParams> = {},
 ): GatewaySidecarsParams {
   const params = createPostAttachParams();
   return {
+    ...sidecarInputs(params),
     scheduler: params.scheduler,
     cfg: params.gatewayPluginConfigAtStart,
-    pluginRegistry: params.pluginRegistry,
-    defaultWorkspaceDir: params.defaultWorkspaceDir,
-    deps: params.deps,
     startChannels: params.startChannels,
     trackStartupWork: params.trackStartupWork,
-    log: params.log,
-    logHooks: params.logHooks,
-    logChannels: params.logChannels,
     ...overrides,
     onPostReadySidecars: composeTrackedPublisher(
       publishedPostReadySidecars,
@@ -228,6 +235,17 @@ function startGatewayPostAttachRuntime(
     ),
   });
 }
+
+function startWithMockedRuntime(
+  overrides: Partial<PostAttachParams>,
+  deps: Partial<GatewayStartupModuleMocks> = {},
+) {
+  return startGatewayPostAttachRuntime(
+    createPostAttachParams(overrides),
+    createPostAttachRuntimeDeps(deps),
+  );
+}
+
 async function waitForGatewayTestState<T>(
   assertion: () => T | Promise<T>,
   options: { timeout?: number; interval?: number } = {},
@@ -354,17 +372,12 @@ describe("startGatewayPostAttachRuntime", () => {
     });
     const params = createPostAttachParams();
     const starting = startGatewaySidecars({
+      ...sidecarInputs(params),
       cfg: { hooks: { internal: { enabled: true } } },
-      pluginRegistry: params.pluginRegistry,
-      defaultWorkspaceDir: params.defaultWorkspaceDir,
-      deps: params.deps,
       startChannels: params.startChannels,
       shouldStartChannels: () => !closing,
       shouldCreatePostReadySidecars: () => !closing,
       shouldStartPluginServices: () => !closing,
-      log: params.log,
-      logHooks: params.logHooks,
-      logChannels: params.logChannels,
     });
     try {
       await withinTest(
@@ -397,12 +410,7 @@ describe("startGatewayPostAttachRuntime", () => {
       vi.stubEnv("OPENCLAW_STATE_DIR", `${testState.stateDir}-moved`);
     });
 
-    await startGatewayPostAttachRuntime(
-      createPostAttachParams({ refreshChatMetadata }),
-      createPostAttachRuntimeDeps({
-        refreshLatestUpdateRestartSentinel,
-      }),
-    );
+    await startWithMockedRuntime({ refreshChatMetadata }, { refreshLatestUpdateRestartSentinel });
 
     events.push("returned");
     expect(refreshLatestUpdateRestartSentinel).not.toHaveBeenCalled();
@@ -448,15 +456,13 @@ describe("startGatewayPostAttachRuntime", () => {
         sidecars.resolve();
       };
       const runtime = await trackStartupWork(() =>
-        startGatewayPostAttachRuntime(
-          createPostAttachParams({
+        startWithMockedRuntime(
+          {
             sidecarStartup: "defer",
             trackStartupWork,
             refreshChatMetadata,
-          }),
-          createPostAttachRuntimeDeps({
-            logGatewayStartup,
-          }),
+          },
+          { logGatewayStartup },
         ),
       );
 
@@ -496,14 +502,11 @@ describe("startGatewayPostAttachRuntime", () => {
     hoisted.refreshPreparedModelRuntimeSnapshots.mockImplementationOnce(async (getConfig) => {
       publishedConfigs.push(typeof getConfig === "function" ? await getConfig() : getConfig);
     });
-    const runtime = await startGatewayPostAttachRuntime(
-      createPostAttachParams({
-        sidecarStartup: "defer",
-        gatewayPluginConfigAtStart: startupConfig,
-        getConfig: () => currentConfig,
-      }),
-      createPostAttachRuntimeDeps(),
-    );
+    const runtime = await startWithMockedRuntime({
+      sidecarStartup: "defer",
+      gatewayPluginConfigAtStart: startupConfig,
+      getConfig: () => currentConfig,
+    });
 
     await runtime.startupSettled;
 
@@ -571,12 +574,12 @@ describe("startGatewayPostAttachRuntime", () => {
         stop: vi.fn(async () => {}),
       };
       const createGatewayUpdateCheck = vi.fn(() => updateCheck);
-      const result = await startGatewayPostAttachRuntime(
-        createPostAttachParams({
+      const result = await startWithMockedRuntime(
+        {
           waitForPostReadyWork: () => postReadyWork.promise,
           isClosing: () => closing,
-        }),
-        createPostAttachRuntimeDeps({ createGatewayUpdateCheck }),
+        },
+        { createGatewayUpdateCheck },
       );
       if (outcome === "close-prelude") {
         closing = true;
@@ -608,18 +611,16 @@ describe("startGatewayPostAttachRuntime", () => {
     const startupError = new Error("sidecar startup failed");
     const updateCheck = { ...hoisted.updateCheck, stop: vi.fn(() => cleanup.promise) };
     const onGatewayLifetimeSidecars = vi.fn<SidecarPublisher>();
-    const result = await startGatewayPostAttachRuntime(
-      createPostAttachParams({
+    const result = await startWithMockedRuntime(
+      {
         sidecarStartup: "defer",
         onGatewayLifetimeSidecars,
         refreshChatMetadata: async () => {
           await sidecarsReady.promise;
           throw startupError;
         },
-      }),
-      createPostAttachRuntimeDeps({
-        createGatewayUpdateCheck: () => updateCheck,
-      }),
+      },
+      { createGatewayUpdateCheck: () => updateCheck },
     );
     let stopped = false;
     let stopping: Promise<void> | undefined;
@@ -724,21 +725,18 @@ describe("startGatewayPostAttachRuntime", () => {
       return published;
     });
     const startChannels = vi.fn(async () => {});
-    const runtime = startGatewayPostAttachRuntime(
-      createPostAttachParams({
-        pluginRegistry: createEmptyPluginRegistry(),
-        startChannels,
-        loadStartupPlugins: async () => {
-          expect(onStartupPluginsLoading).toHaveBeenCalledOnce();
-          return loaded;
-        },
-        broadcast,
-        onStartupPluginsLoading,
-        onStartupPluginsLoaded,
-        startupTrace: trace.startupTrace,
-      }),
-      createPostAttachRuntimeDeps(),
-    );
+    const runtime = startWithMockedRuntime({
+      pluginRegistry: createEmptyPluginRegistry(),
+      startChannels,
+      loadStartupPlugins: async () => {
+        expect(onStartupPluginsLoading).toHaveBeenCalledOnce();
+        return loaded;
+      },
+      broadcast,
+      onStartupPluginsLoading,
+      onStartupPluginsLoaded,
+      startupTrace: trace.startupTrace,
+    });
     try {
       await waitForGatewayTestState(() =>
         expect(onStartupPluginsLoaded).toHaveBeenCalledWith(loaded),
@@ -761,6 +759,24 @@ describe("startGatewayPostAttachRuntime", () => {
       attachment.resolve(true);
       await runtime;
     }
+  });
+
+  it("explains why the Gmail model check needs an agent on a shared Gateway", async () => {
+    const logHooks = createInfoWarnErrorLogger();
+    hoisted.resolveHooksGmailModel.mockReturnValueOnce({ provider: "openai", model: "example" });
+    await startGatewaySidecars({
+      cfg: {
+        agents: { ownership: "explicit", entries: { alpha: {}, beta: {} } },
+        hooks: { gmail: { model: "openai/example" } },
+      },
+      logHooks,
+    });
+    await vi.waitFor(() =>
+      expect(logHooks.warn).toHaveBeenCalledWith(
+        expect.stringContaining("agents.defaults.systemAgent.agentId"),
+      ),
+    );
+    expect(hoisted.loadModelCatalog).not.toHaveBeenCalled();
   });
 
   it("keeps transcripts auto-start alive when Gmail post-ready sidecars stop", async () => {
@@ -971,17 +987,13 @@ describe("startGatewayPostAttachRuntime", () => {
     let closing = false;
     const base = createPostAttachParams();
     const sidecarsPromise = startGatewaySidecars({
+      ...sidecarInputs(base),
       cfg: base.cfgAtStart,
       pluginRegistry: registry,
-      defaultWorkspaceDir: base.defaultWorkspaceDir,
-      deps: base.deps,
       shouldStartPluginServices: () => !closing,
       shouldCreatePostReadySidecars: () => false,
       onPluginServices,
       broadcastPluginEvent,
-      log: base.log,
-      logHooks: base.logHooks,
-      logChannels: base.logChannels,
     });
     try {
       await siblingStarted.promise;
@@ -1048,17 +1060,13 @@ describe("startGatewayPostAttachRuntime", () => {
     const base = createPostAttachParams();
     const operation = Promise.resolve().then(() =>
       startGatewaySidecars({
+        ...sidecarInputs(base),
         cfg: base.cfgAtStart,
         pluginRegistry: registry,
-        defaultWorkspaceDir: base.defaultWorkspaceDir,
-        deps: base.deps,
         shouldCreatePostReadySidecars: () => false,
         onPluginServices: (handle) => {
           generation.setServices(handle);
         },
-        log: base.log,
-        logHooks: base.logHooks,
-        logChannels: base.logChannels,
       }),
     );
     const starting = connectionWork.track(() => operation);
@@ -1172,31 +1180,28 @@ describe("startGatewayPostAttachRuntime", () => {
       });
       const onPluginServices = vi.fn<(handle: PluginServicesHandle | null) => void>();
       const trace = createStartupTraceRecorder();
-      const runtime = await startGatewayPostAttachRuntime(
-        createPostAttachParams({
-          scheduler,
-          sidecarStartup: "defer",
-          pluginRegistry: registry,
-          onPluginServices,
-          isClosing: () => closing,
-          shouldStartPluginServices: () => generation.getReloadStatus() === undefined,
-          startupTrace: {
-            ...trace.startupTrace,
-            measure: async <T>(name: string, run: () => T | Promise<T>) => {
-              const operation = run();
-              if (name === "sidecars.plugin-services") {
-                if (action === "close") {
-                  closing = true;
-                } else {
-                  generation.setReloadStatus({ phase: "reloading", pluginIds: ["admission"] });
-                }
+      const runtime = await startWithMockedRuntime({
+        scheduler,
+        sidecarStartup: "defer",
+        pluginRegistry: registry,
+        onPluginServices,
+        isClosing: () => closing,
+        shouldStartPluginServices: () => generation.getReloadStatus() === undefined,
+        startupTrace: {
+          ...trace.startupTrace,
+          measure: async <T>(name: string, run: () => T | Promise<T>) => {
+            const operation = run();
+            if (name === "sidecars.plugin-services") {
+              if (action === "close") {
+                closing = true;
+              } else {
+                generation.setReloadStatus({ phase: "reloading", pluginIds: ["admission"] });
               }
-              return await operation;
-            },
+            }
+            return await operation;
           },
-        }),
-        createPostAttachRuntimeDeps(),
-      );
+        },
+      });
       try {
         await runtime.startupSettled;
         expect(service.start).not.toHaveBeenCalled();
@@ -1525,20 +1530,17 @@ describe("startGatewayPostAttachRuntime", () => {
     let closing = false;
     const startAssets = vi.fn(async () => {});
     const stopAssets = vi.fn(async () => {});
-    const runtime = await startGatewayPostAttachRuntime(
-      createPostAttachParams({
-        sidecarStartup: "defer",
-        isClosing: () => closing,
-        waitForPostReadyWork: () => postReadyWork.promise,
-        controlUiRootLifecycle: {
-          state: { kind: "preparing" },
-          setEnabled: vi.fn(),
-          start: startAssets,
-          stop: stopAssets,
-        },
-      }),
-      createPostAttachRuntimeDeps(),
-    );
+    const runtime = await startWithMockedRuntime({
+      sidecarStartup: "defer",
+      isClosing: () => closing,
+      waitForPostReadyWork: () => postReadyWork.promise,
+      controlUiRootLifecycle: {
+        state: { kind: "preparing" },
+        setEnabled: vi.fn(),
+        start: startAssets,
+        stop: stopAssets,
+      },
+    });
     try {
       await vi.advanceTimersByTimeAsync(0);
       expect(startAssets).not.toHaveBeenCalled();
@@ -1568,15 +1570,10 @@ describe("startGatewayPostAttachRuntime", () => {
     hoisted.triggerInternalHook.mockReturnValueOnce(hook.promise);
     const params = createPostAttachParams();
     await startGatewaySidecars({
+      ...sidecarInputs(params),
       cfg: params.cfgAtStart,
-      pluginRegistry: params.pluginRegistry,
-      defaultWorkspaceDir: params.defaultWorkspaceDir,
-      deps: params.deps,
       startChannels: params.startChannels,
       shouldCreatePostReadySidecars: () => !closing,
-      log: params.log,
-      logHooks: params.logHooks,
-      logChannels: params.logChannels,
     });
     try {
       await vi.advanceTimersByTimeAsync(250);
@@ -1704,6 +1701,7 @@ describe("startGatewayPostAttachRuntime", () => {
     });
     expect(hoisted.loadFullModelCatalog).not.toHaveBeenCalled();
     expect(hoisted.loadModelCatalog).toHaveBeenCalledWith({
+      agentId: LEGACY_IMPLICIT_AGENT_ID,
       config: expect.any(Object),
       readOnly: true,
     });
@@ -1880,7 +1878,10 @@ describe("startGatewayPostAttachRuntime", () => {
       });
       expect(unhandledRejections).toStrictEqual([]);
       await expect(runtime.startupSettled).rejects.toBe(startupError);
+      const { stopRestoredExecServices } = await import("../agents/bash-process-control.js");
+      await expect(stopRestoredExecServices(() => true)).rejects.toThrow("were not restored");
     } finally {
+      (await import("../agents/bash-process-control.js")).resetRestoredServices();
       process.off("unhandledRejection", onUnhandledRejection);
     }
   });
@@ -1891,23 +1892,20 @@ describe("startGatewayPostAttachRuntime", () => {
     const pluginLoadReady = createDeferred();
     const retireGatewayRuntimeBindings = vi.fn();
     const onStartupPluginsLoaded = vi.fn(() => true);
-    const runtime = await startGatewayPostAttachRuntime(
-      createPostAttachParams({
-        sidecarStartup: "defer",
-        isClosing: () => closeStarted,
-        loadStartupPlugins: async () => {
-          pluginLoadStarted.resolve();
-          await pluginLoadReady.promise;
-          return {
-            pluginRegistry: createPostAttachParams().pluginRegistry,
-            gatewayMethods: [],
-            retireGatewayRuntimeBindings,
-          };
-        },
-        onStartupPluginsLoaded,
-      }),
-      createPostAttachRuntimeDeps(),
-    );
+    const runtime = await startWithMockedRuntime({
+      sidecarStartup: "defer",
+      isClosing: () => closeStarted,
+      loadStartupPlugins: async () => {
+        pluginLoadStarted.resolve();
+        await pluginLoadReady.promise;
+        return {
+          pluginRegistry: createPostAttachParams().pluginRegistry,
+          gatewayMethods: [],
+          retireGatewayRuntimeBindings,
+        };
+      },
+      onStartupPluginsLoaded,
+    });
 
     await pluginLoadStarted.promise;
     closeStarted = true;
@@ -2064,17 +2062,12 @@ describe("startGatewayPostAttachRuntime", () => {
         });
         await startFreshGatewaySidecars(
           createSidecarParams({
+            ...sidecarInputs(params),
             scheduler: params.scheduler,
             cfg: { ...params.cfgAtStart, acp: { enabled: true, backend: "acpx" } },
-            pluginRegistry: params.pluginRegistry,
-            defaultWorkspaceDir: params.defaultWorkspaceDir,
-            deps: params.deps,
             startChannels: params.startChannels,
             shouldCreatePostReadySidecars: () => !closing,
             onPostReadySidecars: composeTrackedPublisher(publishedPostReadySidecars, undefined),
-            log: params.log,
-            logHooks: params.logHooks,
-            logChannels: params.logChannels,
           }),
         );
         if (boundary === "backend readiness") {
@@ -2136,12 +2129,12 @@ describe("startGatewayPostAttachRuntime", () => {
     });
     const trackStartupWork = createDeferredWorkTracker(connectionWork);
     const runtime = await trackStartupWork(() =>
-      startGatewayPostAttachRuntime(
-        createPostAttachParams({
+      startWithMockedRuntime(
+        {
           isClosing: () => connectionWork.isClosing,
           trackStartupWork,
-        }),
-        createPostAttachRuntimeDeps({ refreshLatestUpdateRestartSentinel }),
+        },
+        { refreshLatestUpdateRestartSentinel },
       ),
     );
 
@@ -2202,15 +2195,12 @@ describe("startGatewayPostAttachRuntime", () => {
     }, startupModuleRestorers);
     const trackStartupWork = createDeferredWorkTracker(connectionWork);
     const runtime = await trackStartupWork(() =>
-      startGatewayPostAttachRuntime(
-        createPostAttachParams({
-          sidecarStartup: "defer",
-          pluginRegistry,
-          isClosing: () => connectionWork.isClosing,
-          trackStartupWork,
-        }),
-        createPostAttachRuntimeDeps(),
-      ),
+      startWithMockedRuntime({
+        sidecarStartup: "defer",
+        pluginRegistry,
+        isClosing: () => connectionWork.isClosing,
+        trackStartupWork,
+      }),
     );
 
     try {
@@ -2253,10 +2243,7 @@ describe("startGatewayPostAttachRuntime", () => {
       // mock-isolation: Restore the captured hook namespace without replacing its owner.
       vi.doMock("../plugins/hooks.js", () => hooks);
     });
-    await startGatewayPostAttachRuntime(
-      createPostAttachParams({ pluginRegistry: owned }),
-      createPostAttachRuntimeDeps(),
-    );
+    await startWithMockedRuntime({ pluginRegistry: owned });
 
     await waitForGatewayTestState(() => {
       expect(ownedStart.mock.calls.length + otherStart.mock.calls.length).toBeGreaterThan(0);

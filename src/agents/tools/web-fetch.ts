@@ -72,6 +72,7 @@ import {
 import {
   DEFAULT_CACHE_TTL_MINUTES,
   DEFAULT_TIMEOUT_SECONDS,
+  decodeResponseBytes,
   normalizeCacheKey,
   readCache,
   readResponseBytes,
@@ -534,7 +535,6 @@ export function createWebFetchTool(options?: {
         const { resolveWebFetchDefinition } = await loadWebFetchRuntime();
         return resolveWebFetchDefinition({
           config,
-          sandboxed: options?.sandboxed,
           runtimeWebFetch,
         });
       });
@@ -588,6 +588,7 @@ export function createWebFetchTool(options?: {
             : { owner: options?.spillOwner }),
           signal,
         };
+        let directReadInterrupted = false;
         const fetchWebPayload = async (): Promise<Record<string, unknown>> => {
           const start = Date.now();
           async function fetchProviderPayload(
@@ -709,7 +710,11 @@ export function createWebFetchTool(options?: {
 
             const contentType = normalizeContentType(res.headers.get("content-type"));
             let resolvedMime = contentType;
-            if (!contentType || contentType === "application/octet-stream") {
+            if (
+              !contentType ||
+              contentType === "application/octet-stream" ||
+              contentType === "binary/octet-stream"
+            ) {
               const disposition = res.headers.get("content-disposition");
               const fileName = disposition
                 ? (await loadMediaFetch()).parseContentDispositionFileName(disposition)
@@ -740,9 +745,9 @@ export function createWebFetchTool(options?: {
               );
             }
 
-            const bodyResult = await readResponseText(res, { maxBytes: maxResponseBytes });
+            const bodyResult = await readResponseBytes(res, { maxBytes: maxResponseBytes });
             throwIfFetchAborted(signal);
-            const body = bodyResult.text;
+            const body = decodeResponseBytes(res, bodyResult.bytes, bodyResult.truncated);
             const normalizedContentType =
               contentType ?? (looksLikeHtml(body) ? "text/html" : "application/octet-stream");
             const responseTruncatedWarning = bodyResult.truncated
@@ -844,6 +849,7 @@ export function createWebFetchTool(options?: {
               }
             }
 
+            directReadInterrupted = bodyResult.interrupted;
             return await buildWebFetchPayload({
               payload: {
                 finalUrl,
@@ -918,7 +924,10 @@ export function createWebFetchTool(options?: {
 
           const payload = await fetchWebPayload();
           throwIfFetchAborted(signal);
-          if (!fetchOutput.sandbox || !payload.truncated || payload.spill) {
+          if (
+            !directReadInterrupted &&
+            (!fetchOutput.sandbox || !payload.truncated || payload.spill)
+          ) {
             writeCache(FETCH_CACHE, cacheKey, payload, cacheTtlMs);
           }
           return payload;

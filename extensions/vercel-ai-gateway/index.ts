@@ -3,6 +3,7 @@ import {
   runLiveProviderCatalog,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
+import { resolveClaudeModelIdentity } from "openclaw/plugin-sdk/provider-model-shared";
 import { VERCEL_AI_GATEWAY_BASE_URL, vercelAiGatewayFetchGuard } from "./models.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import {
@@ -52,13 +53,17 @@ export default defineSingleProviderPluginEntry({
     },
     resolveDynamicModel: ({ modelId }) => resolveVercelAiGatewayModel(modelId),
     resolveThinkingProfile(ctx) {
-      const profile = resolveVercelAiGatewayThinkingProfile(ctx.modelId);
+      const profile = resolveVercelAiGatewayThinkingProfile(ctx.modelId, ctx.params);
       const requestedDefaultLevel = ctx.modelProfileDefaultThinkingLevel;
       const baseUrl = ctx.baseUrl?.trim().replace(/\/+$/u, "");
       return profile &&
         requestedDefaultLevel !== undefined &&
         ctx.provider === PROVIDER_ID &&
         ctx.modelId === "anthropic/claude-opus-4.6" &&
+        // A deployment can keep its route ID while serving a different Claude
+        // model. Only the selected Opus contract owns this profile default.
+        resolveClaudeModelIdentity({ id: ctx.modelId, params: ctx.params }) ===
+          resolveClaudeModelIdentity({ id: ctx.modelId }) &&
         ctx.agentRuntime === "openclaw" &&
         ctx.api === "anthropic-messages" &&
         (baseUrl === VERCEL_AI_GATEWAY_BASE_URL ||

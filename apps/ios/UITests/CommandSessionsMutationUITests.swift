@@ -21,18 +21,7 @@ final class CommandSessionsMutationUITests: XCTestCase {
             "--openclaw-appearance", "light", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
         ]
         app.launch()
-        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15))
-        app.buttons["Continue"].tap()
-        XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 10))
-        app.buttons["Connect Manually"].tap()
-        let setup = app.textFields["Enter setup code"]
-        XCTAssertTrue(setup.waitForExistence(timeout: 5))
-        setup.tap()
-        setup.typeText(setupCode)
-        app.buttons["Apply"].tap()
-        let connect = app.buttons["Onboarding.SetupLink.Connect"]
-        XCTAssertTrue(connect.waitForExistence(timeout: 5))
-        connect.tap()
+        submitGatewaySetupLink(in: app) { $0.typeText(setupCode) }
         XCTAssertTrue(app.staticTexts["Opened agent:main:main"].waitForExistence(timeout: 60))
         self.openSessions(in: app)
 

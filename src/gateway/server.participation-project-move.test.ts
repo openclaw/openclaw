@@ -9,6 +9,8 @@ import { worktreeRunLeaseScope } from "../agents/worktrees/run-lease-owner.js";
 import { acquireWorktreeRunLease } from "../agents/worktrees/run-lease.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
+import { enqueueCommandInLane, getCommandLaneSnapshot } from "../process/command-queue.js";
+import { CommandLane } from "../process/lanes.js";
 import * as terminalPty from "../process/terminal-pty.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
@@ -88,12 +90,32 @@ it("lets an invited participant move the conversation into a project their role 
           responseId: "guest-move-response",
         });
       };
-      await invited.request(
-        "chat.send",
-        { ...target, message: prompt, idempotencyKey: "guest-project-move" },
-        { signal },
+      const lane = CommandLane.CronNested;
+      const { maxConcurrent } = getCommandLaneSnapshot(lane);
+      const gate = Promise.withResolvers<void>();
+      const blockers = Array.from({ length: maxConcurrent }, () =>
+        enqueueCommandInLane(lane, () => gate.promise),
       );
-      await expect.poll(() => moveOutput, { timeout: 45_000 }).toBeDefined();
+      try {
+        expect(getCommandLaneSnapshot(lane).activeCount).toBe(maxConcurrent);
+        await invited.request(
+          "chat.send",
+          { ...target, message: prompt, idempotencyKey: "guest-project-move" },
+          { signal },
+        );
+        await expect
+          .poll(
+            () =>
+              moveOutput ??
+              (getCommandLaneSnapshot(lane).queuedCount ? "queued behind automation" : undefined),
+            { timeout: 45_000 },
+          )
+          .toBeDefined();
+        expect(moveOutput).toBeDefined();
+      } finally {
+        gate.resolve();
+        await Promise.all(blockers);
+      }
       expect(moveOutput).toContain('"status":"moved"');
       await expect
         .poll(
@@ -298,7 +320,7 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
             .filter((message) => message.role === "assistant")
             .flatMap((message) => message.content ?? [])
             .flatMap((block) => (block.type === "text" && block.text ? [block.text] : []));
-        await sender.request(
+        const { runId } = await sender.request<{ runId: string }>(
           "chat.send",
           { ...target, message: prompt, idempotencyKey: `project-notice-${outcome}` },
           { signal },
@@ -328,8 +350,10 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
         }
         expect(continuation).toHaveBeenCalledTimes(1);
         const [resumeText, resume] = continuation.mock.calls[0]!;
+        expect(runId).toBeTruthy();
         expect(resume).toMatchObject({
           source: "tool_handoff",
+          sourceRunId: runId,
           sessionKey,
           replyExpectation: "optional",
         });

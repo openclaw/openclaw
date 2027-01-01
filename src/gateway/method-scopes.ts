@@ -13,7 +13,7 @@ import {
   type SessionOperatorScope,
 } from "../shared/session-method-scopes-base.js";
 import { resolveDynamicSessionMutationRequiredScope } from "../shared/session-method-scopes.js";
-import { isAgentSessionResetCommand } from "./agent-command-policy.js";
+import { matchAgentSessionResetCommand } from "./agent-command-policy.js";
 import {
   isCoreGatewayMethodClassified,
   isDynamicOperatorGatewayMethod,
@@ -56,12 +56,15 @@ export const CLI_DEFAULT_OPERATOR_SCOPES: OperatorScope[] = [
   TALK_SECRETS_SCOPE,
 ];
 
-export function resolveAgentRuntimeCronScope(method: string): typeof CRON_SCOPE | undefined {
+export function resolveAgentRuntimeCronScope(
+  method: string,
+): typeof CRON_SCOPE | typeof WRITE_SCOPE | undefined {
   switch (method) {
+    case "cron.run":
+      return WRITE_SCOPE;
     case "cron.add":
     case "cron.update":
     case "cron.remove":
-    case "cron.run":
     case "cron.get":
     case "cron.list":
     case "cron.runs":
@@ -142,7 +145,9 @@ function resolveDynamicLeastPrivilegeOperatorScopesForMethod(
     return [record?.action === "merge" ? WRITE_SCOPE : SESSION_WRITE_SCOPE];
   }
   if (method === "agent") {
-    return isAgentSessionResetCommand(record?.message) ? [ADMIN_SCOPE] : [WRITE_SCOPE];
+    return matchAgentSessionResetCommand(record?.message, record?.idempotencyKey)
+      ? [ADMIN_SCOPE]
+      : [WRITE_SCOPE];
   }
   if (method === "node.invoke") {
     const command = record?.command;
@@ -352,6 +357,7 @@ export function requiresSessionParticipation(
     [
       "chat.send",
       "chat.abort",
+      "chat.imageUpload",
       "chat.videoUpload",
       "session.typing",
       "session.suggestions.add",

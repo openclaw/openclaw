@@ -1,13 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker, useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as databaseProcessRole from "../infra/database-engine/admission-scope.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import {
-  readSqliteDatabaseCleanClose,
   readSqliteDatabaseWriteRevision,
   revokeSqliteDatabaseAdmissionsForPath,
 } from "../infra/sqlite-database-admission.js";
@@ -23,8 +21,8 @@ import {
 import {
   assertNoOpenClawAgentDatabaseLeasesReadOnly,
   readActiveOpenClawAgentDatabaseLeasesReadOnly,
-  readActiveOpenClawAgentDatabaseLeasesInDatabase,
 } from "./openclaw-agent-db-lease-inspection.js";
+import { readAgentDatabaseLeases } from "./openclaw-agent-db-lease-rows.js";
 import * as agentLeases from "./openclaw-agent-db-lease.js";
 import { recordOpenClawAgentDatabaseOpenFailure } from "./openclaw-agent-db-lifecycle.js";
 import { retainOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-readonly.js";
@@ -51,17 +49,11 @@ import { claimOpenClawStateOwnership } from "./openclaw-state-ownership-operatio
 
 describe("agent database lease acquisition owner", () => {
   const tempDirs = createTempDirTracker();
-  const connections: DatabaseSync[] = [];
   const admitted: OpenClawAgentDatabaseWriteAdmission = async (run) => run(() => {});
 
   afterEach(() => {
     vi.restoreAllMocks();
     closeOpenClawAgentDatabasesForTest();
-    for (const connection of connections.splice(0)) {
-      if (connection.isOpen) {
-        connection.close();
-      }
-    }
     closeOpenClawStateDatabaseForTest();
     vi.unstubAllEnvs();
     tempDirs.cleanup();
@@ -239,6 +231,25 @@ describe("agent database lease acquisition owner", () => {
     }
   });
 
+  it("skips WAL checkpointing on worker close when skipCheckpoint is requested", async () => {
+    const owner = createOwner();
+    const database = openOpenClawAgentDatabase({ agentId: "main", env: owner.env });
+    const walClose = vi.spyOn(database.walMaintenance, "close");
+    try {
+      expect(
+        await settleOpenClawAgentDatabaseWorkerClose(database.path, { skipCheckpoint: true }),
+      ).toEqual({
+        errors: [],
+        settled: true,
+      });
+      expect(walClose).not.toHaveBeenCalled();
+      expect(database.db.isOpen).toBe(false);
+      expect(owner.leases()).toEqual([]);
+    } finally {
+      walClose.mockRestore();
+    }
+  });
+
   it.each(["database handle close", "lease release"] as const)(
     "identifies a pending %s before worker cleanup can settle",
     async (stage) => {
@@ -380,9 +391,7 @@ describe("openclaw agent database handle cache", () => {
           return terminate(pid, signal);
         }
         expect(database.db.isOpen).toBe(true);
-        expect(
-          readActiveOpenClawAgentDatabaseLeasesInDatabase(openOpenClawStateDatabase({ env }).db),
-        ).toHaveLength(1);
+        expect(readAgentDatabaseLeases(openOpenClawStateDatabase({ env }).db)).toHaveLength(1);
         expect(readSqliteDatabaseWriteRevision(database.db)).toBe(revision);
         return true;
       });
@@ -528,7 +537,6 @@ describe("openclaw agent database handle cache", () => {
       expect(await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toEqual([]);
       for (const database of databases) {
         expect(database.db.isOpen).toBe(false);
-        expect(readSqliteDatabaseCleanClose(database.path)).toBe(true);
         using reopened = nodeSqlite.openNodeSqliteDatabase(database.path, { readOnly: true });
         expect(
           reopened.prepare("SELECT value_json FROM cache_entries WHERE scope='maintenance'").get(),

@@ -400,7 +400,8 @@ it("streams owner counts through archive partitions and trusts admitted agent id
   });
   let filtered = 0;
   const filter = listFilters.filterSessionEntries;
-  using normalized = vi.spyOn(sessionKeys, "normalizeAgentId");
+  using normalized = vi.spyOn(sessionKeys, "normalizeAgentIdSelectorStrict");
+  using lenient = vi.spyOn(sessionKeys, "normalizeAgentId");
   using _ = vi.spyOn(listFilters, "filterSessionEntries").mockImplementation((params) => {
     expect(read).toBe(filtered);
     const result = filter(params);
@@ -419,6 +420,8 @@ it("streams owner counts through archive partitions and trusts admitted agent id
       expect(result.totalCount).toBe(archived === "all" ? 1024 : 512);
       expect(read).toBe(result.totalCount + Number(archived !== true));
       expect(new Set(normalized.mock.calls.map(([id]) => id))).toEqual(new Set([" MAIN "]));
+      expect(lenient.mock.calls.map(([id]) => id)).not.toContain("main");
+      expect(lenient.mock.calls.map(([id]) => id)).not.toContain("ops");
       expect(result.entries.map(([, entry]) => entry.sessionId)).toEqual(
         Array.from({ length: 10 }, (_value, index) =>
           String(1023 - Number(archived === false) - index * (archived === "all" ? 1 : 2)),
@@ -428,6 +431,27 @@ it("streams owner counts through archive partitions and trusts admitted agent id
   } finally {
     spies.forEach((spy) => spy.mockRestore());
   }
+});
+
+it("builds archive partitions only for readers that request them", () => {
+  const state = fixture();
+  const readArchive = vi.fn(() => undefined);
+  for (const key of ["agent:main:one", "agent:main:two", "agent:main:three"]) {
+    state.put(key, {
+      sessionId: key,
+      updatedAt: now,
+      get archivedAt() {
+        return readArchive();
+      },
+    });
+  }
+  readArchive.mockClear();
+
+  const selected = state.selection.read();
+  expect(selected.get("agent:main:two")?.entry.sessionId).toBe("agent:main:two");
+  expect(readArchive).not.toHaveBeenCalled();
+  expect(selected.partitions?.reduce((count, part) => count + part.entries.size, 0)).toBe(3);
+  expect(readArchive).toHaveBeenCalledTimes(3);
 });
 
 it("returns ordered pages and owner counts from retained partitions", () => {
@@ -445,8 +469,10 @@ it("returns ordered pages and owner counts from retained partitions", () => {
     { limit: 200, offset: 7 },
     { limit: 200, ownerFirst: true },
   ]) {
-    const retained = new Map<object, SessionListFilteredEntries>();
-    state.select(state.selection, opts, retained);
+    const cache = new SessionListViewCache();
+    const view = cache.get("page");
+    const retained = cache.partitions(cache.partitionOwner(view, "partitions"));
+    state.select(state.selection, { ...opts, limit: 1, offset: 0 }, retained);
     const result = state.select(state.selection, opts, retained);
     const shared = Array.from({ length: opts.limit }, (_, i) => count - 1 - (opts.offset ?? 0) - i);
     const owned = opts.ownerFirst ? Array.from({ length: 60 }, (_, i) => count - 2 - i * 2) : [];
@@ -460,6 +486,22 @@ it("returns ordered pages and owner counts from retained partitions", () => {
       nextOffset: (opts.offset ?? 0) + opts.limit,
     });
     expect(result.ownerFacet.map((owner) => owner.id)).toEqual(["ada", "bob"]);
+    cache.clear();
+  }
+  for (const [limit, refilters] of [
+    [100, 0],
+    [1, 1],
+  ] as const) {
+    const cache = new SessionListViewCache();
+    const retained = cache.partitions(cache.partitionOwner(cache.get("page"), "partitions"));
+    state.select(state.selection, { limit }, retained);
+    const filter = vi.spyOn(listFilters, "filterSessionEntries");
+    const opts = { limit, offset: limit };
+    const next = state.select(state.selection, opts, retained);
+    expect(filter).toHaveBeenCalledTimes(refilters);
+    filter.mockRestore();
+    expect(next).toEqual(state.select(state.fresh(), opts));
+    cache.clear();
   }
 });
 

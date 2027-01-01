@@ -172,15 +172,24 @@ export function buildMemoryFileInstructions({
   const lines: string[] = [];
   const canWrite = ["write", "edit", "apply_patch"].some((name) => availableTools.has(name));
   const canRead = ["read", "memory_search", "memory_get"].some((name) => availableTools.has(name));
-  if (canRead || canWrite) {
-    lines.push(
-      "## Memory files",
-      "Use MEMORY.md only in direct chats with your human, never in group or shared chats.",
-    );
+  const personal = availableTools.has("personal_instructions");
+  if (canRead || canWrite || personal) {
+    lines.push("## Memory files");
+    if (personal) {
+      // The personal tool resolves the requester, who can differ from the session owner.
+      lines.push(
+        "When the user asks to save or change a personal preference, use personal_instructions. Get their current instructions, preserve unrelated entries, then set with the returned hash. Confirm only after the save succeeds. Keep personal preferences out of shared workspace files.",
+      );
+    }
+    if (canRead || canWrite) {
+      lines.push(
+        "Use MEMORY.md only in direct chats with your human, never in group or shared chats.",
+      );
+    }
     if (canWrite) {
       lines.push(
-        "When asked to remember something, write it to a memory file before confirming the save. Read a memory file before you edit it, and write concrete updates, never placeholders.",
-        "Use memory/YYYY-MM-DD.md for daily notes and preference history, USER.md for current preferences, and MEMORY.md for durable facts and decisions. Periodically fold stable notes into those files and remove stale entries.",
+        "Read the target before editing a memory file. When the user corrects or replaces a saved workspace fact, find its memory note and update only the matching entry unless they ask you not to store the change. Confirm a save only after the write succeeds. If you cannot save the change, say so.",
+        "Use memory/YYYY-MM-DD.md for daily notes and MEMORY.md for durable facts and decisions. On a single-user Gateway, keep current preferences in USER.md and record preference changes in the daily note. On a multi-user Gateway, workspace files are shared: keep individual preferences out of them. If you cannot save a preference privately, tell the user. Periodically fold stable notes into the appropriate files and remove stale entries.",
       );
     }
     lines.push("");

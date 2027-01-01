@@ -11,9 +11,16 @@ import {
   type OperatorScope,
 } from "./operator-scopes.js";
 
+function isOwnerCronCliMethod(method: string): boolean {
+  return method === "cron.run" || method === "cron.update" || method === "cron.remove";
+}
+
 export async function resolveDefaultCliScopes(
   opts: CallGatewayBaseOptions,
 ): Promise<OperatorScope[]> {
+  if (isOwnerCronCliMethod(opts.method)) {
+    return [WRITE_SCOPE];
+  }
   if (opts.method === "agent" && isRecord(opts.params) && opts.params.inputProvenance != null) {
     return [ADMIN_SCOPE];
   }
@@ -27,15 +34,16 @@ export async function resolveDefaultCliScopes(
     : CLI_DEFAULT_OPERATOR_SCOPES;
 }
 
-function shouldEscalateSessionCreateCwdScope(params: {
+function shouldRetryWithAdminScope(params: {
   opts: CallGatewayBaseOptions;
   scopes: readonly OperatorScope[];
   error: unknown;
 }): boolean {
+  const { method, params: request } = params.opts;
+  const createsWithCwd =
+    method === "sessions.create" && isRecord(request) && normalizeOptionalString(request.cwd);
   if (
-    params.opts.method !== "sessions.create" ||
-    !isRecord(params.opts.params) ||
-    !normalizeOptionalString(params.opts.params.cwd) ||
+    (!isOwnerCronCliMethod(method) && !createsWithCwd) ||
     params.scopes.length !== 1 ||
     params.scopes[0] !== WRITE_SCOPE
   ) {
@@ -66,23 +74,30 @@ export async function fitScopesToStoredDeviceGrant(params: {
   opts: CallGatewayBaseOptions;
   scopes: OperatorScope[] | undefined;
   keepRequest: boolean;
+  sharedAuth: boolean;
   loadGrant: () => Promise<DeviceAuthEntry | null>;
 }): Promise<OperatorScope[] | undefined> {
   const { opts, scopes } = params;
   if (!scopes || params.keepRequest) {
     return scopes;
   }
+  if (params.sharedAuth) {
+    return isOwnerCronCliMethod(opts.method) ? [ADMIN_SCOPE] : scopes;
+  }
   const grantedScopes = (await params.loadGrant())?.scopes;
+  if (isOwnerCronCliMethod(opts.method) && grantedScopes?.includes(ADMIN_SCOPE)) {
+    return [ADMIN_SCOPE];
+  }
   return grantedScopes?.length ? await fitScopesToGrant(opts, scopes, grantedScopes) : scopes;
 }
 
-export async function resolveCliScopeRetry(params: {
-  opts: CallGatewayBaseOptions;
+export async function resolveCliScopeRetry<T extends CallGatewayBaseOptions>(params: {
+  opts: T;
   scopes: OperatorScope[];
   error: unknown;
-}): Promise<{ opts: CallGatewayBaseOptions; scopes: OperatorScope[] } | undefined> {
+}): Promise<{ opts: T; scopes: OperatorScope[] } | undefined> {
   const { opts } = params;
-  if (shouldEscalateSessionCreateCwdScope(params)) {
+  if (shouldRetryWithAdminScope(params)) {
     return { opts, scopes: [ADMIN_SCOPE] };
   }
   const pairing = readPairingConnectErrorDetails(

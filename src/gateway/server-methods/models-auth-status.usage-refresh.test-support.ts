@@ -72,10 +72,10 @@ export function registerModelAuthStatusUsageRefreshTests({
       });
       const reader = createOptions({}, ["operator.read"]);
       await handler(reader);
-      expect(firstRespondCall(reader)?.[1]?.providers[0]?.usage).not.toHaveProperty(
-        "authProfileId",
-      );
-      expect(firstRespondCall(reader)?.[1]?.providers[0]?.usage).not.toHaveProperty("accountEmail");
+      const readerUsage = firstRespondCall(reader)?.[1]?.providers[0]?.usage;
+      expect(readerUsage?.usageSource).toBe("profile");
+      expect(readerUsage).not.toHaveProperty("authProfileId");
+      expect(readerUsage).not.toHaveProperty("accountEmail");
     });
 
     it.each([false, true])(
@@ -125,6 +125,42 @@ export function registerModelAuthStatusUsageRefreshTests({
         expect(mocks.loadProviderUsageSummary).toHaveBeenCalledTimes(2);
       },
     );
+
+    it("reports when usage was read and keeps that time for a retained reading", async () => {
+      const openai = (extra: Partial<UsageSummary["providers"][number]>) => ({
+        provider: "openai",
+        displayName: "OpenAI",
+        windows: windows(30),
+        ...extra,
+      });
+      expireUsage();
+      mocks.loadProviderUsageSummary.mockResolvedValue({
+        updatedAt: 1_000,
+        providers: [openai({ updatedAt: 1_000 })],
+      });
+      const fresh = createOptions({ refreshUsage: true });
+      await handler(fresh);
+      expect(firstRespondCall(fresh)?.[1]?.providers[0]?.usage).toMatchObject({
+        updatedAt: 1_000,
+        windows: windows(30),
+      });
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
+      const calls = mocks.loadProviderUsageSummary.mock.calls.length;
+      mocks.loadProviderUsageSummary.mockResolvedValue({
+        updatedAt: 2_000,
+        providers: [openai({ windows: [], error: "Timeout" })],
+      });
+      await handler(createOptions({ refresh: true }));
+      await vi.waitFor(() =>
+        expect(mocks.loadProviderUsageSummary.mock.calls.length).toBeGreaterThan(calls),
+      );
+      await vi.waitFor(async () => {
+        expect((await readAuthStatus()).providers[0]?.usage).toMatchObject({
+          updatedAt: 1_000,
+          windows: windows(30),
+        });
+      });
+    });
 
     it("reports a usage-only provider failure instead of returning empty quota", async () => {
       expireUsage();

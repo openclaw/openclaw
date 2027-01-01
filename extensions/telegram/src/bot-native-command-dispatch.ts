@@ -8,6 +8,7 @@ import { readChannelAllowFromStore } from "openclaw/plugin-sdk/conversation-runt
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { logVerbose, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
+import { canonicalizeMainSessionAlias } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveTelegramDmAllow } from "./access-groups.js";
 import { resolveTelegramAccount } from "./accounts.js";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
@@ -17,7 +18,7 @@ import type { TelegramBotOptions } from "./bot.types.js";
 import {
   buildTelegramThreadParams,
   extractTelegramForumFlag,
-  resolveTelegramBotHasTopicsEnabled,
+  usesTelegramDmTopics,
   resolveTelegramForumFlag,
   resolveTelegramGroupAllowFromContext,
   resolveTelegramMessageThreadSpec,
@@ -103,6 +104,12 @@ export type TelegramCommandDispatch = TelegramCommandExecutorParams &
     runtimeTelegramCfg: TelegramAccountConfig;
     nativeCommandRuntime: TelegramNativeCommandRuntime;
     deliveryOptions: DeliveryBaseOptions;
+    transcript: {
+      storePath: string;
+      sessionKey: string;
+      sessionId?: string;
+      authProfileId?: string;
+    };
     loadDeliveryRuntime: () => Promise<TelegramNativeCommandDeliveryRuntime>;
     recordDeliveredReply: (
       commandText: string,
@@ -174,7 +181,7 @@ async function resolveTelegramCommandAuth(params: {
     isGroup,
     senderId,
     dmThreadId: threadSpec.scope === "dm" ? threadSpec.id : undefined,
-    botHasTopicsEnabled: resolveTelegramBotHasTopicsEnabled(params.botUser),
+    botHasTopicsEnabled: usesTelegramDmTopics(msg, params.botUser),
   });
   const ingressParams = {
     cfg,
@@ -452,13 +459,17 @@ export async function prepareTelegramCommandDispatch(
   const storePath = nativeCommandRuntime.resolveStorePath(runtimeCfg.session?.store, {
     agentId: route.agentId,
   });
-  let transcriptSessionId = (
-    await nativeCommandRuntime.getSessionEntryAsync({
-      agentId: route.agentId,
-      sessionKey: auth.targetSessionKey,
-      storePath,
-    })
-  )?.sessionId;
+  const sessionKey = canonicalizeMainSessionAlias({
+    cfg: runtimeCfg,
+    agentId: route.agentId,
+    sessionKey: auth.targetSessionKey,
+  });
+  const entry = await nativeCommandRuntime.getSessionEntryAsync({
+    agentId: route.agentId,
+    sessionKey,
+    storePath,
+  });
+  let transcriptSessionId = entry?.sessionId?.trim() || undefined;
   return {
     ...params,
     runtimeCfg,
@@ -466,12 +477,18 @@ export async function prepareTelegramCommandDispatch(
     ...auth,
     nativeCommandRuntime,
     deliveryOptions,
+    transcript: {
+      storePath,
+      sessionKey,
+      sessionId: transcriptSessionId,
+      authProfileId: entry?.authProfileOverride,
+    },
     loadDeliveryRuntime: loadTelegramNativeCommandDeliveryRuntime,
     recordDeliveredReply: async (commandText, replyText, replyId) => {
       const result = await nativeCommandRuntime.recordDeliveredCommandExchange({
         config: runtimeCfg,
         agentId: route.agentId,
-        sessionKey: auth.targetSessionKey,
+        sessionKey,
         expectedSessionId: transcriptSessionId,
         commandText,
         replyText,

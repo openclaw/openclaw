@@ -39,6 +39,7 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
     startupEnvApiKeyCacheKey,
     bundleMcpThreadConfig,
     nativeToolSurfaceEnabled,
+    hostedWebSearchSurfaceEnabled,
     nativeProviderWebSearchSupport,
     effectiveRuntimeModelId,
     sandboxExecServerEnabled,
@@ -83,7 +84,7 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
       assertCurrentAsync: runtime.nativeExecutionPolicy.assertCurrent,
       nativeExecutionPolicy: runtime.nativeExecutionPolicy.policy,
       authority: connection.authority,
-      attemptClientFactory,
+      attemptClientFactory: attemptTools.startupClientFactory ?? attemptClientFactory,
       callerOwnedAttemptClient,
       bindingStore,
       runtime: connection.options.runtime,
@@ -134,6 +135,7 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
       configuredMcpDynamicSurface: attemptTools.configuredMcp !== undefined,
       configuredMcpOwnershipVersion: attemptTools.configuredMcpOwnershipVersion,
       nativeToolSurfaceEnabled,
+      hostedWebSearchSurfaceEnabled,
       directToolEndpoint: attemptTools.directToolEndpoint,
       nativeProviderWebSearchSupport,
       sandboxExecServerEnabled,
@@ -161,7 +163,7 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
     state.sandboxExecEnvironment = startupResult.sandboxEnvironment;
     state.releaseSharedClientLease = startupResult.releaseSharedClientLease;
     state.restartContextEngineCodexThread = startupResult.restartContextEngineCodexThread;
-    const thread = state.thread;
+    const { thread, client } = state;
     let pageTarget: Promise<number> | undefined;
     toolState.getToolResultMaxBytes = () =>
       thread.preparedToolResultMaxBytes ??
@@ -233,9 +235,7 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
         clientId: state.client.getInstanceId(),
       },
     });
-    if (
-      await applyNoContextEngineContinuityProjection(state.thread.lifecycle.action, state.thread)
-    ) {
+    if (await applyNoContextEngineContinuityProjection(thread.lifecycle.action, thread, client)) {
       await rebuildCodexTurnPromptTextFromCurrentProjection();
     }
     trajectoryRecorder?.recordEvent("session.started", {

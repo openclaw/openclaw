@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { projectAgentToolActivity } from "../../../../../src/infra/agent-activity-events.js";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
@@ -8,11 +8,7 @@ import { render, renderChatThread } from "../test-helpers/chat-transcript-native
 import type { ToolStreamEntry } from "../tool-stream-contract.ts";
 import { refreshToolStreamMessage } from "../tool-stream-state.ts";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-  threadProps,
-} from "./chat-transcript.test-support.ts";
+import { threadProps, useTranscriptDom } from "./chat-transcript.test-support.ts";
 
 const runId = "activity-run";
 
@@ -70,8 +66,7 @@ function mountThread(id: string, messages: unknown[]) {
 }
 
 describe("transcript expansion", () => {
-  beforeEach(installTranscriptDomMocks);
-  afterEach(resetTranscriptTestDom);
+  useTranscriptDom();
 
   it("keeps the first activity disclosure through hydration and append", async () => {
     const args = { code: "return await read({path: 'first.ts'});", title: "Inspect source" };

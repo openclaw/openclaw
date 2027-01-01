@@ -6,6 +6,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as runRegistry from "../../infra/agent-run-registry.js";
 import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
+import { FailoverError } from "../failover-error.js";
+import { LiveSessionModelSwitchError } from "../live-model-switch-error.js";
 import type { NormalizedUsage } from "../usage.js";
 import { makeModel } from "./model.test-harness.js";
 import { registerRunEntryFailureTests } from "./run-entry.failures.test-support.js";
@@ -246,6 +248,57 @@ describe("runEmbeddedAgentEntry", () => {
     ]);
   });
 
+  it("returns a switch from a worker backup to its starting model to the retry owner", async () => {
+    const actual = await vi.importActual<typeof import("../model-fallback-runner.js")>(
+      "../model-fallback-runner.js",
+    );
+    state.runWithModelFallback.mockImplementationOnce(actual.runWithModelFallback);
+    const change = new LiveSessionModelSwitchError(primaryRoute);
+    const runCandidate = vi
+      .fn()
+      .mockRejectedValueOnce(new FailoverError("primary unavailable", { reason: "rate_limit" }))
+      .mockRejectedValueOnce(change)
+      .mockResolvedValue(makeResult({ provider: "paid", model: "api" }));
+    await expect(
+      runEntry({
+        identity: { ...identity, runId: "switch-back", sessionKey: "agent:main:subagent:worker" },
+        selection: {
+          cfg: {},
+          ...primaryRoute,
+          fallbacksOverride: ["fallback-provider/fallback-model", "paid/api"],
+        },
+        runCandidate,
+      }),
+    ).rejects.toBe(change);
+    expect(runCandidate).toHaveBeenCalledTimes(2);
+  });
+
+  it("restarts a live CLI selection before it can inherit a paid backup", async () => {
+    const actual = await vi.importActual<typeof import("../model-fallback-runner.js")>(
+      "../model-fallback-runner.js",
+    );
+    state.runWithModelFallback.mockImplementationOnce(actual.runWithModelFallback);
+    state.cliBackends.add(fallbackRoute.provider);
+    const change = new LiveSessionModelSwitchError(fallbackRoute);
+    const runCandidate = vi
+      .fn()
+      .mockRejectedValueOnce(change)
+      .mockRejectedValueOnce(new Error("CLI offline"))
+      .mockResolvedValue(makeResult({ provider: "paid", model: "api" }));
+    await expect(
+      runEntry({
+        behavior: channelDelivery,
+        selection: {
+          cfg: {},
+          ...primaryRoute,
+          fallbacksOverride: ["fallback-provider/fallback-model", "paid/api"],
+        },
+        runCandidate,
+      }),
+    ).rejects.toBe(change);
+    expect(runCandidate).toHaveBeenCalledOnce();
+  });
+
   it("registers lazy harness plugins before selecting preflight hosts", async () => {
     const events: string[] = [];
     state.ensureSelectedAgentHarnessPlugin.mockImplementation(async (params: unknown) => {
@@ -445,6 +498,29 @@ describe("runEmbeddedAgentEntry", () => {
     });
     expect(state.finalizedAttempts).toEqual([]);
   });
+
+  it.each([false, true])(
+    "starts over once when the network was gone, unless a fallback did work: %s",
+    async (fallbackWorked) => {
+      const answers: (boolean | undefined)[] = [];
+      usePrimaryFallback(async (params) => {
+        answers.push(await params.startsOver?.(), await params.startsOver?.());
+      });
+      await runEntry({
+        runCandidate: async (provider, model, { modelWorkState, observeMeteredPhase }) => {
+          Object.assign(modelWorkState ?? {}, {
+            offline: Promise.resolve(true),
+            hasModelWork: true,
+          });
+          if (fallbackWorked) {
+            observeMeteredPhase?.("tool_execution_started");
+          }
+          return makeResult({ provider, model });
+        },
+      });
+      expect(answers).toEqual([!fallbackWorked, false]);
+    },
+  );
 
   it("retains non-visible follow-up results for terminal delivery", async () => {
     usePrimaryFallback(async (params, result) => {

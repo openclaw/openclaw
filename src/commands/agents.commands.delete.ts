@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type { AgentsDeleteResult } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   AgentSharedStoreOwnerError,
   assertAgentSessionStoreDeletionSafe,
@@ -14,6 +15,7 @@ import {
   formatSharedAuthStoreOwnerDeleteError,
   isInheritedAuthStoreOwner,
   isSharedAuthStoreOwner,
+  resolveAgentIdForDeletion,
 } from "../agents/agent-delete-safety.js";
 import { normalizeAgentDirRegistryPath } from "../agents/agent-dir-registry.js";
 import {
@@ -57,7 +59,6 @@ import {
 import { formatErrorMessage } from "../infra/errors.js";
 import { withAgentExecApprovalsRemoved } from "../infra/exec-approvals.js";
 import { isPathInside } from "../infra/path-guards.js";
-import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import { defaultRuntime as runtime, writeRuntimeJson } from "../runtime.js";
 import { readAgentDeletionJournalAsync } from "../state/agent-deletion-journal.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
@@ -112,14 +113,13 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
     return;
   }
 
-  const normalized = normalizeAgentIdStrict(input);
-  if (!normalized.ok) {
+  const agentId = resolveAgentIdForDeletion(input);
+  if (!agentId) {
     failAgentsDelete(
       `Agent "${input}" not found. Run ${formatCliCommand("openclaw agents list")} to see configured agents.`,
     );
     return;
   }
-  const agentId = normalized.value;
   if (!opts.json && agentId !== input) {
     runtime.log(`Normalized agent id to "${agentId}".`);
   }
@@ -194,6 +194,8 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
         ].join("\n")
       : undefined;
 
+  const localTarget = await isImplicitLocalGatewayTarget({ config: cfg });
+
   if (opts.force) {
     if (heldNotice) {
       runtime.error(heldNotice);
@@ -213,7 +215,16 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
           sessionsDir,
           ...registeredDatabasePaths,
         ])
-      : `Delete agent "${agentId}" and prune workspace/state?`;
+      : configured
+        ? [
+            `Delete agent "${agentId}"? Its state and transcripts will move to Trash, and so will its workspace unless another agent uses it.`,
+            ...(localTarget
+              ? [
+                  terminalText`Workspace in this machine's config: ${resolveAgentWorkspaceDir(cfg, agentId)}`,
+                ]
+              : []),
+          ].join("\n")
+        : `Delete agent "${agentId}" and prune workspace/state?`;
     const confirmed = await prompter.confirm({
       message: heldNotice ? `${heldNotice}\n${question}` : question,
       initialValue: false,
@@ -270,7 +281,6 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
 
   let gatewayAttempt: AgentsDeleteResult | "unreachable" | "credentials-required";
   const { url } = buildGatewayConnectionDetails({ config: cfg });
-  const localTarget = await isImplicitLocalGatewayTarget({ config: cfg });
   try {
     gatewayAttempt = await callGateway<AgentsDeleteResult>({
       config: cfg,
@@ -324,6 +334,7 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
       existingJournal ?? { agentId, agentDir, workspaceDir, sessionsDir, deleteFiles },
     );
     let rosterCommitted = !configured;
+    let readerPaths: string[];
     try {
       if (deletion.entry.phase === "draining") {
         await deletion.runWithWorker((scope, guard) =>
@@ -331,7 +342,7 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
         );
         await deletion.retire();
       }
-      await prepareAgentDeleteDatabases(cfg, agentId, agentDir, {}, deletion);
+      ({ readerPaths } = await prepareAgentDeleteDatabases(cfg, agentId, agentDir, {}, deletion));
       await deletion.assertCurrentAsync();
       const commitRoster = async () =>
         await withAgentExecApprovalsRemoved(
@@ -344,6 +355,7 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
                 sourceConfig: result.config,
                 writeOptions: {
                   ...writeSnapshot.writeOptions,
+                  allowConfigSizeDrop: true,
                   allowedAgentRosterRemovals: [agentId],
                   beforeCommit: async () => {
                     await writeSnapshot.writeOptions.beforeCommit?.();
@@ -387,6 +399,8 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
       runDatabaseCleanup: deletion.runDatabaseCleanup,
     });
     await deletion.assertCurrentAsync();
+    const { closeDeletedAgentDatabases } = await import("../state/openclaw-agent-db-readers.js");
+    await closeDeletedAgentDatabases(agentId, readerPaths, deletion);
     for (const survivingAgentId of listAgentIds(result.config)) {
       resolveAgentDir(result.config, survivingAgentId);
     }

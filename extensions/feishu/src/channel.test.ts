@@ -428,6 +428,12 @@ describe("Feishu stickers", () => {
       replyToMessageId: "om_inbound",
       replyInThread: true,
     },
+    {
+      name: "inherited thread with a synthetic reply ID",
+      params: { fileId: "file_sticker", replyTo: "855a9b56-ced7-4627-b9ca-454c30a91f9d" },
+      replyToMessageId: "om_inbound",
+      replyInThread: true,
+    },
   ])(
     "dispatches stickers: $name",
     async ({ accountId = "work", lookup, params, replyToMessageId, replyInThread }) => {
@@ -835,6 +841,42 @@ const sendAttachment = (
   );
 
 describe("Feishu attachment intent", () => {
+  const thread = { to: "chat:oc_group_1", messageId: "om_parent", caption: "Fallback caption" };
+  it.each([
+    { params: {}, expected: thread.caption },
+    { params: { message: "   " }, expected: thread.caption },
+    { params: { message: "Primary reply" }, expected: "Primary reply" },
+    { params: { text: "Explicit text", message: "Primary reply" }, expected: "Explicit text" },
+  ])("selects thread attachment text for %j", async ({ params, expected }) => {
+    feishuOutboundSendMediaMock.mockResolvedValueOnce({ channel: "feishu", ...receipt });
+    await run("thread-reply", { ...thread, media: "/tmp/media.png", ...params });
+    expect(args(feishuOutboundSendMediaMock)).toMatchObject({
+      text: expected,
+      mediaUrl: "/tmp/media.png",
+      threadId: "om_parent",
+    });
+  });
+
+  it("rejects a thread caption without media", async () => {
+    await expect(run("thread-reply", thread)).rejects.toThrow(
+      "Feishu thread-reply requires text/message, media, or card.",
+    );
+  });
+
+  it("does not fall back to raw caption on send when message is empty", async () => {
+    feishuOutboundSendMediaMock.mockResolvedValueOnce({ channel: "feishu", ...receipt });
+    await run("send", {
+      to: "chat:oc_group_1",
+      media: "/tmp/media.png",
+      message: "",
+      caption: '[tool:read] {"path":"sample.txt"}',
+    });
+    expect(args(feishuOutboundSendMediaMock)).toMatchObject({
+      text: "",
+      mediaUrl: "/tmp/media.png",
+    });
+  });
+
   it.each([
     { action: "thread-reply", params: { media: "/tmp/media.png" } },
     { action: "send", params: { media_urls: "/tmp/media.png" } },
@@ -1298,6 +1340,56 @@ describe("Feishu reactions", () => {
   });
 });
 describe("Feishu topic routing", () => {
+  it.each(["explicit", "omitted"] as const)(
+    "keeps the native topic when the %s reply context leaves a synthetic reply ID",
+    async (replyContext) => {
+      const syntheticId = "855a9b56-ced7-4627-b9ca-454c30a91f9d";
+      textDelivery();
+      await run(
+        "send",
+        { to: "chat:oc_group_1", text: "reply", replyTo: syntheticId },
+        {
+          ...topicContext,
+          toolContext: {
+            ...topicContext.toolContext,
+            currentMessageId: syntheticId,
+            currentThreadTs: "om_inbound",
+          },
+          ...(replyContext === "explicit"
+            ? { reply: { source: "explicit", replyToId: syntheticId } }
+            : {}),
+        },
+      );
+      expect(feishuOutboundSendTextMock).toHaveBeenCalledOnce();
+      expect(args(feishuOutboundSendTextMock)).toMatchObject({
+        to: "chat:oc_group_1",
+        threadId: "om_inbound",
+      });
+      expect(args(feishuOutboundSendTextMock).replyToId).toBeUndefined();
+    },
+  );
+
+  it("rejects a synthetic explicit reply when topic inheritance is unavailable", async () => {
+    const syntheticId = "855a9b56-ced7-4627-b9ca-454c30a91f9d";
+    await expect(
+      run(
+        "send",
+        { to: "chat:oc_other", text: "reply", replyTo: syntheticId },
+        { ...topicContext, reply: { source: "explicit", replyToId: syntheticId } },
+      ),
+    ).rejects.toThrow("Feishu replies require a native om_ message ID or topic root.");
+    expect(feishuOutboundSendTextMock).not.toHaveBeenCalled();
+  });
+
+  it("preserves Feishu document comment reply IDs", async () => {
+    const to = "comment:docx:doc_fixture:comment_fixture";
+    const replyToId = "comment_reply_fixture";
+    textDelivery();
+    await run("send", { to, text: "reply" }, { reply: { source: "explicit", replyToId } });
+    expect(feishuOutboundSendTextMock).toHaveBeenCalledOnce();
+    expect(args(feishuOutboundSendTextMock)).toMatchObject({ to, replyToId });
+  });
+
   it.each(["implicit", "explicit"] as const)("routes %s replies", async (source) => {
     const id = "855a9b56-ced7-4627-b9ca-454c30a91f9d";
     const threading = feishuPlugin.threading!;

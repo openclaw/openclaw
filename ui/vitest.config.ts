@@ -75,11 +75,12 @@ const mockRegistryUnitTests = getUiIsolatedTestFiles().map((testFile) =>
   testFile.slice("ui/".length),
 );
 const mockRegistryBrowserTests = [
+  "src/lib/chat/composer-draft-scan.browser.test.ts",
+  "src/lib/chat/outbox-payload-store.browser.test.ts",
   "src/lib/toast-host.loading.browser.test.ts",
   "src/pages/chat/chat-pane-frame-updates.browser.test.tsx",
   "src/pages/chat/chat-pane-inline-output.browser.test.tsx",
   "src/pages/chat/components/chat-tool-cards.browser.test.tsx",
-  "src/pages/chat/components/chat-transcript-geometry-updates.browser.test.tsx",
 ].map((file) => resolveUiTypeScriptPath(file, here));
 function resolveChromiumLaunchOptions(): { executablePath: string } | undefined {
   const defaultExecutablePath = chromium.executablePath();
@@ -90,7 +91,10 @@ function resolveChromiumLaunchOptions(): { executablePath: string } | undefined 
 let chromiumLaunchOptions: ReturnType<typeof resolveChromiumLaunchOptions> | null = null;
 
 const webkitTestFiles = [
-  "src/pages/chat/components/chat-transcript-geometry-updates.browser.test.tsx",
+  "src/lib/chat/composer-draft-scan.browser.test.ts",
+  "src/lib/run-animation-sync.browser.test.ts",
+  "src/styles/spinner-art.browser.test.ts",
+  "src/pages/chat/components/chat-transcript-scroll.browser.test.ts",
   "src/components/markdown-math.browser.test.ts",
   "src/pages/apps/apps-page.browser.test.tsx",
   "src/pages/config/view.config-read.browser.test.tsx",
@@ -140,6 +144,8 @@ const webkitTestFiles = [
   "src/pages/chat/chat-queue-images.browser.test.ts",
   "src/pages/chat/components/chat-activity-summary-width.browser.test.tsx",
   "src/pages/chat/components/chat-effort-picker.browser.test.tsx",
+  "src/lib/chat/attachment-storage.browser.test.ts",
+  "src/lib/chat/outbox-payload-store.browser.test.ts",
   "src/pages/chat/components/chat-attachment-inputs.browser.test.ts",
   "src/pages/chat/components/chat-details.browser.test.ts",
   "src/pages/chat/components/chat-message-reactions.browser.test.tsx",
@@ -168,10 +174,14 @@ export function createUiBrowserVitestConfig(
       : ["src/**/*.browser.test.{ts,tsx}", "../extensions/*/browser/**/*.browser.test.{ts,tsx}"],
     env,
   );
-  const mockRegistryInclude = includeUiTests(
-    browser === "chromium"
-      ? mockRegistryBrowserTests
-      : ["src/pages/chat/components/chat-transcript-geometry-updates.browser.test.tsx"],
+  const mockRegistryInclude =
+    browser === "chromium" ? includeUiTests(mockRegistryBrowserTests, env) : [];
+  const outboxQuotaInclude = includeUiTests(
+    ["src/lib/chat/outbox-payload-store.browser.test.ts"],
+    env,
+  );
+  const draftScanInclude = includeUiTests(
+    ["src/lib/chat/composer-draft-scan.browser.test.ts"],
     env,
   );
   const runtimeFiles = loadPatternListFromEnv("OPENCLAW_VITEST_POST_SHARD_INCLUDE_FILE", env);
@@ -208,6 +218,7 @@ export function createUiBrowserVitestConfig(
       createRedactingReporterPlugin(),
     ],
     optimizeDeps: {
+      exclude: ["@modelcontextprotocol/client"],
       include: [
         "@codemirror/commands",
         "@codemirror/language",
@@ -277,7 +288,26 @@ export function createUiBrowserVitestConfig(
                   browser,
                   name: `${browser}-mock-registry`,
                   include: mockRegistryInclude,
-                  ...(browser === "webkit" ? { testNamePattern: /parks retained rows/ } : {}),
+                  isolate: true,
+                },
+              ]
+            : []),
+          ...(browser === "webkit" && outboxQuotaInclude.length
+            ? [
+                {
+                  browser,
+                  name: "webkit-outbox-quota",
+                  include: outboxQuotaInclude,
+                  isolate: true,
+                },
+              ]
+            : []),
+          ...(browser === "webkit" && draftScanInclude.length
+            ? [
+                {
+                  browser,
+                  name: "webkit-draft-scan",
+                  include: draftScanInclude,
                   isolate: true,
                 },
               ]

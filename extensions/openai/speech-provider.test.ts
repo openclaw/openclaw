@@ -7,14 +7,16 @@ import { buildOpenAISpeechProvider } from "./speech-provider.js";
 
 const OPENAI_TTS_SNAPSHOT = "gpt-4o-mini-tts-2025-12-15";
 
-const profileFixture = vi.hoisted(() => vi.fn<() => { voice: string } | undefined>());
+const profileFixture = vi.hoisted(() =>
+  vi.fn<() => { voice?: string; outputFormat?: "wav" | "opus" } | undefined>(),
+);
 
 vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
   return {
     ...actual,
     get OPENAI_SPEECH_DEFAULTS() {
-      return profileFixture() ?? actual.OPENAI_SPEECH_DEFAULTS;
+      return { ...actual.OPENAI_SPEECH_DEFAULTS, ...profileFixture() };
     },
   };
 });
@@ -89,6 +91,34 @@ describe("buildOpenAISpeechProvider", () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
+
+  it.each([
+    ["wav", "audio-file", {}, "wav"],
+    ["wav", "voice-note", {}, "opus"],
+    ["opus", "audio-file", { baseUrl: "https://api.groq.com/openai/v1" }, "wav"],
+    ["wav", "voice-note", { responseFormat: "mp3" }, "mp3"],
+    ["wav", "audio-file", { extraBody: { response_format: "mp3" } }, "mp3"],
+  ] as const)(
+    "selects the wire and file format for profile %s, %s with %j",
+    async (outputFormat, target, config, expected) => {
+      vi.stubEnv("OPENAI_TTS_BASE_URL", "");
+      profileFixture.mockReturnValue({ outputFormat });
+      const fetchMock = mockSpeechFetch({ response_format: expected });
+      const request = speechRequest({ target, providerConfig: { apiKey: "test-key", ...config } });
+      const metadata = { outputFormat: expected, fileExtension: `.${expected}` };
+      expect(await provider.synthesize(request)).toMatchObject(metadata);
+      const stream = await provider.streamSynthesize!(request);
+      try {
+        expect(stream).toMatchObject(metadata);
+        expect(new Uint8Array(await new Response(stream.audioStream).arrayBuffer())).toEqual(
+          new Uint8Array([1, 2, 3]),
+        );
+      } finally {
+        await stream.release?.();
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("defaults to coral for playback, streamed voice notes and telephony", async () => {
     vi.stubEnv("OPENAI_TTS_BASE_URL", "");
@@ -502,6 +532,7 @@ describe("buildOpenAISpeechProvider", () => {
   });
 
   it("applies provider overrides to telephony synthesis", async () => {
+    profileFixture.mockReturnValue({ outputFormat: "wav" });
     const fetchMock = mockSpeechFetch({
       model: "tts-1",
       voice: "nova",
