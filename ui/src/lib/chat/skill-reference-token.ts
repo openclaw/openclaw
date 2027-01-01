@@ -2,8 +2,10 @@ import { createIdleImport } from "../idle-import.ts";
 
 export const SKILL_REFERENCE_TOKEN = /\$([-a-zA-Z0-9_:]*)/gu;
 
-let matchLinks: typeof import("../../components/markdown.ts").matchMarkdownWebLinks | undefined;
-const markdown = createIdleImport(() => import("../../components/markdown.ts"));
+let matchLinks:
+  | typeof import("../../components/markdown-web-links.ts").matchMarkdownWebLinks
+  | undefined;
+const markdown = createIdleImport(() => import("../../components/markdown-web-links.ts"));
 
 export function hasSkillOutsideWebAddresses(
   value: string,

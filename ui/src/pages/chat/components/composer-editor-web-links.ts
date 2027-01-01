@@ -2,7 +2,7 @@ import { EditorState, StateField } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { findMarkdownCodeSpans } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { createIconElement } from "../../../components/markdown-icon.ts";
-import { matchMarkdownWebLinks } from "../../../components/markdown.ts";
+import { matchMarkdownWebLinks } from "../../../components/markdown-web-links.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 
 const webScheme = /https?:\/\//iu;
