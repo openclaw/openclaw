@@ -204,6 +204,12 @@ export function runFsSafeFilesystemTask(
         return command;
       }
     : command;
+  if (command.type === "search-workspace-text") {
+    return getFsSafeFilesystemPoolFor(Symbol.for("openclaw.workspaceTextSearch"), 1).run(
+      input,
+      options,
+    );
+  }
   if (command.type === "probe-workspace-file") {
     const workspaceKey = path.resolve(
       command.workspaceKey ?? command.rootDir ?? path.dirname(command.path),

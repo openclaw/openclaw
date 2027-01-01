@@ -20,6 +20,7 @@ import {
 } from "../../infra/fs-safe-filesystem-worker.js";
 import { FsSafeError, withTimeout } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { decodeUtf8Strict, isDetectedTextMime } from "../../infra/text-content.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { BROWSER_IMAGE_MIME_TYPES } from "../../shared/browser-image-mime-types.js";
 import { isWorkspaceScratchPath, SCRATCH_EXPIRED_MESSAGE } from "../../shared/scratch-expiry.js";
@@ -35,9 +36,9 @@ import {
   SEARCH_IGNORED_DIRS,
   SEARCH_INCOMPLETE_DIRS,
   searchWorkspaceEntries,
+  type WorkspaceTextSearchBudget,
 } from "./workspace-file-search.js";
 import {
-  decodeUtf8Strict,
   listWorkspacePath,
   literalHomeRelativePath,
   literalWorkspaceRelativePath,
@@ -74,12 +75,6 @@ const WORKSPACE_FILE_PROBE_QUEUE_ABORT = new WorkerTaskQueueAbortError(
   "Workspace file probe expired while queued",
 );
 const MIME_SNIFF_PREFIX_BYTES = 4_100;
-const DETECTED_TEXT_MIME_TYPES = new Set([
-  "application/rtf",
-  "application/xml",
-  "application/x-ms-regedit",
-  "model/stl",
-]);
 
 type ActivityPathResolver = (filePath: string, cwd: string) => string;
 
@@ -145,14 +140,6 @@ function buildSessionRelevanceMap(
 
 function displayNameForPath(filePath: string): string {
   return path.basename(filePath) || filePath;
-}
-
-function isDetectedTextMime(mimeType: string): boolean {
-  return (
-    mimeType.startsWith("text/") ||
-    mimeType.endsWith("+xml") ||
-    DETECTED_TEXT_MIME_TYPES.has(mimeType)
-  );
 }
 
 export async function populateSessionFilePreview(
@@ -482,6 +469,7 @@ export async function listSessionWorkspaceFiles(
   params: LoadedSessionFiles & {
     path?: string;
     search?: string;
+    contents?: WorkspaceTextSearchBudget;
     assertCurrent?: () => void;
     resolveActivity?: ActivityPathResolver;
   },
@@ -528,9 +516,15 @@ export async function listSessionWorkspaceFiles(
     const search = normalizeOptionalString(requestedSearch);
     const relevance = buildSessionRelevanceMap(workspaceFiles, root, fileRoot, resolveActivity);
     const readRoot = workspaceRoot ?? root;
+    if (search && params.contents && workspaceRoot && "access" in workspaceRoot) {
+      return { path: "", search, entries: [] };
+    }
+    if (search && params.contents && !workspaceRoot) {
+      return { path: "", search, entries: [], truncated: true };
+    }
     if (search) {
       const { entries, truncated } = (
-        await searchWorkspaceEntries(readRoot, [search], relevance, assertCurrent)
+        await searchWorkspaceEntries(readRoot, [search], relevance, assertCurrent, params.contents)
       )[0]!;
       return {
         path: "",

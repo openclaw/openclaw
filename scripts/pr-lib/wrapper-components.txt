@@ -1547,6 +1547,7 @@ src/infra/tcp-port.ts
 src/infra/temp-artifact-cleanup.ts
 src/infra/thread-disk-io.ts
 src/infra/test-runtime-env.ts
+src/infra/text-content.ts
 src/infra/tls-certificate-errors.ts
 src/infra/tmp-openclaw-dir.ts
 src/infra/turn-object-census.ts

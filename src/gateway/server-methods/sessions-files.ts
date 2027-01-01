@@ -23,6 +23,7 @@ import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { loadAgentIdentityFromWorkspaceAsync } from "../../agents/identity-file.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { DEFAULT_IDENTITY_FILENAME } from "../../agents/workspace-bootstrap-policy.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   releaseSessionFilePreviewGrant,
   sessionFilePreviewBinding,
@@ -82,6 +83,31 @@ import {
   setSessionWorkspaceFile,
 } from "./workspace-files.js";
 
+const latestContentSearches = new WeakMap<object, Map<string, object>>();
+const contentSearchSuperseded = new Error("Workspace contents search was superseded");
+
+function claimContentSearch(client: object | null, scope: string) {
+  if (!client) {
+    return undefined;
+  }
+  const searches = latestContentSearches.get(client) ?? new Map<string, object>();
+  latestContentSearches.set(client, searches);
+  const token = {};
+  searches.set(scope, token);
+  return {
+    assertLatest: () => {
+      if (searches.get(scope) !== token) {
+        throw contentSearchSuperseded;
+      }
+    },
+    release: () => {
+      if (searches.get(scope) === token) {
+        searches.delete(scope);
+      }
+    },
+  };
+}
+
 async function handleSessionFilesRead(
   options: GatewayRequestHandlerOptions,
   request:
@@ -93,6 +119,17 @@ async function handleSessionFilesRead(
 ): Promise<void> {
   const { respond, context } = options;
   const { params } = request;
+  const contents =
+    request.kind === "list" && request.params.contents
+      ? {
+          startedAt: performance.now(),
+          folderBudgetMs: resolveTimeoutMs(
+            "gateway.session-file-stat-probe",
+            2_000,
+            context.getRuntimeConfig(),
+          ),
+        }
+      : undefined;
   const agentId = requireSessionFilesAgentId({
     cfg: context.getRuntimeConfig(),
     sessionKey: params.sessionKey,
@@ -307,19 +344,37 @@ async function handleSessionFilesRead(
             search: request.params.search,
           };
           const endWorkspaceList = timing?.observeSpan("workspaceList");
+          const contentSearch =
+            contents && !repository
+              ? claimContentSearch(options.client, `${agentId}\0${params.sessionKey}`)
+              : undefined;
           try {
             result =
-              repository?.kind === "stored"
-                ? await listRepositoryArtifacts(repository, query)
-                : repository
-                  ? await repository.inspect("list", query)
-                  : await listSessionWorkspaceFiles({
-                      ...loaded,
-                      ...query,
-                      assertCurrent,
-                      authorizeHostRead: hostRead.authorizeHostRead,
-                    });
+              repository && contents
+                ? { files: [] }
+                : repository?.kind === "stored"
+                  ? await listRepositoryArtifacts(repository, query)
+                  : repository
+                    ? await repository.inspect("list", query)
+                    : await listSessionWorkspaceFiles({
+                        ...loaded,
+                        ...query,
+                        contents,
+                        assertCurrent: contentSearch
+                          ? () => {
+                              contentSearch.assertLatest();
+                              assertCurrent();
+                            }
+                          : assertCurrent,
+                        authorizeHostRead: hostRead.authorizeHostRead,
+                      });
+          } catch (error) {
+            if (error !== contentSearchSuperseded) {
+              throw error;
+            }
+            result = { files: [] };
           } finally {
+            contentSearch?.release();
             endWorkspaceList?.();
           }
           assertCurrent();

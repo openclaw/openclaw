@@ -79,12 +79,13 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
 
   const listFiles = (
     key: string,
-    options: { agentId?: string | null; path?: string; search?: string } = {},
+    options: { agentId?: string | null; path?: string; search?: string; contents?: boolean } = {},
   ) =>
     requestCurrent<SessionWorkspaceListResult>("sessions.files.list", {
       sessionKey: key,
       path: options.path ?? "",
       search: options.search ?? "",
+      contents: options.contents,
       ...(options.agentId?.trim() ? { agentId: options.agentId.trim() } : {}),
     });
 

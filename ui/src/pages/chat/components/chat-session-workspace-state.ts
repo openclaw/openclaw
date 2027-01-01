@@ -1,6 +1,7 @@
 import type { ArtifactsListResult } from "../../../../../packages/gateway-protocol/src/schema/artifacts.js";
 import { createChangeListeners } from "../../../../../src/shared/listeners.js";
 import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
+import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
 import { readFileDraft } from "./chat-file-drafts.ts";
@@ -450,12 +451,37 @@ export function loadSessionWorkspace(
         workspace.directories = directories;
         fileLoads.delete(workspace);
       }
+      const previous = workspace.list;
       workspace.list = {
         ...files,
         sessionKey,
         files: files?.files ?? [],
         artifacts: workspace.artifacts?.items ?? [],
       };
+      delete workspace.contentSearch;
+      if (browserSearch && browser?.search && files?.root && workspace.searchContents) {
+        const contentSearch = { search: browserSearch };
+        workspace.contentSearch = contentSearch;
+        const load = () => import("./chat-session-workspace-content-search.runtime.ts");
+        retryControlUiImport(load).then(
+          ({ searchSessionWorkspaceContents }) =>
+            searchSessionWorkspaceContents(
+              state,
+              workspace,
+              isCurrentListing,
+              contentSearch,
+              previous,
+            ),
+          () => {
+            const list = workspace.list;
+            if (workspace.contentSearch === contentSearch && isCurrentListing() && list?.browser) {
+              workspace.list = { ...list, browser: { ...list.browser, truncated: true } };
+              delete workspace.contentSearch;
+              sessionWorkspaceForHost(state).publish();
+            }
+          },
+        );
+      }
       if (browser && !browserSearch) {
         const directory = { browser, loading: false, error: null };
         directories[browserPath] = directory;

@@ -116,6 +116,7 @@ const errorType = async (operation: Parameters<typeof files.error>[0], name: str
 const inspectsWorkspaceDirectory = ({ type }: { type: string }) =>
   type === "inspect-workspace-directory";
 const probesWorkspaceFile = ({ type }: { type: string }) => type === "probe-workspace-file";
+const searchesWorkspaceText = ({ type }: { type: string }) => type === "search-workspace-text";
 const workerCommandPath = (command: unknown) => (command as { path?: string }).path ?? "";
 
 const outsideDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -629,9 +630,10 @@ describe("sessions.files RPC handlers", () => {
     expect(directories).toBe(1);
   });
 
-  it("rechecks session read authority when a queued probe is dispatched", async () => {
+  it.each(["stat", "list"] as const)("checks access at %s dispatch", async (method) => {
     writeWorkspace("package.json", "{}");
     let lostAccess = false;
+    let dispatched = false;
     const queued = createDeferred();
     let dispatchQueued: (() => void) | undefined;
     const originalRun = Reflect.get(WorkerTaskPool.prototype, "run") as WorkerTaskPool<
@@ -647,7 +649,9 @@ describe("sessions.files RPC handlers", () => {
         return new Promise((resolve, reject) => {
           dispatchQueued = () => {
             try {
-              Promise.resolve(input()).then(resolve, reject);
+              const command = input();
+              dispatched = true;
+              Promise.resolve(command).then(resolve, reject);
             } catch (error) {
               reject(error instanceof Error ? error : new Error(String(error)));
             }
@@ -658,7 +662,11 @@ describe("sessions.files RPC handlers", () => {
       return originalRun.call(this, input, options);
     });
     void poolRun;
-    const pending = files.request("stat", { files: [{ path: "package.json" }] }, undefined, {
+    const params =
+      method === "stat"
+        ? { files: [{ path: "package.json" }] }
+        : { path: "", search: "openclaw-test", contents: true };
+    const pending = files.request(method, params, undefined, {
       sessionMutationCommitGuard: () => {
         if (lostAccess) {
           throw sessionMutationForbiddenError("Reader lost access");
@@ -669,6 +677,7 @@ describe("sessions.files RPC handlers", () => {
     expect(dispatchQueued).toBeDefined();
     lostAccess = true;
     dispatchQueued!();
+    expect(dispatched).toBe(false);
     expect(expectError(await pending)).toMatchObject({
       code: "FORBIDDEN",
       message: "Reader lost access",
@@ -1099,6 +1108,106 @@ describe("sessions.files RPC handlers", () => {
       expect(result.files).toEqual(paths.map((name) => ({ path: name, status: "missing" })));
     },
   );
+
+  it("stops a contents search once the same client searches again", async () => {
+    writeWorkspace("notes/first/note.md", "nothing here\n");
+    writeWorkspace("notes/zz/plan.md", "move the launch review to March\n");
+    const client = retryClient;
+    const search = { sessionKey, path: "", search: "launch review", contents: true };
+    let newer: ReturnType<typeof invoke> | undefined;
+    const older = invoke(
+      "sessions.files.list",
+      search,
+      {},
+      {
+        client,
+        sessionMutationCommitGuard: () => {
+          newer ??= invoke("sessions.files.list", search, {}, { client });
+        },
+      },
+    );
+    expect(expectOkPayload(await older).browser).toBeUndefined();
+    expect(
+      expectOkPayload(await newer!).browser.entries.map((entry: { path: string }) => entry.path),
+    ).toEqual(["notes/zz/plan.md"]);
+  });
+
+  it.runIf(process.platform === "linux" || process.platform === "darwin")(
+    "keeps live SQLite locks when a contents search reads a workspace database",
+    async () => {
+      writeWorkspace("notes/plan.md", "move the launch review to March\n");
+      const databasePath = workspacePath("openclaw.sqlite");
+      const database = openNodeSqliteDatabase(databasePath);
+      try {
+        database.exec(
+          "PRAGMA journal_mode=WAL; CREATE TABLE entry(note); INSERT INTO entry(note) VALUES('launch review')",
+        );
+        const held = readMainDatabasePosixLocks(databasePath);
+        const shmHeld = readSqliteShmPosixLocks(`${databasePath}-shm`);
+        expect(held.length).toBeGreaterThan(0);
+        expect(shmHeld.length).toBeGreaterThan(0);
+        const result = await files.ok("list", {
+          path: "",
+          search: "launch review",
+          contents: true,
+        });
+        expect(result.browser.entries.map((entry: { path: string }) => entry.path)).toEqual([
+          "notes/plan.md",
+        ]);
+        expect(readMainDatabasePosixLocks(databasePath)).toEqual(held);
+        expect(readSqliteShmPosixLocks(`${databasePath}-shm`)).toEqual(shmHeld);
+      } finally {
+        database.close();
+      }
+    },
+  );
+
+  it("recovers from a slow folder and returns partial matches before timeout", async () => {
+    writeWorkspace("notes/plan.md", "move the launch review to March\n");
+    writeWorkspace("notes/later/memo.md", "another launch review\n");
+    const run = filesystemWorker.runFsSafeFilesystemTask;
+    const start = performance.now();
+    let elapsed = 0;
+    using clock = vi.spyOn(performance, "now").mockImplementation(() => start + elapsed);
+    void clock;
+    let stalled: AbortSignal | undefined;
+    let firstBatch: unknown;
+    using worker = vi
+      .spyOn(filesystemWorker, "runFsSafeFilesystemTask")
+      .mockImplementation(async (command, options) => {
+        if (!searchesWorkspaceText(command)) {
+          return run(command, options);
+        }
+        if (!stalled) {
+          stalled = options?.signal;
+          firstBatch = command;
+          return new Promise<never>(() => {});
+        }
+        const reply = await run(command, options);
+        elapsed = 20_000;
+        return reply;
+      });
+    void worker;
+    const result = await files.ok(
+      "list",
+      { path: "", search: "launch review", contents: true },
+      {
+        getRuntimeConfig: () => {
+          elapsed ||= 1_000;
+          return {
+            agents: { entries: { main: {} } },
+            timeouts: { "gateway.session-file-stat-probe": 750 },
+          };
+        },
+      },
+    );
+    expect(firstBatch).toMatchObject({ deadline: performance.timeOrigin + (start + 1_000) + 750 });
+    expect(stalled?.aborted).toBe(true);
+    expect(result.browser).toMatchObject({
+      entries: [{ path: "notes/plan.md", match: { line: 1 } }],
+      truncated: true,
+    });
+  });
 
   it("does not follow symlinked parent directories for file previews", async () => {
     const outsideDir = outsideDirs.make("session-files-parent-");

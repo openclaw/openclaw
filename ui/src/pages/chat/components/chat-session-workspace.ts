@@ -294,6 +294,7 @@ export function prepareSessionWorkspace(
     clearWorkspaceTimer(workspace);
     workspace.pendingReload = true;
   }
+  workspace.searchContents = options?.presentation === "desktop";
   if (
     options?.presented !== false &&
     options?.expanded === true &&
@@ -320,6 +321,7 @@ export function prepareSessionWorkspace(
   const publish = () => sessionWorkspaceForHost(state).publish();
   const searchFiles = (search: string) => {
     if (search !== workspace.browserSearch) {
+      delete workspace.contentSearch;
       workspace.pendingReveal = undefined;
     }
     if (mobile && search !== workspace.browserSearch) {
@@ -359,6 +361,7 @@ export function prepareSessionWorkspace(
     filter: workspace.filter,
     browserPath: workspace.browserPath,
     browserSearch: workspace.browserSearch,
+    searchingContents: workspace.contentSearch?.search === workspace.browserSearch,
     connectionEpoch: state.connectionEpoch,
     transcriptAttachments: options?.transcriptAttachments,
     connected: state.connected,
@@ -369,6 +372,7 @@ export function prepareSessionWorkspace(
       path: string,
       origin: "session" | "workspace",
       disposition?: "pinned" | "preview",
+      line?: number,
     ) => {
       const opts =
         origin === "workspace"
@@ -376,6 +380,7 @@ export function prepareSessionWorkspace(
           : {};
       void openFile(state, workspace, path, {
         ...opts,
+        line,
         intent: options?.openIntent,
         disposition: options?.presentation === "desktop" ? (disposition ?? "preview") : undefined,
       });

@@ -15,6 +15,7 @@ import {
 } from "../../agents/workspace-access.js";
 import { root as fsSafeRoot, FsSafeError, type ReadResult } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { decodeUtf8Strict } from "../../infra/text-content.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 
 type LocalWorkspaceRoot = Awaited<ReturnType<typeof fsSafeRoot>>;
@@ -353,17 +354,6 @@ export async function createWorkspaceUploadBatch(params: {
 
 export function isWorkspaceTextBuffer(buffer: Buffer): boolean {
   return !buffer.includes(0) && isUtf8(buffer);
-}
-
-export function decodeUtf8Strict(buffer: Buffer): string | undefined {
-  if (buffer.includes(0)) {
-    return undefined;
-  }
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer);
-  } catch {
-    return undefined;
-  }
 }
 
 export function workspaceRelativePath(root: string, resolved: string): string {

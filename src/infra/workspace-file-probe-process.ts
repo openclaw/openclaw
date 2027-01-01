@@ -10,8 +10,8 @@ import {
   resolveRuntimeWorkerUrl,
 } from "./runtime-worker-url.js";
 
-type Probe = Extract<FsSafeWorkspaceObservationCommand, { type: "probe-workspace-file" }>;
-type Reply = Extract<FsSafeWorkspaceObservationReply, { type: "probe-workspace-file" }>;
+type Probe = Exclude<FsSafeWorkspaceObservationCommand, { type: "inspect-workspace-directory" }>;
+type Reply = Exclude<FsSafeWorkspaceObservationReply, { type: "inspect-workspace-directory" }>;
 
 const MAX_CLOSING_READERS = 4;
 const closingReaders = new Set<ChildProcess>();

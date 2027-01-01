@@ -47,6 +47,12 @@ export const SessionFileBrowserEntrySchema = closedObject({
   sessionKind: Type.Optional(SessionFileRelevanceSchema),
   size: Type.Optional(Type.Integer({ minimum: 0 })),
   updatedAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
+  match: Type.Optional(
+    closedObject({
+      line: Type.Integer({ minimum: 1 }),
+      text: Type.String(),
+    }),
+  ),
 });
 
 export const SessionFileBrowserResultSchema = closedObject({
@@ -62,6 +68,7 @@ export const SessionsFilesListParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   path: Type.Optional(Type.String()),
   search: Type.Optional(Type.String()),
+  contents: Type.Optional(Type.Boolean()),
 });
 
 export const SessionsFilesListResultSchema = closedObject({

@@ -145,6 +145,7 @@ if (parentPort) {
     try {
       switch (command.type) {
         case "probe-workspace-file":
+        case "search-workspace-text":
         case "inspect-workspace-directory": {
           const { observeWorkspacePath } = await import("./workspace-file-observation.js");
           return await control.runNativeSection(() =>
