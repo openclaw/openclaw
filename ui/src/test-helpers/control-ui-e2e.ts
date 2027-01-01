@@ -800,6 +800,7 @@ function installControlUiMockGateway(
   };
   let configRevision = 0;
   let configFixture = scenario.methodResponses["config.get"];
+  const configScriptOnLoad = isConfigScript(configFixture);
   let rawFileOnLoad = hasRawConfig(configFixture) ? configFixture : null;
   let configState: MockConfigSnapshot | null = null;
   try {
@@ -808,10 +809,8 @@ function installControlUiMockGateway(
     if (isRecord(stored) && typeof stored.revision === "number") {
       configRevision = stored.revision;
       configState = readMockSnapshot(stored.snapshot, true);
-      // A read script restarts at its first reply. Restore the backing file and its
-      // write rules first, so a status reply cannot replace them on reload.
       if (
-        isConfigScript(configFixture) ||
+        configScriptOnLoad ||
         fixtureRejected(configFixture) ||
         projectsConfigFile(configFixture, stored.fixture)
       ) {
@@ -955,8 +954,6 @@ function installControlUiMockGateway(
     if (!sameConfiguredFile) {
       persistMockConfig(null);
     }
-    // Preserve a selected script reply verbatim. A projection or a miss still needs
-    // the backing file's derived configuration and revision fields.
     return isRecord(next) && isRecord(next.config);
   }
 
@@ -1615,7 +1612,8 @@ function installControlUiMockGateway(
       if (isLimitedView(view)) {
         return view;
       }
-      if (scripted && (!rawFileOnLoad || (configured.found && selectedFile))) {
+      const literalFile = configScriptOnLoad && configured.found && selectedFile;
+      if (scripted && (!rawFileOnLoad || literalFile)) {
         return configState ?? configFixture;
       }
       const snapshot = configState ?? readMockSnapshot(configFixture);

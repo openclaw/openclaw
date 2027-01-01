@@ -1132,7 +1132,11 @@ it.for(["config.set", "config.apply"] as const)(
     const config = { logging: { level: "debug" } };
     const raw = JSON.stringify(config);
     for (const entry of [first, second]) {
-      expect(await request(entry.hash, "config.get", {})).toMatchObject(entry);
+      expect(await request(entry.hash, "config.get", {})).toMatchObject({
+        ...entry,
+        configRevisionHash: entry.hash,
+        appliedConfigHash: entry.hash,
+      });
       const saved = await request(`save-${entry.hash}`, method, { baseHash: entry.hash, raw });
       expect(saved).toMatchObject({ ok: true, config });
     }
