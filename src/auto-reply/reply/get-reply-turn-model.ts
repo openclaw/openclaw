@@ -17,6 +17,7 @@ import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveSessionChannelModelOverride } from "../../channels/model-overrides.js";
+import { resolveSessionParentSessionKey } from "../../channels/plugins/session-conversation.js";
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
@@ -112,6 +113,8 @@ export function resolvePreprocessingReplyModels(params: {
     ctx.ModelParentSessionKey ||
     ctx.ParentSessionKey ||
     sessionEntry?.parentSessionKey ||
+    // A thread key can supply a parent whose saved model the reply inherits.
+    resolveSessionParentSessionKey(sessionKey) ||
     /(?:^|\s)\/\w/.test(ctx.CommandBody ?? "")
   ) {
     return undefined;

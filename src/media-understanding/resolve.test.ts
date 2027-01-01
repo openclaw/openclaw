@@ -4,7 +4,12 @@ import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coerci
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
-import { resolveMediaRuntimeTimeoutMs, resolveModelEntries, resolveTimeoutMs } from "./resolve.js";
+import {
+  isDefaultMediaConfig,
+  resolveMediaRuntimeTimeoutMs,
+  resolveModelEntries,
+  resolveTimeoutMs,
+} from "./resolve.js";
 import type { MediaUnderstandingCapability } from "./types.js";
 
 const providerRegistry = new Map<string, { capabilities: MediaUnderstandingCapability[] }>([
@@ -27,6 +32,18 @@ function resolve(
     modelOverride,
   });
 }
+
+describe("isDefaultMediaConfig", () => {
+  it.each([
+    [undefined, true],
+    [{}, true],
+    [{ prompt: undefined }, true],
+    [{ baseUrl: "https://video.example.test" }, false],
+    [{ enabled: true }, false],
+  ])("reads %j as default: %s", (config, expected) => {
+    expect(isDefaultMediaConfig(config)).toBe(expected);
+  });
+});
 
 describe("media timeout resolution", () => {
   it("caps configured media timeout seconds to timer-safe values", () => {

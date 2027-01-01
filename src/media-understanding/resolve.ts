@@ -77,6 +77,11 @@ export function resolveCliModelEntry(
 const DEFAULT_MEDIA_RUNTIME_TIMEOUT_MS = 30_000;
 const MIN_MEDIA_TIMEOUT_MS = 1000;
 
+/** True when nothing is configured for a media capability, so its defaults apply. */
+export function isDefaultMediaConfig(config: MediaUnderstandingConfig | undefined): boolean {
+  return !Object.values(config ?? {}).some((value) => value !== undefined);
+}
+
 export function resolveTimeoutMs(seconds: number | undefined, fallbackSeconds: number): number {
   const value = typeof seconds === "number" && Number.isFinite(seconds) ? seconds : fallbackSeconds;
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {

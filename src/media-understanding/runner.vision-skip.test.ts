@@ -332,6 +332,7 @@ describe("automatic media selection", () => {
     );
     const size = ("size" in options ? (options.size ?? 0) : 0) * 1024 * 1024;
     let result: Awaited<ReturnType<typeof runCapability>> | undefined;
+    let probes = () => -1;
     await withMediaFixture(
       {
         filePrefix: "native-video",
@@ -343,6 +344,9 @@ describe("automatic media selection", () => {
             : Buffer.alloc(size || 2048),
       },
       async ({ ctx, media, cache }) => {
+        const read = vi.spyOn(cache, "getBuffer");
+        probes = () =>
+          read.mock.calls.filter(([request]) => request.maxBytes === 8 * 1024 * 1024).length;
         if ("outside" in options) {
           vi.spyOn(cache, "getBuffer").mockRejectedValueOnce(
             new Error("outside the media folders"),
@@ -392,6 +396,10 @@ describe("automatic media selection", () => {
       },
     );
     expect(describeVideo).toHaveBeenCalledTimes(calls);
+    const routeKeepsDescription = (
+      ["baseUrl", "fallback", "api", "unsettled", "endpoint", "prompt", "enabled"] as const
+    ).some((key) => key in options);
+    expect(probes()).toBe(routeKeepsDescription ? 0 : 1);
     if ("endpoint" in options) {
       expect(describeVideo).toHaveBeenCalledWith(
         expect.objectContaining({

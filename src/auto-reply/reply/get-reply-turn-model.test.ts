@@ -203,3 +203,8 @@ it("includes the inherited text primary after a mapped video model", () => {
     { provider: "openai", model: "gpt-4.1" },
   ]);
 });
+
+it("does not guess when the thread key supplies a parent session", () => {
+  expect(resolve({ sessionKey: "agent:main:main" })).toEqual([gemini]);
+  expect(resolve({ sessionKey: "agent:main:slack:channel:c1:thread:123" })).toBeUndefined();
+});
