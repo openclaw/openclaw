@@ -110,8 +110,29 @@ export async function captureMcpOAuthAuthorization(params: {
       async revalidateStream() {
         assertObservation();
         const observe = owner.prepareStreamRead(authorizationId, retirementSignal);
-        const snapshot = await readStore();
+        let snapshot = await readStore();
         assertSource();
+        if (snapshot.refreshClaim && snapshot.authorizationId === authorizationId) {
+          snapshot = await withOpenClawStateLeaseAsync(
+            {
+              scope: "core:mcp-oauth",
+              key: storeKey,
+              leaseMs: 60_000,
+              waitMs: 30_000,
+              signal: retirementSignal,
+            },
+            context,
+            async (lease) => {
+              const settled = await readStore();
+              await lease.assertOwned();
+              return settled;
+            },
+          );
+          assertSource();
+          if (snapshot.refreshClaim) {
+            throw new McpConnectionAuthorityError("unavailable");
+          }
+        }
         await observe(projectMcpOAuthAuthorization(snapshot));
         assertObservation();
       },

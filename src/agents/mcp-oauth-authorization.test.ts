@@ -415,107 +415,136 @@ it.each(["refresh", "rollback", "uncertain", "replacement", "dispose", "lifecycl
   },
 );
 
-it("keeps a stream usable across every write in one SDK refresh without rereading", async () => {
-  await withOpenClawTestState({ label: "mcp-oauth-stream-sdk-refresh" }, async () => {
-    using resources = new DisposableStack();
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
-    const { request, started } = await bindStreamingAdapter(resources);
-    seedMcpOAuthStoreForTest(identity.storeKey, {
-      authorizationId: "fixture-stream-grant",
-      tokens,
-      tokenExpiresAt: Date.now() + 60_000,
-      tokensAuthorizationServerUrl: tokens.issuer,
-      clientInformation: { client_id: "fixture-client", issuer: tokens.issuer },
-      discoveryState: {
-        authorizationServerUrl: tokens.issuer,
-        authorizationServerMetadata: {
-          issuer: tokens.issuer,
-          authorization_endpoint: tokens.issuer + "/authorize",
-          token_endpoint: tokens.issuer + "/token",
-          response_types_supported: ["code"],
-          token_endpoint_auth_methods_supported: ["none"],
+it.each(["success", "lost response"])(
+  "checks stream delivery across SDK refresh: %s",
+  async (outcome) => {
+    await withOpenClawTestState({ label: "mcp-oauth-stream-sdk-refresh" }, async () => {
+      using resources = new DisposableStack();
+      const entered = createDeferredCore();
+      const release = createDeferredCore();
+      const { request, started } = await bindStreamingAdapter(resources);
+      seedMcpOAuthStoreForTest(identity.storeKey, {
+        authorizationId: "fixture-stream-grant",
+        tokens,
+        tokenExpiresAt: Date.now() + 60_000,
+        tokensAuthorizationServerUrl: tokens.issuer,
+        clientInformation: { client_id: "fixture-client", issuer: tokens.issuer },
+        discoveryState: {
+          authorizationServerUrl: tokens.issuer,
+          authorizationServerMetadata: {
+            issuer: tokens.issuer,
+            authorization_endpoint: tokens.issuer + "/authorize",
+            token_endpoint: tokens.issuer + "/token",
+            response_types_supported: ["code"],
+            token_endpoint_auth_methods_supported: ["none"],
+          },
+          resourceMetadata: {
+            resource: identity.serverUrl,
+            authorization_servers: [tokens.issuer],
+          },
         },
-        resourceMetadata: {
-          resource: identity.serverUrl,
-          authorization_servers: [tokens.issuer],
-        },
-      },
-    });
-    const response = await request();
-    const reader = response.body!.getReader();
-    const controller = await started;
-    const writes: string[] = [];
-    const write = oauthStore.mutateMcpOAuthStore;
-    using mutations = vi
-      .spyOn(oauthStore, "mutateMcpOAuthStore")
-      .mockImplementation(async (...args) => {
-        const result = await write(...args);
-        writes.push(args[1].kind);
-        expect(result.store.authorizationId).toBe("fixture-stream-grant");
-        return result;
       });
-    const tokenRequest = vi.fn<typeof fetch>(async (url, init) => {
-      expect(resolveRequestUrl(url)).toBe(tokens.issuer + "/token");
-      expect(init?.method).toBe("POST");
-      const form = new URLSearchParams(await new Response(init?.body).text());
-      expect(form.get("grant_type")).toBe("refresh_token");
-      expect(form.get("refresh_token")).toBe("fixture-refresh");
-      entered.resolve();
-      await release.promise;
-      return Response.json({
-        access_token: "fixture-rotated",
-        refresh_token: "fixture-rotated-refresh",
-        token_type: "Bearer",
-        expires_in: 3600,
-      });
-    });
-    let refresh: Promise<string> | undefined;
-    const read = oauthStore.readMcpOAuthStoreReadOnly;
-    let reads = 0;
-    using observation = vi
-      .spyOn(oauthStore, "readMcpOAuthStoreReadOnly")
-      .mockImplementation(async (...args) => {
-        const snapshot = await read(...args);
-        if (++reads === 1) {
-          refresh = resolveMcpOAuthAccessToken({
-            identity,
-            expectedAuthorizationId: "fixture-stream-grant",
-            authorizationChallenge: true,
-            rejectedAccessToken: tokens.access_token,
-            fetchFn: tokenRequest,
-          });
-          await awaitGateBeforeSettlement(entered.promise, refresh, "refresh settled before HTTP");
-          expect(writes).toEqual(["bindTokensIssuer", "beginRefresh"]);
-        } else if (reads === 2) {
-          release.resolve();
-          await refresh;
+      const response = await request();
+      const reader = response.body!.getReader();
+      const controller = await started;
+      const writes: string[] = [];
+      const write = oauthStore.mutateMcpOAuthStore;
+      using mutations = vi
+        .spyOn(oauthStore, "mutateMcpOAuthStore")
+        .mockImplementation(async (...args) => {
+          const result = await write(...args);
+          writes.push(args[1].kind);
+          expect(result.store.authorizationId).toBe("fixture-stream-grant");
+          return result;
+        });
+      const tokenRequest = vi.fn<typeof fetch>(async (url, init) => {
+        expect(resolveRequestUrl(url)).toBe(tokens.issuer + "/token");
+        expect(init?.method).toBe("POST");
+        const form = new URLSearchParams(await new Response(init?.body).text());
+        expect(form.get("grant_type")).toBe("refresh_token");
+        expect(form.get("refresh_token")).toBe("fixture-refresh");
+        entered.resolve();
+        await release.promise;
+        if (outcome === "lost response") {
+          throw new TypeError("synthetic lost token response");
         }
-        return snapshot;
+        return Response.json({
+          access_token: "fixture-rotated",
+          refresh_token: "fixture-rotated-refresh",
+          token_type: "Bearer",
+          expires_in: 3600,
+        });
       });
-    try {
-      controller.enqueue(new TextEncoder().encode("data: first\n\n"));
-      await expect(reader.read()).resolves.toMatchObject({
-        value: new TextEncoder().encode("data: first\n\n"),
-      });
-      expect(observation).toHaveBeenCalledTimes(1);
-      release.resolve();
-      await expect(refresh).resolves.toBe("fixture-rotated");
-      expect(writes).toEqual(["bindTokensIssuer", "beginRefresh", "tokens"]);
-      expect(mutations).toHaveBeenCalledTimes(3);
-      expect(tokenRequest).toHaveBeenCalledTimes(1);
-      controller.enqueue(new TextEncoder().encode("data: second\n\n"));
-      await expect(reader.read()).resolves.toMatchObject({
-        value: new TextEncoder().encode("data: second\n\n"),
-      });
-      controller.close();
-      await expect(reader.read()).resolves.toMatchObject({ done: true });
-    } finally {
-      release.resolve();
-      await refresh;
-    }
-  });
-});
+      let refresh: Promise<string> | undefined;
+      const sawClaim = createDeferredCore();
+      const read = oauthStore.readMcpOAuthStoreReadOnly;
+      let reads = 0;
+      using observation = vi
+        .spyOn(oauthStore, "readMcpOAuthStoreReadOnly")
+        .mockImplementation(async (...args) => {
+          const snapshot = await read(...args);
+          if (++reads === 1) {
+            refresh = resolveMcpOAuthAccessToken({
+              identity,
+              expectedAuthorizationId: "fixture-stream-grant",
+              authorizationChallenge: true,
+              rejectedAccessToken: tokens.access_token,
+              fetchFn: tokenRequest,
+            });
+            await awaitGateBeforeSettlement(
+              entered.promise,
+              refresh,
+              "refresh settled before HTTP",
+            );
+            expect(writes).toEqual(["bindTokensIssuer", "beginRefresh"]);
+          } else if (snapshot.refreshClaim) {
+            sawClaim.resolve();
+          }
+          return snapshot;
+        });
+      try {
+        controller.enqueue(new TextEncoder().encode("data: first\n\n"));
+        await expect(reader.read()).resolves.toMatchObject({
+          value: new TextEncoder().encode("data: first\n\n"),
+        });
+        expect(observation).toHaveBeenCalledTimes(1);
+        if (outcome === "lost response") {
+          release.resolve();
+          await expect(refresh).rejects.toThrow(/uncertain/);
+          refresh = undefined;
+          controller.enqueue(new TextEncoder().encode("data: must-not-arrive\n\n"));
+          await expect(reader.read()).rejects.toThrow();
+          expect(tokenRequest).toHaveBeenCalledTimes(1);
+          return;
+        }
+        controller.enqueue(new TextEncoder().encode("data: during\n\n"));
+        const during = reader.read();
+        await awaitGateBeforeSettlement(
+          sawClaim.promise,
+          during,
+          "chunk did not observe active refresh",
+        );
+        release.resolve();
+        await expect(refresh).resolves.toBe("fixture-rotated");
+        await expect(during).resolves.toMatchObject({
+          value: new TextEncoder().encode("data: during\n\n"),
+        });
+        expect(writes).toEqual(["bindTokensIssuer", "beginRefresh", "tokens"]);
+        expect(mutations).toHaveBeenCalledTimes(3);
+        expect(tokenRequest).toHaveBeenCalledTimes(1);
+        controller.enqueue(new TextEncoder().encode("data: second\n\n"));
+        await expect(reader.read()).resolves.toMatchObject({
+          value: new TextEncoder().encode("data: second\n\n"),
+        });
+        controller.close();
+        await expect(reader.read()).resolves.toMatchObject({ done: true });
+      } finally {
+        release.resolve();
+        await refresh;
+      }
+    });
+  },
+);
 
 it("uses settled owner facts without retrying canonical observations after overlapping rollbacks", async () => {
   await withOpenClawTestState({ label: "mcp-oauth-stream-recheck" }, async () => {
