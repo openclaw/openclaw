@@ -11,11 +11,10 @@ import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.chat.SIDEBAR_SESSION_PAGE_SIZE
 import ai.openclaw.app.chat.SessionSnooze
 import ai.openclaw.app.chat.normalizeSidebarSectionOrder
-import ai.openclaw.app.defaultSidebarPageOrder
-import ai.openclaw.app.defaultSidebarVisiblePages
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.operatorScopesAllowWrite
 import ai.openclaw.app.ui.design.ClawPlainIconButton
+import ai.openclaw.app.ui.design.ClawRowIcon
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.OpenClawMascot
 import ai.openclaw.app.ui.design.ProviderBrandIcon
@@ -131,9 +130,8 @@ internal fun OpenClawSidebar(
   val operatorScopes by viewModel.operatorScopes.collectAsState()
   val canMutateSessions = operatorScopesAllowWrite(operatorScopes)
   val liveSessionsByKey = remember(sessions) { sessions.associateBy(ChatSessionEntry::key) }
-  val pageOrder by viewModel.sidebarPageOrder.collectAsState()
-  val visiblePageIds by viewModel.sidebarVisiblePages.collectAsState()
-  var pagesMenuMode by rememberSaveable { mutableStateOf(SidebarPagesMenuMode.Closed) }
+  val pinnedPageIds by viewModel.sidebarPages.collectAsState()
+  var pagesOpen by rememberSaveable { mutableStateOf(false) }
   val visibleLimits = remember(gatewayStableId, selectedAgentId) { mutableStateMapOf<String, Int>() }
   var collapsedGroups by rememberSaveable(gatewayStableId, selectedAgentId) { mutableStateOf(emptyList<String>()) }
   var expandedParentKeys by rememberSaveable(gatewayStableId, selectedAgentId) { mutableStateOf(emptyList<String>()) }
@@ -176,31 +174,8 @@ internal fun OpenClawSidebar(
       if (catalogAvailable) catalogSections.map { it.catalog.id } else emptyList(),
     ).sortedBy { it.startsWith("catalog:") }
   val desktopObserveAvailable by viewModel.desktopObserveAvailable.collectAsState()
-  val orderedPages = orderedSidebarDestinations(pageOrder).filter { it.settingsRoute?.isAvailable(desktopObserveAvailable) != false }
-  val visiblePageIdSet = visiblePageIds.toSet()
-  val visiblePages = orderedPages.filter { it.stableId in visiblePageIdSet }
-
-  fun movePage(
-    destination: SidebarDestination,
-    direction: Int,
-    visibleOnly: Boolean,
-  ): Boolean {
-    // Drag and accessibility both recheck authoritative preferences, including back-to-back actions.
-    val current = viewModel.sidebarPageOrder.value
-    val next =
-      moveSidebarDestination(
-        pageIds = current,
-        destinationId = destination.stableId,
-        direction = direction,
-        visiblePageIds =
-          orderedPages.map(SidebarDestination::stableId).toSet().let { available ->
-            if (visibleOnly) available.intersect(viewModel.sidebarVisiblePages.value.toSet()) else available
-          },
-      )
-    if (next == current) return false
-    viewModel.setSidebarPageOrder(next)
-    return true
-  }
+  val pages = sidebarPages(desktopObserveAvailable)
+  val homeSession = sessions.firstOrNull { isHomeSession(it.key, it) }
   val setSessionPinned: (String, String?, Boolean) -> Unit = { key, ownerAgentId, pinned ->
     scope.launch {
       viewModel.patchChatSession(ChatSessionPatch(key = key, ownerAgentId = ownerAgentId, pinned = pinned))
@@ -372,36 +347,23 @@ internal fun OpenClawSidebar(
             .verticalScroll(scrollState)
             .padding(bottom = 12.dp),
       ) {
-        visiblePages.forEachIndexed { index, destination ->
+        val homeRequest = homeSession?.let(requests::of)
+        SidebarNavigationRow(
+          destination = SidebarDestination.Home,
+          selected = activeDestination == SidebarDestination.Home,
+          onClick = { onSelectDestination(SidebarDestination.Home) },
+          signal = homeSession?.signal(homeRequest != null || homeSession.declaresAttention(sessionNowMs)),
+          request = homeRequest,
+        )
+        pinnedPageIds.mapNotNull { id -> pages.firstOrNull { it.stableId == id } }.forEach { destination ->
           key(destination.stableId) {
-            SidebarNavigationRow(
-              destination = destination,
-              selected = destination == activeDestination,
-              onClick = { onSelectDestination(destination) },
-              canMoveUp = index > 0,
-              canMoveDown = index < visiblePages.lastIndex,
-              onMove = { direction -> movePage(destination, direction, visibleOnly = true) },
-              onDragActiveChange = onDragActiveChange,
-            )
+            SidebarNavigationRow(destination, selected = destination == activeDestination, onClick = { onSelectDestination(destination) })
           }
         }
-        SidebarMorePages(
-          menuMode = pagesMenuMode,
-          destinations = orderedPages,
-          visiblePageIds = visiblePageIdSet,
-          activeDestination = activeDestination,
-          onMenuModeChange = { pagesMenuMode = it },
-          onSelectDestination = onSelectDestination,
-          onVisibilityChange = { destination, visible ->
-            viewModel.setSidebarVisiblePages(updateSidebarDestinationVisibility(visiblePageIds, destination, visible))
-          },
-          onMove = { destination, direction -> movePage(destination, direction, visibleOnly = false) },
-          onReset = {
-            viewModel.setSidebarPageOrder(defaultSidebarPageOrder)
-            viewModel.setSidebarVisiblePages(defaultSidebarVisiblePages)
-          },
-          onDragActiveChange = onDragActiveChange,
-        )
+        SidebarRow(selected = null, onClick = { pagesOpen = true }) {
+          ClawRowIcon(ImageVector.vectorResource(R.drawable.ic_symbol_grid_view))
+          SidebarRowTitle(nativeString("More"), selected = false)
+        }
 
         if (pinnedSessions.isNotEmpty()) {
           SidebarSectionLabel(nativeString("Pinned"))
@@ -520,5 +482,17 @@ internal fun OpenClawSidebar(
       Spacer(Modifier.weight(1f))
       NewChatButton(creating = sessionCreating, onClick = onNewSession, modifier = Modifier.testTag("sidebar-new-chat"))
     }
+  }
+  if (pagesOpen) {
+    SidebarPagesSheet(
+      destinations = pages,
+      pinnedIds = pinnedPageIds,
+      onSelect = { destination ->
+        pagesOpen = false
+        onSelectDestination(destination)
+      },
+      onPinnedChange = viewModel::setSidebarPages,
+      onDismiss = { pagesOpen = false },
+    )
   }
 }

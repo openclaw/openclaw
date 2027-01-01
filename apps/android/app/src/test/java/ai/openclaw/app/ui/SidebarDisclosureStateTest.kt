@@ -67,7 +67,7 @@ class SidebarDisclosureStateTest {
     Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
     val storage = app.getSharedPreferences("sidebar-disclosure-${UUID.randomUUID()}", Context.MODE_PRIVATE)
     val prefs = SecurePrefs(app, securePrefsOverride = storage)
-    prefs.setSidebarVisiblePages(listOf("home"))
+    prefs.setSidebarPages(emptyList())
     runtime = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture)
     bindNodeRuntimeTestFixture(app, runtime)
     model = MainViewModel(app, prefs, SavedStateHandle())

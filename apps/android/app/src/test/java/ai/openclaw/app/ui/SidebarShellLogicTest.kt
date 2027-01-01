@@ -10,45 +10,6 @@ import org.junit.Test
 
 class SidebarShellLogicTest {
   @Test
-  fun storedSidebarOrderAppendsMissingDestinationsInCanonicalOrder() {
-    val destinations = orderedSidebarDestinations(listOf("threads", "home", "threads", "unknown"))
-    assertEquals(
-      listOf(
-        SidebarDestination.Threads,
-        SidebarDestination.Home,
-        SidebarDestination.Skills,
-        SidebarDestination.Work,
-        SidebarDestination.Agents,
-      ),
-      destinations.take(5),
-    )
-    assertTrue(SidebarDestination.Usage in destinations.drop(5))
-    assertEquals(destinations.size, destinations.distinct().size)
-  }
-
-  @Test
-  fun reorderMovesOnePositionAndKeepsCanonicalDestinations() {
-    val initial = orderedSidebarDestinations(listOf("agents", "work", "home", "skills", "threads")).map(SidebarDestination::stableId)
-
-    assertEquals(
-      listOf("work", "agents") + initial.drop(2),
-      moveSidebarDestination(initial, destinationId = "work", direction = -1),
-    )
-    assertEquals(
-      listOf("agents", "home", "work") + initial.drop(3),
-      moveSidebarDestination(initial, destinationId = "work", direction = 1),
-    )
-    assertEquals(
-      initial,
-      moveSidebarDestination(initial, destinationId = "agents", direction = -1),
-    )
-    assertEquals(
-      initial,
-      moveSidebarDestination(initial, destinationId = "missing", direction = 1),
-    )
-  }
-
-  @Test
   fun sessionDragMutatesOnlyTowardARealSidebarDestination() {
     assertEquals(true, sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Catalog, direction = -1))
     assertNull(sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Catalog, direction = 1))
@@ -58,26 +19,6 @@ class SidebarShellLogicTest {
     assertNull(sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Pinned, direction = -1))
     assertEquals(true, sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Recent, direction = -1))
     assertNull(sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Recent, direction = 1))
-  }
-
-  @Test
-  fun pinnedItemVisibilityKeepsCanonicalOrderAndAtLeastOnePage() {
-    assertEquals(
-      listOf("work", "home", "threads"),
-      updateSidebarDestinationVisibility(
-        visibleIds = listOf("threads", "home"),
-        destination = SidebarDestination.Work,
-        visible = true,
-      ),
-    )
-    assertEquals(
-      listOf("home"),
-      updateSidebarDestinationVisibility(
-        visibleIds = listOf("home"),
-        destination = SidebarDestination.Home,
-        visible = false,
-      ),
-    )
   }
 
   @Test
@@ -388,7 +329,7 @@ class SidebarShellLogicTest {
   }
 
   @Test
-  fun homeChildrenStayTopLevelConversations() {
+  fun homeStaysOutOfTheListAndItsChildrenStayTopLevel() {
     val home = session("agent:main:main", 10)
     val conversation = session("agent:main:dashboard:work", 20).copy(parentSessionKey = home.key)
     val legacyHome = session("main", 5)
@@ -400,7 +341,7 @@ class SidebarShellLogicTest {
 
     assertTrue(presentation.parentByKey.isEmpty())
     assertEquals(
-      listOf(customChild.key, conversation.key, legacyChild.key, home.key, legacyHome.key, customHome.key),
+      listOf(customChild.key, conversation.key, legacyChild.key),
       presentation.recent.map { it.key },
     )
   }

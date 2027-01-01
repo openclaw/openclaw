@@ -45,10 +45,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -158,38 +156,13 @@ internal fun SidebarNavigationRow(
   destination: SidebarDestination,
   selected: Boolean,
   onClick: () -> Unit,
-  canMoveUp: Boolean,
-  canMoveDown: Boolean,
-  onMove: (Int) -> Boolean,
-  onDragActiveChange: (Boolean) -> Unit,
-  pinned: Boolean? = null,
+  signal: SessionSignal? = null,
+  request: SidebarAttention? = null,
 ) {
-  val currentOnMove by rememberUpdatedState(onMove)
-  val pinState = pinned?.let { nativeString(if (it) "Pinned" else "Not pinned") }
-  val moveUp = nativeString("Move up")
-  val moveDown = nativeString("Move down")
-  SidebarRow(
-    selected = selected,
-    onClick = onClick,
-    state = pinState,
-    dragKey = destination,
-    onDragCommit = { onMove(it) },
-    onDragActiveChange = onDragActiveChange,
-    commitOnRelease = false,
-    semantics =
-      Modifier.semantics {
-        customActions =
-          buildList {
-            if (canMoveUp) add(CustomAccessibilityAction(moveUp) { currentOnMove(-1) })
-            if (canMoveDown) add(CustomAccessibilityAction(moveDown) { currentOnMove(1) })
-          }
-      },
-  ) {
+  SidebarRow(selected = selected, onClick = onClick, state = request?.status ?: signal?.let(::sessionSignalLabel)) {
     ClawRowIcon(destination.icon())
     SidebarRowTitle(destination.localizedLabel(), selected)
-    if (pinned == true) {
-      Icon(ImageVector.vectorResource(R.drawable.ic_symbol_check), contentDescription = null, modifier = Modifier.size(18.dp), tint = ClawTheme.colors.textMuted)
-    }
+    signal?.let { SessionSignalMark(it, request) }
   }
 }
 
@@ -292,9 +265,7 @@ internal fun SidebarRow(
   dragKey: Any? = null,
   onDragCommit: ((Int) -> Unit)? = null,
   onDragActiveChange: (Boolean) -> Unit = {},
-  commitOnRelease: Boolean = true,
   depth: Int = 0,
-  semantics: Modifier = Modifier,
   content: @Composable RowScope.() -> Unit,
 ) {
   SidebarRowDrag(
@@ -302,7 +273,6 @@ internal fun SidebarRow(
     enabled = enabled,
     onDragCommit = onDragCommit,
     onDragActiveChange = onDragActiveChange,
-    commitOnRelease = commitOnRelease,
   ) { dragging, dragModifier ->
     val fill =
       when {
@@ -326,7 +296,6 @@ internal fun SidebarRow(
           .sessionColorStripe(stripeColor)
           .then(action)
           .then(if (state == null) Modifier else Modifier.semantics { stateDescription = state })
-          .then(semantics)
           .then(dragModifier)
           .padding(start = 16.dp + sidebarChildIndent * depth, end = 16.dp),
       verticalAlignment = Alignment.CenterVertically,
@@ -342,7 +311,6 @@ private fun SidebarRowDrag(
   enabled: Boolean = true,
   onDragCommit: ((Int) -> Unit)?,
   onDragActiveChange: (Boolean) -> Unit,
-  commitOnRelease: Boolean = true,
   content: @Composable (visualDragging: Boolean, dragModifier: Modifier) -> Unit,
 ) {
   val dragThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
@@ -360,7 +328,7 @@ private fun SidebarRowDrag(
   }
   val finishDrag = {
     val commit = currentOnDragCommit
-    if (commitOnRelease && commit != null && abs(dragOffset) >= dragThresholdPx) {
+    if (commit != null && abs(dragOffset) >= dragThresholdPx) {
       commit(if (dragOffset < 0f) -1 else 1)
     }
     cancelDrag()
@@ -383,11 +351,6 @@ private fun SidebarRowDrag(
         ) { change, dragAmount ->
           change.consume()
           dragOffset += dragAmount.y
-          if (!commitOnRelease && abs(dragOffset) >= dragThresholdPx) {
-            val direction = if (dragOffset < 0f) -1 else 1
-            currentOnDragCommit?.invoke(direction)
-            dragOffset -= direction * dragThresholdPx
-          }
         }
       }
     }

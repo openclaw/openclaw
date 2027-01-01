@@ -155,7 +155,7 @@ openclaw gateway call node.list --params "{}"
 
 ## Chat
 
-**Home** opens the selected agent's main chat. **Overview → Chat** resumes your current chat. The sidebar defaults to **Home → Threads → Skills → Overview**; use the pencil beside **Pages** to open or pin Agents, Automations, Usage, Skills, Skill Workshop, Terminal, or Desktop.
+**Home** opens the selected agent's main chat. **Overview → Chat** resumes your current chat. The sidebar shows **Home**, then **Sessions**, **Automations**, and **Usage**. Tap **More** to open any other page, or **Edit pages** to pin, unpin, and reorder them.
 
 - **Send**: `chat.send`. While the agent is working you can send more text; the Gateway applies the [queue mode](/concepts/queue). An active run with no draft shows Stop.
 - **Offline queue**: sends go through a per-Gateway outbox in order. It holds 50 messages and 48 MB of attachments; unsent rows expire after 48 hours. If delivery is unclear, the app resends a message missing from the chat. Slash commands and older Gateways show **Retry** and **Delete** instead. **Delete** can't undo an accepted message.
@@ -221,7 +221,7 @@ When the app connects or moves to the background, the Gateway records `lastSeenA
 
 ## Workspace files (read-only)
 
-Open **Overview** from the sidebar's **Pages** menu to find the **Files** card. It browses the active agent's workspace, with text and image previews and export through the share sheet. The Gateway limits preview size.
+In the sidebar, tap **More → Files**. It browses the active agent's workspace, with text and image previews and export through the share sheet. The Gateway limits preview size.
 
 ## Settings
 

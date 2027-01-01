@@ -28,7 +28,7 @@ internal fun resolveSessionBrowserEntries(
   val filtered =
     when (filter) {
       SessionFilter.Recent -> {
-        entries.filter { isSessionVisibleInNavigation(it, currentSessionKey, nowMs) }
+        entries.filter { isSessionVisibleInNavigation(it, currentSessionKey, nowMs) && !isHomeSession(it.key, it) }
       }
 
       SessionFilter.Unread -> {
