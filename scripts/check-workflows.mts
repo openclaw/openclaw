@@ -13,7 +13,8 @@ import {
   probeCachedZizmor,
   resolveCachedHook,
   runCachedHook,
-  cargoLintTool,
+  runCargoTool,
+  probeVersion,
   goActionlint,
   hasPrekPackage,
   hostArgumentLimit,
@@ -32,19 +33,17 @@ import { createPnpmRunnerSpawnSpec } from "./pnpm-runner.mts";
 const ACTIONLINT_REVISION = "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7";
 const WORKFLOW_DIR = ".github/workflows";
 
-function hasPinnedActionlint(command = "actionlint", verifiedCheckout?: string): boolean {
-  const result = spawnSync(command, ["--version"], { encoding: "utf8" });
-  if (result.error || result.status !== 0) {
+function hasPinnedActionlint(command = "actionlint", verifiedCheckout?: string) {
+  return probeVersion(command, (output) => {
+    const version = output.split(/\r?\n/u, 1)[0]?.trim() ?? "";
+    if (pinnedActionlintBuild(version, ACTIONLINT_REVISION, verifiedCheckout)) {
+      return true;
+    }
+    console.warn(
+      `[check-workflows] installed actionlint does not match ${ACTIONLINT_REVISION}; using pinned fallback.`,
+    );
     return false;
-  }
-  const version = result.stdout.split(/\r?\n/u, 1)[0]?.trim() ?? "";
-  if (pinnedActionlintBuild(version, ACTIONLINT_REVISION, verifiedCheckout)) {
-    return true;
-  }
-  console.warn(
-    `[check-workflows] installed actionlint does not match ${ACTIONLINT_REVISION}; using pinned fallback.`,
-  );
-  return false;
+  });
 }
 
 function run(command: string, args: readonly string[]): void {
@@ -103,8 +102,15 @@ const ZIZMOR_REPO = "https://github.com/zizmorcore/zizmor-pre-commit";
 const ZIZMOR_REVISION = "c92afdf2c6ca336aaa8f39e2bd8d48f62dbd8e1f";
 const ZIZMOR_NO_INPUTS = 3;
 const configPath = ".pre-commit-config.yaml";
+const skipped = new Set(
+  process.env.SKIP?.split(",")
+    .map((value) => value.trim())
+    .filter(Boolean),
+);
 const hookSettings = z.looseObject({
   id: z.string(),
+  alias: z.string().optional(),
+  stages: z.array(z.string()).optional(),
   args: z.array(z.string()).optional(),
   language: z.string().optional(),
   language_version: z.string().optional(),
@@ -112,6 +118,7 @@ const hookSettings = z.looseObject({
 });
 
 const workflowConfig = z.looseObject({
+  default_stages: z.array(z.string()).optional(),
   default_language_version: z.record(z.string(), z.string()).optional(),
   repos: z.array(
     z.looseObject({
@@ -171,17 +178,28 @@ function workflowPlan(
     kind: "configured" as const,
     tool,
     configText,
-    caches: hooks.map((hook) => ({
-      ...pin,
-      args: hook.args,
-      dependencies: hook.additional_dependencies,
-      languageVersion:
-        hook.language_version && hook.language_version !== "default"
-          ? hook.language_version
-          : settings.default_language_version?.[
-              hook.language ?? (tool === "zizmor" ? "python" : "golang")
-            ],
-    })),
+    caches: hooks.map((hook) => {
+      // The two pinned manifests leave stages empty, so a hook inherits the root defaults.
+      const stages = hook.stages?.length ? hook.stages : settings.default_stages;
+      const selected = !stages || stages.includes("pre-commit") || stages.includes("commit");
+      const language = hook.language ?? (tool === "zizmor" ? "python" : "golang");
+      return {
+        ...pin,
+        selected,
+        checkoutOnly:
+          !selected ||
+          skipped.has(tool) ||
+          skipped.has(hook.alias ?? "") ||
+          language === "system" ||
+          language === "script",
+        args: hook.args,
+        dependencies: hook.additional_dependencies,
+        languageVersion:
+          hook.language_version && hook.language_version !== "default"
+            ? hook.language_version
+            : settings.default_language_version?.[language],
+      };
+    }),
   };
 }
 
@@ -195,7 +213,8 @@ type WorkflowPlan = ReturnType<typeof workflowPlan>;
 
 async function runPlan(plan: WorkflowPlan, files: string[], regular: string[]) {
   const { tool } = plan;
-  if (process.env.SKIP?.split(",").some((value) => value.trim() === tool)) {
+  // An explicit skip cannot hide a configured hook missing from the requested stage.
+  if (skipped.has(tool) && (plan.kind === "stock" || plan.caches.some((hook) => hook.selected))) {
     return;
   }
   if (plan.kind === "configured") {
@@ -304,9 +323,10 @@ function runActionlint(plan: Extract<WorkflowPlan, { kind: "stock" }>, filenames
   const { cache } = plan;
   const lint = (command: string, env?: NodeJS.ProcessEnv) =>
     runHookBatches("actionlint", command, [], [filenames], env);
-  const direct = hasPinnedActionlint()
-    ? lint("actionlint")
-    : goActionlint(ACTIONLINT_REVISION, hasPinnedActionlint, lint);
+  const direct =
+    hasPinnedActionlint() === true
+      ? lint("actionlint")
+      : goActionlint(ACTIONLINT_REVISION, hasPinnedActionlint, lint);
   if (direct !== undefined) {
     if (direct) {
       throw new WorkflowFailure(direct);
@@ -339,7 +359,7 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
   }
   env.PREK_HOME = home;
   const warmed = customized && configuredPreCommitHome(plan.caches);
-  let local = installedPrek(env);
+  const local = installedPrek(env);
 
   const selected = files.length ? files : [WORKFLOW_DIR + "/.no-workflows.yml"];
   if (
@@ -364,10 +384,28 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
     }
     return;
   }
-  const args = [...runnerArgs, "--files0-from", "-"];
+  // With no explicit stage, prek can run a manual hook or succeed without running any hook.
+  const args = [
+    ...runnerArgs,
+    ...(customized ? ["--stage", "pre-commit"] : []),
+    "--files0-from",
+    "-",
+  ];
   if (!local && !hasPrekPackage()) {
-    local = { command: cargoLintTool("prek", PREK_VERSION), args: [] };
+    return runCargoTool("prek", PREK_VERSION, (command) =>
+      runPrek({ command, args: [] }, args, env, selected, tool),
+    );
   }
+  runPrek(local, args, env, selected, tool);
+}
+
+function runPrek(
+  local: ReturnType<typeof installedPrek>,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  selected: string[],
+  tool: HookCache["tool"],
+) {
   const spec = local
     ? { command: local.command, args: [...local.args, ...args], options: { env } }
     : createPnpmRunnerSpawnSpec({
@@ -437,9 +475,10 @@ async function runZizmor(cache: HookCache, filenames: string[]) {
     return;
   }
   const platform = zizmorWheel();
-  const executable = platform
-    ? await stageZizmor(platform, downloadTimeoutMs)
-    : cargoLintTool("zizmor", ZIZMOR_VERSION);
+  if (!platform) {
+    return runCargoTool("zizmor", ZIZMOR_VERSION, lint);
+  }
+  const executable = await stageZizmor(platform, downloadTimeoutMs);
   if (typeof executable === "string") {
     lint(executable);
   } else if (!executable(lint)) {
@@ -450,7 +489,7 @@ async function runZizmor(cache: HookCache, filenames: string[]) {
 }
 
 try {
-  const config = workflowConfig.parse(parse(readFileSync(configPath, "utf8")));
+  const config = workflowConfig.parse(parse(readFileSync(configPath, "utf8"), { merge: true }));
   const workflows = readdirSync(WORKFLOW_DIR, { withFileTypes: true })
     .filter((entry) => /\.ya?ml$/u.test(entry.name))
     .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));

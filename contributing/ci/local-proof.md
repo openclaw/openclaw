@@ -379,7 +379,11 @@ For customized hooks the checker prefers an installed pre-commit with a
 protected, completed environment in `PRE_COMMIT_HOME`. This lets a primed
 `entry: zizmor --offline` run without downloading another copy. Both the
 base checkout that supplies the [manifest](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L155-L178)
-and each dependency-specific environment must match the configured revision.
+and each dependency checkout must match the configured revision. The checker
+resolves YAML merges before passing the configuration to the runner and asks
+for the `pre-commit` stage explicitly. A hook restricted to `pre-push` cannot
+satisfy this check. Skipped aliases, other stages and `system` or `script`
+hooks require the checkouts, but no installed environment.
 For hooks with extra dependencies, the recorded list must also match in order.
 This distinguishes [cache keys that join packages with commas](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/store.py#L115-L129).
 If the store does not qualify, the checker uses a private store for this
@@ -408,7 +412,9 @@ also needs its Go hook on a platform without a prek npm package, the same
 route builds prek. Install Rust with Cargo and the host's native build tools
 before the first run on these targets. Both builds use the exact published
 crate version and its lockfile. The command reuses the resulting executables
-from the cache after checking their versions.
+from the cache after checking their versions. Go and Cargo run a fresh build
+from its private directory before removing it. If the cache refuses to launch
+a copy, the verified build is still usable. A failing scan is final.
 
 For an offline checkout, supply a matching actionlint executable, a previous
 build or a primed Go hook. For zizmor, supply a matching executable, a completed

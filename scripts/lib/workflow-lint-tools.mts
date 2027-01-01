@@ -382,7 +382,7 @@ function cachePathAllowed(file: string, root: string, use: CacheUse = "execute")
   }
 }
 
-class CacheOwnershipError extends Error {}
+class CacheUnavailableError extends Error {}
 
 function ownCacheDirectory(dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -391,16 +391,16 @@ function ownCacheDirectory(dir: string) {
     !cachePathAllowed(resolved, realpathSync(cacheHome())) ||
     (process.getuid && statSync(resolved).uid !== process.getuid())
   ) {
-    throw new CacheOwnershipError(
+    throw new CacheUnavailableError(
       "The workflow lint executable cache must be owned by the current user and private",
     );
   }
   return resolved;
 }
 
-function probeVersion(
+export function probeVersion(
   command: string,
-  output: string | string[],
+  output: string | string[] | ((output: string) => boolean),
   env = process.env,
   args: string[] = [],
 ) {
@@ -414,8 +414,11 @@ function probeVersion(
   ) {
     return "denied" as const;
   }
-  if (probe.status !== 0) {
+  if (probe.error || probe.status !== 0) {
     return false;
+  }
+  if (typeof output === "function") {
+    return output(probe.stdout);
   }
   const actual = probe.stdout.trim();
   return typeof output === "string" ? actual === output : output.includes(actual);
@@ -458,7 +461,7 @@ function cacheExecutable<T extends string | undefined>(
   const installed = join(root, basename(file));
   const matches = (candidate: string) => {
     if (!cachePathAllowed(candidate, root)) {
-      throw new CacheOwnershipError("The cached executable must be private");
+      throw new CacheUnavailableError("The cached executable must be private");
     }
     return statSync(candidate).isFile() && verify(candidate);
   };
@@ -526,7 +529,7 @@ function tryToolInstall(prepare: () => string | undefined, cached = false) {
   try {
     return prepare();
   } catch (error) {
-    if (error instanceof CacheOwnershipError) {
+    if (error instanceof CacheUnavailableError) {
       return null;
     }
     if (
@@ -547,17 +550,24 @@ function tryToolInstall(prepare: () => string | undefined, cached = false) {
   }
 }
 
-export function goActionlint<T>(
-  revision: string,
-  validate: (file: string) => boolean,
-  lint: (file: string) => T,
+function runCompiledTool<T>(
+  tool: "actionlint" | "prek" | "zizmor",
+  version: string,
+  validate: CheckHook,
+  build: (stage: string) => string | undefined,
+  run: (file: string) => T,
 ) {
-  const file = buildPath("actionlint", revision);
+  const file = buildPath(tool, version);
   const verify = (exe: string) => {
     accessSync(exe, constants.X_OK);
-    return validate(exe);
+    const result = validate(exe);
+    // Windows X_OK checks existence. A refused launch leaves the private build usable.
+    if (result === "denied") {
+      throw new CacheUnavailableError(`Cannot launch ${tool} at ${exe}`);
+    }
+    return result;
   };
-  const mismatch = `Expected actionlint ${revision} at ${file}`;
+  const mismatch = `Expected ${tool} ${version} at ${file}`;
   const cached = existsSync(file);
   if (cached) {
     const installed = tryToolInstall(
@@ -565,40 +575,30 @@ export function goActionlint<T>(
       true,
     );
     if (installed) {
-      return lint(installed);
+      return run(installed);
     }
-  }
-  if (spawnSync("go", ["version"], { stdio: "ignore" }).status !== 0) {
-    return undefined;
   }
   let stage: string | undefined;
   try {
     const temporary = tryToolInstall(() => {
-      stage = toolStage(tmpdir(), "actionlint");
+      stage = toolStage(tmpdir(), tool);
       if (!stage || !cachePathAllowed(stage, stage)) {
         return undefined;
       }
-      const result = spawnSync(
-        "go",
-        ["install", `github.com/rhysd/actionlint/cmd/actionlint@${revision}`],
-        { stdio: "inherit", env: { ...process.env, GOBIN: stage } },
-      );
-      if (result.status !== 0) {
+      const bin = build(stage);
+      if (!bin) {
         return undefined;
       }
-      const executable = stagedBuild(stage, file);
+      const executable = stagedBuild(bin, file);
       if (!cachePathAllowed(executable, stage)) {
         return undefined;
       }
       if (!statSync(executable).isFile() || !verify(executable)) {
-        throw new Error(`Expected actionlint ${revision} at ${executable}`);
+        throw new Error(`Expected ${tool} ${version} at ${executable}`);
       }
       return executable;
     });
     if (!temporary) {
-      console.warn(
-        "[check-workflows] Go could not acquire pinned actionlint. Trying the pinned hook.",
-      );
       return undefined;
     }
     const installed =
@@ -611,10 +611,11 @@ export function goActionlint<T>(
       );
     if (!installed) {
       console.warn(
-        "[check-workflows] Cannot use the actionlint cache. Using the private Go build.",
+        `[check-workflows] Cannot use the ${tool} cache. Using the private ${tool === "actionlint" ? "Go" : "Cargo"} build.`,
       );
     }
-    return lint(installed || temporary);
+    // The cached copy is for future runs. Run once from the same path that passed the probe.
+    return run(temporary);
   } finally {
     if (stage) {
       rmSync(stage, { recursive: true, force: true });
@@ -622,32 +623,67 @@ export function goActionlint<T>(
   }
 }
 
-export function cargoLintTool(tool: "prek" | "zizmor", version: string) {
-  const file = buildPath(tool, version);
+export function goActionlint<T>(revision: string, validate: CheckHook, lint: (file: string) => T) {
+  return runCompiledTool(
+    "actionlint",
+    revision,
+    validate,
+    (stage) => {
+      if (spawnSync("go", ["version"], { stdio: "ignore" }).status !== 0) {
+        return undefined;
+      }
+      const result = spawnSync(
+        "go",
+        ["install", `github.com/rhysd/actionlint/cmd/actionlint@${revision}`],
+        { stdio: "inherit", env: { ...process.env, GOBIN: stage } },
+      );
+      if (result.status !== 0) {
+        console.warn(
+          "[check-workflows] Go could not acquire pinned actionlint. Trying the pinned hook.",
+        );
+        return undefined;
+      }
+      return stage;
+    },
+    lint,
+  );
+}
+
+export function runCargoTool(
+  tool: "prek" | "zizmor",
+  version: string,
+  run: (file: string) => void,
+) {
   const expected = `${tool} ${version}`;
-  return cacheExecutable(
-    file,
-    `Expected ${expected} at ${file}`,
-    (exe) => matchesVersion(exe, expected),
+  const ran = runCompiledTool(
+    tool,
+    version,
+    (exe) => probeVersion(exe, expected),
     (stage) => {
       const bin = join(stage, "bin");
       mkdirSync(bin, { mode: 0o700 });
       const result = spawnSync(
         "cargo",
         ["install", "--locked", "--version", `=${version}`, "--root", stage, tool],
-        {
-          cwd: stage,
-          stdio: "inherit",
-        },
+        { cwd: stage, stdio: "inherit" },
       );
       if (result.status !== 0) {
         throw new Error(
           `Could not build ${expected} (${result.error?.message ?? result.status}). Install ${expected} on PATH or install Rust and Cargo.`,
         );
       }
-      return stagedBuild(bin, file);
+      return bin;
+    },
+    (file) => {
+      run(file);
+      return true;
     },
   );
+  if (!ran) {
+    throw new Error(
+      `Cannot stage ${expected}. Use a private, writable, executable temporary directory.`,
+    );
+  }
 }
 
 function executableZizmor(file: string, bytes: Buffer) {
@@ -1250,7 +1286,10 @@ function cachedEnvironment(bin: string, hook: HookCache) {
 
 export function resolveCachedHook(hook: HookCache, usable?: CheckHook) {
   const mode = hook.tool === "zizmor" && !hook.dependencies?.length ? "pinned-input" : "execute";
-  return withHookIndex(hook, mode, (db, root) => readCachedHook(db, root, hook, mode, usable));
+  return withHookIndex(hook, mode, (db, root) => {
+    const row = hookCheckout(db, root, hook, mode);
+    return row && readCachedHook(row, root, hook, mode, usable);
+  });
 }
 
 function indexedCheckout(
@@ -1294,7 +1333,7 @@ function indexedCheckout(
 }
 
 /** Use a warm pre-commit store only if both its manifest and configured environments match. */
-export function configuredPreCommitHome(hooks: readonly HookCache[]) {
+export function configuredPreCommitHome(hooks: readonly (HookCache & { checkoutOnly: boolean })[]) {
   const first = hooks[0];
   if (!first) {
     return undefined;
@@ -1308,25 +1347,35 @@ export function configuredPreCommitHome(hooks: readonly HookCache[]) {
     if (!cachePathAllowed(manifest, root) || !lstatSync(manifest).isFile()) {
       return undefined;
     }
-    return hooks.every((hook) => readCachedHook(db, root, hook, "execute", () => true)?.command)
-      ? root
-      : undefined;
+    for (const hook of hooks) {
+      // pre-commit resolves every checkout before filtering stages or SKIP. Only
+      // the hooks it installs need a completed environment, even with zero files.
+      const row = hook.dependencies?.length ? hookCheckout(db, root, hook, "execute") : base;
+      if (
+        !row ||
+        (!hook.checkoutOnly && !readCachedHook(row, root, hook, "execute", () => true)?.command)
+      ) {
+        return undefined;
+      }
+    }
+    return root;
   });
 }
 
+function hookCheckout(db: DatabaseSync, root: string, hook: HookCache, mode: CacheUse) {
+  const { repo, revision, dependencies } = hook;
+  const repoKey = dependencies?.length ? repo + ":" + dependencies.join(",") : repo;
+  return indexedCheckout(db, root, repoKey, revision, mode);
+}
+
 function readCachedHook(
-  db: DatabaseSync,
+  row: { checkout: string; trusted: boolean },
   root: string,
   hook: HookCache,
   mode: CacheUse,
   usable?: CheckHook,
 ): HookSelection | undefined {
-  const { repo, revision, tool, dependencies } = hook;
-  const repoKey = dependencies?.length ? repo + ":" + dependencies.join(",") : repo;
-  const row = indexedCheckout(db, root, repoKey, revision, mode);
-  if (!row) {
-    return undefined;
-  }
+  const { tool, dependencies } = hook;
   const { checkout, trusted } = row;
   const bin = process.platform === "win32" && tool === "zizmor" ? "Scripts" : "bin";
   let hookPath: string | undefined;

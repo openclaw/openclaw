@@ -280,13 +280,14 @@ describe("check-workflows", () => {
           ],
     );
     if (scenario.go === "pass") {
-      const cached = readFileSync(`${marker}.binary`, "utf8").trimEnd();
-      expect(statSync(cached).mode & 0o777).toBe(0o700);
+      expect(existsSync(readFileSync(`${marker}.binary`, "utf8").trimEnd())).toBe(false);
       renameSync(path.join(bin, "go"), path.join(bin, "disabled"));
       writeFileSync(marker, "");
       const offline = run();
       expect(offline.status, offline.stderr).toBe(0);
       expect(readFileSync(marker, "utf8").split("\n")[0]).toBe("go");
+      const cached = readFileSync(`${marker}.binary`, "utf8").trimEnd();
+      expect(statSync(cached).mode & 0o777).toBe(0o700);
       chmodSync(cached, 0o600);
       try {
         writeFileSync(marker, "");
@@ -412,7 +413,13 @@ describe("check-workflows", () => {
         },
       ];
       repo.hooks = [hooks[0]!, { id: "unrelated" }, hooks[1]!];
-      writeFileSync(configPath, stringify({ ...settings, ...selectors }));
+      const inherited = stringify({ ...settings, ...selectors }).replace(
+        "alias: ignored",
+        "alias: ignored\n        <<: {always_run: true}",
+      );
+      expect(inherited).toContain("<<:");
+      writeFileSync(configPath, inherited);
+      Object.assign(hooks[0]!, { always_run: true });
       for (const name of ["cafe.yml", "café.yml", "skip.txt"]) {
         writeFileSync(path.join(workflowDir, name), "");
       }
@@ -431,7 +438,7 @@ describe("check-workflows", () => {
         "shift 4",
         ...(runner === "pre-commit"
           ? ['test "$1" = --files || exit 6', "shift", 'printf "%s\\0" "$@" > files']
-          : ['test "$*" = "--files0-from -" || exit 6', "/bin/cat > files"]),
+          : ['test "$*" = "--stage pre-commit --files0-from -" || exit 6', "/bin/cat > files"]),
         "exit " + status,
       ]);
       const result = spawnSync(testNodeExecPath, [scriptPath], {
@@ -713,6 +720,66 @@ describe("check-workflows", () => {
         expect(existsSync(stage)).toBe(false);
       } finally {
         chmodSync(cache, 0o700);
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["fresh", "warm", "temporary", "mismatch"] as const)(
+    "preserves a verified private Go build on cache denial (%s)",
+    (kind) => {
+      const home = tempDirs.make("check-workflows-denied-");
+      const cache = path.join(home, "cache");
+      const bin = path.join(
+        cache,
+        "openclaw",
+        "check-workflows",
+        "go",
+        process.platform,
+        process.arch,
+        "actionlint",
+        "fixture",
+        "bin",
+      );
+      mkdirSync(bin, { recursive: true, mode: 0o700 });
+      if (kind === "warm") {
+        writeCommand(bin, "actionlint", ["exit 12"]);
+      }
+      writeCommand(home, "go", [
+        'test "$1" != version || exit 0',
+        '/bin/cp "$PATH/go" "$GOBIN/actionlint"',
+      ]);
+      vi.stubEnv("PATH", home);
+      vi.stubEnv("TMPDIR", home);
+      vi.stubEnv("XDG_CACHE_HOME", cache);
+      const lint = vi.fn((file: string) => {
+        expect(statSync(file).mode & 0o777).toBe(0o700);
+        return 17;
+      });
+      const seen: string[] = [];
+      const validate = (file: string) => {
+        seen.push(file);
+        if (file.startsWith(realpathSync(cache) + path.sep)) {
+          return kind === "mismatch" ? false : ("denied" as const);
+        }
+        return kind === "temporary" ? ("denied" as const) : true;
+      };
+      try {
+        const check = () => goActionlint("fixture", validate, lint);
+        if (kind === "mismatch") {
+          expect(check).toThrow("Expected actionlint fixture");
+        } else {
+          expect(check()).toBe(kind === "temporary" ? undefined : 17);
+        }
+        expect(seen).toHaveLength(kind === "temporary" ? 1 : 2);
+        const executable = seen[kind === "warm" ? 1 : 0]!;
+        expect(lint).toHaveBeenCalledTimes(kind === "fresh" || kind === "warm" ? 1 : 0);
+        if (lint.mock.calls.length) {
+          expect(lint).toHaveBeenCalledWith(executable);
+        }
+        expect(existsSync(path.dirname(executable))).toBe(false);
+        expect(readdirSync(bin)).toEqual(kind === "warm" ? ["actionlint"] : []);
+      } finally {
         vi.unstubAllEnvs();
       }
     },
@@ -1029,7 +1096,8 @@ describe("check-workflows", () => {
         'echo "warmed $PRE_COMMIT_HOME" > runner',
       ]);
       const selector = path.join(temp, "runner");
-      const run = (deps = dependencies, version = language) => {
+      const run = (deps = dependencies, version = language, extra?: Record<string, unknown>) => {
+        repo.hooks = extra ? [hook, { id: tool, ...extra }] : [hook];
         const rootVersion = go ? { golang: "system" } : { python: "python3" };
         Object.assign(hook, {
           entry: go ? "actionlint -verbose" : "zizmor --offline",
@@ -1048,7 +1116,7 @@ describe("check-workflows", () => {
             HOME: temp,
             PRE_COMMIT_HOME: home,
             PATH: caller,
-            SKIP: go ? "zizmor" : "actionlint",
+            SKIP: go ? "zizmor" : "actionlint, skipped-alias ",
           },
         });
         expect(result.status, result.stderr).toBe(0);
@@ -1057,6 +1125,31 @@ describe("check-workflows", () => {
       };
       expect(run()).toBe("warmed " + realpathSync(home));
       expect(run(dependencies, "uninstalled")).toMatch(/^private /u);
+      if (!go && extras) {
+        const repeat = (extra: Record<string, unknown>) => run(dependencies, language, extra);
+        const inactive = { alias: "skipped-alias", additional_dependencies: ["other"] };
+        expect(repeat(inactive)).toMatch(/^private /u);
+        const other = path.join(home, "repo-other");
+        mkdirSync(path.join(other, ".git"), { recursive: true, mode: 0o700 });
+        const head = path.join(other, ".git/HEAD");
+        writeFileSync(head, repo.rev + "\n");
+        const index = new DatabaseSync(path.join(home, "db.db"));
+        try {
+          index
+            .prepare("INSERT INTO repos VALUES (?, ?, ?)")
+            .run(repo.repo + ":other", repo.rev, other);
+        } finally {
+          index.close();
+        }
+        const warmed = "warmed " + realpathSync(home);
+        expect(repeat(inactive)).toBe(warmed);
+        expect(repeat({ ...inactive, alias: "other", stages: ["manual"] })).toBe(warmed);
+        expect(repeat({ language: "system" })).toBe(warmed);
+        expect(repeat({ language: "script" })).toBe(warmed);
+        expect(repeat({ ...inactive, alias: "other", files: "^never$" })).toMatch(/^private /u);
+        writeFileSync(head, "0".repeat(40));
+        expect(repeat(inactive)).toMatch(/^private /u);
+      }
       if (extras) {
         expect(run(["first,second"])).toMatch(/^private /u);
         expect(run(["second", "first"])).toMatch(/^private /u);
@@ -1735,7 +1828,7 @@ describe("check-workflows", () => {
     },
   );
 
-  it("distinguishes a refused zizmor launch from a process that ran", () => {
+  it("distinguishes refused scanner launches from processes that ran", () => {
     const result = spawnSync(
       testNodeExecPath,
       [
@@ -1745,7 +1838,7 @@ describe("check-workflows", () => {
       import assert from "node:assert/strict";
       import childProcess from "node:child_process";
       import {syncBuiltinESMExports} from "node:module";
-      import {probeCachedZizmor} from "./scripts/lib/workflow-lint-tools.mts";
+      import {probeCachedZizmor,probeVersion} from "./scripts/lib/workflow-lint-tools.mts";
       let response;
       childProcess.spawnSync=(file,args)=>{
         assert.equal(file,"cached-zizmor.exe");
@@ -1755,11 +1848,14 @@ describe("check-workflows", () => {
       syncBuiltinESMExports();
       for (const code of ["EPERM","EACCES","ENOENT"]){
         response={status:null,signal:null,error:Object.assign(new Error("invalid launch"),{code})};
-        assert.equal(probeCachedZizmor("cached-zizmor.exe"),code==="ENOENT"?false:"denied");
+        for(const check of [probeCachedZizmor,file=>probeVersion(file,()=>assert.fail("no output"))]){
+          assert.equal(check("cached-zizmor.exe"),code==="ENOENT"?false:"denied");
+        }
       }
       for(const value of [{signal:"SIGTERM"},{status:1},{status:0,stdout:"zizmor 0.1"}]){
         response={status:null,signal:null,error:{code:"EPERM"},...value};
         assert.equal(probeCachedZizmor("cached-zizmor.exe"),false);
+        assert.equal(probeVersion("cached-zizmor.exe",()=>true),false);
       }
       response={status:0,signal:null,stdout:"zizmor 1.31.1"};
       assert.equal(probeCachedZizmor("cached-zizmor.exe"),true);
@@ -1895,10 +1991,11 @@ describe("check-workflows", () => {
       ]);
       const cold = run();
       expect(cold.status, cold.stderr).toBe(0);
-      const binary = readFileSync(`${marker}.binary`, "utf8").trimEnd();
-      expect(statSync(binary).mode & 0o777).toBe(0o700);
+      expect(existsSync(readFileSync(`${marker}.binary`, "utf8").trimEnd())).toBe(false);
       const warm = run({ OFFLINE: "yes" });
       expect(warm.status, warm.stderr).toBe(0);
+      const binary = readFileSync(`${marker}.binary`, "utf8").trimEnd();
+      expect(statSync(binary).mode & 0o777).toBe(0o700);
       const lint = run({ OFFLINE: "yes", LINT_EXIT: "14" });
       expect(lint.status).toBe(1);
       expect(lint.stderr).toContain("[check-workflows] FAILED (exit 1)");
