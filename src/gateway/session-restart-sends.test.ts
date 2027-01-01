@@ -31,6 +31,8 @@ type Case = {
   args?: Record<string, unknown>;
   owner?: string;
   earlierResult?: true;
+  reset?: true;
+  laterMessages?: number;
   state: "sent" | "queued" | "failed" | undefined;
 };
 
@@ -44,6 +46,19 @@ const cases: Case[] = [
     arrived: { runId: "random-run", waiting: false },
     state: undefined,
   },
+  {
+    name: "arrived, then the receiving chat was reset",
+    arrived: { runId: sendRunId, waiting: false },
+    reset: true,
+    state: undefined,
+  },
+  {
+    name: "arrived under an older run ID, many messages ago",
+    arrived: { runId: "random-run", waiting: false },
+    laterMessages: 50,
+    state: undefined,
+  },
+  { name: "never arrived, long receiving chat", laterMessages: 20, state: "failed" },
   {
     name: "waiting under an older run ID",
     arrived: { runId: "random-run", waiting: true },
@@ -75,7 +90,7 @@ it.each(cases)("settles an interrupted send only from proof: $name", async (test
     setRuntimeConfigSnapshot({});
     const scope = (sessionKey: string, sessionId: string) => {
       const target = { agentId: "main", sessionKey, env: state.env };
-      replaceSessionEntrySync(target, { sessionId, updatedAt: 1 });
+      replaceSessionEntrySync(target, { sessionId, updatedAt: 1, sessionStartedAt: 1 });
       return { ...target, sessionId };
     };
     const sender = scope(SENDER, "sender-id");
@@ -117,6 +132,16 @@ it.each(cases)("settles an interrupted send only from proof: $name", async (test
       } else {
         await append(receiver, message);
       }
+    }
+    for (let index = 0; index < (testCase.laterMessages ?? 0); index += 1) {
+      await append(receiver, { role: "user", content: `later ${index}`, timestamp: 2 });
+    }
+    if (testCase.reset) {
+      replaceSessionEntrySync(receiver, {
+        sessionId: "receiver-after-reset",
+        updatedAt: 2,
+        sessionStartedAt: 2,
+      });
     }
     const settle = async () => {
       await settleInterruptedSends({
