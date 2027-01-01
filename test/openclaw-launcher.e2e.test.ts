@@ -1459,7 +1459,10 @@ exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.vers
     const execArgv = ["--max-old-space-size=512"];
     const result = runNode(
       [...execArgv, path.join(root, "openclaw.mjs"), ...scenario.args],
-      { env: { MALLOC_ARENA_MAX: scenario.value, NODE_OPTIONS: undefined } },
+      {
+        timeout: 20_000,
+        env: { MALLOC_ARENA_MAX: scenario.value, NODE_OPTIONS: undefined },
+      },
       testNodeExecPath,
     );
     const report = process.report.getReport() as { header: { glibcVersionRuntime?: string } };
