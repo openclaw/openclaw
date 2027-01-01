@@ -552,9 +552,7 @@ type HookSelection = {
 };
 type CheckHook = (file: string, verifiedCheckout?: string) => boolean;
 
-// A shared store is only a source of bytes. Run the exact published binary from
-// a private directory even when the user's normal cache was created with umask 0002.
-function pinnedZizmor(file: string) {
+function privateZizmorFromPinnedBytes(file: string) {
   const platform = zizmorWheel();
   if (!platform) {
     return undefined;
@@ -669,8 +667,6 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
   if (dirname(checkout) !== root || !cachePathAllowed(checkout, root, mode)) {
     return undefined;
   }
-  // Do not run Git against a shared checkout. Pre-commit checks out the pinned
-  // revision detached, so the plain HEAD is enough to locate a candidate.
   const trusted = cachePathAllowed(index, root) && cachePathAllowed(checkout, root);
   if (trusted) {
     const head = hookGit(checkout, ["rev-parse", "--verify", "HEAD"]);
@@ -699,8 +695,6 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
     ) {
       continue;
     }
-    // The first completed hook owns pre-commit's logical command length even
-    // when another installation has to execute the physical batches.
     hookPath ??= exe;
     if (!usable) {
       return { hookPath };
@@ -711,7 +705,7 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
         return { command, hookPath };
       }
     } else if (tool === "zizmor") {
-      const runPinnedZizmor = pinnedZizmor(exe);
+      const runPinnedZizmor = privateZizmorFromPinnedBytes(exe);
       if (runPinnedZizmor) {
         return { hookPath, runPinnedZizmor };
       }

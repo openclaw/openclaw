@@ -797,8 +797,6 @@ describe("check-workflows", () => {
         resolveCachedHook({ ...hook, languageVersion: "missing" }, () => true),
       ).toBeUndefined();
       if (process.platform !== "win32") {
-        // A pre-commit 4.7 store created under umask 0002 can be group writable.
-        // Only the published zizmor digest, never a version command, can authorize its bytes.
         git(["checkout", "--detach", "--quiet", revision]);
         const probe = vi.fn(() => true);
         const shared = tool === "zizmor" ? { hookPath: expected.hookPath } : undefined;
