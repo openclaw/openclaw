@@ -8,6 +8,7 @@ import {
   DEFAULT_POSIX_TMP_ROOT,
   resolvePreferredOpenClawTmpDir,
   resolveExistingPreferredOpenClawTmpDir,
+  UnsafeTempDirectoryError,
 } from "./tmp-openclaw-dir.js";
 
 type TmpDirOptions = NonNullable<Parameters<typeof resolvePreferredOpenClawTmpDir>[0]>;
@@ -155,6 +156,35 @@ describe.skipIf(process.platform === "win32")("POSIX temp directory admission an
     fs.chmodSync(outer, 0o1777);
     expect(resolve()).toBe(path.join(stateDir, "logs"));
   });
+
+  it.each(["fallback", "preferred"] as const)(
+    "lists shared unsafe parents once when the %s candidate has an extra one",
+    (route) => {
+      const root = fs.realpathSync(tempDirs.make("openclaw-temp-shared-"));
+      const shared = path.join(root, "shared");
+      const stateDir = path.join(shared, "state");
+      const extra = path.join(stateDir, route === "fallback" ? "tmp" : "cache");
+      fs.mkdirSync(extra, { recursive: true, mode: 0o700 });
+      fs.chmodSync(shared, 0o777);
+      fs.chmodSync(extra, 0o775);
+      let message = "";
+      try {
+        resolvePreferredOpenClawTmpDir({
+          preferredDir: path.join(route === "preferred" ? extra : stateDir, "logs"),
+          tmpdir: () => stateDir,
+          stateDir,
+          warn: vi.fn(),
+        });
+      } catch (error) {
+        expect(error).toBeInstanceOf(UnsafeTempDirectoryError);
+        message = String(error);
+      }
+      const listed = [...message.matchAll(/Directory "([^"]+)" is writable/g)].map(
+        ([, directory]) => directory,
+      );
+      expect(listed).toEqual(route === "fallback" ? [shared, extra] : [extra, shared]);
+    },
+  );
 
   it.each(["private-state", "captured-state", "unsafe-state", "coordination", "worker"] as const)(
     "handles a real writable temp ancestor with %s policy",

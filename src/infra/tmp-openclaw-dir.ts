@@ -26,7 +26,15 @@ export type ResolvePreferredOpenClawTmpDirOptions = {
   warn?: (message: string) => void;
 };
 
-export class UnsafeTempDirectoryError extends Error {}
+export class UnsafeTempDirectoryError extends Error {
+  constructor(
+    message: string,
+    options?: ErrorOptions,
+    readonly refusals: readonly string[] = [],
+  ) {
+    super(message, options);
+  }
+}
 
 type ResolveSecureTempRoot =
   typeof import("@openclaw/fs-safe/secure-temp-root").resolveSecureTempRoot;
@@ -107,7 +115,7 @@ function assertSafeTempAncestors(
     }
   }
   if (refusals.length > 0) {
-    throw new UnsafeTempDirectoryError(refusals.join(" "));
+    throw new UnsafeTempDirectoryError(refusals.join(" "), undefined, refusals);
   }
 }
 
@@ -163,9 +171,18 @@ export function resolvePreferredOpenClawTmpDirWithPolicy(
     if (error instanceof Error && rejected instanceof Error && error.message === rejected.message) {
       throw error;
     }
+    let fallbackFailure = String(error);
+    if (rejected instanceof UnsafeTempDirectoryError && error instanceof UnsafeTempDirectoryError) {
+      const listed = new Set(rejected.refusals);
+      const additional = error.refusals.filter((refusal) => !listed.has(refusal));
+      if (additional.length === 0) {
+        throw rejected;
+      }
+      fallbackFailure = `Error: ${additional.join(" ")}`;
+    }
     const Failure = rejected instanceof UnsafeTempDirectoryError ? UnsafeTempDirectoryError : Error;
     throw new Failure(
-      `No safe directory is available. Preferred directory: ${String(rejected)} State fallback ${JSON.stringify(stateDir)}: ${String(error)}`,
+      `No safe directory is available. Preferred directory: ${String(rejected)} State fallback ${JSON.stringify(stateDir)}: ${fallbackFailure}`,
       { cause: error },
     );
   }
