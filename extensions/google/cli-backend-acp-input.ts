@@ -72,7 +72,7 @@ export function canUseGeminiCliAcp(
       process.platform === "win32"
         ? Object.keys(env)
             .toSorted()
-            .find((key) => key.toUpperCase() === name)
+            .find((candidate) => candidate.toUpperCase() === name)
         : name;
     return key === undefined ? undefined : env[key];
   };
