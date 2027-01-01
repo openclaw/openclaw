@@ -1073,9 +1073,7 @@ function installControlUiMockGateway(
     }
     const sameConfiguredFile = sameConfigFile(next, configFixture);
     configFixture = next;
-    if (!sameConfiguredFile) {
-      persistMockConfig(null);
-    }
+    persistMockConfig(sameConfiguredFile ? configState : null);
     return isRecord(next) && isRecord(next.config);
   }
 

@@ -1428,6 +1428,47 @@ it.for(["removed override", "separate runtime"] as const)(
   },
 );
 
+it("restores updated validation before the first write to the same raw file", async ({
+  gatewayPage,
+}) => {
+  const script = createControlUiMockGatewayInitScript({
+    methodResponses: { "config.get": { hash: "previous", config: {} } },
+  });
+  const file = { hash: "file", raw: "{}", config: {}, valid: true, issues: [] };
+  const invalid = {
+    ...file,
+    valid: false,
+    issues: [{ path: "logging.level", message: "Unsupported level" }],
+  };
+  gatewayPage.execute(script);
+  const gateway = getGateway(gatewayPage.window);
+  gateway.setMethodResponse("config.get", file);
+  gateway.setMethodResponse("config.get", invalid);
+  const raw = JSON.stringify({ ui: { prefs: { themeMode: "dark" } } });
+  for (const phase of ["live", "reload"]) {
+    if (phase === "reload") {
+      gatewayPage.execute(script);
+    }
+    const { request, frames } = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await request("read", "config.get", {})).toMatchObject(invalid);
+    await request("patch", "config.patch", { raw });
+    expect(frames.find((frame) => frame.id === "patch")).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST" },
+    });
+  }
+  getGateway(gatewayPage.window).setMethodResponse("config.get", file);
+  gatewayPage.execute(script);
+  const repaired = gatewayPage.connect();
+  await flushMockTimers();
+  expect(await repaired.request("valid", "config.get", {})).toMatchObject(file);
+  expect(await repaired.request("retry", "config.patch", { raw })).toMatchObject({
+    ok: true,
+    hash: "mock-config-hash-1",
+  });
+});
+
 it.for(["direct", "scripted"] as const)(
   "honors a %s validation change on a saved file",
   async (mode, { gatewayPage }) => {
