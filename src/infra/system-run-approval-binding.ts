@@ -1136,6 +1136,10 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
     if (segment.shellBinding === "changed-path") {
       return UNBOUND_LOOKUP;
     }
+    const executable = segment.resolution?.effectiveArgv?.[0] ?? segment.argv[0];
+    if (params.loginPayload && executable !== executable?.trim()) {
+      return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+    }
     const { launchers } =
       segment.resolution?.shellLaunch ??
       (await resolveExternalLaunchers({

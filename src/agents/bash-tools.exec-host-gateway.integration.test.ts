@@ -284,6 +284,12 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     "/bin/sh -lc '/usr/bin/python3 -BX dev -- -'",
     "/bin/sh -lc '/usr/bin/python3 -BiW ignore -c pass'",
     "/bin/sh -lc '/usr/bin/python3 -i -c pass'",
+    "/bin/sh -lc '/usr/bin/python3 -m code'",
+    "/bin/sh -lc '/usr/bin/python3 -Bmcode'",
+    "/bin/sh -lc '/usr/bin/python3 -W ignore -m asyncio'",
+    "/bin/sh -lc '/usr/bin/node --title report'",
+    "/bin/sh -lc '/usr/bin/node --title=report'",
+    "/bin/sh -lc '/usr/bin/node -C development'",
     "/bin/sh -lc '/usr/bin/env python3 -u'",
   ])("offers a writable login shell for one run only: %s", async (command) => {
     fs.symlinkSync("/bin/sh", path.join(binDir, "tcsh"));
@@ -304,6 +310,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
   it.each([
     { command: "/bin/sh -lc /usr/bin/python3", pty: false },
     { command: "/bin/sh -lc '/usr/bin/python3 -c pass'", pty: true },
+    { command: "/bin/sh -lc '/usr/bin/python3 -m timeit pass'", pty: true },
+    { command: "/bin/sh -lc '/usr/bin/node --title report'", pty: false },
+    { command: "/bin/sh -lc '/usr/bin/node --title report -e 0'", pty: true },
   ])("keeps exact consent for a fixed login operation $command", async ({ command, pty }) => {
     vi.mocked(callGatewayTool).mockImplementation(async (method) =>
       method === "exec.approval.request"

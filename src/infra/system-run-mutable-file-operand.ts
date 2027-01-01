@@ -4,6 +4,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
+import { isNodeRuntime, resolveRuntimeScriptPosition } from "../daemon/runtime-binary.js";
 import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
 import { resolveProgramFile } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalArgv } from "./command-analysis/risks.js";
@@ -410,6 +411,12 @@ export function interpreterReadsTerminalInput(argv: string[], executable: string
   if (!isInterpreterLikeSafeBin(executable)) {
     return false;
   }
+  if (isNodeRuntime(executable)) {
+    const { position, sourceIndices } = resolveRuntimeScriptPosition(argv);
+    return typeof position === "number"
+      ? argv[position] === "-"
+      : sourceIndices.length === 0 && !isInformationalInvocation(argv);
+  }
   const python = PYTHON_EXECUTABLE.test(executable) || executable.startsWith("pypy");
   const options: string[] = [];
   const index = resolveOptionFilteredPositionalIndex({
@@ -423,14 +430,16 @@ export function interpreterReadsTerminalInput(argv: string[], executable: string
       if (/^-[^WmXc-]*i/u.test(option)) {
         return true;
       }
-      if (option === "-V" || option.startsWith("-m")) {
+      if (option === "-V") {
         return false;
       }
+      const module = /^-[^WmXc-]*m(.*)$/u.exec(option);
+      if (module) {
+        const name = module[1] || (index === null ? undefined : argv[index]);
+        return name === "code" || name === "asyncio" || name === "pdb";
+      }
     }
-  } else if (
-    options.includes("--interactive") ||
-    (options.includes("-i") && (executable === "node" || executable === "nodejs"))
-  ) {
+  } else if (options.includes("--interactive")) {
     return true;
   }
   return (
