@@ -658,6 +658,15 @@ function compileWorkflowConsumers(source: string, filePath: string): string {
       .map((match) => `import {${match[1]}} from ${JSON.stringify(`../../${match[3]}`)};`)
       .join("\n");
   }
+  if (path.resolve(filePath) === path.resolve(".github/workflows/ci-planner-benchmark.yml")) {
+    return [
+      ...source.matchAll(/\bimport\s*\{([^}]+)\}\s*from\s*["']\.\/(scripts\/[^"'\r\n]+)["']/gu),
+    ]
+      .map(
+        ([, names, specifier]) => `import {${names}} from ${JSON.stringify(`../../${specifier}`)};`,
+      )
+      .join("\n");
+  }
   if (path.resolve(filePath) === path.resolve(".github/workflows/labeler.yml")) {
     return [
       ...new Set(

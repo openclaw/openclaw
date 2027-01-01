@@ -376,8 +376,12 @@ function createWorkspaceSync(projection: {
       failure ??= { error, reported: true };
     }
   };
-  const copyAll = async () => {
+  const copyAll = async (includeActive: boolean) => {
     await (earlierChecked ??= checkEarlier());
+    if (includeActive && active > 0) {
+      await running;
+      await start();
+    }
     await drain();
     if (failure) {
       await start();
@@ -424,15 +428,16 @@ function createWorkspaceSync(projection: {
         deferred = true;
       },
       settle: async () => {
-        await copyAll();
+        await copyAll(true);
         throwFailure();
       },
       finish: async () => {
+        const includeActive = deferred;
         deferred = false;
         if (noticed) {
           return;
         }
-        await copyAll();
+        await copyAll(includeActive);
         if (failure) {
           noticed = true;
           failure.reported = true;
