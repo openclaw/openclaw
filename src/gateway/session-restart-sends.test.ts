@@ -30,6 +30,10 @@ const changedRunId = resolveSessionsSendRunId(RUN, CALL, {
   sessionKey: RECEIVER,
   message: "changed by a plugin",
 })!;
+const otherRunId = resolveSessionsSendRunId(RUN, "call_2", {
+  sessionKey: RECEIVER,
+  message: "another message",
+})!;
 
 type Case = {
   name: string;
@@ -95,6 +99,21 @@ const cases: Case[] = [
     arrived: { runId: changedRunId, waiting: true, text: "changed by a plugin" },
     state: undefined,
   },
+  {
+    name: "arrived under an older run ID with a text the saved call does not show",
+    arrived: { runId: "random-run", waiting: false, text: "changed by a plugin" },
+    state: undefined,
+  },
+  {
+    name: "waiting under an older run ID with a text the saved call does not show",
+    arrived: { runId: "random-run", waiting: true, text: "changed by a plugin" },
+    state: undefined,
+  },
+  {
+    name: "never arrived, another message from the same chat did",
+    arrived: { runId: otherRunId, waiting: false, text: "another message" },
+    state: "failed",
+  },
   { name: "addressed by session ID", args: { sessionKey: "receiver-id" }, state: undefined },
   {
     name: "addressed by label",
@@ -149,6 +168,11 @@ it.each(cases)("settles an interrupted send only from proof: $name", async (test
         content: text,
         timestamp: 1,
         idempotencyKey: `${runId}:user`,
+        provenance: {
+          kind: "inter_session" as const,
+          sourceSessionKey: SENDER,
+          sourceTool: "sessions_send",
+        },
       };
       if (waiting) {
         await stageSessionPendingInput(receiver, { runId, assertCurrent: () => {}, message });
