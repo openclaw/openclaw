@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomFillSync } from "node:crypto";
 import {
   appendFileSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   realpathSync,
   rmSync,
   statSync,
@@ -18,7 +21,22 @@ import { createPodmanMeasurement, measurementFailed } from "./sandbox-podman-mea
 const read = (file) => readFileSync(file, "utf8");
 const json = (file) => JSON.parse(read(file));
 const hash = (bytes) => createHash("sha256").update(bytes).digest();
-const digest = (file) => hash(readFileSync(file)).toString("hex");
+const chunk = Buffer.allocUnsafe(256 * 1024);
+function digest(file) {
+  const hash = createHash("sha256");
+  const fd = openSync(file, "r");
+  try {
+    for (;;) {
+      const count = readSync(fd, chunk, 0, chunk.length, null);
+      if (count === 0) {
+        return hash.digest("hex");
+      }
+      hash.update(chunk.subarray(0, count));
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
 const inode = (file) => statSync(file, { bigint: true }).ino;
 const dependencyFile = (workspace) => join(workspace, "node_modules/fixture-dependency/data-0");
 const stringify = (value, space) =>
@@ -106,8 +124,9 @@ async function generate(root, source, tools) {
   const pkg = join(root, "package");
   mkdirSync(pkg);
   writeFileSync(join(pkg, "package.json"), '{"name":"fixture-dependency","version":"1.0.0"}');
+  const dependency = Buffer.allocUnsafe(16 * 1024 * 1024);
   for (let i = 0; i < 8; i++) {
-    writeFileSync(join(pkg, "data-" + i), randomBytes(16 * 1024 * 1024));
+    writeFileSync(join(pkg, "data-" + i), randomFillSync(dependency));
   }
   await tools.host(
     "tar",
