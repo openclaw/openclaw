@@ -1,7 +1,9 @@
+import { isNativeError as isLegacyNativeError } from "node:util/types";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import type { AnthropicEffort } from "../provider-options.js";
 import type { ProviderErrorProjection } from "./provider-error.js";
 
 const ERROR_PAYLOAD_PREFIX_RE =
@@ -261,7 +263,19 @@ export type ApiRejection = {
 const selectedFailure = Symbol.for("openclaw.ai.selectedProviderFailure");
 const selectedRequestCredential = Symbol.for("openclaw.ai.selectedProviderRequestCredential");
 
-type SelectedProviderFailure = ApiRejection & { [selectedRequestCredential]?: true };
+const selectedMessagesRequest = Symbol.for("openclaw.ai.selectedMessagesRequest");
+const foregroundMessagesReplay = Symbol.for("openclaw.ai.foregroundMessagesReplay");
+
+type MessagesRequestReceipt = Readonly<{
+  thinking?: "adaptive" | "enabled" | "disabled" | "between_tools";
+  effort?: AnthropicEffort;
+  canonicalProjection: boolean;
+}>;
+
+type SelectedProviderFailure = ApiRejection & {
+  [selectedRequestCredential]?: true;
+  [selectedMessagesRequest]?: MessagesRequestReceipt;
+};
 
 export function recordSelectedProviderRequestCredential(headers: Headers): void {
   Object.assign(headers, { [selectedRequestCredential]: true });
@@ -279,12 +293,70 @@ function readFailureData(source: unknown, key: PropertyKey): unknown {
   }
 }
 
+function readMessagesRequestReceiptValue(receipt: unknown): MessagesRequestReceipt | undefined {
+  const canonicalProjection = readFailureData(receipt, "canonicalProjection");
+  if (typeof canonicalProjection !== "boolean") {
+    return undefined;
+  }
+  const thinking = readFailureData(receipt, "thinking");
+  const effort = readFailureData(receipt, "effort");
+  switch (thinking) {
+    case "adaptive":
+      return Object.freeze({
+        thinking,
+        effort:
+          effort === "low" ||
+          effort === "medium" ||
+          effort === "high" ||
+          effort === "xhigh" ||
+          effort === "max"
+            ? effort
+            : undefined,
+        canonicalProjection,
+      });
+    case "enabled":
+    case "disabled":
+    case "between_tools":
+    case undefined:
+      return Object.freeze({ thinking, canonicalProjection });
+    default:
+      return undefined;
+  }
+}
+
+export function readMessagesRequestReceipt(source: unknown): MessagesRequestReceipt | undefined {
+  return readMessagesRequestReceiptValue(
+    readFailureData(source, selectedMessagesRequest) ??
+      readFailureData(readFailureData(source, selectedFailure), selectedMessagesRequest),
+  );
+}
+
+export function recordSelectedMessagesRequest(
+  headers: Headers,
+  thinking: unknown,
+  effort: unknown,
+  canonicalProjection: boolean,
+): void {
+  const receipt = readMessagesRequestReceiptValue({ thinking, effort, canonicalProjection });
+  if (receipt) {
+    try {
+      Object.defineProperty(headers, selectedMessagesRequest, { value: receipt });
+    } catch {}
+  }
+}
+
 function providerFailureUsesSelectedCredential(rejection: unknown): boolean {
   return readFailureData(rejection, selectedRequestCredential) === true;
 }
 
 function isNativeError(error: unknown): error is Error {
   return "isError" in Error && typeof Error.isError === "function" && Error.isError(error) === true;
+}
+
+function isMessagesError(error: unknown): error is Error {
+  return "isError" in Error && typeof Error.isError === "function"
+    ? Error.isError(error) === true
+    : isLegacyNativeError(error);
 }
 
 function responseUsesSelectedCredential(error: unknown): error is Error {
@@ -336,7 +408,16 @@ export function replayedProviderFailure(error: unknown) {
     : undefined;
 }
 
-export function linkProviderFailure(error: Error, failure: object) {
+export function unwrapForegroundMessagesRetryError(error: unknown): unknown {
+  const cause = isMessagesError(error) ? readFailureData(error, "cause") : undefined;
+  return isMessagesError(cause) &&
+    readFailureData(cause, foregroundMessagesReplay) === true &&
+    replayedProviderFailure(cause)
+    ? cause
+    : error;
+}
+
+export function linkProviderFailure(error: Error, failure: object, messagesRetry?: true) {
   const selected = readProviderFailure(failure, error.message);
   if (!selected) {
     return error;
@@ -345,6 +426,9 @@ export function linkProviderFailure(error: Error, failure: object) {
   const projection = projections.get(selected);
   if (projection) {
     projections.set(error, projection);
+    if (messagesRetry) {
+      Object.defineProperty(error, foregroundMessagesReplay, { value: true });
+    }
   }
   return error;
 }
@@ -389,6 +473,9 @@ export function rememberProviderFailure(
 ): ProviderErrorProjection {
   const detail = failure.rejection;
   const credentialSource = responseUsesSelectedCredential(error) ? error : undefined;
+  const messagesRequest = isMessagesError(error)
+    ? readMessagesRequestReceipt(readFailureData(error, "headers"))
+    : undefined;
   // Plain connection errors have no response facts to carry across copies.
   if (
     !credentialSource &&
@@ -423,6 +510,7 @@ export function rememberProviderFailure(
     ...(status === undefined ? {} : { status }),
     ...(rejection ? { rejection } : {}),
     ...(credentialSource ? { [selectedRequestCredential]: true as const } : {}),
+    ...(messagesRequest ? { [selectedMessagesRequest]: messagesRequest } : {}),
   });
   Object.assign(target, { [selectedFailure]: selected });
   const { projections, credentialSources } = resolveProviderFailureState();
@@ -474,7 +562,11 @@ export function captureApiRejection(
       providerFailureUsesSelectedCredential(saved) &&
       !isCredentialProjectionFrom(saved, details)
     ) {
-      const { [selectedRequestCredential]: _receipt, ...unverified } = saved;
+      const {
+        [selectedRequestCredential]: _receipt,
+        [selectedMessagesRequest]: _messagesRequest,
+        ...unverified
+      } = saved;
       return { ...unverified, ...result };
     }
     // Keep the caller's original text. The status belongs in its own field.

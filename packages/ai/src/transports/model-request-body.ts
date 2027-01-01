@@ -1,6 +1,11 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { ProviderErrorProjection } from "../utils/provider-error.js";
-import { linkProviderFailure } from "../utils/provider-failure.js";
+import {
+  isNonValidationStatus,
+  linkProviderFailure,
+  readMessagesRequestReceipt,
+  recordSelectedMessagesRequest,
+} from "../utils/provider-failure.js";
 
 const REQUEST_BODY = Symbol("modelRequestBody");
 const payloadObservers = new WeakMap<object, { wrapped?: object; isObserver?: () => boolean }>();
@@ -22,6 +27,14 @@ export function hasMutableModelPayloadHook(hook: object | undefined): boolean {
   return (
     !observer || observer.isObserver?.() === false || hasMutableModelPayloadHook(observer.wrapped)
   );
+}
+
+export function preservesCanonicalMessagesPayload(hook: object | undefined): boolean {
+  if (hook === undefined) {
+    return true;
+  }
+  const observer = payloadObservers.get(hook);
+  return observer?.isObserver?.() === true && preservesCanonicalMessagesPayload(observer.wrapped);
 }
 
 export type EncodedModelRequestBody = {
@@ -138,6 +151,7 @@ type ModelRequestBodyState = {
   onReplayOverride?: (fields: Readonly<Record<string, unknown>>) => void;
   onBytes?: (bytes: number) => void;
   onRequestDigest?: (digest?: string) => void;
+  rejectMessagesEffort?: (effort: unknown) => Error | undefined;
 };
 
 // When two attempts encode the same rejected request, the transport must
@@ -145,27 +159,89 @@ type ModelRequestBodyState = {
 export function rejectedModelRequestError(
   message: string,
   failure: Pick<ProviderErrorProjection, "errorCode" | "errorType" | "errorBody">,
+  messagesRetry?: true,
 ): Error {
   const { errorCode, errorType, errorBody } = failure;
   const error = Object.assign(new Error(message), { errorCode, errorType, errorBody });
-  return linkProviderFailure(error, failure);
+  return linkProviderFailure(
+    error,
+    failure,
+    messagesRetry && readMessagesRequestReceipt(failure) ? true : undefined,
+  );
+}
+
+function readModelRequestBodyState(options: object): ModelRequestBodyState | undefined {
+  // SAFETY: Only this module writes ModelRequestBodyState under the private symbol.
+  return Reflect.get(options, REQUEST_BODY) as ModelRequestBodyState | undefined;
 }
 
 export function modelRequestBodyState(
   options: object,
   inheritFrom?: object,
 ): ModelRequestBodyState {
-  const value =
-    Reflect.get(options, REQUEST_BODY) ?? (inheritFrom && Reflect.get(inheritFrom, REQUEST_BODY));
-  // SAFETY: Only this module writes the private symbol, always with ModelRequestBodyState.
-  const state = (value as ModelRequestBodyState | undefined) ?? {};
+  const state =
+    readModelRequestBodyState(options) ??
+    (inheritFrom && readModelRequestBodyState(inheritFrom)) ??
+    {};
   Reflect.set(options, REQUEST_BODY, state);
   return state;
+}
+
+function readSerializedMessagesThinking(
+  body: BodyInit | null | undefined,
+): { thinking: unknown; effort: unknown } | undefined {
+  try {
+    const json =
+      typeof body === "string"
+        ? body
+        : body instanceof Uint8Array
+          ? new TextDecoder().decode(body)
+          : undefined;
+    if (json === undefined) {
+      return undefined;
+    }
+    const request = new ModelRequestJson(json.trim());
+    if (request.json[0] !== "{") {
+      return undefined;
+    }
+    let model = false;
+    let messages = false;
+    let thinking: ModelRequestJson | undefined;
+    let output: ModelRequestJson | undefined;
+    for (const [key, value] of request.members()) {
+      if (key === "model") {
+        model = value.json[0] === '"';
+      } else if (key === "messages") {
+        messages = value.json[0] === "[";
+      } else if (key === "thinking") {
+        thinking = value;
+      } else if (key === "output_config") {
+        output = value;
+      }
+    }
+    if (!model || !messages) {
+      return undefined;
+    }
+    const type = thinking && readSerializedModelRequestProperty(thinking.json, "type");
+    if (thinking && type === undefined) {
+      return undefined;
+    }
+    return {
+      thinking: type,
+      effort:
+        type === "adaptive" && output
+          ? readSerializedModelRequestProperty(output.json, "effort")
+          : undefined,
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 export function withModelRequestBodyBytes(
   options: object | undefined,
   fetch: typeof globalThis.fetch,
+  observeMessages?: { canonicalProjection: boolean },
 ): typeof globalThis.fetch {
   const state = modelRequestBodyState(options ?? {});
   state.reportsBytes = true;
@@ -177,7 +253,34 @@ export function withModelRequestBodyBytes(
     } else if (init?.body instanceof Uint8Array) {
       state.onBytes?.(init.body.byteLength);
     }
-    return fetch(input, init);
+    if (!observeMessages) {
+      return fetch(input, init);
+    }
+    const signal = options && Reflect.get(options, "signal");
+    const guard =
+      signal instanceof AbortSignal && !signal.aborted && !init?.signal?.aborted
+        ? readModelRequestBodyState(signal)?.rejectMessagesEffort
+        : undefined;
+    const guarded = guard && readSerializedMessagesThinking(init?.body);
+    const rejected = guarded?.effort === undefined ? undefined : guard?.(guarded.effort);
+    if (rejected) {
+      return Promise.reject(rejected);
+    }
+    const body = init?.body;
+    return fetch(input, init).then((response) => {
+      if (!isNonValidationStatus(response.status)) {
+        const request = guard ? guarded : readSerializedMessagesThinking(body);
+        if (request) {
+          recordSelectedMessagesRequest(
+            response.headers,
+            request.thinking,
+            request.effort,
+            observeMessages.canonicalProjection,
+          );
+        }
+      }
+      return response;
+    });
   };
 }
 

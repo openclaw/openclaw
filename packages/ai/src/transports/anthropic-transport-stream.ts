@@ -34,7 +34,10 @@ import {
   type AnthropicTransportOptions,
 } from "./anthropic-transport-options.js";
 import { buildGuardedModelFetch } from "./host-policy.js";
-import { withModelRequestBodyBytes } from "./model-request-body.js";
+import {
+  preservesCanonicalMessagesPayload,
+  withModelRequestBodyBytes,
+} from "./model-request-body.js";
 import { resolveOpencodeSessionHeaders } from "./session-affinity.js";
 import {
   coalesceSseReadEvents,
@@ -214,6 +217,7 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
             transportOptions.thinkingEnabled === true
             ? buildGuardedModelFetch(model, undefined, { sanitizeSse: false })
             : buildGuardedModelFetch(model),
+          { canonicalProjection: preservesCanonicalMessagesPayload(options?.onPayload) },
         );
         const copilot = model.provider === "github-copilot";
         const bearerAuth = copilot || usesFoundryBearerAuth(resolveModelHeaderSentinels(model));

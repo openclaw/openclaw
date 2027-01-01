@@ -10,13 +10,17 @@ import {
 } from "../transports/anthropic-payload-policy.js";
 import { runAnthropicStreamLifecycle } from "../transports/anthropic-stream-lifecycle.js";
 import { applyAnthropicThinkingOptions } from "../transports/anthropic-transport-options.js";
-import { withModelRequestBodyBytes } from "../transports/model-request-body.js";
+import {
+  preservesCanonicalMessagesPayload,
+  withModelRequestBodyBytes,
+} from "../transports/model-request-body.js";
 import { resolveOpencodeSessionHeaders } from "../transports/session-affinity.js";
 import { streamFragmentError } from "../transports/transport-utils.js";
 import type { Model, SimpleStreamOptions, StreamFunction } from "../types.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { parseJsonWithRepair } from "../utils/json-parse.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
+import { unwrapForegroundMessagesRetryError } from "../utils/provider-failure.js";
 import { requireApiKey } from "../utils/required-api-key.js";
 import {
   isAnthropicOAuthApiKey,
@@ -96,12 +100,20 @@ async function* iterateAnthropicEvents(
   }
 }
 
+const stockMessagesOptions = new WeakSet<object>();
+
 export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStreamOptions> = (
   model,
   context,
   options,
 ) => {
   const stream = new AssistantMessageEventStream();
+  const observeMessages = {
+    canonicalProjection:
+      options !== undefined &&
+      stockMessagesOptions.has(options) &&
+      preservesCanonicalMessagesPayload(options.onPayload),
+  };
   const requestContext = prepareClaudeNoPrefillRequestContext(model, context, options);
   let requestOptions = options;
   if (options?.thinkingEnabled === true && !supportsClaudeAdaptiveThinking(model)) {
@@ -111,6 +123,11 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
       requestOptions = { ...options, thinkingEnabled: false, thinkingBudgetTokens: undefined };
     }
   }
+
+  const observeFetch = (fetch: typeof globalThis.fetch | undefined) =>
+    typeof fetch === "function"
+      ? withModelRequestBodyBytes(requestOptions, fetch, observeMessages)
+      : undefined;
 
   void runAnthropicStreamLifecycle({
     model,
@@ -127,7 +144,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
         const modelFetch = getAiTransportHost().buildModelFetch(model);
         client = await requestOptions.createClient({
           baseURL: model.baseUrl,
-          fetch: modelFetch ? withModelRequestBodyBytes(requestOptions, modelFetch) : undefined,
+          fetch: observeFetch(modelFetch),
           maxRetries: 0,
         });
         // Payload policy reads the built client (for example the Vertex region for cache TTLs).
@@ -161,7 +178,6 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
         const clientOptions = {
           baseURL: model.baseUrl,
           dangerouslyAllowBrowser: true,
-          fetch: modelFetch ? withModelRequestBodyBytes(requestOptions, modelFetch) : undefined,
           maxRetries: 0,
         };
         const baseHeaders = {
@@ -233,6 +249,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
         const { default: Anthropic } = await (anthropicSdkModule ??= import("@anthropic-ai/sdk"));
         client = new Anthropic({
           ...clientOptions,
+          fetch: observeFetch(modelFetch ?? globalThis.fetch),
           apiKey: configuredApiKey,
           authToken,
           defaultHeaders,
@@ -256,7 +273,10 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
               maxRetries: 0,
               headers,
             })
-            .asResponse();
+            .asResponse()
+            .catch((error: unknown) => {
+              throw unwrapForegroundMessagesRetryError(error);
+            });
           return {
             response,
             events: iterateAnthropicEvents(response, Stream, requestOptions?.signal),
@@ -293,5 +313,6 @@ export const streamSimpleAnthropic: StreamFunction<
     thinkingDisplay: options?.thinkingDisplay,
   };
   applyAnthropicThinkingOptions(model, base, options, "provider");
+  stockMessagesOptions.add(base);
   return streamAnthropic(model, context, base);
 };
