@@ -407,6 +407,38 @@ it.each<[string, (file: string) => void, RegExp]>([
   await expectRecoveryRefusedInPlace(sqlitePath, store, message);
 });
 
+it.each(["mixed", "equal counts", "index only"])(
+  "refuses before rebuilding when an index still refers to a missing row (%s)",
+  async (damage) => {
+    const { sqlitePath, store } = await createImportedStoreForCompaction();
+    seedCacheEntries(sqlitePath);
+    damagePage(sqlitePath, "cache_entries", (page) => {
+      const first = page.readUInt16BE(8);
+      page.writeUInt16BE(page.readUInt16BE(10), 8);
+      loseLastCell(page);
+      page.writeUInt16BE(first, 1);
+      page.writeUInt16BE(0, first);
+      page.writeUInt16BE(page.length - first, first + 2);
+    });
+    if (damage !== "index only") {
+      damagePage(sqlitePath, "idx_agent_cache_updated", loseLastCell);
+    }
+    if (damage === "equal counts") {
+      damagePage(sqlitePath, "sqlite_autoindex_cache_entries_1", (page) => {
+        loseLastCell(page);
+        page.writeUInt16BE(page.readUInt16BE(8), 5);
+      });
+    }
+    using copies = traceRecoveryCopies();
+    await expectRecoveryRefusedInPlace(
+      sqlitePath,
+      store,
+      /restore a verified backup.*row may be missing/isu,
+    );
+    expect(copies.steps).toEqual(["scan"]);
+  },
+);
+
 it("keeps the backup advice for a damaged table page that also leaves an index short", async () => {
   const { sqlitePath, store } = await createImportedStoreForCompaction();
   seedCacheEntries(sqlitePath);
@@ -418,7 +450,7 @@ it("keeps the backup advice for a damaged table page that also leaves an index s
     /original database stayed in place and was not repaired\. Keep it.*restore a verified backup\. .*Fragmentation of /su,
   );
   expect(message).not.toContain("doctor --fix");
-  expect(copies.steps.slice(0, 2)).toEqual(["scan", "rebuild"]);
+  expect(copies.steps).toEqual(["scan"]);
 });
 
 it.each([

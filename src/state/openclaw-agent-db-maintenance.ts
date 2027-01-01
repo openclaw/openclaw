@@ -137,8 +137,11 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
         label: `agent ${agentId}`,
         describeRepair: options.rebuildAllIndexes
           ? (indexes) =>
-              `Warning: Rebuilt ${indexes.length} agent ${agentId} SQLite indexes after page damage. No table rows were removed.`
-          : undefined,
+              `Warning: Rebuilt ${indexes.length} agent ${agentId} SQLite indexes after page damage.`
+          : options.rebuildAllIndexes === false
+            ? (indexes) =>
+                `Warning: Rebuilt corrupt agent ${agentId} SQLite indexes: ${indexes.join(", ")}.`
+            : undefined,
         assertCurrent: () => {
           assertOwned();
           assertOpenClawAgentDatabaseOwner(database, { agentId, pathname });

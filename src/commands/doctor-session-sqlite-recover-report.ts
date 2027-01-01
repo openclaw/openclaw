@@ -29,6 +29,7 @@ import {
 } from "../infra/sqlite-error-diagnostics.js";
 import {
   applySqliteIndexCorruptionRepair,
+  assertSqliteIndexRowsPresent,
   planFullSqliteIndexRebuild,
 } from "../infra/sqlite-index-schema.js";
 import {
@@ -470,12 +471,15 @@ function inspectSqliteForRecovery(
           classifySqliteFtsIntegrityFindings(database, error.findings, AGENT_FTS_SCHEMAS),
         );
       } catch {}
-      if (
-        tryRebuild &&
-        isCanonicalAgentIndexCorruptionError(error) &&
-        error.findings.some((finding) => String(finding).startsWith("*** in database "))
-      ) {
-        trial = tryIndexRebuild(database, sqlitePath);
+      if (tryRebuild && !ftsOnly && isCanonicalAgentIndexCorruptionError(error)) {
+        try {
+          assertSqliteIndexRowsPresent(database, error.findings);
+          if (error.findings.some((finding) => String(finding).startsWith("*** in database "))) {
+            trial = tryIndexRebuild(database, sqlitePath);
+          }
+        } catch (cause) {
+          trial = { ok: false, error: cause };
+        }
       }
     }
   }
