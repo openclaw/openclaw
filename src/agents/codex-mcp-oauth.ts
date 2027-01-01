@@ -5,6 +5,7 @@ import { pipeline } from "node:stream/promises";
 import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/client";
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { isRequestBodyLimitError, readRequestBodyWithLimit } from "../infra/http-body.js";
 import { isLocalhostOrIpLiteral } from "../infra/net/ssrf.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
@@ -672,7 +673,7 @@ export async function bindCodexMcpOAuth(
     }
     grant.assertCurrent();
     const fingerprint = createHash("sha256")
-      .update(JSON.stringify([config, grant.authorizationId]))
+      .update(stableStringify([config, grant.authorizationId]))
       .digest("hex");
     const previous = [...routes.values()].find(
       (binding) =>

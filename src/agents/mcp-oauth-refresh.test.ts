@@ -164,6 +164,31 @@ describe("MCP OAuth provider", () => {
           "x-tenant": "keep",
           Authorization: expect.stringMatching(/^Bearer [A-Za-z0-9_-]{43}$/u),
         });
+        const reproject = (tenant: string) => {
+          const { docs, other } = config.mcp.servers;
+          return buildCodexUserMcpServersThreadConfigPatchForRuntime(
+            {
+              mcp: {
+                servers: {
+                  other,
+                  docs: {
+                    ...docs,
+                    headers: {
+                      "x-tenant": tenant,
+                      Origin: docs.headers.Origin,
+                      Host: docs.headers.Host,
+                    },
+                  },
+                },
+              },
+            },
+            { localCodex: { signal: client.signal, bindingKey: "migration" } },
+          );
+        };
+        expect((await reproject("keep"))?.mcp_servers.docs).toEqual(entry);
+        const changed = (await reproject("changed"))?.mcp_servers.docs;
+        assert(changed && typeof changed === "object" && !Array.isArray(changed));
+        expect(changed.url).not.toBe(entry.url);
       } finally {
         client.abort();
       }
