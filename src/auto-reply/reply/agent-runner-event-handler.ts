@@ -95,7 +95,7 @@ export function createAgentRunEventHandler(params: {
         await deliverCompactionNoticePayload(
           createCompactionNoticePayload({
             phase: "incomplete",
-            text: "The AI service isn't answering right now. I keep trying, and the reply will come by itself.",
+            text: "The AI service isn't answering right now. I'm still trying.",
             currentMessageId,
             applyReplyToMode: params.turn.applyReplyToMode,
           }),

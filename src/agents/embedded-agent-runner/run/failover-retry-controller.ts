@@ -584,6 +584,30 @@ export function createEmbeddedRunFailoverRetryController(input: {
       ) {
         const now = monotonicNow();
         retries.silentSinceMs ??= now;
+        const deadlineMs =
+          params.timeoutMs > 0
+            ? retries.silentSinceMs + params.timeoutMs
+            : Number.POSITIVE_INFINITY;
+        const mailbox =
+          params.replyOperation &&
+          getSessionControllerEntryForOperation(params.replyOperation).mailbox;
+        const mustEnd = () => {
+          const laterTurnWaits =
+            retries.idleRetryCount >= MAX_SILENT_MODEL_RETRIES &&
+            mailbox?.entries.some(
+              ({ custody, phase, paused, abortSignal }) =>
+                custody.enqueued && phase === "waiting" && !paused && !abortSignal.aborted,
+            );
+          if (laterTurnWaits) {
+            params.replyOperation?.supersede();
+            params.abortSignal?.throwIfAborted();
+          }
+          return laterTurnWaits || monotonicNow() > deadlineMs;
+        };
+        if (mustEnd()) {
+          recordDecision("rejected", "retry_delay_unavailable");
+          return false;
+        }
         const { lastProfileId, pluginHarnessOwnsTransport } = preparedRuntime.snapshot();
         if (
           retries.idleRetryCount >= MAX_SILENT_MODEL_RETRIES &&
@@ -600,10 +624,6 @@ export function createEmbeddedRunFailoverRetryController(input: {
           recordDecision("accepted", "silent_model_wait");
           return true;
         }
-        const deadlineMs =
-          params.timeoutMs > 0
-            ? retries.silentSinceMs + params.timeoutMs
-            : Number.POSITIVE_INFINITY;
         const delayMs = resolveTransientRetryDelayMs({
           retryNumber: retries.idleRetryCount + 1,
           maxDelayMs: SILENT_MODEL_MAX_DELAY_MS,
@@ -617,9 +637,6 @@ export function createEmbeddedRunFailoverRetryController(input: {
         const tellPerson =
           !retries.silentNoticeSent && retries.idleRetryCount >= SILENT_MODEL_NOTICE_RETRY;
         retries.silentNoticeSent ||= tellPerson;
-        const mailbox =
-          params.replyOperation &&
-          getSessionControllerEntryForOperation(params.replyOperation).mailbox;
         const arrivals = mailbox?.nextSequence;
         await waitWithoutCapacity(
           "model silent",
@@ -627,17 +644,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
           SILENT_MODEL_CHECK_INTERVAL_MS,
           () => monotonicNow() - now < delayMs && mailbox?.nextSequence === arrivals,
         );
-        const separateMessageWaits =
-          retries.idleRetryCount > MAX_SILENT_MODEL_RETRIES &&
-          mailbox?.entries.some(
-            ({ fromPerson, phase, policy, paused, abortSignal }) =>
-              fromPerson &&
-              phase === "waiting" &&
-              policy.mode !== "steer" &&
-              !paused &&
-              !abortSignal.aborted,
-          );
-        if (monotonicNow() > deadlineMs || separateMessageWaits) {
+        if (mustEnd()) {
           recordDecision("rejected", "retry_delay_unavailable");
           return false;
         }

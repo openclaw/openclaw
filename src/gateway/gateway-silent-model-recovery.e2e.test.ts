@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readdir, readFile, rm } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
@@ -49,6 +49,7 @@ type Scenario = {
   limitsRetries?: boolean;
   secondAccountAnswers?: boolean;
   followup?: string;
+  message?: string;
   noTool?: boolean;
   refusal?: string;
   partialText?: readonly string[];
@@ -121,9 +122,10 @@ function scenarioAgent({
   droppedConnections,
   limitsRetries: scenarioLimitsRetries,
   secondAccountAnswers,
+  noTool,
 }: Scenario): string {
   if (secondAccountAnswers) {
-    return "two-accounts";
+    return noTool ? "two-accounts" : "two-accounts-tool";
   }
   if (droppedConnections) {
     return backup === "none" ? "dropped-solo" : "dropped";
@@ -153,6 +155,7 @@ async function startSuite() {
     env: { ...createAuthorityGatewayTestEnv(), OPENCLAW_SKIP_CRON: undefined },
   });
   const effects = path.join(state.workspaceDir, "effects.txt");
+  await writeFile(path.join(state.workspaceDir, "notes.txt"), "kept between cases\n");
   const chatEvents: unknown[] = [];
   const lifecycleErrors: unknown[] = [];
   const requests: Array<{ model: string; body: string; pausedPrograms: number }> = [];
@@ -383,25 +386,27 @@ async function startSuite() {
     },
     "answered",
   );
-  await state.writeAuthProfiles(
-    {
-      version: 1,
-      profiles: {
-        [`${SHARED_PRIMARY}:one`]: {
-          type: "api_key",
-          provider: SHARED_PRIMARY,
-          key: "synthetic-one",
+  for (const agentId of ["two-accounts", "two-accounts-tool"]) {
+    await state.writeAuthProfiles(
+      {
+        version: 1,
+        profiles: {
+          [`${SHARED_PRIMARY}:one`]: {
+            type: "api_key",
+            provider: SHARED_PRIMARY,
+            key: "synthetic-one",
+          },
+          [`${SHARED_PRIMARY}:two`]: {
+            type: "api_key",
+            provider: SHARED_PRIMARY,
+            key: "synthetic-two",
+          },
         },
-        [`${SHARED_PRIMARY}:two`]: {
-          type: "api_key",
-          provider: SHARED_PRIMARY,
-          key: "synthetic-two",
-        },
+        order: { [SHARED_PRIMARY]: [`${SHARED_PRIMARY}:one`, `${SHARED_PRIMARY}:two`] },
       },
-      order: { [SHARED_PRIMARY]: [`${SHARED_PRIMARY}:one`, `${SHARED_PRIMARY}:two`] },
-    },
-    "two-accounts",
-  );
+      agentId,
+    );
+  }
   for (const agentId of ["dropped", "dropped-solo", "limited"]) {
     await state.writeJson(`agents/${agentId}/agent/settings.json`, {
       retry: { provider: { maxRetries: 1 } },
@@ -416,6 +421,10 @@ async function startSuite() {
         main: {},
         solo: { workspace: state.workspaceDir, model: { primary: primaryRef, fallbacks: [] } },
         "two-accounts": {
+          workspace: state.workspaceDir,
+          model: { primary: `${SHARED_PRIMARY}/${SHARED_PRIMARY}`, fallbacks: [] },
+        },
+        "two-accounts-tool": {
           workspace: state.workspaceDir,
           model: { primary: `${SHARED_PRIMARY}/${SHARED_PRIMARY}`, fallbacks: [] },
         },
@@ -496,7 +505,6 @@ async function startSuite() {
       toolSearch: false,
       exec: { host: "gateway", security: "full", ask: "off", notifyOnExit: false },
     },
-    messages: { queue: { mode: "followup" } },
     plugins: { enabled: false, slots: { memory: "none" } },
     cron: { enabled: false },
     update: { checkOnStart: false },
@@ -550,16 +558,21 @@ async function startSuite() {
       ...(scenario.toolOutlivesRun ? { timeoutMs: 10_000 } : {}),
     });
     if (scenario.followup) {
-      await expect.poll(() => requests.length, { timeout: 20_000 }).toBeGreaterThan(1);
-      await client.request("chat.send", {
+      await expect.poll(() => requests.length, { timeout: TURN_TIMEOUT_MS }).toBeGreaterThan(1);
+      const { runId } = await client.request<{ runId: string }>("chat.send", {
         sessionKey,
-        message: scenario.followup,
+        message: scenario.message,
         deliver: false,
         idempotencyKey: randomUUID(),
       });
       await expect
-        .poll(() => JSON.stringify(chatEvents).includes(ANSWER), { timeout: 60_000 })
-        .toBe(true);
+        .poll(
+          async () =>
+            (await client.request<{ status: string }>("agent.wait", { runId, timeoutMs: 1_000 }))
+              .status,
+          { timeout: 60_000 },
+        )
+        .toBe("ok");
     }
     const completed = await client.request<{ status: string }>(
       "agent.wait",
@@ -714,17 +727,18 @@ it.each([{ noTool: true }, { noTool: false }])(
   },
 );
 
-it(
-  "answers a separate message that waits behind a silent turn",
+it.each(["/followup A separate question.", "Please also answer this."])(
+  "answers a later message while the model stays silent: %s",
   { timeout: TURN_TIMEOUT_MS + 30_000 },
-  async () => {
-    const outcome = await runSilentTurn({
-      route: "chat",
-      backup: "none",
-      followup: "A separate question, please answer now.",
-    });
+  async (message) => {
+    const followup = message.replace("/followup ", "");
+    const outcome = await runSilentTurn({ route: "chat", backup: "none", followup, message });
     expect(outcome.effects).toEqual(["ran"]);
+    for (const part of ["Save the note", followup, "function_call_output"]) {
+      expect(outcome.lastBody).toContain(part);
+    }
     expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+    expect(outcome.shown).not.toMatch(/did not answer|couldn't be completed/);
   },
 );
 

@@ -73,7 +73,7 @@ it.each([
 
 it.each([
   ["offline", "Waiting for network"],
-  ["silent", "Waiting for the AI service. The reply will come by itself."],
+  ["silent", "Waiting for the AI service. Still trying."],
 ])("shows the %s wait again after a reload until the model starts", async (reason, message) => {
   const history = activeHistory("run-live");
   const wait = { phase: "retrying", message, reason };

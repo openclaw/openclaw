@@ -148,7 +148,7 @@ it("projects transient model waits and clears them across later model calls", as
   ]);
 });
 
-it("tells the person once that the reply will come by itself", async () => {
+it("tells the person once that the run is still trying", async () => {
   const onBlockReply = vi.fn();
   const silent = { phase: "retrying", reason: "silent" };
   mockEvents(
@@ -160,7 +160,7 @@ it("tells the person once that the reply will come by itself", async () => {
   await execute({ onBlockReply });
 
   expect(onBlockReply.mock.calls.map(([payload]) => payload.text)).toEqual([
-    "The AI service isn't answering right now. I keep trying, and the reply will come by itself.",
+    "The AI service isn't answering right now. I'm still trying.",
   ]);
 });
 
