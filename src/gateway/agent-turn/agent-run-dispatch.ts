@@ -79,7 +79,7 @@ export function dispatchAgentRunFromGateway(params: {
   followupCompletion?: FollowupCompletionOwner;
   admittedRunEntry: RpcSourceRef | undefined;
   ingressOpts: Parameters<typeof agentCommandFromGatewayIngress>[0];
-  validateCommittedInput?: () => Promise<string>;
+  validateCommittedInput?: () => Promise<string | undefined>;
   turnSignal?: AbortSignal;
   loadMedia?: () => Promise<AgentRunMediaCustody | undefined>;
   runId: string;
@@ -345,7 +345,12 @@ export function dispatchAgentRunFromGateway(params: {
       const validate = params.validateCommittedInput;
       if (validate && registeredRunEntry) {
         const identity = getRpcSourceIdentity(registeredRunEntry);
-        return validate().then((id) => readCommittedAgentReply(identity, params.runId, id));
+        return validate().then((id) => {
+          if (!id) {
+            throw new Error("A plugin blocked this message. It was not run again.");
+          }
+          return readCommittedAgentReply(identity, params.runId, id);
+        });
       }
       return params.loadMedia ? params.loadMedia().then(activateAgent) : activateAgent();
     } catch (error) {

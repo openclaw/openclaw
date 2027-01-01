@@ -225,6 +225,21 @@ it("retries input whose turn already recorded its model prompt without accepting
   ).rejects.toThrow("conflicts with the committed input");
 });
 
+it("does not confirm a retry that a message hook blocks before the comparison", async () => {
+  const runId = "blocked-retry";
+  const source = await stage(runId);
+  await source.run(() =>
+    persistSessionTranscriptTurn(scope(), { messages: [{ message: source.message }] }),
+  );
+  await finish(source);
+  const retry = await stage(runId, {
+    message: message(runId, "changed text"),
+    prepareMessageAfterIdempotencyCheck: () => undefined,
+  });
+  await expect(retry.validateCommittedReplay?.()).resolves.toBeUndefined();
+  await finish(retry);
+});
+
 it.each([false, true])(
   "permits exact persistence after custody closes (collected: %s)",
   async (collected) => {
