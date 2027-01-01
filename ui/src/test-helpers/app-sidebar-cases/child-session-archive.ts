@@ -105,6 +105,7 @@ describe("AppSidebar child session archives", () => {
   });
 
   it("updates child disclosure after archive and restore", async () => {
+    await import("../../lib/toast-view.tsx");
     const { parent, child } = family();
     parent.updatedAt = 1;
     child.updatedAt = 2;
