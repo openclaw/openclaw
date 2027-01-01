@@ -57,7 +57,7 @@ export const SavePage = Type.Object(
     aliases: Type.Optional(strings),
     tags: Type.Optional(strings),
     dependencies: Envelope.properties.dependencies,
-    attachments: Type.Optional(Type.Array(Type.Union([SourceCitation, Evidence]))),
+    attachments: Type.Optional(Type.Array(Type.Partial(Evidence))),
     source: Type.Optional(
       Type.Object(
         {

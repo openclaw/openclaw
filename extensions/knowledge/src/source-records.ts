@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { Compile } from "typebox/compile";
+import { Check } from "typebox/value";
 import { parseDocument } from "yaml";
 import { annotationEvidence } from "./annotations.js";
 import { fileStamp, withEvidenceFile } from "./evidence-files.js";
 import { parseYaml } from "./files.js";
-import { Envelope, type Evidence, type LoadedRecord } from "./model.js";
+import { Envelope, Evidence, type LoadedRecord } from "./model.js";
 import { PublicationFiles } from "./publication-files.js";
 import {
   canonicalEvidenceJson,
@@ -13,7 +14,6 @@ import {
   expandEvidence,
   mapMetadataEvidence,
   SOURCE_DESCRIPTOR_MAX_BYTES,
-  type SourceCitation,
 } from "./source-descriptors.js";
 
 const UNSAFE_NAME_CHARACTER = new RegExp(String.raw`[\\\u0000-\u001f]`);
@@ -69,8 +69,8 @@ export function readSourceDescriptor(root: string, relative: string): string {
 const compileRecord = () => Compile(Envelope);
 let recordValidator: ReturnType<typeof compileRecord> | undefined;
 
-export function resolveCitation(root: string, citation: SourceCitation | Evidence): Evidence {
-  if ("path" in citation) {
+export function resolveCitation(root: string, citation: Partial<Evidence>): Evidence {
+  if (Check(Evidence, citation)) {
     return citation;
   }
   return expandEvidence(citation, (file) => {
