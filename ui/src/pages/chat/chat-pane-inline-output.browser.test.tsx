@@ -627,6 +627,7 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   state.chatReadingHistory = true;
   await pane.updateComplete;
   expect.soft(renders.mock.calls.length, "progress history policy pane renders").toBe(0);
+  await settleReader();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   try {
     for (let gesture = 0; gesture < 2; gesture++) {

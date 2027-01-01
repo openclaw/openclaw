@@ -22,6 +22,7 @@ export type AgentAttemptParams = Pick<
     preparedRunAdmission: PreparedAgentRunAdmission;
     providerOverride: string;
     modelOverride: string;
+    modelSelectionLocked?: boolean;
     modelHasVision?: boolean;
     modelThinkingCapability?: RunEmbeddedAgentInternalParams["modelThinkingCapability"];
     preparedModelProfile?: RunEmbeddedAgentInternalParams["preparedModelProfile"];

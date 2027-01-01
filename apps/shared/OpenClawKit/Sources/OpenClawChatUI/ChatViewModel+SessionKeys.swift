@@ -446,6 +446,7 @@ extension OpenClawChatViewModel {
             updated.thinkingLevels = nil
             updated.thinkingOptions = nil
             updated.thinkingDefault = nil
+            updated.effectiveThinkingLevel = nil
         }
         if let index = existingIndex {
             self.sessions[index] = updated

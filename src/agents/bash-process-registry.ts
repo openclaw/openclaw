@@ -105,10 +105,12 @@ export interface ProcessSession {
   notifyDeliveryContext?: DeliveryContext;
   notifySessionTarget?: SessionEventTarget;
   diagnosticTrace?: DiagnosticTraceContext;
+  restartTraceparent?: string;
   execDelivery?: ExecExitDelivery;
   // Null means this command already used its one stall notice.
   stallNotice?: SessionEventReceipt | null;
   operatorSource?: QueuedOperatorRecoverySource;
+  sourcePolicy?: unknown;
   /** The unit of a restored service whose record doesn't say who started it. */
   unitWithoutRequester?: string;
   exitWakeAfterYield?: true;
