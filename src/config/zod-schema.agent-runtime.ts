@@ -284,6 +284,7 @@ const ToolFsSchema = z
 const ToolLoopDetectionSchema = z
   .strictObject({
     enabled: z.boolean().optional(),
+    recoveryAttempts: z.number().int().min(0).max(2).optional(),
   })
   .optional();
 
