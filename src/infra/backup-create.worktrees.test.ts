@@ -35,23 +35,22 @@ describe("backup managed workspaces", () => {
     "backs up pre-Doctor state without rewriting schema %s",
     backupCase({ prefix: "backup-worktree-upgrade-" })(async (state, schemaVersion) => {
       const databasePath = resolveOpenClawStateSqlitePath(state.env);
-      const live = state.statePath("checkouts", "live");
-      const removed = state.statePath("checkouts", "removed");
-      await mkdirs(path.dirname(databasePath), live, removed);
-      await fs.writeFile(path.join(live, "source.txt"), "live checkout\n");
-      await fs.writeFile(path.join(removed, "source.txt"), "reused path\n");
+      await mkdirs(path.dirname(databasePath));
+      const liveFile = await state.writeText("checkouts/live/source.txt", "live checkout\n");
+      const reused = await state.writeText("checkouts/removed/source.txt", "reused path\n");
       createOwnedSqliteDatabase({ sqlitePath: databasePath, role: "global", schemaVersion });
       withDatabase(databasePath, (database) => {
         database.exec("CREATE TABLE state_leases (scope TEXT NOT NULL)");
         if (schemaVersion === 17) {
-          database.exec(`CREATE TABLE worktrees (
-            path TEXT NOT NULL, removed_at INTEGER
-          ) STRICT`);
+          database.exec("CREATE TABLE worktrees (path TEXT NOT NULL, removed_at INTEGER) STRICT");
           const insert = database.prepare("INSERT INTO worktrees (path, removed_at) VALUES (?, ?)");
-          insert.run(live, null);
-          insert.run(removed, 2);
+          insert.run(path.dirname(liveFile), null);
+          insert.run(path.dirname(reused), 2);
         }
       });
+      const workspace = state.statePath("worktree-projections");
+      await fs.mkdir(workspace, { mode: 0o111 });
+      await state.writeConfig({ agents: { defaults: { workspace } } });
       const original = await fs.readFile(databasePath);
       const archive = await createVerifiedBackup(state);
       const restored = await restoreBackup(state, archive);
@@ -59,11 +58,11 @@ describe("backup managed workspaces", () => {
         path.join(restored.targetPath, buildBackupArchivePath(archive.archiveRoot, source));
       const readRestored = (source: string) => fs.readFile(restoredPath(source), "utf8");
       if (schemaVersion === 17) {
-        await expectAbsent(restoredPath(path.join(live, "source.txt")));
+        await expectAbsent(restoredPath(liveFile));
       } else {
-        await expect(readRestored(path.join(live, "source.txt"))).resolves.toBe("live checkout\n");
+        await expect(readRestored(liveFile)).resolves.toBe("live checkout\n");
       }
-      await expect(readRestored(path.join(removed, "source.txt"))).resolves.toBe("reused path\n");
+      await expect(readRestored(reused)).resolves.toBe("reused path\n");
       expectDatabaseRows(restoredPath(databasePath), "PRAGMA user_version", [
         { user_version: schemaVersion },
       ]);
