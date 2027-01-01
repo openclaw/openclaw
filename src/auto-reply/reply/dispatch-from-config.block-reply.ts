@@ -6,6 +6,7 @@ import type { BlockReplyContext } from "../get-reply-options.types.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  isHostNoticePayload,
   isReplyPayloadStatusNotice,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
@@ -79,7 +80,12 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
         !independentDurableBlock &&
         payload.isReasoning !== true &&
         payload.isCommentary !== true;
-      if (payload.text && contributesToFinalReply) {
+      const joinsFinalReply =
+        contributesToFinalReply && params.replyOptions?.blockRepliesJoinFinalReply?.() !== false;
+      const deferThisBlock = deferFinalTtsText && joinsFinalReply;
+      const withheldFromSpeech =
+        contributesToFinalReply && !joinsFinalReply && !isHostNoticePayload(payload);
+      if (payload.text && joinsFinalReply) {
         if (state.progressState.accumulatedBlockText.length > 0) {
           state.progressState.accumulatedBlockText += "\n";
         }
@@ -93,7 +99,7 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
       let source: BlockReplySource | undefined;
       let cleanedPayload = payload;
       if (payload.text && cleanBlockTtsDirectiveText && contributesToFinalReply) {
-        if (!deferFinalTtsText) {
+        if (!deferThisBlock) {
           source = pendingBlockSource ?? createBlockReplySource();
         }
         const text = cleanBlockTtsDirectiveText.push(payload.text);
@@ -111,7 +117,6 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
         if (terminal) {
           setBlockReplyDelivery(Promise.resolve({ outcome: "cancelled" }), visiblePayload);
         }
-        const deferThisBlock = deferFinalTtsText && contributesToFinalReply;
         if (deferThisBlock) {
           const hasNonTextContent = Boolean(
             visiblePayload.mediaUrl ||
@@ -144,7 +149,10 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
           return;
         }
         const ttsPayload =
-          terminal || payload.isReasoning === true || payload.isCommentary === true
+          terminal ||
+          withheldFromSpeech ||
+          payload.isReasoning === true ||
+          payload.isCommentary === true
             ? visiblePayload
             : await maybeApplyTtsWithFinalizationLease(visiblePayload, "block");
         const normalizedPayload = await normalizeReplyMediaPayload(ttsPayload);
@@ -204,7 +212,7 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
       };
       if (cleanBlockTtsDirectiveText && contributesToFinalReply && payload.text) {
         drain = async (text) => {
-          if (!text || deferFinalTtsText) {
+          if (!text || deferThisBlock) {
             source?.setComplete(true);
             return;
           }

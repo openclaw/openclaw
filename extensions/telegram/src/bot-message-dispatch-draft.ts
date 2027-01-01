@@ -16,6 +16,7 @@ import type { TelegramDraftPreview } from "./draft-stream-message.js";
 import { createTelegramDraftStream } from "./draft-stream.js";
 import { isTelegramInlineButtonsAvailableInChat } from "./inline-buttons.js";
 import type { DraftLaneState, LaneName } from "./lane-delivery-text-deliverer.js";
+import { turnEmitsReasoningInContent } from "./model-reasoning-compat.js";
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
 import { splitTelegramReasoningText } from "./reasoning-lane-coordinator.js";
 import { buildTelegramRichMarkdownPlan, TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
@@ -364,6 +365,9 @@ export async function ingestDraftLaneSegments(
   if (isReasoning !== true) {
     const stream = turn.answerLane.stream;
     if (!stream) {
+      return;
+    }
+    if (turnEmitsReasoningInContent(turn)) {
       return;
     }
     const rotationPending =

@@ -299,6 +299,12 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
           if (isDispatchOperationAborted()) {
             return;
           }
+          if (
+            payload.kind === "preamble" &&
+            params.replyOptions?.blockRepliesJoinFinalReply?.() === false
+          ) {
+            return false;
+          }
           if (!forwardItemEvent && deliverStandaloneCommentaryProgress) {
             markProgress();
           }

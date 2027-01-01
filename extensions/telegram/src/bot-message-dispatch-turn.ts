@@ -52,6 +52,11 @@ import type { TelegramDispatchTurn as Turn } from "./bot-message-dispatch.types.
 import { buildTypingThreadParams } from "./bot/helpers.js";
 import { TELEGRAM_CHAT_ACTION_INTERVAL_MS } from "./chat-action-timing.js";
 import { telegramInboundEventDelivery } from "./inbound-event-delivery.js";
+import {
+  resolveEmitsReasoningInContent,
+  setTurnEmitsReasoningInContent,
+  turnEmitsReasoningInContent,
+} from "./model-reasoning-compat.js";
 import { holdTelegramQueuedNotice } from "./queued-notice.js";
 import { resolveTelegramReactionLevel } from "./reaction-level.js";
 
@@ -354,6 +359,7 @@ function createTelegramDispatchReplyOptions(
             });
           }
         : undefined,
+    blockRepliesJoinFinalReply: () => !turnEmitsReasoningInContent(turn),
     onBlockReplyQueued: turn.answerLane.stream
       ? (payload, blockContext) =>
           queueDraftProgress(() => prepareQueuedAnswerBlock(turn, payload, blockContext))
@@ -482,6 +488,12 @@ function createTelegramDispatchReplyOptions(
     onCompactionEnd: isRoomEvent
       ? undefined
       : (payload) => enqueueDraftEvent(turn, () => handleCompactionEnd(turn, payload)),
-    onModelSelected,
+    onModelSelected: (ctx) => {
+      setTurnEmitsReasoningInContent(
+        turn,
+        resolveEmitsReasoningInContent(turn.cfg, ctx.provider, ctx.model),
+      );
+      onModelSelected?.(ctx);
+    },
   };
 }

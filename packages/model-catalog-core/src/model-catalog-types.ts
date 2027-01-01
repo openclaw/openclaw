@@ -58,6 +58,7 @@ export type ModelCatalogCompatConfig = {
   maxTokensField?: "max_completion_tokens" | "max_tokens";
   seedField?: "seed" | "random_seed";
   emitsDsmlToolCalls?: boolean;
+  emitsReasoningInContent?: boolean;
   requiresTypedUnionBranches?: boolean;
   requiresNonEmptyUserOrAssistantMessage?: boolean;
   cacheControlSystemOnly?: boolean;

@@ -126,6 +126,138 @@ it.each(["See [", "Example:\n```text\nkeep two spaces  \nkeep a tab\t\n```"])(
   },
 );
 
+const heldBlockText = "Untagged reasoning the channel holds back.";
+const heldBlockMedia = "https://example.com/chart.png";
+
+it.each([
+  {
+    name: "a text-only block",
+    block: { text: heldBlockText },
+    sentBlock: { text: heldBlockText, kind: "block" },
+  },
+  {
+    name: "the text of a media-bearing block",
+    block: { text: heldBlockText, mediaUrl: heldBlockMedia },
+    sentBlock: { text: heldBlockText, mediaUrl: heldBlockMedia, kind: "block" },
+  },
+])(
+  "dispatchReplyFromConfig keeps $name the channel holds back out of the captioned final",
+  async ({ block, sentBlock }) => {
+    installCaptionedVoiceTestPlugin("telegram");
+    ttsMocks.state.synthesizeFinalAudio = true;
+    const delivered: Array<{ text?: string; mediaUrl?: string; kind: string }> = [];
+    const dispatcher = createReplyDispatcher({
+      deliver: async (payload, { kind }) => {
+        delivered.push({ text: payload.text, mediaUrl: payload.mediaUrl, kind });
+      },
+    });
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+      cfg: { tts: { auto: "always" } },
+      dispatcher,
+      replyOptions: { blockRepliesJoinFinalReply: () => false },
+      replyResolver: async (_ctx, opts) => {
+        await opts?.onBlockReply?.(block);
+        return { text: "The actual reply." };
+      },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+    expect(delivered).toEqual([
+      sentBlock,
+      { text: "The actual reply.", mediaUrl: "https://example.com/tts-synth.opus", kind: "final" },
+    ]);
+    const finalSpeech = (text: unknown) =>
+      expect.objectContaining({ kind: "final", payload: expect.objectContaining({ text }) });
+    expect(ttsMocks.maybeApplyTtsToPayload).toHaveBeenCalledWith(finalSpeech("The actual reply."));
+    expect(ttsMocks.maybeApplyTtsToPayload).not.toHaveBeenCalledWith(
+      finalSpeech(expect.stringContaining(heldBlockText)),
+    );
+  },
+);
+
+it.each([
+  { name: "skips a block the channel holds back", joins: false, metadata: {}, spoken: false },
+  { name: "speaks a block that joins the final", joins: true, metadata: {}, spoken: true },
+  {
+    name: "speaks a host notice beside held blocks",
+    joins: false,
+    metadata: { hostNotice: true as const },
+    spoken: true,
+  },
+])("per-block speech $name", async ({ joins, metadata, spoken }) => {
+  ttsMocks.resolveTtsConfig.mockReturnValue({ mode: "all" });
+  const delivered: Array<{ text?: string; kind: string }> = [];
+  const dispatcher = createReplyDispatcher({
+    deliver: async (payload, { kind }) => {
+      delivered.push({ text: payload.text, kind });
+    },
+  });
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+    cfg: { tts: { auto: "always" } },
+    dispatcher,
+    replyOptions: { blockRepliesJoinFinalReply: () => joins },
+    replyResolver: async (_ctx, opts) => {
+      await opts?.onBlockReply?.(setReplyPayloadMetadata({ text: heldBlockText }, metadata));
+      return { text: "The actual reply." };
+    },
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+  expect(delivered).toEqual([
+    { text: heldBlockText, kind: "block" },
+    { text: "The actual reply.", kind: "final" },
+  ]);
+  const synthesized = ttsMocks.maybeApplyTtsToPayload.mock.calls.map(([params]) => params);
+  const speech = (kind: string, text: string) =>
+    expect.objectContaining({ kind, payload: expect.objectContaining({ text }) });
+  expect(synthesized).toEqual([
+    ...(spoken ? [speech("block", heldBlockText)] : []),
+    speech("final", "The actual reply."),
+  ]);
+});
+
+it("dispatchReplyFromConfig sends the answer once when the channel held it from a media block", async () => {
+  installCaptionedVoiceTestPlugin("telegram");
+  ttsMocks.state.synthesizeFinalAudio = true;
+  const answer = { text: "Here is the chart.", mediaUrl: heldBlockMedia };
+  const delivered: Array<{ text?: string; kind: string }> = [];
+  const dispatcher = createReplyDispatcher({
+    deliver: async (payload, { kind }) => {
+      delivered.push({ text: payload.text, kind });
+      return { visibleReplySent: kind === "final" || !payload.text };
+    },
+  });
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+    cfg: { tts: { auto: "always" } },
+    dispatcher,
+    replyOptions: { blockRepliesJoinFinalReply: () => false },
+    replyResolver: async (_ctx, opts) => {
+      const pipeline = blockPipeline(opts);
+      try {
+        pipeline.enqueue(answer);
+        await pipeline.flush({ force: true });
+        const { replyPayloads } = await buildReplyPayloads({
+          payloads: [{ ...answer }],
+          blockStreamingEnabled: true,
+          blockReplyPipeline: pipeline,
+          replyToMode: "off",
+        });
+        return replyPayloads;
+      } finally {
+        pipeline.stop();
+      }
+    },
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+  expect(delivered.filter(({ kind }) => kind === "final")).toEqual([
+    { text: answer.text, kind: "final" },
+  ]);
+});
+
 it("settles retained followup streams before external cleanup", async () => {
   let retained: GetReplyOptions | undefined;
   const delivered: string[] = [];

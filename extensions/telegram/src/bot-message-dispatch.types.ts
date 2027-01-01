@@ -183,4 +183,6 @@ export type TelegramDispatchTurn = TelegramDispatchTurnConfig &
     hadErrorReplyFailureOrSkip: boolean;
     finalHandoff?: "progress-continuation" | "delivery-queue";
     dispatchError?: unknown;
+    emitsReasoningInContent: boolean;
+    emitsReasoningInContentBySession?: Map<string, boolean>;
   };

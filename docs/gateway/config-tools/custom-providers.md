@@ -160,7 +160,7 @@ When you override a model from a provider's catalog, each price you set, includi
 
 ### Custom provider capability declarations
 
-Use `compat` on a model entry when your endpoint needs a different request format. Set only what you have verified. Known providers do not need it, and `openclaw doctor --fix` removes settings that match their defaults.
+Use `compat` on a model entry when your endpoint needs a different request format or returns replies in an unusual one. Set only what you have verified. Known providers do not need it, and `openclaw doctor --fix` removes settings that match their defaults.
 
 | Key                                           | Meaning                                                                                                                                                                                         |
 | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -178,6 +178,7 @@ Use `compat` on a model entry when your endpoint needs a different request forma
 | `supportsStrictMode`                          | Accepts `strict` on tools. Set `false` if the endpoint rejects it.                                                                                                                              |
 | `requiresStringContent`                       | Needs message content as plain text.                                                                                                                                                            |
 | `strictMessageKeys`                           | Rejects unknown message fields.                                                                                                                                                                 |
+| `emitsReasoningInContent`                     | The model writes its reasoning into the reply text. Off by default. See [Reasoning in the reply text](/gateway/config-tools/custom-providers#reasoning-in-the-reply-text).                      |
 | `visibleReasoningDetailTypes`                 | Reasoning types that can be shown in transcripts.                                                                                                                                               |
 | `maxTokensField`                              | `max_tokens` or `max_completion_tokens`.                                                                                                                                                        |
 | `thinkingFormat`                              | The endpoint's format for thinking settings.                                                                                                                                                    |
@@ -193,6 +194,29 @@ Use `compat` on a model entry when your endpoint needs a different request forma
 **The server rejects `reasoning_effort`:** set `compat.supportsReasoningEffort: false` on the model. See [custom endpoint thinking](/tools/thinking#custom-openai-compatible-endpoints).
 
 **The log says `<provider>/<model> returned no token usage`:** set `compat.supportsUsageInStreaming: true` if the server supports it. Without usage, context size is estimated and costs are unknown.
+
+### Reasoning in the reply text
+
+Some OpenAI-compatible servers put a model's reasoning in the normal reply text, so Telegram shows it as if it were the answer. If your server has a reasoning parser, turn that on instead: it fixes every channel. If it does not, set `emitsReasoningInContent` on the model:
+
+```json5 validate=false
+{
+  id: "local-model",
+  name: "Local model",
+  compat: { emitsReasoningInContent: true },
+}
+```
+
+It changes only what Telegram shows for that model:
+
+- No live preview of the answer, no text blocks with block streaming, and no notes from the model before tool calls. You see the reply when it is finished.
+- Reasoning between tags such as `<think>` and `</think>` is removed from the final reply. If the model wrote only reasoning, you may get a notice that no answer was returned.
+- Files sent before the final reply arrive without a caption, and automatic speech does not read text that contained reasoning.
+- If the final reply has only buttons, they appear under "Choose an option."
+
+It cannot hide reasoning without tags in the final reply, or reasoning that ends with a lone `</think>` and no answer after it. Other channels are not affected.
+
+Older OpenClaw versions reject this key. Before you go back to one, remove it or run that version's `openclaw doctor --fix`.
 
 ### Amazon Bedrock discovery
 
