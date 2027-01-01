@@ -471,6 +471,14 @@ export function createAcpAgentHarness(params: {
             ),
         );
         generation.signal.throwIfAborted();
+        if (!entries) {
+          return {
+            entries: [],
+            outcomes: [
+              { provider: id, status: "unavailable" as const, rejectionScope: "catalog" as const },
+            ],
+          };
+        }
         return {
           entries: [
             ...entries,

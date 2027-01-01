@@ -11,7 +11,7 @@ export async function inspectNativeModelCatalog(
   agent: string,
   options: InspectAgentModelsOptions & { signal: AbortSignal },
   normalizeLevel: OpenClawPluginApi["runtime"]["agent"]["normalizeThinkingLevel"],
-): Promise<ModelCatalogEntry[]> {
+): Promise<ModelCatalogEntry[] | undefined> {
   const provider = `acp-${agent}`;
   const { agentCommand, signal: generation, timeoutMs = 120_000, ...environment } = options;
   const signal = AbortSignal.any([generation, AbortSignal.timeout(timeoutMs)]);
@@ -36,14 +36,22 @@ export async function inspectNativeModelCatalog(
   try {
     const handle = await runtime.ensureSession({ sessionKey: "catalog", agent, mode: "oneshot" });
     const status = await runtime.getStatus({ handle });
+    const availableModels = status.models?.availableModels;
+    if (!availableModels) {
+      return undefined;
+    }
     const input: ModelCatalogEntry["input"] = [...records.values()].some(
       (record) => record.agentCapabilities?.promptCapabilities?.image,
     )
       ? ["text", "image"]
       : ["text"];
-    const entries: ModelCatalogEntry[] = (status.models?.availableModels ?? []).map(
-      ({ modelId: id, name }) => ({ provider, id, name, nativeRuntime: provider, input }),
-    );
+    const entries: ModelCatalogEntry[] = availableModels.map(({ modelId: id, name }) => ({
+      provider,
+      id,
+      name,
+      nativeRuntime: provider,
+      input,
+    }));
     const initial = status.details?.configOptions;
     const model = readAcpSelectOption(initial, "model");
     if (model && model.currentValue !== status.models?.currentModelId) {

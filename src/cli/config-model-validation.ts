@@ -423,7 +423,12 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
     const catalog =
       runtimeId && runtimeId !== "openclaw" && loadNativeModelCatalog
         ? await lease.run(() =>
-            loadNativeModelCatalog({ provider, modelId: model, runtime: runtimeId }),
+            loadNativeModelCatalog({
+              provider,
+              modelId: model,
+              runtime: runtimeId,
+              allowDiscoveryFailure: true,
+            }),
           )
         : modelCatalog;
     if (

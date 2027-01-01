@@ -476,6 +476,34 @@ module.exports = { id: "harness-fixture", register(api) {
     },
     { modelId: "native-only", runtime: "pin-native", declinesRoute: false, errors: [] },
     {
+      modelId: "exact-supported",
+      runtime: "pin-native",
+      declinesRoute: false,
+      catalogError: "Error",
+      errors: [],
+    },
+    {
+      modelId: "host-typo",
+      runtime: "pin-native",
+      declinesRoute: false,
+      catalogError: "Error",
+      errors: ["Unknown model: pin-alpha/host-typo"],
+    },
+    {
+      modelId: "exact-supported",
+      runtime: "pin-native",
+      declinesRoute: false,
+      catalogError: "AbortError",
+      errors: ["Unable to validate model reference: catalog interrupted"],
+    },
+    {
+      modelId: "exact-supported",
+      runtime: "pin-native",
+      declinesRoute: false,
+      catalogError: "PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED",
+      errors: ["Unable to validate model reference: catalog interrupted"],
+    },
+    {
       modelId: "native-only",
       runtime: "pin-native",
       declinesRoute: true,
@@ -494,8 +522,8 @@ module.exports = { id: "harness-fixture", register(api) {
       errors: ["Unknown model: pin-alpha/native-only"],
     },
   ])(
-    "validates $modelId on $runtime (declines route: $declinesRoute)",
-    async ({ modelId, runtime, declinesRoute, errors }) => {
+    "validates $modelId on $runtime (declines route: $declinesRoute, catalog error: $catalogError)",
+    async ({ modelId, runtime, declinesRoute, catalogError, errors }) => {
       await withProviderFixtures(async ({ config, state }) => {
         const id = "pin-native";
         const plugin = writePlugin({
@@ -514,10 +542,14 @@ module.exports = { id: "harness-fixture", register(api) {
           : { supported: true },
       )}),
       runAttempt: async () => ({ ok: false, error: "unused" }),
-      loadModelCatalog: async () => [
-        { id:"native-media",name:"Native audio",provider:"pin-alpha",nativeRuntime:${JSON.stringify(id)},inference:{chat:false} },
-        { id: "native-only", name: "Native only", provider: "pin-alpha", nativeRuntime: ${JSON.stringify(id)} },
-      ],
+      loadModelCatalog: async () => {
+        const failure = ${JSON.stringify(catalogError)};
+        if (failure) throw Object.assign(new Error("catalog interrupted"), { name: failure, code: failure });
+        return [
+          { id:"native-media",name:"Native audio",provider:"pin-alpha",nativeRuntime:${JSON.stringify(id)},inference:{chat:false} },
+          { id: "native-only", name: "Native only", provider: "pin-alpha", nativeRuntime: ${JSON.stringify(id)} },
+        ];
+      },
     });
   },
 };`,
@@ -543,7 +575,8 @@ module.exports = { id: "harness-fixture", register(api) {
         });
 
         expect(result).toEqual({
-          refsChecked: modelId === "native-media" ? 0 : 1,
+          refsChecked:
+            modelId === "native-media" || (catalogError && catalogError !== "Error") ? 0 : 1,
           refsTotal: 1,
           errors: errors.map((error) => expect.stringContaining(error)),
         });
