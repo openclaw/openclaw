@@ -2,7 +2,6 @@ import os from "node:os";
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { AgentProfilesError } from "agentprofiles";
 import {
   resolveAgentConfig,
   resolveAgentDir,
@@ -107,28 +106,6 @@ import {
 } from "./status-model-auth.js";
 import { formatCompactPluginHealthLine } from "./status-plugin-health.js";
 import type { BuildStatusTextParams } from "./status-text.types.js";
-
-function resolveStatusProfile<T>(
-  wireModelId: string | undefined,
-  explicitProfileId: string | undefined,
-  resolveProfile: () => T,
-): T | undefined {
-  try {
-    return resolveProfile();
-  } catch (error) {
-    if (
-      wireModelId === undefined &&
-      explicitProfileId !== undefined &&
-      error instanceof AgentProfilesError &&
-      error.message === "Explicit profile does not apply" &&
-      error.issues.length === 1 &&
-      error.issues[0] === explicitProfileId + ":missing:wireModelId"
-    ) {
-      return undefined;
-    }
-    throw error;
-  }
-}
 
 function buildStatusUptimeValue(): string {
   const format = (ms: number) => formatDurationCompact(ms, { spaced: true }) ?? "0s";
@@ -697,22 +674,6 @@ export async function buildStatusReplyParts(
     selectedLookupProvider,
     selectedLookupModel,
   );
-  const findStatusProfileEntry = (lookupProvider: string, lookupModel: string) => {
-    if (catalog && catalogView) {
-      const entry = findModelInCatalog(catalog.entries, lookupProvider, lookupModel);
-      return (
-        entry &&
-        catalogView.selectRuntimeEntry({
-          entry,
-          runtimeId: effectiveHarness ?? "openclaw",
-          allowApiFallback: false,
-        }).variants[0]
-      );
-    }
-    return findModelInCatalog(contextCatalog, lookupProvider, lookupModel);
-  };
-  const selectedProfileEntry = findStatusProfileEntry(selectedLookupProvider, selectedLookupModel);
-  const selectedWireModelId = selectedProfileEntry?.id;
   const initialActiveCatalogEntry = findModelInCatalog(
     contextCatalog,
     activeProvider,
@@ -723,48 +684,45 @@ export async function buildStatusReplyParts(
     effectiveHarness === "openclaw" ? "embedded" : (effectiveHarness ?? "embedded");
   const profileSelection = resolveModelProfileSelection(cfg, statusAgentId);
   const configuredProfile = profileSelection?.agent ?? profileSelection?.defaults;
-  const explicitProfileId = configuredProfile === "auto" ? undefined : configuredProfile;
+  const hasExplicitProfile = configuredProfile !== undefined && configuredProfile !== "auto";
   const canPrepareThinkingProfile =
     (resolvedThinkLevel === undefined || params.thinkingExplicit === false) &&
     sessionThinkingLevel === undefined &&
     configuredThinkingDefault === undefined &&
-    selectedProfileEntry !== undefined &&
+    selectedCatalogEntry !== undefined &&
     effectiveHarness !== undefined &&
-    (effectiveHarness === "openclaw" || selectedProfileEntry.nativeRuntime === effectiveHarness) &&
-    (explicitProfileId !== undefined ||
-      hasBuiltInReasoningDefault(selectedLookupProvider, profileRuntime));
+    (effectiveHarness === "openclaw" || selectedCatalogEntry.nativeRuntime === effectiveHarness) &&
+    (hasExplicitProfile || hasBuiltInReasoningDefault(selectedLookupProvider, profileRuntime));
   // Validate named profiles even with explicit thinking, but only once native identity is known.
   const canPrepareProfile =
     effectiveHarness !== undefined &&
-    (effectiveHarness === "openclaw" || selectedProfileEntry?.nativeRuntime === effectiveHarness) &&
-    (explicitProfileId !== undefined || canPrepareThinkingProfile);
+    (effectiveHarness === "openclaw" || selectedCatalogEntry?.nativeRuntime === effectiveHarness) &&
+    (hasExplicitProfile || canPrepareThinkingProfile);
   const nativeThinkingRegistry =
     canPrepareProfile && effectiveHarness !== "openclaw"
       ? (owner?.pluginRegistry ?? getActivePluginRegistry())
       : undefined;
   const statusProfile = canPrepareProfile
-    ? resolveStatusProfile(selectedWireModelId, explicitProfileId, () =>
-        prepareCandidateModelProfile({
-          config: cfg,
-          agentId: statusAgentId,
-          provider: selectedLookupProvider,
-          modelId: selectedLookupModel,
-          wireModelId: selectedWireModelId,
-          selectedModel: selectedProfileEntry,
-          modelParams: selectedProfileEntry?.params,
-          runtime: effectiveHarness,
-          policy:
-            effectiveHarness === "openclaw"
-              ? resolveProviderModelProfilePolicy({ provider: selectedLookupProvider })
-              : nativeThinkingRegistry
-                ? findProviderRuntimeRegistrationInRegistry({
-                    registry: nativeThinkingRegistry,
-                    provider: selectedLookupProvider,
-                    ownerRefs: [],
-                  })?.provider
-                : undefined,
-        }),
-      )
+    ? prepareCandidateModelProfile({
+        config: cfg,
+        agentId: statusAgentId,
+        provider: selectedLookupProvider,
+        modelId: selectedLookupModel,
+        wireModelId: selectedCatalogEntry?.id,
+        selectedModel: selectedCatalogEntry,
+        modelParams: selectedCatalogEntry?.params,
+        runtime: effectiveHarness,
+        policy:
+          effectiveHarness === "openclaw"
+            ? resolveProviderModelProfilePolicy({ provider: selectedLookupProvider })
+            : nativeThinkingRegistry
+              ? findProviderRuntimeRegistrationInRegistry({
+                  registry: nativeThinkingRegistry,
+                  provider: selectedLookupProvider,
+                  ownerRefs: [],
+                })?.provider
+              : undefined,
+      })
     : undefined;
   const statusThinkingSelection =
     canPrepareThinkingProfile &&
@@ -773,7 +731,7 @@ export async function buildStatusReplyParts(
       ? (await loadThinkingLevelRuntime()).resolveThinkingSelectionForModel({
           provider: selectedLookupProvider,
           model: selectedLookupModel,
-          catalogResolver: () => selectedProfileEntry,
+          catalogResolver: () => selectedCatalogEntry,
           agentRuntime: effectiveHarness,
           preparedModelProfile: statusProfile,
           ...(effectiveHarness === "openclaw"
@@ -1017,16 +975,24 @@ export async function buildStatusReplyParts(
   if (verbosityProvider === "openai" && verbosityModel) {
     const lookupProvider = preparedUsage.contextLookupProvider?.trim();
     const lookupModel = preparedUsage.contextLookupModel?.trim();
-    const activeProfileEntry =
-      lookupProvider === verbosityProvider && lookupModel
-        ? findStatusProfileEntry(lookupProvider, lookupModel)
-        : undefined;
+    let activeProfileEntry: typeof initialActiveCatalogEntry;
+    if (lookupProvider === verbosityProvider && lookupModel) {
+      if (catalog && catalogView) {
+        const row = findModelInCatalog(catalog.entries, lookupProvider, lookupModel);
+        activeProfileEntry =
+          row &&
+          catalogView.selectRuntimeEntry({
+            entry: row,
+            runtimeId: effectiveHarness ?? "openclaw",
+            allowApiFallback: false,
+          }).variants[0];
+      } else {
+        activeProfileEntry = findModelInCatalog(contextCatalog, lookupProvider, lookupModel);
+      }
+    }
     const wireModelId = activeProfileEntry?.id;
     const profilePolicy = resolveProviderModelProfilePolicy({ provider: verbosityProvider });
     const profileContext = statusProfile?.modelProfile.resolved.context;
-    const canUseActiveProfileSelection =
-      effectiveHarness === "openclaw" ||
-      (effectiveHarness !== undefined && activeProfileEntry?.nativeRuntime === effectiveHarness);
     const modelProfile =
       statusProfile &&
       profileContext?.providerId === verbosityProvider &&
@@ -1034,21 +1000,20 @@ export async function buildStatusReplyParts(
       profileContext.runtime === profileRuntime &&
       profileContext.wireModelId === wireModelId
         ? statusProfile.modelProfile
-        : resolveStatusProfile(
-            wireModelId,
-            canUseActiveProfileSelection ? explicitProfileId : undefined,
-            () =>
-              resolveBuiltInModelProfile(
-                {
-                  providerId: verbosityProvider,
-                  canonicalModelId: verbosityModel,
-                  wireModelId,
-                  runtime: profileRuntime,
-                  task: "chat",
-                },
-                canUseActiveProfileSelection ? profileSelection : undefined,
-                profilePolicy,
-              ),
+        : resolveBuiltInModelProfile(
+            {
+              providerId: verbosityProvider,
+              canonicalModelId: verbosityModel,
+              wireModelId,
+              runtime: profileRuntime,
+              task: "chat",
+            },
+            effectiveHarness === "openclaw" ||
+              (effectiveHarness !== undefined &&
+                activeProfileEntry?.nativeRuntime === effectiveHarness)
+              ? profileSelection
+              : undefined,
+            profilePolicy,
           );
     preparedTextVerbosity = resolveOpenAITextVerbosity(
       resolveExtraParams({

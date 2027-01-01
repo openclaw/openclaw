@@ -131,13 +131,11 @@ export function prepareOpenClawModelProfiles(
   options: {
     fallbackProfileId: string;
     baseProfileIds?: readonly string[];
-    explicitProfileIds?: readonly string[];
     packIdentities?: Readonly<Record<string, string>>;
   },
 ) {
   const { fallbackProfileId, packIdentities } = options;
   const baseProfileIds = options.baseProfileIds && [...options.baseProfileIds];
-  const explicitIds = options.explicitProfileIds && new Set(options.explicitProfileIds);
   const prepared = prepareAgentProfileRegistryV2(registry, { packIdentities });
   const ownerDefaults = new Map<string, z.infer<typeof ownerChatDefaultsSchema>>();
   for (const [profileId, profile] of Object.entries(prepared.data.profiles)) {
@@ -161,9 +159,6 @@ export function prepareOpenClawModelProfiles(
   function resolveSelection(context: ModelProfileContext, selection?: ProfileSelection) {
     const resolution = { fallbackProfileId, baseProfileIds };
     const explicit = resolveExplicitProfile(selection?.agent, selection?.defaults);
-    if (explicit && explicitIds && !explicitIds.has(explicit.profileId)) {
-      throw new AgentProfilesError("Unknown profile: " + explicit.profileId);
-    }
     try {
       return resolveAgentProfileV2(prepared, context, { ...resolution, explicit });
     } catch (error) {

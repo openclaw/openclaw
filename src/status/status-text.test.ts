@@ -11,6 +11,7 @@ import {
   prepareProfileOwnedThinkingRow,
   prepareThinkingProfileFixture,
 } from "../agents/model-profile-thinking.test-support.js";
+import { prepareOpenClawModelProfiles } from "../agents/model-profile.js";
 import * as builtInProfiles from "../agents/model-profiles/built-in.js";
 import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
 import * as modelsConfig from "../agents/models-config-state.js";
@@ -482,6 +483,100 @@ describe("prepared status", () => {
     } else {
       expect(text).not.toContain("Cost:");
     }
+  });
+
+  it.each([
+    { name: "admitted wire", nativeOnly: false, staleProfile: false, verbosity: "high" },
+    { name: "stale prepared wire", nativeOnly: false, staleProfile: true, verbosity: "high" },
+    { name: "unverified wire", nativeOnly: true, staleProfile: false, verbosity: "medium" },
+  ])("projects status verbosity for $name", async ({ nativeOnly, staleProfile, verbosity }) => {
+    const provider = "openai";
+    const model = "gpt-5.4-mini";
+    const wireModelId = model + "-wire";
+    const row = { provider, id: model, name: "Fixture" };
+    const cfg = {};
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+      modelCatalog: {
+        entries: [row],
+        routeVariants: [
+          { ...row, id: wireModelId, nativeRuntime: nativeOnly ? "codex" : undefined },
+        ],
+      },
+    });
+    vi.spyOn(preparedCatalog, "getPreparedModelCatalogOwnerSnapshot").mockReturnValue(owner);
+    const readProviderPolicy = providerPolicySurface.resolveDirectBundledProviderPolicySurface;
+    vi.spyOn(providerPolicySurface, "resolveDirectBundledProviderPolicySurface").mockImplementation(
+      (providerId) => {
+        const policy = readProviderPolicy(providerId);
+        return providerId === provider
+          ? {
+              ...policy,
+              normalizeModelCatalogId: (context) =>
+                context.modelId === wireModelId
+                  ? model
+                  : (policy?.normalizeModelCatalogId?.(context) ?? null),
+            }
+          : policy;
+      },
+    );
+
+    const profile = (name: string, textVerbosity: "medium" | "high") => ({
+      apiVersion: "agentprofiles.io/v2",
+      kind: "AgentProfile",
+      metadata: { namespace: "fixture", name },
+      spec: {
+        common: { behavior: { chat: { defaults: { generation: { verbosity: textVerbosity } } } } },
+      },
+    });
+    const resolve = prepareOpenClawModelProfiles(
+      {
+        schemaVersion: 2,
+        profiles: [
+          profile("base", "medium"),
+          {
+            ...profile("wire", "high"),
+            extends: "fixture/base",
+            appliesTo: { modelIds: [{ exact: wireModelId }] },
+          },
+        ],
+        bindings: [{ profileId: "fixture/wire", selector: { canonicalModelId: model } }],
+      },
+      { fallbackProfileId: "fixture/base" },
+    );
+    const resolveProfile = vi
+      .spyOn(builtInProfiles, "resolveBuiltInModelProfile")
+      .mockImplementation((context) => resolve(context));
+    const prepare = vi.spyOn(profileSelection, "prepareCandidateModelProfile");
+    if (staleProfile) {
+      vi.spyOn(builtInProfiles, "hasBuiltInReasoningDefault").mockReturnValue(true);
+      prepare.mockReturnValue({
+        modelProfile: resolve({
+          providerId: provider,
+          canonicalModelId: model,
+          wireModelId: model + "-stale",
+          runtime: "embedded",
+          task: "chat",
+        }),
+        policy: undefined,
+      });
+    }
+    const result = await prepared({
+      cfg,
+      provider,
+      model,
+      resolvedThinkLevel: "low",
+      thinkingExplicit: !staleProfile,
+    });
+    expect(prepare).toHaveBeenCalledTimes(staleProfile ? 1 : 0);
+    expect(resolveProfile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        canonicalModelId: model,
+        wireModelId: nativeOnly ? undefined : wireModelId,
+      }),
+      undefined,
+      expect.anything(),
+    );
+    expect(result.text).toContain("text " + verbosity);
   });
 
   it("defers named native verbosity when transcript usage changes to a route without a native row", async () => {

@@ -8,7 +8,6 @@ import {
 } from "agentprofiles";
 import JSON5 from "json5";
 import { format } from "oxfmt";
-import { OPENAI_GPT_6_ASTRA_MODEL_IDS } from "../extensions/openai/model-route-contract.ts";
 import {
   resolvePluginRuntimeFormat,
   toPackageRuntimeEntry,
@@ -62,8 +61,6 @@ function exactEmbeddedChatSelector(provider, canonicalAndWireModelId) {
   };
 }
 
-const openAIAstraClass = "openclaw:openai-gpt-6-astra";
-const openAIAstraProfileId = "openclaw/openai-gpt-6-astra";
 // Adding YAML alone must not publish a profile. Keep chat entries in diagnostic
 // order, even when their generated imports sort differently.
 const profileSources = /** @type {const} */ ([
@@ -82,7 +79,7 @@ const profileSources = /** @type {const} */ ([
   [
     "OPENAI_GPT6_ASTRA",
     "extensions/openai/model-profiles/gpt-6-astra.yml",
-    { selector: { classId: openAIAstraClass } },
+    { selector: { classId: "openclaw:openai-gpt-6-astra" } },
   ],
   [
     "OPENAI_GPT6_SOL",
@@ -1434,9 +1431,6 @@ function validatedSelectorOnlyBinding(binding, source, profileId, prepared) {
     if (typeof classId !== "string" || !classId || classId.trim() !== classId) {
       throw new Error(`Invalid plugin profile binding: ${source}`);
     }
-    if ("route" in binding) {
-      throw new Error(`Class profile selectors cannot declare an exact model route: ${source}`);
-    }
     return { classId };
   }
   if (!("canonicalModelId" in selector)) {
@@ -1508,55 +1502,8 @@ function runtimeProfile(profile) {
   return { ...profile, metadata };
 }
 
-/** @param {import("agentprofiles").AgentProfileV2Resource} profile */
-function resourceId(profile) {
-  return `${profile.metadata.namespace}/${profile.metadata.name}`;
-}
-
-/** @param {object | undefined} value @param {readonly string[]} keys */
-function hasOnlyKeys(value, keys) {
-  return Object.keys(value ?? {}).every((key) => keys.includes(key));
-}
-
-/** @param {readonly import("agentprofiles").AgentProfileV2Resource[]} chain */
-function checkLayeredHostChatSource(chain) {
-  const id = resourceId(chain[chain.length - 1]);
-  if (
-    !isDeepStrictEqual(effectiveProfileScope(chain, "providers"), ["openai"]) ||
-    !isDeepStrictEqual(effectiveProfileScope(chain, "runtimes"), ["embedded"]) ||
-    !isDeepStrictEqual(effectiveProfileScope(chain, "tasks"), ["chat"])
-  ) {
-    throw new Error(`Layered class profiles require embedded OpenAI chat: ${id}`);
-  }
-  for (const profile of chain.slice(1)) {
-    const { spec } = profile;
-    const behavior = spec.common?.behavior;
-    const defaults = behavior?.chat?.defaults;
-    if (
-      profile.requiredOwners?.length ||
-      (defaults?.generation?.verbosity === undefined &&
-        defaults?.tools?.parallelCalls === undefined) ||
-      !hasOnlyKeys(spec, ["common"]) ||
-      !hasOnlyKeys(spec.common, ["behavior"]) ||
-      !hasOnlyKeys(behavior, ["chat"]) ||
-      !hasOnlyKeys(behavior?.chat, ["defaults"]) ||
-      !hasOnlyKeys(defaults, ["generation", "tools"]) ||
-      !hasOnlyKeys(defaults?.generation, ["verbosity"]) ||
-      !hasOnlyKeys(defaults?.tools, ["parallelCalls"])
-    ) {
-      throw new Error(`Unsupported layered class behavior: ${resourceId(profile)}`);
-    }
-  }
-}
-
-/**
- * @param {readonly ProfileSource[]} sources
- * @param {{ compileHostRegistry?: boolean }} options
- */
-export async function generateModelProfileModules(
-  sources = profileSources,
-  { compileHostRegistry = sources === profileSources } = {},
-) {
+/** @param {readonly ProfileSource[]} sources */
+export async function generateModelProfileModules(sources = profileSources) {
   /** @type {Map<string, string>} */
   const outputs = new Map();
   const baseTarget = `${profileDir}/base.generated.ts`;
@@ -1575,48 +1522,11 @@ export async function generateModelProfileModules(
     profiles: [base, ...entries.map((entry) => entry.profile)],
     bindings: [],
   });
-  let layeredAstra = false;
-  if (compileHostRegistry) {
+  if (sources === profileSources) {
     if (base.extends || base.spec.common?.behavior || base.requiredOwners?.length) {
       throw new Error("Unsupported built-in chat behavior or ancestry: openclaw/base");
     }
-    const baseId = resourceId(base);
-    const hostEntries = entries.filter(
-      ({ association }) =>
-        !association ||
-        (!("task" in association) && !("pluginOnly" in association && association.pluginOnly)),
-    );
-    const ids = new Set([baseId, ...hostEntries.map(({ profile }) => resourceId(profile))]);
-    const unboundIds = new Set(
-      hostEntries
-        .filter(
-          ({ binding, exportStem }) => !binding && exportStem !== "GPT5" && exportStem !== "SMALL",
-        )
-        .map(({ profile }) => resourceId(profile)),
-    );
-    const reachable = new Set();
-    for (const { profile } of hostEntries) {
-      const id = resourceId(profile);
-      if (unboundIds.has(id)) {
-        continue;
-      }
-      for (const ancestor of prepared.data.chains[id]) {
-        const ancestorId = resourceId(ancestor);
-        if (!ids.has(ancestorId)) {
-          throw new Error(
-            `Built-in profile ${id} extends a resource unavailable to the host: ${ancestorId}`,
-          );
-        }
-        reachable.add(ancestorId);
-      }
-    }
-    for (const id of unboundIds) {
-      if (!reachable.has(id)) {
-        throw new Error(`Unbound model profile must be an ancestor of a registered profile: ${id}`);
-      }
-    }
-
-    for (const { exportStem, source, binding, association, profile } of entries) {
+    for (const { exportStem, association, profile } of entries) {
       if (
         profile.spec["openclaw.ai"]?.embedded?.chat?.defaults?.tools?.compactToolSearch !==
         undefined
@@ -1624,85 +1534,12 @@ export async function generateModelProfileModules(
         throw new Error("Only openclaw/base can declare compact Tool Search defaults");
       }
       if (!association || "model" in association) {
-        const id = resourceId(profile);
-        const chain = prepared.data.chains[id];
-        if (chain.some((ancestor) => unboundIds.has(resourceId(ancestor)))) {
-          if (!unboundIds.has(id)) {
-            const selector =
-              binding &&
-              "selector" in binding &&
-              binding.selector &&
-              typeof binding.selector === "object" &&
-              "classId" in binding.selector
-                ? validatedSelectorOnlyBinding(binding, source, id, prepared)
-                : undefined;
-            if (!selector || !("classId" in selector) || selector.classId !== openAIAstraClass) {
-              throw new Error(`Layered chat profile requires a supported class selector: ${id}`);
-            }
-            if (id !== openAIAstraProfileId) {
-              throw new Error(
-                `Layered Astra must retain public profile ID ${openAIAstraProfileId}: ${id}`,
-              );
-            }
-            layeredAstra = true;
-            const { classes, modelIds } = profile.appliesTo ?? {};
-            if (!isDeepStrictEqual(classes, [openAIAstraClass]) || !modelIds?.length) {
-              throw new Error(
-                `Layered class profile requires Astra class and exact wire applicability: ${id}`,
-              );
-            }
-            const wireScopedAncestor = chain
-              .slice(0, -1)
-              .find((ancestor) => ancestor.appliesTo?.modelIds !== undefined);
-            if (wireScopedAncestor) {
-              throw new Error(
-                "Layered Astra wire applicability belongs on the selectable profile: " +
-                  resourceId(wireScopedAncestor),
-              );
-            }
-            const wireModelIds = OPENAI_GPT_6_ASTRA_MODEL_IDS;
-            const authoredWireModelIds = new Set(
-              modelIds.flatMap((match) => ("exact" in match ? [match.exact] : [])),
-            );
-            if (
-              authoredWireModelIds.size !== modelIds.length ||
-              authoredWireModelIds.size !== wireModelIds.length ||
-              wireModelIds.some((wireModelId) => !authoredWireModelIds.has(wireModelId))
-            ) {
-              throw new Error(
-                `Layered Astra must declare exactly the catalog wire models for ${id}: ${wireModelIds.toSorted().join(", ")}`,
-              );
-            }
-            for (const wireModelId of wireModelIds) {
-              resolveAgentProfileV2(
-                prepared,
-                {
-                  providerId: "openai",
-                  runtime: "embedded",
-                  task: "chat",
-                  canonicalModelId: wireModelId,
-                  wireModelId,
-                  classes: [openAIAstraClass],
-                },
-                {
-                  fallbackProfileId: baseId,
-                  explicit: { profileId: id, source: "defaults-explicit" },
-                },
-              );
-            }
-          }
-          if (resourceId(chain[0]) !== baseId) {
-            throw new Error(`Layered chat profile must extend ${baseId}: ${id}`);
-          }
-          checkLayeredHostChatSource(chain);
-        } else {
-          checkHostChatSource(profile, exportStem);
-        }
+        checkHostChatSource(profile, exportStem);
       }
     }
   }
   const tools = base.spec["openclaw.ai"].embedded.chat.defaults.tools;
-  if (compileHostRegistry && !tools.compactToolSearch) {
+  if (sources === profileSources && !tools.compactToolSearch) {
     throw new Error("Missing compact Tool Search defaults in openclaw/base");
   }
   outputs.set(
@@ -1727,11 +1564,8 @@ export async function generateModelProfileModules(
 
   /** @type {Map<string, ProfileDefaultSource>} */
   const manifestDefaults = new Map();
-  /** @type {Map<string, {target: string, declaration: string}>} */
-  const pluginProfiles = new Map();
-  /** @type {Array<{symbol: string, selector: import("agentprofiles").AgentProfileV2BindingSelector}>} */
+  const pluginProfiles = [];
   const pluginBindings = [];
-  const pluginAncestors = [];
   const publicIds = [`${base.metadata.namespace}/${base.metadata.name}`];
   for (const { exportStem, source, binding, association: manifestDefault, profile } of entries) {
     const { namespace, name } = profile.metadata;
@@ -1818,10 +1652,9 @@ export async function generateModelProfileModules(
         }
       }
     }
-    const isDedicatedHostProfile = exportStem === "GPT5" || exportStem === "SMALL";
-    if (binding || isDedicatedHostProfile) {
-      publicIds.push(profileId);
-    }
+    // Record each host resource once, after audio-only entries have returned and
+    // before multiple selectors or catalog rows can expand a single profile.
+    publicIds.push(profileId);
     if (outputs.has(hostTarget)) {
       throw new Error(`Duplicate model profile output ${hostTarget} from ${source}`);
     }
@@ -1842,19 +1675,14 @@ export async function generateModelProfileModules(
         `export ${declaration}`,
       ].join("\n"),
     );
-    if (compileHostRegistry && !isDedicatedHostProfile) {
+    // Host resources have no plugin binding. Only the full inventory can replace
+    // the plugin table. Plugin-only defaults have already returned.
+    if (sources === profileSources && exportStem !== "GPT5" && exportStem !== "SMALL") {
       const symbol = `${exportStem}_MODEL_PROFILE`;
-      if (pluginProfiles.has(symbol)) {
-        throw new Error(`Duplicate generated host model profile symbol ${symbol}: ${source}`);
-      }
-      pluginProfiles.set(symbol, { target: hostTarget, declaration });
-      if (binding) {
-        const selectors = selectorOnly ? [selectorOnly] : pluginSelectors(binding, source);
-        for (const selector of selectors) {
-          pluginBindings.push({ symbol, selector });
-        }
-      } else {
-        pluginAncestors.push(`${symbol},`);
+      pluginProfiles.push({ target: hostTarget, declaration });
+      const selectors = selectorOnly ? [selectorOnly] : pluginSelectors(binding, source);
+      for (const selector of selectors) {
+        pluginBindings.push(`[${symbol}, ${JSON.stringify(selector)}],`);
       }
     }
     if (!manifestDefault || !("model" in manifestDefault)) {
@@ -1937,16 +1765,6 @@ export async function generateModelProfileModules(
 
   if (sources === profileSources) {
     checkRetiredManifestDefaults(manifestDefaults);
-  }
-  if (compileHostRegistry) {
-    if (
-      layeredAstra &&
-      pluginBindings.filter(
-        ({ selector }) => "classId" in selector && selector.classId === openAIAstraClass,
-      ).length !== 1
-    ) {
-      throw new Error("Layered Astra requires exactly one emitted Astra class binding");
-    }
     const bindingsTarget = `${profileDir}/plugin-bindings.generated.ts`;
     const idsTarget = `${profileDir}/public-ids.generated.ts`;
     for (const target of [bindingsTarget, idsTarget]) {
@@ -1954,7 +1772,7 @@ export async function generateModelProfileModules(
         throw new Error(`Duplicate model profile output ${target}`);
       }
     }
-    for (const { target } of pluginProfiles.values()) {
+    for (const { target } of pluginProfiles) {
       outputs.delete(target);
     }
     const ids = `export const BUILT_IN_MODEL_PROFILE_IDS = ${JSON.stringify(publicIds)} as const;`;
@@ -1967,15 +1785,9 @@ export async function generateModelProfileModules(
           header,
           'import type { AgentProfileV2Resource } from "agentprofiles";',
           "",
-          ...Array.from(pluginProfiles.values(), ({ declaration }) => declaration),
-          "export const PLUGIN_MODEL_PROFILE_ANCESTORS = [",
-          ...pluginAncestors,
-          "] as const;",
-          "",
+          ...pluginProfiles.map(({ declaration }) => declaration),
           "export const PLUGIN_MODEL_PROFILE_BINDINGS = [",
-          ...pluginBindings.map(
-            ({ symbol, selector }) => `[${symbol}, ${JSON.stringify(selector)}],`,
-          ),
+          ...pluginBindings,
           "] as const;",
           "",
         ].join("\n"),
