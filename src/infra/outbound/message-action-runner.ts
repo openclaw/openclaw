@@ -70,7 +70,11 @@ import {
 } from "./message-action-params.js";
 import { prepareMessageRoute, resolveMessageTarget } from "./message-action-routing.js";
 import { withSendNormalization } from "./message-action-send-payload.js";
-import { buildMessagePayload, executeMessageSend } from "./message-action-send.js";
+import {
+  buildMessagePayload,
+  executeMessageSend,
+  snapshotSendMediaUrls,
+} from "./message-action-send.js";
 import {
   enforceMessageActionAllowlist,
   resolveEffectiveMessageToolsConfig,
@@ -611,6 +615,7 @@ export async function runMessageAction(
   return await withChannelReadAuthority(
     route.assertReadAuthorityCurrent,
     async () => {
+      let originalMediaUrls: readonly string[] | undefined;
       const context = await withMessageTargetPreparation(
         route.assertTargetAuthorityCurrent ?? input.assertDirectAdapterHandoff,
         async (): Promise<ResolvedActionContext> => {
@@ -667,6 +672,9 @@ export async function runMessageAction(
             mediaReadFile: sandboxMediaReadFile,
           });
 
+          if (action === "send" && mediaPolicy.mode === "sandbox") {
+            originalMediaUrls = snapshotSendMediaUrls(params);
+          }
           await normalizeSandboxMediaParams({
             args: params,
             mediaPolicy,
@@ -764,7 +772,11 @@ export async function runMessageAction(
         if (recommendations && !context.dryRun) {
           await beforeMessageDeliveryAttempt(context.input, "after-lookup");
         }
-        return executeMessageSend(context, recommendations?.notice ?? recommendations?.text);
+        return executeMessageSend(
+          context,
+          recommendations?.notice ?? recommendations?.text,
+          originalMediaUrls,
+        );
       }
       if (action === "poll") {
         return executeMessagePoll(context);

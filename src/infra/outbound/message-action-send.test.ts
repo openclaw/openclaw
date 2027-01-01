@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as sandboxPaths from "../../agents/sandbox-paths.js";
 import { jsonResult } from "../../agents/tools/common.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -20,6 +21,7 @@ import {
   createEnabledMessageActionConfig,
 } from "./message-action-runner.test-helpers.js";
 import { ensureOutboundSessionEntry, resolveOutboundSessionRoute } from "./outbound-session.js";
+import { normalizeReplyPayloadsForDelivery } from "./payloads.js";
 
 const cli = { clientName: "cli", mode: "cli" } as const;
 
@@ -205,6 +207,7 @@ describe("runMessageAction plugin dispatch", () => {
       "preserves data URL bytes and MIME through %s",
       async (channel) => {
         const buffer = "data:application/octet-stream;base64,SGVsbG8=";
+        const message = "Caption\nMEDIA: https://example.test/a.png";
         const mediaUrl = "buffer://message-send/attachment";
         const filename = channel === "gatewaychat" ? "gateway.txt" : "delivery.txt";
         if (channel === "gatewaychat") {
@@ -259,12 +262,14 @@ describe("runMessageAction plugin dispatch", () => {
           }
         }
         await sendTo(channel, "user-123", {
+          message,
           buffer,
           filename,
           mimeType: "text/plain",
           channelData: { gatewaychat: { previewImageUrl: "https://example.com/preview.png" } },
         });
         const expected = {
+          message,
           mediaUrl,
           mediaUrls: [mediaUrl],
           buffer,
@@ -288,7 +293,7 @@ describe("runMessageAction plugin dispatch", () => {
       },
     );
 
-    it("stages workspace-reader media before gateway dispatch", async () => {
+    it("stages workspace media once even when a MEDIA directive repeats the sandbox path", async () => {
       const plugin = registerGatewayChat();
       plugin.actions.describeMessageTool = () => ({
         actions: ["send"],
@@ -318,6 +323,7 @@ describe("runMessageAction plugin dispatch", () => {
 
       await gatewaySend(
         {
+          message: "Caption\nMEDIA: file:///sandbox/chart.txt",
           forceDocument: true,
           path: "/sandbox/chart.txt",
           filePath: "/sandbox/chart.txt",
@@ -353,6 +359,12 @@ describe("runMessageAction plugin dispatch", () => {
       expect(stagedPath).not.toBe("/sandbox/chart.txt");
       expect(messageParams.mediaUrl).toBe(stagedPath);
       expect(messageParams.mediaUrls).toEqual([stagedPath]);
+      expect(
+        normalizeReplyPayloadsForDelivery([
+          { text: String(messageParams.message), mediaUrl: stagedPath },
+        ]),
+      ).toMatchObject([{ text: "Caption", mediaUrls: [stagedPath] }]);
+      expect(messageParams.message).toBe("Caption");
       expect(messageParams.attachments).toEqual([
         {
           type: "file",
@@ -374,6 +386,327 @@ describe("runMessageAction plugin dispatch", () => {
         "remote chart",
       );
       expect(workspaceReadFile).toHaveBeenCalledWith("/host-mirror/preview.txt");
+      expect(workspaceReadFile).toHaveBeenCalledWith("/host-mirror/chart.txt");
+      expect(workspaceReadFile).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ["scalar", "MEDIA: ./chart.txt", { media: "./chart.txt" }],
+      ["sandbox-relative", "MEDIA: ./chart.txt", { media: "/sandbox/chart.txt" }],
+      ["sandbox-bare", "MEDIA: chart.txt", { media: "/sandbox/chart.txt" }],
+      ["single-item array", 'MEDIA: ["/sandbox/chart.txt"]', { media: "/sandbox/chart.txt" }],
+      ["attachment", "**MEDIA: ./chart.txt**", { attachments: [{ path: "./chart.txt" }] }],
+      ["media list", "__MEDIA: ./chart.txt__", { mediaUrls: ["./chart.txt"] }],
+      ["code span", "`MEDIA: /sandbox/chart.txt`", { media: "/sandbox/chart.txt" }],
+    ] as const)(
+      "removes the exact %s directive before Gateway staging",
+      async (_label, marker, source) => {
+        registerGatewayChat();
+        mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-chart" });
+        await gatewaySend(
+          { message: `Caption\n${marker}`, ...source },
+          { sandboxRoot: "/host-mirror", sandboxContainerWorkdir: "/sandbox" },
+        );
+        expect(gatewayMessageParams()).toMatchObject({
+          message: "Caption",
+          mediaUrls: ["/host-mirror/chart.txt"],
+        });
+      },
+    );
+
+    it("matches the full workspace-relative subdirectory path", async () => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-subdir" });
+      await gatewaySend(
+        { message: "Caption\nMEDIA: reports/chart.txt", media: "/sandbox/reports/chart.txt" },
+        { sandboxRoot: "/host-mirror", sandboxContainerWorkdir: "/sandbox" },
+      );
+      expect(gatewayMessageParams()).toMatchObject({
+        message: "Caption",
+        mediaUrls: ["/host-mirror/reports/chart.txt"],
+      });
+    });
+
+    const pair = ["chart.txt", "report.pdf"] as const;
+    it.each([
+      ['MEDIA: ["/sandbox/chart.txt", "/sandbox/report.pdf"]', pair],
+      ['MEDIA: [" /sandbox/chart.txt", "/sandbox/report.pdf"]', pair],
+      ['MEDIA: ["/sandbox/chart.txt", "/sandbox/report.pdf "]', pair],
+      ['MEDIA: " chart.txt " " report.pdf "', pair],
+      ["MEDIA: ' chart.txt', 'report.pdf '", pair],
+      ['MEDIA: " chart.txt" `report.pdf `', pair],
+      ["MEDIA: /sandbox/chart.txt /sandbox/report.pdf", pair],
+      ["MEDIA: /sandbox/chart.txt, /sandbox/report.pdf", pair],
+      ["MEDIA: file:///sandbox/chart.txt ./report.pdf", pair],
+      ["MEDIA: docs/chart.txt docs/report.pdf", ["docs/chart.txt", "docs/report.pdf"]],
+      ["MEDIA: ./~/report.pdf", ["~/report.pdf"]],
+      ["MEDIA: /sandbox/~/report.pdf", ["~/report.pdf"]],
+      ["MEDIA: /host-mirror/~/report.pdf", ["~/report.pdf"]],
+      ["MEDIA: @report.pdf", ["@report.pdf"]],
+      ["MEDIA: ./@report.pdf", ["@report.pdf"]],
+      ["MEDIA: @@report.pdf", ["@@report.pdf"]],
+      ['MEDIA: "chart.txt" "report.pdf"', pair],
+      ["MEDIA: 'chart.txt', 'report.pdf'", pair],
+      ["**MEDIA: ./chart.txt ./report.pdf**", pair],
+      ["`MEDIA: /sandbox/chart.txt /sandbox/report.pdf`", pair],
+      ["MEDIA: `/sandbox/chart.txt` `/sandbox/report.pdf`", pair],
+      ["MEDIA: `/sandbox/chart.txt /sandbox/report.pdf`", pair],
+      ["MEDIA: ` /sandbox/chart.txt /sandbox/report.pdf `", pair],
+      ["MEDIA: /sandbox/my chart.txt /sandbox/report.pdf", ["my chart.txt", "report.pdf"]],
+      ['MEDIA: "/sandbox/chart,final.txt" /sandbox/report.pdf', ["chart,final.txt", "report.pdf"]],
+      ["MEDIA: chart.txt report.pdf", ["chart.txt report.pdf"]],
+    ] as const)("removes complete attached references in %s", async (marker, files) => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-list" });
+      await gatewaySend(
+        {
+          message: `Caption\n${marker}`,
+          mediaUrls: files.map((name) => `/sandbox/${name}`),
+        },
+        { sandboxRoot: "/host-mirror", sandboxContainerWorkdir: "/sandbox" },
+      );
+      expect(gatewayMessageParams()).toMatchObject({
+        message: "Caption",
+        mediaUrls: files.map((name) => `/host-mirror/${name}`),
+      });
+    });
+
+    it.each([
+      "MEDIA: chart.txt report.pdf",
+      "MEDIA: /sandbox/chart.txt /sandbox/report.pdf for details",
+      "MEDIA: ` /sandbox/chart.txt /sandbox/report.pdf, `",
+    ])("keeps %s when a full parsed filename is not attached", async (message) => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-list" });
+      await gatewaySend(
+        { message, mediaUrls: ["/sandbox/chart.txt", "/sandbox/report.pdf"] },
+        { sandboxRoot: "/host-mirror", sandboxContainerWorkdir: "/sandbox" },
+      );
+      expect(gatewayMessageParams().message).toBe(message);
+    });
+
+    it.each([
+      ["@report.pdf", "MEDIA: @report.pdf", "report.pdf"],
+      ["@@report.pdf", "MEDIA: @@report.pdf", "@report.pdf"],
+      ["@report.pdf", 'MEDIA: ["report.pdf", "@report.pdf"]', "report.pdf"],
+    ])(
+      "keeps a distinct literal directive %s / %s after sandbox normalization",
+      async (media, marker, normalized) => {
+        registerGatewayChat();
+        mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-reference" });
+        await gatewaySend(
+          { message: marker, media },
+          { sandboxRoot: "/host-mirror", sandboxContainerWorkdir: "/sandbox" },
+        );
+        expect(gatewayMessageParams()).toMatchObject({
+          message: marker,
+          mediaUrls: [`/host-mirror/${normalized}`],
+        });
+      },
+    );
+
+    it("keeps an explicitly selected message empty without reviving its unused caption", async () => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-empty" });
+      await gatewaySend(
+        {
+          message: "MEDIA: /sandbox/chart.txt",
+          media: "/sandbox/chart.txt",
+          caption: "Unused caption",
+        },
+        { sandboxRoot: "/host-mirror", sandboxContainerWorkdir: "/sandbox" },
+      );
+      expect(gatewayMessageParams()).toMatchObject({
+        message: "",
+        caption: "",
+        mediaUrls: ["/host-mirror/chart.txt"],
+      });
+    });
+
+    it.each([
+      ["./other/chart.txt", "/sandbox/chart.txt"],
+      ["./chart.txt", "/sandbox/other/chart.txt"],
+      ["chart.txt", "/sandbox/other/chart.txt"],
+      ["reports/chart.txt", "/sandbox/other/chart.txt"],
+      ["~/report.pdf", "/sandbox/~/report.pdf"],
+      ['["./~/report.pdf", "~/report.pdf"]', "/sandbox/~/report.pdf"],
+      ["./other/../chart.txt", "/sandbox/chart.txt"],
+      ["./other//chart.txt", "/sandbox/other/chart.txt"],
+      ["file:./chart.txt", "/sandbox/chart.txt"],
+      ["./scheme:chart.txt", "/sandbox/scheme:chart.txt"],
+    ])("keeps ambiguous or unmatched %s with %s", async (marker, media) => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-alias" });
+      using resolve = vi.spyOn(sandboxPaths, "resolveSandboxedMediaSource");
+      const message = `Caption\nMEDIA: ${marker}`;
+      await gatewaySend(
+        { message, mediaUrls: [media] },
+        { sandboxRoot: "/host-mirror", sandboxContainerWorkdir: "/sandbox" },
+      );
+      expect(gatewayMessageParams().message).toBe(message);
+      expect(resolve.mock.calls.map(([arg]) => arg.media)).toEqual([media]);
+      expect(mocks.loadWebMedia).not.toHaveBeenCalled();
+    });
+
+    const photo = "https://example.test/a.png";
+    it("does not treat unused scalar aliases or plugin previews as sent attachments", async () => {
+      const plugin = registerGatewayChat();
+      plugin.actions.describeMessageTool = () => ({
+        actions: ["send"],
+        mediaSourceParams: { send: ["channelData.gatewaychat.previewImageUrl"] },
+      });
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-preview" });
+      const message = "**MEDIA: ./preview.png**";
+      await gatewaySend(
+        {
+          message,
+          media: photo,
+          image: "./preview.png",
+          channelData: { gatewaychat: { previewImageUrl: "./preview.png" } },
+          originalMediaUrls: ["./preview.png"],
+        },
+        { sandboxRoot: "/host-mirror" },
+      );
+      expect(gatewayMessageParams()).toMatchObject({ message, mediaUrls: [photo] });
+    });
+
+    it.each([
+      ["text only", "MEDIA: /workspace/other.png", undefined],
+      ["wrapped text only", "**MEDIA: ./chart.txt**", undefined],
+      ["unmatched", "Caption\nMEDIA: /workspace/other.png", photo],
+      ["mixed", `MEDIA: ${photo}\nMEDIA: /workspace/other.png`, photo],
+      ["mixed list", `MEDIA: ["${photo}", "./other.png"]`, photo],
+      ["padded unmatched member", `MEDIA: [" ${photo}", " ./other.png "]`, photo],
+      ["blank member", `MEDIA: [" ${photo}", "   "]`, photo],
+      ["padded rejected path", `MEDIA: [" ${photo}", " ../other.png "]`, photo],
+      ["padded trailing comma", `MEDIA: [" ${photo}", "${photo} ",]`, photo],
+      ["padded missing comma", `MEDIA: [" ${photo}" "${photo} "]`, photo],
+      ["padded list with prose", `MEDIA: [" ${photo}", "${photo} "] for details`, photo],
+      ["padded singleton", `MEDIA: [" ${photo}"]`, photo],
+      ["padded mixed quoting", `MEDIA: " ${photo}" ${photo}`, photo],
+      ["padded unmatched backtick list", `MEDIA: \` ${photo} ./other.png \``, photo],
+      ["padded unclosed backtick list", `MEDIA: \` ${photo} ${photo}`, photo],
+      ["padded backtick list suffix", `MEDIA: \` ${photo} ${photo} \` for details`, photo],
+      ["unattached array", `MEDIA: ["${photo}"]`, undefined],
+      ["unquoted array", `MEDIA: [${photo}]`, photo],
+      ["dangling array comma", `MEDIA: ["${photo}",]`, photo],
+      ["mixed paths", `MEDIA: ${photo} ./other.png`, photo],
+      ["rejected path", `MEDIA: ${photo} ../other.png`, photo],
+      ["extra delimiter", `MEDIA: ${photo},, ${photo}`, photo],
+      ["dangling delimiter", `MEDIA: ${photo} ${photo},`, photo],
+      ["unclosed quote", `MEDIA: ${photo} "${photo}`, photo],
+      ["unclosed code span", `MEDIA: \`${photo} ${photo}`, photo],
+      ["trailing punctuation", `MEDIA: ${photo} ${photo})`, photo],
+      ["trailing list prose", `MEDIA: ${photo} ${photo} for details`, photo],
+      ["rejected list", `MEDIA: ["${photo}", "../other.png"]`, photo],
+      ["empty member", `MEDIA: ["${photo}", ""]`, photo],
+      ["invalid member", `MEDIA: ["${photo}", "not a file"]`, photo],
+      ["trailing prose after list", `MEDIA: ["${photo}", "${photo}"] for details`, photo],
+      ["empty list", `MEDIA: ${photo}\nMEDIA: []`, photo],
+      ["missing comma", `MEDIA: ["${photo}" "${photo}"]`, photo],
+      ["extra comma", `MEDIA: ["${photo}", , "${photo}"]`, photo],
+      ["trailing comma", `MEDIA: ["${photo}", "${photo}",]`, photo],
+      ["unterminated list", `MEDIA: ["${photo}", "${photo}"`, photo],
+      ["fenced list", `\`\`\`text\nMEDIA: ["${photo}", "${photo}"]\n\`\`\``, photo],
+      ["wrapped mixed", `**MEDIA: ${photo}**\n_MEDIA: ./other.png_`, photo],
+      ["empty", `**MEDIA: ${photo}**\nMEDIA:`, photo],
+      ["wrapped malformed", `**MEDIA: ${photo}**\n**MEDIA: file://**`, photo],
+      ["partial wrapper", `**MEDIA: ${photo}*`, photo],
+      ["wrapped trailing prose", `**MEDIA: ${photo} for details**`, photo],
+      ["wrapped unterminated quote", `**MEDIA: "${photo}**`, photo],
+      ["wrapped fenced", `\`\`\`text\n**MEDIA: ${photo}**\n\`\`\``, photo],
+      ["rejected", `MEDIA: ${photo}\nMEDIA: ../other.png`, photo],
+      ["malformed", `MEDIA: ${photo}\nMEDIA: file://`, photo],
+      ["unterminated quote", `MEDIA: "${photo}`, photo],
+      ["fenced", `Example:\n\`\`\`text\nMEDIA: ${photo}\n\`\`\``, photo],
+      ["prose", `See MEDIA: ${photo} for details`, photo],
+      ["trailing prose", `MEDIA: ${photo} for details`, photo],
+    ] as const)(
+      "keeps %s MEDIA text out of sandbox resolution and staging",
+      async (_label, message, media) => {
+        registerGatewayChat();
+        mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-media" });
+        using resolve = vi.spyOn(sandboxPaths, "resolveSandboxedMediaSource");
+        const readFile = vi.fn(async () => Buffer.from("unexpected read"));
+        await gatewaySend(
+          { message, mediaUrls: media ? [media] : undefined },
+          {
+            sandboxRoot: "/host-mirror",
+            workspaceMediaAccess: { localRoots: ["/host-mirror"], readFile },
+          },
+        );
+        const params = gatewayMessageParams();
+        expect(params.message).toBe(message);
+        expect(params.media).toBe(media);
+        expect(params.mediaUrls).toEqual(media ? [media] : undefined);
+        expect(params.attachments).toBeUndefined();
+        expect(resolve.mock.calls.map(([arg]) => arg.media)).toEqual(media ? [media] : []);
+        expect(readFile).not.toHaveBeenCalled();
+        expect(mocks.loadWebMedia).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ["caption", "", "off", undefined],
+      ["caption", "\n[[reply_to:explicit-42]]", "off", "explicit-42"],
+      ["text", "", "all", "current-42"],
+      ["caption", "\n[[reply_to_current]]", "all", "current-42"],
+    ] as const)(
+      "clears redundant %s with suffix %j and reply mode %s",
+      async (key, suffix, replyToMode, replyTo) => {
+        registerGatewayChat();
+        mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-caption" });
+        await gatewaySend(
+          { [key]: `MEDIA: file:///workspace/a%20b.png${suffix}`, media: "/workspace/a b.png" },
+          {
+            toolContext: {
+              currentChannelProvider: "gatewaychat",
+              currentChannelId: "user-123",
+              currentMessageId: "current-42",
+              replyToMode,
+            },
+          },
+        );
+        const params = gatewayMessageParams();
+        expect(params).toMatchObject({
+          message: "",
+          [key]: "",
+          mediaUrls: ["/workspace/a b.png"],
+        });
+        expect(params.replyTo).toBe(replyTo);
+      },
+    );
+
+    it("does not activate a different caption by removing the entire message", async () => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-caption" });
+      const message = `MEDIA: ${photo}`;
+      const caption = "MEDIA: /workspace/other.png";
+      await gatewaySend({ message, caption, media: photo });
+      expect(gatewayMessageParams()).toMatchObject({
+        message: "",
+        caption: "",
+        mediaUrls: [photo],
+      });
+    });
+
+    it("keeps the selected reply when clearing conflicting text fallbacks", async () => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-reply" });
+      await gatewaySend({
+        message: `MEDIA: ${photo}\n[[reply_to:original-42]]`,
+        media: photo,
+        text: "Unused text",
+        caption: "Unused caption",
+        silent: true,
+      });
+      expect(gatewayMessageParams()).toMatchObject({
+        message: "",
+        text: "",
+        caption: "",
+        replyTo: "original-42",
+        silent: true,
+      });
     });
 
     it("reads host media under the turn's access before gateway dispatch", async () => {
