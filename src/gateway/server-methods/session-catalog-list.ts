@@ -1,8 +1,13 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   type SessionCatalog,
+  type SessionCatalogHost,
   validateSessionsCatalogListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { prepareShellPathFromLoginShell } from "../../infra/shell-env.js";
@@ -50,6 +55,20 @@ import { defineValidatedGatewayHandler } from "./validation.js";
 const SESSION_CATALOG_SEARCH_MAX_UTF16_UNITS = 500;
 
 type CatalogListResult = { catalogs: SessionCatalog[] };
+
+function withoutCatalogUserWait(host: SessionCatalogHost): SessionCatalogHost {
+  let sessions: SessionCatalogHost["sessions"] | undefined;
+  for (const [index, row] of host.sessions.entries()) {
+    if (row.waitingForUserInput === undefined) {
+      continue;
+    }
+    sessions ??= host.sessions.slice();
+    const compatible = { ...row };
+    delete compatible.waitingForUserInput;
+    sessions[index] = compatible;
+  }
+  return sessions ? { ...host, sessions } : host;
+}
 
 export const listSessionCatalogHandler = defineValidatedGatewayHandler(
   "sessions.catalog.list",
@@ -173,6 +192,10 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
         ? projection.prepareSelection(readiness)
         : undefined;
     };
+    const supportsUserWait = hasGatewayClientCap(
+      client?.connect?.caps,
+      GATEWAY_CLIENT_CAPS.SESSION_CATALOG_USER_WAIT,
+    );
     const projectResult = (
       catalogs: SessionCatalog[],
       instancesByCatalog: CatalogListEnumeration["instancesByCatalog"],
@@ -188,8 +211,8 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       return {
         catalogs: catalogs.map((catalog) =>
           Object.assign({}, catalog, {
-            hosts: catalog.hosts.map((host) =>
-              filterSessionCatalogHost(
+            hosts: catalog.hosts.map((host) => {
+              const visible = filterSessionCatalogHost(
                 requestEntries.projectHostSessions(
                   {
                     ...host,
@@ -214,8 +237,9 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
                   audience: providerAudiences.get(catalog.id),
                   requestEntries,
                 },
-              ),
-            ),
+              );
+              return supportsUserWait ? visible : withoutCatalogUserWait(visible);
+            }),
           }),
         ),
       };

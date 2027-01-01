@@ -52,7 +52,8 @@ function summarizeChildren(
     const visuallyActive = child.isRunVisuallyActive ?? child.hasActiveRun;
     const working = childShowsParentWorking(child);
     hasRunningDescendant ||=
-      descendants?.hasRunningDescendant === true || isSidebarRunWorking(child, working);
+      descendants?.hasRunningDescendant === true ||
+      (onlySubagents ? isSidebarRunWorking(child, working) : working && child.status !== "queued");
     runningChildCount += Number(working) + (descendants?.runningChildCount ?? 0);
     queuedChildCount +=
       Number(visuallyActive && child.status === "queued") + (descendants?.queuedChildCount ?? 0);

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { fixture } from "./session-catalog-list-operation.test-support.js";
 
-it("reports an active question without changing the catalog status or enabling continuation", async () => {
+it("reports active user waits without changing the catalog status or enabling continuation", async () => {
   const { provider, listPage, homes } = await fixture(1, { supervision: { enabled: true } });
   const active = { status: "active", archived: false, source: "cli" };
   listPage.mockResolvedValue({
@@ -9,6 +9,8 @@ it("reports an active question without changing the catalog status or enabling c
       { ...active, threadId: "working" },
       { ...active, threadId: "approval", activeFlags: ["waitingOnApproval"] },
       { ...active, threadId: "question", activeFlags: ["waitingOnUserInput"] },
+      { ...active, threadId: "both", activeFlags: ["waitingOnApproval", "waitingOnUserInput"] },
+      { ...active, threadId: "other", activeFlags: ["other"] },
       { ...active, threadId: "idle", status: "idle", activeFlags: ["waitingOnUserInput"] },
     ],
   });
@@ -22,8 +24,10 @@ it("reports an active question without changing the catalog status or enabling c
     ]),
   ).toEqual([
     ["working", "active", undefined, false],
-    ["approval", "active", undefined, false],
+    ["approval", "active", true, false],
     ["question", "active", true, false],
+    ["both", "active", true, false],
+    ["other", "active", undefined, false],
     ["idle", "idle", undefined, true],
   ]);
 });

@@ -316,6 +316,7 @@ export async function buildBrowserGatewayConnectPlan({
           "health-summary",
           "hello-presence-self",
           "secret-store-owner",
+          "session-catalog-user-wait",
           "session-scoped-events",
           "session-file-stat-retry",
           "session-editor-attachment-warnings",

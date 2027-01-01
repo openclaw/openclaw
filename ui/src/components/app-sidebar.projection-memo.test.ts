@@ -1792,6 +1792,28 @@ describe("sidebar projection memo", () => {
     expect(row(target.key)).not.toBeNull();
   });
 
+  it("keeps the Home ring while a running child waits outside Running sessions", async () => {
+    const home = "agent:main:main";
+    const child = session("ask", { spawnedBy: home, hasActiveRun: true, status: "running" });
+    const { sidebar, gateway, row } = await mount([
+      session("main", { key: home, childSessions: [child.key] }),
+      child,
+    ]);
+    const ring = () => sidebar.querySelector(".sidebar-footer-bar__home .session-glyph__ring");
+    expect(ring()).not.toBeNull();
+    await update(sidebar, () => requestQuestion(gateway, child.key));
+    expect(ring()).not.toBeNull();
+    await update(sidebar, () => sidebar.toggleRunningSessions());
+    expect(row(home)).toBeNull();
+    expect(row(child.key)).toBeNull();
+    expect(ring()).not.toBeNull();
+    await update(sidebar, () =>
+      gateway.publishEvent("question.resolved", { id: "question-memo", status: "answered" }),
+    );
+    expect(row(child.key)).not.toBeNull();
+    expect(row(home)).toBeNull();
+  });
+
   it("counts independent subagent work but not a second unanswered question", async () => {
     const childKey = "agent:main:subagent:review";
     const parent = session("parent", {

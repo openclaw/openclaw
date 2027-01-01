@@ -155,9 +155,9 @@ for worker desktop setup.
 
 ## Sidebar navigation
 
-**Running sessions** shows working chats and subagents, not chats merely queued
-or waiting for your answer. Choose **Show more** for older chats (**Sessions**
-in **Show all**). Select the pulse again to restore groups.
+**Running sessions** excludes queued chats and chats waiting for an answer or
+Codex approval. Choose **Show more** for older chats (**Sessions** in **Show
+all**). Select the pulse again to restore groups.
 
 **Reset** in **Filter & sort** restores these defaults without changing the owner:
 
