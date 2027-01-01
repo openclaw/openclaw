@@ -1,4 +1,5 @@
 import { setImmediate as yieldImmediate } from "node:timers/promises";
+import { createPluginReloadTurnFixture } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildEmptyToolTelemetry,
@@ -30,6 +31,68 @@ const finalReply = (text: string) => ({
   toolAuthored: true as const,
   sourceReplyFinal: true,
 });
+describe("passive reload at native response boundaries", () => {
+  it.each(
+    [
+      "delivered",
+      "yield",
+      "collector",
+      "authored-read",
+      "authored-async",
+      "authored-terminal",
+    ].flatMap((kind) => [false, true].map((reverse) => ({ kind, reverse }))),
+  )("keeps terminal precedence for $kind, reversed=$reverse", async ({ kind, reverse }) => {
+    await using reload = createPluginReloadTurnFixture();
+    await using harness = createTerminalReleaseHarness({
+      ...reload.callbacks,
+      yieldDetected: kind === "yield",
+    });
+    const authored = kind.startsWith("authored");
+    const terminal =
+      kind === "yield"
+        ? terminalYieldResult(true)
+        : dynamicToolResult(kind === "collector" ? "structured_output" : "reply", {
+            success: true,
+            terminate: true,
+            ...(kind === "delivered" ? { finalSourceReplyDelivered: true } : {}),
+            ...(authored ? { toolAuthoredSourceReply: finalReply("Final reply.") } : {}),
+          });
+    const sibling = dynamicToolResult("read", {
+      success: true,
+      terminate: kind === "authored-terminal",
+      asyncStarted: kind === "authored-async",
+    });
+    const results = reverse ? [terminal, sibling] : [sibling, terminal];
+    for (const { call } of results) {
+      await harness.notifyRawItem(
+        rawCall(call.callId, call.tool, CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE),
+      );
+      harness.pendingOpenClawDynamicToolCompletionIds.add(call.callId);
+    }
+    await harness.finishResponse();
+    expect(await reload.reserve()).toEqual({ pending: true, retained: 0, calls: 1 });
+    for (const [index, result] of results.entries()) {
+      harness.pendingOpenClawDynamicToolCompletionIds.delete(result.call.callId);
+      harness.controller.recordDynamicToolResult(result);
+      harness.controller.scheduleTerminalDynamicToolReleaseCheck();
+      await yieldImmediate();
+      if (index === 0) {
+        expect(reload.continuesAfterAttempt()).toBe(false);
+        expect(harness.request).not.toHaveBeenCalled();
+      }
+    }
+    expect(reload.continuesAfterAttempt()).toBe(
+      kind === "authored-read" || kind === "authored-async",
+    );
+    if (kind === "collector") {
+      expect(harness.request).not.toHaveBeenCalled();
+      expect(harness.state.completed).toBe(false);
+    }
+    harness.completeTurn();
+    await yieldImmediate();
+  });
+});
+
 describe("buildCodexLifecycleTerminalMeta", () => {
   it("marks sessions_yield as a paused parent continuation", () => {
     expect(
@@ -209,7 +272,9 @@ describe("Codex terminal dynamic-tool release", () => {
       drainBeforeCancel: vi.fn(),
     } as never;
     const interrupt = vi.spyOn(runtime, "interruptTurn");
-    const controller = createCodexAttemptLifecycleController(resources as never, runtime);
+    const controller = createCodexAttemptLifecycleController(resources as never, runtime, () =>
+      Promise.resolve(),
+    );
     try {
       route.armTurn();
       await route.bindTurn("turn-1");

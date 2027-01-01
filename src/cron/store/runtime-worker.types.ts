@@ -119,7 +119,7 @@ export type CronRuntimeMutationInputs = {
       approval?: { binding: string; input: Readonly<OperatorApprovalConsumptionInput> };
     };
     jobMutation: CronJobMutation;
-    expectedJob?: { id: string; configRevision: string };
+    expectedJob?: { id: string; configRevision: string; failureDeliveryIntent?: string };
     preconditionJob?: CronJob;
     receiptMutation?: {
       jobId: string;

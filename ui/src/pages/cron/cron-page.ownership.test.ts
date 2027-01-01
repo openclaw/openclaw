@@ -5,11 +5,13 @@ import {
 } from "../../../../src/gateway/operator-refusal.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob } from "../../api/types.ts";
+import { fillInput } from "./cron-assertions.test-support.ts";
 import {
   createContext,
   createGateway,
   createPage,
   cronListResponse,
+  editJob,
   operatorHello,
   waitForCronPage,
 } from "./cron-page.test-support.tsx";
@@ -552,11 +554,12 @@ async function openTakeover(
     turnOn?: () => CronJob;
     taken?: Partial<CronJob>;
     scopes?: string[];
+    users?: () => unknown;
   } = {},
 ) {
   let current = job;
   const request = cronRpc({
-    "users.list": people,
+    "users.list": options.users ?? people,
     "cron.list": () => cronListResponse([current]),
     "cron.get": () => current,
     "cron.update": (params) => {
@@ -798,11 +801,93 @@ it.each([
   expect(page.querySelector(shown("take-over")) !== null).toBe(button);
 });
 
+it("offers the paused automations when the Gateway has one person", async () => {
+  const { page } = await openTakeover(
+    scheduledJob("weekly", {
+      ownerProfileId: "sam",
+      configRevision: "initial",
+      enabled: false,
+      transferBlockedBySuspension: true,
+    }),
+    { viewer: "sam", users: () => ({ profiles: people().profiles.slice(1) }) },
+  );
+  await waitForCronPage(() =>
+    expect(page.querySelector(shown("review-paused"))?.textContent).toBe(
+      "Review paused automations",
+    ),
+  );
+});
+
+it("shows no name field to someone who can only look", async () => {
+  const job: CronJob = {
+    ...scheduledJob("weekly", { name: "Weekly report", displayName: "Team digest" }),
+    ownerProfileId: "sam",
+    canManage: false,
+  };
+  const request = cronRpc({
+    "users.list": people,
+    "cron.list": () => cronListResponse([job]),
+    "cron.get": () => job,
+  });
+  const { page } = await mountOwner(request, "alex", 1);
+  await editJob(page, job.id);
+  expect(page.querySelector("#cron-payload-text")).not.toBeNull();
+  expect(page.querySelector("#cron-name")).toBeNull();
+});
+
+it.each([
+  { change: "took over", canManage: false },
+  { change: "took over but still lets them edit", canManage: true },
+])("explains a refused save after someone $change", async ({ canManage }) => {
+  const reason = "Save this change first, then turn the automation on.";
+  let current: CronJob = {
+    ...scheduledJob("weekly", { ownerProfileId: "alex", configRevision: "first" }),
+    canManage: true,
+  };
+  const request = cronRpc({
+    "users.list": people,
+    "cron.list": () => cronListResponse([current]),
+    "cron.get": () => current,
+    "cron.update": () => {
+      throw new Error(reason);
+    },
+  });
+  const { page } = await mountOwner(request, "alex", 1);
+  await editJob(page, current.id);
+  fillInput(page, "#cron-name", "My unsaved text");
+  await page.settle();
+  current = { ...current, ownerProfileId: "sam", canManage, configRevision: "second" };
+  page.querySelector<HTMLButtonElement>(shown("submit"))!.click();
+  const takenOver =
+    "Sam took over this automation while you were editing, so your changes weren’t saved.";
+  await waitForCronPage(() => expect(page.textContent).toContain(canManage ? reason : takenOver));
+  expect(page.textContent).not.toContain(canManage ? takenOver : reason);
+  expect(page.querySelector<HTMLInputElement>("#cron-name")?.value).toBe("My unsaved text");
+  expect(page.querySelector(shown("submit")) !== null).toBe(canManage);
+  if (!canManage) {
+    expect(page.querySelector(shown("owner"))?.textContent).toContain("Owner: Sam");
+  }
+});
+
 const stream = { kind: "stream" as const, command: ["watch"] };
 it.each([
   { cause: refusal("requester-access-ended"), job: {}, says: "continues by itself when they have" },
   { cause: refusal("role-denies"), job: {}, says: "Alex’s role no longer allows" },
-  { cause: refusal("requester-access-ended"), job: { schedule: stream }, says: "Stopped: Alex" },
+  {
+    cause: refusal("requester-access-ended"),
+    job: { schedule: stream },
+    says: "continues by itself when they have",
+  },
+  {
+    cause: refusal("role-denies"),
+    job: { schedule: stream },
+    says: "Alex’s role no longer allows",
+  },
+  {
+    cause: refusal("agent-not-in-role"),
+    job: { schedule: stream },
+    says: "Alex’s role no longer allows",
+  },
   { cause: refusal("automation-owner-removed"), job: {}, says: "profile no longer exists" },
   {
     cause: refusal("automation-owner-removed"),

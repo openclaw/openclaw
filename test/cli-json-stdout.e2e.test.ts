@@ -100,7 +100,7 @@ describe("cli json stdout contract", () => {
               ...(reason === "automated-environment"
                 ? ["Request: none (disabled in an automated environment (CI is set))"]
                 : [
-                    `Request: GET ${endpoint}`,
+                    `Request (local preview): GET ${endpoint}`,
                     expect.stringMatching(/^User-Agent: openclaw\/[^ ]+ \(.+; gateway\)$/u),
                   ]),
             ]);

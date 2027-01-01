@@ -74,7 +74,7 @@ export async function readSessionTranscriptCohort<T, R>(
     if (requireToken && token === undefined) {
       throw new SessionEntryChangedDuringReadError();
     }
-    const assertNative = captureSessionEntryNativeMutationWitness([database]);
+    const assertNative = captureSessionEntryNativeMutationWitness([database], writeScopes);
     return (currentIdentity: DatabasePathIdentity) => {
       if (readWriteToken(database.path, writeScopes, currentIdentity) !== token) {
         throw new SessionEntryChangedDuringReadError();

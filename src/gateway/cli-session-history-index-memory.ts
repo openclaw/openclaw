@@ -30,6 +30,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
   private readonly localRuns = new ChatTurnVisibility();
   private nextLocal = 0;
   count = 0;
+  readonly fileBytes = 0;
 
   appendLocal(messages: readonly { message: unknown; seq: number }[]): void {
     for (const { message, seq } of messages) {

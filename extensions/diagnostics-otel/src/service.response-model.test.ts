@@ -38,6 +38,7 @@ test("separates client timing and retries on request spans without adding metric
       type: "model.call.completed",
       durationMs: 50,
       timeToFirstTokenMs: 20,
+      timeToFirstTextDeltaMs: 42,
       generationDurationMs: 30,
       retryEvents: [
         { kind: "backoff", timestamp, delayMs: 5 },
@@ -53,6 +54,7 @@ test("separates client timing and retries on request spans without adding metric
   expect(streamed?.attributes).toMatchObject({
     "server.address": "inference.example.test",
     "openclaw.model_call.time_to_first_token_ms": 20,
+    "openclaw.model_call.time_to_first_text_delta_ms": 42,
     "openclaw.model_call.generation_duration_ms": 30,
   });
   expect(streamed?.events).toMatchObject([
@@ -65,6 +67,7 @@ test("separates client timing and retries on request spans without adding metric
   });
   expect(buffered?.attributes["openclaw.model_call.time_to_first_token_upper_bound_ms"]).toBe(50);
   expect(buffered?.attributes["openclaw.model_call.time_to_first_token_ms"]).toBeUndefined();
+  expect(buffered?.attributes["openclaw.model_call.time_to_first_text_delta_ms"]).toBeUndefined();
   expect(buffered?.attributes["openclaw.model_call.generation_duration_ms"]).toBeUndefined();
   for (const metric of await collectTestMetrics(reader)) {
     for (const { attributes } of metric.dataPoints) {

@@ -133,11 +133,11 @@ If no remote default is available, repair `origin` or pass a base ref. A base co
 
 ## Capacity and disk space
 
-Before it creates a worktree, OpenClaw checks for free space:
+OpenClaw checks free space before creation:
 
 - 4 GiB on each volume, plus twice the size of the checkout and included files. Accelerated clones need less.
 - With a setup script, at least 4 GiB more.
-- To remove a worktree, 128 MiB plus the size of the snapshot. If that does not fit, the checkout is kept.
+- Removal requires 128 MiB plus the snapshot size. Otherwise OpenClaw keeps the checkout.
 
 ### Partial clones
 
@@ -152,7 +152,9 @@ Projects that OpenClaw clones have full history but download file contents when 
 | `.openclaw/worktree-setup.sh` and other Git commands   | 2 minutes   |
 | Automatic Git maintenance                              | 30 minutes  |
 
-A checkout can run past five minutes while it reports progress.
+Registration waits up to 30 seconds per preceding Git operation in the same repository.
+
+Checkouts reporting progress can exceed five minutes.
 
 ### Git maintenance
 

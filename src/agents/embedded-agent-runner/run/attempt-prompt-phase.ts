@@ -1,6 +1,7 @@
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
+import { savesMemoryNotes } from "../../../auto-reply/reply/memory-flush-plan.js";
 import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import {
@@ -62,6 +63,7 @@ import {
   estimateLlmBoundaryTokenPressure,
   resolvePersistedRequestAnchor,
 } from "./preemptive-compaction.js";
+import { promptImageSessionKey } from "./prompt-image-decisions.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
 import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
@@ -604,6 +606,7 @@ export async function runEmbeddedAttemptPromptPhase(
                 resolveOutputTokens: sessionRuntime.transport.resolveOutputTokens,
                 runId: attempt.runId,
                 isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
+                imageSessionKey: promptImageSessionKey(attempt),
                 projectedHistory: preparedStreamRuntime.history.projectedHistory === true,
                 modelSwitch: preparedStreamRuntime.history.modelSwitch,
                 shortenedHistory:
@@ -612,6 +615,7 @@ export async function runEmbeddedAttemptPromptPhase(
                   preparedStreamRuntime.history.historyShortened === true,
                 discardsHistory: attempt.sessionForkRequest !== undefined,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
+                turnSignal: attempt.abortSignal,
                 createLateSummaryWriter: () =>
                   createUtilityCheckpointWriter({
                     config: attempt.config,
@@ -622,6 +626,12 @@ export async function runEmbeddedAttemptPromptPhase(
                       authProfileId: attempt.authProfileId,
                     },
                     timeoutMs: input.sessionLock.compactionTimeoutMs,
+                    lastingFacts: savesMemoryNotes({
+                      cfg: attempt.config,
+                      contextWindowTokens: promptContext.contextTokenBudget,
+                      sessionKey: attempt.sessionKey,
+                      writable: !sandbox?.enabled || sandbox.workspaceAccess === "rw",
+                    }),
                     operatorAuthority: readRunOperatorAuthority(attempt),
                     assertCurrent: promptAssembly.assertHostActive,
                   }),

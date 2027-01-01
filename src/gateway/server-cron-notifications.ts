@@ -6,6 +6,7 @@ import { resolveUserTimezone } from "../agents/date-time.js";
 import { resolveAgentTimeoutMs } from "../agents/timeout.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import type { CliDeps } from "../cli/deps.types.js";
+import { hasConfiguredCommandOwners } from "../commands/doctor-command-owner.js";
 import { resolveControlUiAutomationRunUrl } from "../config/control-ui-link-base.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -589,8 +590,13 @@ async function sendGatewayCronFailureAlertUnderAdmission(
             boundConversationKey: session.conversationKey,
           },
         );
+        const requireListedOwner =
+          params.listedOwnerOnly === true ||
+          (params.listedOwnerOnly === "if-configured" &&
+            resolved.ok &&
+            hasConfiguredCommandOwners(runtimeConfig));
         if (
-          params.listedOwnerOnly &&
+          requireListedOwner &&
           !(
             resolved.ok &&
             isChannelOwner(runtimeConfig, {
@@ -742,6 +748,9 @@ export function dispatchGatewayCronFinishedNotifications(params: {
       const { agentId, cfg } = resolveCronAgent(job.owner?.agentId ?? job.agentId);
       const sessionKey = job.owner?.sessionKey ?? resolveCronDeliverySessionKey(job);
       if (
+        (!renewal &&
+          (job.failureAlert === false ||
+            (!job.failureAlert && cfg.cron?.failureAlert?.enabled === false))) ||
         !sessionKey ||
         params.evt.runAtMs === undefined ||
         (params.evt.status === "skipped" && params.evt.triggerFired === false)
@@ -758,7 +767,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
       }
       const refusal = readOperatorRefusalCause(params.evt.error);
       const reason = refusal
-        ? cronRefusalDetail(refusal)
+        ? cronRefusalDetail(refusal, job)
         : `${params.evt.error ?? params.evt.summary ?? "The run was skipped."} Check automation history, resolve the cause, then run it again.`;
       const text = renewal
         ? [
