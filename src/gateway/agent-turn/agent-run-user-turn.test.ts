@@ -5,6 +5,7 @@ import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
 } from "../../agents/run-termination.js";
+import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
@@ -385,4 +386,24 @@ it.each([
   expect(mocks.stageSessionPendingInput.mock.calls[0]?.[1].recoverySource).toEqual(
     deliver ? undefined : source,
   );
+});
+
+it.each([
+  ["id:bob-profile", ["exec"]],
+  ["name:Bob", ["exec"]],
+  ["name:Alice", undefined],
+])("applies the %s tool rule to the signed-in sender", async (selector, denied) => {
+  loadEntry(sessionEntry);
+  const { requesterOrigin } = await prepareTurn(sessionEntry, {
+    client: {
+      connect: { client: { displayName: "Alice" } },
+      authenticatedUserProfile: { profileId: "bob-profile", displayName: "Bob" },
+    } as TurnParams["client"],
+  });
+  expect(
+    resolveSenderToolPolicy({
+      config: { tools: { toolsBySender: { [selector]: { deny: ["exec"] } } } },
+      ...requesterOrigin,
+    })?.deny,
+  ).toEqual(denied);
 });

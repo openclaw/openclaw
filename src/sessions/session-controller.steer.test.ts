@@ -347,6 +347,47 @@ it("starts incompatible corrections in click order before ordinary sends", async
   expect(delivered).toEqual(["venue", "budget", "dates"]);
 });
 
+it.each([undefined, "after-tool"] as const)(
+  "keeps a paused message held unless the running reply takes it (timing %s)",
+  async (timing) => {
+    const { input } = startTurn({
+      queueMessage: async ({ onQueueAccepted }) => {
+        onQueueAccepted?.(true);
+      },
+    });
+    queueSteer(input, "Change the label", timing);
+    const queuedSteer = expectDefined(input.steer, "queued steer");
+    const { retry } = queuedSteer;
+    input.paused = true;
+    queuedSteer.retry = async () => ({ status: "rejected", reason: "incompatible" });
+    expect(await sendSessionControllerSteer(input, () => {})).toEqual({
+      status: "queued",
+      reason: "incompatible",
+    });
+    expect(input.paused).toBe(true);
+    expect(queuedSteer.requestedAtSequence).toBeUndefined();
+    queuedSteer.retry = retry;
+    expect(await sendSessionControllerSteer(input, () => {})).toEqual({ status: "accepted" });
+    await input.injection?.settled;
+    expectNoInput(input);
+  },
+);
+
+it("keeps a paused message held when the reply accepts it but ends without reading it", async () => {
+  const { input } = startTurn({
+    queueMessage: async ({ onQueueAccepted }) => {
+      onQueueAccepted?.(true);
+      throw new MessageInjectionWithdrawnError("exact queued input removed at session end");
+    },
+  });
+  queueSteer(input, "Change the label");
+  input.paused = true;
+  expect(await sendSessionControllerSteer(input, () => {})).toEqual({ status: "accepted" });
+  await input.injection?.settled;
+  expect(input.phase).toBe("waiting");
+  expect(input.paused).toBe(true);
+});
+
 it("reports a promoted queue row while it waits without granting tool interruption", async () => {
   const release = createDeferredCore();
   const { input } = startTurn({
