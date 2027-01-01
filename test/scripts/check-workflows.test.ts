@@ -358,7 +358,7 @@ describe("check-workflows", () => {
       const { temp, config, configPath } = workflowFixture();
       writeFileSync(
         configPath,
-        config
+        ('ci: {"<<": "literal", "no": "0123"}\n' + config)
           .replace("- id: actionlint", "- id: actionlint\n        files: &selector 0129")
           .replace(
             "- id: zizmor",
@@ -379,9 +379,11 @@ describe("check-workflows", () => {
       const selected = readFileSync(path.join(temp, "selected"), "utf8");
       expect(selected).not.toContain("actionlint");
       expect(selected).not.toContain("*selector");
-      expect(selected).toMatch(/files: 0129$/mu);
-      expect(selected).toContain('description: "<<"');
+      expect(selected).toMatch(/"files": 0129$/mu);
+      expect(selected).toContain('"description": "<<"');
+      expect(selected).toContain('"<<": "literal"');
       expect(parse(selected, { schema: "yaml-1.1" })).toMatchObject({
+        ci: { "<<": "literal", no: "0123" },
         repos: [{ hooks: [{ id: "zizmor", always_run: true, alias: "0123", name: "no" }] }],
       });
     },

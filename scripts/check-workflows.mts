@@ -230,7 +230,10 @@ function workflowPlan(
   return {
     kind: "configured" as const,
     tool,
-    configText: stringify({ ...source, repos: projected }, { ...hookSchema, lineWidth: 0 }),
+    configText: stringify(
+      { ...source, repos: projected },
+      { ...hookSchema, defaultKeyType: Scalar.QUOTE_DOUBLE, lineWidth: 0 },
+    ),
     caches: hooks.map((hook) => {
       const stages = hook.stages?.length ? hook.stages : settings.default_stages;
       const selected = !stages || stages.includes("pre-commit") || stages.includes("commit");
