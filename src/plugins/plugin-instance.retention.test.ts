@@ -135,7 +135,6 @@ it("drains physical owner work before disposal without awaiting its lifetime aut
     await pending;
     await nextTurn();
     expect(instance.ordinaryCallCount).toBe(0);
-    expect(instance.hasIdleWork()).toBe(true);
     expect(settled).toEqual(["retained"]);
     cleanupFinish.resolve();
     await cleanup;

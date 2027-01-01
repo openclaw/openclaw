@@ -340,36 +340,24 @@ export class PluginInstance {
     return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
   }
 
-  hasRetainedWork({ includeConsumers = true, includeCalls = false } = {}): boolean {
-    return (
-      (includeCalls && this.ordinaryCallCount > 0) ||
-      (includeConsumers ? this.retainedWorkCount : this.retainedWork.size) > 0
-    );
-  }
-
   waitForRetainedWork(
     signal: AbortSignal,
-    options: { includeConsumers?: boolean; includeCalls?: boolean } = {},
+    { includeConsumers = true, includeCalls = false } = {},
   ): Promise<void> {
     return waitForPluginInstanceSettlement(
       this.pluginId,
       this.waiters,
-      () => !this.hasRetainedWork(options),
+      () =>
+        (!includeCalls || this.ordinaryCallCount === 0) &&
+        (includeConsumers ? this.retainedWorkCount : this.retainedWork.size) === 0,
       signal,
     );
-  }
-
-  hasIdleWork(): boolean {
-    return [...this.calls.values()].some(blocksServiceStop) || this.retainedWorkCount > 0;
   }
 
   waitForIdle(signal: AbortSignal): Promise<void> {
-    return waitForPluginInstanceSettlement(
-      this.pluginId,
-      this.waiters,
-      () => !this.hasIdleWork(),
-      signal,
-    );
+    const settled = () =>
+      ![...this.calls.values()].some(blocksServiceStop) && this.retainedWorkCount === 0;
+    return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
   }
 
   waitForCurrentWork(signal: AbortSignal, { beforeReservation = false } = {}): Promise<void> {

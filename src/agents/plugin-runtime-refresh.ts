@@ -104,6 +104,13 @@ export function captureAgentPluginRuntimeRefresh() {
   };
 }
 
+export function bindPluginRuntimeRefreshPending(
+  refresh: Pick<ReturnType<typeof captureAgentPluginRuntimeRefresh>, "stopAtStep">,
+  ownsTransport: boolean,
+): () => boolean {
+  return () => refresh.stopAtStep(!ownsTransport);
+}
+
 export function createAgentPluginRuntimeRefresh(options?: {
   getSupersededRuntimeRetries?: () => number;
 }) {

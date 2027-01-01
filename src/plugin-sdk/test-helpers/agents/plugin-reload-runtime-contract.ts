@@ -1,5 +1,6 @@
 import { setImmediate } from "node:timers/promises";
 import {
+  bindPluginRuntimeRefreshPending,
   captureAgentPluginRuntimeRefresh,
   createAgentPluginRuntimeRefresh,
 } from "../../../agents/plugin-runtime-refresh.js";
@@ -33,7 +34,7 @@ export function createPluginReloadTurnFixture() {
   let release: (() => void) | undefined;
   return {
     callbacks: {
-      pluginRuntimeRefreshPending: control.stopAtStep,
+      pluginRuntimeRefreshPending: bindPluginRuntimeRefreshPending(control, true),
       registerPluginRuntimeRefreshConsumer: control.bindConsumer,
     },
     async reserve() {

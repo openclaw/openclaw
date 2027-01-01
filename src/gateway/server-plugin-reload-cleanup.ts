@@ -388,19 +388,22 @@ export function createPluginReloadCleanup({
     });
     log.info(reason);
     logRetainedReferences(observedInstances, "queued", log);
+    const pendingInstances = new Set(observedInstances);
     try {
       await observeDrain("retained plugin work", signal, deadlineAtMs, (current) =>
         Promise.all([
-          ...instances.map((instance) =>
-            includeConsumers
+          ...instances.map(async (instance) => {
+            await (includeConsumers
               ? instance.waitForIdle(current)
-              : instance.waitForRetainedWork(current, { includeConsumers: false, includeCalls }),
-          ),
-          ...predecessors.map(async ({ registry }) => {
+              : instance.waitForRetainedWork(current, { includeConsumers: false, includeCalls }));
+            pendingInstances.delete(instance);
+          }),
+          ...predecessors.map(async ({ registry, instances: retiring }) => {
             const result = await racePromiseWithAbortSignal(
               waitForPluginRegistryRetirement(registry),
               current,
             );
+            retiring.forEach((instance) => pendingInstances.delete(instance));
             recordCleanup(result);
             if (result.failures.length) {
               throw new AggregateError(
@@ -419,11 +422,7 @@ export function createPluginReloadCleanup({
           observedInstances,
           error,
           admittedWorkTimeoutMs,
-          observedInstances.filter((instance) =>
-            includeConsumers
-              ? instance.hasIdleWork()
-              : instance.hasRetainedWork({ includeConsumers, includeCalls }),
-          ),
+          [...pendingInstances],
         );
       }
       throw error;

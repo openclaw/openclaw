@@ -135,7 +135,7 @@ export async function finalizeCodexAttempt(
     const result = activeProjector.buildResult(toolBridge.telemetry, {
       yieldDetected: toolState.yieldDetected,
       readRetainedNativeCommands,
-      steeringMessages: params.pluginRuntimeRefreshPending?.(false) ? steeringMessages : undefined,
+      steeringMessages: params.pluginRuntimeRefreshPending?.() ? steeringMessages : undefined,
     });
     result.cyberAccessProgram = requestRuntime.cyberAccessProgram;
     result.cyberAccessProgramFallback = requestRuntime.cyberAccessProgramFallback;
@@ -333,7 +333,7 @@ export async function finalizeCodexAttempt(
     };
     const beforeMirror = projectTerminalOutcome();
     if (beforeMirror.turnSucceeded) {
-      state.pluginRefreshAtCompletion = Boolean(params.pluginRuntimeRefreshPending?.(false));
+      state.pluginRefreshAtCompletion = Boolean(params.pluginRuntimeRefreshPending?.());
     }
     const provisionalAnswer =
       state.pluginRefreshAtCompletion &&
@@ -428,7 +428,7 @@ export async function finalizeCodexAttempt(
       const succeeded =
         !runAbortController.signal.aborted && projectTerminalOutcome().turnSucceeded;
       state.pluginRefreshAtCompletion =
-        succeeded && Boolean(params.pluginRuntimeRefreshPending?.(false));
+        succeeded && Boolean(params.pluginRuntimeRefreshPending?.());
       const canSettleAnswer = () =>
         isSettlementActive() &&
         !runAbortController.signal.aborted &&

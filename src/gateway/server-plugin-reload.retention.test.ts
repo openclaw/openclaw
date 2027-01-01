@@ -33,14 +33,15 @@ afterEach(async () => {
 });
 
 it.each([
-  ["release", 0, undefined, 20_000],
-  ["timeout", 0, undefined, 20_000],
-  ["timeout", 1, 2_000, 2_000],
-  ["timeout", 2, undefined, 45_000],
-  ["timeout", 2, 55_000, 55_000],
+  ["release", 0, undefined, 20_000, true],
+  ["timeout", 0, undefined, 20_000, true],
+  ["timeout", 1, 2_000, 2_000, true],
+  ["timeout", 2, undefined, 45_000, true],
+  ["timeout", 2, 55_000, 55_000, true],
+  ["timeout", 2, undefined, 45_000, false],
 ] as const)(
   "logs acquisition owners through %s after %i timeouts without releasing work, with redaction at egress",
-  async (outcome, retries, override, budget) => {
+  async (outcome, retries, override, budget, includeConsumers) => {
     const key = retries >= 2 ? "gateway.plugin-retry-drain" : "gateway.plugin-drain";
     vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ [key]: override }));
     vi.useFakeTimers();
@@ -88,10 +89,13 @@ it.each([
     const releaseReservation = cleanup.assertResourceHandoff(ids, retries > 0, new Set([instance]));
     const status = vi.fn();
     const observation = cleanup.drainRetainedWork(ids, signal, status, {
-      includeConsumers: true,
+      includeConsumers,
       includeCalls: true,
     });
     const observed = observation.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    const releaseLaterWork = idleInstance.retainWork("prepared-generation-lease", () => true);
+    expect(idleInstance.retainedWorkCount).toBe(1);
     expect(instance.retainedWorkCount).toBe(1);
     expect(instance.disposing).toBe(false);
     if (outcome === "timeout") {
@@ -130,6 +134,7 @@ it.each([
       expect(instance.retentionSnapshot().references[0]!.referenceId).toBe(referenceId);
     }
     releaseReservation();
+    releaseLaterWork();
     release();
     if (outcome === "release") {
       await expect(observation).resolves.toBeUndefined();
@@ -151,7 +156,7 @@ it.each([
         "1": {
           instances: [
             { references: [{ referenceId, owner: acquisitionOwner }] },
-            { pluginId: "idle", references: [] },
+            { pluginId: "idle" },
           ],
         },
       });

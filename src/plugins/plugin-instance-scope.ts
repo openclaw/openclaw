@@ -61,12 +61,10 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
   readonly pinnedWorkCount: number;
   readonly admittedWorkCount: number;
   waitForAdmittedWork(signal: AbortSignal): Promise<void>;
-  hasRetainedWork(options?: { includeConsumers?: boolean; includeCalls?: boolean }): boolean;
   waitForRetainedWork(
     signal: AbortSignal,
     options?: { includeConsumers?: boolean; includeCalls?: boolean },
   ): Promise<void>;
-  hasIdleWork(): boolean;
   waitForIdle(signal: AbortSignal): Promise<void>;
   waitForCurrentWork(signal: AbortSignal, options?: { beforeReservation: boolean }): Promise<void>;
   reserveReplacement(operation?: PluginReplacementOperation): () => void;

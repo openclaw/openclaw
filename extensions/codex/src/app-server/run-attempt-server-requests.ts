@@ -75,7 +75,7 @@ export function createCodexAttemptServerRequestController(
   let refreshDrain: ReturnType<typeof createDeferred<void>> | undefined;
   let refreshStopping = false;
   const settlePluginRuntimeRefresh = async (turnId: string) => {
-    if (!params.pluginRuntimeRefreshPending?.(false)) {
+    if (!params.pluginRuntimeRefreshPending?.()) {
       return;
     }
     refreshDrain ??= createDeferred<void>();
@@ -373,7 +373,7 @@ export function createCodexAttemptServerRequestController(
           diagnostics.terminal(response, toolDurationMs);
         }
         pendingOpenClawDynamicToolCompletionIds.delete(call.callId);
-        if (params.pluginRuntimeRefreshPending?.(false)) {
+        if (params.pluginRuntimeRefreshPending?.()) {
           await settlePluginRuntimeRefresh(turnId);
         } else {
           recordDynamicToolResult({ call, response, durationMs: toolDurationMs });

@@ -212,7 +212,7 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   ) => Promise<void>;
   onDeferredLifecycleOwner?: (owner: DeferredEmbeddedRunLifecycleOwner) => void;
   onDeferredLifecycleAbort?: (reason?: "user_abort" | "restart" | "superseded") => void;
-  pluginRuntimeRefreshPending?: (needsNextStep?: boolean) => boolean;
+  pluginRuntimeRefreshPending?: () => boolean;
   registerPluginRuntimeRefreshConsumer?: (isCurrent: () => boolean) => void;
   pluginRuntimeRefreshMessages?: AgentMessage[];
   pluginRuntimeRefreshUserPrompt?: string;
