@@ -8999,6 +8999,7 @@
 ["cron.scratch.saved","Scratch saved.","تم حفظ المسودة المؤقتة.","2026-10-21T13:10:20.911Z"]
 ["cron.scratch.title","Automation scratch","مسودة الأتمتة","2026-11-04T16:36:58.835Z"]
 ["cron.scratch.tooLarge","Scratch exceeds the byte limit.","تتجاوز المسودة المؤقتة الحد الأقصى للحجم بالبايت.","2026-10-21T13:10:20.911Z"]
+["cron.toggleConflict","Your change wasn’t applied because this automation changed on the Gateway. Open it to check the latest settings, then try again.","لم يُطبَّق التغيير الذي أجريته لأن هذه الأتمتة تغيّرت على Gateway. افتحها للتحقق من أحدث الإعدادات، ثم حاول مرة أخرى.","2027-01-01T08:19:35.971Z"]
 ["custodian.accessRequired","This browser doesn’t have admin access. Reconnect with admin access to set up OpenClaw.","لا يملك هذا المتصفح صلاحيات المسؤول. أعد الاتصال بصلاحيات المسؤول لإعداد OpenClaw.","2026-11-04T16:31:59.661Z"]
 ["custodian.adminAccessRequired","You need admin access to set up OpenClaw.","تحتاج إلى صلاحيات المسؤول لإعداد OpenClaw.","2026-11-04T16:31:59.661Z"]
 ["custodian.autoSetup.alternatives","Or use another AI","أو استخدم ذكاءً اصطناعيًا آخر","2026-10-12T20:17:25.693Z"]

@@ -8998,6 +8998,7 @@
 ["cron.scratch.title","Automation scratch","自動化の作業メモ","2026-11-04T16:28:57.122Z"]
 ["cron.scratch.tooLarge","Scratch exceeds the byte limit.","スクラッチがバイト数の上限を超えています。","2026-10-21T13:08:59.030Z"]
 ["cron.tabs.active","Active","有効","2026-09-04T08:24:24.624Z","cron.detail.active"]
+["cron.toggleConflict","Your change wasn’t applied because this automation changed on the Gateway. Open it to check the latest settings, then try again.","Gateway 上でこのオートメーションが変更されたため、変更を適用できませんでした。オートメーションを開いて最新の設定を確認し、もう一度お試しください。","2027-01-01T08:19:30.576Z"]
 ["custodian.accessRequired","This browser doesn’t have admin access. Reconnect with admin access to set up OpenClaw.","このブラウザには管理者権限がありません。OpenClawをセットアップするには、管理者権限で再接続してください。","2026-11-04T16:23:56.232Z"]
 ["custodian.adminAccessRequired","You need admin access to set up OpenClaw.","OpenClawのセットアップには管理者権限が必要です。","2026-11-04T16:23:56.232Z"]
 ["custodian.autoSetup.alternatives","Or use another AI","または別のAIを使用","2026-10-12T20:16:05.847Z"]

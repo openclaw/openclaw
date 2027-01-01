@@ -8990,6 +8990,7 @@
 ["cron.scratch.saved","Scratch saved.","Đã lưu ghi chú tạm.","2026-10-21T13:13:07.233Z"]
 ["cron.scratch.title","Automation scratch","Ghi chú nháp của quy trình tự động hóa","2026-11-04T16:57:50.833Z"]
 ["cron.scratch.tooLarge","Scratch exceeds the byte limit.","Ghi chú tạm vượt quá giới hạn byte.","2026-10-21T13:13:07.233Z"]
+["cron.toggleConflict","Your change wasn’t applied because this automation changed on the Gateway. Open it to check the latest settings, then try again.","Thay đổi của bạn chưa được áp dụng vì tác vụ tự động hóa này đã thay đổi trên Gateway. Hãy mở tác vụ để kiểm tra các cài đặt mới nhất, rồi thử lại.","2027-01-01T08:19:45.250Z"]
 ["custodian.accessRequired","This browser doesn’t have admin access. Reconnect with admin access to set up OpenClaw.","Trình duyệt này không có quyền quản trị. Hãy kết nối lại bằng quyền quản trị để thiết lập OpenClaw.","2026-11-04T16:53:31.071Z"]
 ["custodian.adminAccessRequired","You need admin access to set up OpenClaw.","Bạn cần có quyền quản trị để thiết lập OpenClaw.","2026-11-04T16:53:31.071Z"]
 ["custodian.autoSetup.alternatives","Or use another AI","Hoặc sử dụng AI khác","2026-10-12T20:20:06.007Z"]

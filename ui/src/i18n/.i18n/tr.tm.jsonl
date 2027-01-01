@@ -8970,6 +8970,7 @@
 ["cron.scratch.saved","Scratch saved.","Not kaydedildi.","2026-10-21T13:11:08.303Z"]
 ["cron.scratch.title","Automation scratch","Otomasyon notları","2026-11-04T16:37:45.503Z"]
 ["cron.scratch.tooLarge","Scratch exceeds the byte limit.","Not, bayt sınırını aşıyor.","2026-10-21T13:11:08.303Z"]
+["cron.toggleConflict","Your change wasn’t applied because this automation changed on the Gateway. Open it to check the latest settings, then try again.","Bu otomasyon Gateway üzerinde değiştirildiği için değişikliğiniz uygulanmadı. En güncel ayarları kontrol etmek için otomasyonu açın, ardından tekrar deneyin.","2027-01-01T08:19:38.721Z"]
 ["custodian.accessRequired","This browser doesn’t have admin access. Reconnect with admin access to set up OpenClaw.","Bu tarayıcının yönetici erişimi yok. OpenClaw kurulumu için yönetici erişimiyle yeniden bağlanın.","2026-11-04T16:33:49.039Z"]
 ["custodian.adminAccessRequired","You need admin access to set up OpenClaw.","OpenClaw kurulumu için yönetici erişimine ihtiyacınız var.","2026-11-04T16:33:49.039Z"]
 ["custodian.autoSetup.alternatives","Or use another AI","Veya başka bir yapay zekâ kullanın","2026-10-12T20:17:31.626Z"]

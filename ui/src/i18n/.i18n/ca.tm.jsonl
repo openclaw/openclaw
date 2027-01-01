@@ -9034,6 +9034,7 @@
 ["cron.scratch.saved","Scratch saved.","S'ha desat l'esborrany.","2026-10-31T21:08:08.779Z"]
 ["cron.scratch.title","Automation scratch","Bloc de notes de l’automatització","2026-11-04T17:08:20.047Z"]
 ["cron.scratch.tooLarge","Scratch exceeds the byte limit.","L'esborrany supera el límit de bytes.","2026-10-31T21:08:08.779Z"]
+["cron.toggleConflict","Your change wasn’t applied because this automation changed on the Gateway. Open it to check the latest settings, then try again.","El canvi no s’ha aplicat perquè aquesta automatització ha canviat al Gateway. Obre-la per comprovar la configuració més recent i torna-ho a provar.","2027-01-01T08:19:50.971Z"]
 ["custodian.accessRequired","This browser doesn’t have admin access. Reconnect with admin access to set up OpenClaw.","Aquest navegador no té accés d’administrador. Torna a connectar-te amb accés d’administrador per configurar OpenClaw.","2026-11-04T17:03:34.384Z"]
 ["custodian.adminAccessRequired","You need admin access to set up OpenClaw.","Necessites accés d’administrador per configurar OpenClaw.","2026-11-04T17:03:34.384Z"]
 ["custodian.autoSetup.alternatives","Or use another AI","O utilitza una altra IA","2026-10-31T20:49:35.264Z"]

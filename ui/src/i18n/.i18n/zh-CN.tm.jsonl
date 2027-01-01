@@ -8978,6 +8978,7 @@
 ["cron.scratch.title","Automation scratch","自动化草稿","2026-11-04T16:17:10.190Z"]
 ["cron.scratch.tooLarge","Scratch exceeds the byte limit.","暂存内容超出字节数限制。","2026-10-21T13:07:49.870Z"]
 ["cron.tabs.active","Active","已启用","2026-09-04T07:35:43.659Z","cron.detail.active"]
+["cron.toggleConflict","Your change wasn’t applied because this automation changed on the Gateway. Open it to check the latest settings, then try again.","你的更改未能应用，因为此自动化已在 Gateway 上发生变化。请打开它查看最新设置，然后重试。","2027-01-01T08:19:21.849Z"]
 ["custodian.accessRequired","This browser doesn’t have admin access. Reconnect with admin access to set up OpenClaw.","此浏览器没有管理员权限。请使用管理员权限重新连接，以设置 OpenClaw。","2026-11-04T16:13:28.858Z"]
 ["custodian.adminAccessRequired","You need admin access to set up OpenClaw.","你需要管理员权限才能设置 OpenClaw。","2026-11-04T16:13:28.858Z"]
 ["custodian.autoSetup.alternatives","Or use another AI","或使用其他 AI","2026-10-12T20:14:42.722Z"]

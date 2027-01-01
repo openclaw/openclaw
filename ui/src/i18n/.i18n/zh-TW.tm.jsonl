@@ -8989,6 +8989,7 @@
 ["cron.scratch.title","Automation scratch","自動化暫存筆記","2026-11-04T16:19:04.521Z"]
 ["cron.scratch.tooLarge","Scratch exceeds the byte limit.","暫存內容超過位元組上限。","2026-10-21T13:07:36.039Z"]
 ["cron.tabs.active","Active","啟用中","2026-09-04T07:38:51.941Z","cron.detail.active"]
+["cron.toggleConflict","Your change wasn’t applied because this automation changed on the Gateway. Open it to check the latest settings, then try again.","由於此自動化已在 Gateway 上變更，因此未套用你的變更。請開啟此自動化以查看最新設定，然後再試一次。","2027-01-01T08:19:24.124Z"]
 ["custodian.accessRequired","This browser doesn’t have admin access. Reconnect with admin access to set up OpenClaw.","此瀏覽器沒有管理員存取權。請以管理員權限重新連線，以設定 OpenClaw。","2026-11-04T16:14:05.131Z"]
 ["custodian.adminAccessRequired","You need admin access to set up OpenClaw.","你需要管理員存取權才能設定 OpenClaw。","2026-11-04T16:14:05.131Z"]
 ["custodian.autoSetup.alternatives","Or use another AI","或使用其他 AI","2026-10-12T20:14:48.369Z"]

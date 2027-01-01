@@ -8972,6 +8972,7 @@
 ["cron.scratch.saved","Scratch saved.","스크래치가 저장되었습니다.","2026-10-21T13:08:57.919Z"]
 ["cron.scratch.title","Automation scratch","자동화 작업 메모","2026-11-04T16:26:28.296Z"]
 ["cron.scratch.tooLarge","Scratch exceeds the byte limit.","스크래치가 바이트 제한을 초과합니다.","2026-10-21T13:08:57.919Z"]
+["cron.toggleConflict","Your change wasn’t applied because this automation changed on the Gateway. Open it to check the latest settings, then try again.","Gateway에서 이 자동화가 변경되어 변경 사항이 적용되지 않았습니다. 자동화를 열어 최신 설정을 확인한 후 다시 시도하세요.","2027-01-01T08:19:31.930Z"]
 ["custodian.accessRequired","This browser doesn’t have admin access. Reconnect with admin access to set up OpenClaw.","이 브라우저에는 관리자 권한이 없습니다. OpenClaw를 설정하려면 관리자 권한으로 다시 연결하세요.","2026-11-04T16:22:30.798Z"]
 ["custodian.adminAccessRequired","You need admin access to set up OpenClaw.","OpenClaw를 설정하려면 관리자 권한이 필요합니다.","2026-11-04T16:22:30.798Z"]
 ["custodian.autoSetup.alternatives","Or use another AI","또는 다른 AI 사용","2026-10-12T20:16:10.290Z"]

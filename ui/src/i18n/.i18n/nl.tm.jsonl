@@ -8978,6 +8978,7 @@
 ["cron.scratch.saved","Scratch saved.","Klad opgeslagen.","2026-10-21T13:13:35.526Z"]
 ["cron.scratch.title","Automation scratch","Werkaantekeningen voor automatisering","2026-11-04T16:57:03.916Z"]
 ["cron.scratch.tooLarge","Scratch exceeds the byte limit.","De klad overschrijdt de bytelimiet.","2026-10-21T13:13:35.526Z"]
+["cron.toggleConflict","Your change wasn’t applied because this automation changed on the Gateway. Open it to check the latest settings, then try again.","Je wijziging is niet toegepast omdat deze automatisering op de Gateway is gewijzigd. Open de automatisering om de nieuwste instellingen te controleren en probeer het opnieuw.","2027-01-01T08:19:46.553Z"]
 ["custodian.accessRequired","This browser doesn’t have admin access. Reconnect with admin access to set up OpenClaw.","Deze browser heeft geen beheerderstoegang. Maak opnieuw verbinding met beheerderstoegang om OpenClaw in te stellen.","2026-11-04T16:53:04.873Z"]
 ["custodian.adminAccessRequired","You need admin access to set up OpenClaw.","Je hebt beheerderstoegang nodig om OpenClaw in te stellen.","2026-11-04T16:53:04.873Z"]
 ["custodian.autoSetup.alternatives","Or use another AI","Of gebruik een andere AI","2026-10-12T20:19:55.982Z"]

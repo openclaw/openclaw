@@ -8986,6 +8986,7 @@
 ["cron.scratch.saved","Scratch saved.","Appunti salvati.","2026-10-21T13:10:59.566Z"]
 ["cron.scratch.title","Automation scratch","Appunti dell'automazione","2026-11-04T16:38:35.370Z"]
 ["cron.scratch.tooLarge","Scratch exceeds the byte limit.","Gli appunti superano il limite di byte.","2026-10-21T13:10:59.566Z"]
+["cron.toggleConflict","Your change wasn’t applied because this automation changed on the Gateway. Open it to check the latest settings, then try again.","La modifica non è stata applicata perché questa automazione è stata modificata sul Gateway. Aprila per controllare le impostazioni aggiornate, quindi riprova.","2027-01-01T08:19:37.095Z"]
 ["custodian.accessRequired","This browser doesn’t have admin access. Reconnect with admin access to set up OpenClaw.","Questo browser non dispone dell’accesso come amministratore. Riconnettiti con l’accesso come amministratore per configurare OpenClaw.","2026-11-04T16:33:54.493Z"]
 ["custodian.adminAccessRequired","You need admin access to set up OpenClaw.","Per configurare OpenClaw è necessario l’accesso come amministratore.","2026-11-04T16:33:54.493Z"]
 ["custodian.autoSetup.alternatives","Or use another AI","Oppure usa un'altra IA","2026-10-12T20:17:27.009Z"]

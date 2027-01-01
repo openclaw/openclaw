@@ -8998,6 +8998,7 @@
 ["cron.scratch.saved","Scratch saved.","บันทึกเนื้อหาชั่วคราวแล้ว","2026-10-21T13:12:58.208Z"]
 ["cron.scratch.title","Automation scratch","บันทึกย่อของงานอัตโนมัติ","2026-11-04T16:50:42.535Z"]
 ["cron.scratch.tooLarge","Scratch exceeds the byte limit.","บันทึกชั่วคราวมีขนาดเกินขีดจำกัดไบต์","2026-10-21T13:12:58.208Z"]
+["cron.toggleConflict","Your change wasn’t applied because this automation changed on the Gateway. Open it to check the latest settings, then try again.","ระบบไม่ได้ใช้การเปลี่ยนแปลงของคุณ เนื่องจากงานอัตโนมัตินี้มีการเปลี่ยนแปลงบน Gateway โปรดเปิดงานเพื่อตรวจสอบการตั้งค่าล่าสุด แล้วลองอีกครั้ง","2027-01-01T08:19:44.041Z"]
 ["custodian.accessRequired","This browser doesn’t have admin access. Reconnect with admin access to set up OpenClaw.","เบราว์เซอร์นี้ไม่มีสิทธิ์ผู้ดูแลระบบ โปรดเชื่อมต่อใหม่ด้วยสิทธิ์ผู้ดูแลระบบเพื่อตั้งค่า OpenClaw","2026-11-04T16:45:09.957Z"]
 ["custodian.adminAccessRequired","You need admin access to set up OpenClaw.","คุณต้องมีสิทธิ์ผู้ดูแลระบบเพื่อตั้งค่า OpenClaw","2026-11-04T16:45:09.957Z"]
 ["custodian.autoSetup.alternatives","Or use another AI","หรือใช้ AI อื่น","2026-10-12T20:19:07.072Z"]
