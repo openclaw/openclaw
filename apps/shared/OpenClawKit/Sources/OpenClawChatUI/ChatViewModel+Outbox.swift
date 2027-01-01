@@ -1565,6 +1565,7 @@ extension OpenClawChatViewModel {
         from outbox: any OpenClawChatCommandOutbox,
         lease: OpenClawChatTransportRouteLease) async -> OpenClawChatOutboxCommand?
     {
+        var contract = lease.sessionRoutingContract
         while self.healthOK {
             let scopes = self.reconciledOutboxBranchScopes.subtracting(self.heldOutboxScopes.keys)
             guard let next = await outbox.claimNextCommand(in: scopes) else { return nil }
@@ -1586,15 +1587,16 @@ extension OpenClawChatViewModel {
                 continue
             }
             if self.transport.outboxRequiresSessionRoutingContract {
-                let writesFirst = Self.writesBeforeSending(next)
-                var contract = lease.sessionRoutingContract
-                if contract == nil, writesFirst { contract = await lease.loadSessionRoutingContract?() }
-                if contract == nil, writesFirst {
+                if contract == nil, Self.writesBeforeSending(next) {
+                    // A message that is marked as sending when the app closes waits for review, so it isn't during
+                    // this.
                     _ = await outbox.markCommandQueued(
                         id: next.id,
                         attemptVersion: next.attemptVersion,
                         retryCount: next.retryCount,
                         lastError: next.lastError)
+                    contract = await lease.loadSessionRoutingContract?()
+                    if contract != nil { continue }
                     self.applyTransportHealth(false)
                     return nil
                 }

@@ -105,6 +105,7 @@ actor OutboxTransportState {
 
     var sessionRoutingContract = "per-sender|main|main"
     var routingContractLoads: Int?
+    var onRoutingContractLoad: (@Sendable () async -> Void)?
     var healthy: Bool
     var withdrawsPendingInput = true
     var withdrawnRunIDs: [String] = []
@@ -213,6 +214,7 @@ actor OutboxTransportState {
     var patchedModels: [String?] = []
     var sentSessionKeys: [String] = []
     var sentAgentIDs: [String?] = []
+    var sentRoutingContracts: [String: String] = [:]
     var historyRequestSessionKeys: [String] = []
     var historyRequestAgentIDs: [String?] = []
     var sentThinkingLevels: [String] = []
@@ -621,7 +623,10 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         return await .available(OpenClawChatTransportRouteLease(
             sendTargetedMessage: {
                 sessionKey, target, message, thinking, idempotencyKey, attachments in
-                await transport.state.update { $0.sentAttachmentFileNames.append(attachments.map(\.fileName)) }
+                await transport.state.update {
+                    $0.sentAttachmentFileNames.append(attachments.map(\.fileName))
+                    $0.sentRoutingContracts[idempotencyKey] = target.expectedSessionRoutingContract
+                }
                 if let entryID = target.expectedLeafEntryID,
                    await transport.state.activePathEntryIDs?.contains(entryID) == false
                 {
@@ -653,6 +658,7 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
             sessionRoutingContract: loadsRoutingContract ? nil : routingContract,
             loadSessionRoutingContract: {
                 await transport.state.update { $0.routingContractLoads? += 1 }
+                await transport.state.onRoutingContractLoad?()
                 return routingContract
             },
             supportsSessionSettingsCAS: self.supportsSessionSettingsCAS,

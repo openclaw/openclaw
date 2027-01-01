@@ -252,6 +252,9 @@ extension ChatViewModelOutboxTests {
             $0.supportsInputCustody = true
             $0.sessionRoutingContract = "per-sender|main|other"
             $0.routingContractLoads = 0
+            $0.onRoutingContractLoad = {
+                #expect(await store.loadCommands().first { $0.id == kind }?.status == .queued)
+            }
         }
         let video = OpenClawChatOutboxAttachment(
             type: "file", mimeType: "video/mp4", fileName: "clip.mp4", data: Data(repeating: 7, count: 12))
@@ -269,6 +272,8 @@ extension ChatViewModelOutboxTests {
         #expect(await transport.state.sentIdempotencyKeys
             .sorted() == (kind == "text" ? ["earlier", kind] : ["earlier"]))
         #expect(await transport.state.routingContractLoads == (kind == "text" ? 0 : 1))
+        #expect(await transport.state.sentRoutingContracts["earlier"] == "per-sender|main|other")
+        #expect(await transport.state.sentRoutingContracts[kind] == (kind == "text" ? "per-sender|main|main" : nil))
         if kind != "text" {
             #expect(await store.loadCommands().filter { $0.id == kind }.map(\.lastError)
                 == [OpenClawChatSQLiteTranscriptCache.outboxChangedTargetError])
