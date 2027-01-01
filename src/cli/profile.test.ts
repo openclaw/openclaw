@@ -5,7 +5,7 @@ import {
   formatRecoveryCommand,
   setRecoveryProfileReplay,
 } from "./command-format.js";
-import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
+import { applyCliProfileEnv, createRecoveryProfileReplay, parseCliProfileArgs } from "./profile.js";
 
 function inheritedEnv(profile = "main", overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const stateDir = `/home/peter/.openclaw${profile === "default" ? "" : `-${profile}`}`;
@@ -181,18 +181,22 @@ it("only repeats an inherited profile when the flag reaches the same state and c
   const flagged = "openclaw --profile work doctor --fix";
   const redirect = { ...initial, OPENCLAW_STATE_DIR: "work-data" };
   const alternate = { ...initial, OPENCLAW_CONFIG_PATH: "work.json" };
-  const replay = (source: NodeJS.ProcessEnv) => (profile: string) => {
-    const env = { ...source };
-    selectProfile(env, profile);
-    return env;
-  };
   expect(formatRecoveryCommand(command, redirect)).toBe(flagged);
   try {
     vi.stubEnv("OPENCLAW_PROFILE", "work");
     vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
     vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
-    setRecoveryProfileReplay(replay(initial));
+    const home = path.resolve("profile-home");
+    vi.stubEnv("OPENCLAW_HOME", home);
+    setRecoveryProfileReplay(createRecoveryProfileReplay({ ...initial, OPENCLAW_HOME: home }));
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "~/.openclaw-work/openclaw.json");
+    expect(formatRecoveryCommand(command)).toBe(flagged);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, ".openclaw-work") + path.sep);
+    expect(formatRecoveryCommand(command)).toBe(flagged);
+    vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+    setRecoveryProfileReplay(createRecoveryProfileReplay(initial));
     expect(formatRecoveryCommand(command)).toBe(flagged);
     vi.stubEnv("OPENCLAW_STATE_DIR", redirect.OPENCLAW_STATE_DIR);
     expect(formatRecoveryCommand(command)).toBe(command);
@@ -203,7 +207,7 @@ it("only repeats an inherited profile when the flag reaches the same state and c
     vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
     vi.stubEnv("OPENCLAW_CONFIG_PATH", alternate.OPENCLAW_CONFIG_PATH);
     expect(formatRecoveryCommand(command)).toBe(command);
-    setRecoveryProfileReplay(replay(alternate));
+    setRecoveryProfileReplay(createRecoveryProfileReplay(alternate));
     expect(formatRecoveryCommand(command)).toBe(flagged);
     setRecoveryProfileReplay(() => {
       throw new Error("Home directory unavailable");

@@ -14,7 +14,7 @@ export function formatCliCommand(
   return formatCommand(command, env, normalizeProfileName(env.OPENCLAW_PROFILE));
 }
 
-let replayProfile: ((profile: string) => NodeJS.ProcessEnv) | undefined;
+let replayProfile: ((profile: string) => boolean) | undefined;
 
 export function setRecoveryProfileReplay(replay: typeof replayProfile): void {
   replayProfile = replay;
@@ -27,17 +27,12 @@ export function formatRecoveryCommand(
   const profile = env.OPENCLAW_PROFILE?.trim();
   const selected = profile && isValidProfileName(profile) ? profile : null;
   if (selected && replayProfile && env === process.env && !env.OPENCLAW_CONTAINER_HINT?.trim()) {
-    let replay: NodeJS.ProcessEnv;
     try {
-      replay = replayProfile(selected);
+      if (!replayProfile(selected)) {
+        return command;
+      }
     } catch {
       return formatCommand(command, env, selected);
-    }
-    if (
-      (env.OPENCLAW_STATE_DIR && env.OPENCLAW_STATE_DIR !== replay.OPENCLAW_STATE_DIR) ||
-      (env.OPENCLAW_CONFIG_PATH && env.OPENCLAW_CONFIG_PATH !== replay.OPENCLAW_CONFIG_PATH)
-    ) {
-      return command;
     }
   }
   return formatCommand(command, env, selected);

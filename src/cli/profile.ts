@@ -10,6 +10,7 @@ import {
 } from "../daemon/constants.js";
 import { getCommandPositionalsWithRootOptions } from "../infra/cli-root-options.js";
 import { resolveHomeRelativePath } from "../infra/home-dir.js";
+import { realpathExistingAncestorSync } from "../infra/path-existence.js";
 import { splitBrowserPairCodeProfile } from "../shared/browser-pair.js";
 import { getCommandPathWithRootOptions, getPrimaryCommand } from "./argv.js";
 import { parseCliContainerArgs } from "./container-target.js";
@@ -113,6 +114,29 @@ function selectPairCodeProfile(
     };
   }
   return { ok: true, profile: codeProfile, argv };
+}
+
+export function createRecoveryProfileReplay(inherited: NodeJS.ProcessEnv) {
+  return (profile: string) => {
+    const env = { ...inherited };
+    applyCliProfileEnv({ profile, env });
+    let matches = true;
+    for (const key of ["OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"]) {
+      const current = process.env[key]?.trim();
+      if (!current) {
+        continue;
+      }
+      const replay = env[key]?.trim();
+      const activePath = realpathExistingAncestorSync(resolveHomeRelativePath(current));
+      const nextPath =
+        replay && realpathExistingAncestorSync(resolveHomeRelativePath(replay, { env }));
+      if (!activePath || !nextPath) {
+        return true;
+      }
+      matches &&= activePath === nextPath;
+    }
+    return matches;
+  };
 }
 
 export function applyCliProfileEnv(params: {

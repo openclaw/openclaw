@@ -16,7 +16,11 @@ import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
 import { CliArgumentError } from "./cli/expected-cli-error.js";
 import { shouldPreserveGatewayProcessArgv } from "./cli/gateway-run-argv.js";
 import { tryOutputPrecomputedCommandHelp } from "./cli/precomputed-help.js";
-import { applyCliProfileEnv, parseCliProfileArgs } from "./cli/profile.js";
+import {
+  applyCliProfileEnv,
+  createRecoveryProfileReplay,
+  parseCliProfileArgs,
+} from "./cli/profile.js";
 import { isNativeHookRelayArgv } from "./cli/respawn-policy.js";
 import {
   isUpdateAdmissionInvocation,
@@ -246,11 +250,7 @@ async function runEntryMain(): Promise<void> {
         !isGatewayServiceEnv(inheritedRuntimeEnv) &&
         !["gateway", "daemon", "node"].includes(resolveCliArgvInvocation(parsed.argv).primary ?? "")
       ) {
-        setRecoveryProfileReplay((profile) => {
-          const env = { ...inheritedRuntimeEnv };
-          applyCliProfileEnv({ profile, env });
-          return env;
-        });
+        setRecoveryProfileReplay(createRecoveryProfileReplay(inheritedRuntimeEnv));
       }
       if (containerTargetName && parsed.profile) {
         await writeCapturedCliArgumentError("--container cannot be combined with --profile/--dev");
