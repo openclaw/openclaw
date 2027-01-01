@@ -29,6 +29,7 @@ export function selectInFlightRun(
       !matchesGateway(entry.input) ||
       !resolveRpcSourceSessionProgressState(entry) ||
       entry.input.phase === "waiting" ||
+      entry.input.phase === "injecting" ||
       entry.adapter.controlUiVisible === false ||
       entry.input.abortSignal.aborted ||
       entry.adapter.kind === "agent"
