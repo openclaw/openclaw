@@ -712,7 +712,14 @@ export default Object.assign(defineToolPlugin({ id: ${JSON.stringify(id)}, name:
     await assert.rejects(fs.stat(out), { code: "ENOENT" });
     await runPluginsPackCommand({ root: rootDir, out });
     await fs.writeFile(path.join(rootDir, "src/control-ui.ts"), "export default null;");
-    await assert.rejects(runPluginsPackCommand({ root: rootDir }), hasMessage("missing or stale"));
+    await assert.rejects(
+      runPluginsPackCommand({ root: rootDir }),
+      (error: unknown) =>
+        error instanceof Error &&
+        /Control UI build asset .* is missing from .*\. Remove .* if it exists, then run openclaw plugins build --root .*/.test(
+          error.message,
+        ),
+    );
     await assert.rejects(fs.stat(path.join(rootDir, "draft-review.tgz")), {
       code: "ENOENT",
     });

@@ -16,9 +16,14 @@ import { normalizeManifestControlUi } from "../plugins/manifest-control-ui.js";
 import type { PluginManifestControlUi } from "../plugins/manifest-types.js";
 import { PLUGIN_MANIFEST_FILENAME } from "../plugins/manifest.js";
 import { buildPluginLoaderAliasMap } from "../plugins/sdk-alias.js";
+import { shellEscape } from "../shared/shell-quote.js";
 import { readPluginAuthoringJson } from "./plugins-authoring-json.js";
 import { buildPluginBundle } from "./plugins-build-bundle.js";
 import { nameControlUiChunks } from "./plugins-control-ui-chunks.js";
+
+export class ControlUiAssetStaleError extends Error {
+  override readonly name = "ControlUiAssetStaleError";
+}
 
 export async function writePluginBuildManifest(
   rootDir: string,
@@ -42,6 +47,7 @@ export async function buildPluginControlUi(params: {
   source: string;
   check?: boolean;
   platform?: NodeJS.Platform;
+  rebuildEntry?: string;
 }): Promise<PluginManifestControlUi> {
   const rootDir = await fs.realpath(params.rootDir);
   let authored: unknown;
@@ -106,9 +112,26 @@ export async function buildPluginControlUi(params: {
   };
   if (params.check) {
     for (const file of files) {
-      const existing = await fs.readFile(path.join(outputDir, file.name)).catch(() => null);
-      if (!existing?.equals(Buffer.from(file.contents))) {
-        throw new Error("Control UI build is missing or stale. Run openclaw plugins build.");
+      const existing = await fs
+        .readFile(path.join(outputDir, file.name))
+        .catch((error: unknown) => {
+          if (isRecord(error) && error.code === "ENOENT") {
+            return null;
+          }
+          throw error;
+        });
+      const generationPath = path.join(rootDir, path.relative(rootDir, outputDir));
+      const entryFlag = params.rebuildEntry ? ` --entry ${shellEscape(params.rebuildEntry)}` : "";
+      const rebuildCommand = `openclaw plugins build --root ${shellEscape(rootDir)}${entryFlag}`;
+      if (!existing) {
+        throw new ControlUiAssetStaleError(
+          `Control UI build asset ${file.name} is missing from ${generationPath}. Remove ${generationPath} if it exists, then run ${rebuildCommand}.`,
+        );
+      }
+      if (!existing.equals(Buffer.from(file.contents))) {
+        throw new ControlUiAssetStaleError(
+          `Control UI build asset ${file.name} differs from the expected generation. Remove ${generationPath} and run ${rebuildCommand}.`,
+        );
       }
     }
     return declaration;

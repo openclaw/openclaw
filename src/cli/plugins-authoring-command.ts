@@ -37,7 +37,11 @@ import {
   PLUGIN_PACKAGE_FILES,
   writeClawHubWorkflow,
 } from "./plugins-clawhub-scaffold.js";
-import { buildPluginControlUi, writePluginBuildManifest } from "./plugins-control-ui-build.js";
+import {
+  buildPluginControlUi,
+  ControlUiAssetStaleError,
+  writePluginBuildManifest,
+} from "./plugins-control-ui-build.js";
 import { writeFeaturePluginScaffold } from "./plugins-feature-scaffold.js";
 
 type JsonObject = Record<string, unknown>;
@@ -46,6 +50,7 @@ type PluginsBuildOptions = {
   root?: string;
   entry?: string;
   check?: boolean;
+  json?: boolean;
 };
 
 type PluginsValidateOptions = {
@@ -164,11 +169,26 @@ export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise
   });
   const browserSource = controlUiSource(packageManifest);
   if (browserSource) {
-    manifest.controlUi = await buildPluginControlUi({
-      rootDir,
-      source: browserSource,
-      check: opts.check,
-    });
+    try {
+      manifest.controlUi = await buildPluginControlUi({
+        rootDir,
+        source: browserSource,
+        check: opts.check,
+        rebuildEntry: entryPath,
+      });
+    } catch (error) {
+      if (opts.json && error instanceof ControlUiAssetStaleError) {
+        defaultRuntime.writeJson({
+          ok: false,
+          check: true,
+          upToDate: false,
+          pluginId: manifest.id,
+          error: { type: "cli_error", message: error.message },
+        });
+        return defaultRuntime.exit(1, { resetStream: process.stderr });
+      }
+      throw error;
+    }
   }
   const nextPackageManifest = buildToolPluginPackageManifest({
     packageManifest,
@@ -185,6 +205,22 @@ export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise
         rejectHardlinks: false,
       }),
     );
+    if (browserSource && !currentControlUi.ok) {
+      const affectedFile = currentControlUi.error.includes("package metadata")
+        ? packagePath
+        : path.join(rootDir, "dist", PLUGIN_MANIFEST_FILENAME);
+      const message = `${currentControlUi.error}: ${affectedFile}. Ensure ${affectedFile} is a readable regular file, then run openclaw plugins build.`;
+      if (opts.json) {
+        defaultRuntime.writeJson({
+          ok: false,
+          check: true,
+          error: { type: "cli_error", message },
+        });
+      } else {
+        defaultRuntime.error(message);
+      }
+      return defaultRuntime.exit(1, opts.json ? { resetStream: process.stderr } : undefined);
+    }
     if (
       (browserSource &&
         (!currentControlUi.ok ||
@@ -192,8 +228,30 @@ export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise
       !jsonSchemaValuesEqual(authored, manifest) ||
       !jsonSchemaValuesEqual(packageManifest, nextPackageManifest)
     ) {
-      defaultRuntime.error("Generated plugin metadata is out of date. Run openclaw plugins build.");
-      return defaultRuntime.exit(1);
+      const message = "Generated plugin metadata is out of date. Run openclaw plugins build.";
+      if (opts.json) {
+        defaultRuntime.writeJson({
+          ok: false,
+          check: true,
+          upToDate: false,
+          pluginId: manifest.id,
+          error: { type: "cli_error", message },
+        });
+      } else {
+        defaultRuntime.error(message);
+      }
+      return defaultRuntime.exit(1, opts.json ? { resetStream: process.stderr } : undefined);
+    }
+    if (opts.json) {
+      defaultRuntime.writeJson({
+        ok: true,
+        check: true,
+        upToDate: true,
+        pluginId: manifest.id,
+        manifestPath,
+        packagePath,
+      });
+      return;
     }
     defaultRuntime.log("Plugin metadata is up to date.");
     return;
@@ -214,6 +272,16 @@ export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise
     ).remove(`dist/${PLUGIN_MANIFEST_FILENAME}`, { force: true });
   }
   await writePluginBuildManifest(realRootDir, manifest);
+  if (opts.json) {
+    defaultRuntime.writeJson({
+      ok: true,
+      check: false,
+      pluginId: manifest.id,
+      manifestPath,
+      packagePath,
+    });
+    return;
+  }
   defaultRuntime.log(
     terminalText`Wrote ${formatOutputPath(manifestPath, PLUGIN_MANIFEST_FILENAME)}`,
   );
@@ -251,7 +319,12 @@ export async function collectPluginsValidationResult(
   }
   const browserSource = controlUiSource(packageManifest);
   if (browserSource) {
-    const declaration = await buildPluginControlUi({ rootDir, source: browserSource, check: true });
+    const declaration = await buildPluginControlUi({
+      rootDir,
+      source: browserSource,
+      check: true,
+      rebuildEntry: entryPath,
+    });
     if (
       !jsonSchemaValuesEqual(manifest.controlUi, declaration) ||
       !jsonSchemaValuesEqual(manifestResult.manifest.controlUi, declaration)
