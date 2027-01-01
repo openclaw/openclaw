@@ -158,7 +158,6 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
       },
     });
     expect(texts()).toEqual(["The requested answer."]);
-    // Inbound reads use the startup owner's store, so the send must be recorded there.
     const sentUnder = (agentId: string) =>
       wasSentByBot(123, 1, cfg, { accountId: "default", agentId });
     expect(await sentUnder("main")).toBe(true);

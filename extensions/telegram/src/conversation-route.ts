@@ -18,6 +18,7 @@ import {
   sanitizeAgentId,
 } from "openclaw/plugin-sdk/routing";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isAgentSelectionRequired } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import { buildTelegramParentPeer, shouldUseTelegramDmThreadSession } from "./bot/helpers.js";
 import {
@@ -88,21 +89,25 @@ function prepareTelegramConversationRoute(params: ResolveTelegramConversationRou
     accountId: params.accountId,
     conversationId,
   };
-  // The binding owner supplies its agent before ordinary agent selection, which rejects an
-  // ambiguous multi-agent roster even when this conversation's binding already names its
-  // agent. Session-only config keeps scope derivation from consulting the roster at all.
-  // Selection runs inside the binding inspection, so the agent and binding come from one read.
+  const selectSourceRoute = (boundAgentId: string | undefined) => {
+    try {
+      return resolveAgentRoute({ ...routeInput, cfg: params.cfg });
+    } catch (error) {
+      if (!boundAgentId || !isAgentSelectionRequired(error)) {
+        throw error;
+      }
+      return resolveAgentRoute({
+        ...routeInput,
+        cfg: { session: params.cfg.session },
+        defaultAgentId: boundAgentId,
+      });
+    }
+  };
   const selectRoute = ({ boundAgentId }: { boundAgentId?: string }) =>
     finishTelegramConversationRoute(
       params,
       { conversationId, peerId },
-      boundAgentId
-        ? resolveAgentRoute({
-            ...routeInput,
-            cfg: { session: params.cfg.session },
-            defaultAgentId: boundAgentId,
-          })
-        : resolveAgentRoute({ ...routeInput, cfg: params.cfg }),
+      selectSourceRoute(boundAgentId),
     );
   return { conversation, selectRoute };
 }
@@ -236,8 +241,6 @@ export function prepareTelegramConversationRouteInspection(
       if (!selected) {
         throw new Error("Telegram route selection did not run");
       }
-      // Read after selection: eager full-roster selection rejects ambiguous rosters
-      // that a runtime binding resolves. Only consulted when not runtime-bound.
       const explicitlyBound =
         selected.bindingMode.kind === "configured" ||
         Boolean(params.topicAgentId?.trim()) ||

@@ -372,8 +372,6 @@ describe("inspectTelegramConversationRouteOwner", () => {
   );
 
   describe("a runtime binding when ordinary agent selection is ambiguous", () => {
-    // Two agents and no route binding: ordinary routing cannot choose an agent on its own.
-    // The conversation's runtime binding already names one, so it must be read first.
     const ambiguousCfg: OpenClawConfig = {
       agents: { entries: { main: {}, codex: {} } },
       bindings: [],
@@ -431,6 +429,30 @@ describe("inspectTelegramConversationRouteOwner", () => {
       expect(touchAsync).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ["inbound", resolveTelegramConversationRoute],
+      ["inspected", inspectTelegramConversationRouteAsync],
+    ] as const)(
+      "keeps the configured account owner as the %s runtime fallback for a legacy ACP target",
+      async (_name, resolve) => {
+        const targetSessionKey = "agent:free-harness:acp:bound";
+        bindTo(targetSessionKey);
+
+        const { route } = await resolve({
+          ...direct,
+          cfg: {
+            ...ambiguousCfg,
+            bindings: [{ agentId: "main", match: { channel: "telegram", accountId: "default" } }],
+          },
+        });
+
+        expect(route).toMatchObject({ agentId: "free-harness", sessionKey: targetSessionKey });
+        expect(
+          Reflect.get(route, Symbol.for("openclaw.conversationBindingRouteFacts")),
+        ).toMatchObject({ kind: "agent", targetSessionKey, fallbackAgentId: "main" });
+      },
+    );
+
     it("uses explicit bound-agent metadata for a sentinel session", async () => {
       bindTo("global", { agentId: "codex" });
 
@@ -448,8 +470,6 @@ describe("inspectTelegramConversationRouteOwner", () => {
       });
     });
 
-    // The awaited inspection applies the change once, as a revocation or rebind landing just
-    // before routing would; agent selection must follow the inspected binding.
     const bindChangingDuringResolution = (change: "revoke" | "rebind") => {
       let targetSessionKey: string | null = "agent:codex:acp:session-1";
       let boundAt = 1;
@@ -509,8 +529,6 @@ describe("inspectTelegramConversationRouteOwner", () => {
       expect(result.runtimeBinding?.boundAt).toBe(2);
     });
 
-    // Delivery prepares the owner once and reads it again at the effect with fresh binding
-    // facts; a change landing in between must reach agent selection, not the prepared owner.
     const prepareOwnerThenChange = async (change: "revoke" | "rebind") => {
       let targetSessionKey: string | null = "agent:codex:acp:session-1";
       registerSessionBindingAdapter({
