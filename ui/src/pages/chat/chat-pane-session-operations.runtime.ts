@@ -22,7 +22,9 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { preparePaneSessionHandoff } from "./chat-pane-shared.ts";
 import {
   captureChatCommandComposerRecovery,
+  localCommandAttachmentRetention,
   restoreRejectedChatDelivery,
+  retainsAttachment,
   submittedCommandScopeIsVisible,
 } from "./chat-send-composer.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -83,6 +85,7 @@ export async function createCapturedChatSession({
   harnessUpdateSummary,
   newCommandText,
   newCommandAttachments = [],
+  queuedCommandId,
   readCreateAccess,
   confirmReset,
   signal,
@@ -94,6 +97,7 @@ export async function createCapturedChatSession({
   harnessUpdateSummary?: string;
   newCommandText?: string;
   newCommandAttachments?: readonly ChatAttachment[];
+  queuedCommandId?: string;
   readCreateAccess: () => SessionMethodAccess;
   confirmReset: () => Promise<boolean>;
   signal: AbortSignal;
@@ -147,7 +151,7 @@ export async function createCapturedChatSession({
   ) {
     return false;
   }
-  if (!canCreateChatSession(state)) {
+  if (!canCreateChatSession(state, queuedCommandId)) {
     setChatError(state, t("chat.sendErrors.newSessionBusy"));
     return false;
   }
@@ -182,14 +186,18 @@ export async function createCapturedChatSession({
     let retainedText = newCommandText;
     let retainedAttachments: readonly ChatAttachment[] = attachments;
     if (resetResult === "completed") {
-      await state.handleSendChat(newCommandText, {
+      const handled = queuedCommandId ? Promise.withResolvers<void>() : undefined;
+      const sending = state.handleSendChat(newCommandText, {
         attachmentsOverride: attachments,
         replyTargetOverride: null,
+        queuedCommandId,
         onInputHandled: (remaining) => {
           retainedText = "";
           retainedAttachments = remaining;
+          handled?.resolve();
         },
       });
+      await (handled ? Promise.race([sending, handled.promise]) : sending);
     }
     if (retainedText || retainedAttachments.length) {
       if (
@@ -211,10 +219,16 @@ export async function createCapturedChatSession({
         !(command.command.key === "model" && shouldForwardModelCommandToServer(command.args));
       const admission = captureChatOutboxAdmission(state, previousSessionKey);
       const owner = chatOutboxOwner(state);
+      const unused =
+        command && localCommand
+          ? retainedAttachments.filter((attachment) =>
+              retainsAttachment(localCommandAttachmentRetention(command.command.key), attachment),
+            )
+          : [];
       const queued = owner.stage(state, admission.scope, {
         id: generateUUID(),
         text: retainedText,
-        attachments: [...retainedAttachments],
+        attachments: retainedAttachments.filter((attachment) => !unused.includes(attachment)),
         createdAt: Date.now(),
         sendState: "failed",
         sendError: state.chatError ?? undefined,
@@ -235,9 +249,25 @@ export async function createCapturedChatSession({
           previousAttachments: [...retainedAttachments],
         })
       ) {
-        const result = owner.admit(state, admission, queued);
-        if (result !== "admitted" && result !== "unverified") {
-          owner.keep(state, admission.scope, queued, true);
+        const pending = [queued];
+        if (unused.length) {
+          pending.push(
+            owner.stage(state, admission.scope, {
+              ...queued,
+              id: generateUUID(),
+              createdAt: Date.now(),
+              text: "",
+              attachments: unused,
+              localCommandName: undefined,
+              localCommandArgs: undefined,
+            }),
+          );
+        }
+        for (const item of pending) {
+          const result = owner.admit(state, admission, item);
+          if (result !== "admitted" && result !== "unverified") {
+            owner.keep(state, admission.scope, item, true);
+          }
         }
       }
     }
@@ -249,7 +279,11 @@ export async function createCapturedChatSession({
   if (signal.aborted || !isCurrent()) {
     return false;
   }
-  if (!nextSessionKey || state.sessionKey !== previousSessionKey || !canCreateChatSession(state)) {
+  if (
+    !nextSessionKey ||
+    state.sessionKey !== previousSessionKey ||
+    !canCreateChatSession(state, queuedCommandId)
+  ) {
     if (!nextSessionKey) {
       setChatError(
         state,

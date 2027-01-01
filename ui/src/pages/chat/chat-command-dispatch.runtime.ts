@@ -18,7 +18,6 @@ import {
   resolveUiDefaultAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
-import { releaseDisplacedChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import type { executeSlashCommand } from "./chat-command-executor.ts";
 import {
   captureChatCommandTarget,
@@ -46,11 +45,6 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatOutboxConversationKey, readChatOutboxLane } from "./chat-outbox-scopes.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
-import {
-  localCommandAttachmentRetention,
-  restoreRejectedChatDelivery,
-  retainsAttachment,
-} from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import {
   chatSendHoldReason,
@@ -88,6 +82,7 @@ export async function dispatchCapturedChatSlashCommand(
   isCurrent: () => boolean,
   runId: string | undefined,
   request: ChatCommandAdmission | undefined,
+  queuedCommandId?: string,
 ): Promise<ChatCommandDispatchResult> {
   switch (name) {
     case "btw": {
@@ -111,14 +106,16 @@ export async function dispatchCapturedChatSlashCommand(
         : await host.openSessionCompanion?.(input.text);
       return opened === true ? "completed" : "failed";
     }
-    case "new":
+    case "new": {
       if (!host.createChatSession) {
         setChatError(host, t("chat.commandResults.newUnavailable"));
         return "failed";
       }
-      return (await host.createChatSession(args.trim() || undefined, attachments))
-        ? "completed"
-        : "cancelled";
+      const created = queuedCommandId
+        ? host.createChatSession(args.trim() || undefined, attachments, queuedCommandId)
+        : host.createChatSession(args.trim() || undefined, attachments);
+      return (await created) ? "completed" : queuedCommandId ? "failed" : "cancelled";
+    }
     case "fork":
       if (!host.forkChatSession) {
         setChatError(host, t("chat.commandResults.forkUnavailable"));
@@ -472,6 +469,7 @@ export async function executeQueuedChatCommand(
       claimed.localCommandName ?? commandName,
       claimed.localCommandArgs ?? "",
       claimed.attachments,
+      claimed.id,
     );
     if (!ownerIsCurrent()) {
       return "stop";
@@ -518,37 +516,6 @@ export async function executeQueuedChatCommand(
         );
         return "stop";
       }
-    }
-    const retention =
-      dispatchResult === "completed" ? localCommandAttachmentRetention(commandName) : "all";
-    const retainedAttachments = claimed.attachments?.filter((attachment) =>
-      retainsAttachment(retention, attachment),
-    );
-    if (retainedAttachments?.length) {
-      const retained = updateQueuedMessage(host, item.id, (entry) => ({
-        ...entry,
-        text: "",
-        localCommandName: undefined,
-        localCommandArgs: undefined,
-        attachments: retainedAttachments,
-        sendState: "failed",
-        sendError: undefined,
-      }));
-      if (!retained) {
-        return "stop";
-      }
-      releaseDisplacedChatAttachmentPayloads(claimed.attachments ?? [], [
-        retainedAttachments,
-        host.chatAttachments,
-      ]);
-      const restored = restoreRejectedChatDelivery(host, retained, {
-        previousDraft: "",
-        previousAttachments: retainedAttachments,
-      });
-      if (commandScopeIsCurrent()) {
-        setChatError(host, null);
-      }
-      return restored && dispatchResult !== "uncertain" ? "continue" : "blocked";
     }
     if (removeQueuedMessage(host, item.id) !== "removed") {
       surfaceChatDeliveryFailure(

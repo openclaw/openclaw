@@ -653,6 +653,7 @@ async function submitChat(
           key,
           newChatReply ? prependReplyQuote(parsed.args, newChatReply) : parsed.args,
           isRunCommand || opensChatWithMessage ? deliveredAttachments : undefined,
+          opts.queuedCommandId,
         );
         const completed = dispatchResult === "completed";
         if (completed) {

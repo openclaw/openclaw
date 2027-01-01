@@ -468,7 +468,10 @@ async function drainStoredChatOutbox(
     if (item.localCommandName) {
       // Commands execute against the current pane, including a legacy row's stored destination.
       const commandVisible = visibleSessionMatches(host, route, outbox.agentId);
-      if (!commandVisible || isChatBusy(host)) {
+      if (
+        !commandVisible ||
+        (isChatBusy(host) && !["stop", "steer", "redirect"].includes(item.localCommandName))
+      ) {
         if (!commandVisible) {
           // A shared frame is deduped across panes; retain every destination awaiting its owner.
           (lane.waitingForVisibleOwner ??= new Set()).add(route);
