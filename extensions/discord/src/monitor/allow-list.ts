@@ -143,7 +143,7 @@ function resolveDiscordUserAllowed(params: {
   );
 }
 
-export function resolveDiscordMemberAllowed(params: {
+function resolveDiscordMemberAllowed(params: {
   userAllowList?: string[];
   roleAllowList?: string[];
   memberRoleIds: string[];
@@ -172,6 +172,15 @@ export function resolveDiscordMemberAllowed(params: {
   return userOk || roleOk;
 }
 
+export function resolveDiscordRoleAllowList(params: {
+  channelConfig?: DiscordChannelConfigResolved | null;
+  guildInfo?: DiscordGuildEntryResolved | null;
+}): string[] {
+  return (params.channelConfig?.nameRules ?? [params.channelConfig]).flatMap(
+    (rule) => rule?.roles ?? params.guildInfo?.roles ?? [],
+  );
+}
+
 export function resolveDiscordMemberAccessState(params: {
   channelConfig?: DiscordChannelConfigResolved | null;
   guildInfo?: DiscordGuildEntryResolved | null;
@@ -196,7 +205,7 @@ export function resolveDiscordMemberAccessState(params: {
     !memberAllowed ||
     (Array.isArray(channelUsers) && channelUsers.length > 0) ||
     (Array.isArray(channelRoles) && channelRoles.length > 0);
-  return { channelUsers, channelRoles, hasAccessRestrictions, memberAllowed } as const;
+  return { hasAccessRestrictions, memberAllowed } as const;
 }
 
 export function resolveDiscordOwnerAllowFrom(params: {
