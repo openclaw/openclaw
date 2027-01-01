@@ -838,10 +838,11 @@ function protectedGoHook(dir: string, scanner: string) {
       return false;
     }
     const bin = dirname(toolchain);
+    const parent = nearestCacheParent(bin);
     return (
       resolve(toolchain) === toolchain &&
-      lstatSync(bin, { throwIfNoEntry: false })?.isDirectory() === true &&
-      cachePathAllowed(bin, bin) &&
+      lstatSync(parent, { throwIfNoEntry: false })?.isDirectory() === true &&
+      cachePathAllowed(parent, parent) &&
       protectedCacheEntry(join(bin, scanner))
     );
   } catch {
@@ -854,11 +855,16 @@ function protectedCacheEntry(file: string) {
   return !entry || cacheEntryAllowed(file, entry, "execute");
 }
 
-function protectedPrekHome(dir: string) {
+function nearestCacheParent(dir: string) {
   let parent = dir;
   while (!lstatSync(parent, { throwIfNoEntry: false }) && dirname(parent) !== parent) {
     parent = dirname(parent);
   }
+  return parent;
+}
+
+function protectedPrekHome(dir: string) {
+  const parent = nearestCacheParent(dir);
   if (parent !== dir) {
     if (!cacheParentsAllowed(join(realpathSync.native(parent), basename(dir)))) {
       return undefined;

@@ -1262,6 +1262,11 @@ describe("check-workflows", () => {
         chmodSync(external, 0o770);
         expect(preparePrekConfig("one")).toEqual(other);
         chmodSync(external, 0o700);
+        renameSync(external, external + "-removed");
+        expect(preparePrekConfig("one")).toEqual(first);
+        chmodSync(path.dirname(external), 0o770);
+        expect(preparePrekConfig("one")).toEqual(other);
+        chmodSync(path.dirname(external), 0o700);
         record(path.join(base, "previous", "hooks", "fixture"), compiler);
         expect(preparePrekConfig("one")).toEqual(other);
         record(env, "relative/go");

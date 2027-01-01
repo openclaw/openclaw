@@ -367,8 +367,9 @@ The checker uses the configured `PREK_HOME` or the platform default when the
 store and its cached actionlint binary are protected against writes by
 other users. This includes the staging area, hook sources, managed Go
 toolchain and module cache used for rebuilds. A cached Go hook must point
-back to its own installation and a protected toolchain directory. A moved
-cache with stale paths falls back to a private store. On Unix the checker runs
+back to its own installation. If you uninstall Go, the checker can still use
+the hook offline when other users cannot recreate the toolchain directory.
+A moved cache with stale paths falls back to a private store. On Unix the checker runs
 prek with a private file creation mask so the next run can reuse those
 files. If a check fails or prek cannot write its log, locks or config
 tracking file, the checker tries a private workflow cache. It keeps one
