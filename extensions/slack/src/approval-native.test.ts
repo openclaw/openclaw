@@ -352,11 +352,9 @@ describe("slack native approval adapter", () => {
     });
 
     expect(target).toEqual({ to: "channel:C123", threadId: "1712345678.123456" });
-    // The delivery planner picks the origin surface whenever an origin target resolves.
     expect((await delivery?.(input))?.preferredSurface).toBe("origin");
   });
 
-  // The negative cases below must hold with and without the origin matcher widening.
   it.each([
     {
       name: "a different channel",
