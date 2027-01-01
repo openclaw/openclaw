@@ -13,7 +13,7 @@ import { hasAuthProfileForProvider } from "../agents/tools/model-config.helpers.
 import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { coerceSecretRef, isUnresolvedSecretInputError } from "../config/types.secrets.js";
+import { coerceSecretRef } from "../config/types.secrets.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
@@ -493,9 +493,7 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
               candidate.getCredentialValue(search);
             const configuredRef = coerceSecretRef(configuredValue, config.secrets?.defaults);
             const fallback =
-              !configuredRef &&
-              !normalizeSecretInput(configuredValue) &&
-              !readWebProviderEnvValue(candidate.envVars)
+              !configuredRef && !normalizeSecretInput(configuredValue)
                 ? candidate.getConfiguredCredentialFallback?.(config)
                 : undefined;
             const ref = configuredRef ?? coerceSecretRef(fallback?.value, config.secrets?.defaults);
@@ -554,7 +552,7 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
           ) {
             if (unavailableFallbackStoreKey) {
               log.warn(
-                `web_search skipped provider "${candidate.id}": its store-backed API key is unavailable.`,
+                `web_search provider "${candidate.id}": store-backed API key is unavailable during automatic fallback.`,
               );
             }
             firstFailure ??= new WebSearchProviderError(
@@ -571,9 +569,9 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
           if (isTrustedToolExecutionPreflightError(error)) {
             throw error;
           }
-          if (unavailableFallbackStoreKey && isUnresolvedSecretInputError(error)) {
+          if (unavailableFallbackStoreKey) {
             log.warn(
-              `web_search skipped provider "${candidate.id}": its store-backed API key is unavailable.`,
+              `web_search provider "${candidate.id}": store-backed API key is unavailable during automatic fallback.`,
             );
           }
           const failure = new WebSearchProviderError(candidate.id, error);

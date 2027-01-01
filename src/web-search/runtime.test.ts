@@ -621,11 +621,13 @@ describe("web search runtime", () => {
       "store",
       "inherited",
       "inherited-env",
+      "inherited-store-first",
       "preferred-auth",
       "plain",
       "missing",
       "missing-continues",
       "missing-payload",
+      "missing-error",
       "explicit",
       "primary-success",
     ] as const)("resolves only an attempted automatic backup credential: %s", async (mode) => {
@@ -633,10 +635,21 @@ describe("web search runtime", () => {
       using resolve = vi.spyOn(secrets, "resolveSecretRefString").mockResolvedValue("backup-key");
       using warning = vi.spyOn(console, "warn").mockImplementation(() => {});
       setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "json" });
-      vi.stubEnv("CUSTOM_API_KEY", mode === "inherited-env" ? "backup-key" : undefined);
-      const inherited = mode === "inherited" || mode === "inherited-env";
+      vi.stubEnv(
+        "CUSTOM_API_KEY",
+        mode === "inherited-env"
+          ? "backup-key"
+          : mode === "inherited-store-first"
+            ? "unused-env-key"
+            : undefined,
+      );
+      const inherited =
+        mode === "inherited" || mode === "inherited-env" || mode === "inherited-store-first";
       const missing =
-        mode === "missing" || mode === "missing-continues" || mode === "missing-payload";
+        mode === "missing" ||
+        mode === "missing-continues" ||
+        mode === "missing-payload" ||
+        mode === "missing-error";
       const ref = { source: "store", provider: "default", id: "PRIVATE_BACKUP_KEY" };
       const key = mode === "plain" ? "backup-key" : ref;
       const config: OpenClawConfig = {
@@ -683,8 +696,11 @@ describe("web search runtime", () => {
                     if (mode === "missing-payload" && typeof readKey(prepared) !== "string") {
                       return { error: "missing_custom_api_key" };
                     }
+                    if (mode === "missing-error" && typeof readKey(prepared) !== "string") {
+                      throw new Error("The provider needs a configured API key");
+                    }
                     return request(
-                      (inherited
+                      (inherited && mode !== "inherited-store-first"
                         ? readWebSearchApiKey(undefined, path, ["CUSTOM_API_KEY"])
                         : undefined) ?? readWebSearchApiKey(readKey(prepared), path, []),
                     );
@@ -717,10 +733,8 @@ describe("web search runtime", () => {
             mode === "primary-success" || mode === "missing-continues" ? 0 : 1,
           );
         }
-        if (mode !== "preferred-auth") {
-          expect(resolve).toHaveBeenCalledTimes(
-            mode === "store" || mode === "inherited" || missing ? 1 : 0,
-          );
+        if (mode !== "preferred-auth" && mode !== "inherited-env") {
+          expect(resolve).toHaveBeenCalledTimes(mode === "store" || inherited || missing ? 1 : 0);
         }
         expect(readKey(config)).toEqual(key);
         expect(warning).toHaveBeenCalledTimes(missing ? 1 : 0);
