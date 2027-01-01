@@ -474,8 +474,16 @@ function* createMessageToolSteps(
         targets: params.targets,
         fallbackChannel: effectiveCurrentChannel.currentChannelProvider,
         accountId: requestedAccountId,
-        fallbackAccountId: scheduledAccountId ?? agentAccountId,
+        fallbackAccountId: scheduledAccountId,
       });
+      if (
+        !scope.accountId &&
+        (!scope.channel ||
+          !effectiveCurrentChannel.currentChannelProvider ||
+          scope.channel === effectiveCurrentChannel.currentChannelProvider)
+      ) {
+        scope.accountId = agentAccountId;
+      }
       const unscopedExplicitBroadcast =
         action === "broadcast" &&
         (!requestedChannel || requestedChannel === "all") &&
@@ -527,7 +535,7 @@ function* createMessageToolSteps(
       ).resolvedConfig;
       assertActionCurrent();
 
-      const accountId = explicitAccountId ?? scheduledAccountId ?? agentAccountId;
+      const accountId = scope.accountId;
       const sendRun = runRequested
         ? await decisions.runBoundaryAsync(async () =>
             prepareMessageSendRun({
