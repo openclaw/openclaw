@@ -125,7 +125,7 @@ class GatewayExecApprovalRuntimeTest {
       )
       assertTrue(
         runtime.execApprovalInbox.value.approvals
-          .all { it.sessionKey == "agent:main:inactive" && it.workingDirectory == "/workspace/launch-notes" },
+          .all { it.sessionKey == "agent:main:inactive" },
       )
       invokeApprovalEvent(runtime, "plugin.approval.requested", """{"id":"plugin"}""")
       waitUntil {

@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.GatewayApprovalKind
+import ai.openclaw.app.GatewayApprovalTerminalStatus
 import ai.openclaw.app.GatewayExecApprovalSummary
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
@@ -154,7 +155,7 @@ private fun CommandReviewPage(
   val request = approval.request
   val record = approval.record
   val nowMs = approvalClock(request.expiresAtMs.takeIf { record == null })
-  val expired = if (record == null) request.expiresAtMs?.let { it <= nowMs } == true else record.status.expectedDecisions == null
+  val expired = if (record == null) request.expiresAtMs?.let { it <= nowMs } == true else record.status == GatewayApprovalTerminalStatus.Expired
   val decisions = if (expired || !connected) emptyList() else approval.decisions
   val enabled = request.resolvingDecision == null
   val context = LocalContext.current
@@ -198,7 +199,6 @@ private fun CommandReviewPage(
     SettingsGroup(nativeString("Execution")) {
       SettingsRow(nativeString("Host"), value = commandApprovalHost(request, names.gateway))
       SettingsRow(nativeString("Source"), value = if (request.sessionKey == null) nativeString("Gateway") else nativeString("Chat"))
-      request.workingDirectory?.let { SettingsRow(nativeString("Working directory"), detail = it) }
       if (!expired) request.expiresAtMs?.let { SettingsRow(nativeString("Deadline"), value = commandApprovalTime(context, it)) }
     }
     if (record != null && !expired) {

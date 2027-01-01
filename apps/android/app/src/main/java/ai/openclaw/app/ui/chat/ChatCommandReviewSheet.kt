@@ -158,8 +158,7 @@ internal fun ChatCommandReviewSheet(
     ReviewRow(
       R.drawable.ic_symbol_computer,
       commandApprovalHost(request, gatewayName),
-      request.workingDirectory?.let { nativeString("Workspace · \$folder", it.trimEnd('/').substringAfterLast('/').ifEmpty { it }) }
-        ?: if (request.host == "node") nativeString("Node") else nativeString("Gateway"),
+      if (request.host == "node") nativeString("Node") else nativeString("Gateway"),
     )
     ReviewRow(R.drawable.ic_symbol_terminal, agentName ?: request.agentId ?: nativeString("Agent"), chatTitle)
     if (record != null) {

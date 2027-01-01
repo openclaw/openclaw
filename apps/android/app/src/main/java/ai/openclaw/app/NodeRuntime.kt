@@ -8602,7 +8602,7 @@ class NodeRuntime internal constructor(
               (lookup as? GatewayExecApprovalSnapshot.Pending)
                 ?.summary
                 ?.takeIf { it.kind == row.kind }
-                ?.copy(sessionKey = row.sessionKey ?: existing[row.id]?.sessionKey, workingDirectory = row.workingDirectory)
+                ?.copy(sessionKey = row.sessionKey ?: existing[row.id]?.sessionKey)
                 ?: row.copy(errorText = execApprovalLoadDetailsFailureMessage())
             val current = existing[row.id]
             val pendingWrite = pendingExecApprovalWrite(row.id, gatewayScope.stableId)
@@ -8706,7 +8706,6 @@ class NodeRuntime internal constructor(
               upsertExecApproval(
                 lookup.summary.copy(
                   sessionKey = discovered?.sessionKey ?: current?.sessionKey ?: lookup.summary.sessionKey,
-                  workingDirectory = discovered?.workingDirectory ?: current?.workingDirectory,
                   resolvingDecision = current?.resolvingDecision ?: pendingWrite?.decision,
                   errorText =
                     current?.errorText
@@ -8726,7 +8725,7 @@ class NodeRuntime internal constructor(
                 lookup
                   .takeIf { mutableExecApprovalInbox.value.approvals.any { it.id == id } }
                   ?.let(::gatewayExecApprovalRemoteTerminalNotice)
-              markExecApprovalResolved(id, notice)
+              markExecApprovalResolved(id, notice, lookup)
             }
           }
         }
@@ -9138,6 +9137,7 @@ class NodeRuntime internal constructor(
   private fun markExecApprovalResolved(
     id: String,
     notice: GatewayExecApprovalNotice?,
+    terminal: GatewayExecApprovalSnapshot.Terminal? = null,
   ) {
     synchronized(execApprovalsStateLock) {
       resolvedExecApprovalIds.add(id)
@@ -9145,7 +9145,7 @@ class NodeRuntime internal constructor(
       execApprovalsRefreshSeq.incrementAndGet()
       // One publication prevents consumers from pairing a terminal notice with its actionable card.
       mutableExecApprovalInbox.update { inbox ->
-        inbox.withApprovals(inbox.approvals.filterNot { it.id == id }, notice).copy(refreshing = false)
+        inbox.withApprovals(inbox.approvals.filterNot { it.id == id }, notice, listOfNotNull(terminal)).copy(refreshing = false)
       }
       scheduleExecApprovalExpiryPrune(mutableExecApprovalInbox.value.approvals)
     }

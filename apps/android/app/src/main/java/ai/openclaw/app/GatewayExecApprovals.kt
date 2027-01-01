@@ -39,7 +39,6 @@ data class GatewayExecApprovalSummary(
   val host: String? = null,
   val nodeId: String? = null,
   val agentId: String? = null,
-  val workingDirectory: String? = null,
   val createdAtMs: Long?,
   val expiresAtMs: Long?,
   val resolvingDecision: String? = null,
@@ -79,9 +78,12 @@ internal fun GatewayExecApprovalInboxState.withApprovals(
   nowMs: Long = System.currentTimeMillis(),
 ): GatewayExecApprovalInboxState {
   val pendingIds = approvals.mapTo(mutableSetOf()) { it.id }
+  val outcomes = terminals.associateByTo(mutableMapOf()) { it.id }
+  notice?.terminal?.let { outcomes[it.id] = it }
+  val expired = records.filter { it.status == GatewayApprovalTerminalStatus.Expired && it.request.id in outcomes }.map { it.request }
   val finished =
-    this.approvals.filterNot { it.id in pendingIds }.mapNotNull { request ->
-      val terminal = notice?.terminal?.takeIf { it.id == request.id } ?: terminals.firstOrNull { it.id == request.id }
+    (this.approvals + expired).filterNot { it.id in pendingIds }.mapNotNull { request ->
+      val terminal = outcomes[request.id]
       val expiredAt = request.expiresAtMs?.takeIf { it <= nowMs }
       when {
         terminal != null -> GatewayExecApprovalRecord(request, terminal.status, terminal.decision, terminal.resolvedAtMs ?: nowMs, resolvedHere = notice?.resolvedHere == true && notice.terminal == terminal)
@@ -100,9 +102,7 @@ internal fun mergeExecApprovalRecords(
   val byId = current.associateByTo(linkedMapOf()) { it.request.id }
   incoming.forEach { record ->
     val known = byId[record.request.id]
-    // Finished records leave the folder out, so keep the one the live request showed.
-    val request = record.request.copy(workingDirectory = record.request.workingDirectory ?: known?.request?.workingDirectory)
-    byId[request.id] = record.copy(request = request, resolvedHere = record.resolvedHere || known?.resolvedHere == true)
+    byId[record.request.id] = record.copy(resolvedHere = record.resolvedHere || known?.resolvedHere == true)
   }
   return byId.values.sortedBy { it.resolvedAtMs }.takeLast(EXEC_APPROVAL_RECORD_LIMIT)
 }
@@ -300,8 +300,6 @@ internal fun parseGatewayExecApprovalListEntry(
   val createdAtMs = obj.strictNonNegativeLong("createdAtMs") ?: return null
   val expiresAtMs = obj.strictNonNegativeLong("expiresAtMs") ?: return null
   val request = obj["request"].asObjectOrNull()
-  // The list is discovery-only. Its request can contain runtime-only details, so rendering waits
-  // for the reviewer-safe projection. Only the folder, which that projection leaves out, comes from here.
   return GatewayExecApprovalSummary(
     id = id,
     commandText = nativeText("Command request"),
@@ -309,7 +307,6 @@ internal fun parseGatewayExecApprovalListEntry(
     createdAtMs = createdAtMs,
     expiresAtMs = expiresAtMs,
     sessionKey = request?.strictNonEmptyString("sessionKey"),
-    workingDirectory = request?.strictNonEmptyString("cwd"),
     kind = kind,
   )
 }

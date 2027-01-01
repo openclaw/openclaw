@@ -614,6 +614,14 @@ class GatewayExecApprovalParsingTest {
     assertEquals(GatewayApprovalTerminalStatus.Denied, records.single().status)
     assertEquals("agent:main:main", records.single().request.sessionKey)
     assertTrue(records.single().resolvedHere)
+
+    val request = records.single().request.copy(expiresAtMs = 200)
+    val expired = GatewayExecApprovalInboxState(approvals = listOf(request)).withApprovals(emptyList(), nowMs = 201)
+    assertEquals(GatewayApprovalTerminalStatus.Expired, expired.records.single().status)
+    val winner = terminal(GatewayApprovalTerminalStatus.Allowed, "allow-once").copy(resolvedAtMs = 199)
+    val settled = expired.withApprovals(emptyList(), terminals = listOf(winner))
+    assertEquals(GatewayApprovalTerminalStatus.Allowed, settled.records.single().status)
+    assertEquals(199L, settled.records.single().resolvedAtMs)
   }
 
   private fun terminal(
