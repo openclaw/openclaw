@@ -586,9 +586,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             requesterOperatorSource: preserveCompletedRun
               ? newTaskSource
               : source.requesterOperatorSource,
-            toolsAllow: preserveCompletedRun
-              ? undefined
-              : (replaceParams.toolsAllow ?? (absorbed ?? source).toolsAllow),
+            toolsAllow: preserveCompletedRun ? undefined : (absorbed ?? replaceParams).toolsAllow,
             requesterTurnRunId: preserveCompletedRun ? undefined : source.requesterTurnRunId,
             requesterTurnYielded: preserveCompletedRun ? undefined : source.requesterTurnYielded,
             retireAfterSettle: preserveCompletedRun ? undefined : source.retireAfterSettle,
