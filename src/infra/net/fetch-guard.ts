@@ -58,7 +58,7 @@ export type GuardedFetchOptions = {
   url: string;
   outboundHttpFamily?: OutboundHttpFamily;
   fetchImpl?: FetchLike;
-  beforeRequest?: (proxied?: boolean) => void | undefined;
+  beforeRequest?: () => void | undefined;
   onDispatch?: (origin: string) => void;
   onResponse?: (status: number) => void;
   init?: RequestInit;
@@ -504,12 +504,6 @@ async function fetchWithSsrFGuardInternal(
         assertHostnameAllowedWithPolicy(parsedUrl.hostname, policyForUrl);
       }
 
-      let proxied =
-        canUseTrustedEnvProxy ||
-        canUseManagedProxy ||
-        dispatcherPolicy?.mode === "explicit-proxy" ||
-        (dispatcherPolicy?.mode === "env-proxy" &&
-          shouldUseEnvHttpProxyForUrl(parsedUrl.toString(), params.proxyEnv));
       if (canUseTrustedEnvProxy) {
         dispatcher = createHttp1EnvHttpProxyAgent(
           { ...streamTimeouts, ...envProxyOptions },
@@ -518,13 +512,11 @@ async function fetchWithSsrFGuardInternal(
       } else if (canUseManagedProxy) {
         if (shouldCheckManagedProxyBypass) {
           const pinned = await resolvePinnedHostname();
-          const bypass = shouldUseConfiguredLocalOriginManagedProxyBypass({
+          dispatcher = shouldUseConfiguredLocalOriginManagedProxyBypass({
             url: parsedUrl,
             managedProxyBypass: params.managedProxyBypass,
             resolvedAddresses: pinned.addresses,
-          });
-          proxied = !bypass;
-          dispatcher = bypass
+          })
             ? createPinnedDispatcher(
                 pinned,
                 dispatcherPolicy,
@@ -648,7 +640,7 @@ async function fetchWithSsrFGuardInternal(
       let initiated = false;
       try {
         response = await effect.initiate(() => {
-          const beforeRequestResult: unknown = params.beforeRequest?.(proxied);
+          const beforeRequestResult: unknown = params.beforeRequest?.();
           if (isPromiseLike(beforeRequestResult)) {
             void Promise.resolve(beforeRequestResult).catch(() => undefined);
             throw new TypeError("beforeRequest must be synchronous.");

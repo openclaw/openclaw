@@ -150,24 +150,31 @@ it.each(["127.0.0.1", "localhost"] as const)(
   },
 );
 
-it("reports a direct refusal when the configured environment proxy is bypassed", async () => {
-  const port = await fixture.claimPort();
-  const proxy = "http://127.0.0.1:1";
-  await withEnvAsync(
-    { HTTP_PROXY: proxy, http_proxy: proxy, NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" },
-    async () => {
-      const target = attachModelProviderRequestTransport(
-        model("http://127.0.0.1:" + port + "/v1"),
-        {
-          proxy: { mode: "env-proxy" },
-        },
-      );
-      expect(formatUserFacingAssistantErrorText(await stream(target).result())).toBe(
-        LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE,
-      );
-    },
-  );
-});
+it.each(["", "127.0.0.1"])(
+  "attributes a refusal at a shared model and proxy socket with NO_PROXY=%s",
+  async (noProxy) => {
+    const port = await fixture.claimPort();
+    const proxy = "http://127.0.0.1:" + port;
+    await withEnvAsync(
+      { HTTP_PROXY: proxy, http_proxy: proxy, NO_PROXY: noProxy, no_proxy: noProxy },
+      async () => {
+        const target = attachModelProviderRequestTransport(
+          model("http://127.0.0.1:" + port + "/v1"),
+          {
+            proxy: { mode: "env-proxy" },
+          },
+        );
+        const text = formatUserFacingAssistantErrorText(await stream(target).result());
+        if (noProxy) {
+          expect(text).toBe(LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE);
+        } else {
+          expect(text).toContain("Couldn't connect to the AI service.");
+          expect(text).not.toContain(LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE);
+        }
+      },
+    );
+  },
+);
 
 it("keeps generic network advice when a proxy refuses the connection", async () => {
   const proxyPort = await fixture.claimPort();

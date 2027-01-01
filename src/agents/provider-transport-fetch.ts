@@ -16,6 +16,7 @@ import {
   withTrustedEnvProxyGuardedFetchMode,
 } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
+import { withProxyDispatchObserver } from "../infra/net/proxy-dispatch-observer.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import {
   formatModelTransportContext,
@@ -364,7 +365,7 @@ export function buildGuardedModelFetch(
         ? AbortSignal.any([baseSignal, timeoutSignal])
         : (baseSignal ?? timeoutSignal);
     let receivedResponse = false;
-    let proxied = true;
+    let proxied = dispatcherPolicy?.mode === "explicit-proxy";
     const onEndpoint = getModelTransportContext()?.onEndpoint;
     let requestOrigin: string | undefined;
     if (ownedHeaders && matchesSelectedBearer) {
@@ -410,8 +411,7 @@ export function buildGuardedModelFetch(
             return onEndpoint?.(origin);
           }
         : onEndpoint,
-      beforeRequest: (usesProxy = true) => {
-        proxied = usesProxy;
+      beforeRequest: () => {
         assertAuthCurrent?.();
         claimTargetedProbeFetch(model, baseInit?.headers);
         if (headersTimeoutMs !== undefined && headersTimer === undefined) {
@@ -454,10 +454,16 @@ export function buildGuardedModelFetch(
       if (wait) {
         await wait;
       }
-      result = await fetchWithProviderHttpGuard(
-        useEnvProxy
-          ? withTrustedEnvProxyGuardedFetchMode(guardedFetchOptions)
-          : guardedFetchOptions,
+      result = await withProxyDispatchObserver(
+        () => {
+          proxied = true;
+        },
+        () =>
+          fetchWithProviderHttpGuard(
+            useEnvProxy
+              ? withTrustedEnvProxyGuardedFetchMode(guardedFetchOptions)
+              : guardedFetchOptions,
+          ),
       );
     } catch (error) {
       const remediatedError = withModelProviderNetworkRemediation(
