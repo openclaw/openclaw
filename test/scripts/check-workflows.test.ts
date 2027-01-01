@@ -66,6 +66,17 @@ function writeCommand(binDir: string, name: string, lines: string[]) {
   writeFileSync(path.join(binDir, name), ["#!/bin/sh", ...lines, ""].join("\n"), { mode: 0o755 });
 }
 
+function workflowFixture() {
+  const temp = tempDirs.make("check-workflows-");
+  const workflowDir = path.join(temp, ".github/workflows");
+  mkdirSync(workflowDir, { recursive: true });
+  const configPath = path.join(temp, ".pre-commit-config.yaml");
+  const config = readFileSync(".pre-commit-config.yaml", "utf8");
+  writeFileSync(configPath, config);
+  writeFileSync(path.join(workflowDir, "a.yaml"), "");
+  return { temp, workflowDir, config, configPath };
+}
+
 function readWindowsProbe() {
   const workflow = parse(readFileSync(".github/workflows/windows-testbox-probe.yml", "utf8")) as {
     on: {
@@ -98,17 +109,11 @@ describe("check-workflows", () => {
     { actionlint: "missing", expected: "prek", prekStatus: 3, status: 3 },
     { actionlint: "pinned", expected: "installed", zizmorStatus: 14, status: 1 },
   ])("selects $expected for $actionlint ($go/$status)", (scenario) => {
-    const temp = tempDirs.make("check-workflows-");
+    const { temp, workflowDir, config, configPath } = workflowFixture();
     const bin = path.join(temp, "bin");
     const marker = path.join(temp, "commands");
     mkdirSync(bin);
-    const workflowDir = path.join(temp, ".github/workflows");
-    mkdirSync(workflowDir, { recursive: true });
-    writeFileSync(
-      path.join(temp, ".pre-commit-config.yaml"),
-      readFileSync(".pre-commit-config.yaml"),
-    );
-    for (const name of ["two & words.yml", "a.yaml", "ignore.txt"]) {
+    for (const name of ["two & words.yml", "ignore.txt"]) {
       writeFileSync(path.join(workflowDir, name), "");
     }
     mkdirSync(path.join(workflowDir, "directory.yml"));
@@ -118,6 +123,7 @@ describe("check-workflows", () => {
       writeCommand(bin, "actionlint", [
         `if [ "$1" = --version ]; then echo '${scenario.actionlint === "pinned" ? pin : scenario.actionlint === "hook-build" ? "v0.0.0-20260419144658-011a6d15e749" : "1.7.12"}'; exit 0; fi`,
         'echo installed >> "$MARKER"',
+        'printf "%s\\n" "$@" > "$MARKER.args"',
       ]);
     }
     if (scenario.go) {
@@ -132,6 +138,7 @@ describe("check-workflows", () => {
         `if [ "$1" = --version ]; then echo '${scenario.go === "wrong-build" ? "1.7.12" : pin}'; exit 0; fi`,
         'echo "$0" > "$MARKER.binary"',
         'echo go >> "$MARKER"',
+        'printf "%s\\n" "$@" > "$MARKER.args"',
         `exit ${scenario.go === "lint-fail" ? 7 : 0}`,
       ]);
     }
@@ -221,12 +228,6 @@ describe("check-workflows", () => {
             "node scripts/check-no-conflict-markers.mjs",
           ],
     );
-    if (scenario.wrongPrek) {
-      writeFileSync(marker, "");
-      const skipped = run("actionlint");
-      expect(skipped.status, skipped.stderr).toBe(0);
-      expect(readFileSync(marker, "utf8")).toMatch(/^zizmor arg:/u);
-    }
     if (scenario.go === "pass") {
       const cached = readFileSync(`${marker}.binary`, "utf8").trimEnd();
       expect(statSync(cached).mode & 0o777).toBe(0o700);
@@ -235,6 +236,15 @@ describe("check-workflows", () => {
       const offline = run();
       expect(offline.status, offline.stderr).toBe(0);
       expect(readFileSync(marker, "utf8").split("\n")[0]).toBe("go");
+      chmodSync(cached, 0o600);
+      try {
+        writeFileSync(marker, "");
+        const fallback = run();
+        expect(fallback.status, fallback.stderr).toBe(0);
+        expect(readFileSync(marker, "utf8")).toMatch(/^prek run/u);
+      } finally {
+        chmodSync(cached, 0o700);
+      }
       chmodSync(temp, 0o770);
       try {
         writeFileSync(marker, "");
@@ -246,6 +256,76 @@ describe("check-workflows", () => {
         chmodSync(temp, 0o700);
       }
     }
+    if (scenario.wrongPrek || scenario.go === "pass" || scenario.actionlint === "hook-build") {
+      writeFileSync(marker, "");
+      const skipped = run("zizmor-extra, actionlint ");
+      expect(skipped.status, skipped.stderr).toBe(0);
+      const afterSkip = readFileSync(marker, "utf8");
+      expect(afterSkip).toMatch(/^zizmor arg:/u);
+      expect(afterSkip.match(/^node /gmu)).toHaveLength(3);
+    }
+    if (scenario.go === "pass" || scenario.actionlint === "hook-build") {
+      writeFileSync(
+        configPath,
+        config.replace(
+          "- id: actionlint\n",
+          "- id: actionlint\n        files: 'two'\n        args: ['-verbose']\n",
+        ),
+      );
+      const filtered = run();
+      expect(filtered.status, filtered.stderr).toBe(0);
+      expect(readFileSync(marker + ".args", "utf8")).toBe(
+        "-verbose\n.github/workflows/two & words.yml\n",
+      );
+    }
+  });
+
+  it.each([
+    ["files: null", "files"],
+    ["exclude: [bad]", "exclude"],
+    ["- id: zizmor\n        files: 123", "files"],
+    ["- id: actionlint\n        exclude: '['", "exclude"],
+    ["- id: actionlint\n        args: [false]", "args"],
+  ])("rejects invalid %s even when the hook is skipped", (value, field) => {
+    const { temp, config, configPath } = workflowFixture();
+    const invalid = value.startsWith("-")
+      ? config.replace(value.split("\n")[0]!, value)
+      : value + "\n" + config;
+    writeFileSync(configPath, invalid);
+    const result = spawnSync(testNodeExecPath, [scriptPath], {
+      cwd: temp,
+      encoding: "utf8",
+      env: { PATH: temp, HOME: temp, SKIP: "actionlint,zizmor" },
+    });
+    expect(result.status).toBe(1);
+    expectContains(result.stderr, field, "[check-workflows] FAILED (exit 1)");
+  });
+
+  it.skipIf(!zizmorWheel()).each([
+    [undefined, "deadline 120000"],
+    ["50", "deadline 50"],
+    ["420000", "deadline 420000"],
+    ["1.5", "npm_config_fetch_timeout must be an integer"],
+    ["2147483648", "npm_config_fetch_timeout must be at most"],
+  ] as const)("passes the configured download timeout %s to the wheel request", (raw, expected) => {
+    const { temp } = workflowFixture();
+    const probe =
+      'data:text/javascript,AbortSignal.timeout=(ms)=>{throw new Error("deadline "+ms)}';
+    const result = spawnSync(testNodeExecPath, ["--import", probe, scriptPath], {
+      cwd: temp,
+      encoding: "utf8",
+      env: {
+        HOME: temp,
+        XDG_CACHE_HOME: temp,
+        PRE_COMMIT_HOME: path.join(temp, "hooks"),
+        SKIP: "actionlint",
+        PATH: temp,
+        HTTPS_PROXY: "http://127.0.0.1:1",
+        npm_config_fetch_timeout: raw,
+      },
+    });
+    expect(result.status).toBe(1);
+    expectContains(result.stderr, expected, "[check-workflows] FAILED (exit 1)");
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([0o555, 0o770])(
@@ -350,6 +430,13 @@ describe("check-workflows", () => {
       const exe = path.join(bin, process.platform === "win32" ? tool + ".exe" : tool);
       writeFileSync(exe, "synthetic hook");
       expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBeUndefined();
+      const state = path.join(hookDir, ".install_state_v1");
+      writeFileSync(state, '{"additional_dependencies":');
+      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBeUndefined();
+      writeFileSync(state, '{"additional_dependencies": []}');
+      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBe(realpathSync(exe));
+      writeFileSync(state, '{"additional_dependencies":["other"]}');
+      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBeUndefined();
       writeFileSync(path.join(hookDir, ".install_state_v2"), "");
       expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBe(realpathSync(exe));
       expect(cachedHookExecutable(repo, revision, tool, () => false, home)).toBeUndefined();
@@ -404,7 +491,7 @@ describe("check-workflows", () => {
     },
   );
 
-  it("skips a busy hook index and reports a malformed one after the writer leaves", () => {
+  it("continues to native installations when the optional hook index is busy or malformed", () => {
     const home = tempDirs.make("check-workflows-index-");
     const db = new DatabaseSync(path.join(home, "db.db"));
     const lookup = () => cachedHookExecutable("repo", "ref", "zizmor", () => true, home);
@@ -412,7 +499,7 @@ describe("check-workflows", () => {
       db.exec("BEGIN EXCLUSIVE");
       expect(lookup()).toBeUndefined();
       db.exec("ROLLBACK");
-      expect(lookup).toThrow(/no such table: repos/u);
+      expect(lookup()).toBeUndefined();
     } finally {
       db.close();
     }
@@ -428,11 +515,13 @@ describe("check-workflows", () => {
     );
     vi.stubEnv("XDG_CACHE_HOME", home);
     try {
-      await expect(stageZizmor("win_amd64")).rejects.toThrow("SHA-256 mismatch");
+      await expect(stageZizmor("win_amd64", 120_000)).rejects.toThrow("SHA-256 mismatch");
       const installed = path.join(cache, "1.31.1", "win_amd64");
       mkdirSync(installed, { recursive: true });
       writeFileSync(path.join(installed, "zizmor.exe"), "altered published executable");
-      await expect(stageZizmor("win_amd64")).rejects.toThrow("SHA-256 or ownership mismatch");
+      await expect(stageZizmor("win_amd64", 120_000)).rejects.toThrow(
+        "SHA-256 or ownership mismatch",
+      );
     } finally {
       vi.unstubAllEnvs();
     }

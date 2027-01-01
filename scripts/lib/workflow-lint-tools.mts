@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -307,7 +309,10 @@ export function goActionlint(revision: string, validate: (file: string) => boole
     return cacheExecutable(
       file,
       `Expected actionlint ${revision} at ${file}`,
-      validate,
+      (exe) => {
+        accessSync(exe, constants.X_OK);
+        return validate(exe);
+      },
       (stage) => {
         const result = spawnSync(
           "go",
@@ -328,13 +333,15 @@ export function goActionlint(revision: string, validate: (file: string) => boole
     );
   } catch (error) {
     if (
-      !cached &&
-      (error instanceof CacheOwnershipError ||
-        (types.isNativeError(error) &&
-          "code" in error &&
-          (error.code === "EACCES" || error.code === "EROFS" || error.code === "EPERM")))
+      (!cached && error instanceof CacheOwnershipError) ||
+      (types.isNativeError(error) &&
+        "code" in error &&
+        (error.code === "EACCES" || error.code === "EROFS" || error.code === "EPERM") &&
+        (!cached || ("syscall" in error && error.syscall === "access")))
     ) {
-      console.warn("[check-workflows] Cannot write the actionlint cache. Trying the pinned hook.");
+      console.warn(
+        "[check-workflows] Cannot write or execute cached actionlint. Trying the pinned hook.",
+      );
       return undefined;
     }
     throw error;
@@ -418,11 +425,38 @@ export function cachedHookExecutable(
   try {
     return readCachedHook(realpathSync(home), repo, revision, tool, usable);
   } catch (error) {
-    if (
-      types.isNativeError(error) &&
-      (("code" in error && error.code === "ENOENT") || ("errcode" in error && error.errcode === 5))
-    ) {
-      return undefined;
+    if (types.isNativeError(error)) {
+      if ("code" in error && error.code === "ENOENT") {
+        return undefined;
+      }
+      if (
+        "errcode" in error ||
+        ("code" in error &&
+          (error.code === "EACCES" || error.code === "EPERM" || error.code === "ENOTDIR"))
+      ) {
+        console.warn(`[check-workflows] Ignoring unreadable pre-commit cache for ${tool}.`);
+        return undefined;
+      }
+    }
+    throw error;
+  }
+}
+
+function completedHook(dir: string, root: string) {
+  if (trustedCachePath(join(dir, ".install_state_v2"), root)) {
+    return true;
+  }
+  const state = join(dir, ".install_state_v1");
+  if (!trustedCachePath(state, root)) {
+    return false;
+  }
+  try {
+    return (
+      JSON.stringify(JSON.parse(readFileSync(state, "utf8"))) === '{"additional_dependencies":[]}'
+    );
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return false;
     }
     throw error;
   }
@@ -465,14 +499,8 @@ function readCachedHook(
     }
     const dir = join(checkout, entry.name);
     const exe = join(dir, bin, process.platform === "win32" ? tool + ".exe" : tool);
-    const stateV1 = join(dir, ".install_state_v1");
-    const installed =
-      trustedCachePath(join(dir, ".install_state_v2"), root) ||
-      (trustedCachePath(stateV1, root) &&
-        JSON.stringify(JSON.parse(readFileSync(stateV1, "utf8"))) ===
-          '{"additional_dependencies":[]}');
     if (
-      installed &&
+      completedHook(dir, root) &&
       statSync(exe, { throwIfNoEntry: false })?.isFile() &&
       trustedCachePath(exe, root)
     ) {
@@ -495,7 +523,7 @@ function readCachedHook(
   return undefined;
 }
 
-export async function stageZizmor(platform: WheelPlatform) {
+export async function stageZizmor(platform: WheelPlatform, timeoutMs: number) {
   const filename = `zizmor-${ZIZMOR_VERSION}-py3-none-${platform}.whl`;
   const cache = join(cacheHome(), "openclaw", "check-workflows");
   const name = platform.startsWith("win") ? "zizmor.exe" : "zizmor";
@@ -520,9 +548,13 @@ export async function stageZizmor(platform: WheelPlatform) {
   } else {
     const url = `https://files.pythonhosted.org/packages/py3/z/zizmor/${filename}`;
     const { EnvHttpProxyAgent, fetch } = await import("undici");
-    const dispatcher = new EnvHttpProxyAgent();
+    const dispatcher = new EnvHttpProxyAgent({
+      connectTimeout: timeoutMs,
+      headersTimeout: timeoutMs,
+      bodyTimeout: timeoutMs,
+    });
     try {
-      const response = await fetch(url, { dispatcher, signal: AbortSignal.timeout(120_000) });
+      const response = await fetch(url, { dispatcher, signal: AbortSignal.timeout(timeoutMs) });
       if (!response.ok) {
         await response.body?.cancel();
         throw new Error(`Could not download ${filename}: HTTP ${response.status}`);

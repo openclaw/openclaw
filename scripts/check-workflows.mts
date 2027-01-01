@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
-import { join, sep } from "node:path";
 import { parse } from "yaml";
+import { z } from "zod";
+import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 import {
   cachedHookExecutable,
   cargoLintTool,
@@ -72,44 +73,53 @@ const ACTIONLINT_REPO = "https://github.com/rhysd/actionlint";
 const ZIZMOR_REPO = "https://github.com/zizmorcore/zizmor-pre-commit";
 const ZIZMOR_REVISION = "c92afdf2c6ca336aaa8f39e2bd8d48f62dbd8e1f";
 const configPath = ".pre-commit-config.yaml";
-type Selection = { files?: string; exclude?: string };
-type Hook = Selection & { id: string; args?: string[] };
-function selectPinnedHook(repo: string, revision: string, id: string, files: string[]) {
-  const config = parse(readFileSync(configPath, "utf8")) as Selection & {
-    repos: { repo: string; rev?: string; hooks: Hook[] }[];
-  };
+const filters = z.object({ files: z.string().optional(), exclude: z.string().optional() });
+const workflowConfig = filters.extend({
+  repos: z.array(
+    z.object({
+      repo: z.string(),
+      rev: z.string().optional(),
+      hooks: z.array(filters.extend({ id: z.string(), args: z.array(z.string()).optional() })),
+    }),
+  ),
+});
+
+function selectPinnedHook(
+  config: z.infer<typeof workflowConfig>,
+  repo: string,
+  revision: string,
+  id: string,
+  files: string[],
+) {
   const definition = config.repos.find((entry) => entry.repo === repo);
   const hook = definition?.hooks.find((entry) => entry.id === id);
   if (!hook || definition?.rev !== revision) {
     throw new Error(`Update the pinned ${id} runtime to match ${configPath}`);
   }
-  return { args: hook.args, selected: hookInputs(config, hook, files) };
+  const patterns = (key: "files" | "exclude") =>
+    [config[key], hook[key]]
+      .filter((pattern) => pattern !== undefined)
+      .map((pattern) => {
+        try {
+          return new RegExp(pattern, "u");
+        } catch (error) {
+          throw new Error(`Invalid ${key} pattern for ${id} in ${configPath}`, { cause: error });
+        }
+      });
+  const include = patterns("files");
+  const exclude = patterns("exclude");
+  const skipped = process.env.SKIP?.split(",").some((value) => value.trim() === id);
+  const selected = skipped
+    ? []
+    : files.filter(
+        (name) =>
+          include.every((pattern) => pattern.test(name)) &&
+          !exclude.some((pattern) => pattern.test(name)),
+      );
+  return { args: hook.args, selected };
 }
 
-function hookInputs(config: Selection, hook: Hook, files: string[]): string[] {
-  if (
-    process.env.SKIP?.split(",")
-      .map((id) => id.trim())
-      .includes(hook.id)
-  ) {
-    return [];
-  }
-  const include = [config.files, hook.files]
-    .filter((pattern) => pattern !== undefined)
-    .map((pattern) => new RegExp(pattern, "u"));
-  const exclude = [config.exclude, hook.exclude]
-    .filter((pattern) => pattern !== undefined)
-    .map((pattern) => new RegExp(pattern, "u"));
-  return files
-    .filter((file) => lstatSync(file).isFile())
-    .map((file) => file.split(sep).join("/"))
-    .filter(
-      (name) =>
-        /^\.github\/workflows\/[^/]+\.ya?ml$/u.test(name) &&
-        include.every((pattern) => pattern.test(name)) &&
-        !exclude.some((pattern) => pattern.test(name)),
-    );
-}
+type SelectedHook = ReturnType<typeof selectPinnedHook>;
 
 function hookExit(failure: ReturnType<typeof runChecked>) {
   if (failure) {
@@ -117,14 +127,16 @@ function hookExit(failure: ReturnType<typeof runChecked>) {
   }
 }
 
-function runActionlintHook(files: string[]) {
-  const { args: hookArgs, selected } = selectPinnedHook(
-    ACTIONLINT_REPO,
-    ACTIONLINT_REVISION,
-    "actionlint",
-    files,
-  );
+function runActionlint({ args: hookArgs, selected }: SelectedHook) {
   if (!selected.length) {
+    return;
+  }
+  const actionlint = hasPinnedActionlint()
+    ? "actionlint"
+    : goActionlint(ACTIONLINT_REVISION, hasPinnedActionlint);
+  const inputs = [...(hookArgs ?? []), ...selected];
+  if (actionlint) {
+    run(actionlint, inputs);
     return;
   }
   const cached = cachedHookExecutable(
@@ -134,7 +146,7 @@ function runActionlintHook(files: string[]) {
     hasPinnedActionlint,
   );
   if (cached) {
-    hookExit(runChecked(cached, [...(hookArgs ?? []), ...selected]));
+    hookExit(runChecked(cached, inputs));
     return;
   }
   const args = ["run", "--config", configPath, "actionlint", "--files0-from", "-"];
@@ -168,13 +180,20 @@ function runActionlintHook(files: string[]) {
   }
 }
 
-async function runZizmor(files: string[]) {
-  const { args: hookArgs, selected } = selectPinnedHook(
-    ZIZMOR_REPO,
-    ZIZMOR_REVISION,
-    "zizmor",
-    files,
-  );
+function downloadTimeoutMs() {
+  const timeout = parseStrictIntegerOption({
+    label: "npm_config_fetch_timeout",
+    raw: process.env.npm_config_fetch_timeout ?? process.env.NPM_CONFIG_FETCH_TIMEOUT,
+    fallback: 120_000,
+    min: 1,
+  });
+  if (timeout > 2_147_483_647) {
+    throw new Error("npm_config_fetch_timeout must be at most 2147483647 ms");
+  }
+  return timeout;
+}
+
+async function runZizmor({ args: hookArgs, selected }: SelectedHook) {
   if (!selected.length) {
     return;
   }
@@ -193,27 +212,28 @@ async function runZizmor(files: string[]) {
   }
   const platform = zizmorWheel();
   const executable = platform
-    ? await stageZizmor(platform)
+    ? await stageZizmor(platform, downloadTimeoutMs())
     : cargoLintTool("zizmor", ZIZMOR_VERSION);
   hookExit(runChecked(executable, args));
 }
 
 try {
+  const config = workflowConfig.parse(parse(readFileSync(configPath, "utf8")));
   const workflows = readdirSync(WORKFLOW_DIR)
-    .filter((file) => file.endsWith(".yml") || file.endsWith(".yaml"))
+    .filter((file) => /^.+\.ya?ml$/su.test(file))
     .toSorted()
-    .map((file) => join(WORKFLOW_DIR, file));
-
-  const actionlint = hasPinnedActionlint()
-    ? "actionlint"
-    : goActionlint(ACTIONLINT_REVISION, hasPinnedActionlint);
-  if (actionlint) {
-    run(actionlint, workflows);
-  } else {
-    runActionlintHook(workflows);
-  }
-
-  await runZizmor(workflows);
+    .map((file) => `${WORKFLOW_DIR}/${file}`)
+    .filter((file) => lstatSync(file).isFile());
+  const actionlint = selectPinnedHook(
+    config,
+    ACTIONLINT_REPO,
+    ACTIONLINT_REVISION,
+    "actionlint",
+    workflows,
+  );
+  const zizmor = selectPinnedHook(config, ZIZMOR_REPO, ZIZMOR_REVISION, "zizmor", workflows);
+  runActionlint(actionlint);
+  await runZizmor(zizmor);
 
   run("node", ["scripts/generate-ci-git-owner.mts", "--check"]);
   run("node", ["scripts/check-composite-action-input-interpolation.mjs"]);

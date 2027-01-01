@@ -294,8 +294,9 @@ The command uses actionlint built from the revision in `.pre-commit-config.yaml`
 If the installed version differs, it reuses a verified local build or tries
 `go install` for that revision, then the pinned Go hook. A successful build
 works offline, even without Go on PATH. A warm Go module cache alone can still
-require a registry lookup. If Go cannot write a new build to the cache, the
-command tries the pinned hook. On Unix, new Go and Cargo builds use private
+require a registry lookup. If Go cannot write a new build or the cache
+filesystem prevents execution, the command tries the pinned hook.
+On Unix, new Go and Cargo builds use private
 permissions even with a shared umask. A mismatched cached build stops the run.
 Go can append `+dirty` when it builds inside that cache. The checker accepts
 this suffix only for a completed hook with the pinned Git revision and no
@@ -304,7 +305,10 @@ changes to tracked files.
 If a hook needs to be set up, the checker looks for prek 0.6.2 on PATH. On
 Windows this includes a global npm installation of `@j178/prek`. Both the
 plain Cargo version and the official release build with its Git revision
-are accepted. The checker applies `SKIP` to exact hook IDs before calling prek.
+are accepted. The checker validates the hook filters and arguments first.
+It applies `SKIP` to exact hook IDs before looking for any executable.
+For example, `SKIP=actionlint pnpm check:workflows` still runs zizmor and
+the repository checks with either a cold or a warm cache.
 It clears `SKIP`, `PREK_SKIP` and `PREK_BINARY` for that call so prek cannot
 reinterpret project selectors or change the pinned executable.
 If no matching installation is available, pnpm runs the pinned package on
@@ -325,6 +329,11 @@ upstream wheel and install its verified executable under
 cache. The command checks the wheel at installation and the executable against
 its pinned SHA-256 on every use. Run the command once online to populate it.
 The downloader honors `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`.
+For a slow connection, set `npm_config_fetch_timeout` in milliseconds, for
+example `npm_config_fetch_timeout=300000 pnpm check:workflows`. The wheel
+request defaults to 120000 ms when the variable is unset. It accepts
+whole numbers from 1 to 2147483647. Other package managers and commands
+can also read this npm setting.
 
 When no matching wheel is available (including native Windows ARM64 and
 Linux ppc64le or s390x), the command builds zizmor with Cargo. If actionlint
@@ -339,8 +348,10 @@ build or a primed Go hook. For zizmor, supply a matching executable, a completed
 hook, a previous build or a pinned upstream wheel in the cache directory. The command
 also recognizes completed pre-commit environments under `PRE_COMMIT_HOME`.
 On POSIX, the current user or administrator must own each of these directories
-and only the owner may have write access. A busy hook index gets a brief wait
-before the command tries another source. The workflow check does not invoke
+and only the owner may have write access. Keep a copied cache at its original
+absolute path because its index records full checkout paths. A busy index
+gets a brief wait. An unreadable index produces a warning and the checker
+tries the next source. The workflow check does not invoke
 Python, pip or pre-commit.
 
 ## Surface ratchets
