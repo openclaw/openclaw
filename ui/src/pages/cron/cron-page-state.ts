@@ -105,13 +105,14 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
   const keepDraft = () => {
     if (
       draftScope &&
+      blankForm &&
       cron.cronCreateOpen &&
       !cron.cronEditingJob &&
       !cron.cronCloningJob &&
       cron.cronForm !== creatingForm &&
       JSON.stringify(cron.cronForm) !== JSON.stringify(blankForm)
     ) {
-      drafts.keepNewCronDraft(draftScope, cron.cronForm);
+      drafts.keepNewCronDraft(draftScope, blankForm.agentId, cron.cronForm);
     }
     if (draftScope) {
       drafts.keepCronDraft(draftScope, cron);
@@ -624,10 +625,16 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     resetEditor(true);
     blankForm = cron.cronForm;
     draftScope = gatewayPresentationScope(context().gateway);
-    const kept = patch ?? drafts.takeNewCronDraft(draftScope);
-    if (kept) {
-      patchForm(kept);
+    if (patch) {
+      patchForm(patch);
       return;
+    }
+    const kept = drafts.takeNewCronDraft(draftScope, blankForm.agentId);
+    if (kept) {
+      cron.cronForm = kept;
+      cron.cronFieldErrors = validateCronForm(kept);
+      deliveryDirectory.openEditor();
+      ensureEditorCatalog();
     }
     publishCronState();
   }
@@ -743,20 +750,9 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       const scope = draftScope;
       const saving = addCronJob(cronState);
       const submitted = cronState.cronForm;
-      const creating = !editing && !cronState.cronCloningJob;
-      creatingForm = creating ? submitted : undefined;
+      creatingForm = editing ? undefined : submitted;
       const result = await saving;
       creatingForm = undefined;
-      if (
-        creating &&
-        !result.saved &&
-        cronState === cron &&
-        scope &&
-        (!active || cron.cronForm !== submitted) &&
-        !drafts.hasNewCronDraft(scope)
-      ) {
-        drafts.keepNewCronDraft(scope, submitted);
-      }
       if (result.saved && scope && editedJobId) {
         drafts.dropSavedCronDraft(scope, editedJobId, submitted);
       }

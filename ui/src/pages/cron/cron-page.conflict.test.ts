@@ -80,7 +80,7 @@ it.each([
   { way: "another page", outcome: "kept" },
   { way: "Cancel", outcome: "gone" },
   { way: "back while creating", outcome: "gone" },
-  { way: "back before creating fails", outcome: "kept" },
+  { way: "back before creating fails", outcome: "gone" },
 ])("text of a new automation after $way is $outcome", async ({ way, outcome }) => {
   const creating = way.includes("creat");
   const held = createDeferred();
@@ -124,6 +124,37 @@ it.each([
     expect(prompt()).toBe(outcome === "kept" ? "My new prompt" : ""),
   );
   dom.expectCalls(request, ["cron.add"], creating ? 1 : 0);
+  page.remove();
+});
+
+it("keeps the text of a new automation with the agent it was written for", async () => {
+  const request = cronRpc({ "cron.list": () => harness.cronListResponse([]) });
+  const mounted = mountCronPage(createTestGatewayClient(request), {
+    scopeId: null,
+    selectedId: "writer",
+  });
+  let { page } = mounted;
+  const openNew = async (selectedId: string) => {
+    page.remove();
+    page = harness.createPage(harness.createContext(mounted.gateway, null, selectedId), {
+      render: true,
+    });
+    (await dom.waitForElement(page, dom.testId("cron-new-task"))).click();
+    await dom.waitForElement(page, "#cron-payload-text");
+  };
+  const event = { eventServer: "calendar", eventName: "changed", eventArguments: '{"a":1}' };
+  await openNew("writer");
+  page.patchForm({ scheduleKind: "event", eventServer: event.eventServer });
+  page.patchForm({ eventName: event.eventName, eventArguments: event.eventArguments });
+  page.patchForm({ payloadText: "For the writer" });
+  await openNew("ops");
+  expect(page.cron.cronForm).toMatchObject({ agentId: "ops", payloadText: "" });
+  await openNew("writer");
+  expect(page.cron.cronForm).toMatchObject({
+    agentId: "writer",
+    payloadText: "For the writer",
+    ...event,
+  });
   page.remove();
 });
 
