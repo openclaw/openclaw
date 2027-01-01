@@ -189,7 +189,8 @@ describe("bundled model-usage helper", () => {
       daily: [
         {
           modelBreakdowns: [
-            { modelName: "chosen", cost: "١.٢٥" },
+            { modelName: "chosen", cost: "\u0085١.٢٥\u0085" },
+            { modelName: "ignored", cost: "\uFEFF10" },
             { modelName: "chosen", cost: "𝟙.𝟚𝟝" },
             { modelName: "chosen", cost: "३e-१" },
             { modelName: "ignored", cost: "①" },
@@ -227,6 +228,19 @@ describe("bundled model-usage helper", () => {
       latestDayCostDate: "2026-04-03",
       totalCostUSD: 4,
     });
+  });
+  it("accepts space-padded single-digit days when filtering an imported report", () => {
+    const result = run(
+      ["--days=1", "--input=-", "--mode=all", "--format=json"],
+      JSON.stringify({
+        daily: [
+          { date: "2099-01- 2", modelBreakdowns: [{ modelName: "chosen", cost: "1.75" }] },
+          { date: "2099-01- 22", modelBreakdowns: [{ modelName: "ignored", cost: 10 }] },
+        ],
+      }),
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).models).toEqual([{ model: "chosen", totalCostUSD: 1.75 }]);
   });
   it("applies the local calendar day limit and allows an explicitly named model", () => {
     const today = new Date();
@@ -381,9 +395,8 @@ describe("bundled model-usage helper", () => {
     [["--input=-", "--prov=typo", "--provider", "codex"], "{}", 2, "--provider"],
     [["--input=-", "--mode", "bad", "--mode=all"], "{}", 2, "--mode"],
     [["--input=-", "--format=bad", "--format=text"], "{}", 2, "--format"],
-    [["--input=-", "--days=0", "--days=7"], "{}", 2, "--days"][
-      (["--mo", "all"], "{}", 2, "ambiguous")
-    ],
+    [["--input=-", "--days=0", "--days=7"], "{}", 2, "--days"],
+    [["--mo", "all"], "{}", 2, "ambiguous"],
     [["--pr"], "{}", 2, "ambiguous"],
     [["--model", "--mode", "all"], "{}", 2, ""],
     [["--model", "--input=with space"], "{}", 2, ""],

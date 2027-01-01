@@ -60,14 +60,20 @@ function options() {
     format: ["text", "json"],
   };
   for (const token of tokens) {
-    if (token.kind !== "option") continue;
-    if (token.name === "help") break;
+    if (token.kind !== "option") {
+      continue;
+    }
+    if (token.name === "help") {
+      break;
+    }
     const allowed = choices[token.name];
     if (allowed && !allowed.includes(token.value)) {
       throw new Error(`--${token.name} must be ${allowed.join(" or ")}`);
     }
-    if (token.name !== "days") continue;
-    const decimal = decimalDigits(token.value);
+    if (token.name !== "days") {
+      continue;
+    }
+    const decimal = decimalDigits(token.value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ""));
     const count = Number(decimal.replaceAll("_", ""));
     if (!/^\+?\d(?:_?\d)*$/.test(decimal) || !Number.isSafeInteger(count) || count < 1) {
       throw new Error("--days must be a positive integer");
@@ -147,23 +153,23 @@ function load({ provider, input, days }) {
 
 function calendarDay(value) {
   if (typeof value !== "string") {
-    return NaN;
+    return Number.NaN;
   }
-  const parts = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(value);
+  const parts = /^(\d{4})-(\d{1,2})-(\d{1,2}| [1-9])$/.exec(value);
   if (!parts) {
-    return NaN;
+    return Number.NaN;
   }
   const [, year, month, day] = parts.map(Number);
   const date = new Date(0);
   date.setUTCFullYear(year, month - 1, day);
   return year > 0 && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
     ? date.getTime()
-    : NaN;
+    : Number.NaN;
 }
 
 function decimalDigits(value) {
   // Unicode decimal digits form ordered groups of ten, including adjacent alphabets.
-  return value.trim().replace(/[\p{Decimal_Number}--[0-9]]/gv, (digit) => {
+  return value.replace(/[\p{Decimal_Number}--[0-9]]/gv, (digit) => {
     const code = digit.codePointAt(0);
     let first = code;
     while (/\p{Decimal_Number}/u.test(String.fromCodePoint(first - 1))) {
@@ -175,7 +181,9 @@ function decimalDigits(value) {
 
 function finiteCost(value) {
   if (typeof value === "string") {
-    const decimal = decimalDigits(value);
+    const decimal = decimalDigits(
+      value.replace(/^[\p{White_Space}\x1c-\x1f]+|[\p{White_Space}\x1c-\x1f]+$/gu, ""),
+    );
     if (
       !/^[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:e[+-]?\d(?:_?\d)*)?$/i.test(
         decimal,
