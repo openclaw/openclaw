@@ -124,6 +124,44 @@ describe("ordinary session event execution", () => {
     expect(state.runEmbeddedAgentMock).toHaveBeenLastCalledWith(expect.objectContaining({ lane }));
   });
 
+  it("names the helpers when their result turn fails before it starts", async ({
+    onTestFinished,
+  }) => {
+    const registry = await vi.importActual<typeof import("../../infra/agent-run-registry.js")>(
+      "../../infra/agent-run-registry.js",
+    );
+    const mocked = await import("../../infra/agent-run-registry.js");
+    vi.mocked(mocked.registerAgentRunContext).mockImplementationOnce((runId, context) => {
+      registry.registerAgentRunContext(runId, context);
+      onTestFinished(() => registry.clearAgentRunContext(runId));
+    });
+    const errors: AgentEventPayload[] = [];
+    onTestFinished(
+      onAgentEvent((event) => {
+        if (event.stream === "lifecycle" && event.data.phase === "error") {
+          errors.push(event);
+        }
+      }),
+    );
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(new Error("No session slot was available"));
+    const sessionKey = "agent:main:main";
+    await executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({
+        followupRun: createFollowupRun({
+          sessionKey,
+          internalEventExecution: {
+            ...createEventExecution(),
+            subagentCompletions: [
+              { runId: "child-1", sessionKey: "agent:main:subagent:one", label: "Build" },
+            ],
+          },
+        }),
+      }),
+      sessionKey,
+    });
+    expect(errors.map((event) => event.data.subagentCompletionRunIds)).toEqual([["child-1"]]);
+  });
+
   it("tells a queued scheduled turn when its workspace was recreated", async () => {
     const workspace = await import("../../cron/run-workspace.js");
     using prepare = vi.spyOn(workspace, "prepareCronSessionWorktree").mockResolvedValueOnce({

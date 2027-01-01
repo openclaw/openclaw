@@ -193,6 +193,10 @@ async function executeAgentTurnInternalLoop(
         preserveSessionActivity: true,
       }),
       completionSource: params.completionSource,
+      subagentCompletionRunIds:
+        params.followupRun.run.internalEventExecution?.subagentCompletions?.map(
+          ({ runId: childRunId }) => childRunId,
+        ),
       ...(params.opts?.onRestartResumeSaved &&
       params.opts.sourceReplyDeliveryMode !== "message_tool_only"
         ? { onRestartResumeSaved: AsyncLocalStorage.bind(params.opts.onRestartResumeSaved) }
