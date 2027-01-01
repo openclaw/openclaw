@@ -993,7 +993,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                       ? t("updates.page.devPackageAutomaticHint")
                       : settings().checksDisabled
                         ? t("updates.page.checksDisabledAutomaticHint")
-                        : t("updates.page.automaticUpdatesDescription")
+                        : undefined
                 }
                 checked={!settings().extendedStable && settings().autoEnabled}
                 disabled={

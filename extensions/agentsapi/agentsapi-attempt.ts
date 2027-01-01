@@ -360,6 +360,7 @@ export async function runAgentsApiAttempt(
         params.model.contextWindow ??
         128_000,
       admittedMessage,
+      afterRestart,
     );
     assertCurrent();
     firstProgressDeadline = createAgentHarnessAttemptDeadlineController({
