@@ -114,7 +114,7 @@ it("an owner grant lets a group read, save, or both in the agent's private knowl
 
   expect((await f.grant(GROUP, "read-write")).outcome).toBe("applied");
   Object.assign(f.api.runtime.state, {
-    openKeyedStoreV2: () => ({ lookupMany: async () => [] }),
+    openKeyedStoreV2: () => ({ lookup: async () => undefined, lookupMany: async () => [] }),
   });
   await expect(
     f.service.memory_import_progress({ operation: "check", files: [] }, group),

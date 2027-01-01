@@ -269,25 +269,30 @@ export function importPassages({ excerpt, items }: MemoryImportLearning): Memory
   return passages;
 }
 
-function batchPassages(passages: readonly MemoryImportLearning[]): MemoryImportLearning[] {
-  const batches: MemoryImportLearning[] = [];
-  let batchBytes = 0;
-  for (const { excerpt, items } of passages) {
-    const batch = batches.at(-1);
-    const bytes = Buffer.byteLength(excerpt);
+export function groupPassages(
+  passages: readonly MemoryImportLearning[],
+): [MemoryImportLearning, ...MemoryImportLearning[]][] {
+  const groups: [MemoryImportLearning, ...MemoryImportLearning[]][] = [];
+  let itemCount = 0;
+  let excerptBytes = 0;
+  for (const passage of passages) {
+    const group = groups.at(-1);
+    const bytes = Buffer.byteLength(passage.excerpt);
     if (
-      batch &&
-      batch.items.length + items.length <= REMEMBER_ITEMS_MAX &&
-      batchBytes + 1 + bytes <= REMEMBER_EXCERPT_MAX_BYTES
+      group &&
+      itemCount + passage.items.length <= REMEMBER_ITEMS_MAX &&
+      excerptBytes + 1 + bytes <= REMEMBER_EXCERPT_MAX_BYTES
     ) {
-      batch.items.push(...items.map((item) => ({ ...item, excerpt })));
-      batchBytes += 1 + bytes;
+      group.push(passage);
+      itemCount += passage.items.length;
+      excerptBytes += 1 + bytes;
     } else {
-      batches.push({ excerpt, items: [...items] });
-      batchBytes = bytes;
+      groups.push([passage]);
+      itemCount = passage.items.length;
+      excerptBytes = bytes;
     }
   }
-  return batches;
+  return groups;
 }
 
 export function citedPublication(passages: readonly MemoryImportLearning[]) {
@@ -458,7 +463,15 @@ export const memoryNoteExtraction = {
       }
       passage.items.push(claim);
     }
-    const batches = batchPassages(passages);
+    const batches = groupPassages(passages).map(([first, ...rest]) => ({
+      excerpt: first.excerpt,
+      items: [
+        ...first.items,
+        ...rest.flatMap(({ excerpt, items: claims }) =>
+          claims.map((claim) => ({ ...claim, excerpt })),
+        ),
+      ],
+    }));
     if (!batches.length && !incomplete) {
       throw new Error("Couldn’t extract facts from this note.");
     }

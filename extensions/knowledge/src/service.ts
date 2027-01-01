@@ -27,6 +27,7 @@ import {
   assertMemoryImportPathsSelected,
   citedPublication,
   dailyNoteClaims,
+  groupPassages,
   hasMemorySourceSelection,
   importLanceDbMemories,
   importPassages,
@@ -653,6 +654,26 @@ export function createKnowledgeService(
               );
               const key = (path: string) =>
                 JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
+              const unfinishedKey = key(":unfinished-save");
+              const unfinished = await progress.lookup(unfinishedKey);
+              if (typeof unfinished === "string") {
+                const { receipt } = await runtime.client.call("mutation", access, {
+                  requestId: unfinished,
+                  includeFiles: false,
+                });
+                if (receipt && receipt.state !== "published") {
+                  const { state } = await runtime.client.call("resume", access, {
+                    requestId: unfinished,
+                  });
+                  if (state !== "published") {
+                    throw new Error(
+                      `Knowledge could not finish an interrupted import. Check request ${unfinished} before retrying. Nothing new was saved.`,
+                    );
+                  }
+                  runtime.client.invalidate();
+                }
+                await progress.delete(unfinishedKey);
+              }
               if (finishing) {
                 const { path, sha256 } = finishing.file;
                 const sourceKey = key(path);
@@ -684,26 +705,6 @@ export function createKnowledgeService(
                     };
                   }
                 }
-                const unfinishedKey = key(path + ":unfinished-save");
-                const unfinished = await progress.lookup(unfinishedKey);
-                if (typeof unfinished === "string") {
-                  const { receipt } = await runtime.client.call("mutation", access, {
-                    requestId: unfinished,
-                    includeFiles: false,
-                  });
-                  if (receipt && receipt.state !== "published") {
-                    const { state } = await runtime.client.call("resume", access, {
-                      requestId: unfinished,
-                    });
-                    if (state !== "published") {
-                      throw new Error(
-                        `Knowledge could not finish the interrupted save for ${path}. Check request ${unfinished} before retrying. Its checkpoint has not advanced.`,
-                      );
-                    }
-                    runtime.client.invalidate();
-                  }
-                  await progress.delete(unfinishedKey);
-                }
                 const pendingKey = key(path + ":pending-dates");
                 const prior = await progress.lookup(pendingKey);
                 const sourceHash = source?.sha256;
@@ -718,7 +719,7 @@ export function createKnowledgeService(
                 if (passages) {
                   const checked = passages.map((passage) => dailyNoteClaims(path, passage));
                   const cited = checked.filter((passage) => passage.items.length);
-                  let results: RememberResult[] = [];
+                  const results: RememberResult[] = [];
                   if (cited.length) {
                     const publish = async (
                       group: MemoryImportLearning[],
@@ -766,7 +767,9 @@ export function createKnowledgeService(
                       await progress.delete(unfinishedKey);
                       return saved.items;
                     };
-                    results = await publish(cited);
+                    for (const group of groupPassages(cited)) {
+                      results.push(...(await publish(group)));
+                    }
                     const inserted = results.filter(
                       (item) => item.status === "inserted" && !settled.has(item.id),
                     ).length;

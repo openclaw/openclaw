@@ -533,6 +533,8 @@ it.each([
   { reply: "adds a fact", retry: [0, 1, 2], saved: 3 },
   { reply: "drops one fact and adds another", retry: [1, 2], saved: 3 },
   { reply: "finds no durable facts", retry: [], saved: 2 },
+  { reply: "has no usable facts", saved: 2 },
+  { reply: "is for another source", saved: 2, sources: ["daily-notes"] },
 ])("an interrupted grouped import settles once when the next reply $reply", async (scenario) => {
   const f = await fixture();
   const facts = ["The lab closes on Mondays.", "Badges expire in June.", "Rowan runs intake."];
@@ -548,6 +550,8 @@ it.each([
   Object.assign(f.api.runtime.state, {
     openKeyedStoreV2: () => ({
       lookup: async (key: string) => checkpoints.get(key),
+      lookupMany: async (keys: string[]) =>
+        keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
       register: async (key: string, value: unknown) => void checkpoints.set(key, value),
       delete: async (key: string) => checkpoints.delete(key),
     }),
@@ -570,20 +574,31 @@ it.each([
   let requestId = "";
   const interrupted = vi.spyOn(StorageClient.prototype, "call").mockImplementation(function (
     this: StorageClient,
-    op: string,
-    access: VaultAccess,
-    input: any,
+    op,
+    access,
+    ...input
   ) {
-    if (op !== "remember") {
-      return Reflect.apply(original, this, [op, access, input]);
+    const [request] = input;
+    if (op !== "remember" || !request || !("passageLines" in request)) {
+      return original.call(this, op, access, ...input);
     }
-    requestId = input.value.requestId;
-    return operations.remember(f.stopAt("after-accept"), access, input);
-  } as never);
+    requestId = request.value.requestId!;
+    return operations.remember(f.stopAt("after-accept"), access, request);
+  });
   await expect(save(facts.slice(0, 2))).rejects.toThrow("interrupted");
   interrupted.mockRestore();
 
-  await save(scenario.retry.map((n) => facts[n]!));
+  if (scenario.sources) {
+    f.owner.tool.toolBindings.knowledge_scribe = { kind: "memory", sources: scenario.sources };
+  }
+  const checked = await createKnowledgeService(f.api).memory_import_progress(
+    { operation: "check" },
+    f.owner,
+  );
+  expect(checked.completed).toEqual([]);
+  if (scenario.retry) {
+    await save(scenario.retry.map((n) => facts[n]!));
+  }
 
   const { receipt } = await f.service.mutation({ requestId, includeFiles: false }, f.owner);
   expect(receipt?.state).toBe("published");
@@ -595,6 +610,49 @@ it.each([
   for (const { id, title } of records) {
     const { evidence } = await f.record(id);
     expect(evidence).toMatchObject([{ verified: true, excerpt: title }]);
+  }
+});
+
+it("a direct import request larger than one save keeps every passage and citation", async () => {
+  const f = await fixture();
+  const passages = ["Alder", "Birch"].map((name) => `${name} ships weekly. `.repeat(500).trim());
+  const note = passages.join("\n");
+  const file = { path: "MEMORY.md", sha256: digest(note) };
+  await writeFile(path.join(f.root, file.path), note);
+  f.owner.tool.workspaceDir = f.root;
+  f.owner.tool.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } };
+  const checkpoints = new Map<string, unknown>();
+  Object.assign(f.api.runtime.state, {
+    openKeyedStoreV2: () => ({
+      lookup: async (key: string) => checkpoints.get(key),
+      register: async (key: string, value: unknown) => void checkpoints.set(key, value),
+      delete: async (key: string) => checkpoints.delete(key),
+    }),
+  });
+
+  const saved = await f.service.memory_import_progress(
+    {
+      operation: "save",
+      file,
+      result: {
+        excerpt: passages[0]!,
+        items: passages.map((excerpt) => ({
+          kind: "fact",
+          text: excerpt.slice(0, 19),
+          excerpt,
+        })),
+      },
+    },
+    f.owner,
+  );
+
+  expect(saved).toMatchObject({ saved: 2, alreadyKnown: 0 });
+  const { records } = await f.service.records_detail({ kind: "claim" }, f.owner);
+  expect(records).toHaveLength(2);
+  for (const { id, title } of records) {
+    const { evidence } = await f.record(id);
+    expect(evidence).toMatchObject([{ verified: true }]);
+    expect(evidence![0]!.excerpt!.startsWith(title)).toBe(true);
   }
 });
 
