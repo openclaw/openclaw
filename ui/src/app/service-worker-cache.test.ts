@@ -294,6 +294,50 @@ describe("Control UI service worker HTTP recovery", () => {
     },
   );
 
+  it.each([
+    ["If-Modified-Since", "default"],
+    ["If-None-Match", "default"],
+    ["If-Unmodified-Since", "default"],
+    ["If-Match", "default"],
+    ["If-Range", "default"],
+    ["If-None-Match", "no-cache"],
+    ["If-Range", "no-cache"],
+  ] as const)(
+    "keeps %s requests in %s mode separate from the browser's reusable copy",
+    async (header, cache) => {
+      const scope = "https://control.example/";
+      const worker = createFetchServiceWorker(scope, {
+        clientUrl: scope + "debug?openclaw_mount_recovery=1",
+      });
+      const url = scope + "assets/app-AbCd1234.js";
+      const value = header.endsWith("Since") ? "Mon, 02 Nov 2026 12:00:00 GMT" : '"rev"';
+      const conditional = { url, cache, headers: new Headers({ [header]: value }) };
+      const available = () =>
+        new Response("available", { headers: { "Cache-Control": "private" } });
+      worker.fetch
+        .mockResolvedValueOnce(new Response("missing", { status: 404 }))
+        .mockImplementationOnce(async (_, options) => (options ? Response.error() : available()))
+        .mockResolvedValueOnce(new Response("missing", { status: 404 }))
+        .mockResolvedValueOnce(available())
+        .mockImplementationOnce(async (_, options) =>
+          options?.cache === "reload" ? available() : new Response("missing", { status: 404 }),
+        );
+
+      expect((await worker.dispatch(conditional))?.status).toBe(404);
+      expect(await (await worker.dispatch({ url }))?.text()).toBe("available");
+      expect((await worker.dispatch({ url }))?.status).toBe(404);
+      expect((await worker.dispatch(conditional))?.status).toBe(200);
+      expect(worker.getClient).not.toHaveBeenCalled();
+      expect(await (await worker.dispatch({ url }))?.text()).toBe("available");
+      expect(worker.getClient).toHaveBeenCalledOnce();
+
+      worker.cache.set(url, new Response("saved"));
+      worker.fetch.mockResolvedValueOnce(new Response(null, { status: 304 }));
+      expect((await worker.dispatch(conditional))?.status).toBe(304);
+      expect(await (await worker.dispatch({ url }))?.text()).toBe("saved");
+    },
+  );
+
   it("keeps the current theme miss until a response can replace its HTTP entry", async () => {
     const scope = "https://control.example/openclaw/";
     const path = "themes/custom.css?v=public-fixture";
@@ -308,7 +352,7 @@ describe("Control UI service worker HTTP recovery", () => {
       .mockResolvedValueOnce(
         new Response("missing", {
           status: 404,
-          headers: { "Cache-Control": "max-age=600", Vary: "Accept-Encoding" },
+          headers: { "Cache-Control": "max-age=600", Vary: "Accept-Encoding, accept-encoding" },
         }),
       )
       .mockResolvedValueOnce(

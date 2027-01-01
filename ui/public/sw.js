@@ -208,13 +208,17 @@ function updateMissingBundle(path, response) {
   }
   // A URL alone can't identify a missing variant. After a repair, let the browser
   // match Vary itself so a reload doesn't bypass a usable private copy.
-  const vary = response.headers.get("Vary") || "";
-  if (!permitsHttpStorage(response) || /(?:^|,)\s*\*\s*(?:,|$)/u.test(vary)) {
+  const vary = (response.headers.get("Vary") || "")
+    .toLowerCase()
+    .split(",")
+    .map((field) => field.trim())
+    .filter(Boolean);
+  if (!permitsHttpStorage(response) || vary.includes("*")) {
     return;
   }
   if (response.status === 200) {
     missingBundles.delete(path);
-  } else if (response.status === 404 && (!vary || /^accept-encoding$/i.test(vary))) {
+  } else if (response.status === 404 && vary.every((field) => field === "accept-encoding")) {
     const matches = (asset) => asset.path === path;
     if (OFFLINE_BOOT?.assets.some(matches) || OFFLINE_BOOT?.deferredAssets.some(matches)) {
       missingBundles.add(path);
@@ -530,6 +534,14 @@ async function matchControlUiAsset(request, currentVersion) {
   return undefined;
 }
 
+const CONDITIONAL_HEADERS = [
+  "If-Modified-Since",
+  "If-None-Match",
+  "If-Unmodified-Since",
+  "If-Match",
+  "If-Range",
+];
+
 function isVersionedPublicAsset(url, pathname) {
   return (
     OFFLINE_BOOT?.publicAssets.includes(pathname.slice(1)) &&
@@ -661,7 +673,9 @@ self.addEventListener("fetch", (event) => {
     (hashedAsset || publicAsset) &&
     !event.request.headers.has("Authorization") &&
     !event.request.headers.has("X-OpenClaw-Gateway-Authorization") &&
-    event.request.cache !== "no-store";
+    event.request.cache !== "no-store" &&
+    // Chromium exposes conditional GETs as no-cache even when their responses don't replace the HTTP copy.
+    !CONDITIONAL_HEADERS.some((header) => event.request.headers.has(header));
 
   respondToControlUiRequest(event, async () => {
     const cacheable = permitsCache && (hashedAsset || isVersionedPublicAsset(url, pathname));
