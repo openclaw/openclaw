@@ -4,6 +4,8 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayRegistryEntry
+import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.node.ConnectionManager
@@ -262,7 +264,20 @@ class AppearancePreferenceRuntimeTest {
         connect(profileId = null)
         assertEquals("Reconnecting picks up an accent changed while away", 0xFF5A9BEFL, prefs.gatewayAccentArgb.value)
         runtime.prepareForGatewaySetup()
+        assertEquals("Opening setup keeps the selected Gateway's accent", 0xFF5A9BEFL, prefs.gatewayAccentArgb.value)
+        val other = GatewayRegistryEntry("manual|127.0.0.1|1", GatewayRegistryEntryKind.MANUAL, "Other", host = "127.0.0.1", port = 1, tls = false)
+        prefs.gatewayRegistry.upsert(other)
+        runtime.switchToGateway(other.stableId)
+        assertEquals(other.stableId, prefs.gatewayRegistry.activeStableId.value)
         assertEquals("Another Gateway must not inherit the accent", null, prefs.gatewayAccentArgb.value)
+        recreateOffline()
+        assertEquals("The pending Gateway still has no accent after restart", null, prefs.gatewayAccentArgb.value)
+        prefs.gatewayRegistry.setActive(endpoint.stableId)
+        assertEquals("Failed setup keeps the original Gateway's accent", 0xFF5A9BEFL, prefs.gatewayAccentArgb.value)
+        assertTrue(prefs.gatewayRegistry.remove(endpoint.stableId))
+        assertEquals(null, prefs.gatewayAccentArgb.value)
+        recreateOffline()
+        assertEquals("Forgetting a Gateway removes its saved accent", null, prefs.gatewayAccentArgb.value)
       }
     }
 

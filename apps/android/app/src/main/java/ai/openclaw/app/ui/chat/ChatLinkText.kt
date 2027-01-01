@@ -38,10 +38,11 @@ internal fun ChatLinkText(
   val layout = remember { arrayOfNulls<TextLayoutResult>(1) }
   val holdLink =
     if (text.hasLinkAnnotations(0, text.length)) {
-      Modifier.pointerInput(text) {
+      // Streaming grows the paragraph under a held link, so the gesture reads the drawn text instead of restarting.
+      Modifier.pointerInput(Unit) {
         awaitEachGesture {
           val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-          val url = layout[0]?.linkAt(text, down.position) ?: return@awaitEachGesture
+          val url = layout[0]?.linkAt(down.position) ?: return@awaitEachGesture
           try {
             withTimeout(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation(PointerEventPass.Initial) }
           } catch (_: PointerEventTimeoutCancellationException) {
@@ -71,11 +72,8 @@ internal fun ChatLinkText(
   )
 }
 
-private fun TextLayoutResult.linkAt(
-  text: AnnotatedString,
-  position: Offset,
-): String? =
-  text
-    .getLinkAnnotations(0, text.length)
+private fun TextLayoutResult.linkAt(position: Offset): String? =
+  layoutInput.text
+    .getLinkAnnotations(0, layoutInput.text.length)
     .firstOrNull { link -> (link.start until link.end).any { getBoundingBox(it).contains(position) } }
     ?.let { (it.item as? LinkAnnotation.Url)?.url }

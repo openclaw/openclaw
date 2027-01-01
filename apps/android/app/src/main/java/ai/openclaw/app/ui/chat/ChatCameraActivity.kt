@@ -5,7 +5,6 @@ import ai.openclaw.app.chat.OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.node.CameraCaptureManager
 import ai.openclaw.app.ui.OpenClawAppTheme
-import ai.openclaw.app.ui.design.ClawPill
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawTheme
 import android.Manifest
@@ -350,7 +349,11 @@ class ChatCameraActivity : ComponentActivity() {
           },
           modifier = Modifier.fillMaxSize(),
         )
-        if (!ready && error == null) Text(nativeString("Starting camera…"), color = ClawTheme.colors.text, style = ClawTheme.type.body)
+        if (!ready && error == null) {
+          Box(Modifier.fillMaxSize().background(ClawTheme.colors.canvas), contentAlignment = Alignment.Center) {
+            Text(nativeString("Starting camera…"), color = ClawTheme.colors.text, style = ClawTheme.type.body)
+          }
+        }
       }
       Column(
         Modifier.fillMaxWidth().padding(16.dp),

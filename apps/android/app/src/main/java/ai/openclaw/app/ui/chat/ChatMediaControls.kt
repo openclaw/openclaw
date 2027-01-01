@@ -212,8 +212,6 @@ private fun ChatMediaTime(
   state: ChatMediaControlsState,
   color: Color,
 ) {
-  // The Gateway does not always know the length, and 0:00 would look like an empty clip.
-  if (state.durationMs <= 0L && state.positionMs <= 0L) return
   val shownMs = if (state.durationMs > 0L) (state.durationMs - state.positionMs).coerceAtLeast(0L) + 999L else state.positionMs
   val base = if (state.kind == GatewayMediaKind.Audio) ClawTheme.type.captionSmall else ClawTheme.type.caption.copy(fontSize = ClawTheme.type.label.fontSize, lineHeight = ClawTheme.type.label.lineHeight)
   Text(

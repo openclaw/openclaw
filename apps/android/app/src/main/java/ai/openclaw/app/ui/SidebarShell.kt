@@ -1,7 +1,6 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.ui.design.ClawTheme
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,9 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.recalculateWindowInsets
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DrawerState
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.runtime.Composable
@@ -24,10 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -58,7 +51,7 @@ internal fun sidebarPaneBounds(
     if (host.height < 320.dp.roundToPx()) return null
     // Width alone may split only the whole safe host, never a reduced fold fallback.
     if (host.width >= 840.dp.roundToPx() && foldSafeRegion(host, features, direction) == host) {
-      val sidebarWidth = 320.dp.roundToPx()
+      val sidebarWidth = 360.dp.roundToPx()
       return if (direction == LayoutDirection.Ltr) {
         SidebarPaneBounds(host.copy(right = host.left + sidebarWidth), host.copy(left = host.left + sidebarWidth))
       } else {
@@ -75,29 +68,15 @@ internal fun sidebarPaneBounds(
     } ?: return null
   val left = host.copy(right = separator.bounds.left)
   val right = host.copy(left = separator.bounds.right)
-  val (navigation, destination) = if (direction == LayoutDirection.Ltr) left to right else right to left
+  val panes = if (direction == LayoutDirection.Ltr) SidebarPaneBounds(left, right) else SidebarPaneBounds(right, left)
   with(density) {
     // Reserve a usable navigation header and a phone-width destination, not a fixed drawer width.
-    if (navigation.width < 280.dp.roundToPx() || destination.width < 320.dp.roundToPx()) {
+    if (panes.start.width < 280.dp.roundToPx() || panes.end.width < 320.dp.roundToPx()) {
       return null
     }
   }
   if (foldSafeRegion(left, features, direction) != left || foldSafeRegion(right, features, direction) != right) return null
-  val gutter = with(density) { ((12.dp.roundToPx() - separator.bounds.width()).coerceAtLeast(0) + 1) / 2 }
-  return if (direction == LayoutDirection.Ltr) {
-    SidebarPaneBounds(left.copy(right = left.right - gutter), right.copy(left = right.left + gutter))
-  } else {
-    SidebarPaneBounds(right.copy(left = right.left + gutter), left.copy(right = left.right - gutter))
-  }
-}
-
-private fun Modifier.paintHinge(
-  panes: SidebarPaneBounds?,
-  color: Color,
-): Modifier {
-  val left = minOf(panes?.start?.right ?: return this, panes.end.right)
-  val right = maxOf(panes.start.left, panes.end.left)
-  return drawBehind { drawRect(color, topLeft = Offset(left.toFloat(), 0f), size = Size((right - left).toFloat(), size.height)) }
+  return panes
 }
 
 @Composable
@@ -114,7 +93,6 @@ internal fun SidebarNavigationShell(
 
   BoxWithConstraints(Modifier.fillMaxSize()) {
     val density = LocalDensity.current
-    val drawerMaxWidth = minOf(360.dp, maxWidth - 56.dp)
     val bandInsets =
       with(density) {
         PaddingValues(
@@ -125,17 +103,15 @@ internal fun SidebarNavigationShell(
     ModalNavigationDrawer(
       drawerState = drawerState,
       gesturesEnabled = sidebarPanes == null && gesturesEnabled,
-      scrimColor = MaterialTheme.colorScheme.scrim,
       drawerContent = {
         // Discard predictive-Back mechanics, never the destination's layout ancestry.
         key(drawerState) {
           ModalDrawerSheet(
             drawerState = drawerState,
-            drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
-            drawerContainerColor = ClawTheme.colors.surfaceRaised,
+            drawerContainerColor = ClawTheme.colors.canvas,
             modifier =
               Modifier
-                .widthIn(max = drawerMaxWidth)
+                .widthIn(max = 360.dp)
                 .fillMaxWidth()
                 // Material's spring can pass its open anchor. Keep content at that anchor;
                 // its surface stretch alone does not pin the inverse-scaled child content.
@@ -165,19 +141,13 @@ internal fun SidebarNavigationShell(
         }
       },
     ) {
-      Box(modifier = Modifier.fillMaxSize().paintHinge(sidebarPanes, ClawTheme.colors.surfacePressed)) {
+      Box(modifier = Modifier.fillMaxSize()) {
         Layout(
           content = {
             // Keep the focused destination attached to the same parents across mode changes.
             Box(Modifier.recalculateWindowInsets().clipToBounds()) { content() }
             if (sidebarPanes != null) {
-              Box(
-                Modifier
-                  .recalculateWindowInsets()
-                  .clipToBounds()
-                  .background(ClawTheme.colors.surface)
-                  .testTag("sidebar-permanent"),
-              ) { sidebar() }
+              Box(Modifier.recalculateWindowInsets().clipToBounds().testTag("sidebar-permanent")) { sidebar() }
             }
           },
           modifier = Modifier.fillMaxSize(),

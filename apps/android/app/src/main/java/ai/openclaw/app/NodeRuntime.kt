@@ -1447,6 +1447,7 @@ class NodeRuntime internal constructor(
   private val operatorSession: GatewaySession =
     GatewaySession(
       scope = scope,
+      isForeground = { _isForeground.value },
       identityStore = identityStore,
       deviceAuthStore = deviceAuthStore,
       onConnected = { hello ->
@@ -1943,6 +1944,7 @@ class NodeRuntime internal constructor(
   private val nodeSession =
     GatewaySession(
       scope = scope,
+      isForeground = { _isForeground.value },
       identityStore = identityStore,
       deviceAuthStore = deviceAuthStore,
       onConnected = {
@@ -5933,7 +5935,6 @@ class NodeRuntime internal constructor(
       pendingVoiceWakeChat.value = null
       if (retireRunState) {
         selectedChatAgentId = null
-        prefs.setGatewayAccentArgb(null)
       }
       clearOperatorGatewayState(retirePendingCronRuns = true)
     }
@@ -7027,7 +7028,7 @@ class NodeRuntime internal constructor(
       val config = root?.get("config").asObjectOrNull()
       publishAppearancePreferences(gatewayScope, lease, refreshGeneration) {
         // A profile lookup failure does not invalidate the configured Gateway fallback.
-        prefs.setGatewayAccentArgb(resolveGatewayAccentArgb(config))
+        prefs.setGatewayAccentArgb(gatewayScope.stableId, resolveGatewayAccentArgb(config))
         _gatewayMediaBasePath.value =
           connectedEndpoint?.let { endpoint ->
             resolveGatewayMediaBasePath(config, gatewayControlPageBaseUrl(endpoint))

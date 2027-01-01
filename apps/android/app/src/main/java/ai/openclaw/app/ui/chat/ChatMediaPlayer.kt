@@ -459,7 +459,7 @@ internal fun ChatMediaPlayerCard(
       positionMs = positionMs,
       durationMs = durationMs,
       seekEnabled = durationMs > 0L && !playbackBlocked,
-      onToggle = { toggle() },
+      onToggle = ::toggle,
       onSeek = { target ->
         positionMs = target.coerceIn(0L, durationMs)
         player?.seekTo(positionMs)

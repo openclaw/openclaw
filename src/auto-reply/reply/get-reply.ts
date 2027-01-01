@@ -433,11 +433,13 @@ async function resolveReplyFromConfig(
     if (linkUnderstandingRequested && !utilityModelSelectionLocked) {
       await traceGetReplyPhase("reply.apply_link_understanding", () =>
         applyLinkUnderstandingIfNeeded({
-          onPreparedLinks: optsWithSkillFilter?.turnAdoptionLifecycle?.readQueuedEdit
-            ? (select) => {
-                selectPreparedLinks = select;
-              }
-            : undefined,
+          onPreparedLinks:
+            optsWithSkillFilter?.turnAdoptionLifecycle?.readQueuedEdit ||
+            optsWithSkillFilter?.turnAdoptionLifecycle?.queuedMessage
+              ? (select) => {
+                  selectPreparedLinks = select;
+                }
+              : undefined,
           ctx: finalized,
           cfg,
           signal: optsWithSkillFilter?.abortSignal,

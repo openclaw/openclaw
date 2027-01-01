@@ -7,7 +7,6 @@ import { createAbortError } from "../../infra/abort-signal.js";
 import { resolveRootPath } from "../../infra/boundary-path.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { toErrorObject } from "../../infra/errors.js";
-import { normalizeEnvVarKey } from "../../infra/host-env-security.js";
 import { isPlainCommandExitFailure, spawnCommand } from "../../process/exec.js";
 import { runWithSpawnBroker } from "../../process/spawn-broker/context.js";
 import type {
@@ -17,6 +16,7 @@ import type {
 import { SANDBOX_COMMAND_MAX_BUFFER_BYTES } from "./constants.js";
 import {
   buildRemoteCommand,
+  remoteExecEnvironment,
   shellEscape,
   ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT,
 } from "./remote-shell-command.js";
@@ -122,25 +122,13 @@ export function createRemoteShellSandboxSession(
         params.tty && params.env.TERM === undefined
           ? { TERM: "xterm-256color", ...params.env }
           : params.env;
-      for (const [key, value] of Object.entries(env)) {
-        if (normalizeEnvVarKey(key, { portable: true }) !== key) {
-          throw new Error(
-            `Invalid sandbox environment variable name ${JSON.stringify(key)}; use a POSIX variable name.`,
-          );
-        }
-        if (value.includes("\0")) {
-          throw new Error(
-            `Invalid sandbox environment variable ${JSON.stringify(key)}; values must not contain NUL bytes.`,
-          );
-        }
-      }
       const remoteDir = `/tmp/openclaw-sandbox-exec-${randomUUID()}`;
       const remoteScript = `${remoteDir}/exec.sh`;
       const script = [
         "#!/bin/sh",
         "set -e",
         `rm -rf -- ${shellEscape(remoteDir)}`,
-        ...Object.entries(env).map(([key, value]) => `export ${key}=${shellEscape(value)}`),
+        ...remoteExecEnvironment(env),
         `exec ${params.remoteCommand}`,
         "",
       ].join("\n");
