@@ -72,6 +72,9 @@ export function isAgentsApiRetryableError(error: unknown): boolean {
   return (
     isAgentsApiTransportDisconnect(error) ||
     (error instanceof OpenAI.APIError &&
-      (error.status === undefined || error.status === 429 || error.status >= 500))
+      (error.status === undefined ||
+        error.status === 408 ||
+        error.status === 429 ||
+        error.status >= 500))
   );
 }

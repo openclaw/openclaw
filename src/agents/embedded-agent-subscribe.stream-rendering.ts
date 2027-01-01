@@ -9,6 +9,7 @@ import { parseReasoningTagAt } from "../../packages/markdown-core/src/reasoning-
 import {
   addReplyPayloadMediaFailures,
   appendReplyMediaFailures,
+  setReplyPayloadMetadata,
 } from "../auto-reply/reply-payload.js";
 import type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-directives.js";
 import { createStreamingDirectiveSnapshotAccumulator } from "../auto-reply/reply/streaming-directives.js";
@@ -515,6 +516,11 @@ export function createStreamRendering({
       replyToCurrent,
     };
     addReplyPayloadMediaFailures(payload, mediaFailures);
+    if (state.currentSourceSentMedia.length) {
+      setReplyPayloadMetadata(payload, {
+        currentInputMediaSends: state.currentSourceSentMedia.slice(),
+      });
+    }
     const emittedBlockSourceRange =
       chunk === blockReplyText &&
       cleanedText === chunk &&
