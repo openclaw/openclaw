@@ -743,12 +743,8 @@ export async function executeCliProcess(params: {
     result.reason === "manual-cancel" &&
     !terminalInterruption
   ) {
-    const restart =
-      isRestart() &&
-      isClaudeStreamJsonDialect({
-        backend: params.backend,
-        providerId: context.backendResolved.id,
-      });
+    const dialect = { backend: params.backend, providerId: context.backendResolved.id };
+    const restart = isRestart() && isClaudeStreamJsonDialect(dialect);
     if (!acceptInterruption(restart ? "aborted" : undefined)) {
       throw createCliAbortError(runParams.abortSignal);
     }

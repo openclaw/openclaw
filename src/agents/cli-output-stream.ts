@@ -140,9 +140,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       sawToolUseSinceText = false;
       appendAssistantText(text);
     } else {
-      if (unrecordedFrom !== undefined) {
-        unrecordedFrom = Math.min(unrecordedFrom, assistantText.length);
-      }
+      unrecordedFrom &&= Math.min(unrecordedFrom, assistantText.length);
       nativeReplies.flushCommentary(assistantText.length);
       if (text) {
         params.onCommentaryText?.(text);
@@ -201,6 +199,18 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     finishTaggedReasoningMessage();
     taggedReasoningRouter = createLeadingTaggedReasoningRouter();
     currentTaggedReasoningText = "";
+    const start = pendingMessageSeparator ? undefined : unrecordedFrom;
+    const offset = Math.max(start ?? assistantText.length, currentMessageStart);
+    if (trackMissingText && !sawToolUseSinceText && offset < assistantText.length) {
+      const text = assistantText.slice(offset);
+      (preToolText ??= []).push({
+        text,
+        offset,
+        line: rawLines,
+        timestamp: Date.now(),
+        tainted: params.turnTaint?.observed,
+      });
+    }
     pendingMessageSeparator = true;
     finalItemText = undefined;
     previousMessageHadToolUse = currentMessageHadToolUse;
@@ -445,9 +455,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       preserveTerminalFailure: params.captureWebSearch,
     });
     if (result) {
-      if (unrecordedFrom !== undefined) {
-        unrecordedFrom = visibleText().length;
-      }
+      unrecordedFrom = unrecordedFrom === undefined ? undefined : visibleText().length;
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
       if (result.errorText && !stoppedTurn) {
         output = result;
@@ -852,15 +860,15 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         claudeStreamJson,
         finalStreamedMessageText,
       });
-      if (restart && resolved && !output && unrecordedFrom !== undefined && preToolText) {
-        const end = unrecordedFrom;
-        resolved.preToolText = preToolText.filter((part) => part.offset + part.text.length < end);
-      }
-      if (restart && resolved && !output && !resolved.pendingNativeText) {
-        resolved.coveredNativeReplies = nativeReplies.coveredByResult(
-          finalStreamedMessageText(),
-          resumeCheckpointId,
-        );
+      if (restart && resolved && !output) {
+        const end = unrecordedFrom ?? 0;
+        resolved.preToolText = preToolText?.filter((p) => p.offset + p.text.length < end);
+        if (!resolved.pendingNativeText) {
+          resolved.coveredNativeReplies ??= nativeReplies.coveredByResult(
+            finalStreamedMessageText(),
+            resumeCheckpointId,
+          );
+        }
       }
       return resolved;
     },

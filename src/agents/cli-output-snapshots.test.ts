@@ -104,14 +104,10 @@ describe("Claude CLI assistant snapshots", () => {
     const parser = createClaudeParser();
     const first = claudePartialSnapshot("first", [{ type: "text", text: "Checking" }]);
     const note = { ...first, session_id: "native", uuid: "note" };
-    parser.push(
-      joinJsonlFrames(claudeMessageStart("first"), claudeTextDelta("Checking the file."), note, ""),
-    );
+    parser.push(joinJsonlFrames(claudeTextDelta("Checking the file."), note, ""));
     expect(parser.getOutput()?.pendingNativeText).toBe(" the file.");
-    parser.push(
-      joinJsonlFrames(claudeMessageStart("second"), claudeTextDelta("<think>private</think>Two.")),
-    );
-    parser.finish();
+    const later = claudeTextDelta("<think>private</think>Two.");
+    parser.push(joinJsonlFrames(claudeMessageStart("second"), later, ""));
     expect(parser.getOutput()?.pendingNativeText).toBe(" the file.\n\nTwo.");
   });
 

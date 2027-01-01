@@ -159,38 +159,32 @@ const harness = createTurnHistoryHarness<
 
 registerTurnHistoryContract(harness, { toolRows: false });
 
-it.each(["result", "sent", "failed"])(
-  "keeps unsaved text on restart at settlement: %s",
-  async (mode) => {
-    const restart = new AbortController();
-    const run = harness.run(
-      async ({ stream, complete, say, send }) => {
-        if (mode === "result") {
-          stream("First.");
-          complete();
-          stream("Done.");
-        } else {
-          await say("Progress.");
-          send("Progress.", mode === "sent");
-          stream("Tail");
-        }
-      },
-      { abortSignal: restart.signal, restartAfterResult: restart },
-    );
-    await expect(run).rejects.toMatchObject({ name: "AbortError" });
-    const expected = [
-      "user:PROMPT",
-      ...(mode === "failed" ? ["assistant:Progress."] : []),
-      mode === "result" ? "assistant:First.\nDone." : "assistant:Tail",
-    ];
-    expect(await harness.rows()).toEqual(expected);
-    expect((await harness.messages()).at(-1)).toMatchObject({ stopReason: "aborted" });
+it.each(["result", "sent", "failed"])("restart at settlement: %s", async (mode) => {
+  const restartAfterResult = new AbortController();
+  const opts = { restartAfterResult, abortSignal: restartAfterResult.signal };
+  const run = harness.run(async ({ stream, complete, say, send }) => {
     if (mode === "result") {
-      await harness.run(async ({ stream }) => stream("Resumed."), { runId: "recovered-run" });
-      expect(await harness.rows()).toEqual([...expected, "assistant:Resumed."]);
+      stream("First.");
+      complete();
+    } else {
+      await say("Progress.");
+      send("Progress.", mode === "sent");
     }
-  },
-);
+    stream(mode === "result" ? "Done." : "Tail");
+  }, opts);
+  await expect(run).rejects.toMatchObject({ name: "AbortError" });
+  const expected = ["user:PROMPT"];
+  if (mode === "failed") {
+    expected.push("assistant:Progress.");
+  }
+  expected.push(mode === "result" ? "assistant:First.\nDone." : "assistant:Tail");
+  expect(await harness.rows()).toEqual(expected);
+  expect((await harness.messages()).at(-1)).toMatchObject({ stopReason: "aborted" });
+  if (mode === "result") {
+    await harness.run(async ({ stream }) => stream("Resumed."), { runId: "recovered-run" });
+    expect(await harness.rows()).toEqual([...expected, "assistant:Resumed."]);
+  }
+});
 
 it("saves each text once when the turn ends by yielding", async () => {
   await harness.run(async ({ say, tool, yieldTurn }) => {

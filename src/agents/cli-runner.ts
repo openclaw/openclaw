@@ -542,34 +542,40 @@ async function runPreparedCliAgentOwned(
         isClaudeCliBackend(params.provider) &&
         readAgentRunAbortCause(params.abortSignal?.reason ?? error) === "restart"
       ) {
-        const reply = prepareCliRunTerminalReply(context, output);
+        const {
+          nativeFinalText,
+          sourceReplyMirror: { delivered },
+        } = prepareCliRunTerminalReply(context, output);
         const rows = resolveCliAssistantRows({
           output: output.coveredNativeReplies
             ? { ...output, terminalInterruption: undefined }
             : output,
-          finalMessageText: reply.nativeFinalText,
+          finalMessageText: nativeFinalText,
           cliSessionId: output.sessionId ?? cliSessionIdToUse,
           nativeReplies: nativeReplies.replies.values(),
           savedReplies: nativeReplies.turn.savedByReplyKey,
-          sourceReplyWasDelivered: reply.sourceReplyMirror.delivered,
+          sourceReplyWasDelivered: delivered,
         });
-        if (output.terminalInterruption && output.preToolText && !output.textParts) {
+        const { textParts, pendingNativeText: tail, resumeCheckpointId: id } = output;
+        const native = id && nativeReplies.replies.get(id);
+        const saved = native && nativeReplies.turn.savedByReplyKey.get(cliNativeReplyKey(native));
+        if (textParts && saved && !delivered && output.text.startsWith(saved.text)) {
+          const offset = saved.text.length;
+          const text = output.text.slice(offset, tail ? -tail.trim().length : undefined).trim();
+          if (tail && text) {
+            rows.nativeReplies.push({ text, offset, line: 0, timestamp: native.timestamp });
+          } else if (!tail) {
+            rows.text = text;
+            rows.nativeIdentity = undefined;
+          }
+        } else if (output.terminalInterruption && !textParts && output.preToolText) {
           for (const part of output.preToolText) {
-            rows.nativeReplies.push({ ...part, text: part.text.trim() });
+            const text = output.text.slice(part.offset, part.offset + part.text.length).trim();
+            if (text) {
+              rows.nativeReplies.push({ ...part, text });
+            }
           }
           rows.nativeReplies.sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
-        }
-        const saved =
-          rows.nativeIdentity &&
-          nativeReplies.turn.savedByReplyKey.get(cliNativeReplyKey(rows.nativeIdentity));
-        if (
-          saved &&
-          output.textParts &&
-          output.text.startsWith(saved.text) &&
-          !reply.sourceReplyMirror.delivered
-        ) {
-          rows.text = output.text.slice(saved.text.length);
-          rows.nativeIdentity = undefined;
         }
         await persistCliAssistantTranscript({
           runParams: params,

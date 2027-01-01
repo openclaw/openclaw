@@ -45,14 +45,11 @@ export function resolveCliStreamOutput(
       errorText: parseErrorText,
     };
   }
-  const tail =
-    !output || (state.restart && state.assistantText)
-      ? resolveIncompleteCliStreamOutput(state)
-      : null;
-  const current =
-    output && tail?.text
-      ? { ...output, ...appendCliResultText(output, tail.text) }
-      : (output ?? tail);
+  let current = output ?? resolveIncompleteCliStreamOutput(state);
+  if (output && state.restart && state.assistantText) {
+    const tail = resolveIncompleteCliStreamOutput(state)?.text;
+    current = tail ? { ...output, ...appendCliResultText(output, tail) } : output;
+  }
   const pending = state.pendingNativeText?.trimEnd();
   return current && (diagnosticUsage || pending)
     ? {
@@ -111,6 +108,12 @@ function resolveIncompleteCliStreamOutput(state: StreamOutputState): ParsedOutpu
           partialOutputRejected: true,
         };
       }
+    }
+    const split = text.length - (state.pendingNativeText?.length ?? 0);
+    if (state.restart && resumeCheckpointId && split > 0 && isInsideCode(split, codeRegions)) {
+      state.pendingNativeText = undefined;
+      const coveredNativeReplies: [string, string][] = [[resumeCheckpointId, text.slice(0, split)]];
+      return settle({ ...partialOutput, resumeCheckpointId, coveredNativeReplies });
     }
   }
   if (sawCustomJsonlEvent || partialOutput.text) {
