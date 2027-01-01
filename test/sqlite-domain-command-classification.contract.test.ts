@@ -205,7 +205,6 @@ const domains = {
     deleteChunk: true,
     finalize: true,
     listPendingSessions: true,
-    preflight: true,
     sweep: true,
   } satisfies DomainCommands<
     ReturnType<

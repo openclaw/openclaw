@@ -8,6 +8,8 @@ import { projectChatDisplayMessages } from "../../gateway/chat-display-projectio
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { runWithSqliteBusyTimeout } from "../../infra/sqlite-busy-timeout.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
+import { chatRef } from "../../sessions/chat-ref.js";
+import { owe } from "../../sessions/owed.js";
 import { onSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import {
@@ -878,31 +880,53 @@ it("atomically retires legacy owed output without model context or duplicate dis
   expect(await readReports()).toHaveLength(1);
 });
 
-const stageLimitedResult = () =>
-  stage("owed-limit", {
-    message: {
-      ...internalMessage("owed-limit", "exec"),
-      kind: "exec",
-      originFacts: {
-        sourceRunId: "launch",
-        sourcePolicy: { toolsAllow: ["read"], sender: { senderName: "Anna" } },
-      },
-    } as PersistedUserTurnMessage,
+const restartTraceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01";
+const operatorSource = {
+  kind: "channel-owner" as const,
+  sender: { channelId: "discord", accountId: "default", senderId: "111" },
+};
+const stageLimitedResult = async () => {
+  const id = "exec:owed-limit";
+  const text = "Exec stopped on shutdown";
+  await owe({
+    id,
+    to: chatRef(scope()),
+    kind: "exec",
+    text,
+    restartTraceparent,
+    originFacts: {
+      operatorSource,
+      sourceRunId: "launch",
+      sourcePolicy: { toolsAllow: ["read"], sender: { senderName: "Anna" } },
+    },
   });
+  return stage("owed-limit", {
+    message: {
+      ...message("owed-limit", text),
+      idempotencyKey: id,
+      provenance: { kind: "internal_system", sourceTool: "exec" },
+    },
+  });
+};
 
-it("leaves a result's saved limit and sender out of the chat history", async () => {
+it("leaves a result's private recovery fields out of the chat history", async () => {
   const receipt = await stageLimitedResult();
-  expect(JSON.stringify(pendingRows("message_json"))).toContain("Anna");
+  const stored = JSON.stringify(pendingRows("message_json"));
+  expect(stored).toContain("Anna");
+  expect(stored).not.toContain(restartTraceparent);
+  expect(JSON.stringify(pendingRows("origin_source_json"))).toContain(restartTraceparent);
+  expect(JSON.stringify(await listSessionPendingInputs(scope()))).not.toContain(restartTraceparent);
   expect(await promote(receipt)).toMatchObject({ appended: true });
   expect(await promote(receipt)).toMatchObject({ appended: false });
   const history = JSON.stringify(await loadTranscriptEvents(scope()));
   expect(history).toContain("launch");
   expect(history).not.toMatch(/sourcePolicy|Anna/);
+  expect(history).not.toContain(restartTraceparent);
   expect(pendingRows("message_json")).toEqual([]);
 });
 
 it.each(["ended", "withdrawn", "reset", "interrupted"] as const)(
-  "keeps a result's saved limit and sender only while it can still run: %s",
+  "keeps a result's private recovery fields only while it can still run: %s",
   async (ending) => {
     const receipt = await stageLimitedResult();
     if (ending === "withdrawn") {
@@ -916,11 +940,13 @@ it.each(["ended", "withdrawn", "reset", "interrupted"] as const)(
       receipt.finish(ending === "ended" ? "cancelled" : "interrupted", "failed");
       await receipt.settled?.();
     }
-    const [row] = pendingRows("state, message_json");
+    const [row] = pendingRows("state, message_json, origin_source_json");
+    expect(row?.origin_source_json).toBeNull();
     const { originFacts } = JSON.parse(String(row?.message_json));
     expect([row?.state, originFacts]).toEqual([
       ending === "interrupted" ? "interrupted" : "cancelled",
       {
+        operatorSource,
         sourceRunId: "launch",
         ...(ending === "interrupted" && {
           sourcePolicy: { toolsAllow: ["read"], sender: { senderName: "Anna" } },

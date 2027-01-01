@@ -87,6 +87,7 @@
 ["workboard.detailLastDispatch","Last dispatch","Останній запуск","2026-10-14T14:23:45.492Z"]
 ["workboard.detailLastSeen","Last seen {time}","Востаннє виявлено {time}","2026-10-14T14:23:38.019Z"]
 ["workboard.detailNoSessionYet","No session yet","Сеансу ще немає","2026-10-14T14:23:38.019Z"]
+["workboard.detailNoteUnconfirmed","Note not confirmed. Check Activity before posting again.","Нотатку не підтверджено. Перевірте розділ «Активність», перш ніж публікувати знову.","2027-01-01T04:33:44.049Z"]
 ["workboard.detailNotifications","Notifications","Сповіщення","2026-10-14T14:23:38.019Z"]
 ["workboard.detailOccurrences","{count} occurrences","Кількість повторень: {count}","2026-10-14T14:23:38.019Z"]
 ["workboard.detailOpenManually","Open a session manually","Відкрити сеанс вручну","2026-10-14T14:23:38.019Z"]

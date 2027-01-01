@@ -10,6 +10,7 @@ import {
   type ReplyMessageInjectionTarget,
   type SessionControllerInput,
   type SessionControllerMailbox,
+  type SessionControllerSourceAdapter,
   type SessionControllerSourceCustody,
   type SessionControllerSourceInjection,
   type SessionControllerWithdrawalHold,
@@ -496,6 +497,7 @@ export function abortSessionControllerInput(
   reason: unknown,
   assertCurrent: () => void = () => {},
   stopDuringWithdrawal = false,
+  beforeAbort?: () => void,
 ): boolean {
   assertCurrent();
   if (
@@ -522,6 +524,7 @@ export function abortSessionControllerInput(
   let committed = !operation || operation.abortSignal.aborted;
   try {
     try {
+      beforeAbort?.();
       if (operation && !committed) {
         committed = operation.abort(reason);
       }
@@ -597,6 +600,35 @@ function clearReturnedClaimFailure(custody: SessionControllerSourceCustody) {
   }
 }
 
+export async function saveQueuedAgentStop(
+  stop: NonNullable<SessionControllerSourceAdapter["stopQueuedInput"]>,
+  isCurrent: () => boolean,
+) {
+  const assertSaved = (ok: boolean) => {
+    if (!ok) {
+      throw new Error("Queued message cancellation was not confirmed; retry Stop.");
+    }
+  };
+  assertSaved(await stop(() => assertSaved(isCurrent())));
+}
+
+export function cancelHeldAgentInputs<T>(
+  holds: readonly SessionControllerWithdrawalHold[],
+  inputs: readonly SessionControllerInput[],
+  cancel: () => T,
+): T {
+  for (const hold of holds) {
+    hold.release(false);
+  }
+  try {
+    return cancel();
+  } finally {
+    for (const input of inputs) {
+      input.mailbox.wake();
+    }
+  }
+}
+
 export function holdSessionControllerSourceWithdrawal(
   input: SessionControllerInput,
 ): SessionControllerWithdrawalHold {
@@ -615,8 +647,8 @@ export function holdSessionControllerSourceWithdrawal(
   let released = false;
   const cancellation = input[inputCancellation].signal;
   // Cancellation invokes adapters while the input is still marked as cancelling.
-  const releaseCancelled = () => queueMicrotask(release);
-  const release = () => {
+  const releaseCancelled = () => queueMicrotask(() => release());
+  const release = (wake = true) => {
     if (released || input.cancelling) {
       return;
     }
@@ -626,7 +658,9 @@ export function holdSessionControllerSourceWithdrawal(
     if (input.retirementRequested || input.abortSignal.aborted) {
       retireSessionControllerInput(input);
     }
-    input.mailbox.wake();
+    if (wake) {
+      input.mailbox.wake();
+    }
   };
   cancellation.addEventListener("abort", releaseCancelled, { once: true });
   const commit = (reason?: unknown): boolean => {
