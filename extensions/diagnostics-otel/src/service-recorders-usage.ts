@@ -5,7 +5,7 @@ import type {
   DiagnosticEventPayload,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
-import { cronJobSpanAttributes, redactOtelAttributes } from "./service-attributes.js";
+import { cronJobSpanAttributes } from "./service-attributes.js";
 import { assignOtelContentAttr } from "./service-content-normalization.js";
 import type { DiagnosticHandlers, OtelDiagnosticEventPrivateData } from "./service-events.js";
 import {
@@ -16,6 +16,28 @@ import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
 import type { MessageDeliveryDiagnosticEvent } from "./service-types.js";
 
 export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
+  function startMessageSpan(
+    evt: Extract<DiagnosticEventPayload, { type: "message.queued" | "message.dispatch.started" }>,
+    metadata: DiagnosticEventMetadata,
+    attrs: Record<string, string>,
+  ) {
+    if (!runtime.tracesEnabled) {
+      return;
+    }
+    const scope = runtime.internalOrTrustedTraceContext(evt, metadata);
+    if (!scope?.spanId || runtime.activeTrustedSpans.has(scope.spanId)) {
+      return;
+    }
+    runtime.trackInternalOrTrustedSpan(
+      evt,
+      metadata,
+      runtime.spanWithDuration("openclaw.message.processed", attrs, undefined, {
+        parentContext: runtime.resolvedParentContext(evt, metadata),
+        startTimeMs: evt.ts,
+      }),
+    );
+  }
+
   const messageDeliveryAttrs = (evt: MessageDeliveryDiagnosticEvent): Record<string, string> => ({
     "openclaw.channel": normalizeDiagnosticValue(evt.channel),
     "openclaw.delivery.kind": normalizeDiagnosticValue(evt.deliveryKind, "other"),
@@ -59,8 +81,11 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       },
     );
     if (evt.type === "message.delivery.error") {
-      span.setStatus({ code: SpanStatusCode.ERROR });
-    } else if (privateData.deliveryConfirmed) {
+      span.setStatus({
+        code: SpanStatusCode.ERROR,
+        message: redactSensitiveText(evt.errorCategory),
+      });
+    } else if (evt.resultCount > 0) {
       span.setStatus({ code: SpanStatusCode.OK });
     }
     span.end(evt.ts);
@@ -210,7 +235,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       span.setStatus({ code: SpanStatusCode.ERROR, message: redactedError });
       span.end();
     },
-    "message.queued"(evt) {
+    "message.queued"(evt, metadata) {
       const attrs = {
         "openclaw.channel": normalizeDiagnosticValue(evt.channel),
         "openclaw.source": normalizeDiagnosticValue(evt.source),
@@ -218,6 +243,9 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       runtime.messageQueuedCounter.add(1, attrs);
       if (typeof evt.queueDepth === "number") {
         runtime.queueDepthHistogram.record(evt.queueDepth, attrs);
+      }
+      if (metadata.internal && evt.source === "dispatch") {
+        startMessageSpan(evt, metadata, attrs);
       }
     },
     "message.received"(evt) {
@@ -232,28 +260,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
         "openclaw.source": normalizeDiagnosticValue(evt.source),
       };
       runtime.messageDispatchStartedCounter.add(1, attrs);
-      if (!runtime.tracesEnabled) {
-        return;
-      }
-      const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
-      if (!traceContext?.spanId) {
-        return;
-      }
-      const active = runtime.activeTrustedSpans.get(traceContext.spanId);
-      if (active) {
-        if (runtime.channelTurnSpans.has(active)) {
-          runtime.setSpanAttrs(active, attrs);
-        }
-        return;
-      }
-      runtime.trackInternalOrTrustedSpan(
-        evt,
-        metadata,
-        runtime.spanWithDuration("openclaw.message.processed", attrs, undefined, {
-          parentContext: runtime.resolvedParentContext(evt, metadata),
-          startTimeMs: evt.ts,
-        }),
-      );
+      startMessageSpan(evt, metadata, attrs);
     },
     "message.dispatch.completed"(evt) {
       const attrs = {
@@ -296,23 +303,10 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
           parentContext: runtime.resolvedParentContext(evt, metadata),
           endTimeMs: evt.ts,
         });
-      const attributes = redactOtelAttributes(spanAttrs);
-      const error =
-        evt.outcome === "error" && evt.error ? redactSensitiveText(evt.error) : undefined;
-      const applyResult = () => {
-        span.setAttributes?.(attributes);
-        if (error !== undefined) {
-          span.setStatus({ code: SpanStatusCode.ERROR, message: error });
-        }
-      };
-      if (runtime.channelTurnSpans.has(span)) {
-        if (evt.outcome !== "error") {
-          runtime.provisionalErrors.delete(span);
-        }
-        runtime.channelTurnSpans.set(span, applyResult);
-        return;
+      runtime.setSpanAttrs(span, spanAttrs);
+      if (evt.outcome === "error" && evt.error) {
+        span.setStatus({ code: SpanStatusCode.ERROR, message: redactSensitiveText(evt.error) });
       }
-      applyResult();
       runtime.completeTurnSpan(runtime.internalOrTrustedTraceContext(evt, metadata), span, evt.ts);
     },
     "message.delivery.started"(evt) {

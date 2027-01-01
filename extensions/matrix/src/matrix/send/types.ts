@@ -72,7 +72,6 @@ export type MatrixOutboundContent = MatrixTextContent | MatrixMediaContent;
 
 export type MatrixSendResult = {
   messageId: string;
-  meta?: { deliveryUnconfirmed: true };
   roomId: string;
   primaryMessageId?: string;
   receipt: MessageReceipt;

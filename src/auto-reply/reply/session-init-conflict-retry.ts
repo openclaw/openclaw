@@ -1,8 +1,4 @@
 import { computeBackoff, sleepWithAbort, type BackoffPolicy } from "../../infra/backoff.js";
-import {
-  noteChannelTurnRetry,
-  runRetryableChannelAttempt,
-} from "../../infra/diagnostic-trace-propagation.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 
 const log = createSubsystemLogger("session-init");
@@ -43,16 +39,9 @@ export async function runWithSessionInitConflictRetry<T>(
   const retryDelaysMs = options?.retryDelaysMs;
   const maxRetries = retryDelaysMs?.length ?? SESSION_INIT_CONFLICT_MAX_ATTEMPTS - 1;
   const sleep = options?.sleep ?? sleepWithAbort;
-  const canRetryReportedError = (message: string) =>
-    !options?.signal?.aborted &&
-    isReplySessionInitConflictError(
-      message.replace(/^(?:ReplySessionInitConflictError|Error): /u, ""),
-    );
   for (let attemptIndex = 0; ; attemptIndex += 1) {
     try {
-      return await (attemptIndex < maxRetries
-        ? runRetryableChannelAttempt(attempt, canRetryReportedError)
-        : attempt());
+      return await attempt();
     } catch (error) {
       if (
         !isReplySessionInitConflictError(error) ||
@@ -67,14 +56,7 @@ export async function runWithSessionInitConflictRetry<T>(
       log.debug(
         `reply session initialization conflicted; retrying in ${backoffMs}ms (attempt ${attemptIndex + 2}/${maxRetries + 1})`,
       );
-      const resumeTurn = noteChannelTurnRetry();
-      let retryReady = false;
-      try {
-        await sleep(backoffMs, options?.signal);
-        retryReady = true;
-      } finally {
-        resumeTurn?.(retryReady);
-      }
+      await sleep(backoffMs, options?.signal);
     }
   }
 }

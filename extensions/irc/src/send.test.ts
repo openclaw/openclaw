@@ -211,16 +211,6 @@ describe("IRC outbound and probing", () => {
     expect(client.quit).toHaveBeenCalledOnce();
   });
 
-  it("keeps formatted IRC writes unconfirmed while reporting the local receipt", async () => {
-    const onDeliveryResult = vi.fn();
-    const results = await formatted({ ...context, onDeliveryResult });
-    expect(client.sendPrivmsg).toHaveBeenCalledExactlyOnceWith("#room", "hello", undefined);
-    expect(results).toMatchObject([
-      { messageId: id, receipt: { platformMessageIds: [id] }, meta: { deliveryUnconfirmed: true } },
-    ]);
-    expect(onDeliveryResult).toHaveBeenCalledExactlyOnceWith(results[0]);
-  });
-
   it("stops before recording another chunk after the connection closes", async () => {
     const onDeliveryResult = vi.fn(() => {
       client.isReady.mockReturnValue(false);
@@ -322,7 +312,6 @@ describe("IRC outbound and probing", () => {
           ? await adapter.send!.media!({ ...params, mediaUrl })
           : await adapter.send!.text!(params);
       expect(result?.receipt.platformMessageIds).toEqual([id]);
-      expect(result).toMatchObject({ meta: { deliveryUnconfirmed: true } });
       expect(client.join).toHaveBeenCalledWith("#room");
       expect(client.sendPrivmsg).toHaveBeenCalledWith(
         "#room",

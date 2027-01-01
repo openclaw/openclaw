@@ -3,7 +3,6 @@ import nodePath from "node:path";
 import { normalizeDiagnosticValue } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { collectErrorGraphCandidates, readErrorName } from "openclaw/plugin-sdk/error-runtime";
 import { createNodeProxyAgent } from "openclaw/plugin-sdk/fetch-runtime";
-import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import {
   normalizeOptionalString,
   readNonBlankString,
@@ -42,13 +41,13 @@ function resolveSharedOtelUrl(endpoint: string, path: string): string {
   return appendOrReplaceSignalPath(endpoint, path);
 }
 
-export function resolveSignalOtelRoute(params: {
+export function resolveSignalOtelUrl(params: {
   signalEndpoint?: string;
   signalEnvEndpoint?: string;
   sharedEnvEndpoint?: string;
   endpoint?: string;
   path: string;
-}) {
+}): string | undefined {
   const signalEndpoint = normalizeOptionalString(params.signalEndpoint ?? params.signalEnvEndpoint);
   const endpoint = signalEndpoint ?? params.endpoint;
   const signalEnvEndpoint = readNonBlankString(params.signalEnvEndpoint);
@@ -75,10 +74,7 @@ export function resolveSignalOtelRoute(params: {
     }
   }
 
-  return {
-    url: resolvedEndpoint,
-    effectiveUrl: resolvedEndpoint ?? signalEnvEndpoint ?? appendedSharedEnvEndpoint,
-  };
+  return resolvedEndpoint;
 }
 
 function readOtelEnvFile(params: {
@@ -105,11 +101,10 @@ function readOtelEnvFile(params: {
   );
 }
 
-export function resolveOtelHttpTransport(params: {
+export function resolveOtelHttpAgentOptions(params: {
   url: string | undefined;
-  effectiveUrl: string | undefined;
   signalIdentifier: OtelSignalIdentifier;
-}): { httpAgentOptions?: OtelHttpAgentFactory | OtelHttpAgentOptions; clientIdentity?: string } {
+}): OtelHttpAgentFactory | OtelHttpAgentOptions | undefined {
   const { url, signalIdentifier } = params;
   const ca = readOtelEnvFile({
     signalIdentifier,
@@ -134,11 +129,8 @@ export function resolveOtelHttpTransport(params: {
       "Configured OpenTelemetry mTLS requires both a client certificate and private key; refusing insecure export",
     );
   }
-  const secure = params.effectiveUrl && new URL(params.effectiveUrl).protocol === "https:";
-  const clientIdentity =
-    secure && cert && signalIdentifier === "TRACES" ? sha256Hex(cert) : undefined;
   if (!url) {
-    return { clientIdentity };
+    return undefined;
   }
   const agentOptions: OtelHttpAgentOptions = {
     keepAlive: true,
@@ -149,15 +141,12 @@ export function resolveOtelHttpTransport(params: {
   try {
     const agent = createNodeProxyAgent({ mode: "env", targetUrl: url, agentOptions });
     if (agent) {
-      return { httpAgentOptions: () => agent, clientIdentity };
+      return () => agent;
     }
   } catch {
     throw new Error("Configured telemetry proxy is invalid or unsupported; refusing direct export");
   }
-  return {
-    httpAgentOptions: (ca || cert || key) && secure ? agentOptions : undefined,
-    clientIdentity,
-  };
+  return (ca || cert || key) && new URL(url).protocol === "https:" ? agentOptions : undefined;
 }
 
 export function formatError(err: unknown): string {

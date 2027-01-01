@@ -79,7 +79,6 @@ import {
   noteDashboardHarnessTrace,
   prepareDiagnosticTracePropagation,
   resetDiagnosticTracePropagationForTest,
-  resumeChannelTurnTrace,
   shouldPrepareDiagnosticTracePropagation,
 } from "./diagnostic-trace-propagation.js";
 import { recordDiagnosticModelUsageTimeline } from "./diagnostics-timeline.js";
@@ -809,7 +808,6 @@ export type DiagnosticEventPrivateData = Readonly<{
 
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
   Readonly<{
-    deliveryConfirmed?: boolean;
     localDeliveryScope?: boolean;
     cronJob?: DiagnosticCronJob;
     workerDatabase?: Readonly<{ engine: DatabaseEngineId; failed?: true }>;
@@ -881,7 +879,6 @@ function reservePostgres(budget: { used: number }, slots: number): PostgresReser
 type QueuedDiagnosticEvent = {
   event: DiagnosticEventPayload;
   metadata: DiagnosticEventMetadata;
-  deliveryConfirmed?: boolean;
   cronJob?: DiagnosticCronJob;
   workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
   privateData?: DiagnosticExporterPrivateData;
@@ -962,7 +959,6 @@ function dispatchDiagnosticEvent(
   metadata: DiagnosticEventMetadata,
   privateData?: DiagnosticExporterPrivateData,
   options: {
-    deliveryConfirmed?: boolean;
     cronJob?: DiagnosticCronJob;
     hostPluginId?: string;
     workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
@@ -1025,7 +1021,6 @@ function dispatchDiagnosticEvent(
           ) {
             privateValue = Object.freeze({
               ...privateValue,
-              deliveryConfirmed: options.deliveryConfirmed,
               localDeliveryScope: isLocalDiagnosticSpan(event.trace),
             });
           }
@@ -1168,7 +1163,6 @@ export async function waitForDiagnosticEventsDrained(): Promise<void> {
 }
 
 type EmitDiagnosticEventOptions = {
-  deliveryConfirmed?: boolean;
   toolExecutionLiveness?: DiagnosticToolExecutionLiveness;
   allowSecurityEvent?: boolean;
   coreModelRequestLifecycle?: CoreModelRequestLifecycleProvenance;
@@ -1293,21 +1287,6 @@ function emitDiagnosticEventWithTrust(
     noteDashboardHarnessTrace(enriched.runId, enriched.trace);
   }
   const { hostPluginId, internal = false, privateData } = options;
-  if (
-    (internal || trusted) &&
-    (enriched.type === "message.processed" ||
-      enriched.type === "message.dispatch.started" ||
-      enriched.type === "message.delivery.started" ||
-      enriched.type === "message.delivery.completed" ||
-      enriched.type === "message.delivery.error")
-  ) {
-    resumeChannelTurnTrace(
-      enriched.trace,
-      enriched.type === "message.processed" && enriched.outcome === "error"
-        ? enriched.error
-        : undefined,
-    );
-  }
   let cronJob: DiagnosticCronJob | undefined;
   if (
     (trusted &&
@@ -1360,7 +1339,6 @@ function emitDiagnosticEventWithTrust(
     const entry: QueuedDiagnosticEvent = {
       event: enriched,
       metadata,
-      deliveryConfirmed: options.deliveryConfirmed,
       cronJob,
       workerDatabase: options.workerDatabase,
       privateData,
@@ -1407,11 +1385,7 @@ function emitDiagnosticEventWithTrust(
   if (queued) {
     scheduleAsyncDiagnosticDrain(state);
   } else if (interested) {
-    dispatchDiagnosticEvent(state, enriched, metadata, privateData, {
-      hostPluginId,
-      cronJob,
-      deliveryConfirmed: options.deliveryConfirmed,
-    });
+    dispatchDiagnosticEvent(state, enriched, metadata, privateData, { hostPluginId, cronJob });
   }
 }
 
@@ -1476,13 +1450,6 @@ export function emitInternalDiagnosticEvent(
   privateData?: DiagnosticEventPrivateData,
 ): void {
   emitDiagnosticEventWithTrust(event, false, { internal: true, privateData });
-}
-
-export function emitMessageDeliveryCompleted(
-  event: Extract<DiagnosticEventInput, { type: "message.delivery.completed" }>,
-  deliveryConfirmed: boolean,
-): void {
-  emitDiagnosticEventWithTrust(event, false, { internal: true, deliveryConfirmed });
 }
 
 export function getInternalDiagnosticEventSequence(): number {

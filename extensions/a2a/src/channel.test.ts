@@ -101,19 +101,6 @@ describe("A2A channel configuration", () => {
 
 describe("A2A channel message adapter", () => {
   it.each(["preferred", "legacy"] as const)(
-    "does not confirm a local ID on the %s adapter",
-    async (surface) => {
-      vi.spyOn(globalThis, "fetch").mockResolvedValue(
-        Response.json({ jsonrpc: "2.0", result: {} }),
-      );
-      await expect(sender(surface)(sendParams(vi.fn()))).resolves.toMatchObject({
-        messageId: expect.any(String),
-        meta: { deliveryUnconfirmed: true },
-      });
-    },
-  );
-
-  it.each(["preferred", "legacy"] as const)(
     "checks authority after transport preparation through the %s registered send",
     async (surface) => {
       const guardedFetch = ssrfRuntime.fetchWithSsrFGuard;
@@ -191,7 +178,6 @@ describe("A2A channel message adapter", () => {
       messageId: "task-42",
       receipt: { parts: [expect.objectContaining({ kind: "text", platformMessageId: "task-42" })] },
     });
-    expect(result).not.toHaveProperty("meta.deliveryUnconfirmed");
     expect(assertDirectAdapterHandoff).toHaveBeenCalledOnce();
 
     const assertLegacyHandoff = vi.fn();

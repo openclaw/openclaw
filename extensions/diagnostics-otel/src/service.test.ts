@@ -1792,45 +1792,6 @@ describe("diagnostics-otel service", () => {
     },
   );
 
-  test.each([
-    ["", "https://configured.example.test/v1/traces"],
-    ["  ", "https://configured.example.test/v1/traces"],
-    [undefined, "https://trace.example.test/v1/traces"],
-    ["https://explicit.example.test/custom", "https://explicit.example.test/custom"],
-  ] as const)(
-    "keeps the configured collector precedence for trace override %s",
-    async (override, expected) => {
-      process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "https://shared.example.test";
-      process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = "https://trace.example.test/v1/traces";
-      await startServiceFixture(["traces"], {
-        endpoint: "https://configured.example.test",
-        configure: (ctx) => {
-          ctx.config.diagnostics!.otel!.tracesEndpoint = override;
-        },
-      });
-      expect(firstExporterOptions(exporters.traces.ctor).url).toBe(expected);
-    },
-  );
-
-  test("preserves the inherited shared collector for blank overrides when both environment URLs exist", async () => {
-    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "https://shared.example.test";
-    process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = "https://trace.example.test/custom";
-    process.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT = "https://logs.example.test/custom";
-    process.env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT = "https://metrics.example.test/custom";
-    await startServiceFixture(["traces", "logs", "metrics"], (ctx) => {
-      const otel = ctx.config.diagnostics!.otel!;
-      delete otel.endpoint;
-      otel.tracesEndpoint = "";
-      otel.logsEndpoint = "";
-      otel.metricsEndpoint = "";
-    });
-    for (const signal of ["traces", "logs", "metrics"] as const) {
-      expect
-        .soft(firstExporterOptions(exporters[signal].ctor).url)
-        .toBe("https://shared.example.test/v1/" + signal);
-    }
-  });
-
   test("ignores malformed shared OTLP env when valid signal endpoints shadow it", async () => {
     process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "https://operator:qa-ignored-shared-password@[";
     process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = "https://trace-env.example.com/v1/traces";
@@ -2653,61 +2614,6 @@ describe("diagnostics-otel service", () => {
     expect(contextCall?.[2]?.spanContext?.spanId).toBe(runSpanId);
   });
 
-  test.each([false, true])(
-    "isolates turns when the trace client certificate changes in place (proxy: %s)",
-    async (proxy) => {
-      const { sendOtelChannelReply } =
-        await import("../../../test/e2e/qa-lab/runtime/otel-background.test-support.js");
-      const certDir = mkdtempSync(path.join(tmpdir(), "openclaw-otel-route-"));
-      try {
-        const certPath = path.join(certDir, "client.pem");
-        const keyPath = path.join(certDir, "fixture.txt");
-        writeFileSync(certPath, "synthetic-certificate-a");
-        writeFileSync(keyPath, "test fixture");
-        process.env.OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE = certPath;
-        process.env.OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY = keyPath;
-        if (proxy) {
-          createNodeProxyAgentMock.mockReturnValue(nodeProxyAgent);
-        }
-        const { service, ctx } = await startServiceFixture(["traces"], {
-          endpoint: "https://collector.example.test",
-        });
-        await sendOtelChannelReply("telegram", "late", {
-          when: "after",
-          run: () => {
-            writeFileSync(certPath, "synthetic-certificate-b");
-            return service.start(ctx);
-          },
-        });
-        expect(startedSpanParentContexts("openclaw.message.delivery")).toEqual([undefined]);
-        expect(startedSpanOptions("openclaw.message.delivery")?.attributes).toMatchObject({
-          "openclaw.parent_missing": true,
-        });
-      } finally {
-        rmSync(certDir, { force: true, recursive: true });
-      }
-    },
-  );
-
-  test("keeps the delivery parent when the default trace URL becomes explicit", async () => {
-    const { sendOtelChannelReply } =
-      await import("../../../test/e2e/qa-lab/runtime/otel-background.test-support.js");
-    const { service, ctx } = await startServiceFixture(["traces"], (initial) => {
-      delete initial.config.diagnostics?.otel?.endpoint;
-    });
-    expect(firstExporterOptions(exporters.traces.ctor).url).toBeUndefined();
-    await sendOtelChannelReply("telegram", "late", {
-      when: "after",
-      run: () => {
-        ctx.config.diagnostics!.otel!.tracesEndpoint = "http://localhost:4318/v1/traces";
-        return service.start(ctx);
-      },
-    });
-    expect(startedSpanParentContexts("openclaw.message.delivery")).toEqual([
-      spanByName("openclaw.message.processed").spanContext(),
-    ]);
-  });
-
   test("parents multi-batch late delivery spans from the retained message context", async () => {
     await startServiceFixture(["traces", "metrics"]);
 
@@ -3008,11 +2914,11 @@ describe("diagnostics-otel service", () => {
         "chatId sessionKey messageId conversationId content to",
       );
     }
-    const [sent, failed] = telemetryState.spans.filter(
+    const [successSpan, errorSpan] = telemetryState.spans.filter(
       (span) => span.name === "openclaw.message.delivery",
     );
-    expect(sent?.setStatus).not.toHaveBeenCalled();
-    expect(failed?.setStatus).toHaveBeenCalledExactlyOnceWith({ code: 2 });
+    expect(successSpan?.setStatus).toHaveBeenCalledWith({ code: 1 });
+    expect(errorSpan?.setStatus).toHaveBeenCalledWith({ code: 2, message: "TypeError" });
   });
 
   test.each([false, true])(

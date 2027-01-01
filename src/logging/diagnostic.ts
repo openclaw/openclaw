@@ -5,12 +5,11 @@ import { readRuntimeConfig as getRuntimeConfig } from "../config/runtime-snapsho
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   areDiagnosticsEnabledForProcess,
-  emitInternalDiagnosticEvent,
+  emitInternalDiagnosticEvent as emitDiagnosticEvent,
   isDiagnosticsEnabled,
   type DiagnosticEventPayload,
   type DiagnosticPhaseSnapshot,
 } from "../infra/diagnostic-events.js";
-import { getParticipantProcessingTrace } from "../infra/diagnostic-trace-context.js";
 import type { GatewayScheduler, GatewayScheduledJob } from "../infra/gateway-scheduler.js";
 import { emitChildProcessSpawnSample } from "../process/spawn-diagnostics.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
@@ -250,7 +249,7 @@ function emitDiagnosticLivenessWarning(
   } else {
     diag.debug(message);
   }
-  emitInternalDiagnosticEvent({
+  emitDiagnosticEvent({
     type: "diagnostic.liveness.warning",
     reasons: sample.reasons,
     intervalMs: sample.intervalMs,
@@ -304,7 +303,7 @@ export function logWebhookReceived(params: DiagnosticLogParams<"webhook.received
     return;
   }
   webhookStats.received += 1;
-  emitInternalDiagnosticEvent({
+  emitDiagnosticEvent({
     type: "webhook.received",
     channel: params.channel,
     updateType: params.updateType,
@@ -318,7 +317,7 @@ export function logWebhookProcessed(params: DiagnosticLogParams<"webhook.process
     return;
   }
   webhookStats.processed += 1;
-  emitInternalDiagnosticEvent({
+  emitDiagnosticEvent({
     type: "webhook.processed",
     channel: params.channel,
     updateType: params.updateType,
@@ -338,7 +337,7 @@ export function logWebhookError(params: DiagnosticLogParams<"webhook.error">) {
       params.chatId ?? "unknown"
     } error="${params.error}" errors=${webhookStats.errors}`,
   );
-  emitInternalDiagnosticEvent({
+  emitDiagnosticEvent({
     type: "webhook.error",
     channel: params.channel,
     updateType: params.updateType,
@@ -358,7 +357,7 @@ export function logMessageReceived(params: DiagnosticLogParams<"message.received
   if (!areDiagnosticsEnabledForProcess()) {
     return;
   }
-  emitInternalDiagnosticEvent({
+  emitDiagnosticEvent({
     type: "message.received",
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
@@ -374,9 +373,8 @@ export function logMessageDispatchStarted(params: DiagnosticLogParams<"message.d
   if (!areDiagnosticsEnabledForProcess()) {
     return;
   }
-  emitInternalDiagnosticEvent({
+  emitDiagnosticEvent({
     type: "message.dispatch.started",
-    trace: getParticipantProcessingTrace(),
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
     channel: params.channel,
@@ -402,9 +400,8 @@ export function logMessageDispatchCompleted(
     }`;
     diag[level](payload);
   }
-  emitInternalDiagnosticEvent({
+  emitDiagnosticEvent({
     type: "message.dispatch.completed",
-    trace: getParticipantProcessingTrace(),
     sessionId: params.sessionId,
     sessionKey: resolveDiagnosticSessionKey(params),
     channel: params.channel,
@@ -450,7 +447,7 @@ export function logSessionTurnCreated(params: DiagnosticLogParams<"session.turn.
   if (!areDiagnosticsEnabledForProcess()) {
     return;
   }
-  emitInternalDiagnosticEvent({
+  emitDiagnosticEvent({
     type: "session.turn.created",
     runId: params.runId,
     sessionId: params.sessionId,
@@ -603,7 +600,7 @@ export function startGatewayDiagnosticHeartbeat(
       emitDiagnosticLivenessWarning(livenessSample, work, now);
     }
 
-    emitInternalDiagnosticEvent({
+    emitDiagnosticEvent({
       type: "diagnostic.heartbeat",
       webhooks: {
         received: webhookStats.received,
@@ -762,19 +759,19 @@ export function startGatewayDiagnosticHeartbeat(
             ...(terminalProgressStale ? { terminalProgressStale: true } : {}),
           };
           if (classification.eventType === "session.long_running") {
-            emitInternalDiagnosticEvent({
+            emitDiagnosticEvent({
               type: "session.long_running",
               ...baseEvent,
               classification: "long_running",
             });
           } else if (classification.eventType === "session.stalled") {
-            emitInternalDiagnosticEvent({
+            emitDiagnosticEvent({
               type: "session.stalled",
               ...baseEvent,
               classification: classification.classification,
             });
           } else {
-            emitInternalDiagnosticEvent({
+            emitDiagnosticEvent({
               type: "session.stuck",
               ...baseEvent,
               classification: "stale_session_state",

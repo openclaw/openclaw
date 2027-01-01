@@ -76,7 +76,6 @@ function ircAccountDetails(account: ResolvedIrcAccount) {
 function toIrcMessageResult({ target, ...result }: SendIrcResult) {
   return {
     ...result,
-    meta: { deliveryUnconfirmed: true },
     target: { kind: "conversation" as const, id: target },
   };
 }

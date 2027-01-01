@@ -698,7 +698,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
         return dispatchResult!;
       },
     },
-    { suppressObserveOnlyDispatch: false, diagnosticsEnabled: params.cfg.diagnostics?.enabled },
+    { suppressObserveOnlyDispatch: false },
   );
 }
 

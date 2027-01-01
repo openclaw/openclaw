@@ -229,9 +229,6 @@ export const matrixOutbound: ChannelOutboundAdapter = {
         "matrix",
         toMatrixOutboundResult({
           ...lastResult,
-          ...(sentResults.some((result) => result.meta?.deliveryUnconfirmed)
-            ? { meta: { ...lastResult.meta, deliveryUnconfirmed: true } }
-            : {}),
           primaryMessageId: receipt.primaryPlatformMessageId,
           receipt,
           content: sentResults.map((result) => result.content).join("\n"),

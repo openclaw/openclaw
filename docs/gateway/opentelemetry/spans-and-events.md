@@ -70,7 +70,6 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
 - `openclaw.message.processed`
   - `openclaw.channel`, `openclaw.outcome`, `openclaw.reason`, optional `openclaw.agent`
   - Content: `input.value`, `output.value`
-  - When OpenClaw coordinates a group reply in the core dispatcher, participants share a turn trace. Each participant has a separate processing span, and deliveries point to the shared turn. For WhatsApp Web broadcasts, look for a separate turn trace for each agent instead.
 - `openclaw.harness.run`
   - `openclaw.harness.id`, `openclaw.harness.plugin`, `openclaw.outcome`, `openclaw.provider`, `openclaw.model`, `openclaw.channel`, optional `openclaw.agent`
   - On completion: `openclaw.harness.result_classification`, `openclaw.harness.yield_detected`, `openclaw.harness.items.started`, `openclaw.harness.items.completed`, `openclaw.harness.items.active`
@@ -123,7 +122,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
   - `openclaw.channel`, `openclaw.webhook`, `openclaw.error`
 - `openclaw.message.delivery`
   - `openclaw.channel`, `openclaw.delivery.kind`, `openclaw.outcome`, `openclaw.errorCategory`, `openclaw.delivery.result_count`
-  - Follow the trace ID to find a channel reply. Its delivery span can be a child of the exported turn or of the run that sent the reply. The status describes the delivery operation: `OK` for a confirmed send, `ERROR` if the send or a required follow-up step fails, and unset if nothing was sent or the outcome is unknown. IRC and Twitch chat writes have local IDs but no server acknowledgement, so their status stays unset. A failed pin can produce `ERROR` even if the message arrived.
+  - Channel replies use the exported turn or run as their parent. Status is `ERROR` on send failure, `OK` on reported success, and unset when the outcome is unknown.
 - `openclaw.session.stuck`
   - `openclaw.state`, `openclaw.ageMs`, `openclaw.queueDepth`
 - `openclaw.memory.pressure`

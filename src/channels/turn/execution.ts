@@ -7,7 +7,6 @@ import {
   createDiagnosticTraceContextFromActiveScope,
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
-import { runWithChannelTurnTrace } from "../../infra/diagnostic-trace-propagation.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getPluginServiceSchedulerBinding } from "../../plugins/service-scheduler-binding.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
@@ -140,15 +139,11 @@ export async function runPreparedChannelTurnCore<
   TDispatchResult = DispatchedChannelTurnResult["dispatchResult"],
 >(
   params: PreparedChannelTurn<TDispatchResult>,
-  options: {
-    suppressObserveOnlyDispatch: boolean;
-    diagnosticsEnabled?: boolean;
-    originalMessage?: object;
-  },
+  options: { suppressObserveOnlyDispatch: boolean },
 ): Promise<ChannelTurnResult<TDispatchResult>> {
   const trace = createDiagnosticTraceContextFromActiveScope();
-  const admission = params.admission ?? ({ kind: "dispatch" } as const);
   return await runWithDiagnosticTraceContext(trace, async () => {
+    const admission = params.admission ?? ({ kind: "dispatch" } as const);
     const outboundEchoDrop = resolveOutboundEchoDrop(params);
     if (outboundEchoDrop) {
       clearPendingHistoryAfterTurn(params.history);
@@ -164,18 +159,6 @@ export async function runPreparedChannelTurnCore<
       await params.runDispatchLifecycle?.onDispatchSkipped("botLoopProtection");
       return botLoopDrop;
     }
-    return options.diagnosticsEnabled === false
-      ? runAdmittedTurn()
-      : runWithChannelTurnTrace(
-          params.channel,
-          "prepared",
-          params.ctxPayload,
-          runAdmittedTurn,
-          options.originalMessage,
-        );
-  });
-
-  async function runAdmittedTurn(): Promise<ChannelTurnResult<TDispatchResult>> {
     try {
       const recordSessionKey = resolveRecordSessionKey(params);
       const emitStage = (
@@ -320,7 +303,7 @@ export async function runPreparedChannelTurnCore<
     } finally {
       clearPendingHistoryAfterTurn(params.history);
     }
-  }
+  });
 }
 
 export async function runPreparedChannelTurn<

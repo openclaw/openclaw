@@ -22,7 +22,6 @@ import {
   ATTR_SERVICE_NAMESPACE,
   ATTR_SERVICE_VERSION,
 } from "@opentelemetry/semantic-conventions";
-import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { asFiniteNumberInRange } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginService, PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import { registerUnhandledRejectionHandler } from "openclaw/plugin-sdk/runtime-env";
@@ -45,8 +44,8 @@ import {
   findOtlpExporterError,
   formatError,
   readErrorCode,
-  resolveOtelHttpTransport,
-  resolveSignalOtelRoute,
+  resolveOtelHttpAgentOptions,
+  resolveSignalOtelUrl,
 } from "./service-exporter.js";
 import { createDiagnosticsLogExporter } from "./service-logs.js";
 import { createDiagnosticsMetrics } from "./service-metrics.js";
@@ -59,7 +58,7 @@ import { createToolAndSystemRecorders } from "./service-recorders-tools.js";
 import { createUsageRecorders } from "./service-recorders-usage.js";
 import { createRpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { resolveTraceOptions } from "./service-trace-options.js";
-import { createDiagnosticsTraceRuntime, type RetainedChannelTurn } from "./service-traces.js";
+import { createDiagnosticsTraceRuntime } from "./service-traces.js";
 import type { OtelLogsExporter, TelemetryExporterDiagnosticEvent } from "./service-types.js";
 
 const mcpMethods = new Set([
@@ -203,35 +202,6 @@ function publicExporterEventForHealth(event: PublicExporterHealthUpdate): Public
   };
 }
 
-function traceRouteKey(
-  url: string | undefined,
-  headers: Record<string, string> | undefined,
-  clientIdentity: string | undefined,
-) {
-  const destination = new URL(url ?? "http://localhost:4318/v1/traces");
-  destination.hash = "";
-  const effective = {
-    ...otelCore.parseKeyPairsIntoRecord(otelCore.getStringFromEnv("OTEL_EXPORTER_OTLP_HEADERS")),
-    ...otelCore.parseKeyPairsIntoRecord(
-      otelCore.getStringFromEnv("OTEL_EXPORTER_OTLP_TRACES_HEADERS"),
-    ),
-    ...headers,
-    "Content-Type": "application/x-protobuf",
-    "User-Agent": "OTel-OTLP-Exporter-JavaScript",
-  };
-  const fields = new Map<string, string>();
-  for (const [name, value] of Object.entries(effective)) {
-    fields.set(name.toLowerCase(), value);
-  }
-  return sha256Hex(
-    JSON.stringify([
-      destination.href,
-      clientIdentity,
-      [...fields].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-    ]),
-  );
-}
-
 type DiagnosticsOtelState = {
   traceProvider?: TracerProvider;
   meterProvider?: MeterProvider;
@@ -249,8 +219,6 @@ export function createDiagnosticsOtelService(
   serviceVersion?: string,
 ): OpenClawPluginService {
   let state: DiagnosticsOtelState = {};
-  const retainedChannelTurns = new Map<string, RetainedChannelTurn>();
-  let previousTraceRoute: string | undefined;
   let preserveExporterRoutesOnNextStop = false;
 
   const stopStarted = async (
@@ -456,14 +424,14 @@ export function createDiagnosticsOtelService(
       const resolveSignal = (
         signal: TelemetryExporterDiagnosticEvent["signal"],
         enabled: boolean,
-      ): { url?: string; effectiveUrl?: string } & ReturnType<typeof resolveOtelHttpTransport> => {
+      ) => {
         if (!enabled) {
           return {};
         }
         const signalIdentifier = ({ logs: "LOGS", traces: "TRACES", metrics: "METRICS" } as const)[
           signal
         ];
-        const route = resolveSignalOtelRoute({
+        const url = resolveSignalOtelUrl({
           signalEndpoint: otel[`${signal}Endpoint`],
           signalEnvEndpoint: process.env[`OTEL_EXPORTER_OTLP_${signalIdentifier}_ENDPOINT`],
           sharedEnvEndpoint,
@@ -471,20 +439,18 @@ export function createDiagnosticsOtelService(
           path: `v1/${signal}`,
         });
         return {
-          ...route,
-          ...resolveOtelHttpTransport({ ...route, signalIdentifier }),
+          url,
+          httpAgentOptions: resolveOtelHttpAgentOptions({ url, signalIdentifier }),
         };
       };
       const { url: logUrl, httpAgentOptions: logHttpAgentOptions } = resolveSignal(
         "logs",
         logsToOtlp,
       );
-      const {
-        url: traceUrl,
-        effectiveUrl: effectiveTraceUrl,
-        httpAgentOptions: traceHttpAgentOptions,
-        clientIdentity,
-      } = resolveSignal("traces", tracesToOtlp);
+      const { url: traceUrl, httpAgentOptions: traceHttpAgentOptions } = resolveSignal(
+        "traces",
+        tracesToOtlp,
+      );
       const { url: metricUrl, httpAgentOptions: metricHttpAgentOptions } = resolveSignal(
         "metrics",
         metricsToOtlp,
@@ -620,20 +586,8 @@ export function createDiagnosticsOtelService(
         ? active.traceProvider.getTracer("openclaw")
         : trace.getTracer("openclaw");
       const dispatchSpans = createRpcDispatchSpans();
-      if (tracesActive) {
-        const traceRoute = sdkPreloaded
-          ? "external"
-          : traceRouteKey(effectiveTraceUrl, headers, clientIdentity);
-        if (previousTraceRoute !== traceRoute) {
-          for (const turn of retainedChannelTurns.values()) {
-            delete turn.context;
-          }
-          previousTraceRoute = traceRoute;
-        }
-      }
       const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, {
         dispatchSpans,
-        retainedChannelTurns,
         captureContent,
         sdkPreloaded,
       });
@@ -765,7 +719,6 @@ export function createDiagnosticsOtelService(
         };
         active.unregisterTracePropagationBridge =
           registerBridge({
-            ...diagnosticsTrace.channelTurnBridge,
             resolveTurnContext: diagnosticsTrace.resolveTurnContext,
             startSessionObserver: startBackgroundCompletion,
             startBackgroundCompletion,

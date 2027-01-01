@@ -39,10 +39,6 @@ function randomNonZeroHex(bytes: number, initial = randomBytes(bytes).toString("
 }
 
 const traceContext = new AsyncContext<DiagnosticTraceContext>(DIAGNOSTIC_TRACE_SCOPE_STATE_KEY);
-const messageProcessingTrace = new AsyncContext<{
-  parent?: DiagnosticTraceContext;
-  trace?: DiagnosticTraceContext;
-}>(Symbol.for("openclaw.messageProcessingTrace"));
 const spanParent = new AsyncContext<{
   caller: DiagnosticTraceContext;
   parent: DiagnosticTraceContext;
@@ -261,20 +257,4 @@ export function runWithDiagnosticTraceContext<T>(
     trace === undefined ? undefined : freezeDiagnosticTraceContext(trace),
     callback,
   );
-}
-
-export function runWithParticipantProcessingTrace<T>(run: () => T): T {
-  const parent = getActiveDiagnosticTraceContext();
-  return messageProcessingTrace.run(
-    { parent, trace: parent ? createChildDiagnosticTraceContext(parent) : undefined },
-    run,
-  );
-}
-
-export function getParticipantProcessingTrace(): DiagnosticTraceContext | undefined {
-  const scope = messageProcessingTrace.getStore();
-  const active = getActiveDiagnosticTraceContext();
-  return scope?.parent?.traceId === active?.traceId && scope?.parent?.spanId === active?.spanId
-    ? scope?.trace
-    : undefined;
 }

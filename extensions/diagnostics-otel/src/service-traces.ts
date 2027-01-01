@@ -12,7 +12,6 @@ import {
 } from "@opentelemetry/api";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import {
-  areDiagnosticsEnabledForProcess,
   normalizeDiagnosticTraceContext,
   normalizeDiagnosticValue,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
@@ -25,7 +24,7 @@ import { redactOtelAttributes } from "./service-attributes.js";
 import { MAX_RETAINED_TRUSTED_SPAN_CONTEXTS } from "./service-constants.js";
 import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { contextForTraceContext, normalizedTrustedTraceContext } from "./service-trace-context.js";
-import type { ChannelTurnBridge, HarnessRunDiagnosticEvent } from "./service-types.js";
+import type { HarnessRunDiagnosticEvent } from "./service-types.js";
 
 const HTTP_METHODS = new Set([
   "CONNECT",
@@ -39,31 +38,15 @@ const HTTP_METHODS = new Set([
   "TRACE",
 ]);
 
-export type RetainedChannelTurn = {
-  context?: SpanContext;
-  reported: boolean;
-};
-
 export function createDiagnosticsTraceRuntime(
   tracer: Tracer,
   runtimeOptions: {
     captureContent?: boolean;
     sdkPreloaded?: boolean;
     dispatchSpans: RpcDispatchSpans;
-    retainedChannelTurns: Map<string, RetainedChannelTurn>;
   },
 ) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
-  const provisionalErrors = new WeakSet<ReturnType<typeof tracer.startSpan>>();
-  const channelTurnSpans = new WeakMap<
-    ReturnType<typeof tracer.startSpan>,
-    (() => void) | undefined
-  >();
-  const endSpan = (span: ReturnType<typeof tracer.startSpan>, endTimeMs: number) => {
-    channelTurnSpans.get(span)?.();
-    channelTurnSpans.delete(span);
-    span.end(endTimeMs);
-  };
   const activeGatewayHttpSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
   const activeExportedSpan = (spanId: string, httpRequest = false) =>
     httpRequest
@@ -79,19 +62,6 @@ export function createDiagnosticsTraceRuntime(
     { kind: "turn" | "skill-workshop-review"; trace: DiagnosticTraceContext }
   >();
   const retainedHttpContexts = new Map<string, SpanContext>();
-  const { retainedChannelTurns } = runtimeOptions;
-  const retainChannelTurn = (
-    key: string,
-    span: ReturnType<typeof tracer.startSpan>,
-    reported: boolean,
-  ) => {
-    const { traceId, spanId, traceFlags } = span.spanContext();
-    retainedChannelTurns.set(key, {
-      context: { traceId, spanId, traceFlags },
-      reported,
-    });
-    pruneMapToMaxSize(retainedChannelTurns, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
-  };
   const stopActiveTrustedSpans = () => {
     const stopAt = Date.now();
     retainedTrustedSpanContexts.clear();
@@ -101,18 +71,7 @@ export function createDiagnosticsTraceRuntime(
       ...activeGatewayHttpSpans.values(),
       ...Array.from(activeTrustedSpanAliases.values(), (entry) => entry.span),
     ])) {
-      const scope = channelTurnSpans.has(span) ? owners.get(span)?.trace : undefined;
-      if (scope?.spanId) {
-        if (provisionalErrors.has(span)) {
-          channelTurnSpans.set(span, undefined);
-        }
-        retainChannelTurn(
-          retainedTrustedSpanContextKey(scope.traceId, scope.spanId),
-          span,
-          Boolean(channelTurnSpans.get(span)),
-        );
-      }
-      endSpan(span, stopAt);
+      span.end(stopAt);
     }
     activeTrustedSpans.clear();
     activeGatewayHttpSpans.clear();
@@ -223,16 +182,12 @@ export function createDiagnosticsTraceRuntime(
     const http = exportedSpanContextForDiagnosticTraceContext(request);
     return http ? trace.setSpanContext(ROOT_CONTEXT, http) : null;
   };
-  const explicitParentContext = (traceContext: DiagnosticTraceContext | undefined) => {
+  const internalOrTrustedExplicitParentContext = (
+    evt: DiagnosticEventPayload,
+    metadata: DiagnosticEventMetadata,
+  ) => {
+    const traceContext = internalOrTrustedTraceContext(evt, metadata);
     if (!traceContext?.parentSpanId || traceContext.httpRequest || traceContext.parentKind) {
-      return undefined;
-    }
-    if (
-      traceContext.spanId &&
-      retainedChannelTurns.has(
-        retainedTrustedSpanContextKey(traceContext.traceId, traceContext.spanId),
-      )
-    ) {
       return undefined;
     }
     return contextForTraceContext({
@@ -240,10 +195,6 @@ export function createDiagnosticsTraceRuntime(
       spanId: traceContext.parentSpanId,
     });
   };
-  const internalOrTrustedExplicitParentContext = (
-    evt: DiagnosticEventPayload,
-    metadata: DiagnosticEventMetadata,
-  ) => explicitParentContext(internalOrTrustedTraceContext(evt, metadata));
   const labelTurnKey = (traceId: string, spanId: string) => `label:${traceId}:${spanId}`;
   const ownerFor = (traceContext: DiagnosticTraceContext, spanId: string | undefined) => {
     if (!spanId) {
@@ -292,88 +243,64 @@ export function createDiagnosticsTraceRuntime(
         );
       }
     }
-    const spanContext =
-      exportedSpanContextForDiagnosticTraceContext(
-        traceContext,
-        "parent",
-        trustedSpanAliasOwner(evt),
-      ) ??
-      ((evt.type === "run.started" || evt.type === "harness.run.started") &&
-      traceContext.parentKind !== "http"
-        ? retainedChannelTurns.get(
-            retainedTrustedSpanContextKey(traceContext.traceId, parentSpanId),
-          )?.context
-        : undefined);
+    const spanContext = exportedSpanContextForDiagnosticTraceContext(
+      traceContext,
+      "parent",
+      trustedSpanAliasOwner(evt),
+    );
     if (!spanContext) {
       return null;
     }
     return trace.setSpanContext(otelContextApi.active(), spanContext);
-  };
-  const exportedContext = (
-    traceContext: DiagnosticTraceContext | undefined,
-    owner?: string,
-    parentless?: Context | null,
-    channelTurn = false,
-  ) => {
-    if (!traceContext) {
-      return parentless;
-    }
-    if (traceContext.httpRequest) {
-      return httpParentContext(traceContext);
-    }
-    const retained = (id?: string) =>
-      channelTurn && id
-        ? retainedChannelTurns.get(retainedTrustedSpanContextKey(traceContext.traceId, id))?.context
-        : undefined;
-    const span =
-      exportedSpanContextForDiagnosticTraceContext(traceContext, "span", owner) ??
-      retained(traceContext.spanId) ??
-      exportedSpanContextForDiagnosticTraceContext(traceContext, "parent", owner) ??
-      (traceContext.parentKind === "http" ? undefined : retained(traceContext.parentSpanId));
-    if (!span) {
-      return traceContext.parentSpanId ? null : parentless;
-    }
-    return trace.setSpanContext(otelContextApi.active(), span);
   };
   const exportedInternalOrTrustedContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
     parentless?: Context,
   ) => {
-    const scope = internalOrTrustedTraceContext(evt, metadata);
-    return exportedContext(
-      scope,
-      trustedSpanAliasOwner(evt),
-      evt.type === "exec.process.completed" && scope?.spanId ? null : parentless,
-      evt.type === "message.delivery.completed" || evt.type === "message.delivery.error",
-    );
-  };
-  const resolvedTraceParent = (scope: DiagnosticTraceContext | undefined, owner?: string) => {
-    const parent = exportedContext(scope, owner, ROOT_CONTEXT, true);
-    return parent === null ? (explicitParentContext(scope) ?? null) : parent;
+    const traceContext = internalOrTrustedTraceContext(evt, metadata);
+    if (!traceContext) {
+      return parentless;
+    }
+    if (traceContext.httpRequest) {
+      return httpParentContext(traceContext);
+    }
+    const owner = trustedSpanAliasOwner(evt);
+    const span =
+      exportedSpanContextForDiagnosticTraceContext(traceContext, "span", owner) ??
+      ((evt.type === "message.delivery.completed" || evt.type === "message.delivery.error") &&
+      traceContext.spanId
+        ? retainedTrustedSpanContexts.get(labelTurnKey(traceContext.traceId, traceContext.spanId))
+        : undefined) ??
+      exportedSpanContextForDiagnosticTraceContext(traceContext, "parent", owner);
+    if (!span) {
+      return traceContext.parentSpanId ||
+        (evt.type === "exec.process.completed" && traceContext.spanId)
+        ? null
+        : parentless;
+    }
+    return trace.setSpanContext(otelContextApi.active(), span);
   };
   const resolvedParentContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
   ) => {
-    const scope = internalOrTrustedTraceContext(evt, metadata);
-    if (evt.type === "message.dispatch.started" || evt.type === "message.processed") {
-      const dispatch = runtimeOptions.dispatchSpans.parentContext(scope);
+    if (
+      evt.type === "message.queued" ||
+      evt.type === "message.dispatch.started" ||
+      evt.type === "message.processed"
+    ) {
+      const dispatch = runtimeOptions.dispatchSpans.parentContext(
+        internalOrTrustedTraceContext(evt, metadata),
+      );
       if (dispatch) {
         return dispatch;
       }
     }
-    return resolvedTraceParent(scope, trustedSpanAliasOwner(evt));
-  };
-  const hasInvalidatedSender = (scope: DiagnosticTraceContext) => {
-    for (const id of [scope.spanId, scope.parentSpanId]) {
-      const retained =
-        id && retainedChannelTurns.get(retainedTrustedSpanContextKey(scope.traceId, id));
-      if (retained && !retained.context) {
-        return true;
-      }
-    }
-    return false;
+    const parent = exportedInternalOrTrustedContext(evt, metadata, ROOT_CONTEXT);
+    return parent === null
+      ? (internalOrTrustedExplicitParentContext(evt, metadata) ?? null)
+      : parent;
   };
   const activeInternalOrTrustedContext = (
     evt: DiagnosticEventPayload,
@@ -381,16 +308,13 @@ export function createDiagnosticsTraceRuntime(
     localDeliveryScope?: boolean,
   ) => {
     const parent = exportedInternalOrTrustedContext(evt, metadata);
+    if (parent === null) {
+      return internalOrTrustedExplicitParentContext(evt, metadata) ?? null;
+    }
     if (parent) {
       return parent;
     }
     const scope = internalOrTrustedTraceContext(evt, metadata);
-    if (scope && hasInvalidatedSender(scope)) {
-      return null;
-    }
-    if (parent === null) {
-      return explicitParentContext(scope) ?? null;
-    }
     return scope && localDeliveryScope ? null : contextForTraceContext(scope);
   };
   const resolveTurnContext = (traceContext: DiagnosticTraceContext) => {
@@ -421,14 +345,10 @@ export function createDiagnosticsTraceRuntime(
       if (
         evt.type === "run.started" ||
         evt.type === "harness.run.started" ||
+        evt.type === "message.queued" ||
         evt.type === "message.dispatch.started"
       ) {
         owners.set(span, { kind: "turn", trace: context });
-        retainChannelTurn(
-          retainedTrustedSpanContextKey(context.traceId, context.spanId),
-          span,
-          evt.type !== "message.dispatch.started",
-        );
       }
     }
     return span;
@@ -488,7 +408,7 @@ export function createDiagnosticsTraceRuntime(
     if (activeTrustedSpans.get(spanId) === span) {
       activeTrustedSpans.delete(spanId);
     }
-    endSpan(span, endTimeMs);
+    span.end(endTimeMs);
     for (const retainedKey of retainedKeys) {
       const traceId = traceContext.traceId;
       const retainedSpanId = retainedKey.spanId;
@@ -507,7 +427,6 @@ export function createDiagnosticsTraceRuntime(
     endTimeMs: number,
   ) => {
     if (context?.spanId) {
-      retainChannelTurn(retainedTrustedSpanContextKey(context.traceId, context.spanId), span, true);
       if (activeTrustedSpans.get(context.spanId) === span) {
         completeTrackedLifecycleSpan(context, span, endTimeMs);
         return;
@@ -518,48 +437,6 @@ export function createDiagnosticsTraceRuntime(
       pruneMapToMaxSize(retainedTrustedSpanContexts, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
     }
     span.end(endTimeMs);
-  };
-
-  const markChannelTurnFailed = (span: ReturnType<typeof tracer.startSpan>) => {
-    setSpanAttrs(span, { "openclaw.outcome": "error" });
-    span.setStatus({ code: SpanStatusCode.ERROR });
-  };
-
-  const startChannelTurn: ChannelTurnBridge["startChannelTurn"] = (scope, channel, agentId) => {
-    const id = scope.spanId;
-    if (!areDiagnosticsEnabledForProcess() || !id) {
-      return undefined;
-    }
-    const retained = retainedChannelTurns.get(retainedTrustedSpanContextKey(scope.traceId, id));
-    const active = activeTrustedSpans.get(id);
-    if (retained?.reported || (active && !retained)) {
-      return undefined;
-    }
-    const span =
-      active ??
-      spanWithDuration(
-        "openclaw.message.processed",
-        {
-          "openclaw.channel": normalizeDiagnosticValue(channel),
-          ...(agentId ? { "openclaw.agent": normalizeDiagnosticValue(agentId) } : {}),
-        },
-        undefined,
-        {
-          parentContext:
-            runtimeOptions.dispatchSpans.parentContext(scope) ?? resolvedTraceParent(scope),
-        },
-      );
-    channelTurnSpans.set(span, undefined);
-    activeTrustedSpans.set(id, span);
-    owners.set(span, { kind: "turn", trace: scope });
-    return (failed: boolean) => {
-      if (activeTrustedSpans.get(id) === span) {
-        if (failed && !channelTurnSpans.get(span)) {
-          markChannelTurnFailed(span);
-        }
-        completeTurnSpan(scope, span, Date.now());
-      }
-    };
   };
 
   const startGatewayHttpSpan = (
@@ -669,51 +546,6 @@ export function createDiagnosticsTraceRuntime(
     activeTrustedSpanAliases,
     trustedSpanAliasKey,
     spanWithDuration,
-    channelTurnBridge: {
-      startChannelTurn,
-      noteChannelTurnOutcome(scope, outcome) {
-        const span = scope.spanId && activeTrustedSpans.get(scope.spanId);
-        if (span && channelTurnSpans.has(span) && !channelTurnSpans.get(span)) {
-          channelTurnSpans.set(span, () => {
-            if (outcome === "error") {
-              markChannelTurnFailed(span);
-            } else {
-              setSpanAttrs(span, { "openclaw.outcome": outcome });
-            }
-          });
-        }
-      },
-      resolveDeliveryParent(scope) {
-        if (exportedContext(scope, undefined, undefined, true)) {
-          return "retained";
-        }
-        return hasInvalidatedSender(scope) ? "invalidated" : undefined;
-      },
-      retryChannelTurn(scope, state) {
-        const span = scope.spanId && activeTrustedSpans.get(scope.spanId);
-        if (!span && scope.spanId && state === "waiting") {
-          const retained = retainedChannelTurns.get(
-            retainedTrustedSpanContextKey(scope.traceId, scope.spanId),
-          );
-          if (retained) {
-            retained.reported = false;
-          }
-        }
-        if (span && channelTurnSpans.has(span)) {
-          if (state === "provisional") {
-            provisionalErrors.add(span);
-            return;
-          }
-          provisionalErrors.delete(span);
-          channelTurnSpans.set(
-            span,
-            state === "waiting" ? undefined : () => markChannelTurnFailed(span),
-          );
-        }
-      },
-    } satisfies ChannelTurnBridge,
-    channelTurnSpans,
-    provisionalErrors,
     startGatewayHttpSpan,
     trustedTraceContext,
     internalOrTrustedTraceContext,

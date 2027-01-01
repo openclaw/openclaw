@@ -1,21 +1,16 @@
 import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { hasInternalDiagnosticEventInterest } from "./diagnostic-event-listener-presence.js";
 import {
   createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
-  createDiagnosticTraceContextFromActiveScope,
   formatDiagnosticTraceparent,
   freezeDiagnosticTraceContext,
   getActiveDiagnosticTraceContext,
-  getParticipantProcessingTrace,
   isValidDiagnosticTraceFlags,
   runWithDiagnosticTraceContext,
   runWithDiagnosticSpanParent,
-  runWithParticipantProcessingTrace,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
-import { withSpanOrigin } from "./diagnostic-trace-origin.js";
 
 type McpRequest = {
   serverName: string;
@@ -47,17 +42,6 @@ export function isBackgroundCompletionPurpose(
 }
 
 export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
-  resolveDeliveryParent?: (trace: DiagnosticTraceContext) => "retained" | "invalidated" | undefined;
-  startChannelTurn?: (
-    trace: DiagnosticTraceContext,
-    channel: string,
-    agentId?: string,
-  ) => ((failed: boolean) => void) | undefined;
-  noteChannelTurnOutcome?: (trace: DiagnosticTraceContext, outcome: "skipped" | "error") => void;
-  retryChannelTurn?: (
-    trace: DiagnosticTraceContext,
-    state: "provisional" | "waiting" | "cancelled",
-  ) => void;
   startMcpRequest?: (
     trace: DiagnosticTraceContext,
     request: McpRequest,
@@ -110,184 +94,6 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
     activeBridge: undefined,
   }),
 );
-
-const preparedTurn = new AsyncContext<{
-  trace: DiagnosticTraceContext;
-  deliveryTrace?: DiagnosticTraceContext;
-  message: object | undefined;
-  originalMessage?: object;
-  canRetry?: (message: string) => boolean;
-  resume?: () => void;
-}>(Symbol.for("openclaw.preparedChannelTurnTrace"));
-
-export function noteChannelTurnOutcome(outcome: "skipped" | "error"): void {
-  const turn = preparedTurn.getStore();
-  if (!turn?.resume || (turn.deliveryTrace ?? turn.trace) !== getActiveDiagnosticTraceContext()) {
-    return;
-  }
-  try {
-    turn.resume();
-    tracePropagationState.activeBridge?.noteChannelTurnOutcome?.(turn.trace, outcome);
-  } catch {}
-}
-
-export function runWithChannelParticipantTrace<T>(
-  channel: string,
-  agentId: string,
-  message: object,
-  run: () => Promise<T>,
-): Promise<T> {
-  const turn = preparedTurn.getStore();
-  const active = getActiveDiagnosticTraceContext();
-  if (!turn || turn.trace !== active) {
-    return runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), run);
-  }
-  if (turn.resume) {
-    return runWithParticipantProcessingTrace(() =>
-      runWithChannelTurnTrace(channel, { participant: agentId }, message, run),
-    );
-  }
-  const { traceId, parentSpanId, parentKind, traceFlags } = active;
-  return runWithDiagnosticTraceContext(
-    createDiagnosticTraceContext({ traceId, parentSpanId, parentKind, traceFlags }),
-    run,
-  );
-}
-
-export function runRetryableChannelAttempt<T>(
-  attempt: () => Promise<T>,
-  canRetry: (message: string) => boolean,
-): Promise<T> {
-  const turn = preparedTurn.getStore();
-  return turn?.resume && turn.trace === getActiveDiagnosticTraceContext()
-    ? preparedTurn.run({ ...turn, canRetry }, attempt)
-    : attempt();
-}
-
-export function resumeChannelTurnTrace(
-  trace: DiagnosticTraceContext | undefined,
-  processingError: string | undefined,
-) {
-  const turn = preparedTurn.getStore();
-  if (turn?.resume && trace && (turn.trace === trace || turn.deliveryTrace === trace)) {
-    turn.resume();
-    if (typeof processingError === "string" && turn.canRetry?.(processingError)) {
-      try {
-        tracePropagationState.activeBridge?.retryChannelTurn?.(trace, "provisional");
-      } catch {}
-    }
-  }
-}
-
-export function noteChannelTurnRetry(): ((ready: boolean) => void) | undefined {
-  const turn = preparedTurn.getStore();
-  if (!turn?.resume || turn.trace !== getActiveDiagnosticTraceContext()) {
-    return undefined;
-  }
-  try {
-    tracePropagationState.activeBridge?.retryChannelTurn?.(turn.trace, "waiting");
-  } catch {}
-  return (ready) => {
-    try {
-      turn.resume?.();
-      if (!ready) {
-        tracePropagationState.activeBridge?.retryChannelTurn?.(turn.trace, "cancelled");
-      }
-    } catch {}
-  };
-}
-
-export async function runWithChannelTurnTrace<T>(
-  channel: string,
-  origin: "prepared" | "inbound" | { participant: string },
-  message: object,
-  run: () => Promise<T>,
-  originalMessage?: object,
-): Promise<T> {
-  let start = tracePropagationState.activeBridge?.startChannelTurn;
-  const active = getActiveDiagnosticTraceContext();
-  const prepared = preparedTurn.getStore();
-  if (
-    origin === "inbound" &&
-    prepared &&
-    (prepared.message === message || prepared.originalMessage === message) &&
-    prepared.trace === active
-  ) {
-    prepared.resume?.();
-    return preparedTurn.run({ ...prepared, message: undefined, originalMessage: undefined }, run);
-  }
-  if (!start) {
-    if (!hasInternalDiagnosticEventInterest("message.processed")) {
-      return run();
-    }
-    if (origin === "prepared" && active) {
-      return preparedTurn.run({ trace: active, message, originalMessage }, run);
-    }
-    if (origin === "inbound") {
-      const trace = createDiagnosticTraceContextFromActiveScope();
-      return runWithDiagnosticTraceContext(trace, () =>
-        preparedTurn.run(
-          { trace: getActiveDiagnosticTraceContext() ?? trace, message: undefined },
-          run,
-        ),
-      );
-    }
-    return run();
-  }
-  const agentId = typeof origin === "object" ? origin.participant : undefined;
-  const trace = agentId
-    ? getParticipantProcessingTrace()
-    : origin === "prepared" && active
-      ? active
-      : createDiagnosticTraceContextFromActiveScope();
-  if (!trace) {
-    return run();
-  }
-  let end: ((failed: boolean) => void) | undefined;
-  try {
-    if (agentId) {
-      prepared?.resume?.();
-    }
-    end = start(trace, channel, agentId);
-  } catch {}
-  if (!end) {
-    return run();
-  }
-  const resume = () => {
-    const next = tracePropagationState.activeBridge?.startChannelTurn;
-    if (end && next && next !== start) {
-      try {
-        if (agentId) {
-          prepared?.resume?.();
-        }
-        end = next(trace, channel, agentId) ?? end;
-        start = next;
-      } catch {}
-    }
-  };
-  let failed = true;
-  try {
-    const result = await (agentId
-      ? preparedTurn.run({ trace, deliveryTrace: active, message: undefined, resume }, run)
-      : trace === active
-        ? preparedTurn.run({ trace, message, originalMessage, resume }, run)
-        : runWithDiagnosticTraceContext(trace, () =>
-            preparedTurn.run(
-              { trace: getActiveDiagnosticTraceContext() ?? trace, message: undefined, resume },
-              run,
-            ),
-          ));
-    failed = false;
-    return result;
-  } finally {
-    try {
-      resume();
-      end?.(failed);
-    } catch {}
-    end = undefined;
-    start = undefined;
-  }
-}
 
 type DashboardTurn = {
   ownsHarness: (runId: string) => boolean;
@@ -477,34 +283,9 @@ export function runWithExportedDiagnosticTraceContext<T>(
   run: () => T,
 ): T {
   const bridge = tracePropagationState.activeBridge;
-  if (
-    !bridge &&
-    trace?.spanId &&
-    (hasInternalDiagnosticEventInterest("message.delivery.completed") ||
-      hasInternalDiagnosticEventInterest("message.delivery.error"))
-  ) {
-    const sender = withSpanOrigin(
-      { ...trace, parentKind: trace.parentKind ?? (trace.parentSpanId ? "local" : undefined) },
-      true,
-    );
-    return runWithDiagnosticTraceContext(sender, run);
-  }
-  if (trace?.spanId && bridge) {
-    if (resolveExportedTraceContext(bridge, trace)?.spanId) {
-      return runWithDiagnosticTraceContext(trace, run);
-    }
-    let parent;
-    try {
-      parent = bridge.resolveDeliveryParent?.(trace);
-    } catch {}
-    if (parent === "retained") {
-      return runWithDiagnosticTraceContext(trace, run);
-    }
-    if (parent === "invalidated") {
-      return runWithDiagnosticTraceContext(createDiagnosticTraceContext(), run);
-    }
-  }
-  return run();
+  return trace?.spanId && bridge && resolveExportedTraceContext(bridge, trace)?.spanId
+    ? runWithDiagnosticTraceContext(trace, run)
+    : run();
 }
 
 export function captureNodeInvokeTraceparent(): string | undefined {

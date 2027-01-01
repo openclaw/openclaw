@@ -16,7 +16,6 @@ import {
 import {
   createDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
-  runWithParticipantProcessingTrace,
 } from "../infra/diagnostic-trace-context.js";
 import * as workerCpu from "../infra/worker-cpu.js";
 import * as workerMessages from "../infra/worker-message-metrics.js";
@@ -26,7 +25,6 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { expectCallCount as expectCalls } from "../test-utils/mock-call-assertions.js";
-import { emitMessageProcessedDiagnosticEvent } from "./diagnostic-message-content.js";
 import * as runActivity from "./diagnostic-run-activity.js";
 import {
   getDiagnosticSessionState,
@@ -36,8 +34,6 @@ import * as stabilityBundle from "./diagnostic-stability-bundle.js";
 import * as stability from "./diagnostic-stability.js";
 import {
   diagnosticLogger,
-  logMessageDispatchCompleted,
-  logMessageDispatchStarted,
   logMessageQueued,
   logSessionStateChange,
   logWebhookReceived,
@@ -165,62 +161,6 @@ it("samples quiet audit buffers on heartbeat without public events or early pers
 });
 
 const MAX_DIAGNOSTIC_CONTENT_CHARS = 128 * 1024;
-
-it.each([false, true])(
-  "retains an explicitly captured processed trace in participant scope %s",
-  async (participant) => {
-    const events: DiagnosticEventPayload[] = [];
-    cleanups.push(onDiagnosticEvent((event) => events.push(event)));
-    const captured = createDiagnosticTraceContext();
-    const active = createDiagnosticTraceContext();
-    runWithDiagnosticTraceContext(active, () => {
-      const emit = () =>
-        emitMessageProcessedDiagnosticEvent({
-          channel: "test",
-          outcome: "completed",
-          trace: captured,
-        });
-      return participant ? runWithParticipantProcessingTrace(emit) : emit();
-    });
-    await waitForDiagnosticEventsDrained();
-    expect(events.filter((event) => event.type === "message.processed")).toMatchObject([
-      { trace: captured },
-    ]);
-  },
-);
-
-it.each([false, true])(
-  "keeps resolver dispatch internal with a matching trace (participant: %s)",
-  async (participant) => {
-    const events = vi.fn<Parameters<typeof onInternalDiagnosticEvent>[0]>();
-    cleanups.push(
-      onInternalDiagnosticEvent(events, {
-        include: ["message.dispatch.started", "message.dispatch.completed"],
-      }),
-    );
-    const turn = createDiagnosticTraceContext();
-    runWithDiagnosticTraceContext(turn, () => {
-      const dispatch = () => {
-        logMessageDispatchStarted({ channel: "slack", source: "replyResolver" });
-        logMessageDispatchCompleted({
-          channel: "slack",
-          source: "replyResolver",
-          outcome: "completed",
-          durationMs: 1,
-        });
-      };
-      return participant ? runWithParticipantProcessingTrace(dispatch) : dispatch();
-    });
-    await waitForDiagnosticEventsDrained();
-    const trace = participant ? { traceId: turn.traceId, parentSpanId: turn.spanId } : turn;
-    const metadata = { internal: true, trusted: false };
-    expect(events.mock.calls).toMatchObject([
-      [{ type: "message.dispatch.started", source: "replyResolver", trace }, metadata],
-      [{ type: "message.dispatch.completed", source: "replyResolver", trace }, metadata],
-    ]);
-    expect(events.mock.calls[1]?.[0].trace).toEqual(events.mock.calls[0]?.[0].trace);
-  },
-);
 
 it("bounds captured content and preserves ingesting-agent attribution on dispatch", () => {
   setRuntimeConfigSnapshot({ diagnostics: { otel: { enabled: true, captureContent: true } } });

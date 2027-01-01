@@ -5,7 +5,6 @@ import {
   recordAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../channels/turn/agent-run-terminal-outcome.js";
-import { runWithChannelParticipantTrace } from "../infra/diagnostic-trace-propagation.js";
 import { buildAgentSessionKey } from "../routing/resolve-route.js";
 import {
   DEFAULT_ACCOUNT_ID,
@@ -292,14 +291,8 @@ export async function dispatchGroupThread(
           threadId: ctx.MessageThreadId?.toString(),
         }).sessionKey;
       }
-      const runParticipant = async () => {
-        const child = prepareParticipant(params, sessionKey);
-        return withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) });
-      };
-      if (cfg.diagnostics?.enabled === false) {
-        return runParticipant();
-      }
-      return runWithChannelParticipantTrace(channel, turn.agentId, ctx, runParticipant);
+      const child = prepareParticipant(params, sessionKey);
+      return withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) });
     },
   });
   const all = (test: (result: DispatchFromConfigResult) => boolean) =>

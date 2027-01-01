@@ -77,7 +77,6 @@ describe("outbound", () => {
     const send = { text: twitchOutbound.sendText!, media: twitchOutbound.sendMedia! };
     const result = await send[kind](input);
     expect(result.receipt).toBe(receipt);
-    expect(result.meta?.deliveryUnconfirmed).toBe(true);
     expect(result).toMatchObject({ messageId: "msg-123", timestamp: 1700000000123 });
     expect(sendMessageTwitchInternal).toHaveBeenLastCalledWith(expect.objectContaining({ text }));
   });

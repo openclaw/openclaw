@@ -2,7 +2,6 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { normalizeChatType } from "../channels/chat-type.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isDiagnosticsEnabled } from "../infra/diagnostic-events.js";
-import { runWithChannelTurnTrace } from "../infra/diagnostic-trace-propagation.js";
 import {
   measureDiagnosticsTimelineSpan,
   measureDiagnosticsTimelineSpanSync,
@@ -15,7 +14,6 @@ import {
 } from "../infra/outbound/deliver-hooks.js";
 import { logMessageReceived } from "../logging/diagnostic.js";
 import { createKeyedFifoLeaseRegistry, type KeyedFifoLease } from "../shared/keyed-fifo-lease.js";
-import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { observeAgentRunStart } from "./agent-run-start.js";
 import { resolveCommandTurnContext } from "./command-turn-context.js";
 import { resolveDetectedCommandTurnContext } from "./command-turn-detection.js";
@@ -186,7 +184,7 @@ function buildDispatchTimelineAttributes(ctx: MsgContext | FinalizedMsgContext) 
 type DispatchInboundResult = DispatchFromConfigResult;
 export { settleReplyDispatcher } from "./dispatch-dispatcher.js";
 
-type DispatchInboundParams = {
+export async function dispatchInboundMessage(params: {
   ctx: MsgContext | FinalizedMsgContext;
   cfg: OpenClawConfig;
   dispatcher: ReplyDispatcher;
@@ -198,30 +196,7 @@ type DispatchInboundParams = {
   replyPayloadRunState?: ReplyPayloadRunState;
   outboundHooks?: "enabled" | "disabled";
   onSettled?: () => void | Promise<void>;
-};
-
-function withInboundTurn<T>(
-  { ctx, cfg }: Pick<DispatchInboundParams, "ctx" | "cfg">,
-  run: () => Promise<T>,
-): Promise<T> {
-  const channel = ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider;
-  return !channel ||
-    ctx.InternalTurnSource ||
-    channel === INTERNAL_MESSAGE_CHANNEL ||
-    !isDiagnosticsEnabled(cfg)
-    ? run()
-    : runWithChannelTurnTrace(channel, "inbound", ctx, run);
-}
-
-export async function dispatchInboundMessage(
-  params: DispatchInboundParams,
-): Promise<DispatchInboundResult> {
-  return withInboundTurn(params, () => dispatchInboundMessageCore(params));
-}
-
-async function dispatchInboundMessageCore(
-  params: DispatchInboundParams,
-): Promise<DispatchInboundResult> {
+}): Promise<DispatchInboundResult> {
   const replyOptions =
     params.toolsAllow === undefined
       ? params.replyOptions
@@ -299,13 +274,6 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
   params: BufferedInboundDispatcherParams,
   ownership: InboundHookOwnership,
 ): Promise<DispatchInboundResult> {
-  return withInboundTurn(params, () => dispatchBuffered(params, ownership));
-}
-
-async function dispatchBuffered(
-  params: BufferedInboundDispatcherParams,
-  ownership: InboundHookOwnership,
-): Promise<DispatchInboundResult> {
   const finalized = finalizeInboundContext(params.ctx);
   const foregroundReplyLease = reserveForegroundReplyLease(finalized, params.cfg);
   const replyOperationRunState: ReplyOperationRunState =
@@ -358,7 +326,7 @@ async function dispatchBuffered(
     : replyOptions.onTypingController;
   markReplyPayloadSendingBeforeDeliverInstalled(dispatcher, replyPayloadBeforeDeliver);
   try {
-    return await dispatchInboundMessageCore({
+    return await dispatchInboundMessage({
       ctx: finalized,
       cfg: params.cfg,
       dispatcher,
@@ -420,13 +388,6 @@ async function dispatchInboundMessageWithPlainDispatcherCore(
   params: PlainInboundDispatcherParams,
   messageSending: "legacy" | "projected",
 ): Promise<DispatchInboundResult> {
-  return withInboundTurn(params, () => dispatchPlain(params, messageSending));
-}
-
-async function dispatchPlain(
-  params: PlainInboundDispatcherParams,
-  messageSending: "legacy" | "projected",
-): Promise<DispatchInboundResult> {
   const finalized = finalizeInboundContext(params.ctx);
   const { replyPayloadRunState, replyPayloadBeforeDeliver, beforeDeliver } =
     prepareInboundReplyHooks(finalized, params.replyOptions, params.dispatcherOptions, {
@@ -437,7 +398,7 @@ async function dispatchPlain(
     beforeDeliver,
   });
   markReplyPayloadSendingBeforeDeliverInstalled(dispatcher, replyPayloadBeforeDeliver);
-  return await dispatchInboundMessageCore({
+  return await dispatchInboundMessage({
     ctx: finalized,
     cfg: params.cfg,
     dispatcher,
