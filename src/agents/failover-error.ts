@@ -1,4 +1,7 @@
-import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
+import {
+  asDateTimestampMs,
+  parseStrictNonNegativeInteger,
+} from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalObjectRecord,
   readStringField,
@@ -25,12 +28,16 @@ import {
   findErrorProperty,
   isFailoverError,
   isTimeoutError,
+  isTimeoutFailover,
   readDirectErrorCode,
   readDirectErrorMessage,
   type CliTimeoutContext,
 } from "./failover/error.js";
 import { findLocalWorkerTaskFailure } from "./failover/local-preparation-error.js";
-import { resolveExecutionApprovalFailureMessage } from "./failover/message-patterns.js";
+import {
+  isPlainRequestAbort,
+  resolveExecutionApprovalFailureMessage,
+} from "./failover/message-patterns.js";
 import { resolveRetryAfterMs } from "./failover/retry-evidence.js";
 import type { FailoverClassification, FailoverReason, FailoverSignal } from "./failover/signal.js";
 import { renderRateLimitRetryExhaustion } from "./failover/user-copy.js";
@@ -50,6 +57,7 @@ import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
   isSessionPlacementSettlementClosedError,
   isAgentRunSupersededAbortReason,
+  readAgentRunAbortCause,
 } from "./run-termination.js";
 import { isSessionTranscriptTurnMismatchErrorMessage } from "./sessions/transcript-turn-error.js";
 
@@ -91,6 +99,14 @@ export function hasRecordedModelFallbackStop(error: unknown): boolean {
   return collectErrorGraphCandidates(error, resolveNestedErrors).some(isRecordedModelFallbackStop);
 }
 
+function isStoppedRequest(error: unknown): boolean {
+  if (readErrorName(error) !== "AbortError") {
+    return false;
+  }
+  const cause = readAgentRunAbortCause(error);
+  return cause === "user-stop" || cause === "stop" || cause === "rpc";
+}
+
 export function hasModelFallbackStop(error: unknown): boolean {
   return (
     isSessionPlacementSettlementClosedError(error) ||
@@ -98,6 +114,7 @@ export function hasModelFallbackStop(error: unknown): boolean {
     collectErrorGraphCandidates(error, resolveNestedErrors).some(
       (candidate) =>
         isRecordedModelFallbackStop(candidate) ||
+        isStoppedRequest(candidate) ||
         isSessionTranscriptTurnMismatchErrorMessage(readDirectErrorMessage(candidate)) ||
         (isFailoverError(candidate) && isCliTerminalStopCode(candidate.code)),
     )
@@ -176,7 +193,14 @@ export function findCliTimeoutError(
   );
 }
 
-export function resolveFailoverStatus(reason: FailoverReason, code?: string): number | undefined {
+export function resolveFailoverStatus(
+  reason: FailoverReason,
+  code?: string,
+  message?: string,
+): number | undefined {
+  if (reason === "timeout" && isPlainRequestAbort(message, code)) {
+    return undefined;
+  }
   return normalizeFailoverStatus(FAILOVER_STATUS.get(reason), code);
 }
 
@@ -246,6 +270,11 @@ function readDirectErrorType(err: unknown): string | undefined {
 
 function readDirectProvider(err: unknown): string | undefined {
   return normalizeOptionalString(asOptionalObjectRecord(err)?.provider);
+}
+
+function readDirectRateLimitResetAt(err: unknown): number | undefined {
+  const candidate = asDateTimestampMs(asOptionalObjectRecord(err)?.rateLimitResetAt);
+  return candidate !== undefined && candidate > 0 ? candidate : undefined;
 }
 
 function readDirectErrorDetails(err: unknown): string[] | undefined {
@@ -507,7 +536,7 @@ function resolveFailoverClassificationFromErrorInternal(
     return classification;
   }
 
-  if (isTimeoutError(err)) {
+  if (isTimeoutFailover(err)) {
     return {
       kind: "reason",
       reason: "timeout",
@@ -524,7 +553,8 @@ export function resolveFailoverClassificationFromError(
     isAgentHarnessPreflightError(err) ||
     findLocalWorkerTaskFailure(err) ||
     collectErrorGraphCandidates(err, resolveNestedErrors).some(
-      (candidate) => candidate instanceof AgentHarnessModelRequestPolicyError,
+      (candidate) =>
+        candidate instanceof AgentHarnessModelRequestPolicyError || isStoppedRequest(candidate),
     )
   ) {
     return null;
@@ -609,9 +639,13 @@ export function describeFailoverError(err: unknown): {
   }
   const signal = normalizeErrorSignal(err);
   const message = signal.message ?? String(err);
+  const reason = resolveFailoverReasonFromError(err) ?? undefined;
+  const rateLimitResetAt =
+    reason === "rate_limit" ? findErrorProperty(err, readDirectRateLimitResetAt) : undefined;
   return {
     message,
-    reason: resolveFailoverReasonFromError(err) ?? undefined,
+    ...(rateLimitResetAt !== undefined ? { rateLimitResetAt } : {}),
+    reason,
     status: signal.status,
     code: signal.code,
     provider: signal.provider,
@@ -701,9 +735,21 @@ export function coerceToFailoverError(
   const signal = normalizeErrorSignal(err);
   const message = signal.message ?? String(err);
   const code = signal.code;
-  const status = signal.status ?? resolveFailoverStatus(reason, code);
+  const status =
+    signal.status ??
+    resolveFailoverStatus(
+      reason,
+      code,
+      context?.timeout || (isPlainRequestAbort(message, code) && isTimeoutError(err))
+        ? undefined
+        : message,
+    );
+  const structuredResetAt =
+    reason === "rate_limit" ? findErrorProperty(err, readDirectRateLimitResetAt) : undefined;
   const retryAfterMs =
-    reason === "rate_limit" ? resolveRetryAfterMs(message, Date.now(), err) : undefined;
+    reason === "rate_limit" && structuredResetAt === undefined
+      ? resolveRetryAfterMs(message, Date.now(), err)
+      : undefined;
 
   const shouldSuspend =
     Boolean(context?.sessionId) && (reason === "rate_limit" || reason === "billing");
@@ -714,7 +760,8 @@ export function coerceToFailoverError(
       {
         reason,
         rateLimitRetriesExhausted: context?.rateLimitRetriesExhausted,
-        rateLimitResetAt: retryAfterMs === undefined ? undefined : Date.now() + retryAfterMs,
+        rateLimitResetAt:
+          structuredResetAt ?? (retryAfterMs === undefined ? undefined : Date.now() + retryAfterMs),
         provider: context?.provider ?? signal.provider,
         model: context?.model,
         profileId: context?.profileId,

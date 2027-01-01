@@ -1,13 +1,20 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { FailoverError } from "../agents/failover/error.js";
 import { createConfigReadError, createInvalidConfigError } from "../config/io.invalid-config.js";
+import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
 import { GatewayCredentialsRequiredError, GatewayTransportError } from "../gateway/call.js";
 import {
   StateDatabaseAdmissionPendingError,
   StateDatabaseMaintenanceScopeError,
   StateDatabaseOfflineMaintenanceError,
 } from "../infra/gateway-state-owner-record.js";
+import {
+  captureSecretRedactionRegistrySnapshot,
+  registerSecretValueForRedaction,
+} from "../logging/secret-redaction-registry.js";
+import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import { UpdateSchemaRefusalError } from "../state/openclaw-update-schema-refusal.js";
+import { createCommandSecretError } from "./command-secret-failure.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import {
   formatCliFailureLines,
@@ -25,7 +32,12 @@ function failure(error: unknown, argv?: string[], debug = false) {
   });
 }
 
-afterEach(() => vi.unstubAllEnvs());
+const initialConfig = runtimeConfigPublication.current;
+afterEach(() => {
+  vi.unstubAllEnvs();
+  resetSecretRedactionRegistryForTest();
+  runtimeConfigPublication.current = initialConfig;
+});
 it.each([
   [Object.assign(new Error("already reported"), { name: "ExitError" }), false, "0"],
   [new Error("action failed"), false, "1"],
@@ -198,10 +210,29 @@ it.each([
   expect(formatCliOperatorError(error, { argv: [], env: {} })).toBe("original failure");
 });
 
-it("uses the canonical typed envelope and redacts the message", () => {
+it.each([
+  ["cli-literal-credential", "***"],
+  ["1", "1"],
+  ["abcde", "abcde"],
+  ["abcdef", "***"],
+])("keeps short bare CLI values intact for %s", (literal, displayed) => {
   const token = "sk-abcdefghijklmnopqrstuv";
-  const payload = formatCliJsonFailure(new Error(`Authorization: Bearer ${token}`));
-
+  const credential = "cli-prefixed-credential";
+  runtimeConfigPublication.current = {
+    config: {
+      tools: { media: { image: { request: { headers: { "X-Proxy-Auth": `Key ${literal}` } } } } },
+    },
+    revision: {},
+  };
+  registerSecretValueForRedaction(`Key ${credential}`);
+  registerSecretValueForRedaction("soft 1");
+  const error = Object.assign(
+    new Error(
+      `HTTP 401: ${credential} ${literal}; used 1; header=Key ${literal}\nAuthorization: Bearer ${token}`,
+    ),
+    { code: credential },
+  );
+  const payload = formatCliJsonFailure(error);
   expect(payload).toEqual({
     ok: false,
     error: {
@@ -210,6 +241,12 @@ it("uses the canonical typed envelope and redacts the message", () => {
     },
   });
   expect(payload.error.message).not.toContain(token);
+  expect(payload.error.message).not.toContain(credential);
+  expect(payload.error.message).toContain(`HTTP 401: *** ${displayed}; used 1; header=***`);
+  expect(formatCliOperatorError(error)).toBe(payload.error.message);
+  expect(error.message).toContain(credential);
+  expect(error.code).toBe(credential);
+  expect(captureSecretRedactionRegistrySnapshot().values).not.toContain(credential);
 });
 it("keeps nested causes behind the debug gate", () => {
   const error = new Error("Promotion is not available.", {
@@ -346,5 +383,40 @@ it.each([false, true])(
       expect(lines).toContain("[openclaw] Stack:");
       expect(lines).toContain("[openclaw] Error: boom");
     }
+  },
+);
+
+it.each([
+  {
+    gateway: undefined,
+    reason:
+      "Couldn't resolve models.providers.openrouter.apiKey. Make the environment variable, file, or other secret source available where you run this command, then try again.",
+  },
+  {
+    gateway: "unsupported",
+    reason:
+      "Couldn't resolve models.providers.openrouter.apiKey, and the running Gateway doesn't support resolving secrets for this command. Update the Gateway or make the environment variable, file, or other secret source available where you run this command, then try again.",
+  },
+  {
+    gateway: "failed",
+    reason:
+      "Couldn't resolve models.providers.openrouter.apiKey, and the request to the Gateway failed. Check the Gateway connection or make the environment variable, file, or other secret source available where you run this command, then try again.",
+  },
+] as const)(
+  "names the unresolved secret and its recovery with Gateway state $gateway",
+  ({ gateway, reason }) => {
+    const message = "models status: failed (transport detail)";
+    const error = createCommandSecretError(message, {
+      paths: ["models.providers.openrouter.apiKey"],
+      gateway,
+      cause: new Error("transport cause"),
+    });
+    expect(failure(error, ["models", "status"])).toEqual([
+      "[openclaw] The CLI command failed.",
+      `[openclaw] Reason: ${reason}`,
+      "[openclaw] For help, run `openclaw doctor`.",
+    ]);
+    expect(formatCliJsonFailure(error).error.message).toBe(message);
+    expect(failure(error, ["models", "status"], true).join("\n")).toContain("transport cause");
   },
 );

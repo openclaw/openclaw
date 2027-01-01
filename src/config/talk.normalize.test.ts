@@ -1,8 +1,34 @@
 import { describe, expect, it } from "vitest";
 import { TALK_TEST_PROVIDER_ID } from "../test-utils/talk-test-provider.js";
-import { buildTalkConfigResponse, normalizeTalkSection } from "./talk.js";
+import {
+  buildTalkConfigResponse,
+  normalizeTalkSection,
+  resolveActiveTalkProviderConfig,
+  resolveConfiguredTalkRealtimeProviderId,
+  resolveConfiguredTalkSpeechProviderId,
+} from "./talk.js";
 
 describe("talk normalization", () => {
+  it("keeps explicit Talk providers when provider maps are empty", () => {
+    const talk = { provider: "elevenlabs", providers: {} };
+    const realtime = { provider: "openai", providers: {} };
+    const resolved = { provider: "elevenlabs", config: {} };
+
+    expect.soft(resolveConfiguredTalkSpeechProviderId({ talk })).toBe("elevenlabs");
+    expect.soft(resolveConfiguredTalkRealtimeProviderId({ talk: { realtime } })).toBe("openai");
+    expect.soft(resolveActiveTalkProviderConfig(talk)).toEqual(resolved);
+    const response = buildTalkConfigResponse(talk);
+    expect.soft(response).toEqual({ provider: "elevenlabs", resolved });
+    expect(response?.providers).toBeUndefined();
+  });
+
+  it("rejects unmatched and blocked Talk providers", () => {
+    const unmatched = { provider: "elevenlabs", providers: { other: {} } };
+    const blocked = { provider: "constructor", providers: {} };
+    expect(resolveConfiguredTalkSpeechProviderId({ talk: unmatched })).toBeUndefined();
+    expect(resolveConfiguredTalkSpeechProviderId({ talk: blocked })).toBeUndefined();
+  });
+
   it("preserves the explicit ambient Talk agent", () => {
     expect(normalizeTalkSection({ agentId: " ops " })).toEqual({ agentId: "ops" });
     expect(buildTalkConfigResponse({ agentId: "ops" })).toEqual({ agentId: "ops" });

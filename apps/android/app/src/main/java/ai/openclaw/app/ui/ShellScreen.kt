@@ -38,6 +38,7 @@ internal enum class Tab {
   ProvidersModels,
   Files,
   Dashboard,
+  DashboardPages,
 }
 
 @Composable
