@@ -831,6 +831,10 @@ function installControlUiMockGateway(
     return isRecord(value) && typeof value.raw === "string";
   }
 
+  function configuredFileHash(value: unknown) {
+    return isRecord(value) && hasOwn(value, "raw") ? configHash(value) : null;
+  }
+
   function fullSaveFixture(value: unknown) {
     const versionedConfig = isRecord(value) && isRecord(value.config) && configHash(value) !== null;
     return readMockSnapshot(value, versionedConfig);
@@ -840,9 +844,9 @@ function installControlUiMockGateway(
     if (rawFileOnLoad && (!configHash(next) || !fullSaveFixture(next))) {
       return;
     }
-    const nextFileHash = hasRawConfig(next) ? configHash(next) : null;
+    const nextFileHash = configuredFileHash(next);
     const sameConfiguredFile = nextFileHash
-      ? hasRawConfig(configFixture) && configHash(configFixture) === nextFileHash
+      ? configuredFileHash(configFixture) === nextFileHash
       : preferenceFixtures.sameValue(configFixture, next);
     configFixture = next;
     if (!sameConfiguredFile) {
@@ -1469,13 +1473,19 @@ function installControlUiMockGateway(
           return configured.value;
         }
         const raw = isRecord(params) ? params.raw : undefined;
-        const config = typeof raw === "string" ? parseMockConfig(raw, null) : null;
-        if (typeof raw !== "string" || !isRecord(config)) {
+        const parsed = typeof raw === "string" ? parseMockConfig(raw, null) : null;
+        if (typeof raw !== "string" || !isRecord(parsed)) {
           return {
             __mockError: { code: "INVALID_REQUEST", message: "Expected a config object in raw" },
           };
         }
-        const saved = writeMockConfig(snapshot, method, config, raw);
+        const previous = parseMockConfig(snapshot.raw, snapshot.parsed);
+        const projected =
+          snapshot.valid !== false && isRecord(previous)
+            ? withFixtureDefaults(previous, parsed, mockConfigSource(snapshot))
+            : parsed;
+        const config = isRecord(projected) ? projected : parsed;
+        const saved = writeMockConfig(snapshot, method, config, raw, parsed);
         return {
           ...(isRecord(configured.value) ? configured.value : {}),
           ok: true,
@@ -1490,13 +1500,23 @@ function installControlUiMockGateway(
       if (fixtureRejected(configured.value)) {
         return configured.value;
       }
-      if (isConfigScript(scenario.methodResponses[method])) {
-        if (configured.found) {
-          selectConfigFixture(configured.value);
-        }
-        if (!rawFileOnLoad) {
-          return configured.found ? (configState ?? configured.value) : {};
-        }
+      const scripted = isConfigScript(scenario.methodResponses[method]);
+      if (scripted && configured.found) {
+        selectConfigFixture(configured.value);
+      }
+      const view = configured.value;
+      if (
+        isRecord(view) &&
+        view.raw === null &&
+        view.parsed === null &&
+        view.valid !== false &&
+        view.exists !== false &&
+        hasRawConfig(configState)
+      ) {
+        return view;
+      }
+      if (scripted && !rawFileOnLoad) {
+        return configured.found ? (configState ?? view) : {};
       }
       const snapshot = configState ?? readMockSnapshot(configFixture);
       if (snapshot || rawFileOnLoad) {

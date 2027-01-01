@@ -518,6 +518,92 @@ it.for(["config.set", "config.apply"] as const)(
 );
 
 it.for(["config.set", "config.apply"] as const)(
+  "keeps the saved %s file separate from a limited view of an earlier revision",
+  async (method, { gatewayPage }) => {
+    const seed = { hash: "initial", raw: "{}", config: {} };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": seed },
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const config = { logging: { level: "debug" } };
+    const raw = JSON.stringify(config);
+    const saved = await request("save", method, { raw, baseHash: seed.hash });
+    const view = { hash: seed.hash, raw: null, parsed: null, config: {}, applyFailed: true };
+    const gateway = getGateway(gatewayPage.window);
+    gateway.setMethodResponse("config.get", view);
+    expect(await request("limited", "config.get", {})).toEqual(view);
+    gateway.setMethodResponse("config.get", seed);
+    const full = await request("full", "config.get", {});
+    expect(full).toMatchObject({ config, raw, hash: saved.hash });
+    gateway.setMethodResponse("config.get", view);
+    gatewayPage.execute(script);
+    const reloaded = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await reloaded.request("repeat", "config.get", {})).toEqual(view);
+    getGateway(gatewayPage.window).setMethodResponse("config.get", seed);
+    const current = await reloaded.request("current", "config.get", {});
+    expect(current).toMatchObject({ config, raw, hash: saved.hash });
+    expect(current).not.toHaveProperty("applyFailed");
+    expect(
+      await reloaded.request("save-again", method, { raw: seed.raw, baseHash: saved.hash }),
+    ).toMatchObject({ ok: true, hash: "mock-config-hash-2" });
+  },
+);
+
+it.for(["config.set", "config.apply"] as const)(
+  "retains resolved values through %s until the authored value changes",
+  async (method, { gatewayPage }) => {
+    const parsed = { ui: { seamColor: "${THEME_COLOR}" } };
+    const config = { ui: { seamColor: "#abcdef" } };
+    const seed = {
+      hash: "file",
+      raw: JSON.stringify(parsed),
+      parsed,
+      config,
+      sourceConfig: config,
+      resolved: config,
+      runtimeConfig: config,
+    };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": seed },
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const saved = await request("save", method, { raw: seed.raw, baseHash: seed.hash });
+    const read = await request("saved", "config.get", {});
+    expect(read).toMatchObject({ ...seed, hash: saved.hash });
+    const logging = { level: "debug" };
+    const raw = JSON.stringify({ ...parsed, logging });
+    const next = await request("edit", method, { raw, baseHash: saved.hash });
+    gatewayPage.execute(script);
+    const reloaded = gatewayPage.connect();
+    await flushMockTimers();
+    const resolved = { ...config, logging };
+    expect(await reloaded.request("reload", "config.get", {})).toMatchObject({
+      raw,
+      parsed: { ...parsed, logging },
+      config: resolved,
+      sourceConfig: resolved,
+      resolved,
+      runtimeConfig: resolved,
+      hash: next.hash,
+    });
+    const replacement = { ui: { seamColor: "#123456" } };
+    await reloaded.request("replace", method, {
+      raw: JSON.stringify(replacement),
+      baseHash: next.hash,
+    });
+    const after = await reloaded.request("after", "config.get", {});
+    expect(after.config).toEqual(replacement);
+    expect(after.sourceConfig).toEqual(replacement);
+    expect(after.parsed).toEqual(replacement);
+  },
+);
+
+it.for(["config.set", "config.apply"] as const)(
   "keeps the %s revision guard when a scripted read omits the file hash",
   async (method, { gatewayPage }) => {
     const seed = { raw: "{}", config: {}, hash: "file" };
