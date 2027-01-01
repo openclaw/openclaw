@@ -1777,9 +1777,11 @@ class MainViewModel internal constructor(
   internal suspend fun patchChatSession(patch: ChatSessionPatch) {
     var rejection: ErrorShape? = null
     val chat = ensureRuntime().chat
+    val ownsCurrentAgent = chat.captureCurrentAgent()
     if (chat.patchSession(patch) { rejection = it }) return
     currentCoroutineContext().ensureActive()
-    chat.refreshSessionsForCurrentWindow()
+    if (!ownsCurrentAgent()) return
+    chat.refreshSessionsForCurrentWindow(ownsCurrentAgent)
     val message =
       when {
         !isConnected.value -> nativeString("Could not update this thread. Reconnect and try again.")

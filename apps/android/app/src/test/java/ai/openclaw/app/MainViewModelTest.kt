@@ -16,6 +16,8 @@ import android.net.Uri
 import android.os.Looper
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -143,6 +145,30 @@ class MainViewModelTest {
       }
       assertEquals("Could not rename this thread. Try a different name.", ShadowToast.getTextOfLatestToast())
       assertTrue(waitUntil { "sessions.list" in requested })
+
+      val patchSent = CompletableDeferred<Unit>()
+      val refusal = CompletableDeferred<Unit>()
+      val late: suspend (String, String?) -> String = { method, _ ->
+        if (method == "sessions.patch") {
+          patchSent.complete(Unit)
+          refusal.await()
+          throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "late refusal"))
+        }
+        """{"sessions":[]}"""
+      }
+      ReflectionHelpers.setField(controller, "requestGateway", late)
+      ShadowToast.reset()
+      val patch = CoroutineScope(Dispatchers.Main).launch { viewModel.patchChatSession(ChatSessionPatch(key = "agent:main:child", category = "Work")) }
+      assertTrue(waitUntil { patchSent.isCompleted })
+      controller.switchSession("agent:garden:main")
+      refusal.complete(Unit)
+      assertTrue(waitUntil { patch.isCompleted })
+      assertEquals(0, ShadowToast.shownToastCount())
+      assertFalse(
+        controller.errorText.value
+          .orEmpty()
+          .contains("late refusal"),
+      )
 
       ShadowToast.reset()
       drainWithMainLooper {

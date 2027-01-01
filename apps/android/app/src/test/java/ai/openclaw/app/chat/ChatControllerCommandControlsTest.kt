@@ -887,6 +887,44 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
+  fun historyClearsAGroupAfterAMissedEvent() =
+    runTest {
+      var placement = """"category":"Work","sidebarRoot":false"""
+      val (controller) =
+        chatControllerTestSetup {
+          respond("sessions.list") {
+            // Only history may answer after the missed event.
+            check("category" in placement) { "offline" }
+            """{"sessions":[{"key":"main","agentId":"main","sessionId":"session-main",$placement}]}"""
+          }
+          respond("health", "{}")
+          respond("chat.history") {
+            """{"sessionId":"session-main","messages":[],"sessionInfo":{"key":"main","agentId":"main","sessionId":"session-main",$placement}}"""
+          }
+        }
+      controller.handleGatewayEvent("health", null)
+      controller.load("main")
+      controller.refreshSessions(limit = 50)
+      advanceUntilIdle()
+      assertEquals(
+        "Work",
+        controller.sessions.value
+          .single()
+          .category,
+      )
+
+      placement = """"sidebarRoot":false"""
+      controller.refresh()
+      advanceUntilIdle()
+      assertEquals(
+        null,
+        controller.sessions.value
+          .single()
+          .category,
+      )
+    }
+
+  @Test
   fun failedReadAcknowledgementUnlatchesForRetry() =
     runTest {
       var failPatches = true

@@ -1580,6 +1580,13 @@ class ChatController internal constructor(
       }
     }
 
+  /** Captures the selected Gateway and agent so a late result can't reach the next selection. */
+  internal fun captureCurrentAgent(): () -> Boolean {
+    val gatewayScope = currentCacheScope()
+    val agentId = resolveAgentIdForSessionKey(_sessionKey.value)
+    return { gatewayScope == currentCacheScope() && agentId == resolveAgentIdForSessionKey(_sessionKey.value) }
+  }
+
   internal suspend fun patchSession(
     request: ChatSessionPatch,
     onRejected: (ErrorShape) -> Unit = {},
@@ -1587,6 +1594,7 @@ class ChatController internal constructor(
     with(request) {
       val sessionKey = key.trim().takeIf { it.isNotEmpty() } ?: return@with false
       val requestCacheScope = currentCacheScope()
+      val ownsCurrentAgent = captureCurrentAgent()
       val capturedOwnerAgentId =
         normalizeSessionSelectionOwner(sessionKey, ownerAgentId)
           ?: if (sessionKey == _sessionKey.value) resolveAgentIdForSessionKey(sessionKey) else null
@@ -1698,7 +1706,7 @@ class ChatController internal constructor(
         true
       } catch (err: Throwable) {
         (err as? GatewayRequestRejected)?.let { onRejected(it.gatewayError) }
-        updateErrorText(err.message)
+        synchronized(gatewayScopeApplyLock) { if (ownsCurrentAgent()) updateErrorText(err.message) }
         false
       }
     }
@@ -6112,9 +6120,12 @@ class ChatController internal constructor(
     wake: SessionWakeDeadline? = null,
     wakeRequestOwner: SessionRosterOwner? = null,
     wakeLease: GatewaySession.RequestLease? = null,
+    isCurrent: () -> Boolean = { true },
   ): Boolean =
     sessionRosterLoadMutex.withLock {
+      // Owner first: a later switch then fails the owner checks below.
       val owner = currentRosterOwner()
+      if (!isCurrent()) return@withLock false
       if (wake != null) {
         synchronized(gatewayScopeApplyLock) {
           if (wake.isRetry && retryWake?.deadline === wake && (wakeOwner != owner || wakeLease?.isCurrent() != true)) clearSessionWindowWake()
@@ -6172,8 +6183,8 @@ class ChatController internal constructor(
     scope.launch { fetchSessionsForCurrentWindow(wake = wake, wakeRequestOwner = owner, wakeLease = lease) }
   }
 
-  internal fun refreshSessionsForCurrentWindow() {
-    scope.launch { fetchSessionsForCurrentWindow() }
+  internal fun refreshSessionsForCurrentWindow(isCurrent: () -> Boolean = { true }) {
+    scope.launch { fetchSessionsForCurrentWindow(isCurrent = isCurrent) }
   }
 
   private suspend fun pollHealthIfNeeded(
