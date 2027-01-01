@@ -130,36 +130,48 @@ function readIndentedValue(
   keyIndex: number,
   { prefixed, blockScalar }: { prefixed: boolean; blockScalar: boolean },
 ): string | undefined {
-  const rest = lines.slice(keyIndex + 1);
   const sequenceItem = /^-(?:\s|$)/;
-  const first = blockScalar ? undefined : rest.find((line) => !/^\s*(?:#|$)/.test(line));
-  const indentless = first !== undefined && sequenceItem.test(first);
-  const boundary = rest.findIndex((next) => next !== "" && !/^\s/.test(next));
-  const stop = blockScalar
-    ? boundary
-    : rest.findIndex(
-        (next) => next !== "" && !/^[\s#]/.test(next) && !(indentless && sequenceItem.test(next)),
-      );
-  const tail = stop === -1 ? rest : rest.slice(0, stop);
-  let source = `${lines[keyIndex]}\n${tail.join("\n")}\n`;
+  let indentless: boolean | undefined;
+  let boundary = lines.length;
+  let stop = keyIndex + 1;
+  for (; stop < lines.length; stop++) {
+    const next = expectDefined(lines[stop], "frontmatter value line");
+    if (!blockScalar && indentless === undefined && !/^\s*(?:#|$)/.test(next)) {
+      indentless = sequenceItem.test(next);
+    }
+    if (next === "" || /^\s/.test(next)) {
+      continue;
+    }
+    boundary = Math.min(boundary, stop);
+    if (blockScalar || (!next.startsWith("#") && !(indentless && sequenceItem.test(next)))) {
+      break;
+    }
+  }
+  let source = lines.slice(keyIndex, stop).join("\n") + "\n";
   const options = { prettyErrors: false, keepSourceTokens: true };
   let doc = parseDocument(source, options);
-  const closer = rest[stop];
-  if (!blockScalar && doc.errors.length && closer && /^[}\]]/.test(closer)) {
+  const closer = lines[stop];
+  const addCloser =
+    !blockScalar && doc.errors.length > 0 && closer !== undefined && /^[}\]]/.test(closer);
+  if (addCloser) {
     source += closer + "\n";
     doc = parseDocument(source, options);
   }
   const error = doc.errors[0];
-  if (error && boundary >= 0 && boundary < tail.length) {
+  if (error && (addCloser || boundary < stop)) {
     const firstValue = isMap(doc.contents) ? doc.contents.items[0]?.value : undefined;
     const end =
-      isCollection(firstValue) || isScalar(firstValue) ? firstValue.range?.[2] : undefined;
+      addCloser && isCollection(firstValue) && firstValue.flow
+        ? firstValue.range?.[1]
+        : isCollection(firstValue) || isScalar(firstValue)
+          ? firstValue.range?.[2]
+          : undefined;
     if (end !== undefined && end < source.length && end <= error.pos[0]) {
       source = source.slice(0, end);
       doc = parseDocument(source, options);
     }
-    if (doc.errors.length) {
-      source = lines.slice(keyIndex, keyIndex + 1 + boundary).join("\n") + "\n";
+    if (doc.errors.length && boundary < stop) {
+      source = lines.slice(keyIndex, boundary).join("\n") + "\n";
       doc = parseDocument(source, options);
     }
   }
