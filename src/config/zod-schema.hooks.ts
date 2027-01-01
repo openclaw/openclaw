@@ -36,6 +36,7 @@ export const HookMappingSchema = z
       .regex(/^[^.[\]]+$/, "forEach must be a top-level payload key")
       .optional(),
     deliver: z.boolean().optional(),
+    allowUnsafeExternalContent: z.boolean().optional(),
     channel: z.string().trim().min(1).optional(),
     to: z.string().optional(),
     model: z.string().optional(),
@@ -84,6 +85,7 @@ export const HooksGmailSchema = z
     includeBody: z.boolean().optional(),
     maxBytes: z.number().int().positive().optional(),
     renewEveryMinutes: z.number().int().positive().optional(),
+    allowUnsafeExternalContent: z.boolean().optional(),
     serve: z
       .strictObject({
         bind: z.string().optional(),

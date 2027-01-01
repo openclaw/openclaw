@@ -272,6 +272,9 @@ async function readResult(file, { missingOk = false } = {}) {
           { file: name },
         );
       }
+      if (after.some((line) => line.trim() === "structuredContent:")) {
+        throw bad("The saved result contains multiple structuredContent blocks");
+      }
       value = parse(json);
     }
     if (!isJsonObject(value)) {

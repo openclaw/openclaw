@@ -1304,7 +1304,11 @@ describe("web source previews in chat history", () => {
         toolCallId: "fetch-1",
         toolName: "web_fetch",
         content: [text("Guide")],
-        details: fetchDetails,
+        details: {
+          ...fetchDetails,
+          spill: { path: "/tmp/page" },
+          text: "Route details\n\n[Showing truncated web_fetch content. Full output: /tmp/page.]",
+        },
       },
       {
         role: "toolResult",
@@ -1319,6 +1323,7 @@ describe("web source previews in chat history", () => {
         },
       },
     ]);
+    expect(fetched).not.toHaveProperty("details.spill");
     expect(fetched).toMatchObject({
       details: {
         externalContent: fetchStamp,

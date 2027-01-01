@@ -135,6 +135,12 @@ it("reads production multi-block MCP output for candidates and page", async () =
   ).toBe(true);
 });
 
+it("refuses a saved copy with two structured results", async () => {
+  const dir = tempDirs.make("notion-multiple-");
+  const text = [asText(pageResult()), asText(pageResult({ title: "Other" }))].join("\n");
+  expect((await readPage(dir, "multiple", text)).json.problem).toBe("bad-result");
+});
+
 it("refuses a multi-block result that carries the omission notice", async () => {
   const dir = tempDirs.make("notion-multiframe-cut-");
   const text = multiBlock(pageResult(), [
