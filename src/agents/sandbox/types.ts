@@ -144,6 +144,8 @@ export type SandboxContext = {
   skillsWorkspaceDir?: string;
   skillsEligibility?: SkillEligibilityContext;
   skillUsagePaths?: SkillUsagePath[];
+  skillsSelectionBound?: boolean;
+  skillsPending?: string;
   readOnlyResourceMounts?: Array<{ hostPath: string; containerPath: string }>;
   workspaceAccess: SandboxWorkspaceAccess;
   runtimeId: string;
@@ -170,11 +172,14 @@ export type SandboxContext = {
 };
 
 export type SandboxWorkspaceInfo = {
+  backendId?: SandboxBackendId;
   workspaceDir: string;
   containerWorkdir?: string;
   skillsWorkspaceDir?: string;
   skillsEligibility?: SkillEligibilityContext;
   skillUsagePaths?: SkillUsagePath[];
+  skillsSelectionBound?: boolean;
+  skillsPending?: string;
   readOnlyResourceMounts?: Array<{ hostPath: string; containerPath: string }>;
   workspaceAccess?: SandboxWorkspaceAccess;
 };

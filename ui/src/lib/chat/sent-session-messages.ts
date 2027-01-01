@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
 import type { ChatItem, ToolCard } from "./chat-types.ts";
 import { readMessageSenderSession } from "./message-normalizer.ts";
 import { extractToolCardsCached, readSentSessionMessage } from "./tool-cards.ts";
@@ -18,7 +19,12 @@ export function readSentTo(message: unknown) {
   }
   // SAFETY: Only sentSessionMessages writes this field, from readSentSessionMessage's state.
   const state = sentTo.state as SentState;
-  return { recipient, state, reason: readNonBlankString(sentTo.reason) };
+  return {
+    recipient,
+    state,
+    runId: normalizeOptionalString(sentTo.runId),
+    error: normalizeOptionalString(sentTo.error),
+  };
 }
 
 export function sentSessionMessages(
@@ -40,12 +46,18 @@ export function sentSessionMessages(
       if (!card.callId) {
         continue;
       }
-      const key = "session-send:" + JSON.stringify([card.runId ?? turn, card.callId]);
-      const call = calls.get(key);
+      const keyOf = (callId: string) =>
+        "session-send:" + JSON.stringify([card.runId ?? turn, callId]);
+      const callKey = keyOf(card.callId);
+      const parentKey = card.parentToolCallId && keyOf(card.parentToolCallId);
+      const parent = parentKey && calls.get(parentKey);
+      const key =
+        parent && unwrapToolCallForDisplay(parent).name === "sessions_send" ? parentKey : callKey;
+      const call = calls.get(callKey);
       const paired =
         call && card.args === undefined ? { ...card, name: call.name, args: call.args } : card;
       if (card.args !== undefined) {
-        calls.set(key, card);
+        calls.set(callKey, card);
       }
       const sent = seen.has(key) ? undefined : readSentSessionMessage(paired);
       if (!sent) {
@@ -62,7 +74,12 @@ export function sentSessionMessages(
           timestamp: entry.timestamp,
           runId: card.runId,
           content: [{ type: "text", text: sent.text }],
-          [SENT_TO]: { ...sent.recipient, state: sent.state, reason: sent.reason },
+          [SENT_TO]: {
+            ...sent.recipient,
+            state: sent.state,
+            runId: sent.runId,
+            error: sent.error,
+          },
         },
       };
       cache.set(key, message);

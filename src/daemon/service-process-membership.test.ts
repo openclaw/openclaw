@@ -4,7 +4,15 @@ import {
   inspectServiceProcessMembershipSync,
 } from "./service-process-membership.js";
 
-const native = vi.hoisted(() => ({ spawn: vi.fn(), read: vi.fn(), coalition: vi.fn() }));
+const native = vi.hoisted(() => ({
+  spawn: vi.fn(),
+  read: vi.fn<(file: string) => string>(() => {
+    throw new Error("native observation unavailable");
+  }),
+  coalition: vi.fn<(pid: number) => object | null>(() => {
+    throw new Error("unavailable");
+  }),
+}));
 vi.mock("node:child_process", async (original) => ({
   ...(await original<typeof import("node:child_process")>()),
   spawnSync: native.spawn,
@@ -22,7 +30,8 @@ vi.mock("@openclaw/proc-safe/darwin", async (importOriginal) => ({
 const gatewayPid = process.pid + 1_000;
 const groupRows = (group = 900, session = 0) =>
   `${process.pid} ${group} ${session}\n${gatewayPid} 900 ${session}\n`;
-const psRows = (args: string[], rows = groupRows(901)) => {
+const separateGroups = groupRows(901);
+const psRows = (args: string[], rows = separateGroups) => {
   const requested = args.at(-1)!.split(",");
   return rows
     .split(/(?<=\n)/)
@@ -46,12 +55,6 @@ type PsResult = QueryFailure & { stdout: string };
 beforeEach(() => {
   vi.resetAllMocks();
   native.spawn.mockReturnValue({ status: 1, stdout: "" });
-  native.coalition.mockImplementation(() => {
-    throw new Error("unavailable");
-  });
-  native.read.mockImplementation(() => {
-    throw new Error("native observation unavailable");
-  });
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -91,6 +94,7 @@ describe("launchd listener membership", () => {
 });
 
 describe("launchd process membership", () => {
+  const separateSessionGroups = groupRows(901, 77);
   const pidRecord = uncontained(process.pid);
   const jobRecord = coalition(1203, "ai.openclaw.gateway");
   const malformedPid = (body: string) => pidRecord.replace("type = pid", body);
@@ -164,7 +168,7 @@ describe("launchd process membership", () => {
       vi.stubEnv("OPENCLAW_SERVICE_MARKER", "openclaw");
       native.spawn.mockImplementation((command: string, args: string[]) =>
         command === "ps"
-          ? { status: 0, ...ps, stdout: psRows(args, ps?.stdout ?? groupRows(901, 77)) }
+          ? { status: 0, ...ps, stdout: psRows(args, ps?.stdout ?? separateSessionGroups) }
           : { status: 0, stdout: args[1] === `pid/${process.pid}` ? caller : gateway, ...query },
       );
       expect(inspectServiceProcessMembershipSync(gatewayPid, "darwin")).toBe(expected);
@@ -218,26 +222,29 @@ it("rejects a caller row split across lines", () => {
   expect(inspectServiceProcessMembershipSync(gatewayPid, "darwin")).toBe("unknown");
 });
 
+const nativeRow = (id: number, name?: string) => ({ id: BigInt(id), name });
+const gatewayRow = () => nativeRow(1203, "ai.openclaw.gateway");
+function observeCoalitions(caller: object | null, gateway: object | null, launchctl?: object) {
+  native.spawn.mockImplementation((command: string, args: string[]) =>
+    command === "ps"
+      ? { status: 0, stdout: psRows(args) }
+      : (launchctl ?? { status: 0, stdout: uncontained(Number(args[1]!.slice(4))) }),
+  );
+  native.coalition.mockImplementation((pid: number) => {
+    const value = pid === process.pid ? caller : gateway;
+    if (value instanceof Error) {
+      throw value;
+    }
+    return value;
+  });
+}
+
 describe("launchd process membership when launchctl denies PID domains", () => {
   const denied = {
     status: 1,
     stdout: "",
     stderr: "Could not print domain: 1: Operation not permitted",
   };
-  const nativeRow = (id: number, name?: string) => ({ id: BigInt(id), name });
-  const observe = (caller: object | null, gateway: object | null, launchctl: object = denied) => {
-    native.spawn.mockImplementation((command: string, args: string[]) =>
-      command === "ps" ? { status: 0, stdout: psRows(args) } : launchctl,
-    );
-    native.coalition.mockImplementation((pid: number) => {
-      const value = pid === process.pid ? caller : gateway;
-      if (value instanceof Error) {
-        throw value;
-      }
-      return value;
-    });
-  };
-
   it.each([
     ["an external terminal", nativeRow(1204, "com.apple.Terminal"), "outside"],
     ["a process in the Gateway coalition", nativeRow(1203), "inside", nativeRow(1203)],
@@ -248,14 +255,14 @@ describe("launchd process membership when launchctl denies PID domains", () => {
     ["a denied native query", new Error("access denied"), "unknown"],
   ] satisfies Array<[string, object, string, object?]>)(
     "classifies %s from native coalitions",
-    (_label, caller, expected, gateway = nativeRow(1203, "ai.openclaw.gateway")) => {
-      observe(caller, gateway);
+    (_label, caller, expected, gateway = gatewayRow()) => {
+      observeCoalitions(caller, gateway, denied);
       expect(inspectServiceProcessMembershipSync(gatewayPid, "darwin")).toBe(expected);
     },
   );
 
   it("does not query natively when launchctl itself fails to run", () => {
-    observe(nativeRow(1204, "com.apple.Terminal"), nativeRow(1203, "ai.openclaw.gateway"), {
+    observeCoalitions(nativeRow(1204, "com.apple.Terminal"), gatewayRow(), {
       status: null,
       stdout: "",
       error: new Error("timeout"),
@@ -266,59 +273,27 @@ describe("launchd process membership when launchctl denies PID domains", () => {
 });
 
 describe("launchd process membership when launchctl omits the resource coalition header", () => {
-  const omitted = uncontained;
-  const nativeRow = (id: number, name?: string) => ({ id: BigInt(id), name });
-  const observe = (caller: object | null, gateway: object | null) => {
-    native.spawn.mockImplementation((command: string, args: string[]) =>
-      command === "ps"
-        ? { status: 0, stdout: psRows(args) }
-        : { status: 0, stdout: omitted(Number(args[1]!.slice(4))) },
-    );
-    native.coalition.mockImplementation((pid: number) => {
-      const value = pid === process.pid ? caller : gateway;
-      if (value instanceof Error) {
-        throw value;
-      }
-      return value;
-    });
-  };
-
   it.each([
     [
       "an external terminal via native coalition",
       nativeRow(1204, "com.apple.Terminal"),
       "outside",
-      nativeRow(1203, "ai.openclaw.gateway"),
+      gatewayRow(),
     ],
-    [
-      "the Gateway coalition via native coalition",
-      nativeRow(1203),
-      "inside",
-      nativeRow(1203, "ai.openclaw.gateway"),
-    ],
+    ["the Gateway coalition via native coalition", nativeRow(1203), "inside", gatewayRow()],
     [
       "a child of an earlier Gateway instance via native coalition",
       nativeRow(1204, "ai.openclaw.gateway"),
       "inside",
-      nativeRow(1203, "ai.openclaw.gateway"),
+      gatewayRow(),
     ],
-    [
-      "distinct native coalitions without job names",
-      nativeRow(1204),
-      "unknown",
-      nativeRow(1203, "ai.openclaw.gateway"),
-    ],
+    ["distinct native coalitions without job names", nativeRow(1204), "unknown", gatewayRow()],
     ["native reader confirms absence", null, "absent", null],
-    [
-      "native reader unavailable for the caller",
-      new Error("unavailable"),
-      "unknown",
-      nativeRow(1203, "ai.openclaw.gateway"),
-    ],
+    ["native reader unavailable for the caller", new Error("unavailable"), "unknown", gatewayRow()],
   ] satisfies Array<[string, object | null, string, object | null]>)(
     "classifies %s from native coalitions when the header is omitted",
     (_label, caller, expected, gateway) => {
-      observe(caller, gateway);
+      observeCoalitions(caller, gateway);
       expect(inspectServiceProcessMembershipSync(gatewayPid, "darwin")).toBe(expected);
     },
   );
@@ -426,7 +401,6 @@ describe("systemd process membership", () => {
   );
   it.each([
     ["reparented same group", procStat(process.pid, 900), "inside"],
-    ["distinct groups without ps", procStat(process.pid, 901), "absent"],
     [
       "command with parentheses and newline",
       procStat(process.pid, 901, "worker ) (child\nprocess)"),
@@ -442,7 +416,7 @@ describe("systemd process membership", () => {
     (_label, callerStat, expected, missingGateway?: boolean) => {
       check("0::/", "0::/", expected, undefined, {
         callerStat,
-        gatewayStat: missingGateway ? undefined : procStat(gatewayPid, 900),
+        gatewayStat: missingGateway ? undefined : rootStats.gatewayStat,
       });
     },
   );

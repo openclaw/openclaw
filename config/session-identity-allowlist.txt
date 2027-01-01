@@ -105,7 +105,7 @@ extensions/codex/src/session-catalog-adoption.ts	2
 extensions/codex/src/session-catalog-control.ts	1
 extensions/codex/src/session-catalog-node-adoption.ts	2
 extensions/copilot/harness.ts	17
-extensions/copilot/src/attempt-transcript-journal.ts	2
+extensions/copilot/src/attempt-transcript-journal.ts	1
 extensions/crabbox/src/crabbox-worker-desktop-windows.ts	4
 extensions/crabbox/src/crabbox-worker-lifetime.ts	1
 extensions/crabbox/src/crabbox-worker-node-process.ts	4
@@ -270,13 +270,13 @@ src/agents/bash-tools.exec-cron-grant.ts	2
 src/agents/bash-tools.exec-host-gateway.ts	1
 src/agents/bash-tools.exec-host-node-policy.ts	2
 src/agents/bash-tools.exec-host-shared.ts	3
-src/agents/cli-output-events.ts	4
+src/agents/cli-output-events.ts	2
 src/agents/cli-output-stream.ts	2
 src/agents/cli-runner.ts	1
 src/agents/cli-runner/cli-live-session-registry.ts	2
 src/agents/cli-runner/cli-run-recovery.ts	2
 src/agents/cli-runner/cli-run-settlement.ts	4
-src/agents/cli-runner/cli-run-transcript.ts	29
+src/agents/cli-runner/cli-run-transcript.ts	2
 src/agents/cli-runner/execute-plugin.ts	3
 src/agents/cli-runner/execute.ts	3
 src/agents/cli-runner/history-boundary.ts	6
@@ -504,7 +504,6 @@ src/agents/tools/sessions-access.ts	3
 src/agents/tools/sessions-control-authority.ts	12
 src/agents/tools/sessions-history-tool.ts	2
 src/agents/tools/sessions-list-tool.ts	2
-src/agents/tools/sessions-resolution.ts	2
 src/agents/tools/sessions-search-tool.ts	7
 src/agents/tools/sessions-send-communication-endpoint.ts	2
 src/agents/tools/sessions-send-communication.ts	23
@@ -607,7 +606,7 @@ src/channels/turn/admitting-gateway-delivery.ts	1
 src/channels/turn/direct-delivery-custody.ts	1
 src/cli/daemon-cli/install-restore-cli.ts	1
 src/cli/daemon-cli/lifecycle-unmanaged.ts	3
-src/cli/daemon-cli/restart-health-diagnostics.ts	3
+src/cli/daemon-cli/restart-health-diagnostics.ts	2
 src/cli/devices-cli.runtime.ts	1
 src/cli/gateway-cli/run-loop-request.ts	1
 src/cli/gateway-cli/systemd-activation.ts	2
@@ -655,7 +654,6 @@ src/commands/doctor-telegram-general-topic-conversations.ts	1
 src/commands/doctor-update-rehearsal-inventory.ts	1
 src/commands/doctor-update-schema-guard.ts	9
 src/commands/doctor/auth-alias-receipt.ts	1
-src/commands/doctor/shared/legacy-cli-session-binding.ts	1
 src/commands/doctor/shared/legacy-config-migrations.qqbot.ts	1
 src/commands/doctor/shared/session-entry-rewrite.ts	2
 src/commands/doctor/shared/session-entry-shape.ts	6
@@ -764,7 +762,7 @@ src/gateway/github-publication-shared-read.kernel.ts	10
 src/gateway/github-publication-shared-read.ts	10
 src/gateway/github-publication-store.worker.ts	4
 src/gateway/github-publication-task-workspace.ts	1
-src/gateway/github-publication-transcript.ts	6
+src/gateway/github-publication-transcript.ts	4
 src/gateway/github-publication-worktree-owner.ts	3
 src/gateway/github-publication.ts	2
 src/gateway/github-repository-publication-workspace.ts	1
@@ -1025,7 +1023,6 @@ src/gateway/session-sharing.ts	5
 src/gateway/session-subagent-reactivation.ts	4
 src/gateway/session-subagent-resume.ts	14
 src/gateway/session-transcript-files.fs.ts	4
-src/gateway/session-transcript-memory-reader.ts	3
 src/gateway/session-transcript-read-kernel.ts	2
 src/gateway/session-transcript-title-reader.worker.ts	4
 src/gateway/session-utils-read-lifetime.ts	4

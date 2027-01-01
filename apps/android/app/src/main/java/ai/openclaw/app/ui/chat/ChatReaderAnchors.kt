@@ -69,9 +69,6 @@ internal class ChatReaderAnchors(
     val truncated: Boolean,
   )
 
-  /** The header floats over the transcript, so reading starts at its lower edge. */
-  var readingTop: () -> Float = { 0f }
-
   private var pendingReply: ReplyPosition? = null
   private val rows = mutableMapOf<Any, Row>()
   private var viewport: LayoutCoordinates? = null
@@ -234,8 +231,7 @@ internal class ChatReaderAnchors(
     // Width reflow can move scroll boundaries without changing the glyph's height.
     // Reapply the preferred position on geometry changes, retaining real clamps between them.
     if (value.viewportSize != view.size || value.extentHeight != height) {
-      val top = readingTop()
-      value.targetY = value.preferredY.coerceIn(top, (view.size.height - height).coerceAtLeast(top))
+      value.targetY = value.preferredY.coerceIn(0f, (view.size.height - height).coerceAtLeast(0f))
       value.viewportSize = view.size
       value.extentHeight = height
     }
@@ -250,7 +246,7 @@ internal class ChatReaderAnchors(
       .mapNotNull { point ->
         if (point.measurement !== layoutInfo) return@mapNotNull null
         val coordinates = point.coordinates?.takeIf { it.isAttached } ?: return@mapNotNull null
-        val visible = view.localBoundingBoxOf(coordinates).intersect(Rect(0f, readingTop(), view.size.width.toFloat(), view.size.height.toFloat()))
+        val visible = view.localBoundingBoxOf(coordinates).intersect(Rect(0f, 0f, view.size.width.toFloat(), view.size.height.toFloat()))
         if (visible.width <= 0f || visible.height <= 0f) return@mapNotNull null
         val layout = point.textLayout
         val local = coordinates.localPositionOf(view, visible.topLeft)

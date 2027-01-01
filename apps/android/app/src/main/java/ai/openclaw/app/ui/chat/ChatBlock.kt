@@ -74,7 +74,7 @@ internal fun ChatBlockHeader(
 @Composable
 internal fun ChatMoreButton(
   text: String,
-  modifier: Modifier = Modifier.fillMaxWidth(),
+  modifier: Modifier = Modifier,
   contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
   onClick: () -> Unit,
 ) {

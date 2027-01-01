@@ -105,7 +105,7 @@ internal fun ChatMessageDisclosure(
 
   if (visible && active != null && state != null) {
     key(active) {
-      ChatFullMessageReader(state, onRetry = { open(active.message, retry = true) }, onDismiss = { close() })
+      ChatFullMessageReader(state, onRetry = { open(active.message, retry = true) }, onDismiss = ::close)
     }
   }
 }

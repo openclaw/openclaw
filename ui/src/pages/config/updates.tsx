@@ -697,7 +697,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                 <>
                   <Show when={statusTitle().tone === "ok" && props.gatewayVersion}>
                     <p class="updates-event__body">
-                      {schedule()?.install?.kind === "git"
+                      {schedule()?.install?.kind === "git" && schedule()?.channel === "dev"
                         ? t("updates.history.now.upToDateGit", {
                             branch: branch(),
                             version: props.gatewayVersion!,
@@ -993,7 +993,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                       ? t("updates.page.devPackageAutomaticHint")
                       : settings().checksDisabled
                         ? t("updates.page.checksDisabledAutomaticHint")
-                        : t("updates.page.automaticUpdatesDescription")
+                        : undefined
                 }
                 checked={!settings().extendedStable && settings().autoEnabled}
                 disabled={

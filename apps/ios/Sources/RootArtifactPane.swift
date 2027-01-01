@@ -64,6 +64,7 @@ struct RootArtifactPane: ViewModifier {
                         }
                         .accessibilityAddTraits(fillsWindow ? .isModal : [])
                         .ignoresSafeArea(.keyboard)
+                        .chatPanePanel()
                         .transition(self.reduceMotion ? .opacity : .move(edge: .trailing))
                 }
             }

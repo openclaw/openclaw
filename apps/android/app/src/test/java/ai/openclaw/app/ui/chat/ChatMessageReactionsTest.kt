@@ -94,7 +94,7 @@ class ChatMessageReactionsTest {
       .onNode(hasContentDescription("OpenClaw") and hasText("diagram.png"))
       .performSemanticsAction(SemanticsActions.OnLongClick) { it() }
     composeRule.onNodeWithText("Copy").assertDoesNotExist()
-    composeRule.onNodeWithText("Add reaction").performClick()
+    composeRule.onNodeWithText("React").performClick()
     val positions =
       listOf("👍", "❤️", "🎉", "👀", "🚀", "😂").map { emoji ->
         composeRule
@@ -120,7 +120,7 @@ class ChatMessageReactionsTest {
     composeRule
       .onNode(hasContentDescription("OpenClaw") and hasText("Saved reply"))
       .performSemanticsAction(SemanticsActions.OnLongClick) { it() }
-    composeRule.onNodeWithText("Add reaction").performClick()
+    composeRule.onNodeWithText("React").performClick()
     composeRule.onNodeWithText("More…").performClick()
     composeRule.onNode(hasSetTextAction()).performTextReplacement("👍🎉")
     composeRule.onNode(hasSetTextAction()).performImeAction()
@@ -147,7 +147,7 @@ class ChatMessageReactionsTest {
     composeRule
       .onNode(hasContentDescription("You") and hasText("Saved reply"))
       .performSemanticsAction(SemanticsActions.OnLongClick) { it() }
-    composeRule.onNodeWithText("Add reaction").assertDoesNotExist()
+    composeRule.onNodeWithText("React").assertDoesNotExist()
   }
 
   @Composable

@@ -45,6 +45,8 @@ internal data class ChatMessageAction(
 private class HeldMessage(
   val author: String,
   val text: String,
+  /** What the bubble shows, also while the whole text is still out of reach. */
+  val preview: String,
   /** People type plain text, so only replies are Markdown. */
   val isMarkdown: Boolean,
   val photo: (@Composable () -> Unit)?,
@@ -67,6 +69,7 @@ internal fun ChatMessageActionHost(
   onReply: (String) -> Unit,
   modifier: Modifier = Modifier,
   author: String = "",
+  preview: String = text,
   photo: (@Composable () -> Unit)? = null,
   details: ChatMessageDetails? = null,
   showSessionActions: Boolean = false,
@@ -134,12 +137,12 @@ internal fun ChatMessageActionHost(
   }
 
   // The sheet outlives this row, so it reads the newest state the row had.
-  val held by rememberUpdatedState(HeldMessage(author, text, !user, photo, details, actions, moreActions))
+  val held by rememberUpdatedState(HeldMessage(author, text, preview, !user, photo, details, actions, moreActions))
   Box(
     modifier =
       modifier.combinedClickable(
         onClick = { keyboard?.hide() },
-        onLongClick = { readers.open { onDismiss -> HeldMessageSheet(held, onDismiss) } },
+        onLongClick = { readers.open(reading = false) { onDismiss -> HeldMessageSheet(held, onDismiss) } },
         onLongClickLabel = nativeString("Message actions"),
       ),
   ) {
@@ -174,7 +177,7 @@ private fun HeldMessageSheet(
     BackHandler(enabled = page != HeldMessagePage.Actions, onBack = back)
     when (page) {
       HeldMessagePage.Actions -> {
-        ChatMessageExcerpt(message.author, message.text, message.photo)
+        ChatMessageExcerpt(message.author, message.preview, message.photo)
         message.actions.forEach { action -> ActionRow(action) { choose(action) } }
         if (message.actions.isNotEmpty() && message.moreActions.isNotEmpty()) {
           HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), color = ClawTheme.colors.border)
@@ -187,7 +190,7 @@ private fun HeldMessageSheet(
       }
 
       HeldMessagePage.Details -> {
-        ChatMessageExcerpt(message.author, message.text, message.photo)
+        ChatMessageExcerpt(message.author, message.preview, message.photo)
         message.details?.let { ChatMessageDetailRows(it) }
       }
     }
