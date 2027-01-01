@@ -83,6 +83,7 @@ export class SessionManagerHydration extends SessionManagerCore {
     let appendParentId: string | null | undefined;
     let parentId: string | null = null;
     let previous: string | undefined;
+    const pendingLeaf = this.pendingDeliberateAppend ? this.leafId : null;
     let entryId: string | undefined = firstId;
     while (entryId !== undefined) {
       const retained = visible.slice(cursor, cursor + REWRITE_PAGE_ROWS);
@@ -137,8 +138,11 @@ export class SessionManagerHydration extends SessionManagerCore {
         }
         order.add(id);
         previous = id;
+        if (id === pendingLeaf) {
+          break;
+        }
       }
-      entryId = rewrite.nextEntryId;
+      entryId = previous === pendingLeaf ? undefined : rewrite.nextEntryId;
     }
     if (cursor !== visible.length) {
       throw new Error("Incomplete transcript rewrite path");

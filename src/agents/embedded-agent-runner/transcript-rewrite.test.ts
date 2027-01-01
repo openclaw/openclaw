@@ -235,6 +235,18 @@ function rewrite(sessionManager: SessionManager, entryId: string, message: Agent
   });
 }
 
+function expectKeptSelection(reader: SessionManager, first: string) {
+  const repaired = reader.getBranch();
+  expect(repaired[0]!.id).not.toBe(first);
+  expect(repaired.at(-1)).toMatchObject({
+    type: "compaction",
+    firstKeptEntryId: repaired[0]!.id,
+  });
+  expect(
+    reader.buildSessionContext().messages.filter((message) => message.role === "user"),
+  ).toMatchObject([{ content: "after" }, { content: "second" }]);
+}
+
 it.each(["resident", "bounded"] as const)(
   "keeps a compaction anchored through a leaf selection on the repaired branch (%s)",
   async (mode) => {
@@ -257,15 +269,7 @@ it.each(["resident", "bounded"] as const)(
     });
     await waitForSessionTranscriptProjection(target);
     for (const reader of [view, await SessionManager.openAsync(target, directory)]) {
-      const repaired = reader.getBranch();
-      expect(repaired[0]!.id).not.toBe(first);
-      expect(repaired.at(-1)).toMatchObject({
-        type: "compaction",
-        firstKeptEntryId: repaired[0]!.id,
-      });
-      expect(
-        reader.buildSessionContext().messages.filter((message) => message.role === "user"),
-      ).toMatchObject([{ content: "after" }, { content: "second" }]);
+      expectKeptSelection(reader, first);
     }
   },
 );
@@ -375,6 +379,48 @@ it("keeps the stored compaction start even when the window starts later", async 
 });
 
 const boundedOptions = { maxBytes: 64_000, maxEvents: 20 };
+it("moves a kept legacy selection to the rewritten message on bounded reopen", async () => {
+  const { target, directory } = await persistedTarget("rewrite-imported-anchor");
+  const { sessionId } = target;
+  await seedUnindexedTranscriptForTest({
+    ...target,
+    entry: { sessionId, updatedAt: 2 },
+    events: [
+      { type: "session", id: sessionId, version: 3 },
+      { type: "message", id: "old", parentId: null, message: makeUserMessage("before", 1) },
+      { type: "leaf", id: "kept", parentId: "old", targetId: "old" },
+      { type: "leaf", id: "cursor", parentId: "old", targetId: "old", appendParentId: "kept" },
+      { type: "message", id: "next", parentId: "kept", message: makeUserMessage("second", 2) },
+      {
+        type: "compaction",
+        id: "summary",
+        parentId: "next",
+        summary: "summary",
+        firstKeptEntryId: "kept",
+        tokensBefore: 10,
+      },
+    ].map((event, seq) => ({
+      seq,
+      session_id: sessionId,
+      created_at: seq,
+      event_json: JSON.stringify(event),
+    })),
+  });
+  await waitForSessionTranscriptProjection(target);
+  const view = await SessionManager.openAsync(target, directory, boundedOptions);
+  await expect(rewrite(view, "old", makeUserMessage("after", 1))).resolves.toMatchObject({
+    changed: true,
+  });
+  await waitForSessionTranscriptProjection(target);
+  for (const reader of [
+    view,
+    await SessionManager.openAsync(target, directory),
+    await SessionManager.openAsync(target, directory, boundedOptions),
+  ]) {
+    expectKeptSelection(reader, "old");
+  }
+});
+
 it.each(["imported", "indexed"])("rewrites the %s turn across imported history", async (side) => {
   const { target, directory } = await persistedTarget("rewrite-imported-" + side);
   const { sessionId } = target;
@@ -606,7 +652,13 @@ it("repairs the selected branch when the append parent is on a sibling branch", 
   ).toEqual(["user:question", "assistant:answer", "custom:", "user:follow-up"]);
 });
 
-it.each(["later turn", "omitted rewind", "omitted tail"] as const)(
+it.each([
+  "later turn",
+  "omitted rewind",
+  "omitted tail",
+  "branch before visible",
+  "branch before hidden",
+] as const)(
   "preserves the selected continuation through thinking repair (%s)",
   async (scenario) => {
     const { target, directory } = await persistedTarget("bounded-repair-rewound");
@@ -636,7 +688,7 @@ it.each(["later turn", "omitted rewind", "omitted tail"] as const)(
       }),
     );
     const laterId =
-      scenario === "later turn"
+      scenario === "later turn" || scenario === "branch before visible"
         ? await seed.appendMessageAsync(
             asAppendMessage({ role: "user", content: "later turn", timestamp: 1 }),
           )
@@ -648,7 +700,10 @@ it.each(["later turn", "omitted rewind", "omitted tail"] as const)(
       directory,
       resolveEmbeddedSessionContextLimits({}),
     );
-    if (scenario !== "omitted tail") {
+    const pending = scenario === "branch before visible" || scenario === "branch before hidden";
+    if (pending) {
+      await view.branchAsync(expectDefined(answerId, "answer entry"));
+    } else if (scenario !== "omitted tail") {
       view.appendLeafControl({
         targetId: expectDefined(answerId, "answer entry"),
         appendParentId: expectDefined(laterId, "later entry"),
@@ -660,7 +715,11 @@ it.each(["later turn", "omitted rewind", "omitted tail"] as const)(
     expect(roles(view)).toEqual(["user", "assistant"]);
     const expected =
       scenario === "omitted tail" ? ["user", "assistant", "custom"] : ["user", "assistant"];
-    expect(roles(await SessionManager.openAsync(target, directory))).toEqual(expected);
+    const persisted = pending ? ["user", "assistant", "custom"] : [...expected];
+    if (scenario === "branch before visible") {
+      persisted.push("user");
+    }
+    expect(roles(await SessionManager.openAsync(target, directory))).toEqual(persisted);
     await expect(
       repairRejectedThinkingReplayInSessionManager({
         sessionManager: view,

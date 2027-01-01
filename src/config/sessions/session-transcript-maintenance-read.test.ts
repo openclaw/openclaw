@@ -20,6 +20,8 @@ import * as sqliteTransactions from "../../infra/sqlite-transaction.js";
 import { createNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import { appendTranscriptEvent } from "./session-accessor.js";
+import { seedUnindexedTranscriptForTest } from "./session-accessor.sqlite-import.test-support.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { readActiveTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-admitted-read.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
@@ -30,6 +32,7 @@ import type {
 } from "./session-transcript-hydration.types.js";
 import { readSessionTranscriptMaintenance } from "./session-transcript-maintenance-read.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
+import { waitForSessionTranscriptProjection } from "./session-transcript-reconcile.js";
 import * as reportReader from "./session-transcript-report-read.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import { createTranscriptPayloadUpdater, prepareTranscriptPayload } from "./transcript-payload.js";
@@ -143,13 +146,66 @@ it("pages selected rewrite gaps without loading retained bodies or abandoned bra
     expect(() => read("gap-127")).toThrow("Session transcript changed");
   }));
 
-it.each(["stale", "after-reset", "prior-control"] as const)(
+it("resolves an indexed stale selection after an imported reset", () =>
+  withSessionState("rewrite-imported-reset", async ({ scope }) => {
+    const { sessionId } = scope;
+    await seedUnindexedTranscriptForTest({
+      ...scope,
+      entry: { sessionId, updatedAt: 2 },
+      events: [
+        { type: "session", id: sessionId, version: 3 },
+        messageEvent("stale", null, makeUserMessage("old", 1)),
+        { type: "reset", id: "reset", parentId: "stale", reason: "new" },
+        messageEvent("selected", "reset", makeUserMessage("new", 2)),
+      ].map((event, seq) => ({
+        seq,
+        session_id: sessionId,
+        created_at: seq,
+        event_json: JSON.stringify(event),
+      })),
+    });
+    expect(
+      await appendTranscriptEvent(scope, {
+        type: "leaf",
+        id: "kept",
+        parentId: "selected",
+        targetId: "stale",
+      }),
+    ).toBe(true);
+    await waitForSessionTranscriptProjection(scope);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const { version } = readSessionTranscriptMaintenance(database, scope, { operation: "version" });
+    assert(version);
+    expect(
+      readSessionTranscriptMaintenance(database, scope, {
+        operation: "rewrite",
+        entryId: "selected",
+        version,
+        retainedIds: ["selected"],
+        firstKeptIds: ["kept"],
+      }).rewrite?.keptTargets,
+    ).toEqual([["kept", "selected"]]);
+  }));
+
+it.each(["stale", "after-reset", "prior-control", "invalid prior selection"] as const)(
   "resolves a %s selection after a reset when reading a kept range",
   (selection) =>
     withSessionState("rewrite-stale-selection", async ({ scope }) => {
+      const prefix = Array.from({ length: 80 }, (_, i) =>
+        messageEvent("old-" + i, i ? "old-" + (i - 1) : null, makeUserMessage("prior", i)),
+      );
       await replaceTranscriptEvents(scope, [
         { type: "session", id: scope.sessionId, version: 3 },
-        messageEvent("stale", null, makeUserMessage("old", 1)),
+        ...prefix,
+        ...Array.from({ length: 20 }, (_, i) => ({
+          type: "leaf" as const,
+          id: "rewind-" + i,
+          parentId: i ? "old-0" : "old-79",
+          targetId: "old-0",
+          appendParentId:
+            i === 0 && selection === "invalid prior selection" ? scope.sessionId : "old-0",
+        })),
+        messageEvent("stale", "old-0", makeUserMessage("old", 1)),
         { type: "reset", id: "reset", parentId: "stale", reason: "new" },
         messageEvent("selected", "reset", makeUserMessage("new", 2)),
         ...(selection === "stale"
@@ -165,21 +221,51 @@ it.each(["stale", "after-reset", "prior-control"] as const)(
           targetId: selection === "after-reset" ? "selected" : "stale",
         },
         messageEvent("next", "selected", makeUserMessage("next", 3)),
+        ...(selection === "prior-control"
+          ? [
+              {
+                type: "leaf" as const,
+                id: "invalid-later",
+                parentId: "next",
+                targetId: "next",
+                appendParentId: scope.sessionId,
+              },
+            ]
+          : []),
       ]);
       const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
       const { version } = readSessionTranscriptMaintenance(database, scope, {
         operation: "version",
       });
       assert(version);
-      expect(
-        readSessionTranscriptMaintenance(database, scope, {
-          operation: "rewrite",
-          entryId: "selected",
-          version,
-          retainedIds: ["selected", "next"],
-          firstKeptIds: ["kept"],
-        }).rewrite?.keptTargets,
-      ).toEqual([["kept", "selected"]]);
+      const reads = trackSqliteStatementExecutions(
+        requireNativeSqliteDatabase(database.db),
+        ["transcript"],
+        (sql) =>
+          /\b(?:transcript_events|transcript_event_identities)\b/i.test(sql) ? "transcript" : null,
+      );
+      try {
+        const read = () =>
+          readSessionTranscriptMaintenance(database, scope, {
+            operation: "rewrite",
+            entryId: "selected",
+            version,
+            retainedIds: ["selected", "next"],
+            firstKeptIds: ["kept"],
+          }).rewrite?.keptTargets;
+        if (selection === "invalid prior selection") {
+          expect(read).toThrow("Invalid transcript retention selection");
+          return;
+        }
+        expect(read()).toEqual([["kept", "selected"]]);
+        if (selection !== "prior-control") {
+          expect(reads.counts.transcript).toBeGreaterThan(0);
+          expect(reads.counts.transcript).toBeLessThan(20);
+          expect(reads.rowCounts.transcript).toBeLessThan(prefix.length);
+        }
+      } finally {
+        reads.restore();
+      }
     }),
 );
 

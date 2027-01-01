@@ -8,6 +8,7 @@ import {
 import {
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
+  sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import {
@@ -528,14 +529,11 @@ export function resolveSqliteKeptId(
   id: string,
   beforeSeq: number,
 ) {
-  return resolveCanonicalParentId(id, (value) =>
-    readKeptControlTarget(projection, value, beforeSeq),
-  );
+  return resolveCanonicalParentId(id, createKeptControlReader(projection, beforeSeq));
 }
 
-export function readKeptControlTarget(
+export function createKeptControlReader(
   projection: CurrentTranscriptProjection,
-  id: string,
   beforeSeq?: number,
 ) {
   const {
@@ -544,50 +542,100 @@ export function readKeptControlTarget(
   } = projection;
   const navigation = selectTranscriptNavigationIdentity(database, sessionId).select("ti.seq");
   const read = (q: typeof navigation) => executeSqliteQueryTakeFirstSync(database.db, q.limit(1));
-  const leaf = read(
-    navigation
-      .where("ti.event_id", "=", id)
-      .where("ti.event_type", "=", "leaf")
-      .$if(beforeSeq !== undefined, (q) => q.where("ti.seq", "<", beforeSeq!)),
-  );
-  if (!leaf) {
-    return undefined;
-  }
-  const control = parseSessionTranscriptTreeEntry(JSON.parse(leaf.event_json));
-  if (control?.id !== id || control.leafId === undefined) {
-    throw new Error("Invalid transcript retention selection");
-  }
-  const prior = navigation.where("ti.seq", "<", leaf.seq);
-  const reset = read(prior.where("ti.event_type", "=", "reset").orderBy("ti.seq", "desc"));
-  if (!reset) {
-    return control.leafId;
-  }
-  const readSelfSelectionId = (row: typeof reset | undefined) => {
-    const entry = row && parseSessionTranscriptTreeEntry(JSON.parse(row.event_json));
-    return entry && entry.leafId === entry.id ? entry.id : undefined;
-  };
-  if (
-    !projection.hasUnindexedPrefix &&
-    control.appendParentId === control.leafId &&
-    readSelfSelectionId(reset) &&
-    !read(prior.where("ti.event_type", "=", "leaf"))
-  ) {
-    const target =
-      control.leafId === null ? undefined : read(prior.where("ti.event_id", "=", control.leafId));
-    const selected = readSelfSelectionId(
-      target && target.seq >= reset.seq ? target : read(prior.where("ti.seq", "=", leaf.seq - 1)),
+  let tree: ReturnType<typeof scanSessionTranscriptTree> | undefined;
+  const fromNavigation = (id: string, seq?: number) => {
+    const rows = readTranscriptNavigationEvents(
+      database,
+      sessionId,
+      seq ?? (beforeSeq === undefined ? undefined : beforeSeq - 1),
     );
-    if (selected) {
-      return selected;
+    if (seq === undefined) {
+      const index = rows.findIndex((row) => isRecord(row) && row.id === id);
+      if (index < 0 || !isSessionTranscriptLeafControl(rows[index])) {
+        return undefined;
+      }
+      rows.length = index + 1;
     }
-  }
-  const tree = scanSessionTranscriptTree(
-    readTranscriptNavigationEvents(database, sessionId, leaf.seq),
-  );
-  if (tree.hasInvalidLeafControl) {
-    throw new Error("Invalid transcript retention selection");
-  }
-  return getTranscriptControlParent(tree.byId.get(id));
+    tree = scanSessionTranscriptTree(rows);
+    if (tree.hasInvalidLeafControl) {
+      throw new Error("Invalid transcript retention selection");
+    }
+    return getTranscriptControlParent(tree.byId.get(id));
+  };
+  return (id: string) => {
+    const cached = tree?.byId.get(id);
+    if (cached) {
+      return getTranscriptControlParent(cached);
+    }
+    const leaf = read(
+      navigation
+        .where("ti.event_id", "=", id)
+        .$if(!projection.hasUnindexedPrefix, (q) => q.where("ti.event_type", "=", "leaf"))
+        .$if(beforeSeq !== undefined, (q) => q.where("ti.seq", "<", beforeSeq!)),
+    );
+    if (leaf && leaf.event_type !== "leaf") {
+      return undefined;
+    }
+    if (!leaf) {
+      return projection.hasUnindexedPrefix ? fromNavigation(id) : undefined;
+    }
+    const control = parseSessionTranscriptTreeEntry(JSON.parse(leaf.event_json));
+    if (control?.id !== id || control.leafId === undefined) {
+      throw new Error("Invalid transcript retention selection");
+    }
+    if (projection.hasUnindexedPrefix) {
+      return fromNavigation(id, leaf.seq);
+    }
+    const prior = navigation.where("ti.seq", "<", leaf.seq);
+    const reset = read(prior.where("ti.event_type", "=", "reset").orderBy("ti.seq", "desc"));
+    if (!reset) {
+      return control.leafId;
+    }
+    const readSelfSelectionId = (row: typeof reset | undefined) => {
+      const entry = row && parseSessionTranscriptTreeEntry(JSON.parse(row.event_json));
+      return entry && entry.leafId === entry.id ? entry.id : undefined;
+    };
+    const needsReplay = () => {
+      const controls = prior.where("ti.event_type", "=", "leaf").orderBy("ti.seq", "desc");
+      const firstUse = new Map<string, number>();
+      for (const row of iterateSqliteQuerySync(database.db, controls)) {
+        if (row.seq >= reset.seq) {
+          return true;
+        }
+        const entry = parseSessionTranscriptTreeEntry(JSON.parse(row.event_json));
+        if (!entry || entry.leafId === undefined) {
+          return true;
+        }
+        for (const ref of [entry.leafId, entry.appendParentId]) {
+          if (ref !== null) {
+            firstUse.set(ref, row.seq);
+          }
+        }
+      }
+      if (!firstUse.size) {
+        return false;
+      }
+      const references = prior.where("ti.event_id", "in", sqliteStringSet([...firstUse.keys()]));
+      for (const row of iterateSqliteQuerySync(database.db, references)) {
+        const entry = parseSessionTranscriptTreeEntry(JSON.parse(row.event_json));
+        if (entry && row.seq < (firstUse.get(entry.id) ?? 0)) {
+          firstUse.delete(entry.id);
+        }
+      }
+      return firstUse.size !== 0;
+    };
+    if (control.appendParentId === control.leafId && readSelfSelectionId(reset) && !needsReplay()) {
+      const target =
+        control.leafId === null ? undefined : read(prior.where("ti.event_id", "=", control.leafId));
+      const selected = readSelfSelectionId(
+        target && target.seq >= reset.seq ? target : read(prior.where("ti.seq", "=", leaf.seq - 1)),
+      );
+      if (selected) {
+        return selected;
+      }
+    }
+    return fromNavigation(id, leaf.seq);
+  };
 }
 
 export function readTranscriptNavigationEvents(

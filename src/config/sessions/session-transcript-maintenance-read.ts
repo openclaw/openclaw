@@ -40,7 +40,7 @@ import {
 } from "./session-accessor.sqlite-suffix-read.js";
 import {
   resolveTranscriptMessageAppendParent,
-  readKeptControlTarget,
+  createKeptControlReader,
 } from "./session-accessor.sqlite-transcript-parent.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
@@ -278,8 +278,10 @@ export function readSessionTranscriptMaintenance(
             omitted.map((row) => row.seq),
           ),
         ];
-        const keptTargets = resolveRewriteKeptTargets(request.firstKeptIds, events, (id) =>
-          readKeptControlTarget(projection, id),
+        const keptTargets = resolveRewriteKeptTargets(
+          request.firstKeptIds,
+          events,
+          createKeptControlReader(projection),
         );
         return {
           kind: "transcript-maintenance" as const,
