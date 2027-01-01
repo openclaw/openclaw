@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -378,7 +379,7 @@ private fun MarkdownRendering.RenderInlineMarkdownRange(
   val anchor = rememberChatReaderAnchor()
   Text(
     text = annotated,
-    style = inlineStyles.baseCallout,
+    style = inlineStyles.baseCallout.copy(textDirection = TextDirection.Content),
     color = textColor,
     modifier = anchor?.modifier ?: Modifier,
     onTextLayout = anchor?.onTextLayout ?: {},
