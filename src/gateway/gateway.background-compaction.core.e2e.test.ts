@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -17,6 +17,7 @@ import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js"
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as hostMemory from "../infra/host-memory.js";
+import { encodePngRgb } from "../media/png-encode.js";
 import { getBackgroundWorkSnapshot } from "../process/background-work.js";
 import {
   ABOVE_EARLY_MARK,
@@ -47,6 +48,7 @@ const {
   compact,
   fillWithSummary,
   runEditedLaterMessageCase,
+  expectReusedPrefix,
 } = createBackgroundCompactionHarness();
 
 describe("shared default gateway (200k)", () => {
@@ -195,6 +197,61 @@ describe("shared default gateway (200k)", () => {
     expect(answers.at(-1)).toContain("carried-by-checkpoint");
     expect(compactions(key)).toBe(1);
     expect(chat.errors).toEqual([]);
+  }, 180_000);
+
+  it("goes on without a summary when only its photos reach the stored size limit", async () => {
+    fx.summaries = "write";
+    await start();
+    const key = "agent:main:photos";
+    await send(key, "First question", 1_000);
+    const target = {
+      agentId: "main",
+      sessionKey: key,
+      sessionId: stored(key)!.sessionId,
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    };
+    const reply = (await SessionManager.openAsync(target))
+      .getEntries()
+      .findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
+    if (reply?.type !== "message" || reply.message.role !== "assistant") {
+      throw new Error("The chat has no reply");
+    }
+    const size = 590;
+    const photos = Array.from({ length: 11 }, () =>
+      encodePngRgb(randomBytes(size * size * 3), size, size).toString("base64"),
+    );
+    const manager = await SessionManager.openAsync(target);
+    for (const [index, data] of photos.entries()) {
+      await manager.appendMessageAsync({
+        role: "user",
+        content: [
+          { type: "text", text: `Photo number ${index}` },
+          { type: "image", data, mimeType: "image/png" },
+        ],
+        timestamp: Date.now(),
+      });
+      await manager.appendMessageAsync({ ...reply.message, timestamp: Date.now() });
+    }
+    const sentPhotos = () => photos.map((data) => answers.at(-1)!.includes(data));
+    requests.length = 0;
+
+    await send(key, "Asked after the photos", 20_000);
+    const cut = answers.at(-1)!;
+    expect(requests).toEqual(["answer"]);
+    expect(compactions(key)).toBe(0);
+    expect(cut).toContain("[image omitted, message ");
+    expect(cut).toContain("Photo number 0");
+    expect(sentPhotos()[0]).toBe(false);
+    expect(sentPhotos().at(-1)).toBe(true);
+
+    await send(key, "Asked right after", 20_000);
+    expectReusedPrefix(cut, answers.at(-1)!);
+    await chat.restart();
+    await send(key, "Asked after a restart", 20_000);
+    expectReusedPrefix(cut, answers.at(-1)!);
+    expect(requests).toEqual(["answer", "answer", "answer"]);
+    const entries = JSON.stringify((await SessionManager.openAsync(target)).getEntries());
+    expect(photos.map((data) => entries.includes(data))).not.toContain(false);
   }, 180_000);
 
   it("summarizes at the size limit when the early summary failed", async () => {

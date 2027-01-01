@@ -196,6 +196,7 @@ export function maybeRecoverSuspiciousConfigReadSync(
 
 type ConfigRecoveryOperation<T> = Generator<ConfigRecoveryEffect<unknown>, T, unknown>;
 type SuspiciousConfigRecoveryPlan = {
+  backupPath: string;
   candidate: ConfigReadRecoveryResult;
   assertBackupUnchanged: () => void;
   apply: (
@@ -204,6 +205,7 @@ type SuspiciousConfigRecoveryPlan = {
 };
 
 export async function prepareSuspiciousConfigRead(params: ConfigReadRecoveryParams): Promise<{
+  backupPath: string;
   candidate: ConfigReadRecoveryResult;
   assertBackupUnchanged: () => void;
   apply: (beforeCommit?: () => void) => Promise<void>;
@@ -221,6 +223,7 @@ export async function prepareSuspiciousConfigRead(params: ConfigReadRecoveryPara
   );
   return (
     plan && {
+      backupPath: plan.backupPath,
       candidate: plan.candidate,
       assertBackupUnchanged: plan.assertBackupUnchanged,
       apply: async (beforeCommit) => {
@@ -395,6 +398,7 @@ function* planSuspiciousConfigRead(
     requireIdentity,
   );
   return {
+    backupPath,
     candidate: preparedCandidate,
     assertBackupUnchanged,
     *apply(beforeCommit) {

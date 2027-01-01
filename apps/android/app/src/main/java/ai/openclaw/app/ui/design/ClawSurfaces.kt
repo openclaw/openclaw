@@ -1,6 +1,12 @@
 package ai.openclaw.app.ui.design
 
 import ai.openclaw.app.R
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -9,15 +15,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
@@ -47,7 +57,7 @@ internal fun ClawPanel(
     contentColor = ClawTheme.colors.text,
   ) {
     Column(modifier = Modifier.padding(contentPadding), verticalArrangement = verticalArrangement) {
-      content()
+      CompositionLocalProvider(LocalClawFieldOutlined provides (color == ClawTheme.colors.surface), content = content)
     }
   }
 }
@@ -105,12 +115,29 @@ internal fun ClawSpinner(
   strokeWidth: Dp = 2.5.dp,
   color: Color = ClawTheme.colors.accent,
 ) {
-  CircularProgressIndicator(
-    modifier = if (contentDescription == null) modifier.size(size) else modifier.size(size).semantics { this.contentDescription = contentDescription },
-    color = color,
-    strokeWidth = strokeWidth,
-    trackColor = Color.Transparent,
-  )
+  val rotation =
+    rememberInfiniteTransition().animateFloat(
+      initialValue = 0f,
+      targetValue = 360f,
+      animationSpec = infiniteRepeatable(tween(1000, easing = LinearEasing)),
+    )
+  Canvas(
+    modifier
+      .size(size)
+      .progressSemantics()
+      .then(if (contentDescription == null) Modifier else Modifier.semantics { this.contentDescription = contentDescription }),
+  ) {
+    val stroke = strokeWidth.toPx()
+    drawArc(
+      color = color,
+      startAngle = rotation.value + 45f,
+      sweepAngle = 270f,
+      useCenter = false,
+      topLeft = Offset(stroke / 2, stroke / 2),
+      size = Size(this.size.width - stroke, this.size.height - stroke),
+      style = Stroke(stroke),
+    )
+  }
 }
 
 @Composable
@@ -122,6 +149,7 @@ internal fun ClawStatusStrip(
   actionLabel: String? = null,
   onAction: () -> Unit = {},
   inline: Boolean = false,
+  actionPadding: Dp = 12.dp,
 ) {
   Surface(
     modifier = (if (inline) modifier else modifier.fillMaxWidth()).semantics { liveRegion = LiveRegionMode.Polite },
@@ -143,7 +171,7 @@ internal fun ClawStatusStrip(
         Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = ClawTheme.colors.statusColors(status, neutral = ClawTheme.colors.text).first)
       }
       Text(text, Modifier.weight(1f, fill = !inline).padding(vertical = 8.dp), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 21.sp))
-      actionLabel?.let { ClawTextButton(it, onAction) }
+      actionLabel?.let { ClawTextButton(it, onAction, contentPadding = PaddingValues(horizontal = actionPadding, vertical = 8.dp)) }
     }
   }
 }

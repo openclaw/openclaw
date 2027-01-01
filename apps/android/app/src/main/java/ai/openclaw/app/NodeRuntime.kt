@@ -966,6 +966,12 @@ class NodeRuntime internal constructor(
   val location = LocationCaptureManager(appContext)
   val sms = SmsManager(appContext)
   private val json = Json { ignoreUnknownKeys = true }
+  internal val chatSettings =
+    GatewayChatSettings(json, prefs) {
+      captureGatewayDataScope()?.let { gatewayScope ->
+        GatewayChatSettings.Connection(gatewayScope.stableId, canEdit = operatorScopesAllowAdmin(_operatorScopes.value)) { method, params -> requestGatewayData(gatewayScope, method, params) }
+      }
+    }
 
   private val voiceWakeManager =
     VoiceWakeManager(
@@ -1156,6 +1162,8 @@ class NodeRuntime internal constructor(
 
   private val _gatewayControlPage = MutableStateFlow<GatewayControlPage?>(null)
   val gatewayControlPage: StateFlow<GatewayControlPage?> = _gatewayControlPage.asStateFlow()
+  private val _gatewayMethods = MutableStateFlow<Set<String>?>(null)
+  val gatewayMethods: StateFlow<Set<String>?> = _gatewayMethods.asStateFlow()
   private val _desktopObserveAvailable = MutableStateFlow(false)
   val desktopObserveAvailable: StateFlow<Boolean> = _desktopObserveAvailable.asStateFlow()
   private val _nodeConnected = MutableStateFlow(false)
@@ -1447,6 +1455,7 @@ class NodeRuntime internal constructor(
   private val operatorSession: GatewaySession =
     GatewaySession(
       scope = scope,
+      isForeground = { _isForeground.value },
       identityStore = identityStore,
       deviceAuthStore = deviceAuthStore,
       onConnected = { hello ->
@@ -1852,6 +1861,7 @@ class NodeRuntime internal constructor(
     // Offline edits retain their profile or device-local policy; the expired
     // physical lease still prevents requests and response publication.
     appearancePreferenceRefreshGuard.invalidate()
+    chatSettings.reset()
     _gatewayAgents.value = emptyList()
     resetLegacyMetadataRefresh()
     modelCatalogRefreshGuard.invalidate()
@@ -1943,6 +1953,7 @@ class NodeRuntime internal constructor(
   private val nodeSession =
     GatewaySession(
       scope = scope,
+      isForeground = { _isForeground.value },
       identityStore = identityStore,
       deviceAuthStore = deviceAuthStore,
       onConnected = {
@@ -5933,7 +5944,6 @@ class NodeRuntime internal constructor(
       pendingVoiceWakeChat.value = null
       if (retireRunState) {
         selectedChatAgentId = null
-        prefs.setGatewayAccentArgb(null)
       }
       clearOperatorGatewayState(retirePendingCronRuns = true)
     }
@@ -6028,7 +6038,10 @@ class NodeRuntime internal constructor(
     chat.switchSession(sessionKey, ownerAgentId)
   }
 
-  fun selectChatAgent(agentId: String) {
+  fun selectChatAgent(
+    agentId: String,
+    openMain: Boolean = false,
+  ) {
     val normalizedAgentId = agentId.trim()
     if (normalizedAgentId.isEmpty()) return
     val selectionSequence: Long
@@ -6042,6 +6055,10 @@ class NodeRuntime internal constructor(
       selectedChatAgentId = normalizedAgentId
       prepareMainSessionKey(normalizedAgentId, MainSessionUpdate.Select)
       selectedMainSessionKey = mainSessionKey.value
+      if (openMain) {
+        chat.switchSession(chat.homeSessionKey(normalizedAgentId) ?: "agent:$normalizedAgentId:main", normalizedAgentId)
+        return
+      }
     }
     scope.launch {
       val selection = chat.resolveSessionSelection(selectionOwner, selectedMainSessionKey) ?: return@launch
@@ -7027,12 +7044,14 @@ class NodeRuntime internal constructor(
       val config = root?.get("config").asObjectOrNull()
       publishAppearancePreferences(gatewayScope, lease, refreshGeneration) {
         // A profile lookup failure does not invalidate the configured Gateway fallback.
-        prefs.setGatewayAccentArgb(resolveGatewayAccentArgb(config))
+        prefs.setGatewayAccentArgb(gatewayScope.stableId, resolveGatewayAccentArgb(config))
+        chatSettings.adopt(config)
         _gatewayMediaBasePath.value =
           connectedEndpoint?.let { endpoint ->
             resolveGatewayMediaBasePath(config, gatewayControlPageBaseUrl(endpoint))
           }
       }
+      scope.launch { chatSettings.shareOwed() }
       val profileRead = pinProfileRead ?: fetchProfileAppearancePreferences(gatewayScope, lease, refreshGeneration)
       if (profileRead is GatewayAppearancePreferencesRead.Unavailable) return
       val profile =
@@ -7372,6 +7391,25 @@ class NodeRuntime internal constructor(
     if (!isGatewayDataScopeCurrent(gatewayScope)) throw CancellationException("gateway scope changed")
     check(snapshot.sessionKey == sessionKey) { "The gateway returned changes for a different conversation." }
     return snapshot
+  }
+
+  internal suspend fun readSessionPageAccess(
+    sessionKey: String,
+    agentId: String?,
+  ): SessionPageAccess {
+    val gatewayScope = captureGatewayDataScope() ?: return SessionPageAccess.Open
+    val params =
+      buildJsonObject {
+        put("key", JsonPrimitive(sessionKey))
+        agentId?.takeIf { it.isNotBlank() }?.let { put("agentId", JsonPrimitive(it)) }
+      }
+    return readSessionPageAccess { requestGatewayData(gatewayScope, GatewayMethod.SessionsDescribe.rawValue, params.toString()) }
+  }
+
+  /** Finds the one chat that [lookup] matches, or null when the Gateway has no single match. */
+  internal suspend fun resolveSession(lookup: JsonObject): String? {
+    val gatewayScope = captureGatewayDataScope() ?: return null
+    return requestGatewayObject(gatewayScope, "sessions.resolve", lookup.toString())?.get("key").asStringOrNull()
   }
 
   /** Lists one directory of the active agent's workspace (read-only RPC). */
@@ -8999,6 +9037,7 @@ class NodeRuntime internal constructor(
       gatewayMethodCatalogPresent = present
       val advertisedMethods = methods.orEmpty()
       gatewayAdvertisedMethods = methods
+      _gatewayMethods.value = methods
       chatPermissionSettingsAvailableState.value = chat.canSetSessionPermissionMode()
       gatewayApprovalRpcFamily = selectGatewayApprovalRpcFamily(advertisedMethods)
       _clawHubSkillMethodsAvailable.value = supportsClawHubSkillManagement(advertisedMethods)

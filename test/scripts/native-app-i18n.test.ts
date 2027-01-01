@@ -651,7 +651,6 @@ describe("native app i18n inventory", () => {
         "QR Scanner Unavailable",
         "Open ${row.title}",
         "Approval command copied",
-        "Save Profile",
         "Permission required",
         "Needs setup",
         "Talk failed: Realtime provider closed unexpectedly.",
@@ -735,7 +734,9 @@ describe("native app i18n inventory", () => {
               site.path.startsWith("apps/android/app/src/thirdParty/") ||
               site.path === "apps/android/wear/src/main/res/values/strings.xml" ||
               site.path ===
-                "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json",
+                "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json" ||
+              site.path ===
+                "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-operations.json",
           ),
         ),
     ).toBe(true);

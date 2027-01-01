@@ -225,7 +225,9 @@ describe("structured Goal admission", () => {
         "chat.send": { status: "started", runId: "queued-run" },
       },
     });
+    host.connected = false;
     await handleSendChat(host, "older queued input", { followUpMode: "queue" });
+    host.connected = true;
     host.chatRunId = null;
 
     await handleSendChat(host, undefined, { intent });
@@ -290,8 +292,14 @@ describe("structured Goal admission", () => {
 
     await handleSendChat(host, undefined, { intent, followUpMode: "queue" }, new Event("click"));
 
-    expectRequestCounts(host.request, { "chat.send": 1, "chat.abort": 0 });
-    const request = findChatSendPayload(host);
+    expectRequestCounts(host.request, { "chat.send": 2, "chat.abort": 0 });
+    const [followUp, request] = host.request.mock.calls
+      .filter(([method]) => method === "chat.send")
+      .map(([, params]) => params);
+    expect(followUp).toMatchObject({
+      message: "Keep this follow-up queued",
+      queueMode: "followup",
+    });
     expect(request).toMatchObject({
       message: "Verify the release checklist",
       sessionId: "incarnation-a",
@@ -299,9 +307,6 @@ describe("structured Goal admission", () => {
     });
     expect(request).not.toHaveProperty("queueMode");
     expect(host.chatMessage).toBe("");
-    expect(host.chatQueue).toContainEqual(
-      expect.objectContaining({ text: "Keep this follow-up queued", sendAttempts: 0 }),
-    );
   });
 
   it("sends a Goal when a reply starts during attachment preparation", async () => {
@@ -561,6 +566,7 @@ describe("failure recovery submission", () => {
       );
 
       actions.onRetryRun?.("failed-run");
+      actions.onRetryRun?.("failed-run");
       expect(submit).toHaveBeenCalledOnce();
       await submit.mock.results[0]?.value;
 
@@ -773,6 +779,7 @@ describe("handleSendChat immediate local commands", () => {
       const forkChatSession = vi.fn(async () => result);
       const host = makeChatHost({
         chatMessage: "/fork Release plan",
+        chatReplyTarget: { messageId: "plan", text: "Release dates" },
         chatRunId: "active-source-run",
         chatAttachments: [attachment],
         forkChatSession,
@@ -781,6 +788,7 @@ describe("handleSendChat immediate local commands", () => {
       await handleSendChat(host);
       expect(forkChatSession).toHaveBeenCalledExactlyOnceWith("Release plan");
       expect(host.chatMessage).toBe(result === "completed" ? "" : "/fork Release plan");
+      expect(host.chatReplyTarget?.messageId).toBe("plan");
       expect(host.chatAttachments).toHaveLength(1);
       expect(host.chatAttachments[0]).toMatchObject(attachment);
       expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(attachmentDataUrl);
@@ -915,7 +923,7 @@ describe("handleSendChat immediate local commands", () => {
   );
 
   it.each(
-    ["/new", "/new Describe this file"].flatMap((command) =>
+    ["/new", "/new Describe this file", "/new /help"].flatMap((command) =>
       [true, false].map((created) => ({ command, created })),
     ),
   )(
@@ -923,7 +931,7 @@ describe("handleSendChat immediate local commands", () => {
     async ({ command, created }) => {
       const attachment = createStagedAttachment("new-session-att");
       let attachmentsAtCreation: ChatAttachment[] | undefined;
-      const replyTarget = { messageId: "quoted-before-new", text: "Keep this quote" };
+      const replyTarget = { messageId: "quoted", sourceMessageId: "old", text: "Keep this quote" };
       const host = createImmediateCommandHost(command, attachment, {
         chatReplyTarget: replyTarget,
       });
@@ -943,7 +951,12 @@ describe("handleSendChat immediate local commands", () => {
         if (command === "/new") {
           expect([text, sentFiles]).toStrictEqual([undefined, undefined]);
         } else {
-          expect(text).toBe("Describe this file");
+          expect(text).toBe(
+            command === "/new /help"
+              ? "/help"
+              : "> **User:** Keep this quote\n\nDescribe this file",
+          );
+          expect(host.chatReplyTarget).toBeNull();
           expect(sentFiles).toHaveLength(1);
           expect(sentFiles?.[0]).toMatchObject(attachment);
           expect(getChatAttachmentDataUrl(sentFiles![0]!)).toBe(attachmentDataUrl);

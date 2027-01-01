@@ -1100,12 +1100,13 @@ class ChatMessageViewsTest {
           opened += uri
         }
       }
+    val streamed = mutableStateOf("")
     composeRule.setContent {
       CompositionLocalProvider(LocalUriHandler provides uriHandler) {
         ClawDesignTheme {
           ChatMessageActionHost(text = "An answer", onReply = {}) {
             ChatMarkdown(
-              "[Release guide](https://example.com/guide)\n\nRun this:\n\n```\nrestic backup photos\n```\n\nOr page through:\n\n```\n$pagedCode\n```",
+              "[Release guide](https://example.com/guide)${streamed.value}\n\nRun this:\n\n```\nrestic backup photos\n```\n\nOr page through:\n\n```\n$pagedCode\n```",
               textColor = ClawTheme.colors.text,
             )
           }
@@ -1113,8 +1114,16 @@ class ChatMessageViewsTest {
       }
     }
 
-    val link = composeRule.onNodeWithText("Release guide", useUnmergedTree = true)
-    link.performTouchInput { longClick(centerLeft + Offset(4f, 0f)) }
+    val link = composeRule.onNodeWithText("Release guide", substring = true, useUnmergedTree = true)
+    link.performTouchInput {
+      down(centerLeft + Offset(4f, 0f))
+      advanceEventTime(200)
+    }
+    composeRule.runOnIdle { streamed.value = " and notes" }
+    composeRule.onNodeWithText("Release guide and notes", useUnmergedTree = true).performTouchInput {
+      advanceEventTime(1_000)
+      up()
+    }
     composeRule.onNodeWithText("Select text").assertDoesNotExist()
     assertEquals("https://example.com/guide", clipboardText())
     assertEquals(emptyList<String>(), opened)

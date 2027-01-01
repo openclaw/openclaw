@@ -152,6 +152,54 @@ function getCommandPaletteBaseItems(
   ];
 }
 
+type NormalizedSearchFields = {
+  rawLabel: string;
+  rawDescription: string | undefined;
+  rawSearchText: string | undefined;
+  rawPrimaryModel: string | undefined;
+  label: string;
+  description: string;
+  searchText: string;
+  primaryModel: string;
+};
+
+const normalizedItemFields = new WeakMap<CommandPaletteItem, NormalizedSearchFields>();
+const labelCollator = new Intl.Collator();
+
+function normalizeSearchField(value: string | undefined): string {
+  const lowered = normalizeLowercaseStringOrEmpty(value);
+  return lowered ? lowered.normalize("NFC") : "";
+}
+
+function readNormalizedSearchFields(item: CommandPaletteItem): NormalizedSearchFields {
+  const cached = normalizedItemFields.get(item);
+  if (
+    cached &&
+    cached.rawLabel === item.label &&
+    cached.rawDescription === item.description &&
+    cached.rawSearchText === item.searchText &&
+    cached.rawPrimaryModel === item.primaryModel
+  ) {
+    return cached;
+  }
+  const fields: NormalizedSearchFields = {
+    rawLabel: item.label,
+    rawDescription: item.description,
+    rawSearchText: item.searchText,
+    rawPrimaryModel: item.primaryModel,
+    label: normalizeSearchField(item.label),
+    description: normalizeSearchField(item.description),
+    searchText: normalizeSearchField(item.searchText),
+    primaryModel: normalizeSearchField(item.primaryModel),
+  };
+  normalizedItemFields.set(item, fields);
+  return fields;
+}
+
+function compareCommandPaletteLabels(left: string, right: string): number {
+  return labelCollator.compare(left, right);
+}
+
 export function filterCommandPaletteItems(params: {
   query: string;
   includeSlashCommands: boolean;
@@ -167,40 +215,79 @@ export function filterCommandPaletteItems(params: {
   if (!params.query) {
     return { named: baseItems, more: [] };
   }
-  const query = normalizeLowercaseStringOrEmpty(params.query).normalize("NFC");
+  const query = normalizeSearchField(params.query);
   const metadataRank = 1;
-  const matchRank = (item: CommandPaletteItem) => {
-    const label = normalizeLowercaseStringOrEmpty(item.label).normalize("NFC");
-    const position = label.indexOf(query);
+  const matchRank = (item: CommandPaletteItem, minRank: number) => {
+    const fields = readNormalizedSearchFields(item);
+    const position = fields.label.indexOf(query);
     if (position >= 0) {
-      return label === query ? 4 : position === 0 ? 3 : 2;
+      return fields.label === query ? 4 : position === 0 ? 3 : 2;
     }
-    return normalizeLowercaseStringOrEmpty(item.description).normalize("NFC").includes(query) ||
-      normalizeLowercaseStringOrEmpty(item.searchText).normalize("NFC").includes(query) ||
-      (params.primaryModelSearch &&
-        normalizeLowercaseStringOrEmpty(item.primaryModel).normalize("NFC").includes(query))
+    if (minRank > metadataRank) {
+      return 0;
+    }
+    return fields.description.includes(query) ||
+      fields.searchText.includes(query) ||
+      (params.primaryModelSearch && fields.primaryModel.includes(query))
       ? metadataRank
       : 0;
   };
-  const ranked = (items: readonly CommandPaletteItem[]) =>
-    items
-      .map((item) => ({ item, rank: matchRank(item) }))
-      .filter(({ rank }) => rank > 0)
-      .toSorted(
-        (left, right) => right.rank - left.rank || left.item.label.localeCompare(right.item.label),
-      );
-  const commandMatches = [
-    ...ranked(baseItems),
-    ...ranked(params.catalogItems).slice(0, CATALOG_SEARCH_LIMIT),
-  ].toSorted((left, right) => right.rank - left.rank);
-  return {
-    named: commandMatches.filter(({ rank }) => rank > metadataRank).map(({ item }) => item),
-    more: commandMatches
-      .filter(({ rank }) => rank === metadataRank)
-      .map(({ item }): CommandPaletteItem =>
-        Object.assign({}, item, { category: "more" as const }),
-      ),
-  };
+  const rankedBase: Array<{ item: CommandPaletteItem; rank: number }> = [];
+  for (const item of baseItems) {
+    const rank = matchRank(item, 1);
+    if (rank > 0) {
+      rankedBase.push({ item, rank });
+    }
+  }
+  rankedBase.sort(
+    (left, right) =>
+      right.rank - left.rank || compareCommandPaletteLabels(left.item.label, right.item.label),
+  );
+  const topCatalog: Array<{ item: CommandPaletteItem; rank: number }> = [];
+  for (const item of params.catalogItems) {
+    const cutoff =
+      topCatalog.length === CATALOG_SEARCH_LIMIT ? topCatalog[CATALOG_SEARCH_LIMIT - 1] : undefined;
+    const rank = matchRank(item, cutoff ? cutoff.rank : 1);
+    if (rank === 0) {
+      continue;
+    }
+    if (
+      cutoff &&
+      (rank < cutoff.rank ||
+        (rank === cutoff.rank && compareCommandPaletteLabels(item.label, cutoff.item.label) >= 0))
+    ) {
+      continue;
+    }
+    let insertAt = topCatalog.length;
+    while (insertAt > 0) {
+      const previous = topCatalog[insertAt - 1]!;
+      if (
+        rank > previous.rank ||
+        (rank === previous.rank && compareCommandPaletteLabels(item.label, previous.item.label) < 0)
+      ) {
+        insertAt -= 1;
+      } else {
+        break;
+      }
+    }
+    topCatalog.splice(insertAt, 0, { item, rank });
+    if (topCatalog.length > CATALOG_SEARCH_LIMIT) {
+      topCatalog.pop();
+    }
+  }
+  const commandMatches = [...rankedBase, ...topCatalog].toSorted(
+    (left, right) => right.rank - left.rank,
+  );
+  const named: CommandPaletteItem[] = [];
+  const more: CommandPaletteItem[] = [];
+  for (const { item, rank } of commandMatches) {
+    if (rank > metadataRank) {
+      named.push(item);
+    } else if (rank === metadataRank) {
+      more.push(Object.assign({}, item, { category: "more" as const }));
+    }
+  }
+  return { named, more };
 }
 
 export function mergeCommandPaletteItems(

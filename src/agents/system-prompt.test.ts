@@ -9,6 +9,7 @@ import { prepareAgentMemoryPrompt } from "./memory-prompt-prepare.js";
 import { resolveOwnerPromptNumbers } from "./owner-display.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "./prompt-surface.js";
 import * as contextFiles from "./system-prompt-context-files.js";
+import { buildSystemPromptToolLines } from "./system-prompt-tool-list.js";
 import { buildAgentSystemPrompt, buildAgentSystemPromptParts } from "./system-prompt.js";
 
 type PromptParams = Parameters<typeof buildAgentSystemPrompt>[0];
@@ -45,6 +46,28 @@ function expectPromptCase(
 }
 
 describe("buildAgentSystemPrompt", () => {
+  it("lists prototype keys without inherited summaries in the prompt", () => {
+    const prompt = renderPrompt({ toolNames: ["constructor", "__proto__"] });
+    expectPromptText(
+      prompt,
+      ["- constructor\n", "- __proto__\n"],
+      ["function Object()", "[object Object]"],
+    );
+    const core = renderPrompt({ toolNames: ["read", "write"] });
+    expect(core).toContain("- read: Read files\n- write: Write files\n");
+  });
+
+  it("renders mixed-case prototype keys as bare tool lines", () => {
+    const names = ["toString", "valueOf", "hasOwnProperty"];
+    const lines = buildSystemPromptToolLines({
+      visibleTools: new Map(names.map((name) => [name, name])),
+      availableTools: new Set(names),
+      promptSurface: "openclaw_main",
+      acpSpawnRuntimeEnabled: false,
+    });
+    expect(lines).toEqual(["- hasOwnProperty", "- toString", "- valueOf"]);
+  });
+
   it("keeps approval guidance when a provider customizes tool narration", () => {
     const narration = "Describe the expected change before running a tool.";
     const params: PromptParams = {

@@ -3,6 +3,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionsDiffResult } from "../../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred as deferred } from "../../../../../test/helpers/promise.js";
+import * as diffSplit from "../../../lib/chat/session-diff-split.ts";
+import * as diffParser from "../../../lib/chat/session-diff.ts";
 import {
   clearNativeGatewayTestState,
   setNativeGatewayTestState,
@@ -540,6 +542,60 @@ describe("SessionDiffPanel", () => {
     expect(panel.textContent).toContain("between one");
   });
 
+  it.each(["open", "folded"])(
+    "reveals unchanged lines in a file with %s code regions",
+    async (state) => {
+      const region = (name: string) => [
+        `function ${name}() {`,
+        "  const a = 1;",
+        "  return a;",
+        "}",
+      ];
+      const before = [
+        ...region("first"),
+        ...Array.from({ length: 30 }, (_, index) => `const gap${index} = ${index};`),
+        ...region("second"),
+      ];
+      const after = before.map((line) => line.replace("const a = 1;", "const a = 2;"));
+      const hunk = (start: number) => [
+        `@@ -${start},4 +${start},4 @@`,
+        ` ${before[start - 1]}`,
+        `-${before[start]}`,
+        `+${after[start]}`,
+        ` ${before[start + 1]}`,
+        ` ${before[start + 2]}`,
+      ];
+      const response = fileResult([...hunk(1), ...hunk(35)].join("\n"));
+      const { panel, update } = mountPanel();
+      update({
+        loader: async () => ({
+          ...response,
+          files: [{ ...response.files[0]!, path: "example.ts" }],
+        }),
+        loadFileText: async () => after.join("\n"),
+      });
+      const click = (selector: string) => panel.querySelector<HTMLButtonElement>(selector)!.click();
+      await waitForSolid(() =>
+        expect(panel.querySelector(".session-diff__code-toggle")).not.toBeNull(),
+      );
+      if (state === "folded") {
+        click(".session-diff__code-toggle");
+        await waitForSolid(() =>
+          expect(panel.querySelector(".session-diff__code-placeholder")).not.toBeNull(),
+        );
+      }
+
+      click(".session-diff__gap-count");
+
+      await waitForSolid(() => expect(panel.textContent).toContain("const gap15 = 15;"));
+      await waitForSolid(() =>
+        expect(panel.querySelector(".session-diff__code-toggle")).not.toBeNull(),
+      );
+      click(".session-diff__file-toggle");
+      await waitForSolid(() => expect(panel.querySelector(".session-diff__file-body")).toBeNull());
+    },
+  );
+
   it("refreshes the diff instead of expanding file text from a stale gap snapshot", async () => {
     const loader = vi
       .fn<NonNullable<SessionDiffProps["loader"]>>()
@@ -733,5 +789,92 @@ describe("manual code folding", () => {
     await waitForSolid(() => expect(panel.textContent).not.toContain("return 4;"));
     await menu(".session-diff__file-menu", "expand-code");
     await waitForSolid(() => expect(panel.textContent).toContain("return 4;"));
+  });
+
+  it("defers patch parsing for collapsed desktop files until expanded", async () => {
+    setNativeGatewayTestState(null);
+    stubResizeObserver();
+    const parseSpy = vi.spyOn(diffParser, "parseSessionDiffPatch");
+    const { panel, update } = mountPanel();
+    const paths = Array.from({ length: 12 }, (_, index) => `src/file-${index}.ts`);
+    update({ mobile: false, loader: async () => namedFileResult(paths) });
+    await settlePanel(panel);
+    expect(parseSpy).not.toHaveBeenCalled();
+
+    const toggles = [...panel.querySelectorAll<HTMLButtonElement>(".session-diff__file-toggle")];
+    toggles[0]!.click();
+    await waitForSolid(() => expect(toggles[0]!.getAttribute("aria-expanded")).toBe("true"));
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+
+    toggles[0]!.click();
+    await waitForSolid(() => expect(toggles[0]!.getAttribute("aria-expanded")).toBe("false"));
+    toggles[0]!.click();
+    await waitForSolid(() => expect(toggles[0]!.getAttribute("aria-expanded")).toBe("true"));
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains paired rows and DOM nodes for open sibling files when toggling another file", async () => {
+    setNativeGatewayTestState(null);
+    stubResizeObserver();
+    vi.spyOn(diffSyntax, "analyzeDiffSyntax").mockResolvedValue({
+      highlighted: new Map(),
+      folds: [],
+    });
+    const pairSpy = vi.spyOn(diffSplit, "pairSessionDiffLines");
+    const key = "openclaw.control.sessionDiff.v1";
+    localStorage.setItem(key, JSON.stringify({ mode: "split" }));
+    const { panel, update } = mountPanel();
+    localStorage.removeItem(key);
+    const paths = ["src/alpha.ts", "src/bravo.ts", "src/charlie.ts"];
+    const data = namedFileResult(paths);
+    const patch = [
+      "@@ -1,64 +1,64 @@",
+      ...Array<string>(64).fill("-export const previousValue = 'before';"),
+      ...Array<string>(64).fill("+export const previousValue = 'after';"),
+    ].join("\n");
+    data.files = data.files.map((file) => ({ ...file, patch, additions: 64, deletions: 64 }));
+    update({ mobile: false, loader: async () => data });
+    await settlePanel(panel);
+    const toggles = () => [
+      ...panel.querySelectorAll<HTMLButtonElement>(".session-diff__file-toggle"),
+    ];
+    toggles()[0]!.click();
+    toggles()[1]!.click();
+    await waitForSolid(() =>
+      expect(toggles().map((toggle) => toggle.getAttribute("aria-expanded"))).toEqual([
+        "true",
+        "true",
+        "false",
+      ]),
+    );
+    const sections = () => [...panel.querySelectorAll<HTMLElement>(".session-diff__file")];
+    const alphaRowBefore = sections()[0]!.querySelector(
+      ".session-diff-split__row, .chat-diff__line",
+    );
+    const bravoRowBefore = sections()[1]!.querySelector(
+      ".session-diff-split__row, .chat-diff__line",
+    );
+    expect(alphaRowBefore).not.toBeNull();
+    expect(bravoRowBefore).not.toBeNull();
+
+    pairSpy.mockClear();
+    toggles()[2]!.click();
+    await waitForSolid(() =>
+      expect(toggles().map((toggle) => toggle.getAttribute("aria-expanded"))).toEqual([
+        "true",
+        "true",
+        "true",
+      ]),
+    );
+    expect(pairSpy).toHaveBeenCalledTimes(1);
+    expect(sections()[0]!.querySelector(".session-diff-split__row, .chat-diff__line")).toBe(
+      alphaRowBefore,
+    );
+    expect(sections()[1]!.querySelector(".session-diff-split__row, .chat-diff__line")).toBe(
+      bravoRowBefore,
+    );
+    toggles()[0]!.click();
+    await waitForSolid(() => expect(toggles()[0]!.getAttribute("aria-expanded")).toBe("false"));
+    expect(bravoRowBefore?.isConnected).toBe(true);
   });
 });

@@ -187,9 +187,9 @@ export function multiplexCodexTestClientHandlers(client: CodexAppServerClient): 
       [...notificationHandlers].map((handler) => Promise.resolve(handler(notification))),
     );
   });
-  addRequestHandler(async (request) => {
+  addRequestHandler(async (...args) => {
     for (const handler of requestHandlers) {
-      const result = await handler(request);
+      const result = await handler(...args);
       if (result !== undefined) {
         return result;
       }
