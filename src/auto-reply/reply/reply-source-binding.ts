@@ -145,10 +145,12 @@ export async function prepareReplySourceInput(
       : false;
   };
   // /followup asks to run after the work already queued, so it keeps its place.
-  const fromPerson = isPersonInput(ctx) && !isExplicitFollowupCommandTurn(ctx);
+  const writtenByPerson = isPersonInput(ctx);
+  const fromPerson = writtenByPerson && !isExplicitFollowupCommandTurn(ctx);
   if (existing) {
     existing.resolvingControl ??= classifyControl();
     existing.fromPerson ??= fromPerson;
+    existing.writtenByPerson ??= writtenByPerson;
     const signal = existing.claim?.operation?.abortSignal ?? existing.abortSignal;
     prepared.abortSignal =
       prepared.abortSignal && prepared.abortSignal !== signal
@@ -209,6 +211,7 @@ export async function prepareReplySourceInput(
   prepared.abortSignal = input.abortSignal;
   input.resolvingControl = resolvingControl;
   input.fromPerson = fromPerson;
+  input.writtenByPerson = writtenByPerson;
   input.sentByChat = ctx.InputProvenance?.sourceTool === "sessions_send";
   input.paused = options?.internalEventExecution?.isInputPaused?.() || undefined;
   return { options: bindReplySourceInput(prepared, input), input, created: true };

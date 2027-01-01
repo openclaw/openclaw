@@ -5,6 +5,7 @@ import { sleepWithAbort } from "../../../infra/backoff.js";
 import { emitDiagnosticsTimelineEvent } from "../../../infra/diagnostics-timeline.js";
 import { isNetworkOffline } from "../../../infra/net/network-offline.js";
 import type { Model } from "../../../llm/types.js";
+import { waitsForChatResult } from "../../../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../../../sessions/session-controller.state.js";
 import { monotonicNow } from "../../../shared/monotonic-time.js";
 import {
@@ -595,8 +596,12 @@ export function createEmbeddedRunFailoverRetryController(input: {
           const laterTurnWaits =
             retries.idleRetryCount >= MAX_SILENT_MODEL_RETRIES &&
             mailbox?.entries.some(
-              ({ custody, phase, paused, abortSignal }) =>
-                custody.enqueued && phase === "waiting" && !paused && !abortSignal.aborted,
+              (entry) =>
+                entry.writtenByPerson &&
+                entry.custody.enqueued &&
+                entry.phase === "waiting" &&
+                !entry.abortSignal.aborted &&
+                !waitsForChatResult(entry),
             );
           if (laterTurnWaits) {
             params.replyOperation?.supersede();

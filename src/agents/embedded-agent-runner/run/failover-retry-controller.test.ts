@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as diagnosticsTimeline from "../../../infra/diagnostics-timeline.js";
 import { classifyFailoverSignalCore } from "../../failover/classify-core.js";
@@ -32,6 +33,9 @@ vi.mock("../../../infra/backoff.js", async () => {
 
 import type { Model } from "../../../llm/types.js";
 import type { CommandQueueEnqueueFn } from "../../../process/command-queue.types.js";
+import { createReplyOperation } from "../../../sessions/session-controller.js";
+import { retireSessionControllerInput } from "../../../sessions/session-controller.mailbox-source.js";
+import { reserveSessionControllerSource } from "../../../sessions/session-controller.mailbox.js";
 import { attachModelProviderRequestTransport } from "../../provider-request-config.js";
 import { log } from "../logger.js";
 import { withReleasableExecutionCapacity } from "./execution-capacity.js";
@@ -204,6 +208,44 @@ it("tells the person once when the model answers in between two silent periods",
     await checkRetry({ ...idleRetry, onWait });
   }
   expect(onWait.mock.calls.filter(([, tellPerson]) => tellPerson)).toHaveLength(1);
+});
+
+it.each([
+  { from: "a person", writtenByPerson: true, takesOver: true },
+  { from: "a person, held for a command result", writtenByPerson: true, held: true },
+  { from: "group chatter or an internal result", writtenByPerson: false },
+])("lets only a ready message take over from a silent model: $from", async (message) => {
+  const key = `agent:main:takeover-${randomUUID()}`;
+  const operation = createReplyOperation({
+    sessionKey: key,
+    sessionId: randomUUID(),
+    resetTriggered: false,
+  });
+  const input = reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+  input.custody.enqueued = true;
+  input.phase = "waiting";
+  input.writtenByPerson = message.writtenByPerson;
+  input.chatAwaitsResult = () => message.held === true;
+  const advance = clock();
+  sleep.mockImplementation(async (ms) => advance(ms));
+  controller = createRetryController({
+    runParams: {
+      timeoutMs: 3_600_000,
+      replyOperation: operation,
+      abortSignal: operation.abortSignal,
+    },
+  });
+  try {
+    await checkRetry(idleRetry);
+    const second = controller.maybeRetryTransient(idleRetry);
+    await (message.takesOver
+      ? expect(second).rejects.toThrow("superseded")
+      : expect(second).resolves.toBe(true));
+    expect(operation.abortSignal.aborted).toBe(message.takesOver === true);
+  } finally {
+    retireSessionControllerInput(input);
+    operation.complete();
+  }
 });
 
 it("keeps the configured retry window for a silent model", async () => {

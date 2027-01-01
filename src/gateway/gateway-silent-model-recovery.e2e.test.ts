@@ -721,7 +721,11 @@ it.each([{ noTool: true }, { noTool: false }])(
       secondAccountAnswers: true,
       noTool,
     });
-    expect([...new Set(outcome.accounts)]).toHaveLength(2);
+    expect([...new Set(outcome.accounts)]).toEqual([
+      "Bearer synthetic-one",
+      "Bearer synthetic-two",
+    ]);
+    expect(outcome.effects).toEqual(noTool ? [] : ["ran"]);
     expect(outcome.status).toBe("ok");
     expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
   },
@@ -738,7 +742,9 @@ it.each(["/followup A separate question.", "Please also answer this."])(
       expect(outcome.lastBody).toContain(part);
     }
     expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
-    expect(outcome.shown).not.toMatch(/did not answer|couldn't be completed/);
+    expect(outcome.shown).not.toMatch(
+      /did not answer|couldn't be completed|superseded by|"state":"error"/,
+    );
   },
 );
 
