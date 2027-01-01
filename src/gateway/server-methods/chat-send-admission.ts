@@ -319,14 +319,17 @@ export async function admitChatSend(
   ) {
     reservedInput.scheduledAtAdmission = true;
   }
-  const interrupt = admittedRunAbort.entry?.input.policy.mode === "interrupt";
+  const interruptInput =
+    admittedRunAbort.entry?.input.policy.mode === "interrupt"
+      ? admittedRunAbort.entry.input
+      : undefined;
   const interruptRecording =
-    interrupt &&
+    interruptInput &&
     request.targetPrecondition &&
     request.normalizedAttachments.some((attachment) => attachment.type === "native-audio");
   const runInterruptCapture =
-    interrupt && !request.humanAddressed
-      ? captureSessionControllerInterruptBefore(admittedRunAbort.entry.input)
+    interruptInput && !request.humanAddressed
+      ? captureSessionControllerInterruptBefore(interruptInput)
       : undefined;
   const placementService = context.workerSessionPlacementService;
   const isPendingReservationCurrent = () => {
@@ -880,7 +883,9 @@ export async function admitChatSend(
     ok: true as const,
     value: {
       activeRunAbort: admittedRunAbort,
-      ...(!interrupt && request.recordingRunId ? { recordingRunId: request.recordingRunId } : {}),
+      ...(!interruptInput && request.recordingRunId
+        ? { recordingRunId: request.recordingRunId }
+        : {}),
       claimedImage,
       remotePlacement,
       operatorAuthority: capturedOperator.authority,
