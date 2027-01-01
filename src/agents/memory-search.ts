@@ -1,6 +1,6 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { isAzureOpenAICompatibleHost } from "../../packages/memory-host-sdk/src/host/azure-api-version-request.js";
+import { isAzureOpenAICompatibleHost as azureOpenAICompatibleHost } from "../../packages/memory-host-sdk/src/host/azure-api-version-request.js";
 import { resolveEmbeddingDestinationKey } from "../../packages/memory-host-sdk/src/host/embedding-destination.js";
 import { resolveRemoteEmbeddingRequestDestination } from "../../packages/memory-host-sdk/src/host/embeddings-remote-client.js";
 import type { OpenClawConfig } from "../config/config.js";
@@ -213,7 +213,7 @@ function selectEmbeddingDestinationHeaders(
   } catch {
     return undefined;
   }
-  if (!isAzureOpenAICompatibleHost(hostname)) {
+  if (!azureOpenAICompatibleHost(hostname)) {
     return undefined;
   }
   const entries = Object.entries(headers).filter(

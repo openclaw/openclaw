@@ -238,6 +238,34 @@ describe("embedding provider runtime resolution", () => {
     expect(runtimeModule.resolveCliEmbeddingProviderRouteId("Tenant", splitEntryCfg)).toBe(
       runtimeModule.resolveCliEmbeddingProviderRouteId("tenant", splitEntryCfg),
     );
+    expect(
+      runtimeModule.resolveCliEmbeddingProviderRouteId("OpenAI-compatible", splitEntryCfg),
+    ).toBe("config:OpenAI-Compatible");
+    expect(runtimeModule.resolveCliEmbeddingProviderId("OpenAI-compatible", splitEntryCfg)).toBe(
+      "OpenAI-Compatible",
+    );
+  });
+
+  it("recognizes automatic selectors before probing configured adapters", () => {
+    const ollama = createCapabilityAdapter("ollama");
+    mocks.resolvePluginCapabilityProvider.mockImplementation(({ providerId }) =>
+      providerId === "ollama" ? ollama : undefined,
+    );
+    const automaticLookupCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          auto: {
+            api: "ollama",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            models: [],
+          },
+        },
+      },
+    };
+
+    expect(runtimeModule.resolveCliEmbeddingProviderId("auto", automaticLookupCfg)).toBe("auto");
+    expect(runtimeModule.resolveCliEmbeddingProviderId("Auto", automaticLookupCfg)).toBe("Auto");
+    expect(mocks.resolvePluginCapabilityProvider).not.toHaveBeenCalled();
   });
 
   it("gives automatic selectors one route identity without resolving adapters", () => {
