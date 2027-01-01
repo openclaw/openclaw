@@ -50,6 +50,7 @@ import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import { captureSourcePolicy } from "../sessions/source-policy.js";
 import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
+import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.metadata.js";
 import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { withAgentInputRecovery } from "../state/agent-database-preparation-context.js";
@@ -183,6 +184,36 @@ export async function noticeUndeliveredSend(
   );
   if (!result.ok) {
     throw new Error(`Undelivered message notice could not be appended: ${result.error.code}`);
+  }
+}
+
+export async function deliverUnreadSend(
+  context: GatewayRequestContext,
+  target: Target,
+  runId: string,
+): Promise<boolean> {
+  let page = await readSessionQueuedInputPage(target);
+  const key = buildRunUserTurnIdempotencyKey(runId);
+  const find = () => page.rows.find((entry) => entry.idempotency_key === key);
+  while (!find() && page.nextBefore !== undefined) {
+    page = await readSessionQueuedInputPage(target, { before: page.nextBefore });
+  }
+  const row = find();
+  if (!row) {
+    return true;
+  }
+  const assertCurrent = () => {};
+  try {
+    if (!row.origin_source_json) {
+      throw new Error("The sender's sign-in was not saved with the message.");
+    }
+    const message = parseSessionPendingInputMessage(row.message_json);
+    await recoverSessionSend(context, target, row, message, undefined, assertCurrent);
+    return true;
+  } catch (error) {
+    context.logGateway.warn(`Unread message ${runId} was not delivered: ${String(error)}`);
+    await failQueuedInput(context, target, row, assertCurrent, "failed");
+    return false;
   }
 }
 
