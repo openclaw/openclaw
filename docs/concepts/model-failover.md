@@ -209,7 +209,7 @@ OPENCLAW_FALLBACK_SKIP_TTL_MS=60000
 
 Billing failures, such as "insufficient credits" or "credit balance too low", **disable** the credential for ten minutes, and OpenClaw moves to the next profile or provider. Another failure starts a new ten minutes. Revoked keys and deactivated workspaces do the same.
 
-Adding credit does not always end the wait at once. Saved accounts for the primary provider can recover early. API keys written directly in config must wait.
+Adding credit does not always end the wait at once. Saved accounts for the primary provider can recover early. API keys written directly in config must wait; with no fallback model, the failed reply says how long.
 
 - Billing text counts as billing even with `401` or `403`, including OpenRouter's `403 Key limit exceeded`.
 - A temporary `402` usage or spend limit counts as `rate_limit`, for example `weekly usage limit exhausted`, `daily limit reached, resets tomorrow`, or `organization spending limit exceeded`.

@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { normalizeChatType, type ChatType } from "../channels/chat-type.js";
 import { normalizeChatChannelId } from "../channels/ids.js";
 import type { AgentRouteBinding } from "../config/types.agents.js";
 import { normalizeAccountId, normalizeAgentId } from "./session-key.js";
@@ -15,6 +16,29 @@ export function normalizeRouteBindingId(value: unknown): string {
 
 export function normalizeRouteBindingRoles(value: string[] | null | undefined): string[] | null {
   return Array.isArray(value) && value.length > 0 ? value : null;
+}
+
+export type NormalizedPeerConstraint =
+  | { state: "none" }
+  | { state: "invalid" }
+  | { state: "wildcard-kind"; kind: ChatType }
+  | { state: "valid"; kind: ChatType; id: string };
+
+export function normalizePeerConstraint(
+  peer: { kind?: string; id?: string } | undefined,
+): NormalizedPeerConstraint {
+  if (!peer) {
+    return { state: "none" };
+  }
+  const kind = normalizeChatType(peer.kind);
+  const id = normalizeRouteBindingId(peer.id);
+  if (!kind || !id) {
+    return { state: "invalid" };
+  }
+  if (id === "*") {
+    return { state: "wildcard-kind", kind };
+  }
+  return { state: "valid", kind, id };
 }
 
 export function normalizeRouteBindingChannelId(raw?: string | null): string | null {

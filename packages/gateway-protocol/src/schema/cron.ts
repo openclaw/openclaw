@@ -510,6 +510,10 @@ const CronJobResultSchema = closedObject({
   displayName: Type.Optional(CronDisplayNameSchema),
   ownerProfileId: Type.Optional(NonEmptyString),
   canManage: Type.Optional(Type.Boolean()),
+  retirementRetentionMs: Type.Optional(Type.Integer({ minimum: 1 })),
+  sessionRelation: Type.Optional(
+    Type.Union([Type.Literal("source"), Type.Literal("target"), Type.Literal("unresolved")]),
+  ),
   pendingOwnerProfileId: Type.Optional(NonEmptyString),
   owner: Type.Optional(CronOwnerSchema),
   scheduledToolPolicy: Type.Optional(CronScheduledToolPolicySchema),
@@ -572,8 +576,10 @@ export const CronJobSchema = closedObject({
 });
 
 export const CronListParamsSchema = closedObject({
+  archiveEffects: Type.Optional(Type.Boolean()),
   sessionKey: Type.Optional(NonEmptyString),
   sessionAgentId: Type.Optional(NonEmptyString),
+  sessionId: Type.Optional(NonEmptyString),
   includeDisabled: Type.Optional(Type.Boolean()),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
   offset: Type.Optional(Type.Integer({ minimum: 0 })),

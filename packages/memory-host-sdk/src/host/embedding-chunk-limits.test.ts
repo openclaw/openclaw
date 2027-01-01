@@ -71,9 +71,15 @@ describe("embedding chunk limits", () => {
   it.each([
     ["undeclared local limit", undefined, "local", 3000, undefined, 2048],
     ["hard safety cap", 8192, "mock", 8100, 8000, 8000],
+    ["hard cap for NaN provider limit", Number.NaN, "mock", 9000, 8000, 8000],
+    ["hard cap for zero provider limit", 0, "mock", 9000, 8000, 8000],
+    ["default fallback for negative limit", -1, "mock", 9000, undefined, 8192],
+    ["local fallback for +Infinity", Number.POSITIVE_INFINITY, "local", 3000, undefined, 2048],
+    ["default fallback for -Infinity", Number.NEGATIVE_INFINITY, "mock", 9000, undefined, 8192],
   ] as const)("splits at the %s", (_name, limit, id, size, cap, expected) => {
     const text = "x".repeat(size);
     const out = enforceEmbeddingMaxInputTokens(createProvider(limit, id), [makeChunk(text)], cap);
     expectSplit(out, text, expected);
+    expect(out).toHaveLength(Math.ceil(size / expected));
   });
 });

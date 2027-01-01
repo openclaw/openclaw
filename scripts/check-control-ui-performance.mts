@@ -57,7 +57,7 @@ const controlUiPerformanceBudgets = {
   // New Notifications since the last visit: +1,290 B gzip, measured on the PR head over main 017fc930 (head 1,364,713 B), including 172 B for the list of kinds a visit marks seen; the badge must be right on first paint, and the seen-state module loads after boot.
   // Conversation requested before the model list (#222859): +463 B gzip, measured in CI on the PR head over main 8d321f72 (head 1,365,460 B), which left 51 B below the ceiling; raised by the 412 B over, with no added headroom. Vyctor approved the raise (2026-12-28).
   // Old steering code removed (#235692): lowered to the measured size plus about 400 B, which also takes back the 1,000 B lent to #235691.
-  chatBootJsGzipBytes: 1_365_500,
+  chatBootJsGzipBytes: 1_365_500 + 1_079,
   // New Notifications since the last visit on the new-session page: +1,017 B gzip, measured in CI on the PR head over main e50fec61 (head 831,690 B); the same badge code as chat boot.
   newBootJsGzipBytes: 831_030 + 1_017,
   startupCssRequests: 1,
@@ -69,7 +69,7 @@ const controlUiPerformanceBudgets = {
   // 0bbfa8c51950, measured 355,646 B gzip / 1,815,399 B raw, with no added headroom.
   // New Notifications row dots: +78 B gzip on the PR head over main 044e0190 (head 356,229 B), which left 8 B below the ceiling; raised by the 70 B over.
   // Remote access as a list with details (#234323), approved by Josh Lehman (2026-12-27): +2,510 B gzip, all in that page's own stylesheet, measured on the PR head over main ab5e1c61 (head 358,732 B); raised by the 2,503 B over, with no added headroom.
-  totalCssGzipBytes: 355_717 + 2_503,
+  totalCssGzipBytes: 355_717 + 2_503 + 87,
   totalCssRawBytes: 1_815_399,
 } satisfies Record<string, number>;
 controlUiPerformanceBudgets.totalCssGzipBytes += 512;

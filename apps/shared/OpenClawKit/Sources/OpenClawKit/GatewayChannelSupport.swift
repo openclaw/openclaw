@@ -59,6 +59,7 @@ extension GatewayChannelActor {
         let responseFormat: ResponseFormat
         let reportSocketLoss: Bool
         var timeoutTask: Task<Void, Never>?
+        var chatProbe: Task<Void, Never>?
         let transportLifetime = WebSocketRequestLifetime()
     }
 

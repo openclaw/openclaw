@@ -78,13 +78,13 @@ Each run checks the owner's current sign-in, role, and access-policy plugin:
 - If the owner's role allows less than before, the next run has less access too.
 - Without roles, a job keeps its access even if you change or remove its owner's `gateway.auth.identityScopes` entry later. Its access changes only when its owner changes the task itself (its prompt, tools, or command) or takes over the job; it then gets the access they are signed in with. A new schedule or description, or turning the job on or off, changes nothing. To stop it for certain, turn it off or delete it. With [roles](/concepts/multi-user), access is checked at every run.
 - If the owner can no longer sign in, the run is skipped and the job stays on. It works again when their sign-in returns.
-- If the owner can sign in but their role no longer includes `operator.write`, jobs that run commands or scripts on the host are switched off. Turn them on again after restoring access.
+- If the owner can sign in but their role no longer includes `operator.write`, repeating jobs that run commands or scripts on the host stay on but do not run. They continue by themselves when access returns.
 - To stop a person's jobs, lower their role, delete their profile, or disable the jobs. Removing only their device is not enough.
 - If a role limits which models a person may use, that also applies to the jobs they saved while signed in. To choose an allowed model, use `--model`.
 
-People [invited to a session](/gateway/operator-scopes#invited-participation) can schedule messages to the agent and change their own jobs if their role allows it. Those jobs stay within the limits of the invitation and do not run after it ends.
+People [invited to a session](/gateway/operator-scopes#invited-participation) cannot create new jobs. Jobs they created before that changed keep running, and they can still edit them if their role allows it. Those jobs stay within the limits of the invitation and do not run after it ends.
 
-After an upgrade, existing jobs keep running. Only jobs with no known owner, or guest jobs whose saved limits cannot be read, are switched off and show the reason. An administrator can review the job, select an **Owner**, and turn it on.
+After an upgrade, existing jobs keep running. Only jobs with no known owner, or guest jobs whose saved limits cannot be read, are switched off and show the reason. An administrator can review the job, choose **Take over**, and turn it on.
 
 ## Suggested reminders
 

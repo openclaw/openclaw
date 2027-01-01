@@ -5,6 +5,11 @@ import {
   BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   readBackgroundResultPlacement,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import {
+  collectImageOmissions,
+  IMAGE_OMISSION_CUSTOM_TYPE,
+  type ImageOmission,
+} from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { jsonNativeFieldsValid, jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
@@ -15,6 +20,7 @@ import {
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget-error.js";
 import { currentSqliteOperationTiming } from "../../infra/sqlite-reader-lifecycle.js";
+import { chunkItems } from "../../utils/chunk-items.js";
 import {
   readBoundedRetentionRanges,
   transcriptPositionSet,
@@ -112,6 +118,41 @@ function readUnindexedLogicalParents(
     parents.set(entry.id, typeof parent?.id === "string" ? parent.id : null);
   }
   return parents;
+}
+
+function readOmittedImageBytes(
+  projection: CurrentTranscriptProjection,
+  omissions: ReadonlyMap<string, ImageOmission>,
+): Map<number, number> {
+  const bytes = new Map<number, number>();
+  for (const ids of chunkItems([...omissions.keys()], 500)) {
+    for (const row of iterateSqliteQuerySync(
+      projection.database.db,
+      selectActiveTranscriptIdentityRows(projection.database)
+        .select(["identity.seq", "identity.event_id"])
+        .where("identity.session_id", "=", projection.resolved.sessionId)
+        .where("identity.event_id", "in", ids),
+    )) {
+      bytes.set(row.seq, omissions.get(row.event_id)!.savedBytes);
+    }
+  }
+  return bytes;
+}
+
+function* withoutOmittedImageBytes<T extends { event_seq: number; serialized_bytes: number }>(
+  rows: Iterable<T>,
+  omitted: ReadonlyMap<number, number>,
+): Generator<T & { omitted_image_bytes?: number }> {
+  for (const row of rows) {
+    const saved = omitted.get(row.event_seq);
+    yield saved === undefined
+      ? row
+      : {
+          ...row,
+          serialized_bytes: Math.max(0, row.serialized_bytes - saved),
+          omitted_image_bytes: saved,
+        };
+  }
 }
 
 function createHeldSequenceLookup(
@@ -412,70 +453,6 @@ export function createSessionTranscriptActiveContextReader(
         AND ${checkpointField("$.data.restart")}
           <> ${jsonPathValue(projection.database.db, sql.lit('{"value":true}'), sql.lit("$.value"))}
       THEN ${checkpointNavigation} END END`;
-    const boundarySeq = boundary?.seq;
-    const metadata = readTranscriptInOrder(
-      projection.database.db,
-      projection.resolved.sessionId,
-      { by: "position", descending: true, limit: limits && limits.maxEvents + 1 },
-      (stored: Kysely<ActiveTranscriptDatabase>, { ownerId, first, last }) =>
-        selectActiveTranscriptMetadataRows(projection.database, stored)
-          .select(promptCheckpoint.as("prompt_checkpoint"))
-          .where("active.session_id", "=", ownerId)
-          .where("active.active_position", ">=", first)
-          .where("active.active_position", "<=", last)
-          .$if(fence !== undefined, (query) =>
-            query.where("active.event_seq", "<", fence!.beforeRawSeq),
-          )
-          .where((eb) => {
-            const eligible = eb.and([
-              ...(forkFrom ? [] : [eb("active.context_eligible", "=", 1)]),
-              ...(!limits && startPosition !== undefined
-                ? [eb("active.active_position", ">=", startPosition)]
-                : []),
-            ]);
-            return retainedPositions.length > 0
-              ? eb.or([
-                  eligible,
-                  eb(
-                    "active.message_position",
-                    "in",
-                    transcriptPositionSet(projection, retainedPositions),
-                  ),
-                ])
-              : eligible;
-          })
-          .orderBy("active.active_position", "desc"),
-    );
-    const selection = selectBoundedContextRows(
-      metadata,
-      headerBytes,
-      limits,
-      boundary && {
-        serialized_bytes: boundary.serialized_bytes,
-        matches: (row) => row.event_seq === boundarySeq,
-      },
-    );
-    const { selectedRows, skippedRows, boundaryReserved } = selection;
-    const timing = currentSqliteOperationTiming();
-    if (timing) {
-      timing.hydrationActiveEvents = projection.state.activeEventCount;
-      timing.hydrationMetadataRows = selectedRows.length + Number(selection.truncated);
-      timing.hydrationMetadataLimit = limits ? limits.maxEvents + 1 : undefined;
-      timing.hydrationExhausted = limits ? Number(!selection.truncated) : undefined;
-      timing.hydrationDependencyRows = undefined;
-    }
-    let { truncated } = selection;
-    const candidateSequences = selectedRows.map((row) => row.event_seq);
-    candidateSequences.sort((left, right) => left - right);
-    let injectedBoundarySeq: number | undefined;
-    if (boundary && !candidateSequences.includes(boundary.seq)) {
-      if (!limits || boundaryReserved) {
-        injectedBoundarySeq = boundary.seq;
-        candidateSequences.unshift(boundary.seq);
-      } else {
-        truncated = true;
-      }
-    }
     const dependencyNavigation =
       /* kysely-allow-raw: fixed materialized navigation column shared by dependency predicates. */ sql.ref<string>(
         "dependency.navigation_json",
@@ -516,13 +493,17 @@ export function createSessionTranscriptActiveContextReader(
                     .selectFrom("transcript_event_identities as indexed")
                     .select("indexed.seq")
                     .where("indexed.session_id", "=", projection.resolved.sessionId)
+                    .whereRef("indexed.seq", "=", "active.event_seq")
+                    .where("indexed.event_id", "is not", null)
                     .where("indexed.event_type", "not in", ["custom", "reset", "branch_summary"]);
-                  return eb.or([
-                    eb("active.context_eligible", "=", 0),
-                    postgres
-                      ? eb.not(eb.exists(indexed.whereRef("indexed.seq", "=", "active.event_seq")))
-                      : eb("active.event_seq", "not in", indexed),
-                  ]);
+                  return eb
+                    .case()
+                    .when("facts.dependency_navigation_json", "=", "{}")
+                    .then(false)
+                    .when("active.context_eligible", "=", 0)
+                    .then(true)
+                    .else(eb.not(eb.exists(indexed)))
+                    .end();
                 })
                 .$if(fence !== undefined, (query) =>
                   query.where("active.event_seq", "<", fence!.beforeRawSeq),
@@ -552,7 +533,10 @@ export function createSessionTranscriptActiveContextReader(
               ]),
               eb.and([
                 eb(dependencyField("$.type"), "=", "custom"),
-                eb(dependencyField("$.customType"), "=", BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE),
+                eb(dependencyField("$.customType"), "in", [
+                  BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+                  IMAGE_OMISSION_CUSTOM_TYPE,
+                ]),
               ]),
               eb(dependencyField("$.type"), "in", ["reset", "branch_summary"]),
             ]),
@@ -566,6 +550,74 @@ export function createSessionTranscriptActiveContextReader(
         event: JSON.parse(row.navigation_json) as unknown,
       }),
     );
+    const omittedImageBytes = readOmittedImageBytes(
+      projection,
+      collectImageOmissions(dependencyCandidates.map((row) => row.event)),
+    );
+    const boundarySeq = boundary?.seq;
+    const metadata = readTranscriptInOrder(
+      projection.database.db,
+      projection.resolved.sessionId,
+      { by: "position", descending: true, limit: limits && limits.maxEvents + 1 },
+      (stored: Kysely<ActiveTranscriptDatabase>, { ownerId, first, last }) =>
+        selectActiveTranscriptMetadataRows(projection.database, stored)
+          .select(promptCheckpoint.as("prompt_checkpoint"))
+          .where("active.session_id", "=", ownerId)
+          .where("active.active_position", ">=", first)
+          .where("active.active_position", "<=", last)
+          .$if(fence !== undefined, (query) =>
+            query.where("active.event_seq", "<", fence!.beforeRawSeq),
+          )
+          .where((eb) => {
+            const eligible = eb.and([
+              ...(forkFrom ? [] : [eb("active.context_eligible", "=", 1)]),
+              ...(!limits && startPosition !== undefined
+                ? [eb("active.active_position", ">=", startPosition)]
+                : []),
+            ]);
+            return retainedPositions.length > 0
+              ? eb.or([
+                  eligible,
+                  eb(
+                    "active.message_position",
+                    "in",
+                    transcriptPositionSet(projection, retainedPositions),
+                  ),
+                ])
+              : eligible;
+          })
+          .orderBy("active.active_position", "desc"),
+    );
+    const selection = selectBoundedContextRows(
+      withoutOmittedImageBytes(metadata, omittedImageBytes),
+      headerBytes,
+      limits,
+      boundary && {
+        serialized_bytes: boundary.serialized_bytes,
+        matches: (row) => row.event_seq === boundarySeq,
+      },
+    );
+    const { selectedRows, skippedRows, boundaryReserved } = selection;
+    const timing = currentSqliteOperationTiming();
+    if (timing) {
+      timing.hydrationActiveEvents = projection.state.activeEventCount;
+      timing.hydrationMetadataRows = selectedRows.length + Number(selection.truncated);
+      timing.hydrationMetadataLimit = limits ? limits.maxEvents + 1 : undefined;
+      timing.hydrationExhausted = limits ? Number(!selection.truncated) : undefined;
+      timing.hydrationDependencyRows = undefined;
+    }
+    let { truncated } = selection;
+    const candidateSequences = selectedRows.map((row) => row.event_seq);
+    candidateSequences.sort((left, right) => left - right);
+    let injectedBoundarySeq: number | undefined;
+    if (boundary && !candidateSequences.includes(boundary.seq)) {
+      if (!limits || boundaryReserved) {
+        injectedBoundarySeq = boundary.seq;
+        candidateSequences.unshift(boundary.seq);
+      } else {
+        truncated = true;
+      }
+    }
     const selectedBySeq = new Map(selectedRows.map((row) => [row.event_seq, row]));
     if (timing) {
       timing.hydrationDependencyRows = dependencyCandidates.length;
@@ -660,14 +712,17 @@ export function createSessionTranscriptActiveContextReader(
         boundaryReserved ? boundary?.seq : undefined,
         [...settings, ...custom],
       );
+    const countLoadedBytes = ({ rows, serializedBytes: bytes }: ReturnType<typeof fit>) =>
+      rows.reduce((total, row) => total + (omittedImageBytes.get(row.seq) ?? 0), bytes);
     let fitted = fit([...customRows, ...olderRows]);
     const tooMany = olderRows.length > MAX_OLDER_CUSTOM_ENTRIES;
     if (
       tooMany ||
-      (olderRows.length > 0 && fitted.serializedBytes > (options.maxMaterializedBytes ?? Infinity))
+      (olderRows.length > 0 &&
+        countLoadedBytes(fitted) > (options.maxMaterializedBytes ?? Infinity))
     ) {
       const reason = tooMany ? "over 10,000 entries" : "over 16 MiB";
-      options.onOlderOmitted?.({ reason, bytes: fitted.serializedBytes });
+      options.onOlderOmitted?.({ reason, bytes: countLoadedBytes(fitted) });
       fitted = fit(customRows);
     }
     const contextSequences = fitted.rows.map((row) => row.seq);
@@ -675,7 +730,7 @@ export function createSessionTranscriptActiveContextReader(
     if (
       materializeEvents &&
       options.maxMaterializedBytes !== undefined &&
-      serializedBytes > options.maxMaterializedBytes
+      countLoadedBytes(fitted) > options.maxMaterializedBytes
     ) {
       throw new SqliteJsonlReadBudgetExceededError(
         "Session transcript exceeds the materialized preparation byte limit",
