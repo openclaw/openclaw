@@ -133,12 +133,18 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
     PROTECTED_PR_LIMIT > 0
       ? snapshots.map((snapshot) => ({
           snapshot,
-          readiness: quotaReadiness(snapshot, now),
+          readiness: snapshot.capacityReadinessError
+            ? { state: "unknown", reason: snapshot.capacityReadinessError }
+            : quotaReadiness(snapshot, now),
         }))
       : [];
   if (readiness.some((item) => item.readiness.state === "unknown")) {
     return {
-      status: "reconcile",
+      status:
+        snapshots.length <= ACTIVE_PR_LIMIT || admittedCapacity(candidate) ? "admit" : "reconcile",
+      open: snapshots.length,
+      episode: episode.key,
+      candidate,
       reason: `Capacity reconciliation required: ${readiness
         .filter((item) => item.readiness.state === "unknown")
         .map((item) => `#${item.snapshot.pr.number} (${item.readiness.reason})`)
@@ -592,15 +598,65 @@ export async function readContributorCapacity({
       const snapshots = [];
       const requirements = new Map();
       for (const item of inventory) {
-        const snapshot = await snapshotOf(
-          github,
-          checksGithub,
-          io,
-          item.number,
-          "pull-request",
-          (pr) => PROTECTED_PR_LIMIT > 0 && !quotaIneligibility(pr),
-          "all-heads",
-        );
+        let snapshot;
+        try {
+          snapshot = await snapshotOf(
+            github,
+            checksGithub,
+            io,
+            item.number,
+            "pull-request",
+            (pr) => PROTECTED_PR_LIMIT > 0 && !quotaIneligibility(pr),
+            "all-heads",
+          );
+          if (PROTECTED_PR_LIMIT > 0 && !quotaIneligibility(snapshot.pr)) {
+            const branch = snapshot.pr.base?.ref;
+            if (!requirements.has(branch)) {
+              requirements.set(
+                branch,
+                await requiredCapacityChecks(io, github, checksGithub, branch),
+              );
+            }
+            const policy = requirements.get(branch);
+            snapshot.requiredChecks = policy.checks;
+            snapshot.strictChecks = policy.strict;
+            snapshot.baseUpToDate =
+              !policy.strict || (await currentBaseIncluded(io, checksGithub, snapshot.pr));
+            if (snapshot.baseUpToDate) {
+              snapshot.lastCommentDeletedAt = await lastCommentDeletion(io, item.number);
+              snapshot.baseChangedAt = await capacityBaseChangedAt(io, github, snapshot.pr, now);
+              snapshot.mergeResults = await capacityMergeResults(
+                snapshot,
+                io,
+                github,
+                checksGithub,
+              );
+              if (!snapshot.mergeResults) {
+                if (attempt === 0) {
+                  continue scan;
+                }
+                throw new Error("PR changed while reading test merge checks");
+              }
+            }
+          }
+          if (PROTECTED_PR_LIMIT > 0) {
+            await completeCapacityGates(snapshot, io, checksGithub);
+          }
+        } catch (error) {
+          if (inventory.length > ACTIVE_PR_LIMIT) {
+            throw error;
+          }
+          snapshot = await snapshotOf(
+            github,
+            checksGithub,
+            io,
+            item.number,
+            "pull-request",
+            false,
+            "all-heads",
+          );
+          snapshot.capacityReadinessError = error.message;
+        }
         if (
           snapshot.pr.head?.sha !== item.headRefOid ||
           snapshot.pr.user?.id !== candidate.user.id
@@ -612,36 +668,6 @@ export async function readContributorCapacity({
             continue scan;
           }
           throw new Error("Author inventory changed while reading handoffs");
-        }
-        if (PROTECTED_PR_LIMIT > 0 && !quotaIneligibility(snapshot.pr)) {
-          const branch = snapshot.pr.base?.ref;
-          if (!requirements.has(branch)) {
-            requirements.set(
-              branch,
-              await requiredCapacityChecks(io, github, checksGithub, branch),
-            );
-          }
-          const policy = requirements.get(branch);
-          snapshot.requiredChecks = policy.checks;
-          snapshot.strictChecks = policy.strict;
-          snapshot.baseUpToDate =
-            !policy.strict || (await currentBaseIncluded(io, checksGithub, snapshot.pr));
-          if (!snapshot.baseUpToDate) {
-            snapshots.push(snapshot);
-            continue;
-          }
-          snapshot.lastCommentDeletedAt = await lastCommentDeletion(io, item.number);
-          snapshot.baseChangedAt = await capacityBaseChangedAt(io, github, snapshot.pr, now);
-          snapshot.mergeResults = await capacityMergeResults(snapshot, io, github, checksGithub);
-          if (!snapshot.mergeResults) {
-            if (attempt === 0) {
-              continue scan;
-            }
-            throw new Error("PR changed while reading test merge checks");
-          }
-        }
-        if (PROTECTED_PR_LIMIT > 0) {
-          await completeCapacityGates(snapshot, io, checksGithub);
         }
         snapshots.push(snapshot);
       }
@@ -659,11 +685,22 @@ export async function readContributorCapacity({
         throw new Error("Author inventory changed during capacity evaluation");
       }
       for (const [branch, checks] of requirements) {
-        if (
-          JSON.stringify(await requiredCapacityChecks(io, github, checksGithub, branch)) !==
-          JSON.stringify(checks)
-        ) {
-          throw new Error("Required-check policy changed during admission");
+        try {
+          if (
+            JSON.stringify(await requiredCapacityChecks(io, github, checksGithub, branch)) !==
+            JSON.stringify(checks)
+          ) {
+            throw new Error("Required-check policy changed during admission");
+          }
+        } catch (error) {
+          if (inventory.length > ACTIVE_PR_LIMIT) {
+            throw error;
+          }
+          for (const snapshot of snapshots) {
+            if (snapshot.pr.base?.ref === branch) {
+              snapshot.capacityReadinessError = error.message;
+            }
+          }
         }
       }
       return evaluateCapacity(snapshots, candidate.number, now);
@@ -676,6 +713,12 @@ export async function readContributorCapacity({
   }
 }
 
+function capacitySummary(decision) {
+  return decision.reason
+    ? `${decision.open} open PRs; protected allowance and active-slot counts remain unverified. ${decision.reason}`
+    : `${decision.open} open PRs: ${decision.active}/${ACTIVE_PR_LIMIT} active, ${decision.protected}/${PROTECTED_PR_LIMIT} protected maintainer-ready, ${decision.available} active slots available.`;
+}
+
 export function capacityNotice(decision, admitted = false) {
   if (decision.status === "exempt") {
     return `This submission is admitted under the existing contributor-capacity override. Removing the override does not revoke this admission; future submissions and reopenings are checked again.
@@ -683,7 +726,7 @@ export function capacityNotice(decision, admitted = false) {
 <!-- barnacle-capacity:v1 item=${decision.candidate.pr.number} episode=${decision.episode} admitted -->
 `;
   }
-  const counts = `${decision.open} open PRs: ${decision.active}/${ACTIVE_PR_LIMIT} active, ${decision.protected}/${PROTECTED_PR_LIMIT} protected maintainer-ready, ${decision.available} active slots available.`;
+  const counts = capacitySummary(decision);
   const guidance =
     "Protected slots go to the oldest verified current-commit handoffs with passing checks and accepted proof (or an accepted waiver), with no contributor action outstanding. Drafts and PRs awaiting CI, proof or changes still count as active. Keep finished fixes open while maintainers review them. Resolve outstanding work or ask maintainers in #clawtributors about a coordinated exception.";
   return `${admitted ? "This submission is admitted under the contributor capacity policy." : "This new or reopened submission exceeds the active PR limit and will be closed only if the final live check still confirms it."}\n\n${counts}\n\n${guidance}\n\n[PR limits](https://github.com/openclaw/openclaw/blob/main/CONTRIBUTING.md#pr-limits)${admitted ? `\n\n<!-- barnacle-capacity:v1 item=${decision.candidate.pr.number} episode=${decision.episode} admitted -->` : ""}\n`;
@@ -705,9 +748,7 @@ export async function reportContributorCapacity({ github, checksGithub = github,
     return;
   }
   const summary =
-    decision.open == null
-      ? "Existing contributor-capacity exemption."
-      : `${decision.open} open PRs: ${decision.active}/${ACTIVE_PR_LIMIT} active, ${decision.protected}/${PROTECTED_PR_LIMIT} protected maintainer-ready, ${decision.available} active slots available.`;
+    decision.open == null ? "Existing contributor-capacity exemption." : capacitySummary(decision);
   core.info(summary);
   await core.summary?.addHeading("Contributor capacity").addRaw(summary).write();
 }

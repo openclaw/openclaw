@@ -954,6 +954,90 @@ describe("protected contributor capacity", () => {
       assert.deepEqual(closed(h), []);
     }
   });
+  for (const unavailable of ["review", "checks", "policy", "policy-recheck"]) {
+    it(`preserves a within-limit admission when ${unavailable} is initially unavailable`, async () => {
+      const h = harness(inventory(20, 1));
+      const target = h.state.get(20);
+      const opening = structuredClone(h.context.payload);
+      const handoff = h.state.get(1);
+      const review = handoff.comments[0].body;
+      const checks = h.github.rest.checks.listForRef;
+      const policy = h.github.request;
+      if (unavailable === "review") {
+        handoff.comments[0].body = "Review evidence unavailable";
+      } else if (unavailable === "checks") {
+        h.github.rest.checks.listForRef = async () => {
+          throw new Error("check read unavailable");
+        };
+      } else {
+        let reads = 0;
+        h.github.request = async (...args) => {
+          reads++;
+          if (unavailable === "policy-recheck" && reads % 2 === 1) {
+            return policy(...args);
+          }
+          throw new Error("policy read unavailable");
+        };
+      }
+      const decision = await h.read();
+      assert.equal(decision.status, "admit");
+      assert.equal(decision.open, 20);
+      assert.equal(decision.protected, undefined);
+      assert.equal(decision.active, undefined);
+      assert.match(decision.reason, /reconciliation/i);
+      await h.label();
+      assert.ok(h.messages.some((message) => /reconciliation/i.test(message)));
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.equal(target.comments.length, 1);
+      assert.match(target.comments[0].body, /episode=initial admitted/);
+      assert.match(target.comments[0].body, /20 open PRs/);
+      assert.match(target.comments[0].body, /unverified/);
+      assert.doesNotMatch(target.comments[0].body, /undefined|0\/10 protected/);
+      handoff.comments[0].body = review;
+      h.github.rest.checks.listForRef = checks;
+      h.github.request = policy;
+      const next = entry(21);
+      h.state.set(21, next);
+      h.context.payload = { action: "opened", pull_request: structuredClone(next.pr) };
+      await h.run();
+      assert.match(next.comments[0].body, /episode=initial admitted/);
+      handoff.pr.labels = [];
+      h.context.payload = opening;
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.equal(target.pr.state, "open");
+      assert.equal(target.comments.length, 1);
+      const overCapacity = entry(22);
+      h.state.set(22, overCapacity);
+      h.context.payload = { action: "opened", pull_request: structuredClone(overCapacity.pr) };
+      await h.run();
+      assert.deepEqual(closed(h), [22]);
+    });
+  }
+  for (const incomplete of ["inventory", "history"]) {
+    it(`does not receipt a within-limit PR with incomplete ${incomplete}`, async () => {
+      const h = harness(inventory(20, 1));
+      if (incomplete === "inventory") {
+        const read = h.github.graphql;
+        h.github.graphql = async (query, vars) => {
+          const result = await read(query, vars);
+          if (vars.login) {
+            result.user.pullRequests.totalCount++;
+          }
+          return result;
+        };
+      } else {
+        h.github.rest.issues.listComments = async () => {
+          throw new Error("unavailable admission history");
+        };
+      }
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.equal(h.writes.length, 0);
+    });
+  }
   it("does not close a previously admitted PR when protection changes and its event replays", async () => {
     const h = harness(inventory(21, 1));
     await h.run();
