@@ -701,3 +701,23 @@ it.each([
   },
   180_000,
 );
+
+it("answers after a switch when an older version saved a shortened reply without its mark", async () => {
+  officialEndpoint = true;
+  fallbackWindow = WINDOW;
+  await start();
+  const key = `agent:main:unmarked-reply-${caseNumber}`;
+  measured = 5_000;
+  await send(key, "First");
+  await seedHistory(key, 14, countedBy(route.model, 60_000));
+  inputLimit = WINDOW * 4;
+  summaryFails = true;
+  await chat.client.request("sessions.patch", { key, model: `${route.provider}/${OTHER_MODEL}` });
+  requests.length = 0;
+
+  await send(key, "Second");
+
+  expect(requests).toEqual(["rejected", "failed summary", "answer"]);
+  expect(JSON.parse(answers.at(-1)!).model).toBe(OTHER_MODEL);
+  expect(answers.at(-1)).toContain("Second");
+}, 180_000);
