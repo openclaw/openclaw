@@ -883,7 +883,6 @@ function protectedGoCommands(dir: string, { args = [] }: GoHook) {
       continue;
     }
     if (!/^[\w.+-]+$/u.test(helper)) {
-      // actionlint tries both the literal and a shellwords command. Check every candidate for compound values.
       return (
         !lstatSync(dir, { throwIfNoEntry: false }) ||
         readdirSync(dir).every((name) => protectedCacheEntry(join(dir, name)))

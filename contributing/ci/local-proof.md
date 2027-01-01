@@ -377,7 +377,9 @@ the hook offline when other users cannot recreate the toolchain directory.
 Both prek and completed Go hooks put the hook's bin directory first on PATH,
 then the managed toolchain if present. The checker verifies the default
 ShellCheck and Pyflakes commands and any names set by the hook arguments.
-For compound commands, it checks every entry in the added directories.
+For a [compound command](https://github.com/rhysd/actionlint/blob/011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7/process.go#L113-L126),
+actionlint looks for the entire string first, then tries the first word.
+The checker covers both lookups by checking each entry in the added directories.
 An actionlint hook with `additional_dependencies` uses a completed matching
 environment or asks prek to prepare one.
 A moved cache with stale paths falls back to a private store. On Unix the checker runs
