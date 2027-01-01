@@ -1,12 +1,5 @@
 import { spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -244,7 +237,6 @@ describe("check-workflows", () => {
     );
     expect(cachedHookExecutable(repo, revision, "zizmor", () => false, home)).toBeUndefined();
     if (process.getuid) {
-      // A read-only indexed cache can be complete without an inspectable Git checkout.
       vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
       try {
         expect(cachedHookExecutable(repo, revision, "zizmor", () => true, home)).toBe(
@@ -293,7 +285,7 @@ describe("check-workflows", () => {
     }
   });
 
-  it("selects published wheels for the host ABI and retains the bootstrap on other targets", () => {
+  it("selects a published wheel only when it supports the host ABI", () => {
     const gnu = () => ({ header: { glibcVersionRuntime: "2.39" } });
     const musl = () => ({ header: {}, sharedObjects: ["/lib/ld-musl-x86_64.so.1"] });
     expect(zizmorWheel("win32", "x64")).toBe("win_amd64");
@@ -314,82 +306,84 @@ describe("check-workflows", () => {
     expect(zizmorWheel("linux", "ppc64", gnu)).toBeUndefined();
   });
 
-  it.skipIf(process.platform === "win32").each<[string, number, string[]]>([
-    ["bootstrap", 0, []],
-    ["old-python", 1, ["python3 is 3.9.6", "pre-commit 4.7.0 requires Python >=3.10"]],
-    [
-      "missing-venv",
-      1,
-      [
-        "python venv unavailable",
-        "missing pre-commit runtime for actionlint",
-        "Python venv support for pre-commit 4.7.0",
-      ],
-    ],
-    ["hook-failure", 13, ["hook failed"]],
-  ])(
-    "retains the %s source bootstrap on an architecture without published tools",
-    (mode, code, errors) => {
-      const tempDir = tempDirs.make("check-workflows-");
-      const binDir = path.join(tempDir, "bin");
-      const markerPath = path.join(tempDir, "python.txt");
-      const venvPath = path.join(tempDir, "venv-path.txt");
-      mkdirSync(binDir);
-      writeFileSync(path.join(binDir, "node"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-      writeCommand(binDir, "python3", [
-        `if [ "$1" = "--version" ]; then printf '%s\\n' '${mode === "old-python" ? "Python 3.9.6" : ""}'; exit 0; fi`,
-        'if [ "$1" = "-m" ] && [ "$2" = "pre_commit" ] && [ "$3" = "--version" ]; then exit 1; fi',
-        'printf "%s\\n" "$*" >> "$PYTHON_MARKER"',
-        'if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then',
-        `  if [ '${mode}' = 'missing-venv' ]; then echo 'python venv unavailable' >&2; exit 1; fi`,
-        '  /bin/mkdir -p "$3/bin"',
-        '  /bin/cp "$0" "$3/bin/python"',
-        '  /bin/chmod +x "$3/bin/python"',
-        '  printf "%s\\n" "$3" > "$VENV_MARKER"',
-        "  exit 0",
-        "fi",
-        'if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then exit 0; fi',
-        'if [ "$1" = "-m" ] && [ "$2" = "pre_commit" ]; then',
-        `  if [ '${mode}' = 'hook-failure' ]; then echo 'hook failed' >&2; exit 13; fi`,
-        "  exit 0",
-        "fi",
-        "exit 1",
-      ]);
-      const result = spawnSync(
-        testNodeExecPath,
-        [
-          "--import",
-          "data:text/javascript,Object.defineProperty(process,'arch',{value:'s390x'})",
-          scriptPath,
-        ],
-        {
-          encoding: "utf8",
-          env: {
-            HOME: tempDir,
-            PRE_COMMIT_HOME: path.join(tempDir, "hooks"),
-            PATH: binDir,
-            PYTHON_MARKER: markerPath,
-            VENV_MARKER: venvPath,
-          },
-        },
+  it.skipIf(process.platform === "win32")(
+    "builds pinned tools on a host without published packages and reuses them offline",
+    () => {
+      const home = tempDirs.make("check-workflows-source-");
+      const bin = path.join(home, "bin with spaces");
+      const marker = path.join(home, "commands");
+      mkdirSync(bin);
+      mkdirSync(path.join(home, ".github/workflows"), { recursive: true });
+      writeFileSync(path.join(home, ".github/workflows/two words.yml"), "");
+      writeFileSync(
+        path.join(home, ".pre-commit-config.yaml"),
+        readFileSync(".pre-commit-config.yaml"),
       );
-      expect(result.status).toBe(code);
-      for (const error of errors) {
-        expect(result.stderr).toContain(error);
+      writeCommand(bin, "node", ['echo "node $*" >> "$MARKER"']);
+      for (const name of ["python", "python3", "pre-commit"]) {
+        writeCommand(bin, name, ['echo "unexpected $0" >> "$MARKER"', "exit 42"]);
       }
-      if (mode === "old-python") {
-        expect(existsSync(markerPath)).toBe(false);
-      } else if (mode === "bootstrap") {
-        const pythonArgs = readFileSync(markerPath, "utf8");
-        expectContains(
-          pythonArgs,
-          "-m pip install --disable-pip-version-check pre-commit==4.7.0",
-          "-m pre_commit run --config .pre-commit-config.yaml actionlint --files",
-          "-m pre_commit run --config .pre-commit-config.yaml zizmor --files",
+      const run = (env: NodeJS.ProcessEnv = {}) =>
+        spawnSync(
+          testNodeExecPath,
+          [
+            "--import",
+            "data:text/javascript,Object.defineProperty(process,'arch',{value:'s390x'})",
+            scriptPath,
+          ],
+          {
+            cwd: home,
+            env: {
+              HOME: home,
+              PATH: bin,
+              MARKER: marker,
+              XDG_CACHE_HOME: path.join(home, "tool cache"),
+              ...env,
+            },
+            encoding: "utf8",
+          },
         );
-      } else if (mode === "hook-failure") {
-        expect(existsSync(readFileSync(venvPath, "utf8").trim())).toBe(false);
-      }
+      const missing = run();
+      expect(missing.status).toBe(1);
+      expectContains(
+        missing.stderr,
+        "Could not build prek 0.6.2",
+        "Rust and Cargo",
+        "[check-workflows] FAILED (exit 1)",
+      );
+      writeCommand(bin, "cargo", [
+        'echo "cargo $1 $2 $3 $4 $5 $7" >> "$MARKER"',
+        'if [ "$OFFLINE" = yes ]; then exit 12; fi',
+        '/bin/mkdir -p -m 700 "$6/bin"',
+        '/bin/cp "$PATH/$7-built" "$6/bin/$7"',
+      ]);
+      writeCommand(bin, "prek-built", [
+        'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+        'echo "prek $*" >> "$MARKER"',
+      ]);
+      writeCommand(bin, "zizmor-built", [
+        'if [ "$1" = --version ]; then echo "zizmor ${TOOL_VERSION:-1.31.1}"; exit 0; fi',
+        'echo "zizmor $*" >> "$MARKER"',
+        'exit "${LINT_EXIT:-0}"',
+      ]);
+      const cold = run();
+      expect(cold.status, cold.stderr).toBe(0);
+      const warm = run({ OFFLINE: "yes" });
+      expect(warm.status, warm.stderr).toBe(0);
+      const lint = run({ OFFLINE: "yes", LINT_EXIT: "14" });
+      expect(lint.status).toBe(1);
+      expect(lint.stderr).toContain("[check-workflows] FAILED (exit 1)");
+      const wrong = run({ OFFLINE: "yes", TOOL_VERSION: "1.30.0" });
+      expect(wrong.status).toBe(1);
+      expect(wrong.stderr).toContain("Expected zizmor 1.31.1");
+      const commands = readFileSync(marker, "utf8").trimEnd().split("\n");
+      expect(commands.filter((line) => line.startsWith("cargo "))).toEqual([
+        "cargo install --locked --version =0.6.2 --root prek",
+        "cargo install --locked --version =1.31.1 --root zizmor",
+      ]);
+      expect(commands.filter((line) => line.startsWith("zizmor "))).toHaveLength(3);
+      expect(commands.filter((line) => line.startsWith("node "))).toHaveLength(6);
+      expect(commands.filter((line) => line.startsWith("unexpected "))).toEqual([]);
     },
   );
 

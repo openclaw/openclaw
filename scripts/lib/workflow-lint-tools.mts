@@ -18,7 +18,6 @@ import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import JSZip from "jszip";
 
-// PyPI's published zizmor 1.31.1 wheels contain a native executable, including on Windows.
 export const ZIZMOR_VERSION = "1.31.1";
 const wheels = {
   macosx_10_12_x86_64: {
@@ -75,12 +74,20 @@ export function zizmorWheel(
     },
 ): WheelPlatform | undefined {
   if (platform === "darwin") {
-    if (arch === "arm64") return "macosx_11_0_arm64";
-    if (arch === "x64") return "macosx_10_12_x86_64";
+    if (arch === "arm64") {
+      return "macosx_11_0_arm64";
+    }
+    if (arch === "x64") {
+      return "macosx_10_12_x86_64";
+    }
   }
   if (platform === "win32") {
-    if (arch === "x64") return "win_amd64";
-    if (arch === "ia32") return "win32";
+    if (arch === "x64") {
+      return "win_amd64";
+    }
+    if (arch === "ia32") {
+      return "win32";
+    }
   }
   if (platform !== "linux" || !["x64", "arm64", "arm"].includes(arch)) {
     return undefined;
@@ -88,17 +95,26 @@ export function zizmorWheel(
   const runtime = report();
   const glibc = runtime.header.glibcVersionRuntime;
   if (glibc) {
-    // A locally built Node can run on older glibc than the published wheel supports.
     const [major = 0, minor = 0] = glibc.split(".").map(Number);
     const minimumMinor = arch === "arm64" ? 24 : 28;
-    if (!(major > 2 || (major === 2 && minor >= minimumMinor))) return undefined;
-    if (arch === "arm64") return "manylinux_2_24_aarch64";
-    if (arch === "arm") return "manylinux_2_28_armv7l";
+    if (!(major > 2 || (major === 2 && minor >= minimumMinor))) {
+      return undefined;
+    }
+    if (arch === "arm64") {
+      return "manylinux_2_24_aarch64";
+    }
+    if (arch === "arm") {
+      return "manylinux_2_28_armv7l";
+    }
     return "manylinux_2_28_x86_64";
   }
   if (runtime.sharedObjects?.some((file) => file.includes("musl"))) {
-    if (arch === "arm64") return "musllinux_1_2_aarch64";
-    if (arch === "arm") return "musllinux_1_2_armv7l";
+    if (arch === "arm64") {
+      return "musllinux_1_2_aarch64";
+    }
+    if (arch === "arm") {
+      return "musllinux_1_2_armv7l";
+    }
     return "musllinux_1_2_x86_64";
   }
 }
@@ -111,37 +127,93 @@ function sha256(bytes: Buffer) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-// Shared hook state can be provisioned by the administrator. On POSIX, check
-// each component before trusting its index, installation marker or program.
 function trustedCachePath(file: string, root: string) {
   const uid = process.getuid?.();
   for (let current = file; ; current = dirname(current)) {
     const stat = lstatSync(current, { throwIfNoEntry: false });
-    if (!stat || stat.isSymbolicLink()) return false;
+    if (!stat || stat.isSymbolicLink()) {
+      return false;
+    }
     if (uid !== undefined && ((stat.uid !== uid && stat.uid !== 0) || (stat.mode & 0o022) !== 0)) {
       return false;
     }
-    if (current === root) return true;
-    if (dirname(current) === current) return false;
+    if (current === root) {
+      return true;
+    }
+    if (dirname(current) === current) {
+      return false;
+    }
   }
 }
 
-function installExecutable(file: string, bytes: Buffer, digest: string) {
-  if (sha256(bytes) !== digest) throw new Error(`SHA-256 mismatch for ${basename(file)}`);
-  const dir = dirname(file);
+function ownCacheDirectory(dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const root = realpathSync(cacheHome());
-  const installed = join(realpathSync(dir), basename(file));
+  const resolved = realpathSync(dir);
   if (
-    !trustedCachePath(dirname(installed), root) ||
-    (process.getuid && statSync(dirname(installed)).uid !== process.getuid())
+    !trustedCachePath(resolved, realpathSync(cacheHome())) ||
+    (process.getuid && statSync(resolved).uid !== process.getuid())
   ) {
     throw new Error("The workflow lint executable cache must be owned by the current user");
   }
+  return resolved;
+}
+
+export function matchesVersion(command: string, output: string): boolean {
+  const probe = spawnSync(command, ["--version"], { encoding: "utf8" });
+  return probe.status === 0 && probe.stdout.trim() === output;
+}
+
+export function cargoLintTool(tool: "prek" | "zizmor", version: string): string {
+  const root = ownCacheDirectory(
+    join(
+      cacheHome(),
+      "openclaw",
+      "check-workflows",
+      "cargo",
+      process.platform,
+      process.arch,
+      tool,
+      version,
+    ),
+  );
+  const executable = join(root, "bin", process.platform === "win32" ? tool + ".exe" : tool);
+  if (!existsSync(executable)) {
+    const result = spawnSync(
+      "cargo",
+      ["install", "--locked", "--version", `=${version}`, "--root", root, tool],
+      {
+        cwd: root,
+        stdio: "inherit",
+      },
+    );
+    if (result.status !== 0) {
+      throw new Error(
+        `Could not build ${tool} ${version} (${result.error?.message ?? result.status}). Install ${tool} ${version} on PATH or install Rust and Cargo.`,
+      );
+    }
+  }
+  if (
+    !trustedCachePath(executable, root) ||
+    !statSync(executable).isFile() ||
+    !matchesVersion(executable, `${tool} ${version}`)
+  ) {
+    throw new Error(`Expected ${tool} ${version} at ${executable}`);
+  }
+  return executable;
+}
+
+function installExecutable(file: string, bytes: Buffer, digest: string) {
+  if (sha256(bytes) !== digest) {
+    throw new Error(`SHA-256 mismatch for ${basename(file)}`);
+  }
+  const root = ownCacheDirectory(dirname(file));
+  const installed = join(root, basename(file));
   const matches = () =>
     trustedCachePath(installed, root) && sha256(readFileSync(installed)) === digest;
   if (existsSync(installed)) {
-    if (!matches()) throw new Error(`SHA-256 or ownership mismatch for ${basename(file)}`);
+    if (!matches()) {
+      throw new Error(`SHA-256 or ownership mismatch for ${basename(file)}`);
+    }
     return installed;
   }
   const staging = mkdtempSync(join(dirname(installed), ".install-"));
@@ -151,8 +223,9 @@ function installExecutable(file: string, bytes: Buffer, digest: string) {
     try {
       renameSync(staged, installed);
     } catch (error) {
-      // Windows may already be executing another installer's identical binary.
-      if (!matches()) throw error;
+      if (!matches()) {
+        throw error;
+      }
     }
     return installed;
   } finally {
@@ -167,14 +240,14 @@ export function cachedHookExecutable(
   usable: (file: string) => boolean,
   home = process.env.PRE_COMMIT_HOME || join(cacheHome(), "pre-commit"),
 ) {
-  if (!existsSync(home)) return;
+  if (!existsSync(home)) {
+    return;
+  }
   const root = realpathSync(home);
   const index = join(root, "db.db");
   if (!trustedCachePath(index, root)) {
     return;
   }
-  // pre-commit keys the checkout by URL, revision and dependencies. The unadorned URL
-  // is its no-additional-dependencies key. Never choose an executable by a cache-wide search.
   const db = new DatabaseSync(index, { readOnly: true });
   let checkout: string;
   try {
@@ -193,8 +266,6 @@ export function cachedHookExecutable(
     encoding: "utf8",
     env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
   });
-  // Windows delegates checkout ownership to Git. POSIX has already checked the
-  // cache owner and permissions, including for a read-only administrator install.
   if (head.status === 0 ? head.stdout.trim() !== revision : !process.getuid) {
     return;
   }
@@ -206,7 +277,6 @@ export function cachedHookExecutable(
     }
     const dir = join(checkout, entry.name);
     const exe = join(dir, bin, process.platform === "win32" ? tool + ".exe" : tool);
-    // Only reuse completed hook installs; a failed/retried install can leave a partial env.
     const stateV1 = join(dir, ".install_state_v1");
     const installed =
       trustedCachePath(join(dir, ".install_state_v2"), root) ||
@@ -221,7 +291,6 @@ export function cachedHookExecutable(
       let candidate = exe;
       const uid = process.getuid?.();
       if (uid !== undefined && (statSync(exe).uid !== uid || statSync(checkout).uid !== uid)) {
-        // Probe and run administrator-provisioned bytes only from our own executable cache.
         const bytes = readFileSync(exe);
         const digest = sha256(bytes);
         candidate = installExecutable(
@@ -230,7 +299,9 @@ export function cachedHookExecutable(
           digest,
         );
       }
-      if (usable(candidate)) return candidate;
+      if (usable(candidate)) {
+        return candidate;
+      }
     }
   }
 }

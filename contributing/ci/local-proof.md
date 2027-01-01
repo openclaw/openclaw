@@ -306,23 +306,21 @@ upstream wheel and install its verified executable under
 cache. The command checks the wheel at installation and the executable against
 its pinned SHA-256 on every use. Run the command once online to populate it.
 
-For an offline checkout, supply a matching actionlint executable or a primed Go
-hook and a matching zizmor executable, cached hook or upstream wheel placed
-in the cache directory. A completed pre-commit cache, including
-`PRE_COMMIT_HOME`, can be reused. On POSIX the cache must be owned by the
-current user or administrator, with write access restricted to its owner. The
-original priming commands still work:
+When no matching wheel is available (including native Windows ARM64 and
+Linux ppc64le or s390x), the command builds zizmor with Cargo. If actionlint
+also needs its Go hook on a platform without a prek npm package, the same
+route builds prek. Install Rust with Cargo and the host's native build tools
+before the first run on these targets. Both builds use the exact published
+crate version and its lockfile. The command reuses the resulting executables
+from the cache after checking their versions.
 
-```bash
-pre-commit run actionlint --all-files
-pre-commit run zizmor --all-files
-```
-
-On targets without a matching zizmor wheel, including native Windows ARM64
-and Linux ppc64le/s390x, a first install can still require the pre-commit
-Python and Rust source-build toolchain. On platforms without a published prek
-npm binary, install Go, supply a matching actionlint or prime its Go hook to
-avoid the pre-commit bootstrap for actionlint.
+For an offline checkout, supply a matching actionlint executable or a primed
+Go hook. For zizmor, supply a matching executable, a completed hook, a
+previous build or a pinned upstream wheel in the cache directory. The command
+also recognizes completed pre-commit environments under `PRE_COMMIT_HOME`.
+On POSIX, the current user or administrator must own each of these directories
+and only the owner may have write access. The workflow check does not invoke
+Python, pip or pre-commit.
 
 ## Surface ratchets
 
