@@ -308,6 +308,7 @@ export async function runAgentsApiAttempt(
       params.workspaceDir,
     ]);
     let preparedHistory: AgentsApiPromptHistory["messages"] | undefined;
+    let preparedModelEntries: ReturnType<SessionManager["getBranch"]> | undefined;
     const readHistory = async () => {
       assertCurrent();
       if (preparedHistory) {
@@ -327,6 +328,7 @@ export async function runAgentsApiAttempt(
         limits: resolveAgentHarnessHistoryLimits(),
       });
       assertCurrent();
+      preparedModelEntries = history.getBranch();
       return (preparedHistory = history.buildSessionContext().messages);
     };
     const promptBuild = await resolveAgentHarnessBeforePromptBuildResult({
@@ -372,6 +374,7 @@ export async function runAgentsApiAttempt(
           historyTokens,
           admittedMessage,
           checkpoint,
+          preparedModelEntries,
         );
       }
     }

@@ -43,6 +43,7 @@ const {
   watchedSessionsContextMock: vi.fn<HarnessRuntime["prepareWatchedSessionsHarnessContext"]>(),
   openModelContextAsyncMock: vi.fn(async () => ({
     buildSessionContext: () => ({ messages: [{ role: "user", content: "Earlier request" }] }),
+    getBranch: () => [],
   })),
   resolvePromptMock: vi.fn<HarnessRuntime["resolveAgentHarnessBeforePromptBuildResult"]>(),
   fileMocks: {

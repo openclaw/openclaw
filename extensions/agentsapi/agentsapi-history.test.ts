@@ -139,6 +139,7 @@ it("resumes after a hidden completed checkpoint independently of projected messa
       },
       {
         type: "message",
+        id: "new-request",
         message: { role: "user", content: "New request", timestamp: 5 },
       },
     ],
@@ -146,12 +147,17 @@ it("resumes after a hidden completed checkpoint independently of projected messa
   );
   expect(checkpoint).toEqual({
     key: "agentsapi:session-1:turn-1:item-1:answer",
-    after: ['body:user:"New request"'],
+    after: ["row:user:5"],
+    afterEntryIds: ["new-request"],
   });
   const history = buildAgentsApiHistoryContext(
     [
       { role: "user", content: "Consumed request", timestamp: 10 },
-      { role: "assistant", content: "Private progress", timestamp: 15 },
+      createAgentHarnessAssistantMessage(
+        { api: "openai-responses", provider: "openai", modelId: "fixture" },
+        "Private progress",
+        { aborted: false, timestamp: 15 },
+      ),
       { role: "user", content: "New request", timestamp: 5 },
     ],
     "session-1",
@@ -210,4 +216,128 @@ it("keeps a projected scheduler notice after a hidden checkpoint", () => {
   );
   expect(history).toContain("Projected notice");
   expect(history).not.toContain("Consumed request");
+});
+
+it("keeps a compaction summary created after the native checkpoint", () => {
+  const compactionTimestamp = "2027-01-01T00:00:02.000Z";
+  const otherMessage = {
+    role: "user" as const,
+    content: "Other runtime work",
+    timestamp: 2,
+  };
+  const summaryMessage = {
+    role: "compactionSummary" as const,
+    summary: "Summary after native checkpoint",
+    tokensBefore: 100,
+    timestamp: Date.parse(compactionTimestamp),
+  };
+  const entries = [
+    {
+      id: "old",
+      type: "message",
+      timestamp: "2027-01-01T00:00:00.000Z",
+      message: { role: "user", content: "Consumed request", timestamp: 1 },
+    },
+    {
+      id: "checkpoint",
+      type: "message",
+      timestamp: "2027-01-01T00:00:01.000Z",
+      message: {
+        role: "assistant",
+        idempotencyKey: "agentsapi:session-1:turn-1",
+        stopReason: "stop",
+        timestamp: 20,
+      },
+    },
+    {
+      id: "other",
+      type: "message",
+      timestamp: "2027-01-01T00:00:01.500Z",
+      message: otherMessage,
+    },
+    {
+      id: "compaction",
+      type: "compaction",
+      timestamp: compactionTimestamp,
+      summary: "Summary after native checkpoint",
+      firstKeptEntryId: "other",
+      tokensBefore: 100,
+    },
+  ];
+  const checkpoint = findAgentsApiCompletedCheckpoint(entries, "session-1");
+  expect(checkpoint).toEqual({
+    key: "agentsapi:session-1:turn-1",
+    after: [`row:user:2`, `compactionSummary:${Date.parse(compactionTimestamp)}:100`],
+    afterEntryIds: ["other", "compaction"],
+  });
+  const modelEntries = [entries[2], entries[3]];
+  for (const projectedEntries of [undefined, modelEntries]) {
+    const history = buildAgentsApiHistoryContext(
+      [summaryMessage, otherMessage],
+      "session-1",
+      8192,
+      undefined,
+      checkpoint,
+      projectedEntries,
+    );
+    expect(history).toContain("Summary after native checkpoint");
+    expect(history).toContain("Other runtime work");
+    expect(history).not.toContain("Consumed request");
+  }
+});
+
+it("uses durable row identity for duplicate keyless tool results across a checkpoint", () => {
+  const oldUser = {
+    role: "user" as const,
+    content: "OLD REQUEST",
+    timestamp: 5,
+  };
+  const oldTool = {
+    role: "toolResult" as const,
+    toolCallId: "call-old",
+    toolName: "run",
+    isError: false,
+    content: [{ type: "text" as const, text: "same output" }],
+    timestamp: 10,
+  };
+  const newTool = {
+    role: "toolResult" as const,
+    toolCallId: "call-new",
+    toolName: "run",
+    isError: false,
+    content: [{ type: "text" as const, text: "same output" }],
+    timestamp: 30,
+  };
+  const entries = [
+    { id: "old-user", type: "message", message: oldUser },
+    { id: "old-tool", type: "message", message: oldTool },
+    {
+      id: "checkpoint",
+      type: "message",
+      message: {
+        role: "assistant",
+        idempotencyKey: "agentsapi:session-1:turn-1",
+        stopReason: "stop",
+        timestamp: 20,
+      },
+    },
+    { id: "new-tool", type: "message", message: newTool },
+  ];
+  const checkpoint = findAgentsApiCompletedCheckpoint(entries, "session-1");
+  expect(checkpoint?.afterEntryIds).toEqual(["new-tool"]);
+  expect(checkpoint?.after).toEqual(["tool:toolResult:call-new:30"]);
+  const modelEntries = [entries[0], entries[1], entries[3]];
+  for (const projectedEntries of [undefined, modelEntries]) {
+    const history = buildAgentsApiHistoryContext(
+      [oldUser, oldTool, newTool],
+      "session-1",
+      8192,
+      undefined,
+      checkpoint,
+      projectedEntries,
+    );
+    expect(history).toContain("call-new");
+    expect(history).not.toContain("call-old");
+    expect(history).not.toContain("OLD REQUEST");
+  }
 });

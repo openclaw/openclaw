@@ -388,7 +388,7 @@ describe("Agents API completed reply settlement", () => {
     const commentaryRow = messages.find(
       (message) =>
         message.role === "assistant" &&
-        message.idempotencyKey ===
+        Reflect.get(message, "idempotencyKey") ===
           "agentsapi:session-fixture:turn-private-commentary:commentary-private:commentary",
     );
     expect(commentaryRow).toMatchObject({
@@ -399,6 +399,58 @@ describe("Agents API completed reply settlement", () => {
     expect(Reflect.get(commentaryRow!, "excludeFromContext")).not.toBe(true);
     expect(JSON.stringify(messages)).not.toContain("Private answer");
   });
+
+  it.each([
+    ["omitted", undefined],
+    ["null", null],
+  ] as const)(
+    "excludes a phase-less private final answer when phase is %s",
+    async (_name, phase) => {
+      const fixture = await createAttempt();
+      allowFollowup();
+      const recorder = await fixture.recorder("Private phase request", "private-phase-user");
+      await recorder.persistApproved();
+      fixture.params.prompt = "Private phase request";
+      fixture.params.userTurnTranscriptRecorder = recorder;
+      fixture.params.privateCompletion = true;
+      const turn = createTurn({ id: `turn-private-phase-${phase ?? "missing"}` });
+      const finalItem: AgentsApiItem = {
+        id: `answer-private-phase-${phase ?? "missing"}`,
+        type: "message",
+        role: "assistant",
+        ...(phase === undefined ? {} : { phase }),
+        status: "completed",
+        turn_id: turn.id,
+        content: [{ type: "output_text", text: "Unseen private answer" }],
+      };
+      fixture.params.runId = `private-phase-${phase ?? "missing"}`;
+      readTurn.mockResolvedValue(turn);
+      readItems.mockResolvedValue([finalItem]);
+      createSession.mockImplementationOnce((options) =>
+        completedSession(options, turn, finalItem, { items: [finalItem] }),
+      );
+      expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+      const history = await SessionManager.openModelContextAsync(fixture.target, {
+        cwd: fixture.params.workspaceDir,
+      });
+      const messages = history.buildSessionContext().messages;
+      expect(JSON.stringify(messages)).not.toContain("Unseen private answer");
+      const raw = await SessionManager.openAsync(fixture.target, fixture.params.workspaceDir);
+      const saved = raw
+        .getBranch()
+        .find(
+          (entry) =>
+            entry.type === "message" &&
+            entry.message.role === "assistant" &&
+            String(Reflect.get(entry.message, "idempotencyKey") ?? "").includes(finalItem.id!),
+        );
+      expect(saved?.type).toBe("message");
+      if (saved?.type === "message") {
+        expect(Reflect.get(saved.message, "excludeFromContext")).toBe(true);
+        expect(Reflect.get(saved.message, "display")).toBe(false);
+      }
+    },
+  );
 
   it("does not replay a private completion turn after its hidden checkpoint", async () => {
     const fixture = await createAttempt();
@@ -484,6 +536,58 @@ describe("Agents API completed reply settlement", () => {
     expect(capturedInput).not.toContain("Private request");
     expect(capturedInput).not.toContain("private-proof");
     expect(capturedInput).not.toContain("Private answer");
+  });
+
+  it("keeps a compaction summary created after the native checkpoint", async () => {
+    const fixture = await createAttempt();
+    allowFollowup();
+    const firstRecorder = await fixture.recorder("First request", "first-user");
+    await firstRecorder.persistApproved();
+    fixture.params.prompt = "First request";
+    fixture.params.userTurnTranscriptRecorder = firstRecorder;
+    fixture.completeNext("first", "First answer");
+    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+
+    const manager = await SessionManager.openAsync(fixture.target, fixture.params.workspaceDir);
+    const otherId = await manager.appendMessageAsync({
+      role: "user",
+      content: "Other runtime work",
+      timestamp: Date.now(),
+    });
+    assert(otherId);
+    await manager.appendCompactionAsync("Summary after native checkpoint", otherId, 100);
+
+    const nextRecorder = await fixture.recorder("Next request", "next-user");
+    await nextRecorder.persistApproved();
+    fixture.params.prompt = "Next request";
+    fixture.params.userTurnTranscriptRecorder = nextRecorder;
+    let capturedInput = "";
+    const nextTurn = createTurn({ id: "turn-after-compaction" });
+    const nextItem: AgentsApiItem = {
+      ...completedItem,
+      id: "answer-after-compaction",
+      turn_id: nextTurn.id,
+      content: [{ type: "output_text", text: "Next answer" }],
+    };
+    fixture.params.runId = "after-compaction";
+    readTurn.mockResolvedValue(nextTurn);
+    readItems.mockResolvedValue([nextItem]);
+    createSession.mockImplementationOnce((options) => ({
+      ...completedSession(options, nextTurn, nextItem),
+      run: async (input: string, persistInput?: () => Promise<void>, onSubmitted?: () => void) => {
+        capturedInput = input;
+        await persistInput?.();
+        onSubmitted?.();
+        options.onSettled?.();
+        await options.onReconcile?.(nextTurn, [nextItem]);
+        return { turn: nextTurn, cancelled: false, terminatedByTool: false };
+      },
+    }));
+    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+    expect(capturedInput).toContain("Summary after native checkpoint");
+    expect(capturedInput).toContain("Other runtime work");
+    expect(capturedInput).not.toContain("First request");
+    expect(capturedInput).not.toContain("First answer");
   });
 
   it("saves a silent command after a reconnect once the saved record confirms it", async () => {

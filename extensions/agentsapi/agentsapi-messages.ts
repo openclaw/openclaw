@@ -396,6 +396,8 @@ export class AgentsApiMessageProjection {
       }
       const text = joinTextParts(state.texts);
       const commentary = item.phase === "commentary";
+      const finalAnswer =
+        item.phase !== "commentary" && !["failed", "incomplete"].includes(item.status ?? "");
       await this.saveText(
         state,
         {
@@ -403,7 +405,7 @@ export class AgentsApiMessageProjection {
             aborted: false,
             timestamp: this.nextTimestamp(),
           }),
-          ...(item.phase === "final_answer" && !["failed", "incomplete"].includes(item.status ?? "")
+          ...(finalAnswer
             ? {}
             : {
                 stopReason: "toolUse",

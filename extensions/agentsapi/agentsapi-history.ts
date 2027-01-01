@@ -13,6 +13,7 @@ type HistoryRecord = { role: string; text: string };
 export type AgentsApiHistoryCheckpoint = {
   key: string;
   after: readonly string[];
+  afterEntryIds: readonly string[];
 };
 
 function savedKey(message: unknown): string {
@@ -40,6 +41,17 @@ function readMessageTimestamp(message: unknown): number | undefined {
   return typeof timestamp === "number" && Number.isFinite(timestamp) ? timestamp : undefined;
 }
 
+function readEntryTimestamp(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
 function isSchedulerNoticeRow(message: Record<string, unknown>): boolean {
   const mirror = isRecord(message.openclawDeliveryMirror)
     ? message.openclawDeliveryMirror
@@ -52,6 +64,34 @@ function isSchedulerNoticeRow(message: Record<string, unknown>): boolean {
   );
 }
 
+function compactionSummaryAlias(
+  summary: unknown,
+  tokensBefore: unknown,
+  timestamp: unknown,
+): string | undefined {
+  const parsed = readEntryTimestamp(timestamp);
+  if (parsed === undefined || typeof tokensBefore !== "number" || typeof summary !== "string") {
+    return undefined;
+  }
+  return `compactionSummary:${parsed}:${tokensBefore}`;
+}
+
+function branchSummaryAlias(fromId: unknown, timestamp: unknown): string | undefined {
+  const parsed = readEntryTimestamp(timestamp);
+  if (parsed === undefined || typeof fromId !== "string") {
+    return undefined;
+  }
+  return `branchSummary:${parsed}:${fromId}`;
+}
+
+function customMessageAlias(customType: unknown, timestamp: unknown): string | undefined {
+  const parsed = readEntryTimestamp(timestamp);
+  if (parsed === undefined || typeof customType !== "string") {
+    return undefined;
+  }
+  return `custom:${parsed}:${customType}`;
+}
+
 function messageAliases(message: unknown): string[] {
   const record = isRecord(message) ? message : undefined;
   if (!record) {
@@ -61,16 +101,52 @@ function messageAliases(message: unknown): string[] {
   if ((record.synthetic === true || isSchedulerNoticeRow(record)) && timestamp !== undefined) {
     return [`notice:${timestamp}`];
   }
+  if (record.role === "compactionSummary") {
+    const alias = compactionSummaryAlias(record.summary, record.tokensBefore, record.timestamp);
+    return alias ? [alias] : [];
+  }
+  if (record.role === "branchSummary") {
+    const alias = branchSummaryAlias(record.fromId, record.timestamp);
+    return alias ? [alias] : [];
+  }
+  if (record.role === "custom") {
+    const alias = customMessageAlias(record.customType, record.timestamp);
+    if (alias) {
+      return [alias];
+    }
+  }
   const key = savedKey(record);
   if (key) {
     return [`key:${key}`];
   }
-  const role = typeof record.role === "string" ? record.role : "";
-  try {
-    return [`body:${role}:${JSON.stringify(record.content ?? null)}`];
-  } catch {
-    return [];
+  if (typeof record.toolCallId === "string" && record.toolCallId) {
+    const role = typeof record.role === "string" ? record.role : "";
+    return [`tool:${role}:${record.toolCallId}:${timestamp ?? ""}`];
   }
+  if (timestamp !== undefined) {
+    const role = typeof record.role === "string" ? record.role : "";
+    return [`row:${role}:${timestamp}`];
+  }
+  return [];
+}
+
+function entryAliases(entry: Record<string, unknown>): string[] {
+  if (entry.type === "message") {
+    return messageAliases(entry.message);
+  }
+  if (entry.type === "compaction") {
+    const alias = compactionSummaryAlias(entry.summary, entry.tokensBefore, entry.timestamp);
+    return alias ? [alias] : [];
+  }
+  if (entry.type === "branch_summary") {
+    const alias = branchSummaryAlias(entry.fromId, entry.timestamp);
+    return alias ? [alias] : [];
+  }
+  if (entry.type === "custom_message") {
+    const alias = customMessageAlias(entry.customType, entry.timestamp);
+    return alias ? [alias] : [];
+  }
+  return [];
 }
 
 export function findAgentsApiCompletedCheckpoint(
@@ -105,15 +181,111 @@ export function findAgentsApiCompletedCheckpoint(
     return undefined;
   }
   const after: string[] = [];
+  const afterEntryIds: string[] = [];
   for (let index = checkpointIndex + 1; index < entries.length; index += 1) {
     const entry = entries[index];
     const record = isRecord(entry) ? entry : undefined;
-    if (record?.type !== "message") {
+    if (!record) {
       continue;
     }
-    after.push(...messageAliases(record.message));
+    if (typeof record.id === "string" && record.id) {
+      afterEntryIds.push(record.id);
+    }
+    after.push(...entryAliases(record));
   }
-  return { key: savedKey(checkpointMessage), after };
+  return { key: savedKey(checkpointMessage), after, afterEntryIds };
+}
+
+function resolveTranscriptSourceIds(
+  transcript: readonly AgentMessage[],
+  modelEntries: readonly unknown[] | undefined,
+): (string | undefined)[] | undefined {
+  if (!modelEntries?.length) {
+    return undefined;
+  }
+  const transcriptObjects = new Map<object, number>();
+  for (let index = 0; index < transcript.length; index += 1) {
+    const message = transcript[index];
+    if (isRecord(message)) {
+      transcriptObjects.set(message, index);
+    }
+  }
+  const sourceIds: (string | undefined)[] = [];
+  const used = new Set<number>();
+  const pending: { id: string; aliases: string[] }[] = [];
+  for (const rawEntry of modelEntries) {
+    const entry = isRecord(rawEntry) ? rawEntry : undefined;
+    const id = typeof entry?.id === "string" && entry.id ? entry.id : undefined;
+    if (!entry || !id) {
+      continue;
+    }
+    if (entry.type === "message" && isRecord(entry.message)) {
+      const index = transcriptObjects.get(entry.message);
+      if (index !== undefined && !used.has(index)) {
+        sourceIds[index] = id;
+        used.add(index);
+        continue;
+      }
+    }
+    pending.push({ id, aliases: entryAliases(entry) });
+  }
+  for (const { id, aliases } of pending) {
+    if (!aliases.length) {
+      continue;
+    }
+    const aliasSet = new Set(aliases);
+    for (let index = 0; index < transcript.length; index += 1) {
+      if (used.has(index)) {
+        continue;
+      }
+      const message = transcript[index];
+      if (isRecord(message) && messageAliases(message).some((alias) => aliasSet.has(alias))) {
+        sourceIds[index] = id;
+        used.add(index);
+        break;
+      }
+    }
+  }
+  return sourceIds.some(Boolean) ? sourceIds : undefined;
+}
+
+function resolveProjectedSourceIds(
+  transcript: readonly AgentMessage[],
+  messages: readonly unknown[],
+  sourceIds: readonly (string | undefined)[],
+): (string | undefined)[] {
+  const sourceByObject = new Map<object, string>();
+  const sourceByNoticeTimestamp = new Map<number, string>();
+  for (let index = 0; index < transcript.length; index += 1) {
+    const id = sourceIds[index];
+    const message = transcript[index];
+    if (!id || !isRecord(message)) {
+      continue;
+    }
+    sourceByObject.set(message, id);
+    if (isSchedulerNoticeRow(message)) {
+      const timestamp = readMessageTimestamp(message);
+      if (timestamp !== undefined) {
+        sourceByNoticeTimestamp.set(timestamp, id);
+      }
+    }
+  }
+  return messages.map((message) => {
+    if (!isRecord(message)) {
+      return undefined;
+    }
+    const direct = sourceByObject.get(message);
+    if (direct) {
+      return direct;
+    }
+    if (message.synthetic === true) {
+      const timestamp = readMessageTimestamp(message);
+      if (timestamp !== undefined) {
+        return sourceByNoticeTimestamp.get(timestamp);
+      }
+    }
+    return undefined;
+  });
 }
 
 export function buildAgentsApiHistoryContext(
@@ -122,22 +294,42 @@ export function buildAgentsApiHistoryContext(
   contextTokens: number,
   currentTurn?: unknown,
   completedCheckpoint?: AgentsApiHistoryCheckpoint,
+  modelEntries?: readonly unknown[],
 ): string {
   const messages = projectTranscriptForModel(transcript, currentTurn);
   const prefix = nativeSessionId && `agentsapi:${nativeSessionId}:`;
   let start = -1;
   if (prefix && completedCheckpoint) {
-    const exact = messages.findLastIndex(
-      (message) => savedKey(message) === completedCheckpoint.key,
-    );
-    if (exact >= 0) {
-      start = exact + 1;
+    let sourceStart = -1;
+    if (completedCheckpoint.afterEntryIds.length && modelEntries?.length) {
+      const transcriptSourceIds = resolveTranscriptSourceIds(transcript, modelEntries);
+      if (transcriptSourceIds) {
+        const afterEntryIds = new Set(completedCheckpoint.afterEntryIds);
+        const projectedSourceIds = resolveProjectedSourceIds(
+          transcript,
+          messages,
+          transcriptSourceIds,
+        );
+        sourceStart = projectedSourceIds.findIndex(
+          (id) => id !== undefined && afterEntryIds.has(id),
+        );
+      }
+    }
+    if (sourceStart >= 0) {
+      start = sourceStart;
     } else {
-      const after = new Set(completedCheckpoint.after);
-      const firstAfter = messages.findIndex((message) =>
-        messageAliases(message).some((alias) => after.has(alias)),
+      const exact = messages.findLastIndex(
+        (message) => savedKey(message) === completedCheckpoint.key,
       );
-      start = firstAfter >= 0 ? firstAfter : messages.length;
+      if (exact >= 0) {
+        start = exact + 1;
+      } else {
+        const after = new Set(completedCheckpoint.after);
+        const firstAfter = messages.findIndex((message) =>
+          messageAliases(message).some((alias) => after.has(alias)),
+        );
+        start = firstAfter >= 0 ? firstAfter : messages.length;
+      }
     }
   }
   if (start < 0) {
