@@ -12,6 +12,7 @@ import {
   type ProviderContext,
   type ProviderStreamOptions,
 } from "../../../../packages/ai/src/provider-types.js";
+import { applyAttachmentMarkerBudget } from "../../../../packages/media-understanding-common/src/format.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { attachRuntimePromptMediaFacts, type MediaFact } from "../../../media/media-facts.js";
 import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
@@ -34,6 +35,15 @@ const VIDEO = { type: "video", data: MP4.toString("base64"), mimeType: "video/mp
 const NO_MODEL_VIDEO_NOTICE =
   "[Video attachment not analyzed: no video-understanding model is configured]";
 const LIMIT_VIDEO_NOTICE = "[Video attachment not processed: attachment limit reached]";
+type AttachmentMarker = { text: string; consumesMarkerBudget: boolean; videoFactIndex?: number };
+const videoMarker = (videoFactIndex: number, text = NO_MODEL_VIDEO_NOTICE): AttachmentMarker => ({
+  text,
+  consumesMarkerBudget: true,
+  videoFactIndex,
+});
+const fileMarker = (text: string): AttachmentMarker => ({ text, consumesMarkerBudget: true });
+const markerSuffix = (markers: AttachmentMarker[]) =>
+  applyAttachmentMarkerBudget(markers).join("\n\n");
 const imageFact: MediaFact = { kind: "image", contentType: "image/png" };
 const videoFact = (overrides: Partial<MediaFact>): MediaFact => ({
   kind: "video",
@@ -555,9 +565,14 @@ describe("direct provider context handoff", () => {
 
   it("strips the superseded no-model video notice when the provider receives the clip", async () => {
     const readFile = vi.fn(async () => MP4);
+    const markers = [videoMarker(0)];
     const message = {
       ...persistedVideo(),
-      content: `inspect\n\n${NO_MODEL_VIDEO_NOTICE}`,
+      content: `inspect\n\n${markerSuffix(markers)}`,
+      __openclaw: {
+        media: [videoFact({ path: "/workspace/clip.mp4" })],
+        mediaAttachmentMarkers: markers,
+      },
     };
     const resolved = await materializeProviderContext({
       workspaceDir: "/workspace",
@@ -568,17 +583,64 @@ describe("direct provider context handoff", () => {
     expect(resolved.messages[0]?.content).toEqual([text("inspect"), VIDEO]);
   });
 
+  it("reconciles the active turn from runtime marker provenance when the message carries none", async () => {
+    const readFile = vi.fn(async () => MP4);
+    const markers = [videoMarker(0)];
+    const message = {
+      ...persistedVideo(),
+      content: `inspect\n\n${markerSuffix(markers)}`,
+      __openclaw: { media: [videoFact({ path: "/workspace/clip.mp4" })] },
+    };
+    const resolved = await materializeProviderContext({
+      workspaceDir: "/workspace",
+      sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      context: { messages: [message] },
+      supportsNativeVideo: true,
+      mediaAttachmentMarkers: markers,
+    });
+    expect(resolved.messages[0]?.content).toEqual([text("inspect"), VIDEO]);
+  });
+
+  it("does not apply runtime marker provenance to earlier history turns", async () => {
+    const readFile = vi.fn(async () => MP4);
+    const markers = [videoMarker(0)];
+    const history = {
+      ...persistedVideo(),
+      content: `older\n\n${markerSuffix(markers)}`,
+      __openclaw: { media: [videoFact({ path: "/workspace/older.mp4" })] },
+    };
+    const active = {
+      ...persistedVideo(),
+      content: `inspect\n\n${markerSuffix(markers)}`,
+      __openclaw: { media: [videoFact({ path: "/workspace/clip.mp4" })] },
+    };
+    const resolved = await materializeProviderContext({
+      workspaceDir: "/workspace",
+      sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      context: { messages: [history, active] },
+      supportsNativeVideo: true,
+      mediaAttachmentMarkers: markers,
+    });
+    expect(resolved.messages[0]?.content).toEqual([
+      text(`older\n\n${NO_MODEL_VIDEO_NOTICE}`),
+      VIDEO,
+    ]);
+    expect(resolved.messages[1]?.content).toEqual([text("inspect"), VIDEO]);
+  });
+
   it("reconciles every clip's notice when the provider delivers all clips", async () => {
     const readFile = vi.fn(async () => MP4);
+    const markers = [videoMarker(0), videoMarker(1, LIMIT_VIDEO_NOTICE)];
     const message = {
       role: "user" as const,
-      content: `inspect\n\n${NO_MODEL_VIDEO_NOTICE}\n\n${LIMIT_VIDEO_NOTICE}`,
+      content: `inspect\n\n${markerSuffix(markers)}`,
       timestamp: 1,
       __openclaw: {
         media: [
           videoFact({ path: "/workspace/first.mp4" }),
           videoFact({ path: "/workspace/second.mp4" }),
         ],
+        mediaAttachmentMarkers: markers,
       },
     };
     const resolved = await materializeProviderContext({
@@ -591,11 +653,16 @@ describe("direct provider context handoff", () => {
     expect(readFile).toHaveBeenCalledTimes(2);
   });
 
-  it("replaces the superseded notice with the canonical omission on a text-only provider", async () => {
+  it("keeps the no-model explanation on a text-only provider that receives no clip", async () => {
     const readFile = vi.fn(async () => MP4);
+    const markers = [videoMarker(0)];
     const message = {
       ...persistedVideo(),
-      content: `inspect\n\n${NO_MODEL_VIDEO_NOTICE}`,
+      content: `inspect\n\n${markerSuffix(markers)}`,
+      __openclaw: {
+        media: [videoFact({ path: "/workspace/clip.mp4" })],
+        mediaAttachmentMarkers: markers,
+      },
     };
     const resolved = await materializeProviderContext({
       workspaceDir: "/workspace",
@@ -604,7 +671,7 @@ describe("direct provider context handoff", () => {
       supportsNativeVideo: false,
     });
     expect(resolved.messages[0]?.content).toEqual([
-      text("inspect"),
+      text(`inspect\n\n${NO_MODEL_VIDEO_NOTICE}`),
       text("(video omitted: provider does not support native video)"),
     ]);
     expect(readFile).not.toHaveBeenCalled();
@@ -612,7 +679,15 @@ describe("direct provider context handoff", () => {
 
   it("drops a notice-only text block after reconciliation", async () => {
     const readFile = vi.fn(async () => MP4);
-    const message = { ...persistedVideo(), content: NO_MODEL_VIDEO_NOTICE };
+    const markers = [videoMarker(0)];
+    const message = {
+      ...persistedVideo(),
+      content: markerSuffix(markers),
+      __openclaw: {
+        media: [videoFact({ path: "/workspace/clip.mp4" })],
+        mediaAttachmentMarkers: markers,
+      },
+    };
     const resolved = await materializeProviderContext({
       workspaceDir: "/workspace",
       sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
@@ -625,9 +700,14 @@ describe("direct provider context handoff", () => {
   it("keeps analysis-failure notices while reconciling superseded video notices", async () => {
     const readFile = vi.fn(async () => MP4);
     const failureNotice = "[Video attachment could not be analyzed]";
+    const markers = [videoMarker(0), fileMarker(failureNotice)];
     const message = {
       ...persistedVideo(),
-      content: `inspect\n\n${NO_MODEL_VIDEO_NOTICE}\n\n${failureNotice}`,
+      content: `inspect\n\n${markerSuffix(markers)}`,
+      __openclaw: {
+        media: [videoFact({ path: "/workspace/clip.mp4" })],
+        mediaAttachmentMarkers: markers,
+      },
     };
     const resolved = await materializeProviderContext({
       workspaceDir: "/workspace",
@@ -638,10 +718,119 @@ describe("direct provider context handoff", () => {
     expect(resolved.messages[0]?.content).toEqual([text(`inspect\n\n${failureNotice}`), VIDEO]);
   });
 
-  it("keeps the early video notice in canonical hydration for routes without provider handoff", async () => {
+  it("preserves sender text that quotes the notice verbatim", async () => {
+    const readFile = vi.fn(async () => MP4);
+    const markers = [videoMarker(0)];
+    const caption = `please explain "${NO_MODEL_VIDEO_NOTICE}"`;
     const message = {
       ...persistedVideo(),
-      content: `inspect\n\n${NO_MODEL_VIDEO_NOTICE}`,
+      content: `${caption}\n\n${markerSuffix(markers)}`,
+      __openclaw: {
+        media: [videoFact({ path: "/workspace/clip.mp4" })],
+        mediaAttachmentMarkers: markers,
+      },
+    };
+    const resolved = await materializeProviderContext({
+      workspaceDir: "/workspace",
+      sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      context: { messages: [message] },
+      supportsNativeVideo: true,
+    });
+    expect(resolved.messages[0]?.content).toEqual([text(caption), VIDEO]);
+  });
+
+  it("keeps the no-model explanation when no clip reaches the model", async () => {
+    const readFile = vi.fn(async () => MP4);
+    const markers = [videoMarker(0)];
+    const message = {
+      ...persistedVideo(),
+      content: `inspect\n\n${markerSuffix(markers)}`,
+      __openclaw: {
+        media: [videoFact({ path: "/workspace/clip.mp4", sizeBytes: MAX_VIDEO_BYTES + 1 })],
+        mediaAttachmentMarkers: markers,
+      },
+    };
+    const resolved = await materializeProviderContext({
+      workspaceDir: "/workspace",
+      sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      context: { messages: [message] },
+      supportsNativeVideo: true,
+    });
+    expect(resolved.messages[0]?.content).toEqual([
+      text(`inspect\n\n${NO_MODEL_VIDEO_NOTICE}`),
+      text("(video omitted: native video byte limit exceeded)"),
+    ]);
+    expect(readFile).not.toHaveBeenCalled();
+  });
+
+  it("recomputes the skip summary after reconciling every delivered clip", async () => {
+    const readFile = vi.fn(async () => MP4);
+    const markers = Array.from({ length: 6 }, (_, index) => videoMarker(index));
+    const media = Array.from({ length: 6 }, (_, index) =>
+      videoFact({ path: `/workspace/clip-${index}.mp4` }),
+    );
+    const message = {
+      role: "user" as const,
+      content: `inspect\n\n${markerSuffix(markers)}`,
+      timestamp: 1,
+      __openclaw: { media, mediaAttachmentMarkers: markers },
+    };
+    const resolved = await materializeProviderContext({
+      workspaceDir: "/workspace",
+      sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      context: { messages: [message] },
+      supportsNativeVideo: true,
+    });
+    expect(resolved.messages[0]?.content).toEqual([
+      text("inspect"),
+      VIDEO,
+      VIDEO,
+      VIDEO,
+      VIDEO,
+      VIDEO,
+      VIDEO,
+    ]);
+    expect(readFile).toHaveBeenCalledTimes(6);
+  });
+
+  it("recomputes overflow while keeping surviving file markers", async () => {
+    const readFile = vi.fn(async () => MP4);
+    const fileMarkers = Array.from({ length: 4 }, (_, index) => fileMarker(`[file ${index}]`));
+    const markers = [...fileMarkers, videoMarker(0), videoMarker(1, LIMIT_VIDEO_NOTICE)];
+    const message = {
+      role: "user" as const,
+      content: `inspect\n\n${markerSuffix(markers)}`,
+      timestamp: 1,
+      __openclaw: {
+        media: [
+          videoFact({ path: "/workspace/first.mp4" }),
+          videoFact({ path: "/workspace/second.mp4" }),
+        ],
+        mediaAttachmentMarkers: markers,
+      },
+    };
+    const resolved = await materializeProviderContext({
+      workspaceDir: "/workspace",
+      sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      context: { messages: [message] },
+      supportsNativeVideo: true,
+    });
+    expect(resolved.messages[0]?.content).toEqual([
+      text(`inspect\n\n${markerSuffix(fileMarkers)}`),
+      VIDEO,
+      VIDEO,
+    ]);
+  });
+
+  it("keeps the early video notice in canonical hydration for routes without provider handoff", async () => {
+    const markers = [videoMarker(0)];
+    const message = {
+      ...persistedVideo(),
+      content: `inspect\n\n${markerSuffix(markers)}`,
+      __openclaw: {
+        media: [videoFact({ path: "/workspace/clip.mp4" })],
+        mediaAttachmentMarkers: markers,
+      },
     };
     const hydrated = await hydratePromptMediaMessages([message], {
       workspaceDir: "/workspace",

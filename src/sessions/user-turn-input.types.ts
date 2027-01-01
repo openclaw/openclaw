@@ -2,6 +2,7 @@ import type { HumanMention } from "@openclaw/gateway-protocol";
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { ChatAppContextAttachment } from "../../packages/gateway-protocol/src/chat-app-context.js";
+import type { MediaAttachmentMarker } from "../../packages/media-understanding-common/src/format.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { ExternalReplyReference } from "../chat/external-reply.js";
 import type { MessageClientSource } from "../chat/message-client-source.js";
@@ -79,6 +80,7 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
     }[];
     suppressedFactIndexes?: readonly number[];
   } | null;
+  mediaAttachmentMarkers?: readonly MediaAttachmentMarker[] | null;
   timestamp?: number;
   idempotencyKey?: string;
   externalReply?: ExternalReplyReference;

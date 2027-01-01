@@ -398,6 +398,9 @@ export async function executePreparedReplyRun(
           ...(Object.keys(transport).length > 0 ? { transport } : {}),
           ...(userTurnMediaForPersistence.length > 0 ? { media: userTurnMediaForPersistence } : {}),
           ...(mediaImageLayout ? { mediaImageLayout } : {}),
+          ...(ctx.MediaAttachmentMarkerBlocks?.length
+            ? { mediaAttachmentMarkers: ctx.MediaAttachmentMarkerBlocks }
+            : {}),
           ...(userTurnTimestamp ? { timestamp: userTurnTimestamp } : {}),
           sender: persistChannelSender ? buildChannelUserTurnSender(sessionCtx) : undefined,
         }
@@ -567,6 +570,9 @@ export async function executePreparedReplyRun(
     imageOrder: currentTurnImages.imageOrder,
     mediaImageLayout: promptMediaImageLayout,
     media: promptMediaForRun,
+    ...(ctx.MediaAttachmentMarkerBlocks?.length
+      ? { mediaAttachmentMarkers: ctx.MediaAttachmentMarkerBlocks }
+      : {}),
     originatingChannel: replyRoute.channel,
     originatingTo: replyRoute.to,
     originatingDeliveryTo: ctx.ReplyDeliveryTo,

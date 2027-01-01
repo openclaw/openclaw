@@ -136,6 +136,11 @@ export function buildPersistedUserTurnMetadata(
           },
         }
       : {}),
+    ...(input.mediaAttachmentMarkers?.length
+      ? {
+          mediaAttachmentMarkers: input.mediaAttachmentMarkers.map((marker) => ({ ...marker })),
+        }
+      : {}),
   };
 }
 
@@ -307,6 +312,7 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   const originalMedia = originalMeta?.media;
   const media = Array.isArray(originalMedia) ? structuredClone(originalMedia) : undefined;
   const mediaImageLayout = structuredClone(originalMeta?.mediaImageLayout);
+  const mediaAttachmentMarkers = structuredClone(originalMeta?.mediaAttachmentMarkers);
   const originalTransportRecord = asOptionalRecord(originalTransport);
   const transport = originalTransportRecord ? structuredClone(originalTransportRecord) : undefined;
   const nextMessage = applyTranscriptSenderIdentityToWrite(message, () =>
@@ -333,6 +339,7 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
     ...(lateMedia ? { lateMedia: true } : {}),
     ...(media === undefined ? {} : { media }),
     ...(mediaImageLayout === undefined ? {} : { mediaImageLayout }),
+    ...(mediaAttachmentMarkers === undefined ? {} : { mediaAttachmentMarkers }),
     ...(intent === undefined ? {} : { intent }),
   };
   if (externalReply) {

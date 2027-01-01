@@ -1,3 +1,4 @@
+import type { MediaAttachmentMarker } from "../../../../packages/media-understanding-common/src/format.js";
 import type { AdmittedRunOperatorAuthority } from "../../../agents/admitted-run-context.js";
 import type { AutoFallbackPrimaryProbe } from "../../../agents/agent-scope.js";
 import type { ExecToolRoutingDefaults } from "../../../agents/bash-tools.exec-routing.types.js";
@@ -112,6 +113,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   images?: Array<{ type: "image"; data: string; mimeType: string }>;
   imageOrder?: PromptImageOrderEntry[];
   media?: MediaFact[];
+  mediaAttachmentMarkers?: MediaAttachmentMarker[];
   originatingChannel?: OriginatingChannelType;
   originatingTo?: string;
   originatingChatId?: string;

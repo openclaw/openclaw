@@ -164,6 +164,22 @@ describe("persistUserTurnTranscript", () => {
     expect(displayed).toHaveProperty("__openclaw.appContext", appContext);
   });
 
+  it("persists generated video marker provenance for the outbound delivery reconcile", async () => {
+    const mediaAttachmentMarkers = [
+      {
+        text: "[Video attachment not analyzed: no video-understanding model is configured]",
+        consumesMarkerBudget: true,
+        videoFactIndex: 0,
+      },
+    ];
+    await writeInput(
+      { text: "watch this clip", mediaAttachmentMarkers, timestamp: 123 },
+      { updateMode: "none" },
+    );
+    const displayed = stripEnvelopeFromMessages([await readMessage()])[0];
+    expect(displayed).toHaveProperty("__openclaw.mediaAttachmentMarkers", mediaAttachmentMarkers);
+  });
+
   it("does not undo hook redaction when round-tripping captured context", async () => {
     const snapshot = { page: "chat", title: "Parser work", workspace: "/projects/parser" };
     const text = "Explain this task";

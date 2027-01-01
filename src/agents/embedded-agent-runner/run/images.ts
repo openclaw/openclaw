@@ -13,7 +13,7 @@ import {
   type ModelInputContent,
   type ProviderContext,
 } from "../../../../packages/ai/src/provider-types.js";
-import { renderMediaAttachmentDisposition } from "../../../../packages/media-understanding-common/src/format.js";
+import { applyAttachmentMarkerBudget } from "../../../../packages/media-understanding-common/src/format.js";
 import type { Context, ImageContent, TextContent } from "../../../llm/types.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
 import { parseInboundMediaUri } from "../../../media/inbound-media-uri.js";
@@ -69,8 +69,10 @@ import {
 import { resolvePromptImageDecisions } from "./prompt-image-decisions.js";
 import {
   type ImageFactIndex,
+  type MediaAttachmentMarker,
   type MediaImageLayout,
   readPersistedImageBlockFactIndexes,
+  readPersistedMediaAttachmentMarkers,
   readPersistedMediaImageLayout,
 } from "./prompt-image-metadata.js";
 
@@ -595,6 +597,7 @@ type PromptMediaOptions = {
   signal?: AbortSignal;
   onCurrentTurnImageFailure?: (count: number) => void;
   imageSessionKey?: string;
+  mediaAttachmentMarkers?: MediaAttachmentMarker[];
 };
 
 export function buildPromptImageFailureNotice(count: number): string {
@@ -614,16 +617,48 @@ const unsupportedAudio = Object.freeze({
 } as const);
 const unsupportedVideo = Object.freeze({ type: "text", text: VIDEO_OMISSION.unsupported } as const);
 
-const SUPERSEDED_VIDEO_NOTICES = (["no-model", "not-selected"] as const)
-  .map((kind) => renderMediaAttachmentDisposition("video", { kind }))
-  .filter((notice): notice is string => notice !== null);
-
-function stripSupersededVideoNotices(text: string): string {
-  let stripped = text;
-  for (const notice of SUPERSEDED_VIDEO_NOTICES) {
-    stripped = stripped.replaceAll(notice, "");
+function reconcileVideoMarkerSuffix(
+  projected: ModelInputContent[],
+  markers: MediaAttachmentMarker[],
+  deliveredVideoFactIndexes: ReadonlySet<number>,
+): ModelInputContent[] {
+  const oldSuffix = applyAttachmentMarkerBudget(markers).join("\n\n");
+  if (!oldSuffix) {
+    return projected;
   }
-  return stripped === text ? text : stripped.replace(/\n{3,}/g, "\n\n").trim();
+  const surviving = markers.filter(
+    (marker) =>
+      marker.videoFactIndex === undefined || !deliveredVideoFactIndexes.has(marker.videoFactIndex),
+  );
+  const newSuffix = applyAttachmentMarkerBudget(surviving).join("\n\n");
+  if (newSuffix === oldSuffix) {
+    return projected;
+  }
+  const separator = `\n\n${oldSuffix}`;
+  let replaced = false;
+  const next: ModelInputContent[] = [];
+  for (const block of projected) {
+    if (!replaced && block.type === "text") {
+      if (block.text === oldSuffix) {
+        replaced = true;
+        if (newSuffix) {
+          next.push({ ...block, text: newSuffix });
+        }
+        continue;
+      }
+      if (block.text.endsWith(separator)) {
+        replaced = true;
+        const base = block.text.slice(0, block.text.length - separator.length);
+        const text = newSuffix ? `${base}\n\n${newSuffix}` : base;
+        if (text) {
+          next.push({ ...block, text });
+        }
+        continue;
+      }
+    }
+    next.push(block);
+  }
+  return next;
 }
 
 async function materializeAudioFact(
@@ -796,23 +831,15 @@ async function materializePromptMediaMessages(
     const { images, imageFactIndexes } = result;
     const projectedContent = await (async (): Promise<ModelInputContent[]> => {
       const nativeAudio = resolvedMedia.some((fact) => fact.nativeAudio);
-      const reconcileVideoNotices =
-        Boolean(options.provider) && resolvedMedia.some(isVideoMediaFact);
-      const projected: ModelInputContent[] = content
-        .filter(
-          (block): block is TextContent =>
-            block.type === "text" && block !== unsupportedAudio && block !== unsupportedVideo,
-        )
-        .flatMap((block): ModelInputContent[] => {
-          if (!reconcileVideoNotices) {
-            return [block];
-          }
-          const text = stripSupersededVideoNotices(block.text);
-          if (text === block.text) {
-            return [block];
-          }
-          return text ? [{ ...block, text }] : [];
-        });
+      const videoMarkers = options.provider
+        ? (readPersistedMediaAttachmentMarkers(message) ??
+          (index === activeUserIndex ? options.mediaAttachmentMarkers : undefined))
+        : undefined;
+      const deliveredVideoFactIndexes = new Set<number>();
+      const projected: ModelInputContent[] = content.filter(
+        (block): block is TextContent =>
+          block.type === "text" && block !== unsupportedAudio && block !== unsupportedVideo,
+      );
       if (
         !options.provider &&
         !options.supportsNativeAudio &&
@@ -850,17 +877,23 @@ async function materializePromptMediaMessages(
         } else if (options.provider && fact.nativeAudio) {
           projected.push(recordings.pop()!);
         } else if (isVideoMediaFact(fact)) {
-          projected.push(
+          const block =
             options.provider && options.supportsNativeVideo !== false
               ? await materializeVideoFact(fact, videoBudget, options)
-              : unsupportedVideo,
-          );
+              : unsupportedVideo;
+          if (block.type === "video") {
+            deliveredVideoFactIndexes.add(factIndex);
+          }
+          projected.push(block);
         }
       }
       projected.push(...factlessImages);
-      return nativeAudio
-        ? projected.filter((part) => part.type !== "text" || part.text.trim())
+      const reconciled = videoMarkers
+        ? reconcileVideoMarkerSuffix(projected, videoMarkers, deliveredVideoFactIndexes)
         : projected;
+      return nativeAudio
+        ? reconciled.filter((part) => part.type !== "text" || part.text.trim())
+        : reconciled;
     })();
     if ((options.provider || options.onCurrentTurnImageFailure) && result.failedMediaCount > 0) {
       if (index === activeUserIndex) {

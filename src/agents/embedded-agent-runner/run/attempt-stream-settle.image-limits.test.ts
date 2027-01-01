@@ -260,4 +260,82 @@ describe("embedded provider image handoff", () => {
       }
     });
   });
+
+  it("keeps the no-model notice when a text-only model has no extra provider modalities", async () => {
+    await withOpenClawTestState({ label: "provider-video-notice" }, async (testState) => {
+      const videoPath = path.join(testState.workspaceDir, "clip.mp4");
+      await fs.writeFile(
+        videoPath,
+        Buffer.from("0000001c6674797069736f6d0000000069736f6d0000000000000000", "hex"),
+      );
+      let provider: ProviderContext | undefined;
+      const providerStream: StreamFn = async (_model, context, options) => {
+        provider = await resolveProviderContext(context, options);
+        return createAssistantResultStream(createAssistant(model, "ok"));
+      };
+      const runtimeHandle: ProviderRuntimePluginHandle = {
+        provider: testModel.provider,
+        plugin: {
+          id: testModel.provider,
+          label: "Test",
+          auth: [],
+          createStreamFn: () => providerStream,
+        },
+      };
+      const model = attachModelProviderRuntimePluginHandle(
+        { ...testModel, input: ["text" as const, "image" as const] },
+        runtimeHandle,
+      );
+      const fixture = await createFixture({ exerciseTerminalMerges: false });
+      Object.assign(fixture.input.attempt, {
+        config: providerConfig(model.provider, {
+          api: "openai-responses",
+          baseUrl: model.baseUrl,
+          models: [configuredModel(model.id, model.name, { input: ["text", "image"] })],
+        }),
+        model,
+        modelId: model.id,
+        provider: model.provider,
+        resolvedApiKey: "test-key",
+        workspaceDir: testState.workspaceDir,
+        runtimePlan: { auth: {}, transport: { resolveExtraParams: () => ({}) } },
+      });
+      const session = fixture.input.prepared.sessionRuntime.agentSession.activeSession;
+      bindStreamLlmRuntime(session.agent.streamFn!, defaultLlmRuntime);
+      const notice = "[Video attachment not analyzed: no video-understanding model is configured]";
+      fixture.input.attempt.mediaAttachmentMarkers = [
+        { text: notice, consumesMarkerBudget: true, videoFactIndex: 0 },
+      ];
+      await prepareEmbeddedAttemptTransport({
+        attempt: fixture.input.attempt,
+        session,
+        settingsManager: createAutoCompactionSettings(),
+        providerThinkingLevel: undefined,
+        sessionAgentId: "main",
+        workspaceDir: testState.workspaceDir,
+        workspaceOnly: true,
+        agentDir: testState.agentDir(),
+        abortSignal: fixture.input.runAbortController.signal,
+        getProviderRuntimeHandle: () => runtimeHandle,
+        sandboxSessionKey: "agent:main:main",
+        codeModeControlsEnabled: false,
+        preparedRequesterPolicy: undefined,
+        providerPromptState: { state: {}, effectiveContextTokenBudget: 32_768 },
+      });
+      const message = {
+        role: "user" as const,
+        content: `watch this clip\n\n${notice}`,
+        timestamp: 1,
+        __openclaw: { media: [{ path: videoPath, contentType: "video/mp4" }] },
+      };
+      await (await session.agent.streamFn!(model, { messages: [message] }, {})).result();
+      const content = provider?.messages[0]?.content;
+      expect(content).toContainEqual({ type: "text", text: `watch this clip\n\n${notice}` });
+      expect(content).toContainEqual({
+        type: "text",
+        text: "(video omitted: provider does not support native video)",
+      });
+      expect(content?.some((block) => block.type === "video")).toBe(false);
+    });
+  });
 });

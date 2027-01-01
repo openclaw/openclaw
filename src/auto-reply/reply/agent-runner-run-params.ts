@@ -233,6 +233,7 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
       turn.followupRun.run.scheduledAutomation?.finalizePromptForResolvedTools,
     transcriptPrompt: turn.transcriptCommandBody,
     media: turn.followupRun.media,
+    mediaAttachmentMarkers: turn.followupRun.mediaAttachmentMarkers,
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
     modelWorkState: params.modelWorkState,
     contextEngineLogicalTurnLease: params.contextEngineLogicalTurnLease,

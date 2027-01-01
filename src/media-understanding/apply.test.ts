@@ -673,6 +673,43 @@ describe("applyMediaUnderstanding", () => {
     expect(ctx.Body).toBe(
       "watch this clip\n\n[Video attachment not analyzed: no video-understanding model is configured]",
     );
+    expect(ctx.MediaAttachmentMarkerBlocks).toEqual([
+      {
+        text: "[Video attachment not analyzed: no video-understanding model is configured]",
+        consumesMarkerBudget: true,
+        videoFactIndex: 0,
+      },
+    ]);
+  });
+
+  it("tags only superseded video dispositions with their fact index in the marker provenance", async () => {
+    const ctx: MsgContext = {
+      Body: "watch these clips",
+      media: [
+        { path: "/tmp/first.mp4", contentType: "video/mp4" },
+        { path: "/tmp/second.mp4", contentType: "video/mp4" },
+      ],
+    };
+
+    await applyMediaUnderstanding({
+      ctx,
+      cfg: mediaConfig({ video: { enabled: true, attachments: { maxAttachments: 1 } } }),
+    });
+
+    const markers = ctx.MediaAttachmentMarkerBlocks ?? [];
+    const videoMarkers = markers.filter((marker) => marker.videoFactIndex !== undefined);
+    expect(videoMarkers).toEqual([
+      {
+        text: "[Video attachment not analyzed: no video-understanding model is configured]",
+        consumesMarkerBudget: true,
+        videoFactIndex: 0,
+      },
+      {
+        text: "[Video attachment not processed: attachment limit reached]",
+        consumesMarkerBudget: true,
+        videoFactIndex: 1,
+      },
+    ]);
   });
 
   it("uses the active audio provider when models are missing", async () => {

@@ -3,7 +3,7 @@ import pMap from "p-map";
 import type { ActiveMediaModel } from "../../packages/media-understanding-common/src/active-model.js";
 import {
   applyAttachmentMarkerBudget,
-  type AttachmentContextBlock,
+  type MediaAttachmentMarker,
   formatAudioTranscriptForDisplay,
   formatAudioTranscripts,
   formatMediaUnderstandingBody,
@@ -281,7 +281,7 @@ export async function applyMediaUnderstanding(params: {
     const markerDecisions = ctx.MediaUnderstandingDecisions ?? [];
     const deliveredImageIndexes = params.deliveredImageIndexes;
     const handledIndexes = new Set(outputs.map((output) => output.attachmentIndex));
-    const mediaMarkers: AttachmentContextBlock[] = attachments.flatMap((attachment) => {
+    const mediaMarkers: MediaAttachmentMarker[] = attachments.flatMap((attachment) => {
       const capability = resolveAttachmentKind(attachment);
       if (
         (capability !== "image" && capability !== "audio" && capability !== "video") ||
@@ -309,10 +309,26 @@ export async function applyMediaUnderstanding(params: {
         return [];
       }
       const text = disposition ? renderMediaAttachmentDisposition(capability, disposition) : null;
-      return text ? [{ text, consumesMarkerBudget: true }] : [];
+      if (!text) {
+        return [];
+      }
+      const supersededByNativeDelivery =
+        capability === "video" &&
+        (disposition?.kind === "no-model" || disposition?.kind === "not-selected");
+      return [
+        {
+          text,
+          consumesMarkerBudget: true,
+          ...(supersededByNativeDelivery ? { videoFactIndex: attachment.index } : {}),
+        },
+      ];
     });
-    const contextBlocks = applyAttachmentMarkerBudget([...fileContext.blocks, ...mediaMarkers]);
+    const rawMarkerBlocks = [...fileContext.blocks, ...mediaMarkers];
+    const contextBlocks = applyAttachmentMarkerBudget(rawMarkerBlocks);
     if (outputs.length > 0 || contextBlocks.length > 0) {
+      if (rawMarkerBlocks.length > 0) {
+        ctx.MediaAttachmentMarkerBlocks = rawMarkerBlocks;
+      }
       const fileSuffix = contextBlocks.length > 0 ? contextBlocks.join("\n\n").trim() : undefined;
       const enrich = (body?: string, suffix = fileSuffix) => {
         const formatted = formatMediaUnderstandingBody({ body, outputs });

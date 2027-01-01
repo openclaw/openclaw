@@ -1,3 +1,4 @@
+import type { MediaAttachmentMarker } from "../../../packages/media-understanding-common/src/format.js";
 import type {
   BlockReplyContext,
   PartialReplyPayload,
@@ -111,6 +112,7 @@ type AgentRunInputContext = Pick<
   images?: ImageContent[];
   imageOrder?: PromptImageOrderEntry[];
   media?: MediaFact[];
+  mediaAttachmentMarkers?: MediaAttachmentMarker[];
   bootstrapPromptWarningSignaturesSeen?: string[];
   bootstrapPromptWarningSignature?: string;
   bootstrapContextRunKind?: BootstrapContextRunKind;

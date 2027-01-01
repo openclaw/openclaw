@@ -185,6 +185,8 @@ export function renderMediaAttachmentDisposition(
 
 export type AttachmentContextBlock = { text: string; consumesMarkerBudget: boolean };
 
+export type MediaAttachmentMarker = AttachmentContextBlock & { videoFactIndex?: number };
+
 export function applyAttachmentMarkerBudget(blocks: AttachmentContextBlock[]): string[] {
   const rendered: string[] = [];
   let markers = 0;
