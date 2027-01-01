@@ -394,8 +394,12 @@ function createTelegramDispatchReplyOptions(
               await rotateLaneForNewMessage(turn, turn.answerLane);
               turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
             } else if (previousAnswerDelivered || turn.answerLane.stream?.isStopped()) {
-              turn.answerLane.stream?.forceNewMessage();
-              resetLaneState(turn, turn.answerLane);
+              if (!previousAnswerDelivered && turn.activeAnswerDraftIsToolProgressOnly) {
+                repositionLaneForNewMessage(turn, turn.answerLane);
+              } else {
+                turn.answerLane.stream?.forceNewMessage();
+                resetLaneState(turn, turn.answerLane);
+              }
               turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
             } else if (
               turn.answerLane.hasStreamedMessage &&
