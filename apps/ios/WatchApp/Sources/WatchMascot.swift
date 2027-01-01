@@ -1,11 +1,16 @@
 import SwiftUI
 
 struct WatchMascot: View {
+    enum Voice: Equatable {
+        case idle, listening(Float), speaking(Float)
+    }
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
     let mood: OpenClawMascotMood
     let size: CGFloat
+    var voice: Voice = .idle
 
     var body: some View {
         Group {
@@ -15,14 +20,31 @@ struct WatchMascot: View {
                     pose: .staticPose(for: self.mood),
                     palette: .forScheme(self.colorScheme))
             } else {
-                // Fifteen frames per second keeps the tiny watch animation expressive without needless battery cost.
-                OpenClawMascotView(
-                    mood: self.mood,
-                    minimumFrameInterval: 1.0 / 15.0)
+                self.animatedMascot
             }
         }
         .frame(width: self.size, height: self.size)
         .accessibilityHidden(true)
+    }
+
+    private var animatedMascot: OpenClawMascotView {
+        var mascot = OpenClawMascotView(mood: self.mood, minimumFrameInterval: 1.0 / 15.0)
+        mascot.animatePose = { pose in
+            switch self.voice {
+            case let .speaking(level):
+                let strength = CGFloat(min(1, level.squareRoot()))
+                pose.mouthOpen = strength
+                pose.leftClawDegrees -= strength * 16
+                pose.rightClawDegrees += strength * 16
+            case let .listening(level):
+                let strength = CGFloat(min(1, level.squareRoot()))
+                pose.antennaDegrees += strength * 9
+                pose.bodyStretch += strength * 0.045
+            case .idle:
+                break
+            }
+        }
+        return mascot
     }
 }
 

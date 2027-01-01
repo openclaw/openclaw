@@ -69,9 +69,13 @@ targets:
       Release: Signing.xcconfig
     sources:
       - path: Sources
+      - path: WatchTalkWidget/Sources/LobsterPortrait.swift
       # Live Activity type, shared with the widget so the Settings preview matches the island.
       - path: ActivityWidget/OpenClawActivityTypography.swift
       - path: Resources/Licenses
+        type: folder
+        buildPhase: resources
+      - path: Resources/WatchFaces
         type: folder
         buildPhase: resources
       - path: Sources/Fonts
@@ -108,7 +112,7 @@ targets:
           export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
           "$SRCROOT/../../scripts/check-swift-tools.sh" swiftformat
           swiftformat --lint --verbose --config "$SRCROOT/../../config/swiftformat" \
-            --unexclude "$SRCROOT/Sources,$SRCROOT/ShareExtension,$SRCROOT/ActivityWidget,$SRCROOT/WatchApp,$SRCROOT/../shared/OpenClawKit/Sources/OpenClawChatUI,$SRCROOT/../shared/OpenClawKit/Sources/OpenClawKit,$SRCROOT/../shared/OpenClawKit/Sources/OpenClawNativeState,$SRCROOT/../shared/OpenClawKit/Sources/OpenClawProtocol,$SRCROOT/../swabble/Sources/SwabbleKit" \
+            --unexclude "$SRCROOT/Sources,$SRCROOT/ShareExtension,$SRCROOT/ActivityWidget,$SRCROOT/WatchApp,$SRCROOT/WatchTalkWidget,$SRCROOT/../shared/OpenClawKit/Sources/OpenClawChatUI,$SRCROOT/../shared/OpenClawKit/Sources/OpenClawKit,$SRCROOT/../shared/OpenClawKit/Sources/OpenClawNativeState,$SRCROOT/../shared/OpenClawKit/Sources/OpenClawProtocol,$SRCROOT/../swabble/Sources/SwabbleKit" \
             --filelist "$SRCROOT/SwiftSources.input.xcfilelist"
       - name: SwiftLint
         basedOnDependencyAnalysis: false
@@ -379,6 +383,8 @@ targets:
       - path: Resources/Localizable.xcstrings
         buildPhase: resources
     dependencies:
+      - target: OpenClawWatchTalkWidget
+        embed: true
       - package: OpenClawKit
         product: OpenClawKit
       - sdk: AppIntents.framework
@@ -445,6 +451,41 @@ targets:
           - JetBrainsMono-Regular.ttf
           - JetBrainsMono-Medium.ttf
           - JetBrainsMono-SemiBold.ttf
+
+  OpenClawWatchTalkWidget:
+    type: app-extension
+    platform: watchOS
+    deploymentTarget: "11.0"
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    sources:
+      - path: WatchTalkWidget/Sources
+      - path: WatchApp/Sources/WatchTalkComplication.swift
+      - path: Resources/Localizable.xcstrings
+        buildPhase: resources
+    settings:
+      base:
+        CODE_SIGN_IDENTITY: "$(OPENCLAW_CODE_SIGN_IDENTITY)"
+        CODE_SIGN_STYLE: "$(OPENCLAW_CODE_SIGN_STYLE)"
+        DEVELOPMENT_TEAM: "$(OPENCLAW_DEVELOPMENT_TEAM)"
+        PRODUCT_BUNDLE_IDENTIFIER: "$(OPENCLAW_WATCH_APP_BUNDLE_ID).talkwidget"
+        PROVISIONING_PROFILE_SPECIFIER: "$(OPENCLAW_WATCH_TALK_WIDGET_PROFILE)"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SWIFT_STRICT_CONCURRENCY: complete
+      configs:
+        Debug:
+          CODE_SIGN_STYLE: Automatic
+          PRODUCT_BUNDLE_IDENTIFIER: "$(OPENCLAW_DEBUG_WATCH_APP_BUNDLE_ID).talkwidget"
+          PROVISIONING_PROFILE_SPECIFIER: ""
+    info:
+      path: WatchTalkWidget/Info.plist
+      properties:
+        CFBundleDisplayName: OpenClaw
+        CFBundleShortVersionString: "$(OPENCLAW_MARKETING_VERSION)"
+        CFBundleVersion: "$(OPENCLAW_BUILD_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
 
   OpenClawTests:
     type: bundle.unit-test

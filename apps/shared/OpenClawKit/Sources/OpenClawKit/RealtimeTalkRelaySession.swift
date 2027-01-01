@@ -187,10 +187,6 @@ private actor RealtimeAudioSender {
 
 @MainActor
 public final class RealtimeTalkRelaySession {
-    private static let agentControlToolName = "openclaw_agent_control"
-    private static let terminalReplyWaitMs = 10000
-    private static let terminalReplyRequestTimeoutMs: Double = 15000
-
     public struct Options: Sendable {
         public let sessionKey: String
         public let provider: String?
@@ -214,21 +210,6 @@ public final class RealtimeTalkRelaySession {
             self.supportsVoiceSelection = supportsVoiceSelection
             self.voiceChangeId = voiceChangeId
         }
-    }
-
-    private struct ToolCallStartResponse: Decodable {
-        let runId: String?
-        let idempotencyKey: String?
-    }
-
-    private struct ChatCompletionResult {
-        let text: String?
-        let failed: Bool
-    }
-
-    private struct RelayChatEvent: Decodable {
-        let state: String?
-        let message: AnyCodable?
     }
 
     private enum StartupWaitResult {
@@ -915,76 +896,23 @@ extension RealtimeTalkRelaySession {
     }
 
     private func handleToolCall(_ payload: [String: AnyCodable], lifecycleGeneration: UInt64) async {
-        guard let relaySessionId,
-              let callId = payload["callId"]?.stringValue,
-              let name = payload["name"]?.stringValue
+        guard let relaySessionId, let call = RealtimeTalkRelayToolCall(
+            payload: payload, sessionKey: self.options.sessionKey, relaySessionID: relaySessionId)
         else { return }
         self.onStatus("Thinking…")
-        do {
-            let result: [String: AnyCodable]
-            if name == Self.agentControlToolName {
-                result = try await self.agentControlToolResult(
-                    relaySessionId: relaySessionId,
-                    args: payload["args"],
-                    lifecycleGeneration: lifecycleGeneration)
-            } else {
-                let completionSubscription = await self.transport.makeConsultCompletionSubscription?()
-                defer { completionSubscription?.cancel() }
-                let completionStream = if let completionSubscription {
-                    completionSubscription.events
-                } else {
-                    await self.transport.subscribeServerEvents(200)
-                }
-                try await self.ensureCurrentLifecycle(lifecycleGeneration)
-                let startPayload: [String: AnyCodable] = [
-                    "sessionKey": AnyCodable(self.options.sessionKey),
-                    "callId": AnyCodable(callId),
-                    "name": AnyCodable(name),
-                    "args": payload["args"] ?? AnyCodable([String: AnyCodable]()),
-                    "relaySessionId": AnyCodable(relaySessionId),
-                ]
-                let startResponse = try await self.requestJSON(
-                    method: "talk.client.toolCall",
-                    payload: startPayload,
-                    decodeAs: ToolCallStartResponse.self,
-                    lifecycleGeneration: lifecycleGeneration)
-                guard let runId = startResponse.runId ?? startResponse.idempotencyKey else {
-                    throw NSError(domain: "RealtimeTalkRelay", code: 3, userInfo: [
-                        NSLocalizedDescriptionKey: String(
-                            localized: "Realtime tool call did not return a run id"),
-                    ])
-                }
-                let completion = await self.waitForChatCompletion(
-                    runId: runId,
-                    stream: completionStream)
-                try await self.ensureCurrentLifecycle(lifecycleGeneration)
-                let text = if completion.failed || completion.text != nil {
-                    completion.text
-                } else {
-                    try await self.terminalReplyText(runId: runId, lifecycleGeneration: lifecycleGeneration)
-                }
-                result = completion.failed
-                    ? ["error": AnyCodable("OpenClaw tool call failed")]
-                    : ["text": AnyCodable(text ?? "OpenClaw finished with no text.")]
+        try? await call.respond(subscribe: {
+            if let subscription = await self.transport.makeConsultCompletionSubscription?() {
+                return (subscription.events, subscription)
             }
-            try await self.submitToolResult(
-                callId: callId,
-                result: result,
-                lifecycleGeneration: lifecycleGeneration)
+            return await (self.transport.subscribeServerEvents(200), nil)
+        }, request: { method, params, timeoutMs in
             try await self.ensureCurrentLifecycle(lifecycleGeneration)
-            self.onStatus("Listening (Realtime)")
-        } catch {
-            guard await self.isCurrentLifecycle(lifecycleGeneration) else { return }
-            let errorResult: [String: AnyCodable] = [
-                "error": AnyCodable(error.localizedDescription),
-            ]
-            try? await self.submitToolResult(
-                callId: callId,
-                result: errorResult,
-                lifecycleGeneration: lifecycleGeneration)
-            guard await self.isCurrentLifecycle(lifecycleGeneration) else { return }
-            self.onStatus("Listening (Realtime)")
-        }
+            let data = try await self.transport.request(method, params, timeoutMs)
+            try await self.ensureCurrentLifecycle(lifecycleGeneration)
+            return data
+        })
+        guard await self.isCurrentLifecycle(lifecycleGeneration) else { return }
+        self.onStatus("Listening (Realtime)")
     }
 
     private func startToolCall(_ payload: [String: AnyCodable], lifecycleGeneration: UInt64) {
@@ -995,107 +923,6 @@ extension RealtimeTalkRelaySession {
             await self.handleToolCall(payload, lifecycleGeneration: lifecycleGeneration)
         }
         self.toolCallTasks[taskID] = task
-    }
-
-    private func agentControlToolResult(
-        relaySessionId: String,
-        args: AnyCodable?,
-        lifecycleGeneration: UInt64) async throws -> [String: AnyCodable]
-    {
-        let controlArgs = args?.dictionaryValue ?? [:]
-        var payload: [String: AnyCodable] = [
-            "sessionId": AnyCodable(relaySessionId),
-            "sessionKey": AnyCodable(self.options.sessionKey),
-            "text": AnyCodable(
-                controlArgs["text"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "status"),
-        ]
-        if let mode = controlArgs["mode"]?.stringValue?.trimmedNonEmpty {
-            payload["mode"] = AnyCodable(mode)
-        }
-        let response = try await self.requestJSON(
-            method: "talk.session.steer",
-            payload: payload,
-            decodeAs: AnyCodable.self,
-            lifecycleGeneration: lifecycleGeneration)
-        try await self.ensureCurrentLifecycle(lifecycleGeneration)
-        return response.dictionaryValue ?? ["result": response]
-    }
-
-    private func submitToolResult(
-        callId: String,
-        result: [String: AnyCodable],
-        lifecycleGeneration: UInt64) async throws
-    {
-        guard let relaySessionId else { return }
-        let payload: [String: AnyCodable] = [
-            "sessionId": AnyCodable(relaySessionId),
-            "callId": AnyCodable(callId),
-            "result": AnyCodable(result),
-        ]
-        _ = try await self.requestJSON(
-            method: "talk.session.submitToolResult",
-            payload: payload,
-            decodeAs: TalkSessionOkResult.self,
-            lifecycleGeneration: lifecycleGeneration)
-    }
-
-    private func terminalReplyText(runId: String, lifecycleGeneration: UInt64) async throws -> String? {
-        try await self.ensureCurrentLifecycle(lifecycleGeneration)
-        let payload: [String: AnyCodable] = [
-            "runId": AnyCodable(runId),
-            "timeoutMs": AnyCodable(Self.terminalReplyWaitMs),
-        ]
-        let response = try? await self.transport.request("agent.wait", payload, Self.terminalReplyRequestTimeoutMs)
-        try await self.ensureCurrentLifecycle(lifecycleGeneration)
-        return response.flatMap(RealtimeTalkTerminalReply.visibleText(fromAgentWait:))
-    }
-
-    private func waitForChatCompletion(
-        runId: String,
-        stream: AsyncStream<EventFrame>) async -> ChatCompletionResult
-    {
-        await withTaskGroup(of: ChatCompletionResult.self) { group in
-            group.addTask {
-                for await event in stream {
-                    if Task.isCancelled {
-                        return ChatCompletionResult(text: nil, failed: true)
-                    }
-                    guard GatewayPush.event(event).isTerminalChatEvent,
-                          let payload = event.payload,
-                          payload.dictionaryValue?["runId"]?.stringValue == runId,
-                          let chatEvent = try? GatewayPayloadDecoding.decode(payload, as: RelayChatEvent.self)
-                    else { continue }
-                    if chatEvent.state == "final" {
-                        return ChatCompletionResult(
-                            text: Self.assistantText(from: chatEvent.message),
-                            failed: false)
-                    }
-                    if chatEvent.state == "aborted" || chatEvent.state == "error" {
-                        return ChatCompletionResult(text: nil, failed: true)
-                    }
-                }
-                return ChatCompletionResult(text: nil, failed: true)
-            }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 120 * 1_000_000_000)
-                return ChatCompletionResult(text: nil, failed: true)
-            }
-            let result = await group.next() ?? ChatCompletionResult(text: nil, failed: true)
-            group.cancelAll()
-            return result
-        }
-    }
-
-    private func requestJSON<T: Decodable>(
-        method: String,
-        payload: [String: AnyCodable],
-        decodeAs type: T.Type,
-        lifecycleGeneration: UInt64) async throws -> T
-    {
-        try await self.ensureCurrentLifecycle(lifecycleGeneration)
-        let response = try await self.transport.request(method, payload, 30000)
-        try await self.ensureCurrentLifecycle(lifecycleGeneration)
-        return try JSONDecoder().decode(type, from: response)
     }
 
     private func lifecycleStatus(_ lifecycleGeneration: UInt64) async -> LifecycleStatus {
@@ -1126,26 +953,6 @@ extension RealtimeTalkRelaySession {
             return singleLine
         }
         return String(singleLine.prefix(180)) + "..."
-    }
-
-    private nonisolated static func assistantText(from message: AnyCodable?) -> String? {
-        guard let message else { return nil }
-        if let text = message.stringValue {
-            return text.trimmedNonEmpty
-        }
-        guard let object = message.dictionaryValue else { return nil }
-        if let role = object["role"]?.stringValue?.trimmedNonEmpty, role.lowercased() != "assistant" {
-            return nil
-        }
-        guard let content = object["content"] else { return nil }
-        if let text = content.stringValue {
-            return text.trimmedNonEmpty
-        }
-        let parts = content.arrayValue?.compactMap { part -> String? in
-            if let text = part.stringValue { return text.trimmedNonEmpty }
-            return part.dictionaryValue?["text"]?.stringValue?.trimmedNonEmpty
-        } ?? []
-        return parts.joined(separator: "\n").trimmedNonEmpty
     }
 }
 

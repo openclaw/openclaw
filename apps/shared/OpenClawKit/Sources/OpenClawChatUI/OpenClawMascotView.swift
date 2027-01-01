@@ -28,6 +28,7 @@ public struct OpenClawMascotView: View {
     private let paused: Bool
     private let eyeGlow: Bool
     private let animates: Bool
+    var animatePose: ((inout OpenClawMascotPose) -> Void)?
 
     private var staticPose: OpenClawMascotPose {
         var pose = self.withEyeGlowSetting(OpenClawMascotPose.staticPose(for: self.mood))
@@ -88,8 +89,7 @@ public struct OpenClawMascotView: View {
             minimumInterval: self.minimumFrameInterval,
             paused: self.paused))
         { timeline in
-            let pose = self.withEyeGlowSetting(
-                self.animator.pose(at: timeline.date.timeIntervalSinceReferenceDate))
+            let pose = self.animatedPose(at: timeline.date.timeIntervalSinceReferenceDate)
             // Float translates the whole canvas like the site floats the hero
             // container; drawing the offset inside the canvas would clip the
             // antennae (art starts at y~5 of 120) at the float/hop peak.
@@ -124,6 +124,12 @@ public struct OpenClawMascotView: View {
         } else {
             core
         }
+    }
+
+    private func animatedPose(at time: TimeInterval) -> OpenClawMascotPose {
+        var pose = self.withEyeGlowSetting(self.animator.pose(at: time))
+        self.animatePose?(&pose)
+        return pose
     }
 
     private func withEyeGlowSetting(_ pose: OpenClawMascotPose) -> OpenClawMascotPose {

@@ -68,7 +68,7 @@ import { GATEWAY_CLIENT_CAPS } from "@openclaw/gateway-protocol/client-info";
 const caps = [GATEWAY_CLIENT_CAPS.TOOL_EVENTS];
 ```
 
-The available capabilities are `agent-kind`, `approvals`, `exec-approvals`, `inline-widgets`, `plugin-approvals`, `run-tool-bindings`, `session-scoped-events`, `session-scoped-stream-deltas`, `task-suggestions`, `terminal-offset-seq`, `tool-events`, `ui-commands`, and `usage-refreshing`. Advertise only what your client implements. Some agent tools are offered only to clients that advertise the capability they need.
+The available capabilities are `agent-kind`, `agent-list-compact`, `approvals`, `exec-approvals`, `inline-widgets`, `plugin-approvals`, `run-tool-bindings`, `session-scoped-events`, `session-scoped-stream-deltas`, `task-suggestions`, `terminal-offset-seq`, `tool-events`, `ui-commands`, and `usage-refreshing`. Advertise only what your client implements. Some agent tools are offered only to clients that advertise the capability they need.
 
 With `usage-refreshing`, `usage.status` can return at once with `refreshing: true` and an empty provider list. Do not cache that response; request it again after a short delay.
 

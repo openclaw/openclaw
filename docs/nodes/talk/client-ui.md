@@ -38,13 +38,61 @@ They are on by default, unless you turned off **Phase sounds** on macOS.
 
 ## Apple Watch UI
 
-In iPhone **Settings → Apple Watch**, tap **Connect Apple Watch**. Then open
+In iPhone **Settings → Accessories → Apple Watch**, tap **Connect Apple Watch**. Then open
 **Talk on Watch** and tap **Start**. If you have several agents, the Watch asks you to
 choose one. Each call gets its own chat, with live transcripts and **Mute** and **End**
 controls.
 
+During a call, the lobster reacts to the
+microphone while listening and to the reply as it plays. The status text
+stays visible with Reduce Motion on. Tap the microphone to mute or unmute
+and the red phone to hang up.
+
+To skip the picker when you tap **Lobster**, start a call from **Talk on Watch**
+and tap the star beside an agent. Tap the agent's name to continue the call.
+Starting from the app still lets you choose between multiple agents. If the
+favorite is missing, the Watch asks you to choose instead of calling another
+agent. To reset this shortcut, tap **Clear favorite** between calls.
+
+Turn on **Agent avatar** between calls to see the selected agent's picture or
+emoji during a call. If no avatar is available, the lobster stays on screen.
+The complication always shows the lobster.
+
+The Watch shows **Working** when it receives an agent task update. With
+direct audio, this requires a Gateway that reports task progress for the
+current voice turn. After a confirmed success, the lobster jumps. If the
+call is in the background and Watch notifications are enabled, a quiet
+notification tells you a reply is ready without showing your request or
+the reply.
+
+Audio goes directly to the voice provider by default. To send microphone
+and reply audio through your paired Gateway, turn on **Gateway audio** in
+**Talk on Watch** between calls. This choice also applies to the **Lobster**
+complication. The Watch never switches paths on its own. Pairing again restores direct audio.
+
+To check the paired Gateway between calls, scroll to the bottom of **Talk on
+Watch** and tap **Show Gateway address**. Tap the address to hide it. Starting
+a call or leaving the screen hides it again.
+
 Keep the app in the foreground until connected. After that, the call continues in the
 background. See [Watch setup and limits](/platforms/ios#standalone-voice).
+
+### Watch face shortcuts
+
+For a large Talk button under the time, open **Settings → Accessories → Apple Watch** on iPhone. The preview shows the finished **X-Large** face. Tap **Open red X-Large in Watch** and confirm in Apple's Watch app. You can also add **X-Large** directly from the Face Gallery.
+
+On Apple Watch, touch and hold the face, tap **Edit**, swipe to **Complications**, and choose **OpenClaw → Lobster** in the middle slot. Press the Digital Crown to save, then tap the face. You can also use a circular slot on another face.
+
+Tap the lobster to start **Talk on Watch** without tapping **Start** again. Adding the face never starts the microphone. The lobster stays still on the face and reacts to speech inside the app.
+
+For three shortcuts on one face, choose **Infograph** in the Face Gallery.
+Edit its corners on your watch and choose **OpenClaw** in each:
+
+- **Chat** (top left) opens the chat synced from your iPhone.
+- **Lobster** (top right) starts a separate Watch call. You can star an agent to skip the picker.
+- **Dictate** (bottom right) opens the system message input for the synced chat. Use the microphone or keyboard and confirm the message to request a spoken reply.
+
+If Dictate asks you to refresh, open the chat in OpenClaw on iPhone, then tap **Refresh** in Chat on your watch.
 
 ## Android UI
 

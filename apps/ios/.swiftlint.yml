@@ -5,6 +5,7 @@ included:
   - ShareExtension
   - ActivityWidget
   - WatchApp
+  - WatchTalkWidget
   - ../shared/OpenClawKit/Sources/OpenClawChatUI
   - ../shared/OpenClawKit/Sources/OpenClawKit
   - ../shared/OpenClawKit/Sources/OpenClawNativeState
@@ -27,7 +28,7 @@ custom_rules:
     severity: error
   openclaw_design_fonts:
     name: "OpenClaw design fonts"
-    included: 'apps/(?:ios/(?:Sources|ShareExtension|ActivityWidget|WatchApp)|shared/OpenClawKit/Sources/OpenClawChatUI)/'
+    included: 'apps/(?:ios/(?:Sources|ShareExtension|ActivityWidget|WatchApp|WatchTalkWidget)|shared/OpenClawKit/Sources/OpenClawChatUI)/'
     # These shared views are compiled only for macOS.
     excluded: '/OpenClawChatUI/(?:ChatEffortControl|ChatSessionIconPicker|ChatSessionSidebar\+Row)\.swift$'
     # Match the modifier, not its argument, so comments and strings are not diagnostics.
