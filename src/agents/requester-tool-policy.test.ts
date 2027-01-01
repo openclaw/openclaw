@@ -300,6 +300,34 @@ describe("resolveRequesterToolPolicies", () => {
     expect(after).toMatchObject({ toolPolicyScope: "turn", toolPolicyRestricted: true });
   });
 
+  it.each([
+    { who: "nobody signed in", origin: undefined, denied: true },
+    {
+      who: "a signed-in person in this chat",
+      origin: { sessionKey: "agent:main:subagent:older", operatorProfileId: "bob" },
+      denied: true,
+    },
+    {
+      who: "a signed-in person from another chat",
+      origin: { sessionKey: "agent:main:main", operatorProfileId: "bob" },
+      denied: false,
+    },
+  ])(
+    "applies the parent room's tool rules to an older child chat: $who",
+    async ({ origin, denied }) => {
+      const policies = await resolvePolicy({
+        config: config({
+          channels: { telegram: { groups: { "-100123": { tools: { deny: ["web_search"] } } } } },
+        }),
+        agentId: "main",
+        sessionKey: "agent:main:subagent:older",
+        spawnedBy: "agent:main:telegram:group:-100123",
+        requesterOrigin: origin,
+      });
+      expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!denied);
+    },
+  );
+
   it("limits a script without a scheduled policy to its owner's tools", () => {
     const owner = { messageProvider: "webchat", senderId: "bob" };
     const resolve = (scheduledOwnerSender?: typeof owner) =>

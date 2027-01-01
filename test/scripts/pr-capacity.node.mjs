@@ -109,6 +109,7 @@ function entry(number, ready = false) {
     for (const [index, contract] of [
       securityReviewContracts.dependency,
       securityReviewContracts.sensitive,
+      securityReviewContracts.schemaFloor,
     ].entries()) {
       snapshot.statuses.push({
         id: number * 500 + index + 1,
@@ -794,18 +795,59 @@ describe("protected contributor capacity", () => {
       assert.match(h.state.get(21).comments[0].body, / admitted -->/);
     });
   }
-  for (const mode of ["maintain", "admin", "secops"]) {
+  for (const mode of ["maintain", "admin", "secops", "schema"]) {
     it(`revalidates required ${mode} security approval before protecting a handoff`, async () => {
       const h = harness(inventory(21, 1));
       const s = h.state.get(1);
       const contract =
         mode === "maintain"
           ? securityReviewContracts.sensitive
-          : securityReviewContracts.dependency;
+          : mode === "schema"
+            ? securityReviewContracts.schemaFloor
+            : securityReviewContracts.dependency;
       const approver = { id: 9876, login: "security-reviewer", type: "User" };
       const alternate = { id: 9877, login: "alternate-reviewer", type: "User" };
       let authority = "valid";
       let reads = 0;
+      let contributor = false;
+      let commitEvidence = true;
+      let commitReads = 0;
+      const graphql = h.github.graphql;
+      s.pr.commits = 1;
+      h.github.graphql = async (query, variables) => {
+        if (!query.includes("commits(first:100")) {
+          return graphql(query, variables);
+        }
+        commitReads++;
+        assert.equal(variables.number, s.pr.number);
+        if (!commitEvidence) {
+          throw new Error("commit evidence unavailable");
+        }
+        return {
+          rateLimit: { cost: 1, remaining: 5000 },
+          repository: {
+            pullRequest: {
+              headRefOid: s.pr.head.sha,
+              commits: {
+                totalCount: 1,
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [
+                  {
+                    commit: {
+                      abbreviatedOid: s.pr.head.sha.slice(0, 12),
+                      authors: {
+                        totalCount: 1,
+                        nodes: [{ user: { databaseId: contributor ? approver.id : author.id } }],
+                      },
+                      committer: { user: { databaseId: author.id } },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        };
+      };
       const permission = h.github.rest.repos.getCollaboratorPermissionLevel;
       h.github.rest.repos.getCollaboratorPermissionLevel = async (params) => {
         if (![approver.login, alternate.login].includes(params.username)) {
@@ -819,7 +861,9 @@ describe("protected contributor capacity", () => {
           params.username === alternate.login
             ? "admin"
             : authority === "valid" && mode !== "secops"
-              ? mode
+              ? mode === "schema"
+                ? "maintain"
+                : mode
               : "read";
         return {
           data: {
@@ -876,6 +920,20 @@ describe("protected contributor capacity", () => {
       assert.equal(result.status, "admit");
       assert.equal(result.protected, 1);
       assert.ok(reads > 0);
+      if (mode === "schema") {
+        assert.ok(commitReads > 0);
+        contributor = true;
+        assert.equal((await h.read()).status, "reconcile");
+        await h.run();
+        assert.deepEqual(h.writes, []);
+        contributor = false;
+        commitEvidence = false;
+        assert.equal((await h.read()).status, "reconcile");
+        await h.run();
+        assert.deepEqual(h.writes, []);
+        commitEvidence = true;
+        assert.equal((await h.read()).protected, 1);
+      }
       for (let number = 2; number <= 11; number++) {
         h.state.set(number, entry(number, true));
       }

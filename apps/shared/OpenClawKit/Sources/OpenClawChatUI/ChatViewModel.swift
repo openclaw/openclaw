@@ -509,6 +509,10 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var outboxFirstSendDates: [String: Date] = [:]
     @ObservationIgnored
+    var answeredOutboxCommandIDs = Set<String>()
+    @ObservationIgnored
+    var outboxFailedReceiptChecks: [String: Int] = [:]
+    @ObservationIgnored
     var outboxBranchConnectionGeneration: UInt64 = 0
     @ObservationIgnored
     var bootstrapOutboxBranchStateCapture: (

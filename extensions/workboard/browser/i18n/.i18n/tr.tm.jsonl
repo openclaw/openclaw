@@ -87,6 +87,7 @@
 ["workboard.detailLastDispatch","Last dispatch","Son görevlendirme","2026-10-14T14:21:20.083Z"]
 ["workboard.detailLastSeen","Last seen {time}","Son görülme: {time}","2026-10-14T14:21:08.045Z"]
 ["workboard.detailNoSessionYet","No session yet","Henüz oturum yok","2026-10-14T14:21:08.045Z"]
+["workboard.detailNoteUnconfirmed","Note not confirmed. Check Activity before posting again.","Not onaylanmadı. Yeniden paylaşmadan önce Etkinlik bölümünü kontrol edin.","2027-01-01T04:32:41.758Z"]
 ["workboard.detailNotifications","Notifications","Bildirimler","2026-10-14T14:21:08.045Z"]
 ["workboard.detailOccurrences","{count} occurrences","{count} kez gerçekleşti","2026-10-14T14:21:08.045Z"]
 ["workboard.detailOpenManually","Open a session manually","Manuel olarak oturum aç","2026-10-14T14:21:08.045Z"]

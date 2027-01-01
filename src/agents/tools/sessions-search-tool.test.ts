@@ -194,7 +194,6 @@ describe("sessions_search tool", () => {
                     visibilityMs: 0,
                     admissionMs: 0,
                     workerMs: 0,
-                    indexStatusMs: 0,
                   },
                 ],
               ],

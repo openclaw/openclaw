@@ -87,6 +87,7 @@
 ["workboard.detailLastDispatch","Last dispatch","最終ディスパッチ","2026-10-14T14:18:18.113Z"]
 ["workboard.detailLastSeen","Last seen {time}","最終検出 {time}","2026-10-14T14:18:06.707Z"]
 ["workboard.detailNoSessionYet","No session yet","まだセッションがありません","2026-10-14T14:18:06.707Z"]
+["workboard.detailNoteUnconfirmed","Note not confirmed. Check Activity before posting again.","メモが確認されていません。再投稿する前にアクティビティを確認してください。","2027-01-01T04:31:24.622Z"]
 ["workboard.detailNotifications","Notifications","通知","2026-10-14T14:18:06.707Z"]
 ["workboard.detailOccurrences","{count} occurrences","{count}回発生","2026-10-14T14:18:06.707Z"]
 ["workboard.detailOpenManually","Open a session manually","セッションを手動で開く","2026-10-14T14:18:06.707Z"]

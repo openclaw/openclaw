@@ -28,6 +28,7 @@ import {
   publishGuardStatus,
   withSecurityReviewRecovery,
 } from "./guard-shared.mjs";
+import { reviewSchemaFloorChanges } from "./schema-floor-guard.mjs";
 import { reviewSecuritySensitiveChanges } from "./security-sensitive-guard.mjs";
 
 const observedCiRuns = new Map();
@@ -336,11 +337,12 @@ async function ciState(review) {
   observeCiRun(run);
   assertCompletedRunObserved(run);
   if (!run || run.status !== "completed") {
-    return "pending";
+    return { state: "pending" };
   }
   for (let observation = 0; observation < 2; observation += 1) {
     let passed;
     let checkSuiteId;
+    let floorJobs;
     try {
       let attemptRun = run;
       for (;;) {
@@ -398,6 +400,9 @@ async function ciState(review) {
         if (!actionsJobsMatchAttempt(attemptRun, jobs)) {
           throw new GitHubCiEvidenceError("CI returned inconsistent attempt job evidence.");
         }
+        if (attemptRun.run_attempt === run.run_attempt) {
+          floorJobs = jobs.filter((job) => job.name === "schema-reader-floor");
+        }
         if (gates.length > 0 || !canRetainOmittedActionsJob(attemptRun, jobs)) {
           if (
             attemptRun.run_attempt < run.run_attempt &&
@@ -442,7 +447,7 @@ async function ciState(review) {
         observeCiRun(current);
         assertCompletedRunObserved(current);
         if (current.status !== "completed") {
-          return "pending";
+          return { state: "pending" };
         }
         if (current.run_attempt > run.run_attempt) {
           run = current;
@@ -468,7 +473,7 @@ async function ciState(review) {
     observeCiRun(current);
     assertCompletedRunObserved(current);
     if (current.status !== "completed") {
-      return "pending";
+      return { state: "pending" };
     }
     if (current.run_attempt > run.run_attempt) {
       run = current;
@@ -477,7 +482,12 @@ async function ciState(review) {
     if (checkSuiteId !== undefined && current.check_suite_id !== checkSuiteId) {
       throw new GitHubCiEvidenceError("The CI check suite changed during gate discovery.");
     }
-    return passed ? "success" : "failure";
+    return {
+      state: passed ? "success" : "failure",
+      conclusion: current.conclusion,
+      url: current.html_url,
+      floorJobs,
+    };
   }
   throw new GitHubCiEvidenceError("CI evidence changed repeatedly during gate discovery.");
 }
@@ -497,6 +507,8 @@ async function main() {
   }
   review.context = securityReviewContracts.combined.context;
   review.guards = [];
+  let ciEvidence;
+  review.readCi = () => (ciEvidence ??= ciState(review));
   await publishGuardStatus(review, "pending", "CI and security review have not completed");
   try {
     if (mode !== "enforce" && mode !== "prepare") {
@@ -506,12 +518,17 @@ async function main() {
     // Each guard must publish its own notice even when its sibling rejects a PR.
     const errors = [];
     let allowed = true;
-    for (const guard of [reviewDependencyChanges, reviewSecuritySensitiveChanges]) {
+    let checksFinished = true;
+    for (const guard of [
+      reviewDependencyChanges,
+      reviewSecuritySensitiveChanges,
+      reviewSchemaFloorChanges,
+    ]) {
       const guardIndex = review.guards.length;
       try {
-        if (!(await guard(review, mode === "prepare" ? "prepare" : "enforce"))) {
-          allowed = false;
-        }
+        const decision = await guard(review, mode === "prepare" ? "prepare" : "enforce");
+        checksFinished &&= decision !== null;
+        allowed &&= decision === null || decision;
         if (review.autoscrubPending) {
           return;
         }
@@ -527,6 +544,7 @@ async function main() {
             error instanceof GitHubNoticePublicationError ||
             error instanceof GitHubReadTimeoutError ||
             error instanceof GitHubDiffDataError ||
+            error instanceof GitHubCiEvidenceError ||
             error instanceof ObsoleteReviewError) &&
             errors.length === 0)
         ) {
@@ -552,14 +570,14 @@ async function main() {
       console.log("Security review is awaiting maintainer approval.");
       return;
     }
-    const ci = await ciState(review);
-    if (ci === "pending") {
+    const ci = await review.readCi();
+    if (ci.state === "pending") {
       await assertGuardUnchanged(review);
       await publishGuardStatus(review, "pending", securityReviewContracts.combined.waiting);
       console.log("Waiting for CI. CI completion will automatically reevaluate security review.");
       return;
     }
-    if (ci === "failure") {
+    if (ci.state === "failure" || !checksFinished) {
       await publishGuardStatus(review, "failure", securityReviewContracts.combined.failure);
       console.log("The current CI gate did not pass. Review the CI workflow failures.");
       return;
@@ -571,7 +589,7 @@ async function main() {
         await publishGuardStatus(
           guard,
           "pending",
-          "A maintainer must approve the current PR revision",
+          guard.awaiting ?? "A maintainer must approve the current PR revision",
         );
         await publishGuardStatus(
           review,

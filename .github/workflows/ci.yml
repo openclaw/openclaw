@@ -839,6 +839,7 @@ jobs:
                   "scripts/lib/ci-skills-python-plan.mjs",
                   "scripts/lib/release-context.mjs",
                   "scripts/lib/release-version.mjs",
+                  "scripts/lib/schema-reader-floor-files.mjs",
               )
               npm_lock_scripts = (
                   "scripts/ci-npm-lock-admission.mjs",
@@ -4165,6 +4166,15 @@ jobs:
             sudo -n apt-get install -y --no-install-recommends strace
           fi
 
+      - name: Install 7-Zip for the Mantis evidence test
+        if: matrix.requires_7zip == true && runner.os == 'Linux'
+        run: |
+          if [[ ! -x /usr/lib/7zip/7z ]]; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends 7zip
+          fi
+          test -x /usr/lib/7zip/7z
+
       - name: Prepare Docker sandbox image
         if: matrix.requires_sandbox_image == true && runner.os == 'Linux'
         shell: bash
@@ -5007,9 +5017,9 @@ jobs:
   schema-reader-floor:
     permissions:
       contents: read
-    name: schema-reader-floor
     needs: [preflight]
     if: needs.preflight.outputs.run_schema_reader_floor == 'true'
+    continue-on-error: ${{ github.base_ref == 'main' }}
     runs-on: *shared_small_linux_runner
     timeout-minutes: 10
     env:
@@ -5024,7 +5034,7 @@ jobs:
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: *owned_checkout_run
       - *linux_node_setup_step
-      - name: Check reader floors against the base
+      - name: Check reader floors
         run: pnpm check:schema-reader-floor "$CHECKOUT_BASE_SHA"
 
   check-docs:
@@ -6287,7 +6297,6 @@ jobs:
             test_args=(
               -only-testing:OpenClawTests
               -only-testing:OpenClawLogicTests/WatchVoiceTurnTrackerTests
-              '-skip-testing:OpenClawTests/ChatBlockReaderTests/`an open diagram finishes without its row`(code:isDrawn:)'
               '-skip-testing:OpenClawTests/ChatWidgetScreenRegistryTests/`third provisional row evicts oldest and leaving chat releases remaining pages`()'
               -skip-testing:OpenClawTests/ESPSetupGatewayPreviewTests
               -skip-testing:OpenClawTests/ESPSetupSessionTests

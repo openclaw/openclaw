@@ -958,6 +958,8 @@ async function revalidateCapacityApprovals(snapshot, io, github, checksGithub, c
   const permissionPath = `${repoPath}/collaborators/`;
   const membershipPath = `/orgs/${context.repo.owner}/teams/openclaw-secops/memberships/`;
   const api = {
+    graphql: (query, variables) =>
+      io.graphql(query.replace(/}\s*$/, " rateLimit{cost remaining resetAt}}"), variables),
     request: async (path) => {
       if (path.startsWith(permissionPath) && path.endsWith("/permission")) {
         const username = decodeURIComponent(
@@ -1002,7 +1004,11 @@ async function revalidateCapacityApprovals(snapshot, io, github, checksGithub, c
     },
   };
   snapshot.securityApprovalSince = 0;
-  for (const contract of [securityReviewContracts.dependency, securityReviewContracts.sensitive]) {
+  for (const contract of [
+    securityReviewContracts.dependency,
+    securityReviewContracts.sensitive,
+    securityReviewContracts.schemaFloor,
+  ]) {
     const status = latest(contract.context);
     const created = time(status?.created_at);
     if (
