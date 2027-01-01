@@ -822,7 +822,7 @@ it.each([
   { change: "took over", canManage: false },
   { change: "took over but still lets them edit", canManage: true },
 ])("explains a refused save after someone $change", async ({ canManage }) => {
-  const refusal = "Save this change first, then turn the automation on.";
+  const reason = "Save this change first, then turn the automation on.";
   let current: CronJob = {
     ...scheduledJob("weekly", { ownerProfileId: "alex", configRevision: "first" }),
     canManage: true,
@@ -832,7 +832,7 @@ it.each([
     "cron.list": () => cronListResponse([current]),
     "cron.get": () => current,
     "cron.update": () => {
-      throw new Error(refusal);
+      throw new Error(reason);
     },
   });
   const { page } = await mountOwner(request, "alex", 1);
@@ -843,8 +843,8 @@ it.each([
   page.querySelector<HTMLButtonElement>(shown("submit"))!.click();
   const takenOver =
     "Sam took over this automation while you were editing, so your changes weren’t saved.";
-  await waitForCronPage(() => expect(page.textContent).toContain(canManage ? refusal : takenOver));
-  expect(page.textContent).not.toContain(canManage ? takenOver : refusal);
+  await waitForCronPage(() => expect(page.textContent).toContain(canManage ? reason : takenOver));
+  expect(page.textContent).not.toContain(canManage ? takenOver : reason);
   expect(page.querySelector<HTMLInputElement>("#cron-name")?.value).toBe("My unsaved text");
   expect(page.querySelector(shown("submit")) !== null).toBe(canManage);
   if (!canManage) {
