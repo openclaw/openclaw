@@ -19,9 +19,9 @@ If Hostinger manages the app for you, open it under **Managed apps** or
 
 ## Prerequisites
 
-You need SSH access to the VPS. In hPanel, check **Docker Manager** for an
-existing OpenClaw project before you install another copy. For a new installation,
-use Debian or Ubuntu with Git, [Docker Engine and the Compose plugin](https://docs.docker.com/engine/install/)
+In hPanel, check **Docker Manager** for an existing OpenClaw project before you
+install another copy. For a new installation, you need SSH access and Debian or
+Ubuntu with Git, [Docker Engine and the Compose plugin](https://docs.docker.com/engine/install/)
 (Compose v2). Before starting the container, allow SSH in the VPS firewall and
 block public access to the Gateway port.
 
@@ -37,10 +37,16 @@ block public access to the Gateway port.
 - **Existing hPanel deployment:** Open the project in **Docker Manager** to read
   logs, restart the container, and find the port mapped on the VPS.
 
+For an existing project with a verified HTTPS proxy, hPanel's **Docker Manager →
+Docker projects → Open** link opens the dashboard. Verify the URL is the
+expected HTTPS hostname before entering your token; without the proxy, this link
+may point to plain HTTP. See [reverse proxy security](/gateway/security/network-exposure#reverse-proxy-configuration).
+
 ## Open the dashboard privately
 
-For an existing deployment, keep your current dashboard connection open until
-these steps confirm that the tunnel reaches the right Gateway.
+For SSH-only access, you need SSH access to the VPS. For an existing deployment,
+keep your current dashboard connection open until these steps confirm that the
+tunnel reaches the right Gateway.
 
 1. Pick an unused local port, such as `28789`. From your computer, start an
    [SSH tunnel](/gateway/remote#ssh-tunnel-cli-+-tools). Replace `18789` with the

@@ -12,14 +12,21 @@ These steps are for an existing sandbox created with Daytona CLI 0.x. Use the
 Substitute your sandbox name and Gateway port for `openclaw` and `18789`.
 For a new deployment, see [Linux server](/vps).
 
-<a id="connect-via-ssh" /><a id="stop-and-resume-the-sandbox" /><a id="sandbox-auto-stopped" />
+<a id="connect-via-ssh" /><a id="sandbox-auto-stopped" />
 <a id="gateway-not-running-after-sandbox-restart" /><a id="gateway-port-not-reachable" />
 
 ## Reconnect
 
-If the sandbox stopped, run `daytona-v0 sandbox start openclaw` on your computer.
+If the sandbox stopped, run `daytona-v0 start openclaw` on your computer.
 Connect with `daytona-v0 ssh openclaw`. In the sandbox, check `openclaw gateway health`.
 If the Gateway did not start, [start it once](#start-the-gateway).
+
+## Stop and resume the sandbox
+
+To stop an idle sandbox, run `daytona-v0 stop openclaw` on your computer. To
+resume it, run `daytona-v0 start openclaw`, then [reconnect](#reconnect) and
+start the Gateway if needed. Check Daytona's retention and billing settings for
+your sandbox; stopping it does not necessarily eliminate all charges.
 
 <a id="allow-the-preview-url-origin" /><a id="troubleshooting" /><a id="security" />
 

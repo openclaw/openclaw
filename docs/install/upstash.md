@@ -30,14 +30,24 @@ exposing its port publicly.
 
 ## Start the Gateway
 
-In the Box, run `openclaw gateway health` to check the existing Gateway before
-starting another process. If needed, use your Box init script or start the
-Gateway as described in the [host-without-a-service-manager guide](/vps#install-openclaw).
+In the Box, run `openclaw gateway health` to check the Gateway. If it is not
+healthy, check the Box init script and logs first; a failed health check alone
+does not prove the process has stopped. If no Gateway is running and no
+supervisor will restart it, start it in the background:
+
+```bash
+nohup openclaw gateway run </dev/null >"$HOME/gateway.log" 2>&1 &
+```
+
+After startup, run `openclaw gateway health` again. If it fails, inspect
+`$HOME/gateway.log` before starting another process.
 
 ## Auto-restart
 
-Check the Box init script and [verify Gateway health](/vps#start-the-gateway)
-after a restart. Do not launch a second Gateway while one is already running.
+For automatic restart when the Box starts, check the init script in the Upstash
+Console; the [provider walkthrough](https://upstash.com/docs/box/guides/openclaw-setup)
+explains where to set it. Verify Gateway health after a restart. Do not launch a
+second Gateway while one is already running.
 
 ## Troubleshooting
 
