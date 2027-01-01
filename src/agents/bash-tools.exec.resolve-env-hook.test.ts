@@ -426,6 +426,30 @@ it("preserves a configured prefix and omits automatic Gateway prefixes", async (
   expect(buildExecSpec.mock.calls[0]?.[0]?.env.PATH).toBe("/srv/openclaw/tmp/agent-cli");
 });
 
+it("keeps placed-node PATH filtering instead of the configured-only list", async () => {
+  const buildExecSpec = vi.fn<NonNullable<BashSandboxConfig["buildExecSpec"]>>(async (params) =>
+    sandboxExecSpec(params.command),
+  );
+  const tool = backendTool(
+    {
+      placementNodeId: "node-1",
+      validateWorkdir: async (workdir) => workdir,
+      buildExecSpec,
+    },
+    {
+      pathPrepend: ["/opt/team/bin", "/opt/other/bin"],
+      configuredPathPrepend: ["/opt/other/bin"],
+    },
+  );
+  await tool.execute("placed-configured-prefix", {
+    command: "echo ok",
+    workdir: "/remote/workspace",
+  });
+  expect(buildExecSpec).toHaveBeenCalledTimes(1);
+  expect(buildExecSpec.mock.calls[0]?.[0]?.env.PATH).toContain("/opt/team/bin");
+  expect(buildExecSpec.mock.calls[0]?.[0]?.env.PATH).toContain("/opt/other/bin");
+});
+
 it("lets lazy before_tool_call see invalid workdirs before failing unchanged params", async () => {
   const hooks = installWrappedHooks(
     vi.fn(async () => undefined),

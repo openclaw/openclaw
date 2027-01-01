@@ -524,11 +524,12 @@ export function resolvePreparedExecEnvironment(params: {
     throw new Error(`Security Violation: ${suffix}.`);
   }
 
-  const preserveRuntimePath =
-    Boolean(params.sandbox?.placementNodeId) || params.sandbox?.preserveRuntimePath === true;
+  const placedNode = Boolean(params.sandbox?.placementNodeId);
+  const preserveRuntimePath = placedNode || params.sandbox?.preserveRuntimePath === true;
   const env =
     params.sandbox && params.host === "sandbox"
       ? buildSandboxEnv({
+          // Placed nodes and built-in containers keep their own PATH.
           defaultPath: preserveRuntimePath ? "" : DEFAULT_PATH,
           paramsEnv: untrustedExecutionEnv,
           sandboxEnv: params.sandbox.env,
@@ -553,9 +554,11 @@ export function resolvePreparedExecEnvironment(params: {
   } else {
     applyPathPrepend(
       env,
-      preserveRuntimePath
+      preserveRuntimePath && !placedNode
         ? (params.configuredPathPrepend ?? omitGatewayAgentCliPath(params.defaultPathPrepend))
-        : params.defaultPathPrepend,
+        : placedNode
+          ? omitGatewayAgentCliPath(params.defaultPathPrepend)
+          : params.defaultPathPrepend,
     );
   }
 
