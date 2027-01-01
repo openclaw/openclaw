@@ -8,6 +8,7 @@ import { runWithDoctorMigrationBackup } from "../infra/update-doctor-migration-a
 import {
   createUpdateRun,
   finishUpdateRun,
+  recordUpdateRunPhase,
   recordUpdateRunVerification,
 } from "../infra/update-run-ledger.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -275,9 +276,9 @@ it("does not complete a backup borrowed from another startup repair", async () =
   });
 });
 
-it.each([false, true])(
-  "keeps the cron copy protected until the initiating update verifies (env-attributed: %s)",
-  async (attributed) => {
+it.each(["env", "ledger", "standalone"] as const)(
+  "keeps the cron copy protected until the initiating update verifies (%s)",
+  async (mode) => {
     await withOpenClawTestState({ label: "cron-recovery-initiating" }, async (state) => {
       const cfg = { agents: { ownership: "explicit" as const, entries: { main: {} } } };
       const storePath = state.statePath("cron", "jobs.json");
@@ -288,8 +289,11 @@ it.each([false, true])(
         "UPDATE cron_jobs SET job_json = json_set(job_json, '$.delivery.mode', ' NoNe ')",
       ).run();
       const initiating = createUpdateRun({ trigger: "cli" }, { env: state.env });
-      if (attributed) {
+      if (mode === "env") {
         vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", initiating.runId);
+      } else if (mode === "ledger") {
+        recordUpdateRunPhase(initiating.runId, "restarting", {}, { env: state.env });
+        vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
       }
       try {
         await withDoctorConfigMaintenance(async () => {
@@ -327,7 +331,8 @@ it.each([false, true])(
         expect.objectContaining({
           path: backups[0],
           outcome: "protected",
-          reason: "unfinished-update-run",
+          reason:
+            mode === "standalone" ? "awaiting-later-completed-update" : "unfinished-update-run",
         }),
       );
       verify(initiating.runId);
@@ -335,8 +340,9 @@ it.each([false, true])(
       expect(inventory().report.artifacts).toContainEqual(
         expect.objectContaining({
           path: backups[0],
-          outcome: "candidate",
-          reason: "verified-update-backup",
+          outcome: mode === "standalone" ? "protected" : "candidate",
+          reason:
+            mode === "standalone" ? "awaiting-later-completed-update" : "verified-update-backup",
         }),
       );
       const completedAt = inventory().references.get(backups[0]!)![0]!.run.manifest.completedAt!;
@@ -377,5 +383,59 @@ it("warns when the registered backup record cannot be read back for completion",
       expect(warnings).toEqual([expect.stringContaining("completion registration failed")]);
       expect(fs.existsSync(backup.snapshots![0]!.path)).toBe(true);
     });
+  });
+});
+
+it("keeps an interrupted cron original protected after the update verifies", async () => {
+  await withOpenClawTestState({ label: "cron-recovery-interrupted-update" }, async (state) => {
+    const storePath = state.statePath("cron", "jobs.json");
+    await saveCronJobsStore(storePath, { version: 1, jobs: [makeCronJob({ id: "ownerless" })] });
+    const { path: databasePath } = openOpenClawStateDatabase();
+    const run = createUpdateRun({ trigger: "cli" }, { env: state.env });
+    vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", run.runId);
+    try {
+      await withDoctorConfigMaintenance(async () => {
+        const assertCurrent = () =>
+          getOpenClawDatabaseMaintenanceScope()!.assertDatabaseAccess(databasePath);
+        await expect(
+          repairLegacyCronJobOwnersForDoctor(
+            { env: state.env },
+            {
+              assertCurrent,
+              assertOwnedInTransaction() {
+                throw new Error("repair interrupted before write");
+              },
+            },
+            storePath,
+            "main",
+          ),
+        ).rejects.toThrow("repair interrupted before write");
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const backups = backupPaths(databasePath);
+    expect(backups).toHaveLength(1);
+    recordUpdateRunVerification(
+      run.runId,
+      {
+        serviceRunning: true,
+        versionMatch: true,
+        settled: true,
+        readyz: true,
+        channelsReady: true,
+        coreReady: true,
+        pluginErrors: [],
+      },
+      { env: state.env },
+    );
+    finishUpdateRun(run.runId, { status: "succeeded" }, { env: state.env });
+    expect(collectRecoveryInventory({ cfg: {}, env: state.env }).report.artifacts).toContainEqual(
+      expect.objectContaining({
+        path: backups[0],
+        outcome: "protected",
+        reason: "incomplete-recovery-operation",
+      }),
+    );
   });
 });

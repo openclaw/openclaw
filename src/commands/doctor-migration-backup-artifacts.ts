@@ -69,19 +69,18 @@ export function recordDoctorMigrationBackups(
   );
   const candidateRunId = env.OPENCLAW_UPDATE_RUN_ID?.trim();
   let updateRunId: string | undefined;
-  try {
-    if (candidateRunId && UPDATE_RUN_ID_PATTERN.test(candidateRunId)) {
+  if (
+    reason !== "pre-cron-repair-backup" &&
+    candidateRunId &&
+    UPDATE_RUN_ID_PATTERN.test(candidateRunId)
+  ) {
+    try {
       const run = getUpdateRun(candidateRunId, { env });
       updateRunId =
         run?.status === "running" && run.finishedAtMs === null ? candidateRunId : undefined;
+    } catch {
+      updateRunId = undefined;
     }
-    if (!updateRunId) {
-      const active = findActiveUpdateRun({ env });
-      updateRunId =
-        active?.status === "running" && active.finishedAtMs === null ? active.runId : undefined;
-    }
-  } catch {
-    updateRunId = undefined;
   }
   getOpenClawDatabaseMaintenanceScope()?.assertAdmission();
   writeSessionSqliteMigrationManifest({
@@ -172,6 +171,27 @@ export function completeDoctorMigrationBackups(
   }
 }
 
+function resolveCronRepairUpdateRunId(env: NodeJS.ProcessEnv): string | undefined {
+  try {
+    const candidateRunId = env.OPENCLAW_UPDATE_RUN_ID?.trim();
+    if (candidateRunId && UPDATE_RUN_ID_PATTERN.test(candidateRunId)) {
+      const run = getUpdateRun(candidateRunId, { env });
+      return run?.status === "running" && run.finishedAtMs === null ? candidateRunId : undefined;
+    }
+    if (env.OPENCLAW_UPDATE_IN_PROGRESS !== "1") {
+      return undefined;
+    }
+    const active = findActiveUpdateRun({ env });
+    return active?.status === "running" &&
+      active.finishedAtMs === null &&
+      ["activating", "restarting", "verifying"].includes(active.phase)
+      ? active.runId
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function completeDoctorMigrationRepairBackup(
   env: NodeJS.ProcessEnv,
   registration: { manifestPath: string; archivePath: string },
@@ -235,6 +255,10 @@ export function completeDoctorMigrationRepairBackup(
     throw new Error(`Live database changed before backup completion: ${target.sqlitePath}`);
   }
   maintenance.assertAdmission();
+  const ownerRunId = manifest.updateRunId ?? resolveCronRepairUpdateRunId(env);
+  if (ownerRunId) {
+    manifest.updateRunId = ownerRunId;
+  }
   target.validationBeforeArchive = "passed";
   manifest.completedAt = new Date().toISOString();
   writeSessionSqliteMigrationManifest({ manifest, manifestPath });

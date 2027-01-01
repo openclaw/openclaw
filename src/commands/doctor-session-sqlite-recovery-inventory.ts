@@ -364,8 +364,8 @@ export function collectRecoveryInventory(params: {
     } else if (
       refs.some(
         ({ run, target }) =>
-          (!runOutcome &&
-            (!run.manifest.completedAt || target.validationBeforeArchive !== "passed")) ||
+          !run.manifest.completedAt ||
+          target.validationBeforeArchive !== "passed" ||
           target.issues.some((issue) => !isSessionSqliteMigrationWarning(issue)),
       )
     ) {
