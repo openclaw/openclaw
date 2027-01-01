@@ -383,6 +383,7 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
         loadRuntimePlugins: true,
       },
       {
+        catalogMode: "static",
         deriveRuntimePluginSelections: ({ config: admittedConfig, metadataSnapshot }) => {
           resolvedRef = resolveCanonicalModelRef(admittedConfig, ref, metadataSnapshot);
           if (!resolvedRef) {
@@ -418,7 +419,13 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
           }),
         )
       : undefined;
-    const catalog = lease.snapshot.modelCatalog;
+    const { modelCatalog, loadNativeModelCatalog } = lease.snapshot;
+    const catalog =
+      runtimeId && runtimeId !== "openclaw" && loadNativeModelCatalog
+        ? await lease.run(() =>
+            loadNativeModelCatalog({ provider, modelId: model, runtime: runtimeId }),
+          )
+        : modelCatalog;
     if (
       nativeModel.resolveNativeOwnedRuntimeModel({
         catalog,
@@ -430,14 +437,14 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
       return undefined;
     }
     if (harnessProvider && runtimeId === harnessProvider) {
-      const hasNativeCatalogResponse =
+      const hasNativeListing =
         catalog.nativeProviderOutcomes?.[runtimeId]?.some(
-          (entry) => entry.provider === provider && entry.status !== "unavailable",
+          (entry) => entry.provider === provider && entry.status === "ready",
         ) ||
         catalog.routeVariants.some(
           (entry) => entry.provider === provider && entry.nativeRuntime === runtimeId,
         );
-      if (!hasNativeCatalogResponse) {
+      if (!hasNativeListing) {
         return undefined;
       }
     }

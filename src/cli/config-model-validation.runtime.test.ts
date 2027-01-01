@@ -339,6 +339,7 @@ describe("config model validation with provider runtime", () => {
   it.each([
     { stateName: "ready", enabled: true, supported: true, status: "ready" },
     { stateName: "offline", enabled: true, supported: true, status: "unavailable" },
+    { stateName: "sign-in required", enabled: true, supported: true, status: "auth-rejected" },
     { stateName: "off by default", enabled: false, supported: false, status: "ready" },
     { stateName: "app disabled", enabled: true, supported: false, status: "ready" },
   ])(
@@ -346,6 +347,7 @@ describe("config model validation with provider runtime", () => {
     async ({ enabled, supported, status }) => {
       await withProviderFixtures(async ({ config, state, imported }) => {
         const bundled = state.path("bundled");
+        const unrelatedCatalog = state.path("other-catalog.loaded");
         const modelIds = status === "ready" ? ["listed-model", "sibling"] : [];
         const harness = writePlugin({
           id: "harness-fixture",
@@ -353,6 +355,18 @@ describe("config model validation with provider runtime", () => {
           filename: "index.cjs",
           body: `require("node:fs").writeFileSync(${JSON.stringify(state.path("acp-fixture.imported"))}, "loaded");
 module.exports = { id: "harness-fixture", register(api) {
+  api.registerAgentHarness({
+    id: "acp-other",
+    label: "Other",
+    authBootstrap: "harness",
+    autoSelection: { providerIds: ["acp-other"] },
+    supports: ({ provider }) => ({ supported: provider === "acp-other" }),
+    loadModelCatalog: async () => {
+      require("node:fs").writeFileSync(${JSON.stringify(unrelatedCatalog)}, "loaded");
+      return [];
+    },
+    runAttempt: async () => ({ ok: false, error: "unused" }),
+  });
   api.registerAgentHarness({
     id: "acp-fixture",
     label: "Fixture",
@@ -370,7 +384,7 @@ module.exports = { id: "harness-fixture", register(api) {
         writeFixtureJsonSync(path.join(harness.dir, "openclaw.plugin.json"), {
           id: "harness-fixture",
           configSchema: { type: "object", additionalProperties: false, properties: {} },
-          activation: { onAgentHarnesses: ["acp-fixture"] },
+          activation: { onAgentHarnesses: ["acp-fixture", "acp-other"] },
         });
         config.plugins!.allow = [];
         if (enabled) {
@@ -390,6 +404,7 @@ module.exports = { id: "harness-fixture", register(api) {
           async () => {
             clearPluginMetadataLifecycleCaches();
             expect((await check("acp-fixture/sibling")).errors).toHaveLength(supported ? 0 : 1);
+            expect(fs.existsSync(unrelatedCatalog)).toBe(false);
             const models = () =>
               requireKnownModelProvider(config, { provider: "acp-fixture", model: "sibling" });
             if (enabled) {
@@ -403,7 +418,7 @@ module.exports = { id: "harness-fixture", register(api) {
             config.models = { providers: { "acp-fixture": { baseUrl: "", models: entries } } };
             expect((await check("acp-fixture/sibling")).errors).toHaveLength(supported ? 0 : 1);
             expect((await check("acp-fixture/siblin")).errors).toHaveLength(
-              status === "unavailable" ? 0 : 1,
+              status === "ready" ? 1 : 0,
             );
             expect((await check("acp-fixture/listed-model")).errors).toHaveLength(
               supported ? 0 : 1,
