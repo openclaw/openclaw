@@ -4,7 +4,6 @@ import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatMentionCandidate
-import ai.openclaw.app.chat.ChatPermissionMode
 import ai.openclaw.app.chat.ChatProgressCard
 import ai.openclaw.app.chat.ChatThinkingLevelOption
 import ai.openclaw.app.chat.ChatThinkingLevelSelection
@@ -50,8 +49,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,17 +57,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.GppMaybe
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Policy
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -112,7 +102,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -817,131 +806,6 @@ internal fun ComposerWarning(
       modifier = Modifier.weight(1f),
     )
     action()
-  }
-}
-
-internal data class ChatPermissionOption(
-  val mode: ChatPermissionMode?,
-  val label: String,
-  val description: String,
-)
-
-internal fun chatPermissionOptions(): List<ChatPermissionOption> =
-  listOf(
-    ChatPermissionOption(null, nativeString("Policy default"), nativeString("Follow the agent's configured policy.")),
-    ChatPermissionOption(
-      ChatPermissionMode.ReadOnly,
-      nativeString("Read only"),
-      nativeString("Read-only access; native tool approval rules still apply."),
-    ),
-    ChatPermissionOption(
-      ChatPermissionMode.Guarded,
-      nativeString("Guarded"),
-      nativeString("Human review for requests beyond the session's access."),
-    ),
-    ChatPermissionOption(
-      ChatPermissionMode.Workspace,
-      nativeString("Workspace"),
-      nativeString("AI review, with human fallback, for additional access."),
-    ),
-    ChatPermissionOption(
-      ChatPermissionMode.Full,
-      nativeString("Full access"),
-      nativeString("Run without approval prompts, subject to host and tool policy."),
-    ),
-  )
-
-internal fun chatPermissionModeLabel(mode: ChatPermissionMode?): String = chatPermissionOptions().first { it.mode == mode }.label
-
-internal fun canSelectChatPermissionMode(
-  mode: ChatPermissionMode?,
-  canSelectFull: Boolean,
-): Boolean = mode != ChatPermissionMode.Full || canSelectFull
-
-@Composable
-internal fun ChatPermissionIcon(
-  mode: ChatPermissionMode?,
-  contentDescription: String?,
-  modifier: Modifier = Modifier,
-) {
-  val icon =
-    when (mode) {
-      null -> Icons.Default.Security
-      ChatPermissionMode.ReadOnly -> Icons.Default.GppMaybe
-      ChatPermissionMode.Guarded -> Icons.Default.Policy
-      ChatPermissionMode.Workspace -> Icons.Default.AdminPanelSettings
-      ChatPermissionMode.Full -> Icons.Default.Shield
-    }
-  Icon(icon, contentDescription = contentDescription, modifier = modifier)
-}
-
-@Composable
-internal fun ChatPermissionPicker(
-  selectedMode: ChatPermissionMode?,
-  canSelectFull: Boolean,
-  enabled: Boolean = true,
-  onBack: () -> Unit,
-  onSelect: (ChatPermissionMode?) -> Unit,
-) {
-  val options = chatPermissionOptions()
-  LazyColumn(
-    modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp),
-    contentPadding = PaddingValues(bottom = 24.dp),
-  ) {
-    item {
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        TextButton(onClick = onBack) { Text(nativeString("Back")) }
-        Text(
-          text = nativeString("Permissions"),
-          style = ClawTheme.type.label.copy(fontWeight = FontWeight.SemiBold),
-          modifier = Modifier.padding(start = 4.dp),
-        )
-      }
-      HorizontalDivider(color = ClawTheme.colors.border)
-    }
-    itemsIndexed(options, key = { _, option -> option.mode?.wireValue ?: "policy-default" }) { _, option ->
-      val selected = option.mode == selectedMode
-      val selectable = canSelectChatPermissionMode(option.mode, canSelectFull)
-      Surface(
-        onClick = { onSelect(option.mode) },
-        enabled = enabled && selectable,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 68.dp).semantics { this.selected = selected },
-        color = Color.Transparent,
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          ChatPermissionIcon(mode = option.mode, contentDescription = null, modifier = Modifier.size(18.dp))
-          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-              text = option.label,
-              style = ClawTheme.type.body.copy(fontWeight = FontWeight.Medium),
-            )
-            Text(
-              text = option.description,
-              style = ClawTheme.type.caption.copy(fontWeight = FontWeight.Normal),
-              color = ClawTheme.colors.textMuted,
-            )
-            if (!selectable) {
-              Text(
-                text = nativeString("You don’t have permission to turn on Full access."),
-                style = ClawTheme.type.caption,
-                color = ClawTheme.colors.warning,
-              )
-            }
-          }
-          when {
-            !selectable -> Icon(Icons.Default.Lock, contentDescription = nativeString("Requires operator.admin"))
-            selected -> Icon(Icons.Default.Check, contentDescription = nativeString("Selected"))
-          }
-        }
-      }
-    }
   }
 }
 
