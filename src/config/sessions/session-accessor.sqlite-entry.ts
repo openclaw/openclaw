@@ -312,7 +312,7 @@ async function patchSessionEntryTargetInScope(
       resolved,
       sessionKey: scope.target.canonicalKey,
       storePath,
-      sharedWriteReserved: sharedWriteReserved || options.sharedWriteReserved,
+      sharedWriteReserved,
       update,
     });
   return source
@@ -492,9 +492,18 @@ async function patchSqliteSessionEntrySnapshot(
       return result.entry;
     });
   const sourceAssertion = options.workerGuard?.source;
+  const stop =
+    options.readStopActivity &&
+    typeof params.update !== "function" &&
+    params.update.kind === "lifecycle"
+      ? { lifecycle: params.update.lifecycle, readActivity: options.readStopActivity }
+      : undefined;
   const pendingCommit = runExclusiveSqliteSessionWrite(
     resolved,
     async () => {
+      if (stop) {
+        stop.lifecycle.visibleActivityAt = await stop.readActivity();
+      }
       if (useWorker) {
         if (shutdownCapture) {
           const result = await shutdownCapture;
@@ -631,6 +640,7 @@ async function patchSqliteSessionEntrySnapshot(
       : "foreground",
     options.signal,
     chatKeys,
+    stop ? "stop" : undefined,
   );
   let committed: SessionEntry | null;
   try {

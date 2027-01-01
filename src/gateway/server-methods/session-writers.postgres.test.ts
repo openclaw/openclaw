@@ -640,6 +640,24 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       const runId = randomUUID();
       const [a, b] = pair();
       const d = chat({ runId });
+      const { sessionId, sessionKey, agentId } = d.scope;
+      const activity = Date.now();
+      const message = { role: "assistant", content: "visible reply", timestamp: activity };
+      await appendSessionTurnInWorker(
+        { ...d.scope, path: d.scope.storePath },
+        {
+          expectedSessionId: sessionId,
+          sessionFile: sessionKey,
+          messages: [{ message }],
+          touchSessionEntry: false,
+        },
+        {},
+        async () => expect.fail("Unexpected native append"),
+      );
+      const sql = `select status, entry_json::jsonb->>'lastRunId' as run, last_activity_at::float8 as activity from ${d.schema}.session_nodes where current_session_id=$1`;
+      const saved = async () =>
+        (await client.query<{ activity: number | null }>(sql, [sessionId])).rows[0]!;
+      expect((await saved()).activity ?? 0).toBeLessThan(activity);
       const queued = count === 3 ? pair() : [];
       const c = count === 3 ? chat() : undefined;
       if (c) {
@@ -652,7 +670,6 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
         await lockWindow(gate!, c);
         void send(c, "blocked C");
       }
-      const { sessionId, sessionKey, agentId } = d.scope;
       const active = rpc.createActiveRun(sessionKey, { agentId, sessionId, runId });
       const context = rpc.createChatAbortContext({ getRuntimeConfig, sources: [[runId, active]] });
       const { chatRunState } = context;
@@ -670,7 +687,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
           await poll(waiting).toBe(queued.length);
         }
         const blockedAtStop = await blocked();
-        const row = { status: "killed", run: runId };
+        const row = { status: "killed", run: runId, activity };
         const request = { sessionKey, runId };
         const admin = { connect: { scopes: ["operator.admin"] } };
         const stop = rpc.invokeChatAbortHandler({ handler, context, request, client: admin });
@@ -684,9 +701,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
           await gate!.query("ROLLBACK TO SAVEPOINT release_c");
         }
         await poll(async () => {
-          const sql = `select status,entry_json::jsonb->>'lastRunId' as run from ${d.schema}.session_nodes where current_session_id=$1`;
-          const saved = await client.query(sql, [sessionId]);
-          return { blockedAtStop, replied, row: saved.rows[0], blocked: await blocked() };
+          return { blockedAtStop, replied, row: await saved(), blocked: await blocked() };
         }).toEqual({ blockedAtStop: count, replied: true, row, blocked: count });
       } finally {
         await gate?.query("ROLLBACK");

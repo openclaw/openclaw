@@ -11,10 +11,7 @@ import {
   type LifecyclePhase,
   type SessionLifecyclePatchEffects,
 } from "../config/sessions/session-run-lifecycle-projection.js";
-import {
-  canPrepareSessionPredicates,
-  composeSessionSourceAssertion,
-} from "../config/sessions/session-source-authority.js";
+import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import { runSessionReadWithCapacityWait } from "../config/sessions/session-transcript-worker-resources.js";
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import { isTerminalSessionStatus } from "../config/sessions/types.js";
@@ -37,7 +34,6 @@ import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { isProviderErrorDetailsEnabled } from "../shared/provider-run-failure-presentation.js";
-import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
 import { resolveLifecycleFailureSummary } from "./session-lifecycle-projection.js";
 import { captureSessionRestartSource } from "./session-restart-requester-source.js";
 import { readVisibleSessionActivityAt } from "./session-row-transcript-backfill.js";
@@ -226,7 +222,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
             }),
           trace,
         );
-  const activity = stop ? undefined : await readActivity();
+  const visibleActivityAt = stop ? undefined : await readActivity();
   const orderedRunIds = phase === "start" ? undefined : previousEntry.queueOrder?.slice(0, 50);
   const settledQueueRunIds =
     orderedRunIds &&
@@ -258,11 +254,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     params.event,
     isProviderErrorDetailsEnabled(config, "history"),
   );
-  const source = composeSessionSourceAssertion([
-    params.assertCommitAllowed,
-    providerReview?.assertCurrent,
-  ]);
-  const write = (visibleActivityAt: number | undefined) =>
+  const write = () =>
     applySessionEntryTargetOperation(
       {
         agentId: sessionEntry.agentId,
@@ -309,8 +301,13 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         skipMaintenance: true,
         takeCacheOwnership: true,
         requireWriteSuccess: true,
-        sharedWriteReserved: stop,
-        workerGuard: { source },
+        readStopActivity: stop ? readActivity : undefined,
+        workerGuard: {
+          source: composeSessionSourceAssertion([
+            params.assertCommitAllowed,
+            providerReview?.assertCurrent,
+          ]),
+        },
         ...(providerReview ? { providerReviewMutation: true } : {}),
         onCommitted: (entry, _predicate, lifecycleEffects) => {
           effects = lifecycleEffects;
@@ -333,20 +330,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     );
   const persisted = await measureDiagnosticsTimelineSpan(
     "gateway.session_lifecycle.write",
-    () =>
-      stop
-        ? runOpenClawAgentWriteAdmission(
-            {
-              agentId: sessionEntry.agentId,
-              path: sessionEntry.capturedReadSource?.path ?? sessionEntry.storePath,
-              admissionScope: canPrepareSessionPredicates(source)
-                ? "store"
-                : { chatKeys: [sessionEntry.canonicalKey, ...sessionEntry.storeKeys] },
-              priority: "stop",
-            },
-            async () => write(await readActivity()),
-          )
-        : write(activity),
+    write,
     trace,
   );
   const { failedRun } = effects ?? {};
