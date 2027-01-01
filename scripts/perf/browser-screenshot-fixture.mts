@@ -111,6 +111,14 @@ function describe(res: ServerResponse, body: z.infer<typeof request>) {
   );
 }
 
+class HandoffError extends Error {}
+
+function checkHandoff(condition: unknown, reason: string): asserts condition {
+  if (!condition) {
+    throw new HandoffError(reason);
+  }
+}
+
 function images({ messages, input }: Pick<z.infer<typeof request>, "messages" | "input">) {
   const frames = [];
   for (const { content } of messages ?? input ?? []) {
@@ -125,7 +133,7 @@ function images({ messages, input }: Pick<z.infer<typeof request>, "messages" | 
         ? z.object({ url: z.string() }).parse(part.image_url).url
         : z.string().parse(part.image_url);
       const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/u.exec(url);
-      assert.ok(match?.[1] && match[2], "Expected a screenshot data URL");
+      checkHandoff(match?.[1] && match[2], "Expected a screenshot data URL");
       frames.push({ type: match[1], bytes: Buffer.from(match[2], "base64") });
     }
   }
@@ -147,17 +155,16 @@ export async function startScreenshotFixture(options: {
   const handle = async (input: unknown, res: ServerResponse, received: number) => {
     const body = request.parse(input);
     if (body.model === "describer") {
-      assert.ok(
+      checkHandoff(
         options.explicit && !providerImage && step >= 2,
         "Unexpected image provider request",
       );
       const frames = images(body);
-      assert.equal(frames.length, 1, "Expected one screenshot at the configured provider");
+      checkHandoff(frames.length === 1, "Expected one screenshot at the configured provider");
       providerImage = frames[0];
       return describe(res, body);
     }
-    assert.equal(body.model, "vision");
-    assert.ok(body.messages);
+    checkHandoff(body.model === "vision" && body.messages, "Expected a vision chat request");
     const tail = body.messages.slice(
       body.messages.findLastIndex((m) => m.role === "assistant") + 1,
     );
@@ -166,22 +173,18 @@ export async function startScreenshotFixture(options: {
         await options.profile?.("stop");
       }
       const frames = images({ messages: tail });
-      assert.equal(
-        frames.length,
-        options.explicit ? 0 : 1,
+      checkHandoff(
+        frames.length === (options.explicit ? 0 : 1),
         "Unexpected screenshot count at chat model",
       );
-      assert.equal(
-        tail.some(({ content }) =>
-          typeof content === "string"
-            ? content.includes(description)
-            : content?.some((part) => part.type === "text" && part.text?.includes(description)),
-        ),
-        options.explicit,
-        "Wrong image handoff",
+      const described = tail.some(({ content }) =>
+        typeof content === "string"
+          ? content.includes(description)
+          : content?.some((part) => part.type === "text" && part.text?.includes(description)),
       );
+      checkHandoff(described === options.explicit, "Wrong image handoff");
       const frame = options.explicit ? providerImage : frames[0];
-      assert.ok(frame?.bytes.length, "Missing screenshot");
+      checkHandoff(frame?.bytes.length, "Missing screenshot");
       const digest = createHash("sha256").update(frame.bytes).digest("hex");
       if (options.saveTo) {
         mkdirSync(options.saveTo, { recursive: true });
@@ -196,7 +199,7 @@ export async function startScreenshotFixture(options: {
       providerImage = undefined;
     }
     if (step === 1) {
-      assert.ok(pageOpened, "The browser did not open the fixture page");
+      checkHandoff(pageOpened, "The browser did not open the fixture page");
       await options.profile?.("start");
     }
     step++;
@@ -251,6 +254,12 @@ export async function startScreenshotFixture(options: {
   const baseUrl = `http://127.0.0.1:${address.port}/`;
   return {
     baseUrl,
+    get validationFailure() {
+      if (error instanceof z.ZodError) {
+        return "Invalid screenshot request format";
+      }
+      return error instanceof HandoffError ? error.message : undefined;
+    },
     finish() {
       if (error) {
         throw error;

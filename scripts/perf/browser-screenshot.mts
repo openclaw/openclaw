@@ -214,8 +214,9 @@ async function sample([label, checkout]: (typeof sides)[number], pair: number) {
       : undefined,
   });
   const log = path.join(output, name + ".log");
-  const fd = openSync(log, "wx", 0o600);
+  let fd: number | undefined;
   try {
+    fd = openSync(log, "wx", 0o600);
     const port = await getFreePort();
     const cdpPort = await getFreePort();
     signal.throwIfAborted();
@@ -270,7 +271,12 @@ async function sample([label, checkout]: (typeof sides)[number], pair: number) {
       }),
       signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
     });
-    assert.equal(response.status, 200, `Gateway returned HTTP ${response.status}, see ${log}`);
+    if (response.status !== 200) {
+      const reason = fixture.validationFailure;
+      throw new Error(
+        `Gateway returned HTTP ${response.status}${reason ? ` (${reason})` : ""}, see ${log}`,
+      );
+    }
     await response.arrayBuffer();
     const frames = fixture.finish();
     const stats = profileShot ? readGatewayCpuProfile(profilePath) : undefined;
@@ -288,7 +294,9 @@ async function sample([label, checkout]: (typeof sides)[number], pair: number) {
     };
   } finally {
     fixture.close();
-    closeSync(fd);
+    if (fd !== undefined) {
+      closeSync(fd);
+    }
     if (gateway?.pid) {
       await stopChild(gateway);
     }

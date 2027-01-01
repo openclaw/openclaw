@@ -50,7 +50,16 @@ it("counts only the typed Chat Completions image when text repeats its URL", asy
 it.each([text, responseImage])("rejects $type as a Chat Completions image", async (part) => {
   await withScreenshot(false, async (fixture) => {
     expect((await submit(fixture, "chat", part)).status).toBe(400);
+    expect(fixture.validationFailure).toBe("Unexpected screenshot count at chat model");
     expect(() => fixture.finish()).toThrow("Unexpected screenshot count at chat model");
+  });
+});
+
+it("keeps invalid image data out of the Gateway error detail", async () => {
+  await withScreenshot(false, async (fixture) => {
+    const invalid = { type: "image_url", image_url: { url: "invalid-image-content" } };
+    expect((await submit(fixture, "chat", invalid)).status).toBe(400);
+    expect(fixture.validationFailure).toBe("Expected a screenshot data URL");
   });
 });
 
