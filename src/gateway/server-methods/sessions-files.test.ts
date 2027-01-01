@@ -1155,8 +1155,9 @@ describe("sessions.files RPC handlers", () => {
     },
   );
 
-  it("stops a contents search when its configured budget ends", async () => {
+  it("gives each folder of a contents search the configured probe budget", async () => {
     writeWorkspace("notes/plan.md", "move the launch review to March\n");
+    writeWorkspace("ideas/list.md", "launch review notes\n");
     const run = filesystemWorker.runFsSafeFilesystemTask;
     using worker = vi
       .spyOn(filesystemWorker, "runFsSafeFilesystemTask")
@@ -1181,7 +1182,7 @@ describe("sessions.files RPC handlers", () => {
     expect(result.browser).toMatchObject({ entries: [], truncated: true });
     expect(
       worker.mock.calls.filter(([command]) => command.type === "search-workspace-text"),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
   });
 
   it("returns no text matches once session access is lost during a contents search", async () => {

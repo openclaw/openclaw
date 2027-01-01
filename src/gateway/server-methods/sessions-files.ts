@@ -351,14 +351,11 @@ async function handleSessionFilesRead(
                         ...(request.params.contents
                           ? {
                               contents: {
-                                deadline:
-                                  performance.timeOrigin +
-                                  performance.now() +
-                                  resolveTimeoutMs(
-                                    "gateway.session-file-stat-probe",
-                                    2_000,
-                                    context.getRuntimeConfig(),
-                                  ),
+                                folderBudgetMs: resolveTimeoutMs(
+                                  "gateway.session-file-stat-probe",
+                                  2_000,
+                                  context.getRuntimeConfig(),
+                                ),
                               },
                             }
                           : {}),

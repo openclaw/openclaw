@@ -468,7 +468,7 @@ export async function listSessionWorkspaceFiles(
   params: LoadedSessionFiles & {
     path?: string;
     search?: string;
-    contents?: { deadline: number };
+    contents?: { folderBudgetMs: number };
     assertCurrent?: () => void;
     resolveActivity?: ActivityPathResolver;
   },

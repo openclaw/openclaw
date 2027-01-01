@@ -36,7 +36,7 @@ export async function searchWorkspaceEntries(
   searches: readonly string[],
   relevance?: ReadonlyMap<string, SessionFileRelevance>,
   assertCurrent?: () => void,
-  options?: { contents?: { deadline: number } },
+  options?: { contents?: { folderBudgetMs: number } },
 ) {
   const results = searches.map((search) => ({
     query: foldSearchCase(search).normalize("NFC"),
@@ -61,7 +61,7 @@ export async function searchWorkspaceEntries(
     return !open;
   };
   const contents = options?.contents !== undefined;
-  const contentDeadline = options?.contents?.deadline ?? 0;
+  const folderBudgetMs = options?.contents?.folderBudgetMs ?? 0;
   const contentRoot =
     typeof readRoot === "string" ? readRoot : "access" in readRoot ? undefined : readRoot.rootReal;
   const pending: string[] = [""];
@@ -128,18 +128,11 @@ export async function searchWorkspaceEntries(
             contentRoot,
             contentCandidates.map(({ browserPath }) => browserPath),
             queries,
-            contentDeadline,
+            folderBudgetMs,
             assertCurrent,
           )
         : undefined;
       assertCurrent?.();
-      if (performance.timeOrigin + performance.now() >= contentDeadline) {
-        pending.length = 0;
-        children.length = 0;
-        for (const result of results) {
-          result.truncated ||= result.open;
-        }
-      }
       for (const [index, { browserPath, dirent }] of contentCandidates.entries()) {
         const matches = found?.[index];
         const pathFolded = foldSearchCase(browserPath).normalize("NFC");
@@ -175,13 +168,13 @@ async function searchFolderText(
   rootDir: string,
   paths: string[],
   queries: string[],
-  deadline: number,
+  remaining: number,
   assertCurrent?: () => void,
 ) {
-  const remaining = deadline - (performance.timeOrigin + performance.now());
   if (!Number.isFinite(remaining) || remaining <= 0) {
     return undefined;
   }
+  const deadline = performance.timeOrigin + performance.now() + remaining;
   const controller = new AbortController();
   const abortTimer = setTimeout(() => controller.abort(), remaining);
   abortTimer.unref?.();
