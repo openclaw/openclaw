@@ -4,7 +4,7 @@
 packages/ai/src/env-api-keys.ts	3
 packages/ai/src/host.ts	2
 packages/ai/src/internal/google-model-family.ts	3
-packages/ai/src/model-utils.ts	3
+packages/ai/src/model-utils.ts	1
 packages/ai/src/openai-completions-messages.ts	2
 packages/ai/src/providers/agent-tools-parameter-schema.ts	4
 packages/ai/src/providers/anthropic-auth-headers.ts	1
@@ -77,7 +77,7 @@ src/agents/cli-auth-epoch.ts	2
 src/agents/codex-native-web-search-core.ts	6
 src/agents/codex-native-web-search.ts	2
 src/agents/command/attempt-execution.helpers.ts	3
-src/agents/command/attempt-execution.ts	4
+src/agents/command/attempt-execution.ts	3
 src/agents/command/cli-compaction.ts	3
 src/agents/context-resolution.ts	8
 src/agents/context-window-guard.ts	2

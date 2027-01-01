@@ -75,6 +75,7 @@ import {
 } from "./lib/release-candidate-changelog.mts";
 import { parseReleaseContextRef, resolveReleaseContextIdentity } from "./lib/release-context.mjs";
 import {
+  queryPublishedVersions,
   resolveQualificationBaselines,
   validateQualificationBaselines,
 } from "./lib/release-upgrade-baseline.mjs";
@@ -230,9 +231,13 @@ export function fullReleaseConcurrencyBranchPrefix(
 }
 
 function usage() {
-  console.error(`Usage: node scripts/full-release-validation-at-sha.mjs [--sha <target-sha>] [--target-ref <canonical-release-branch-or-tag>] [--workflow-sha <qualification-sha>] [--trusted-workflow-ref <candidate|main|release-publish-tag>] [--admission-workflow-sha <P-sha>] [--admission-workflow-ref <main|release-publish-tag>] [--pin-admission-workflow] [--request-file <path>] [--keep-branch] [--dry-run] [-- -f key=value ...]
+  console.error(`Usage: node scripts/full-release-validation-at-sha.mjs [--sha <target-sha>] [--target-ref <canonical-release-branch-or-tag>] [--workflow-sha <qualification-sha>] [--trusted-workflow-ref <candidate|main|release-publish-tag>] [--admission-workflow-sha <P-sha>] [--admission-workflow-ref <main|release-publish-tag>] [--pin-admission-workflow] [--request-file <path>] [--keep-branch] [--fail-on-blocked] [--dry-run] [-- -f key=value ...]
        node scripts/full-release-validation-at-sha.mjs --reconcile-request <path>
        node scripts/full-release-validation-at-sha.mjs --resume-request <path>
+
+OPENCLAW_RELEASE_BASELINE_NPM_TIMEOUT_MS sets the per-attempt npm deadline for
+fresh baseline lookups here and in release-upgrade-baseline.mjs (1-2147483647 ms,
+default 30000 ms, up to three attempts).
 
 Admitted candidate qualification is the default: Q defaults to C. Explicitly
 select --workflow-sha to freeze an independent canonical-repository Q, including
@@ -266,7 +271,9 @@ dispatches Full Release Validation with the full Validation SHA as its ref input
 and expected_sha as its immutable identity,
 watches the parent run, independently verifies admitted frozen coverage and exact
 child/artifact identities using P, then deletes the temporary
-workflow ref by default. --keep-branch retains that ref. Exact-target and changelog-only Release SHA
+workflow ref by default. --keep-branch retains that ref. --fail-on-blocked exits
+nonzero when a validated blocker leaves diagnostics running, without canceling them.
+Exact-target and changelog-only Release SHA
 evidence reuse stay enabled; pass -f reuse_evidence=false to force a fresh
 run. --dry-run looks up prior parent evidence without dispatching; any match
 is provisional until P authenticates the new admission. Child workflows collect
@@ -477,6 +484,7 @@ export function parseArgs(argv: string[]) {
     specifiedInputs: [] as string[],
     pinAdmissionWorkflow: false,
     keepBranch: false,
+    failOnBlocked: false,
     skipLocalMockPreflight: false,
     dryRun: false,
     inputs,
@@ -519,6 +527,10 @@ export function parseArgs(argv: string[]) {
     }
     if (arg === "--keep-branch") {
       args.keepBranch = true;
+      continue;
+    }
+    if (arg === "--fail-on-blocked") {
+      args.failOnBlocked = true;
       continue;
     }
     if (arg === "--skip-local-mock-preflight") {
@@ -2695,14 +2707,7 @@ async function main() {
           typeof baselinePolicy.oldestSupportedBaseline === "string"),
       "Candidate is missing its data-owned upgrade baseline policy; deliberately backport the qualification contract",
     );
-    const publishedVersions: unknown = JSON.parse(
-      run("npm", ["view", "openclaw", "versions", "--json", "--silent", "--prefer-online"]),
-    );
-    requireDispatch(
-      Array.isArray(publishedVersions) &&
-        publishedVersions.every((entry) => typeof entry === "string"),
-      "npm did not return the published baseline version inventory",
-    );
+    const publishedVersions = queryPublishedVersions();
     const selectedBaselines =
       args.inputs.qualification_baselines_json === undefined
         ? resolveQualificationBaselines({
@@ -3142,6 +3147,9 @@ async function executeFrozenDispatch(options: {
     if (parentRunId) {
       console.log(`Parent run: https://github.com/openclaw/openclaw/actions/runs/${parentRunId}`);
       parentConclusion = waitForWorkflowRun(parentRunId, workflowSha, record);
+      if (parentConclusion === "pending" && args.failOnBlocked) {
+        throw new Error("Full Release Validation is blocked while diagnostics continue");
+      }
       if (parentConclusion === "success") {
         verifyReleaseEvidence(
           parentRunId,

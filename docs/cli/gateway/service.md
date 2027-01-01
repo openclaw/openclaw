@@ -36,13 +36,15 @@ openclaw gateway uninstall   # keeps config, plugins, sessions, and workspaces
 Install notes:
 
 - `--force` reinstalls an existing service and may restart a running Gateway.
+- `--port` also saves a new port as `gateway.port`, so other commands find the Gateway.
+  `OPENCLAW_GATEWAY_PORT` still takes precedence.
 - If you move a Windows Gateway to a port that is in use, the install fails and the
   current Gateway keeps running.
 - From `npx`, `pnpm dlx`, or another temporary copy, the service uses a permanent
   copy in the state directory (`~/.openclaw/npm` by default). `openclaw update`
   updates it.
-- On macOS and Linux, the first install can also make `openclaw` available in new
-  shells. An existing `openclaw` command is not changed. If your PATH cannot be
+- On macOS, Linux, and Windows, the first install can also make `openclaw` available
+  in new shells. An existing `openclaw` command is not changed. If your PATH cannot be
   updated, the command prints the manual step.
 - On Linux, units are written to `$XDG_CONFIG_HOME/systemd/user`, or
   `~/.config/systemd/user`. If you set `XDG_CONFIG_HOME`, use the same value in your

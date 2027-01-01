@@ -57,6 +57,7 @@ const CHAT_ABORT_DIAGNOSTIC_REASONS = [
   "talk",
   "interrupt",
   "watchdog",
+  "workspace-preparation",
   "external_signal",
 ] as const;
 export type ChatAbortDiagnosticReason = (typeof CHAT_ABORT_DIAGNOSTIC_REASONS)[number];
@@ -74,6 +75,20 @@ export function createCausedAbortError(cause: ChatAbortDiagnosticReason): Caused
   return Object.assign(createAbortError("This operation was aborted"), { abortCause: cause });
 }
 
+export function createAgentRunDeadlineError(): DOMException {
+  return Object.assign(new DOMException("Subagent run timed out", "TimeoutError"), {
+    abortCause: "timeout" as const,
+  });
+}
+
+export function isAgentRunDeadlineError(value: unknown): value is DOMException {
+  return (
+    value instanceof DOMException &&
+    isSignalTimeoutReason(value) &&
+    asOptionalRecord(value)?.abortCause === "timeout"
+  );
+}
+
 export function readAgentRunAbortCause(reason: unknown): ChatAbortDiagnosticReason {
   if (isAgentRunResetAbortReason(reason)) {
     return "reset";
@@ -84,12 +99,25 @@ export function readAgentRunAbortCause(reason: unknown): ChatAbortDiagnosticReas
   if (isAgentRunSupersededAbortReason(reason)) {
     return "superseded";
   }
-  const record = asOptionalRecord(reason);
-  const cause = CHAT_ABORT_DIAGNOSTIC_REASONS.find((member) => member === record?.abortCause);
+  const cause = findErrorProperty(reason, (candidate) => {
+    const record = asOptionalRecord(candidate);
+    return CHAT_ABORT_DIAGNOSTIC_REASONS.find((member) => member === record?.abortCause);
+  });
   if (cause) {
     return cause;
   }
   return isSignalTimeoutReason(reason) ? "timeout" : "external_signal";
+}
+
+const QUEUE_CLEARS_WITHOUT_STOP: ReadonlySet<ChatAbortDiagnosticReason> = new Set([
+  "reset",
+  "provider-review",
+  "placement-move",
+  "interrupt",
+]);
+
+export function isQueueClearedWithoutStop(reason: unknown): boolean {
+  return QUEUE_CLEARS_WITHOUT_STOP.has(readAgentRunAbortCause(reason));
 }
 
 export function createAgentRunToolAbortError(reason: unknown): Error {

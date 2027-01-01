@@ -14,6 +14,7 @@ import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 internal data class ChatTimelineTool(
   val key: String,
   val activity: ChatToolActivity,
+  val recordedResultFailed: Boolean? = if (activity.result != null) activity.isError else null,
 ) {
   val identity: Pair<String, String?> get() = key to activity.toolCallId
 }
@@ -90,6 +91,8 @@ internal sealed class ChatTimelineItem {
   ) : ChatTimelineItem()
 
   object Thinking : ChatTimelineItem()
+
+  object SubagentWait : ChatTimelineItem()
 }
 
 internal enum class SystemDividerKind {
@@ -179,9 +182,11 @@ internal fun PreparedChatHistory.buildTimeline(
   questions: List<ChatQuestionPrompt> = emptyList(),
   expandedWorkKeys: Set<String> = emptySet(),
   activeRunId: String? = null,
+  subagentRunning: Boolean = false,
 ): ChatTimeline {
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
   val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || stream != null
+  val waitingForSubagents = subagentRunning && !latestTurnLive
   val sourceItems =
     buildList {
       // reverseLayout: index 0 renders bottom-most; queued commands are the newest user input.
@@ -191,6 +196,7 @@ internal fun PreparedChatHistory.buildTimeline(
       if (recoveryOutboxItems.isNotEmpty()) add(ChatTimelineItem.OutboxRecoveryHeader(recoveryOutboxItems.size))
       if (stream != null) add(ChatTimelineItem.StreamingAssistant(stream))
       if (pendingRunCount > 0) add(ChatTimelineItem.Thinking)
+      if (waitingForSubagents) add(ChatTimelineItem.SubagentWait)
       var rowIndex = rows.lastIndex
       var spanIndex = workSpans.lastIndex
       while (rowIndex >= 0) {
@@ -237,6 +243,7 @@ internal fun PreparedChatHistory.buildTimeline(
           stream,
           outboxItems + recoveryOutboxItems,
           questions,
+          waitingForSubagents,
         )
       },
   )
@@ -444,11 +451,14 @@ private fun latestContentVersion(
   stream: String?,
   outboxItems: List<ChatOutboxItem> = emptyList(),
   questions: List<ChatQuestionPrompt> = emptyList(),
+  waitingForSubagents: Boolean = false,
 ): String =
   buildString {
     append(rawHistoryVersionPrefix)
     append(":runs=")
     append(pendingRunCount)
+    append(":subagents=")
+    append(waitingForSubagents)
     append(":tools=")
     pendingToolCalls.forEach { call ->
       append(call.toolCallId)
@@ -504,6 +514,7 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.SystemDivider -> item.key
     is ChatTimelineItem.StreamingAssistant -> "stream"
     ChatTimelineItem.Thinking -> "thinking"
+    ChatTimelineItem.SubagentWait -> "subagent-wait"
   }
 
 private fun classifyTranscriptMessage(
@@ -602,6 +613,7 @@ private class TranscriptTool(
   var runId: String?,
   var pending: Boolean,
   var lastFailureMessageIndex: Int,
+  var hasRecordedResult: Boolean,
 )
 
 private class TranscriptMessageTools {
@@ -624,7 +636,7 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
       calls.clear()
       turnRunId = null
     }
-    if (message.transcriptMarker == null && message.role.equals("user", ignoreCase = true)) {
+    if (message.transcriptMarker == null && message.startsUserTurn()) {
       val continuesRun = turnRunId != null && message.steerTargetRunId == turnRunId
       if (!continuesRun) {
         // Known runs can finish after a newer prompt. Only unattributed calls are
@@ -657,6 +669,7 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
         owner.activity = mergeToolActivity(owner.activity, tool)
         // A received result settles the call even when its display text is empty.
         owner.pending = false
+        owner.hasRecordedResult = true
         if (tool.activityPrepared) {
           owner.lastFailureMessageIndex = if (owner.activity.requiresReply) messageIndex else -1
         } else if (!owner.activity.activityPrepared && tool.isError) {
@@ -672,7 +685,7 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
         if (!emptyOrphan) {
           val preparedStatus = tool.activity?.takeIf { it.phase == "end" }?.status
           val settled = result || tool.result != null || preparedStatus in setOf("completed", "failed", "blocked", "skipped")
-          val projection = TranscriptTool(tool, message.runId, !settled, if (tool.requiresReply) messageIndex else -1)
+          val projection = TranscriptTool(tool, message.runId, !settled, if (tool.requiresReply) messageIndex else -1, result || tool.result != null)
           projected[messageIndex].displayedTools.add(projection)
           projected[messageIndex].relatedTools.add(projection)
           if (!result) tool.toolCallId?.let { calls.getOrPut(it) { mutableMapOf() }[message.runId] = projection }
@@ -707,15 +720,20 @@ private fun coalesceToolActivity(
     val previous = merged[key]
     merged[key] =
       if (previous == null) {
-        ChatTimelineTool(part.presentationKey(source, index), part.activity)
+        ChatTimelineTool(part.presentationKey(source, index), part.activity, if (part.hasRecordedResult) part.activity.isError else null)
       } else {
-        previous.copy(activity = mergeToolActivity(previous.activity, part.activity))
+        val activity = mergeToolActivity(previous.activity, part.activity)
+        previous.copy(activity = activity, recordedResultFailed = if (previous.recordedResultFailed != null || part.hasRecordedResult) activity.isError else null)
       }
   }
   return merged.values.toList()
 }
 
-private fun ChatMessage.startsToolScope(): Boolean = role.equals("user", ignoreCase = true) || turnBoundary || isForwardedBoundary() || transcriptMarker != null
+private fun ChatMessage.startsUserTurn(): Boolean =
+  role.equals("user", ignoreCase = true) &&
+    (content.isEmpty() || content.any { it.toolActivity == null || !it.type.equals("toolResult", ignoreCase = true) })
+
+private fun ChatMessage.startsToolScope(): Boolean = startsUserTurn() || turnBoundary || isForwardedBoundary() || transcriptMarker != null
 
 internal fun ChatMessage.toolScopeKey(): String = idempotencyKey ?: entryId ?: id
 

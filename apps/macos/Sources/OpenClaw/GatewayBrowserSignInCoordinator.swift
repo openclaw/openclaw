@@ -92,7 +92,8 @@ final class GatewayBrowserSignInCoordinator {
                 address: profile.profile.url.absoluteString,
                 token: "",
                 password: "",
-                progress: progress)
+                progress: progress,
+                verifyConnection: false)
         } else {
             let binding = try await MacGatewayConnectionFleet.shared.binding(profileID: id)
             try Task.checkCancellation()
@@ -119,12 +120,13 @@ final class GatewayBrowserSignInCoordinator {
         address: String,
         token: String,
         password: String,
-        progress: GatewayBrowserSignInProgress) async throws -> MacGatewayProfile
+        progress: GatewayBrowserSignInProgress,
+        verifyConnection: Bool = true) async throws -> MacGatewayProfile
     {
         let url = try self.gatewayURL(from: address)
         let store = MacGatewayProfileStore.shared
         await self.shared.cancelAutomaticRenewal(profileID: MacGatewayProfileStore.profileID(url: url))
-        let attempt = try await store.beginBrowserSignIn(url: url)
+        let attempt = try await store.beginBrowserSignIn(url: url, verifyConnection: verifyConnection)
         return try await self.finishSignIn(
             name: name, token: token, password: password, attempt: attempt, progress: progress, automatic: false)
     }
@@ -144,7 +146,7 @@ final class GatewayBrowserSignInCoordinator {
             do {
                 try Task.checkCancellation()
                 let hasCredentials = token.nonEmpty != nil || password.nonEmpty != nil
-                if !hasCredentials, url.scheme == "wss" {
+                if !hasCredentials, url.scheme == "wss", !(attempt.verifyConnection && attempt.usesPersonalTailscale) {
                     guard var browserURL = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
                         throw MacGatewayProfileError.invalidURL
                     }

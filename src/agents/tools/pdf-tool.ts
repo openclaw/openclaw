@@ -532,6 +532,11 @@ export function createPdfTool(options?: {
           const message = modelSignal ? await abortable(modelSignal, completion) : await completion;
           assertModelCurrent();
           const text = coercePdfAssistantText({ message, provider, model: modelId });
+          if (message.stopReason === "length") {
+            truncationNotices.push(
+              "[Partial answer: the model reached its output limit. Ask for fewer pages at a time in `pages`.]",
+            );
+          }
           return {
             text,
             provider,

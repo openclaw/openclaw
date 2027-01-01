@@ -7,6 +7,7 @@ import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { clearGitHubCredentialVerificationCache } from "../../agents/github-oauth-client.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { SessionSharingAuthorityUnknownError } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
+import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import * as stateWriter from "../../state/openclaw-state-worker-owner.js";
 import type { UserGitHubConnection } from "../../state/user-github-connections.js";
@@ -252,6 +253,114 @@ it.for(["token", "native"] as const)(
     });
   },
 );
+
+it("lets dispatched discovery settle without retiring the worker at the options deadline", async () => {
+  await withReadFixture(async (fixture) => {
+    const settled = createDeferredCore<boolean>();
+    const pool = sessionStoreLane.pool;
+    const run = pool.run.bind(pool);
+    const worker = vi.spyOn(pool, "run");
+    const load = publicationAvailability.prepareGitHubPublicationSession;
+    vi.spyOn(publicationAvailability, "prepareGitHubPublicationSession").mockImplementationOnce(
+      (...args) => {
+        worker.mockImplementationOnce((input, options) =>
+          run(input, {
+            ...options,
+            transferList: () => {
+              queueMicrotask(() => vi.advanceTimersByTime(5_000));
+              return [];
+            },
+            onExecutionSettled: ({ retired }) => settled.resolve(retired),
+          }),
+        );
+        return load(...args);
+      },
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const response = await fixture.options();
+      expect(await settled.promise).toBe(false);
+      expect(response).toHaveBeenCalledExactlyOnceWith(
+        false,
+        undefined,
+        expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+        expect.objectContaining({ githubOptionsPending: "session" }),
+      );
+      expect(fixture.latestShared).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+it("dispatches only the fresh GitHub options read after all queued callers time out", async () => {
+  await withReadFixture(async (fixture) => {
+    const held = createEnteredGate();
+    const pool = sessionStoreLane.pool;
+    const run = pool.run.bind(pool);
+    const dispatched: number[] = [];
+    const both = createDeferredCore();
+    const fresh = createDeferredCore();
+    const prepare = publicationRead.prepareGitHubPublicationOptionsRead;
+    const readers = vi
+      .spyOn(publicationRead, "prepareGitHubPublicationOptionsRead")
+      .mockImplementation((...args) => {
+        const read = prepare(...args);
+        if (readers.mock.calls.length === 2) {
+          both.resolve();
+        } else if (readers.mock.calls.length === 3) {
+          fresh.resolve();
+        }
+        return read;
+      });
+    let queued = 0;
+    const load = publicationAvailability.prepareGitHubPublicationSession;
+    const worker = vi.spyOn(pool, "run");
+    vi.spyOn(publicationAvailability, "prepareGitHubPublicationSession").mockImplementation(
+      (...args) => {
+        const attempt = ++queued;
+        worker.mockImplementationOnce(async (input, options) => {
+          await held.wait();
+          return run(() => {
+            dispatched.push(attempt);
+            return typeof input === "function" ? input() : input;
+          }, options);
+        });
+        return load(...args);
+      },
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const original = Promise.all([fixture.options(), fixture.options()]);
+    try {
+      await awaitGateBeforeSettlement(
+        Promise.all([held.entered, both.promise]),
+        original,
+        "Expected two queued readers",
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      for (const response of await original) {
+        expect(response).toHaveBeenCalledExactlyOnceWith(
+          false,
+          undefined,
+          expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+          expect.objectContaining({ githubOptionsPending: "session" }),
+        );
+      }
+      expect(queued).toBe(1);
+      const retry = fixture.options();
+      await awaitGateBeforeSettlement(fresh.promise, retry, "Expected fresh request");
+      await vi.advanceTimersByTimeAsync(0);
+      vi.useRealTimers();
+      held.release();
+      expectOptions(await retry);
+      expect(dispatched).toEqual([2]);
+    } finally {
+      held.release();
+      vi.useRealTimers();
+      await original;
+    }
+  });
+});
 
 it.each([
   ["session", "session"],

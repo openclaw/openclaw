@@ -24,6 +24,8 @@ import { deriveGatewaySessionLifecycleProjectionPatch } from "../../gateway/sess
 import { reports, seed, target } from "../../gateway/session-lifecycle-run-failure.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "../../gateway/session-lifecycle-state.js";
 import { readSessionMessagesAsync } from "../../gateway/session-transcript-readers.js";
+import { WorkerRunnerUnavailableError } from "../../gateway/worker-environments/tunnel-contract.js";
+import { onAgentEvent } from "../../infra/agent-events.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import {
   markGatewayRestartDraining,
@@ -243,6 +245,45 @@ it("records a started harness failure's own explanation in chat history", async 
     expect(history.at(-1)).toMatchObject({
       openclawRunError: { runId: result.runId, summary: notice },
     });
+  });
+});
+
+it.each([
+  {
+    name: "a message to an offline device",
+    error: new WorkerRunnerUnavailableError(),
+    saved: true,
+  },
+  {
+    name: "a background event for an offline device",
+    error: new WorkerRunnerUnavailableError(),
+    inputProvenance: { kind: "internal_system" as const },
+    saved: false,
+  },
+  { name: "another failure", error: new Error("provider failed"), saved: false },
+])("saves only a person's device message before its failure ($name)", async (scenario) => {
+  await withOpenClawTestState({ label: "offline-device" }, async ({ workspaceDir }) => {
+    const recorder = createUserTurnTranscriptRecorder({
+      target: createSqliteTranscriptTarget({ dir: workspaceDir }),
+      message: { role: "user", content: "Add a second note", timestamp: 1 },
+    });
+    state.isInternalMessageChannelMock.mockReturnValue(true);
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(scenario.error);
+    const savedAtFailure: boolean[] = [];
+    const stopListening = onAgentEvent((event) => {
+      if (event.stream === "lifecycle" && event.data.phase === "error") {
+        savedAtFailure.push(recorder.hasPersisted());
+      }
+    });
+    try {
+      await runRawTurn({
+        followupRun: createFollowupRun({ inputProvenance: scenario.inputProvenance }),
+        opts: { userTurnTranscriptRecorder: recorder },
+      });
+      expect(savedAtFailure).toEqual([scenario.saved]);
+    } finally {
+      stopListening();
+    }
   });
 });
 

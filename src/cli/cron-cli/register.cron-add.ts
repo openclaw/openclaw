@@ -82,7 +82,8 @@ export function registerCronListCommand(cron: Command) {
             return;
           }
           const deliveryPreviews = coerceCronDeliveryPreviews(res);
-          printCronList(res.jobs, defaultRuntime, { deliveryPreviews });
+          const schedulerDisabled = await warnIfCronSchedulerDisabled(opts);
+          printCronList(res.jobs, defaultRuntime, { deliveryPreviews, schedulerDisabled });
         } catch (err) {
           handleCronCliError(err);
         }
@@ -187,6 +188,25 @@ export function registerCronAddCommand(cron: Command) {
                   "Choose exactly one payload: --system-event, --message, --command, or --script",
                 );
               }
+              if (opts.lightContext && !message) {
+                throw new CronCliError(
+                  "--light-context requires --message or a positional message",
+                );
+              }
+              const noOutputTimeoutSeconds = parseCronNoOutputTimeoutOption(opts);
+              if (!commandShell && !commandArgv) {
+                for (const [flag, value] of [
+                  ["--command-cwd", opts.commandCwd],
+                  ["--command-env", opts.commandEnv],
+                  ["--command-input", opts.commandInput],
+                  ["--no-output-timeout-seconds", noOutputTimeoutSeconds],
+                  ["--output-max-bytes", opts.outputMaxBytes],
+                ] as const) {
+                  if (value !== undefined) {
+                    throw new CronCliError(`${flag} requires --command or --command-argv`);
+                  }
+                }
+              }
               if (typeof opts.skipIfScratchEmpty === "boolean" && !message) {
                 throw new CronCliError(
                   "--skip-if-scratch-empty/--no-skip-if-scratch-empty require --message",
@@ -233,7 +253,6 @@ export function registerCronAddCommand(cron: Command) {
                 "non-negative",
               );
               if (commandShell || commandArgv) {
-                const noOutputTimeoutSeconds = parseCronNoOutputTimeoutOption(opts);
                 const outputMaxBytes = parseCronIntegerOption(
                   opts.outputMaxBytes,
                   "--output-max-bytes",

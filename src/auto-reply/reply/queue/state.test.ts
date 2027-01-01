@@ -538,6 +538,45 @@ describe("refreshQueuedFollowupSession", () => {
     expect(run.thinkingExplicit).toBe(false);
     expect(run.thinkLevel).toBeUndefined();
   });
+
+  it("preserves the original target for a queued per-turn thinking override across model switches", () => {
+    const queue = getFollowupQueue(QUEUE_KEY, { mode: "followup" });
+    const runs = populateRepresentations(queue, {
+      config: thinkingConfig,
+      provider: "openai",
+      model: "gpt-5.6-sol",
+      thinkLevel: "off",
+      thinkingExplicit: true,
+      thinkLevelOverride: "off",
+    });
+
+    refresh(queue, {
+      nextProvider: "acp-antigravity",
+      nextModel: "selected",
+      nextThinking: { level: "high" },
+    });
+    for (const run of runs) {
+      expect(run.provider).toBe("acp-antigravity");
+      expect(run.model).toBe("selected");
+      expect(run.thinkLevelOverride).toBe("off");
+      expect(run.thinkLevelOverrideTarget).toEqual({
+        provider: "openai",
+        model: "gpt-5.6-sol",
+      });
+    }
+
+    refresh(queue, {
+      nextProvider: "anthropic",
+      nextModel: "claude-opus-4-6",
+      nextThinking: { level: "high" },
+    });
+    for (const run of runs) {
+      expect(run.thinkLevelOverrideTarget).toEqual({
+        provider: "openai",
+        model: "gpt-5.6-sol",
+      });
+    }
+  });
 });
 
 describe("getFollowupQueue", () => {

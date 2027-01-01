@@ -18,10 +18,13 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { captureSessionActorStorageOwner } from "../../config/sessions/session-actor-storage-binding.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { visitClaudeCliSessionEntries } from "../../gateway/cli-session-history.claude-snapshot.js";
 import {
   type ClaudeCliFallbackSeed,
   readClaudeCliFallbackSeed,
+  redactClaudeCliHistoryMessage,
   resolveClaudeCliHistoryBinding,
+  resolveClaudeCliSessionFilePathAsync,
   visitClaudeCliProjectEntries,
 } from "../../gateway/cli-session-history.claude.js";
 import { sleep } from "../../utils/sleep.js";
@@ -38,6 +41,7 @@ import {
 } from "../cli-output-records.js";
 import { readCliMcpReplay } from "../cli-runner/completion-mcp-startup.js";
 import { cliBackendLog } from "../cli-runner/log.js";
+import type { ClaudeCliForkHistory } from "../cli-runner/types.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "./claude-cli-project-dir.js";
 import type { AgentCommandOpts } from "./types.js";
 
@@ -140,6 +144,7 @@ function claudeCliSessionTranscriptPath(params: {
   sessionId: string | undefined;
   workspaceDir: string | undefined;
   homeDir?: string;
+  env?: NodeJS.ProcessEnv;
 }): string | null {
   const sessionId = normalizeClaudeCliSessionId(params.sessionId);
   if (!sessionId) {
@@ -153,6 +158,7 @@ function claudeCliSessionTranscriptPath(params: {
     resolveClaudeCliProjectDirForWorkspace({
       workspaceDir,
       homeDir: params.homeDir,
+      env: params.env,
     }),
     `${sessionId}.jsonl`,
   );
@@ -191,6 +197,25 @@ function toToolContentBlocks(content: unknown): ToolContentBlock[] | undefined {
   return content.filter((item): item is ToolContentBlock =>
     Boolean(item && typeof item === "object"),
   );
+}
+
+export async function visitClaudeCliForkMessages(
+  params: ClaudeCliForkHistory,
+  visit: Parameters<typeof visitClaudeCliSessionEntries>[2],
+): Promise<boolean> {
+  const filePath = await resolveClaudeCliSessionFilePathAsync(params);
+  const complete = filePath
+    ? await readCliTranscriptFile(filePath, false, (_, size) =>
+        visitClaudeCliSessionEntries(
+          filePath,
+          params,
+          (message) => visit(redactClaudeCliHistoryMessage(message)),
+          size,
+        ),
+      )
+    : false;
+  params.abortSignal?.throwIfAborted();
+  return complete;
 }
 
 export async function claudeCliSessionTranscriptHasOrphanedToolUse(
@@ -483,10 +508,10 @@ export function resolveCompletionToolPolicy(params: {
     params.trustedSubagentAnnounceHandoff &&
     !params.isRawModelRun &&
     (!params.isCliExecutionProvider ||
-      ((isClaudeCliProvider(params.cliExecutionProvider) || cliMcpReplay !== undefined) &&
+      ((isClaudeCliProvider(params.cliExecutionProvider) ||
+        (cliMcpReplay !== undefined && !messageToolOwnsVisibleReply(run.opts))) &&
         run.sessionEntry?.execHost !== "node" &&
-        !run.opts.trustedInternalHandoff?.settleBatch &&
-        !messageToolOwnsVisibleReply(run.opts))) &&
+        !run.opts.trustedInternalHandoff?.settleBatch)) &&
     (!messageToolOwnsVisibleReply(run.opts) || completionNeedsMessageDelivery);
   const runtimeToolsAllow = isSubagentAnnounceHandoff
     ? completionRetainsRequesterTools

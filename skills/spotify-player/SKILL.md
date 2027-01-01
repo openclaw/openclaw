@@ -13,8 +13,7 @@ metadata:
             {
               "id": "brew",
               "kind": "brew",
-              "formula": "spogo",
-              "tap": "steipete/tap",
+              "formula": "steipete/tap/spogo",
               "bins": ["spogo"],
               "label": "Install spogo (brew)",
             },

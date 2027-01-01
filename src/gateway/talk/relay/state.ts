@@ -4,7 +4,11 @@ import type { PrepareAssistantTranscriptMessage } from "../../../config/sessions
 import type { OpenClawConfig } from "../../../config/types.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
-import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc-sources.js";
+import {
+  getRpcSourceForGateway,
+  isRpcSourceQueued,
+  listRpcSourceEntriesForTarget,
+} from "../../../sessions/session-controller.rpc-sources.js";
 import type { BoundedSerialQueue } from "../../../shared/bounded-serial-queue.js";
 import type { RealtimeVoiceAgentControlResult } from "../../../talk/agent-run-control.js";
 import type {
@@ -107,15 +111,102 @@ export class TalkRealtimeRelayOutputOwnership {
   outputGeneration = 0;
   turnId?: string;
   responseId?: string;
+  heardTurnId?: string;
+  stoppedResponse = false;
+  readonly unplayedMarks = new Set<string>();
   drain?: { promise: Promise<void>; resolve: () => void };
   private cancelledTerminal?: { responseId?: string };
+  onIdle?: () => void;
+  onReady?: () => void;
+  private orderedSpeech = false;
+  private speechPending = false;
+  private outputInterrupted = false;
+  private speechQueue: Array<{ send: () => void; isCurrent: () => boolean; replaceable: boolean }> =
+    [];
 
   constructor(
     private readonly activeTurnId: () => string | undefined,
     private readonly ensureTurn: () => string,
     private readonly fail: (message: string) => void,
     private readonly outputStartsResponse: () => boolean,
+    private readonly isConnected: () => boolean = () => true,
+    private readonly speechFailed: (error: unknown, progress: boolean) => void = () => {},
   ) {}
+
+  orderSpeech(): void {
+    this.orderedSpeech = true;
+  }
+
+  discardQueuedSpeech(): void {
+    this.speechQueue = [];
+  }
+
+  speak(send: () => void, isCurrent: () => boolean = () => true, replaceable = false): void {
+    if (!this.orderedSpeech) {
+      this.speechPending = true;
+      try {
+        send();
+      } catch (error) {
+        this.speechPending = false;
+        throw error;
+      }
+      return;
+    }
+    if (replaceable) {
+      this.speechQueue = this.speechQueue.filter((item) => !item.replaceable);
+    }
+    this.speechQueue.push({ send, isCurrent, replaceable });
+    this.sendNextSpeech();
+  }
+
+  providerReady(): void {
+    this.speechPending = false;
+    if (this.orderedSpeech && this.phase === "owned" && this.mode === "exact-response") {
+      this.finish(this.responseId);
+    }
+    this.outputInterrupted = this.phase === "owned";
+    this.sendNextSpeech();
+    this.onReady?.();
+  }
+
+  private sendNextSpeech(): void {
+    this.speechQueue = this.speechQueue.filter(({ isCurrent }) => isCurrent());
+    if (
+      this.speechPending ||
+      !this.isConnected() ||
+      this.phase === "cancelling" ||
+      (this.phase === "owned" && !this.outputInterrupted)
+    ) {
+      return;
+    }
+    const next = this.speechQueue.shift();
+    if (next) {
+      this.speechPending = true;
+      try {
+        next.send();
+      } catch (error) {
+        this.speechFailed(error, next.replaceable);
+        this.releaseSpeech();
+      }
+    }
+  }
+
+  private releaseSpeech(): void {
+    this.speechPending = false;
+    this.outputInterrupted = false;
+    queueMicrotask(() => {
+      this.sendNextSpeech();
+      this.onIdle?.();
+    });
+  }
+
+  get connected(): boolean {
+    return this.isConnected();
+  }
+
+  get idle(): boolean {
+    return this.phase === "unowned" && !this.speechPending;
+  }
 
   get discarding(): boolean {
     return this.phase === "discarding";
@@ -187,10 +278,19 @@ export class TalkRealtimeRelayOutputOwnership {
       (this.mode === "exact-response" &&
         (this.phase === "unowned" || this.responseId !== responseId))
     ) {
+      if (this.phase === "unowned") {
+        this.releaseSpeech();
+      }
       return "ignore";
     }
     this.drain?.resolve();
-    Object.assign(this, { phase: "unowned" as const, turnId: undefined, responseId: undefined });
+    Object.assign(this, {
+      phase: "unowned" as const,
+      turnId: undefined,
+      responseId: undefined,
+      stoppedResponse: false,
+    });
+    this.releaseSpeech();
     return cancelled ? "cancelled" : "completed";
   }
 
@@ -200,14 +300,21 @@ export class TalkRealtimeRelayOutputOwnership {
     }
     this.phase = "discarding";
     this.drain?.resolve();
+    this.releaseSpeech();
     return ++this.outputGeneration;
   }
 
   resetContinuity(): void {
     this.outputGeneration += 1;
+    this.unplayedMarks.clear();
     this.cancelledTerminal = undefined;
     this.drain?.resolve();
-    Object.assign(this, { phase: "unowned" as const, turnId: undefined, responseId: undefined });
+    Object.assign(this, {
+      phase: "unowned" as const,
+      turnId: undefined,
+      responseId: undefined,
+      stoppedResponse: false,
+    });
   }
 
   bind(
@@ -267,9 +374,15 @@ export type RelayAgentRunRegistration = {
   run: RelayAgentRun;
   onSessionIdChanged?: (sessionId: string) => void;
   isCurrent: (phase?: "active" | "completion") => boolean;
+  isRunning: () => boolean;
+  onEnded: (report: () => void) => void;
   release: () => void;
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
+  speakSteeredResult?: (text: string, progress: boolean, sentReply: boolean) => void;
+  onSteeredLineSent?: () => void;
+  steering?: Set<string>;
+  awaitingSteeredAnswer?: true;
 };
 
 export type RelaySession = {
@@ -301,6 +414,17 @@ export type RelaySession = {
   pendingWorkingToolResults: Map<string, Promise<void>>;
   forcedTerminalProviderResults: Map<string, ForcedTerminalProviderResult>;
   toolResultEpoch: number;
+  keptQueuedRunIds?: ReadonlySet<string>;
+  lateResults: {
+    follow: (runId: string) => void;
+    settle: (
+      registration: RelayAgentRunRegistration | undefined,
+      result: unknown,
+    ) => { result: unknown; onAccepted?: () => void };
+    discard: () => void;
+    resume: () => void;
+    close: () => void;
+  };
   voiceConfig?: OpenClawConfig;
   voiceSessionSource?: ClientVoiceSessionSource;
   voiceSessionCreated: boolean;
@@ -432,6 +556,53 @@ export function ensureRelayTurn(session: RelaySession): string {
   return turn.turnId;
 }
 
+export function openRelayToolCallIds(session: RelaySession): Set<string> {
+  const { forcedConsults } = session.harness;
+  const forcedNativeCallIds = new Set(
+    forcedConsults.handles().flatMap((handle) => forcedConsults.nativeCallIds(handle)),
+  );
+  const callIds = new Set([
+    ...session.activeAgentToolCalls.keys(),
+    ...forcedConsults.handles().map((handle) => handle.id),
+  ]);
+  for (const [callId, providerCallId] of session.providerToolCallIds) {
+    if (
+      !forcedNativeCallIds.has(providerCallId) &&
+      !session.toolCalls.isAgentCompleted(callId) &&
+      !session.toolCalls.isProviderCompleted(providerCallId)
+    ) {
+      callIds.add(callId);
+    }
+  }
+  return callIds;
+}
+
+export function stopRelayToolCalls(session: RelaySession, keptQueued = false): void {
+  session.keptQueuedRunIds = keptQueued
+    ? new Set(
+        listRpcSourceEntriesForTarget(
+          captureSessionTarget({
+            storeScope: session.sessionTarget.storePath,
+            sessionKey: session.sessionTarget.canonicalKey,
+            agentId: session.sessionTarget.agentId,
+          }),
+        )
+          .filter(([, entry]) => isRpcSourceQueued(entry))
+          .map(([runId]) => runId),
+      )
+    : undefined;
+  session.harness.forcedConsults.clearPending();
+  session.outputOwnership.discardQueuedSpeech();
+  session.outputOwnership.stoppedResponse = session.outputOwnership.phase === "owned";
+  session.toolCalls.markStopped(openRelayToolCallIds(session));
+  if (session.outputOwnership.stoppedResponse || session.outputOwnership.unplayedMarks.size > 0) {
+    session.harness.handleBargeIn(
+      { audioPlaybackActive: true, force: true },
+      noFallbackRelayOutputFlush,
+    );
+  }
+}
+
 export function hasRelayAgentRunRegistrations(
   session: RelaySession,
   run: RelayAgentRun,
@@ -514,6 +685,7 @@ export function resetTalkRealtimeRelayContinuity(
   reason = "session.continuity.reset",
 ): TalkEvent | undefined {
   session.toolResultEpoch += 1;
+  session.lateResults.discard();
   const retiredCallIds = new Set<string>([
     ...session.activeAgentToolCalls.keys(),
     ...session.toolCalls.cancelledCallIds(),
