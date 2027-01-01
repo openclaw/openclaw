@@ -168,7 +168,6 @@ export const AgentDefaultsBaseSchema = z.strictObject({
   authInheritance: AgentOwnerTargetSchema,
   sessionStore: AgentOwnerTargetSchema,
   cliLiveSessionMax: z.number().int().positive().optional(),
-  cliLiveSessionFailFast: z.boolean().optional(),
   cliLiveSessionMinFreeMiB: z.number().int().nonnegative().optional(),
   maxConcurrent: z.number().int().positive().optional(),
   subagents: z

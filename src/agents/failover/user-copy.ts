@@ -20,7 +20,6 @@ import {
 } from "../../shared/assistant-error-format.js";
 import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-limit.js";
 import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "../../shared/provider-run-failure-shape.js";
-import { CLI_LIVE_SESSION_BUSY_TEXT } from "../../shared/run-failure-notice.js";
 import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
 import { resolveProviderDisplayName } from "../provider-display-name.js";
 import {
@@ -34,11 +33,7 @@ import { formatBillingErrorMessage, renderBillingErrorDetail } from "./billing-e
 import { classifyFailoverReasonCore } from "./classify-core.js";
 import {
   AUTH_PROFILE_COOLDOWN_ERROR_CODE,
-  CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
   CLI_LIVE_SESSION_REFUSAL_TEXT,
-  getFailoverErrorCode,
-  getRequestedFailoverAttempt,
-  isFailoverError,
   MODEL_CHAT_REJECTED_CODE,
   MODEL_CHAT_REJECTED_TEXT,
   MODEL_CHAT_UNSUPPORTED_TEXT,
@@ -68,40 +63,8 @@ export const TLS_CERTIFICATE_ERROR_USER_TEXT =
   "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
 export const ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT =
   "This model can't use this chat's Daybreak setting. Turn Daybreak off for this chat, or choose another model.";
-export function isCliSessionBusy(error: unknown): boolean {
-  if (!isFailoverError(error) || error.code !== CLI_LIVE_SESSION_LIMIT_ERROR_CODE) {
-    return false;
-  }
-  const last = error.attempts?.at(-1);
-  return last ? last.cliSessionBusy === true : error.userMessage === CLI_LIVE_SESSION_BUSY_TEXT;
-}
-
-export function renderFailoverErrorUserCopy(
-  error: unknown,
-  described?: { code?: string; reason?: FailoverReason; cliSessionBusy?: true },
-) {
-  const failover = isFailoverError(error) ? error : undefined;
-  const requested = getRequestedFailoverAttempt(failover);
-  if (requested?.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE) {
-    return renderFailoverCodeUserCopy(requested.code, requested.reason, requested.cliSessionBusy);
-  }
-  const code = described ? described.code : getFailoverErrorCode(error);
-  const busy = described ? described.cliSessionBusy : isCliSessionBusy(error);
-  if (requested && code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE && busy) {
-    return "⚠️ The CLI fallback was busy and refused this attempt immediately. Check for earlier results before trying again.";
-  }
-  return renderFailoverCodeUserCopy(code, described ? described.reason : failover?.reason, busy);
-}
-
-export function renderFailoverCodeUserCopy(
-  code: unknown,
-  reason?: FailoverReason,
-  cliSessionBusy = false,
-) {
-  if (code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE && cliSessionBusy) {
-    return CLI_LIVE_SESSION_BUSY_TEXT;
-  }
-  return code === "model_chat_unsupported"
+export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReason) =>
+  code === "model_chat_unsupported"
     ? MODEL_CHAT_UNSUPPORTED_TEXT
     : code === MODEL_CHAT_REJECTED_CODE
       ? MODEL_CHAT_REJECTED_TEXT
@@ -115,7 +78,6 @@ export function renderFailoverCodeUserCopy(
             : code === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE"
               ? ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT
               : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
-}
 const MODEL_CAPACITY_ERROR_USER_MESSAGE =
   "⚠️ Selected model is at capacity. Try a different model, or wait and retry.";
 export function renderOverloadCause(modelRef?: string): string {
@@ -578,13 +540,7 @@ export function renderRateLimitReplyCopy(
   }
   const code = requested ? requested.code : (params.code ?? attempts.at(-1)?.code);
   const codeCopy =
-    code === AUTH_PROFILE_COOLDOWN_ERROR_CODE
-      ? undefined
-      : renderFailoverCodeUserCopy(
-          code,
-          params.reason,
-          (requested ?? attempts.at(-1))?.cliSessionBusy,
-        );
+    code === AUTH_PROFILE_COOLDOWN_ERROR_CODE ? undefined : renderFailoverCodeUserCopy(code);
   if (codeCopy) {
     return codeCopy;
   }

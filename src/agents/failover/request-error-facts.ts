@@ -19,7 +19,6 @@ import {
   renderAssistantFormatFailureCopy,
 } from "./assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "./classify.js";
-import { getRequestedFailoverAttempt } from "./error.js";
 import { isPlainRequestAbort } from "./message-patterns.js";
 import { classifySpecificProviderAccessFailure } from "./provider-access-failure.js";
 import { classifyProviderRequestFacets } from "./request-error-facets.js";
@@ -32,7 +31,12 @@ export function resolveReplyFailoverFacts(
   config?: OpenClawConfig,
 ) {
   const failover = isFailoverError(error) ? error : undefined;
-  const route = getRequestedFailoverAttempt(failover);
+  const requested = failover?.requested;
+  const route = requested
+    ? failover?.attempts?.findLast(
+        (attempt) => attempt.provider === requested.provider && attempt.model === requested.model,
+      )
+    : undefined;
   const summary = describeFailoverError(error);
   const described = route ?? summary;
   const provider = route?.rateLimitProvider ?? described.provider;
@@ -102,7 +106,6 @@ export function resolveReplyFailoverFacts(
     rateLimitResetAt,
     specificProviderAccessFailure,
     requestedAttempt: route,
-    cliSessionBusy: described.cliSessionBusy,
     requestedAttemptObservation: route && {
       provider,
       model: route.model,

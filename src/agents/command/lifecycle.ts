@@ -13,8 +13,9 @@ import type { EmbeddedAgentRunEntryTerminal } from "../embedded-agent-runner/run
 import { isFailoverError } from "../failover-error.js";
 import { appendFailoverErrorDetail } from "../failover/assistant-request-failure-copy.js";
 import { isContextOverflowErrorFromTables } from "../failover/context-overflow-tables.js";
+import { getFailoverErrorCode } from "../failover/error.js";
 import { resolveReplyFailoverFacts } from "../failover/request-error-facts.js";
-import { renderFailoverErrorUserCopy } from "../failover/user-copy.js";
+import { renderFailoverCodeUserCopy } from "../failover/user-copy.js";
 import {
   AGENT_RUN_SUPERSEDED_STOP_REASON,
   resolveAgentRunAbortLifecycleFields,
@@ -29,7 +30,13 @@ const formatLifecycleError = (error: unknown): string => {
   const staleInstall = classifyGatewayStaleInstall(error);
   return staleInstall
     ? staleInstall.error.message
-    : formatErrorMessageForDisplay(error, renderFailoverErrorUserCopy(error));
+    : formatErrorMessageForDisplay(
+        error,
+        renderFailoverCodeUserCopy(
+          getFailoverErrorCode(error),
+          isFailoverError(error) ? error.reason : undefined,
+        ),
+      );
 };
 
 export function resolveAgentRunFailureNotice(error: unknown, config?: OpenClawConfig) {

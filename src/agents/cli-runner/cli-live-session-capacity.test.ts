@@ -244,109 +244,48 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
     }
   });
 
-  function lifecycleError(error: unknown) {
-    using emit = vi.spyOn(agentEvents, "emitAgentEvent").mockImplementation(() => {});
+  it("limits a final CLI slot refusal to that attempt after an earlier provider failure", ({
+    onTestFinished,
+  }) => {
+    const primary = { provider: "primary", model: "first" };
+    const fallback = { provider: "claude-cli", model: "second" };
+    const code = "cli_live_session_limit";
+    const emit = vi.spyOn(agentEvents, "emitAgentEvent").mockImplementation(() => {});
+    onTestFinished(() => {
+      emit.mockRestore();
+    });
     const lifecycle = createAgentCommandLifecycle({
       runId: "cli-fallback",
       lifecycleGeneration: () => "test-generation",
       startedAt: 100,
       state: { lifecycleFinishing: false, lifecycleEnded: false },
     });
-    lifecycle.emitBasicError(error);
-    return String(emit.mock.calls[0]?.[0].data.error);
-  }
-
-  it.each([
-    { primaryBusy: true, fallbackBusy: true },
-    { primaryBusy: true, fallbackBusy: false },
-    { primaryBusy: false, fallbackBusy: true },
-  ])(
-    "keeps the requested CLI outcome after fallback (busy: $primaryBusy then $fallbackBusy)",
-    async ({ primaryBusy, fallbackBusy }) => {
-      const busyText =
-        "⚠️ All CLI sessions are busy. Try again after another conversation finishes.";
-      const tried: string[] = [];
-      const failure = await runWithModelFallback({
-        cfg: {},
-        provider: "claude-cli",
-        model: "claude-sonnet-4-6",
-        fallbacksOverride: ["claude-cli/claude-opus-4-6"],
-        manifestPlugins: [],
-        skipAuthProfileRuntime: true,
-        run: async (provider, model) => {
-          tried.push(model);
-          const busy = tried.length === 1 ? primaryBusy : fallbackBusy;
-          throw new FailoverError("Too many CLI live sessions are active.", {
-            provider,
-            model,
-            reason: "overloaded",
-            code: "cli_live_session_limit",
-            ...(busy && { userMessage: busyText }),
-          });
-        },
-      }).catch((error: unknown) => error);
-      expect(tried).toEqual(["claude-sonnet-4-6", "claude-opus-4-6"]);
-      const expected = primaryBusy ? busyText : LIVE_SESSION_LIMIT_COPY;
-      expect.soft(lifecycleError(failure)).toBe(expected);
-      using emit = vi.spyOn(agentEvents, "emitAgentEvent").mockImplementation(() => {});
-      for (const controlUi of [true, false]) {
-        expect(await presentFailure(failure, controlUi)).toEqual({
-          message: expected,
-          notice: expected,
-        });
-        expect.soft(emit.mock.calls.at(-1)?.[0].data.error).toBe(expected);
-      }
-    },
-  );
-
-  it.each([false, true])(
-    "limits a final CLI slot refusal to that attempt after an earlier provider failure (busy: %s)",
-    (busy) => {
-      const primary = { provider: "primary", model: "first" };
-      const fallback = { provider: "claude-cli", model: "second" };
-      const code = "cli_live_session_limit";
-      let failure: unknown;
-      try {
-        throwFallbackFailureSummary({
-          label: "models",
-          candidates: [
-            { ...primary, routeOrigin: "requested", routeResolution: "raw" },
-            { ...fallback, routeOrigin: "configured-fallback", routeResolution: "raw" },
-          ],
-          attempts: [
-            { ...primary, status: 503, error: "Server failed after accepting the prompt" },
-            {
-              ...fallback,
-              reason: "overloaded",
-              code,
-              error: "No available slot",
-              ...(busy && { cliSessionBusy: true }),
-            },
-          ],
-          lastError: new FailoverError("No available slot", {
-            ...fallback,
-            reason: "overloaded",
-            code,
-          }),
-          formatAttempt: (attempt) => attempt.error,
-        });
-      } catch (error) {
-        failure = error;
-      }
-      const message = lifecycleError(failure);
-      expect(message).not.toContain("All CLI sessions are busy.");
-      if (busy) {
-        expect(message).toContain(
-          "The CLI fallback was busy and refused this attempt immediately.",
-        );
-        expect(message).not.toContain("No session slot opened in time");
-      } else {
-        expect(message).toContain("No session slot opened in time for this CLI attempt");
-      }
-      expect(message).toContain("Check for earlier results");
-      expect(message).not.toContain("did not receive your message");
-    },
-  );
+    try {
+      throwFallbackFailureSummary({
+        label: "models",
+        candidates: [
+          { ...primary, routeOrigin: "requested", routeResolution: "raw" },
+          { ...fallback, routeOrigin: "configured-fallback", routeResolution: "raw" },
+        ],
+        attempts: [
+          { ...primary, status: 503, error: "Server failed after accepting the prompt" },
+          { ...fallback, reason: "overloaded", code, error: "No available slot" },
+        ],
+        lastError: new FailoverError("No available slot", {
+          ...fallback,
+          reason: "overloaded",
+          code,
+        }),
+        formatAttempt: (attempt) => attempt.error,
+      });
+    } catch (error) {
+      lifecycle.emitBasicError(error);
+    }
+    const message = String(emit.mock.calls[0]?.[0].data.error);
+    expect(message).toContain("No session slot opened in time for this CLI attempt");
+    expect(message).toContain("Check for earlier results");
+    expect(message).not.toContain("did not receive your message");
+  });
 
   it("explains a previous process cleanup timeout without blaming another chat or the saved login", async () => {
     const failure = new FailoverError("Previous process cleanup timed out", {

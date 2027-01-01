@@ -37,7 +37,7 @@ import {
 } from "./failover/message-patterns.js";
 import { resolveRetryAfterMs } from "./failover/retry-evidence.js";
 import type { FailoverClassification, FailoverReason, FailoverSignal } from "./failover/signal.js";
-import { isCliSessionBusy, renderRateLimitRetryExhaustion } from "./failover/user-copy.js";
+import { renderRateLimitRetryExhaustion } from "./failover/user-copy.js";
 import {
   AgentHarnessModelRequestPolicyError,
   AgentHarnessSessionSupersededError,
@@ -586,7 +586,6 @@ export function buildFailoverRemediationHint(err: unknown): string | undefined {
 
 export function describeFailoverError(err: unknown): {
   message: string;
-  cliSessionBusy?: true;
   rawError?: string;
   timeout?: FailoverError["timeout"];
   cliTimeout?: CliTimeoutContext;
@@ -614,7 +613,6 @@ export function describeFailoverError(err: unknown): {
     return {
       message: err.message,
       rawError: err.rawError,
-      ...(isCliSessionBusy(err) && { cliSessionBusy: true }),
       timeout: err.timeout,
       cliTimeout: err.cliTimeout,
       rateLimitRetriesExhausted: err.rateLimitRetriesExhausted,

@@ -543,7 +543,6 @@ function buildFailedCandidateAttempt(
     reason: described.reason ?? "unknown",
     timeout: described.timeout,
     cliTimeout: described.cliTimeout,
-    ...(described.cliSessionBusy && { cliSessionBusy: true }),
     ...(described.reason === "rate_limit" &&
       described.provider &&
       described.provider !== candidate.provider && {

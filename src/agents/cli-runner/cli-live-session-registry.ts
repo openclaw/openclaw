@@ -12,7 +12,6 @@ import type {
 import { getOwnedStdioStartupCleanup, OwnedStdioCleanupError } from "../../process/owned-stdio.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../../process/supervisor/cancellation-policy.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
-import { CLI_LIVE_SESSION_BUSY_TEXT } from "../../shared/run-failure-notice.js";
 import {
   CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE,
   CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
@@ -127,26 +126,6 @@ function slotLimit(context: PreparedCliRunContext, foreground: boolean): number 
   const config = getRuntimeConfigSnapshot() ?? context.params.config;
   const total = config?.agents?.defaults?.cliLiveSessionMax ?? automaticSlotLimit();
   return !foreground && total > BASE_LIVE_SESSIONS ? total - 1 : total;
-}
-
-function refuseBusyStartIfConfigured(context: PreparedCliRunContext, foreground: boolean): void {
-  if (!context.params.config?.agents?.defaults?.cliLiveSessionFailFast) {
-    return;
-  }
-  const limit = slotLimit(context, foreground);
-  let occupied = occupiedSlots() - exitingProcesses.size;
-  if (occupied < limit) {
-    return;
-  }
-  for (const record of liveSessions.values()) {
-    if (isIdleCandidate(record) && --occupied < limit) {
-      return;
-    }
-  }
-  if (unconfirmedExits.size && !recheckTimer) {
-    void recheckUnconfirmedExits().catch(logCleanupFailure);
-  }
-  throw createSlotRefusal(context, "busy");
 }
 
 function tryReserveSlot(
@@ -306,7 +285,6 @@ function admitWaitingStarts(): void {
       const result = tryReserveSlot(next.context, next.signal, next.foreground);
       if (result !== "reserved") {
         if (result === "capacity") {
-          refuseBusyStartIfConfigured(next.context, next.foreground);
           makeRoomForWaiters(eligible);
         }
         scheduleRecheck();
@@ -415,7 +393,6 @@ export async function prepareCliLiveSessionStart(
       }
       return;
     }
-    refuseBusyStartIfConfigured(context, foreground);
   }
   const entry: Waiter = {
     key,
@@ -668,16 +645,10 @@ function retainCleanup(context: PreparedCliRunContext, record: CliLiveSessionRec
   };
 }
 
-function createCapacityError(
-  context: PreparedCliRunContext,
-  message: string,
-  code: string,
-  userMessage?: string,
-) {
+function createCapacityError(context: PreparedCliRunContext, message: string, code: string) {
   return new FailoverError(message, {
     reason: "overloaded",
     code,
-    userMessage,
     provider: context.params.provider,
     model: context.modelId,
     sessionId: context.params.sessionId,
@@ -702,17 +673,10 @@ export function createSessionLimitError(
     preserveCliRequiredCleanupStop(failure);
     return failure;
   }
-  return createSlotRefusal(context, "expired");
-}
-
-function createSlotRefusal(context: PreparedCliRunContext, mode: "busy" | "expired") {
   return createCapacityError(
     context,
     "Too many CLI live sessions are active.",
     CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
-    mode === "busy" && context.params.config?.agents?.defaults?.cliLiveSessionFailFast
-      ? CLI_LIVE_SESSION_BUSY_TEXT
-      : undefined,
   );
 }
 
@@ -724,7 +688,7 @@ export function assertCliLiveSessionCapacity(context: PreparedCliRunContext): vo
     occupiedSlots() >= slotLimit(context, false) &&
     !Array.from(liveSessions.values()).some(isIdleCandidate)
   ) {
-    throw createSlotRefusal(context, "busy");
+    throw createSessionLimitError(context);
   }
 }
 
@@ -970,7 +934,7 @@ export function createCliLiveSessionCapability(params: {
           false,
         );
         if (reservation !== "reserved") {
-          throw createSlotRefusal(context, "busy");
+          throw createSessionLimitError(context);
         }
       }
       if (!starting.delete(params.abortSignal)) {

@@ -1,10 +1,7 @@
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import {
-  buildExternalRunFailureReply,
-  resolveReplyFailureSummary,
-} from "../../auto-reply/reply/agent-runner-failure-reply.js";
+import { resolveReplyFailureSummary } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import * as resourceProfile from "../../infra/gateway-resource-profile.js";
 import { withScheduledNoticePrompt } from "../../infra/scheduled-notice.js";
@@ -16,7 +13,6 @@ import type {
   CliBackendToolPermissionResult,
 } from "../../plugins/cli-backend.types.js";
 import { createSessionControllerWatchdog } from "../../sessions/session-controller.watchdog.js";
-import { projectSessionRunFailurePresentation } from "../../sessions/session-run-error-presentation.js";
 import { hasModelFallbackStop } from "../failover-error.js";
 import {
   CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE,
@@ -25,7 +21,6 @@ import {
 import { resolveReplyFailoverFacts } from "../failover/request-error-facts.js";
 import { callGatewayTool } from "../tools/gateway.js";
 import {
-  assertCliLiveSessionCapacity,
   closeCliLiveSession,
   createCliLiveSessionCapability,
   disposeAllCliLiveSessions,
@@ -342,18 +337,21 @@ describe("plugin-owned CLI execution host boundary", () => {
   it.each([
     { gib: 8, cpus: 4, total: 16 },
     { gib: 64, cpus: 16, total: 32 },
-    { gib: 512, cpus: 32, total: 64 },
+    { gib: 512, cpus: 64, total: 64 },
+    { gib: 8, cpus: 4, total: 17, max: 17 },
   ])(
     "sizes capacity to $total sessions ($gib GiB, $cpus CPUs) and reserves extra capacity for addressed user turns",
-    async ({ gib, cpus, total }) => {
+    async ({ gib, cpus, total, max }) => {
       vi.useFakeTimers();
       setCapacity(gib, cpus);
-      const { context: owner } = await createExecution();
+      const config =
+        max === undefined ? undefined : { agents: { defaults: { cliLiveSessionMax: max } } };
+      const { context: owner } = await createExecution({ config });
       const [first] = await fillLiveSessions(owner, total > 16 ? total - 1 : total);
       assert(first);
       const starts: string[] = [];
       const queue = async (name: string, overrides: Partial<PreparedCliRunContext["params"]>) => {
-        const { context } = await createExecution({ runId: name });
+        const { context } = await createExecution({ runId: name, config });
         context.params.sessionId = name;
         Object.assign(context.params, overrides);
         return runTurn(context, () => starts.push(name), { liveSession: true });
@@ -376,79 +374,37 @@ describe("plugin-owned CLI execution host boundary", () => {
         currentInboundEventKind: "user_request",
       });
       await vi.advanceTimersByTimeAsync(1);
-      expect(starts).toEqual(total > 16 ? ["user"] : []);
-      first.handle.close("abort");
-      await Promise.all([user, passive, internal]);
+      try {
+        expect(starts).toEqual(total > 16 ? ["user"] : []);
+      } finally {
+        first.handle.close("abort");
+        await Promise.all([user, passive, internal]);
+      }
       expect(starts).toEqual(["user", "room", "internal"]);
     },
   );
 
-  it.each([
-    { limit: 2, failFast: undefined, occupied: 2 },
-    { limit: undefined, failFast: true, occupied: 16 },
-    { limit: 2, failFast: true, occupied: 2 },
-  ])(
-    "honors CLI capacity overrides: limit=$limit failFast=$failFast",
-    async ({ limit, failFast, occupied }) => {
-      vi.useFakeTimers();
-      setCapacity(8, 4);
-      const { context: owner } = await createExecution();
-      const [first] = await fillLiveSessions(owner, occupied);
-      assert(first);
-      const { context } = await createExecution({
-        config: {
-          agents: {
-            defaults: {
-              ...(limit !== undefined && { cliLiveSessionMax: limit }),
-              ...(failFast !== undefined && { cliLiveSessionFailFast: failFast }),
-            },
-          },
-        },
-      });
-      context.params.trigger = "user";
-      const launched = vi.fn(() => "answer");
-      const refused = vi.fn();
-      const pending = runTurn(context, launched, { liveSession: true }).catch(refused);
-      await vi.advanceTimersByTimeAsync(1);
-      try {
-        expect(launched).not.toHaveBeenCalled();
-        if (failFast) {
-          expect(refused).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE }),
-          );
-          const error: unknown = refused.mock.calls[0]?.[0];
-          const message = String(error);
-          const facts = resolveReplyFailoverFacts(error, message);
-          const failureSummary = resolveReplyFailureSummary({ error, message, facts });
-          const text =
-            "⚠️ All CLI sessions are busy. Try again after another conversation finishes.";
-          expect(failureSummary?.text).toBe(text);
-          const reply = buildExternalRunFailureReply(
-            { error, message },
-            { failoverFacts: facts, failureSummary, shouldSurfaceToControlUi: true },
-          );
-          expect(reply).toMatchObject({ text, summaryAsTitle: true });
-          expect(
-            projectSessionRunFailurePresentation({
-              summary: reply.text,
-              summaryAsTitle: reply.summaryAsTitle,
-            }),
-          ).toEqual({
-            title: "All CLI sessions are busy.",
-            description: "Try again after another conversation finishes.",
-            recoveries: ["retry"],
-          });
-        } else {
-          expect(refused).not.toHaveBeenCalled();
-        }
-      } finally {
-        first.handle.close("abort");
-        await vi.advanceTimersByTimeAsync(1);
-        await pending;
-      }
-      expect(launched).toHaveBeenCalledTimes(failFast ? 0 : 1);
-    },
-  );
+  it("waits at a fixed cap of two and launches the third user turn once after release", async () => {
+    vi.useFakeTimers();
+    const config = { agents: { defaults: { cliLiveSessionMax: 2 } } };
+    const { context: owner } = await createExecution({ config });
+    const [first, second] = await fillLiveSessions(owner, 2);
+    assert(first && second);
+    const { context } = await createExecution({ config });
+    context.params.trigger = "user";
+    const launch = vi.fn(() => "answer");
+    const pending = runTurn(context, launch, { liveSession: true });
+    await vi.advanceTimersByTimeAsync(1);
+    try {
+      expect(launch).not.toHaveBeenCalled();
+      expect(second.close).not.toHaveBeenCalled();
+    } finally {
+      first.handle.close("abort");
+      await pending;
+    }
+    await expect(pending).resolves.toBe("answer");
+    expect(launch).toHaveBeenCalledOnce();
+  });
 
   it.each([
     { before: 2, after: 1 },
@@ -482,231 +438,6 @@ describe("plugin-owned CLI execution host boundary", () => {
       await pending;
     }
     await expect(pending).resolves.toBe("answer");
-  });
-
-  it("reuses the current session and evicts idle sessions with fail-fast enabled", async () => {
-    vi.useFakeTimers();
-    const config = { agents: { defaults: { cliLiveSessionMax: 1, cliLiveSessionFailFast: true } } };
-    const { context } = await createExecution({ config });
-    const owner = await registerOwnerSession(context, "warm");
-    await runTurn(
-      context,
-      (execution) => expect(execution.liveSession?.current()).toBe(owner.handle),
-      { liveSession: true, useResume: true },
-    );
-    expect(owner.close).not.toHaveBeenCalled();
-    context.params.sessionId = "another";
-    const exit = createDeferred();
-    vi.spyOn(owner.handle, "waitForExit").mockReturnValue(exit.promise);
-    const launched = vi.fn(() => "answer");
-    const pending = runTurn(context, launched, { liveSession: true }).catch(
-      (error: unknown) => error,
-    );
-    try {
-      await vi.advanceTimersByTimeAsync(1_250);
-      expect(owner.close).toHaveBeenCalledWith("idle");
-      expect(launched).not.toHaveBeenCalled();
-    } finally {
-      exit.resolve();
-    }
-    await expect(pending).resolves.toBe("answer");
-  });
-
-  it("uses the busy notice for a precheck and a warm slot lost before registration", async () => {
-    const config = { agents: { defaults: { cliLiveSessionMax: 1, cliLiveSessionFailFast: true } } };
-    const { context } = await createExecution({ config });
-    context.preparedBackend.backend.liveSession = "claude-stdio";
-    context.executionTarget = { kind: "plugin", execute: vi.fn<CliBackendExecuteV2>() };
-    const warm = await registerOwnerSession(context, "warm");
-    const next = createCliLiveSessionCapability({
-      context,
-      argv: [],
-      env: {},
-      beginCapture: () => {},
-      abortSignal: new AbortController().signal,
-    });
-    await closeCliLiveSession(context, "restart");
-    const { context: other } = await createExecution({ config });
-    await fillLiveSessions(other, 1);
-    const busy = expect.objectContaining({
-      code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
-      userMessage: expect.stringContaining("CLI sessions are busy"),
-    });
-    expect.soft(() => assertCliLiveSessionCapacity(context)).toThrow(busy);
-    expect
-      .soft(() => next.register({ ...warm.handle, fingerprint: next.fingerprint }))
-      .toThrow(busy);
-  });
-
-  it("fails fast without evicting an idle session when busy work fills a lowered cap", async () => {
-    vi.useFakeTimers();
-    const { context: owner } = await createExecution();
-    const [first, second] = await fillLiveSessions(owner, 2);
-    assert(first && second);
-    vi.spyOn(second.handle, "isIdle").mockReturnValue(true);
-    const { context } = await createExecution({
-      config: { agents: { defaults: { cliLiveSessionMax: 1, cliLiveSessionFailFast: true } } },
-    });
-    context.params.trigger = "user";
-    const refused = vi.fn();
-    const pending = runTurn(context, () => "started", { liveSession: true }).catch(refused);
-    await vi.advanceTimersByTimeAsync(1);
-    try {
-      expect(refused).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE }),
-      );
-      expect(second.close).not.toHaveBeenCalled();
-    } finally {
-      first.handle.close("abort");
-      await vi.advanceTimersByTimeAsync(1);
-      await pending;
-    }
-  });
-
-  it("fails fast after replacement cleanup when another session fills the cap", async () => {
-    vi.useFakeTimers();
-    const { context: owner } = await createExecution();
-    const [other] = await fillLiveSessions(owner, 1);
-    assert(other);
-    const { context } = await createExecution();
-    const old = await registerOwnerSession(context, "replacement");
-    context.params.config = {
-      agents: { defaults: { cliLiveSessionMax: 1, cliLiveSessionFailFast: true } },
-    };
-    const refused = vi.fn();
-    const started = vi.fn();
-    setRuntimeConfigSnapshot(context.params.config);
-    const pending = runTurn(context, started, { liveSession: true, forceNewSession: true }).catch(
-      refused,
-    );
-    try {
-      await vi.advanceTimersByTimeAsync(1);
-      expect(old.close).toHaveBeenCalledWith("restart");
-      expect(refused).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE }),
-      );
-    } finally {
-      other.handle.close("abort");
-      await vi.advanceTimersByTimeAsync(1);
-      await pending;
-    }
-    expect(started).not.toHaveBeenCalled();
-  });
-
-  it("rechecks a late exit after a fail-fast refusal so the next turn can start", async () => {
-    vi.useFakeTimers();
-    const { context: owner } = await createExecution();
-    const [first] = await fillLiveSessions(owner, 1);
-    assert(first);
-    const exit = vi
-      .spyOn(first.handle, "waitForExit")
-      .mockRejectedValue(new Error("exit unconfirmed"));
-    first.handle.close("abort");
-    await vi.advanceTimersByTimeAsync(6000);
-    const { context } = await createExecution({
-      config: { agents: { defaults: { cliLiveSessionMax: 1, cliLiveSessionFailFast: true } } },
-    });
-    try {
-      expect(vi.getTimerCount()).toBe(0);
-      exit.mockResolvedValue(undefined);
-      await expect(runTurn(context, () => "early", { liveSession: true })).rejects.toMatchObject({
-        code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
-      });
-      await vi.advanceTimersByTimeAsync(1);
-      await expect(runTurn(context, () => "answer", { liveSession: true })).resolves.toBe("answer");
-    } finally {
-      exit.mockResolvedValue(undefined);
-      await disposeAllCliLiveSessions();
-    }
-  });
-
-  it.each([1, 17])(
-    "gives the reclaimed slot to a foreground turn before internal work at cap %i",
-    async (limit) => {
-      vi.useFakeTimers();
-      setCapacity(64, 16);
-      const { context: owner } = await createExecution();
-      const sessions = await fillLiveSessions(owner, limit);
-      const idle = sessions.slice(0, limit === 1 ? 1 : 2);
-      const exits = idle.map(({ handle }) => {
-        const exit = createDeferred();
-        vi.spyOn(handle, "isIdle").mockReturnValue(true);
-        vi.spyOn(handle, "waitForExit").mockReturnValueOnce(exit.promise);
-        return exit;
-      });
-      const config = {
-        agents: { defaults: { cliLiveSessionMax: limit, cliLiveSessionFailFast: true } },
-      };
-      const { context: internal } = await createExecution({ config });
-      internal.params.trigger = "event";
-      const refused = vi.fn();
-      const pending = runTurn(internal, () => "internal", { liveSession: true }).catch(refused);
-      await vi.advanceTimersByTimeAsync(1);
-      const { context: user } = await createExecution({ config });
-      user.params.sessionId = "foreground";
-      user.params.trigger = "user";
-      const release = createDeferred();
-      const send = vi.fn(async () => {
-        await release.promise;
-        return "answer";
-      });
-      const userRefused = vi.fn();
-      const chat = runTurn(user, send, { liveSession: true }).catch(userRefused);
-      try {
-        await vi.advanceTimersByTimeAsync(1);
-        expect(idle[0]!.close).toHaveBeenCalledWith("idle");
-        expect(userRefused).not.toHaveBeenCalled();
-        expect(refused).not.toHaveBeenCalled();
-        expect(send).not.toHaveBeenCalled();
-        exits[0]!.resolve();
-        await vi.advanceTimersByTimeAsync(1);
-        expect(send).toHaveBeenCalledOnce();
-        exits[1]?.resolve();
-        await vi.advanceTimersByTimeAsync(1);
-        expect(refused).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE }),
-        );
-      } finally {
-        for (const exit of exits) {
-          exit.resolve();
-        }
-        release.resolve();
-        await vi.advanceTimersByTimeAsync(1);
-        await Promise.all([pending, chat]);
-      }
-      await expect(chat).resolves.toBe("answer");
-    },
-  );
-
-  it("keeps a user slot above 16 when a fixed cap exceeds the host size", async () => {
-    vi.useFakeTimers();
-    setCapacity(8, 4);
-    const config = {
-      agents: { defaults: { cliLiveSessionMax: 17, cliLiveSessionFailFast: true } },
-    };
-    const { context: owner } = await createExecution({ config });
-    const [first] = await fillLiveSessions(owner);
-    assert(first);
-    const { context } = await createExecution({ config });
-    context.params.trigger = "event";
-    const refused = vi.fn();
-    const internal = runTurn(context, () => "started", { liveSession: true }).catch(refused);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(refused).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE }),
-    );
-    await internal;
-    context.params.trigger = "user";
-    const started = vi.fn();
-    const pending = runTurn(context, started, { liveSession: true });
-    await vi.advanceTimersByTimeAsync(1);
-    try {
-      expect(started).toHaveBeenCalledOnce();
-    } finally {
-      first.handle.close("abort");
-      await vi.advanceTimersByTimeAsync(1);
-      await pending;
-    }
   });
 
   it("admits uncancelled user turns in FIFO order ahead of internal turns without tripping silence watchdog", async () => {
@@ -765,15 +496,7 @@ describe("plugin-owned CLI execution host boundary", () => {
     await vi.advanceTimersByTimeAsync(waitMs - 1);
     expect(settled).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    const expired = await result;
-    expect(expired).toMatchObject({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE });
-    expect(
-      resolveReplyFailureSummary({
-        error: expired,
-        message: String(expired),
-        facts: resolveReplyFailoverFacts(expired, String(expired)),
-      })?.text,
-    ).toContain("No session slot opened in time");
+    expect(await result).toMatchObject({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE });
     hostMemory.availableBytes.mockReturnValue(3 * 1024 ** 3);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(launched).not.toHaveBeenCalled();
