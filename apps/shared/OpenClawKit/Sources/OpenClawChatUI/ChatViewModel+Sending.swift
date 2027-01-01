@@ -430,7 +430,7 @@ extension OpenClawChatViewModel {
         var outgoingMessageText: String {
             guard let replyTarget, self.replyToID == nil else { return self.trimmed }
             if let question = ChatReplyQuote.sideQuestion(in: self.trimmed) {
-                return ChatReplyQuote.sideQuestion(question, replyTarget: replyTarget)
+                return "/btw\n" + ChatReplyQuote.prepend(message: question, replyTarget: replyTarget)
             }
             return ChatReplyQuote.prepend(message: self.trimmed, replyTarget: replyTarget)
         }

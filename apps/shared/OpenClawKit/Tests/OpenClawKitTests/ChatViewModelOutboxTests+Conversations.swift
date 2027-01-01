@@ -117,8 +117,9 @@ extension ChatViewModelOutboxTests {
     }
 
     @Test(arguments: [
-        ("/btw What does this mean?", "/btw\n> **Molty:** Set \\$home to $5.\n\nWhat does this mean?"),
-        ("/side: Why?", "/btw\n> **Molty:** Set \\$home to $5.\n\nWhy?"),
+        ("/btw What does this mean?", "/btw\n> **Molty:** Set $home to $5.\n\nWhat does this mean?"),
+        ("/side : Why?", "/btw\n> **Molty:** Set $home to $5.\n\nWhy?"),
+        ("/btw :", "/btw :"),
         ("/btw /status", "/btw /status"),
         ("/status", "/status"),
     ]) @MainActor
