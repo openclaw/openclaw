@@ -652,7 +652,7 @@ it.each([true, false])(
       expect(output).toHaveBeenCalledWith(
         expect.objectContaining({ status: "running", phase: "activating", finishedAtMs: null }),
       );
-      expect(log).not.toHaveBeenCalled();
+      expect(log.mock.calls).toEqual([["activating"]]);
     } else {
       expect(log.mock.calls.map(([message]) => message)).toContain(
         "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result.",
