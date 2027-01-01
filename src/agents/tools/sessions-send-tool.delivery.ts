@@ -786,6 +786,7 @@ export async function startSessionsSendAgentRun(
 ): Promise<SessionsSendStart> {
   const { fallbackSessionKey } = params;
   const caller = getGatewayToolCallerIdentity();
+  let unchecked = false;
   let fallback:
     | Awaited<ReturnType<NonNullable<SessionsSendDeliveryParams["prepareFallback"]>>>
     | undefined;
@@ -857,7 +858,11 @@ export async function startSessionsSendAgentRun(
       try {
         return await (accepted ? Promise.race([accepted.promise, pending]) : pending);
       } catch (error) {
-        if (await hasReceivedMessage(params, fallbackSessionKey)) {
+        const received = await hasReceivedMessage(params, fallbackSessionKey).catch(
+          () => undefined,
+        );
+        unchecked = received === undefined;
+        if (received) {
           return { runId: params.runId, admissionPending: false };
         }
         throw error;
@@ -887,7 +892,7 @@ export async function startSessionsSendAgentRun(
     const failure = deliveryFailure(
       params,
       err,
-      !fallbackSessionKey && !isGatewayTransportError(err),
+      !fallbackSessionKey && !unchecked && !isGatewayTransportError(err),
     );
     return fallbackSessionKey ? { ok: false, result: failure.result } : failure;
   } finally {

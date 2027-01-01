@@ -9,7 +9,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildAgentMainSessionKey } from "../routing/session-key.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.js";
-import { readSessionMessagesAsync } from "./session-transcript-readers.js";
+import {
+  readRecentSessionMessagesWithStatsAsync,
+  readSessionMessagesAsync,
+} from "./session-transcript-readers.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 
 const NOT_SENT =
@@ -82,12 +85,14 @@ export async function settleInterruptedSends(params: {
         { includeSource: true },
       );
       if (!received) {
-        const recent = await readSessionMessagesAsync(receiver, {
-          mode: "recent",
-          maxMessages: 50,
-        });
+        const { messages: recent, totalMessages } = await readRecentSessionMessagesWithStatsAsync(
+          receiver,
+          { maxMessages: 50 },
+        );
         const knownSince =
-          recent.length < 50 ? entry?.sessionStartedAt : asOptionalRecord(recent[0])?.timestamp;
+          recent.length >= totalMessages
+            ? entry?.sessionStartedAt
+            : asOptionalRecord(recent[0])?.timestamp;
         const stored = JSON.stringify([recent, (await listSessionPendingInputs(receiver)).items]);
         if (
           !(Number(knownSince) <= Number(message.timestamp)) ||
