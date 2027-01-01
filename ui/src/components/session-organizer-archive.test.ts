@@ -719,7 +719,11 @@ describe("confirmed automation outcomes", () => {
     );
     const silent = new Set<string>();
     const edited = new Set<string>();
+    const unreadable = new Set<string>();
     request.mockImplementation(async (method, params) => {
+      if (unreadable.has(method)) {
+        throw new Error("connection closed");
+      }
       if (method === "sessions.describe") {
         assert(params && typeof params === "object" && "key" in params);
         const row = [sessionRow(0), sessionRow(1)].find(({ key }) => key === params.key);
@@ -759,11 +763,12 @@ describe("confirmed automation outcomes", () => {
       });
     };
     vi.mocked(showToast).mockClear();
-    return { archive, silent, edited, jobs };
+    return { archive, silent, edited, unreadable, jobs };
   }
 
   it("doesn't claim an automation is on when nobody answered, and pauses it on Try again", async () => {
-    const { archive, silent, edited, jobs } = failedPause("lost", "changed");
+    const { archive, silent, edited, unreadable, jobs } = failedPause("lost", "changed");
+    Object.assign(jobs[1]!, { name: "Weekly report" });
     await archive(0);
     expect(lastToast()).toMatchObject({ actionLabel: "Pause" });
     silent.add("lost");
@@ -772,15 +777,26 @@ describe("confirmed automation outcomes", () => {
     await waitForFast(() => expect(showToast).toHaveBeenCalledTimes(3));
     const [, unknown, on] = vi.mocked(showToast).mock.calls.map(([toast]) => toast);
     expect(unknown).toMatchObject({
-      message: "Couldn’t load this chat’s automations.",
+      message: "Couldn’t confirm whether these automations are paused: “Nightly check”.",
       actionLabel: "Try again",
+      actionTargets: ["“Nightly check”", "Chat 0"],
     });
     expect(on).toMatchObject({
-      message: "Still on: “Nightly check”. Scheduled runs continue.",
+      message: "Still on: “Weekly report”. Scheduled runs continue.",
       actionLabel: "Pause",
+      actionTargets: ["“Weekly report”", "Chat 0"],
     });
     silent.clear();
+    unreadable.add("cron.list");
     unknown?.onAction?.();
+    await waitForFast(() => expect(showToast).toHaveBeenCalledTimes(4));
+    expect(lastToast()).toMatchObject({
+      message: "Couldn’t load this chat’s automations.",
+      actionLabel: "Try again",
+      actionTargets: ["“Nightly check”", "Chat 0"],
+    });
+    unreadable.clear();
+    lastToast().onAction?.();
     await waitForFast(() => expect(lastToast()).toMatchObject({ severity: "success" }));
     expect(jobs.map(({ enabled }) => enabled)).toEqual([false, true]);
   });
@@ -794,6 +810,10 @@ describe("confirmed automation outcomes", () => {
     const [first, second, repeated] = vi.mocked(showToast).mock.calls.map(([toast]) => toast);
     expect(second?.message).toBe(first?.message);
     expect([first?.description, second?.description]).toEqual(["Chat 0", "Chat 1"]);
+    expect([first?.actionTargets, second?.actionTargets]).toEqual([
+      ["“Nightly check”", "Chat 0"],
+      ["“Nightly check”", "Chat 1"],
+    ]);
     expect(second?.dedupeKey).not.toBe(first?.dedupeKey);
     expect(repeated?.dedupeKey).toBe(second?.dedupeKey);
     second?.onAction?.();
