@@ -15,6 +15,7 @@ import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { createAgentReplyDeliveryId } from "../../infra/outbound/agent-reply-delivery.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import type { RuntimeEnv } from "../../runtime.js";
@@ -280,9 +281,20 @@ export async function finalizeEmbeddedAgentCommand(params: {
 
     const payloads = result.payloads ?? [];
     let deliverySource = compactionFact?.target ?? params.admittedDeliverySource;
+    const deliverable = selectSourceDeliverablePayloads(payloads, params.opts);
     const pendingFinalDeliveryMarker = await persistPendingFinalDeliveryMarker({
       admittedSource: deliverySource,
       sourceRunId: runId,
+      deliveryId:
+        sessionKey &&
+        (params.opts.runContext?.currentInboundEventKind === "user_request" ||
+          params.opts.inputProvenance?.sourceTool === "restart")
+          ? createAgentReplyDeliveryId(
+              { agentId: sessionAgentId, sessionId: runOwnedSessionId, sessionKey, runId },
+              deliverable,
+              result,
+            )
+          : undefined,
       assertCurrent: () => {
         assertSourceCurrent?.();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
@@ -296,7 +308,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
       storePath,
       suppressVisibleSessionEffects: params.suppressVisibleSessionEffects,
       sessionReboundDuringRun,
-      payloads: selectSourceDeliverablePayloads(payloads, params.opts),
+      payloads: deliverable,
       deliveryContext: params.currentRunDeliveryContext,
       runOwnedSessionId,
     });
