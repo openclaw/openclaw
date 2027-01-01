@@ -110,11 +110,12 @@ export function normalizeAgentRunTerminalReplySnapshot(
   if (disposition === "silent") {
     return { disposition };
   }
+  const modelFallback = value.modelFallback === true ? { modelFallback: true as const } : {};
   if (disposition === "empty") {
     if (value.code === "message-tool-not-called") {
-      return { disposition, code: "message-tool-not-called" };
+      return { disposition, code: "message-tool-not-called", ...modelFallback };
     }
-    return { disposition };
+    return { disposition, ...modelFallback };
   }
   if (disposition !== "visible") {
     return undefined;
@@ -123,7 +124,7 @@ export function normalizeAgentRunTerminalReplySnapshot(
   if (typeof rawText !== "string") {
     return undefined;
   }
-  const snapshot = sanitizeAgentRunTerminalReply(rawText);
+  const snapshot = { ...sanitizeAgentRunTerminalReply(rawText), ...modelFallback };
   if (snapshot.disposition === "visible") {
     const modelRouteChange = normalizeAgentRunRouteChange(value.modelRouteChange);
     if (modelRouteChange) {

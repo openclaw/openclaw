@@ -30,7 +30,7 @@ import {
 } from "../shared/transcript-only-openclaw-assistant.js";
 import { sleep } from "../utils/sleep.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "./agent-run-terminal-outcome.js";
-import { normalizeAgentRunTerminalReceipt, readRunModel } from "./agent-run-terminal-receipt.js";
+import { normalizeAgentRunTerminalReceipt } from "./agent-run-terminal-receipt.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "./agent-run-terminal-reply.js";
 import type { AgentWaitResult } from "./run-wait.types.js";
 import { extractStoredAssistantText, stripToolMessages } from "./tools/chat-history-text.js";
@@ -203,7 +203,6 @@ export async function waitForAgentRun(params: {
       timeoutPhase: normalizeAgentRunTimeoutPhase(wait?.timeoutPhase),
       providerStarted: normalizeProviderStarted(wait?.providerStarted),
       terminalReply: normalizeAgentRunTerminalReplySnapshot(wait?.terminalReply),
-      executedModel: readRunModel(receipt, runId),
       sourceReplyDelivered:
         receipt?.runId === runId && receipt.sourceReplyDelivered === true ? true : undefined,
     };

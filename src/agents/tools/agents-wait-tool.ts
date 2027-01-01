@@ -20,7 +20,6 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { retireAcceptedSessionSpawnCollectionForRun } from "../accepted-session-spawn.js";
-import { formatExecutedModel } from "../agent-run-terminal-receipt.js";
 import { bindAgentToolExecutionLocation } from "../agent-tool-metadata.js";
 import { resolveSubagentCompletionResultText } from "../subagents/completion/subagent-completion-result.js";
 import { capFrozenResultText } from "../subagents/registry/subagent-registry-helpers.js";
@@ -71,6 +70,7 @@ const CollectorCompletionSchema = Type.Object(
     ]),
     result: Type.String(),
     resultTruncated: Type.Optional(Type.Literal(true)),
+    modelFallback: Type.Optional(Type.Literal(true)),
     structured: Type.Optional(Type.Unknown()),
     error: Type.Optional(Type.String()),
     schemaError: Type.Optional(Type.String()),
@@ -79,12 +79,6 @@ const CollectorCompletionSchema = Type.Object(
     label: Type.Optional(Type.String()),
     groupId: Type.Optional(Type.String()),
     runtimeMs: Type.Optional(Type.Number({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
-    executedModel: Type.Optional(
-      Type.Object(
-        { provider: Type.String(), model: Type.String() },
-        { additionalProperties: false },
-      ),
-    ),
     usage: Type.Optional(
       Type.Object(
         { inputTokens: Type.Number(), outputTokens: Type.Number() },
@@ -202,7 +196,6 @@ function completionResult(
   if (!completion) {
     return undefined;
   }
-  const executedModel = completion.executedModel && formatExecutedModel(completion.executedModel);
   const elapsed =
     (entry.execution.endedAt ?? Number.NaN) - (entry.execution.startedAt ?? Number.NaN);
   const runtimeMs =
@@ -214,6 +207,11 @@ function completionResult(
     status: completion.status,
     result: resolveSubagentCompletionResultText(entry) ?? "",
     ...(completion.structured !== undefined ? { structured: completion.structured } : {}),
+    ...(entry.completion?.terminalReply?.disposition !== "silent" &&
+    entry.completion?.terminalReply?.modelFallback &&
+    (resolveSubagentCompletionResultText(entry)?.trim() || completion.structured !== undefined)
+      ? { modelFallback: true as const }
+      : {}),
     ...(entry.execution.outcome?.status === "error"
       ? { error: entry.execution.outcome.error }
       : {}),
@@ -223,7 +221,6 @@ function completionResult(
     ...(entry.label ? { label: entry.label } : {}),
     ...(entry.groupId ? { groupId: entry.groupId } : {}),
     ...(runtimeMs !== undefined ? { runtimeMs } : {}),
-    ...(executedModel ? { executedModel } : {}),
     ...(completion.usage ? { usage: completion.usage } : {}),
   };
 }

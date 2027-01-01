@@ -234,7 +234,6 @@ export abstract class SubagentWaitManager {
           sendFarewell: true,
           accountId: entry.requesterOrigin?.accountId,
           triggerCleanup: true,
-          executedModel: wait.executedModel,
           ...completion,
         });
       };

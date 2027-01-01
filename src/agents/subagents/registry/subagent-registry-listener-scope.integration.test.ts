@@ -24,6 +24,9 @@ import {
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS as graceMs } from "../../agent-run-terminal-outcome.js";
+import { sanitizeAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
+import * as runTerminal from "../../embedded-agent-runner/run-entry-terminal.js";
 import { createAgentsWaitTool } from "../../tools/agents-wait-tool.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
@@ -50,11 +53,7 @@ async function useRealListener() {
   await fixture.activateGatewayRuntime();
 }
 
-async function registerChild(
-  runId: string,
-  requesterSessionKey: string,
-  collector?: { cleanup: "keep" | "delete"; outputSchema?: Record<string, unknown> },
-) {
+async function registerChild(runId: string, requesterSessionKey: string, mode?: string) {
   const childSessionKey = `agent:main:subagent:${runId}`;
   const sessionId = `${runId}-session`;
   await upsertSessionEntryCore(
@@ -76,114 +75,86 @@ async function registerChild(
     requesterAgentId: "main",
     requesterDisplayKey: "requester",
     task: "scope-close probe",
-    cleanup: collector?.cleanup ?? "keep",
-    ...(collector && {
-      collect: true,
-      swarmRequesterSessionKey: requesterSessionKey,
-      model: "first/requested",
-      outputSchema: collector.outputSchema,
-    }),
+    cleanup: mode === "delete" ? "delete" : "keep",
+    ...(mode && { collect: true, swarmRequesterSessionKey: requesterSessionKey }),
     expectsCompletionMessage: false,
   });
   await fixture.settle();
   return { childSessionKey, sessionId };
 }
 
-const ordinaryModel = "vendor/chat.v2:free-2026-12-25";
-it.each([
-  ["keep"],
-  ["delete"],
-  ["structured"],
-  ["unknown"],
-  ["gateway"],
-  ["secret", "sk-fake-test-only-1234567890", "sk-fak…7890"],
-  ["long", "m".repeat(200), "m".repeat(128 - "second/".length)],
-  ["split", "ONLY123456789", undefined, "Bearer FAKE12345"],
-  ["split with later slash", "ONLY123456789:vendor/chat", undefined, "Bearer FAKE12345"],
-])(
-  "reports the answering model to agents_wait: %s",
-  async (
-    scenario,
-    responseModel = ordinaryModel,
-    expectedModel = ordinaryModel,
-    provider = "second",
-  ) => {
-    const runId = "collector-model";
-    const agentSessionKey = "agent:main:main";
-    const structured = scenario === "structured";
-    const terminalReceipt = {
-      runId,
-      sessionId: `${runId}-session`,
-      turnId: runId,
-      requested: { provider: "first", model: "requested" },
-      effective: { provider, model: "configured", responseModel },
-      successfulToolNames: structured ? ["structured_output"] : [],
-      rerouted: true,
-      terminalDisposition: structured ? "not-visible" : "visible",
-    };
-    const terminal = {
-      terminalReply: structured
-        ? { disposition: "empty" }
-        : { disposition: "visible", text: "checked" },
-      terminalReceipt: scenario === "unknown" ? undefined : terminalReceipt,
-    };
-    if (scenario === "gateway") {
-      vi.mocked(fixture.gatewayRuntime.waitForAgent).mockResolvedValueOnce({
-        status: "ok",
-        ...terminal,
-      });
-    } else {
-      await useRealListener();
-    }
-    const { childSessionKey } = await registerChild(runId, agentSessionKey, {
-      cleanup: scenario === "delete" ? "delete" : "keep",
-      outputSchema: structured ? { type: "object" } : undefined,
+it.each(["delete", "structured", "default", "requested-again", "upstream", "timeout"])(
+  "reports only actual model fallback to agents_wait: %s",
+  async (scenario) => {
+    await useRealListener();
+    const runId = "collector-run",
+      agentSessionKey = "agent:main:main";
+    const { childSessionKey, sessionId } = await registerChild(runId, agentSessionKey, scenario);
+    const identity = { runId, sessionId, turnId: runId };
+    const requested = { provider: "openrouter", model: "model-a" };
+    const changed = ["delete", "structured", "timeout"].includes(scenario);
+    const model = changed ? "model-b" : "model-a";
+    const responseModel = scenario === "default" ? model : "wire";
+    const effective = { ...requested, model, responseModel };
+    const status = scenario === "timeout" ? "timeout" : "ok";
+    const text = scenario === "structured" || status === "timeout" ? "" : "checked";
+    const route = { requested, effective, successfulToolNames: [], rerouted: false };
+    const terminalDisposition = text ? ("visible" as const) : ("not-visible" as const);
+    const terminalReceipt = { ...identity, ...route, terminalDisposition };
+    const agentMeta = { sessionId, ...effective, terminalReceipt };
+    const terminalReply = sanitizeAgentRunTerminalReply(text);
+    const terminal = runTerminal.buildRunEntryTerminal({
+      ...terminalReceipt,
+      result: runTerminal.mergeRunEntryExecutionTrace({
+        result: { meta: { durationMs: 1, agentMeta, terminalReply } },
+        config: {},
+        terminalStatus: status,
+        ...effective,
+        requestedProvider: requested.provider,
+        requestedModel: requested.model,
+        fallbackAttempts:
+          changed || scenario === "requested-again" ? [{ ...requested, error: "unavailable" }] : [],
+      }),
+      outcome: { status, reason: status === "ok" ? "completed" : "timed_out" },
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
     });
-    if (structured) {
-      await recordSwarmStructuredOutput(
-        { runId, childSessionKey },
-        { invalidAttempts: 0, structured: { ok: true } },
-      );
+    expect(terminal.metadata.terminalReceipt?.rerouted).toBe(scenario !== "default");
+    if (scenario === "structured") {
+      const output = { invalidAttempts: 0, structured: { ok: true } };
+      await recordSwarmStructuredOutput({ runId, childSessionKey }, output);
     }
     if (scenario === "delete") {
       getGatewayContextResolver(fixture.gatewayRuntime)!()!.localEmbedded = true;
-      vi.mocked(fixture.gatewayRuntime.dispatchSessionMethod).mockImplementationOnce(
-        async (method, params, options) => {
-          expect(method).toBe("sessions.delete");
-          expect(params).toMatchObject({ key: childSessionKey });
-          options?.onDispatch?.();
-          await applySessionEntryLifecycleMutation({
-            agentId: "main",
-            storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
-            removals: [{ sessionKey: childSessionKey }],
-            skipMaintenance: true,
-          });
-        },
-      );
+      vi.mocked(fixture.gatewayRuntime.dispatchSessionMethod).mockImplementationOnce(async () => {
+        await applySessionEntryLifecycleMutation({
+          storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+          removals: [{ sessionKey: childSessionKey }],
+        });
+      });
     }
-    if (scenario !== "gateway") {
-      emitEnd(runId, childSessionKey, terminal);
-      await fixture.settle();
-    }
+    const schedule = setTimeout;
+    using timer = status === "timeout" ? vi.spyOn(globalThis, "setTimeout") : undefined;
+    timer?.mockImplementation((fn, ms, ...args) => schedule(fn, ms === graceMs ? 0 : ms, ...args));
+    emitEnd(runId, childSessionKey, { status, ...terminal.metadata });
+    await fixture.settle();
     if (scenario === "delete") {
       expect(loadSessionEntry({ agentId: "main", sessionKey: childSessionKey })).toBeUndefined();
-      await resetSubagentRegistryForTests({ persist: false });
-      await fixture.activateGatewayRuntime();
+      await useRealListener();
     }
-    const wait = createAgentsWaitTool({ agentSessionKey, agentId: "main" });
-    const { details } = await wait.execute("wait", { ids: [runId] });
-    expect(details).toMatchObject({
-      completed: [
-        { status: "done", ...(structured ? { structured: { ok: true } } : { result: "checked" }) },
-      ],
-    });
-    if (scenario === "unknown" || scenario.startsWith("split")) {
-      expect(details).not.toHaveProperty("completed.0.executedModel");
+    const tool = createAgentsWaitTool({ agentSessionKey, agentId: "main" });
+    const reply = await tool.execute("wait", { ids: [runId] });
+    const item = { result: text, status: status === "ok" ? "done" : "timeout" };
+    expect(reply.details).toMatchObject({ completed: [item] });
+    if (scenario === "structured") {
+      expect(reply.details).toHaveProperty("completed.0.structured", { ok: true });
+    }
+    if (scenario === "delete" || scenario === "structured") {
+      expect(reply.details).toHaveProperty("completed.0.modelFallback", true);
+      for (const name of Object.values(effective).concat(requested.model)) {
+        expect(JSON.stringify(reply)).not.toContain(name);
+      }
     } else {
-      expect(details).toHaveProperty("completed.0.executedModel", {
-        provider: "second",
-        model: expectedModel,
-      });
+      expect(reply.details).not.toHaveProperty("completed.0.modelFallback");
     }
   },
 );

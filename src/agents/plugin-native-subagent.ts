@@ -511,7 +511,7 @@ export function createRequestNativeSubagentRuntime(
       const records = await readSelectionRecords(collection.completed.map((item) => item.runId));
       const completed = await Promise.all(
         collection.completed.map(async (completion) => ({
-          ...omitUndefinedFields({ ...completion, executedModel: undefined }),
+          ...omitUndefinedFields({ ...completion, modelFallback: undefined }),
           selection: await readSelection(completion.runId, completion.sessionKey, {}, records),
         })),
       );

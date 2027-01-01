@@ -1,4 +1,3 @@
-import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { withSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -60,7 +59,7 @@ export function prepareTerminatedCollectorLaunch(
 export function updateSwarmCollectorCompletion(
   entry: SubagentRunRecord,
   cfg: OpenClawConfig,
-  prepared: { entry: SessionEntry | undefined; executedModel?: ProviderModelRef },
+  prepared: { entry: SessionEntry | undefined },
   reason?: NonNullable<SubagentRunRecord["collectorCompletion"]>["reason"],
 ): boolean {
   if (!entry.collect) {
@@ -94,7 +93,6 @@ export function updateSwarmCollectorCompletion(
     status: schemaError && resolvedStatus === "done" ? ("failed" as const) : resolvedStatus,
     ...(captured?.structured !== undefined ? { structured: captured.structured } : {}),
     ...(schemaError ? { schemaError } : {}),
-    ...(prepared.executedModel ? { executedModel: prepared.executedModel } : {}),
     ...(usage ? { usage } : {}),
     ...(reason ? { reason } : {}),
   };

@@ -402,13 +402,13 @@ type AgentsWaitResult = {
     status: "done" | "failed" | "killed" | "timeout";
     result: string;
     resultTruncated?: true;
+    modelFallback?: true;
     structured?: unknown;
     error?: string;
     schemaError?: string;
     reason?: "yielded_without_result";
     sessionKey: string;
     label?: string;
-    executedModel?: { provider: string; model: string };
     usage?: { inputTokens: number; outputTokens: number };
   }>;
   pending: string[];
@@ -419,11 +419,11 @@ type AgentsWaitResult = {
 };
 ```
 
-- `executedModel` names the model that answered after any fallback, or the one in a failed or timed-out run's final report. The route is redacted and shortened as needed, and omitted if either part is missing.
 - `not_found`: no collector run with that ID is visible to the caller. Children started without `collect: true` cannot be waited on; their result arrives as a message.
 - A completed item can carry partial `structured` data and still have `status: "failed"`. Prefer a nonblank `error`, then `schemaError`, then a nonblank `result`.
 - `reason: "yielded_without_result"`: the collector ended without a result.
 - `resultTruncated: true`: do not parse the result as complete structured data.
+- `modelFallback: true` means OpenClaw fell back and another configured model, or the same model through another provider, answered.
 
 Collector mode supports native OpenClaw sub-agents only, not ACP runtime, thread binding, visible sessions,
 or persistent session mode.

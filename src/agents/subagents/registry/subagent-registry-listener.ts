@@ -19,7 +19,6 @@ import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-e
 import { sessionChanges } from "../../../sessions/session-row-changes.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-terminal-outcome.js";
-import { readRunModel } from "../../agent-run-terminal-receipt.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.js";
 import { classifySubagentTerminalOutcome } from "../subagent-terminal-outcome.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
@@ -336,9 +335,7 @@ export function createSubagentRegistryListener(config: {
           return;
         }
         assertCurrent();
-        completion.executedModel = readRunModel(evt.data?.terminalReceipt, runId);
         const pendingTerminal = {
-          executedModel: completion.executedModel,
           runId,
           expectedEntry: completion.expectedEntry,
           recoveredAfterReadback: completion.recoveredAfterReadback,

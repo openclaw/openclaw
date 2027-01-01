@@ -441,6 +441,7 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
               ids: [acceptedRunId],
               awaitResults: true,
             });
+            expect(result.completed[0]).not.toHaveProperty("modelFallback");
             expect(result.completed[0]?.selection).toEqual({
               requested: {},
               resolved: { model: "custom/test-model", fastMode: false },
