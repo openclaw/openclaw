@@ -149,7 +149,6 @@ export async function prepareWorkerDarwinNativeAssets(rootDir: string, manifestP
           try {
             const response = await fetch(`${registryUrl}${name}/-/${slug}-${version}.tgz`, {
               redirect: "error",
-              signal: AbortSignal.timeout(300_000),
             });
             if (!response.ok || !response.body) {
               await response.body?.cancel();
