@@ -82,7 +82,13 @@ export async function qualifyCodexProjectionBackgroundWork(
   const resumeParams = await context.buildResumeParams(
     binding,
     authProfileId,
-    buildCodexThreadRequestConfig(params, context, pluginConfig, finalConfig.configPatch),
+    buildCodexThreadRequestConfig(
+      params,
+      context,
+      pluginConfig,
+      finalConfig.configPatch,
+      binding.threadId,
+    ),
   );
   if (!isCodexAppServerLiveThreadBackgroundOnly(params.client, binding.threadId)) {
     return "not-background-only";
