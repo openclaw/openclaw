@@ -66,6 +66,8 @@ function symlinkDirectory(target: string, linkPath: string): void {
   fs.symlinkSync(target, linkPath, process.platform === "win32" ? "junction" : "dir");
 }
 
+const caseInsensitiveTemp = fs.existsSync(os.tmpdir().toUpperCase());
+
 const canCreateDirectorySymlinks = (() => {
   const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-symlink-probe-"));
   const targetDir = path.join(probeDir, "target");
@@ -967,6 +969,52 @@ describe("discoverOpenClawPlugins", () => {
         expect(result.candidates).toHaveLength(extraPaths.length);
         expect(result.candidates.every((candidate) => candidate.origin === "config")).toBe(true);
         expect(result.diagnostics).toContainEqual(matchDiagnostic("escapes bundled root"));
+      }
+    },
+  );
+
+  it
+    .runIf(caseInsensitiveTemp && process.platform !== "win32")
+    .each(["bundled", "configured", "installed"] as const)(
+    "discovers %s plugins through a differently cased path",
+    (selection) => {
+      const root = path.join(testRoot, selection);
+      const pluginDir = path.join(root, "cased");
+      createPlugin(pluginDir, "@openclaw/cased", "cased", "index.js");
+      const aliasRoot = path.join(testRoot, selection.toUpperCase());
+      const alias = path.join(aliasRoot, "CASED");
+      const result = discoverOpenClawPlugins({
+        env: discoveryEnv(
+          testRoot,
+          selection === "bundled" ? { OPENCLAW_BUNDLED_PLUGINS_DIR: aliasRoot } : {},
+        ),
+        extraPaths: selection === "configured" ? [alias] : [],
+        installRecords:
+          selection === "installed" ? { cased: { source: "npm", installPath: alias } } : {},
+      });
+      expect(result.diagnostics).toEqual([]);
+      expect(result.candidates.map(({ rootDir, source }) => ({ rootDir, source }))).toEqual([
+        {
+          rootDir: fs.realpathSync.native(pluginDir),
+          source: fs.realpathSync.native(path.join(pluginDir, "index.js")),
+        },
+      ]);
+    },
+  );
+
+  it.runIf(canCreateDirectorySymlinks && process.platform !== "win32")(
+    "blocks an index entry symlinked outside its root in any path casing",
+    () => {
+      const pluginDir = path.join(testRoot, "configured", "linked");
+      const outsideEntry = path.join(testRoot, "outside", "index.js");
+      writeManifest(pluginDir, "linked");
+      writeEntry(outsideEntry);
+      fs.symlinkSync(outsideEntry, path.join(pluginDir, "index.js"));
+      const aliases = caseInsensitiveTemp ? [path.join(testRoot, "CONFIGURED", "linked")] : [];
+      for (const extraPath of [pluginDir, ...aliases]) {
+        const result = discover({ extraPaths: [extraPath] });
+        expect(result.candidates).toEqual([]);
+        expect(result.diagnostics).toContainEqual(matchDiagnostic("source escapes plugin root"));
       }
     },
   );

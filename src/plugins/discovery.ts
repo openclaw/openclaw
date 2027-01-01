@@ -68,6 +68,7 @@ import {
   readPluginCacheDirectory,
   refreshPluginCacheStat,
   readPluginCacheFile,
+  resolveOnDiskSpelling,
 } from "./plugin-cache-files.js";
 import type { PluginDirectoryEntry } from "./plugin-cache-files.types.js";
 import { getPluginCache, type PluginCache } from "./plugin-cache.js";
@@ -329,7 +330,9 @@ function resolveManagedPluginDirKey(installedPath: string): string | null {
   if (!stat) {
     return null;
   }
-  const pluginDir = stat.isFile() ? path.dirname(installedPath) : installedPath;
+  const pluginDir = resolveOnDiskSpelling(
+    stat.isFile() ? path.dirname(installedPath) : installedPath,
+  );
   return pluginCacheRealpathSync(pluginDir) ?? path.resolve(pluginDir);
 }
 
@@ -846,12 +849,13 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
   }
 
   function discoverInDirectory(
-    params: Omit<PluginDirectoryDiscoveryParams, "rootRealPath"> & {
+    options: Omit<PluginDirectoryDiscoveryParams, "rootRealPath"> & {
       skipRootDirKeys?: Set<string>;
       scanFiles?: boolean;
       skipDirectories?: Set<string>;
     },
   ) {
+    const params = { ...options, dir: resolveOnDiskSpelling(options.dir) };
     let entries: PluginDirectoryEntry[];
     try {
       entries = readPluginCacheDirectory(params.dir).toSorted((left, right) =>
@@ -937,7 +941,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       rawPath: string;
     },
   ) {
-    const resolved = resolveUserPath(params.rawPath, env);
+    const resolved = resolveOnDiskSpelling(resolveUserPath(params.rawPath, env));
     const firstDiagnostic = diagnostics.length;
     const stat = inspectPluginLoadPath(resolved, params.origin, diagnostics);
     const missing = diagnostics

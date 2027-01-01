@@ -111,6 +111,19 @@ describe("resolveBundledPluginsDir", () => {
     expectResolvedBundledDirFromRoot(repoRoot, expected);
   });
 
+  it.runIf(process.platform !== "win32" && fs.existsSync(import.meta.dirname.toUpperCase()))(
+    "uses the on-disk spelling when launched through a differently cased path",
+    () => {
+      const repoRoot = createOpenClawRoot(builtDirs);
+      const relativeDir = "dist-runtime/extensions";
+      seedBundledPluginTree(repoRoot, relativeDir);
+      setRuntime(path.join(path.dirname(repoRoot), path.basename(repoRoot).toUpperCase()));
+      expect(resolveBundledPluginsDir()).toBe(
+        fs.realpathSync.native(path.join(repoRoot, relativeDir)),
+      );
+    },
+  );
+
   it("reports missing pnpm workspace deps for source checkouts", () => {
     const repoRoot = createOpenClawRoot(sourceDirs, { git: true, workspace: true });
     seedBundledPluginTree(repoRoot, "extensions", "twitch");

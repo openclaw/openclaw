@@ -14,6 +14,7 @@ import {
   pluginCacheRealpathSync,
   readPluginCacheDirectory,
   refreshPluginCacheStat,
+  resolveOnDiskSpelling,
 } from "./plugin-cache-files.js";
 import { getPluginCache } from "./plugin-cache.js";
 import {
@@ -323,7 +324,8 @@ export function resolveBundledPluginsDir(env: NodeJS.ProcessEnv = process.env): 
   ) {
     return cached.value;
   }
-  const value = resolveBundledPluginsDirUncached(env);
+  const resolvedDir = resolveBundledPluginsDirUncached(env);
+  const value = resolvedDir && resolveOnDiskSpelling(resolvedDir);
   metadata.bundledPluginsDir = {
     moduleUrl: import.meta.url,
     disabled,
