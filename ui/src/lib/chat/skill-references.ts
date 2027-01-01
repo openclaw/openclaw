@@ -1,6 +1,6 @@
 import { findMarkdownCodeRegions } from "../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { getSkillDisplayName, SLASH_COMMANDS, type SlashCommandDef } from "./commands.ts";
-import { SKILL_REFERENCE_TOKEN } from "./skill-reference-token.ts";
+import { SKILL_REFERENCE_TOKEN, isEscapedReference } from "./skill-reference-token.ts";
 
 export { subscribeSlashCommands } from "./commands.ts";
 
@@ -23,15 +23,9 @@ export function readComposerSkillReferences(
     const end = start + name.length + 1;
     if (
       !lowerCase.test(name) ||
+      isEscapedReference(value, start) ||
       (editingAt !== undefined && start < editingAt && editingAt <= end)
     ) {
-      continue;
-    }
-    let escapes = 0;
-    for (let at = start - 1; at >= 0 && value[at] === "\\"; at--) {
-      escapes++;
-    }
-    if (escapes % 2) {
       continue;
     }
     const lookup = name.toLowerCase().replaceAll("_", "-");

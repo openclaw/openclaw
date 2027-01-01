@@ -1130,6 +1130,72 @@ describe.each(["chat", "new-session"] as const)(
       }
     });
 
+    it("keeps the deleted first URL undoable after typing a second URL", async () => {
+      const f = composerFixture(kind, "", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const first = "https://example.org/first";
+      const second = "https://example.org/second";
+      f.edit(first, { inputType: "insertFromPaste", data: first });
+      f.edit("", { start: 0, end: first.length, inputType: "deleteContentBackward", data: null });
+      f.edit(second, { data: second });
+      f.edit(`${second} `, { data: " " });
+      expect(readComposerEditor(input)).toBeUndefined();
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      for (const expected of [second, "", first, ""]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(expected);
+      }
+      for (const expected of [first, "", second, `${second} `]) {
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+        f.expectValue(expected);
+      }
+    });
+
+    it("reveals a typed URL when undoing the space that compacted it", async () => {
+      const f = composerFixture(kind, "", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const raw = "https://example.org/releases?view=compact";
+      await userEvent.keyboard(`${raw} `);
+      const chip = () => f.query(".chat-composer-web-link");
+      await expect.poll(chip).not.toBeNull();
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.expectValue(raw);
+      expect(chip()).toBeNull();
+      expect(f.query(".cm-content")?.textContent).toContain(raw);
+      await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+      f.expectValue(`${raw} `);
+      expect(chip()).not.toBeNull();
+    });
+
+    it("retains an earlier paste after undoing a literal URL and typing another", async () => {
+      const f = composerFixture(kind, "", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const prefix = "Review ";
+      const url = "https://example.net/";
+      for (const data of [prefix, "`https://example.org/`"]) {
+        f.edit(input.value + data, { inputType: "insertFromPaste", data });
+      }
+      await vi.dynamicImportSettled();
+      expect(readComposerEditor(input)).toBeUndefined();
+      f.edit(prefix, { inputType: "historyUndo" });
+      await userEvent.keyboard(`${url} `);
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      for (const expected of [prefix + url, prefix, ""]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(expected);
+      }
+      for (const expected of [prefix, prefix + url, `${prefix}${url} `]) {
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+        f.expectValue(expected);
+      }
+    });
+
     it("does not replay typing undone before a URL is entered", async () => {
       const f = composerFixture(kind, "draft", []);
       vi.useRealTimers();

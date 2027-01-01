@@ -13,7 +13,12 @@ import {
   webLinkDecorations,
 } from "./composer-editor-web-links.ts";
 
-export type NativeComposerEdit = { kind: "type" | "delete"; value: string };
+export type NativeComposerEdit = {
+  inputType: string;
+  value: string;
+  origin: ComposerMentionSnapshot | undefined;
+  end: number;
+};
 export type NativeComposerStep = {
   revertedType?: string;
   inputType: string;
@@ -96,23 +101,29 @@ function nativeDraftHistory(
     const restored = paste.redo.at(-1)?.before;
     return restored?.value === value ? { ...restored, redo: paste.redo.toReversed() } : undefined;
   }
-  const pastedLink = paste.applied.some(({ inputType, before, after }) => {
-    if (inputType !== "insertFromPaste") {
-      return false;
-    }
-    const pastedLinks = after.value === value ? links : webLinkDecorations(after.value);
-    const start = before.selection.start;
-    const end = after.selection.start;
-    let eligible = false;
-    pastedLinks?.ranges.between(start, end, (from, to) => {
-      if (from < end && to > start) {
-        eligible = true;
+  const typedFromStart =
+    beforeCompletion &&
+    editOrigin &&
+    editOrigin.selection.start <= (links?.ranges.iter(beforeCompletion.selection.start).from ?? -1);
+  const pastedLink =
+    !typedFromStart &&
+    paste.applied.some(({ inputType, before, after }) => {
+      if (inputType !== "insertFromPaste") {
         return false;
       }
-      return undefined;
+      const pastedLinks = after.value === value ? links : webLinkDecorations(after.value);
+      const start = before.selection.start;
+      const end = after.selection.start;
+      let eligible = false;
+      pastedLinks?.ranges.between(start, end, (from, to) => {
+        if (from < end && to > start) {
+          eligible = true;
+          return false;
+        }
+        return undefined;
+      });
+      return eligible;
     });
-    return eligible;
-  });
   const steps = [origin.after];
   for (const next of paste.applied.slice(1)) {
     if (steps.at(-1)?.value === next.before.value) {
@@ -146,8 +157,8 @@ export function mountReferenceComposerEditor(
   editing?: NativeComposerEdit,
   previousInput?: ComposerMentionSnapshot,
   journal?: readonly NativeComposerStep[],
-  editOrigin?: ComposerMentionSnapshot,
 ) {
+  const editOrigin = editing?.origin;
   const people = readHumanMentions(input.value, mentions()) ?? [];
   const editingAt = editing?.value === input.value ? input.selectionStart : undefined;
   const links = webLinkDecorations(
@@ -160,16 +171,17 @@ export function mountReferenceComposerEditor(
     !reason &&
     !people.length &&
     !links?.ranges.size &&
-    !readComposerSkillChips(input.value, editing?.kind === "type" ? editingAt : undefined).some(
-      ({ start, end }) => outsideWebLinks(links, start, end),
-    ) &&
+    !readComposerSkillChips(
+      input.value,
+      editing?.inputType === "insertText" ? editingAt : undefined,
+    ).some(({ start, end }) => outsideWebLinks(links, start, end)) &&
     !sessionLinkDecorations(input.value, application?.basePath ?? "")?.size
   ) {
     return undefined;
   }
   const boundary = previousInput?.selection.start;
   const beforeCompletion =
-    editing?.kind === "type" &&
+    editing?.inputType === "insertText" &&
     boundary !== undefined &&
     /\s/u.test(input.value[boundary] ?? "") &&
     links?.ranges.iter(boundary).to === boundary
@@ -191,7 +203,7 @@ export function mountReferenceComposerEditor(
     if (!links?.ranges.size || !editOrigin) {
       return undefined;
     }
-    if (editing?.kind === "delete") {
+    if (editing?.inputType.startsWith("delete")) {
       return { ...editOrigin, steps: [current] };
     }
     return beforeCompletion && editOrigin.value !== beforeCompletion.value

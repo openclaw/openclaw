@@ -15,6 +15,10 @@ type ReferenceComposerFeature =
 
 const webScheme = /https?:\/\//iu;
 
+function isGrouped(inputType: string) {
+  return inputType === "insertText" || inputType?.startsWith("delete");
+}
+
 function isStandaloneInsertion(inputType: string) {
   return inputType !== "insertText" && inputType?.startsWith("insert");
 }
@@ -41,18 +45,15 @@ export function createReferenceComposerBinding(
   const application = useOptionalApplication();
   return elementRef<HTMLTextAreaElement>((node) => {
     const native = new AbortController();
+    const { signal } = native;
     let composing = false;
     let editing: NativeComposerEdit | undefined;
     let entryHistory:
       | import("../../pages/chat/components/composer-editor-mentions.tsx").ComposerMentionSnapshot
       | undefined;
     let previousInput: typeof entryHistory;
-    let group:
-      | { inputType: string; origin: NonNullable<typeof entryHistory>; end: number }
-      | undefined;
     let startsGroup = false;
     const journal: NativeComposerStep[] = [];
-    let hadUrl = false;
     const loader = createIdleImport(
       () => import("../../pages/chat/components/composer-editor-references.ts"),
     );
@@ -63,13 +64,13 @@ export function createReferenceComposerBinding(
     const skillsLoader = createIdleImport(
       () => import("../chat/native-skill-probe.ts"),
       (module) => {
-        skillProbe = module.createNativeSkillProbe(node, requestActivation, native.signal);
+        skillProbe = module.createNativeSkillProbe(node, requestActivation, signal);
         requestActivation();
       },
     );
     const mentions = () => readHumanMentions(node.value, getMentions()) ?? [];
     function mount(feature: ReferenceComposerFeature, reason?: "transfer" | "completion") {
-      if (!native.signal.aborted && !composing) {
+      if (!signal.aborted && !composing) {
         editor = feature.mountReferenceComposerEditor(
           node,
           getMentions,
@@ -80,10 +81,9 @@ export function createReferenceComposerBinding(
           editing,
           previousInput,
           webScheme.test(node.value) ? journal : undefined,
-          group?.origin,
         );
         if (editor) {
-          entryHistory = previousInput = group = undefined;
+          entryHistory = previousInput = undefined;
           journal.length = 0;
           editing = undefined;
           native.abort();
@@ -117,43 +117,37 @@ export function createReferenceComposerBinding(
           previousInput = undefined;
         }
       },
-      { signal: native.signal },
+      { signal },
     );
     function hasCompletedSkill() {
-      return skillProbe?.hasReferences(editing?.kind === "type" ? editing.value : undefined);
+      return skillProbe?.hasReferences(
+        editing?.inputType === "insertText" ? editing.value : undefined,
+      );
     }
-    function recordInput(event: Pick<InputEvent, "inputType">) {
-      editing =
-        event.inputType === "insertText"
-          ? { kind: "type", value: node.value }
-          : event.inputType?.startsWith("delete")
-            ? { kind: "delete", value: node.value }
-            : undefined;
+    function recordInput(inputType: string) {
       previousInput = entryHistory;
-      const prior = group;
-      const continues = prior && prior.inputType === event.inputType && !startsGroup;
-      const origin = continues ? prior.origin : previousInput;
-      group =
-        editing && origin
-          ? { inputType: event.inputType, origin, end: node.selectionStart }
-          : undefined;
+      const prior = editing;
+      const continues = prior && prior.inputType === inputType && !startsGroup;
+      editing = isGrouped(inputType)
+        ? {
+            inputType,
+            value: node.value,
+            origin: continues ? prior.origin : previousInput,
+            end: node.selectionStart,
+          }
+        : undefined;
       startsGroup = false;
       const hasUrl = webScheme.test(node.value);
       if (hasUrl || !hasCompletedSkill()) {
         entryHistory = snapshot();
         if (previousInput) {
-          const { inputType } = event;
           const history = inputType?.startsWith("history");
           if (
             !history &&
-            !hadUrl &&
-            hasUrl &&
-            inputType !== "insertFromPaste" &&
-            journal.some((step) => webScheme.test(step.after.value))
+            !continues &&
+            prior?.origin &&
+            prior.origin.value !== previousInput.value
           ) {
-            journal.length = 0;
-          }
-          if (!history && !continues && prior && prior.origin.value !== previousInput.value) {
             retainStep(journal, {
               inputType: prior.inputType,
               before: prior.origin,
@@ -170,7 +164,6 @@ export function createReferenceComposerBinding(
           }
         }
       }
-      hadUrl = hasUrl;
       return hasUrl;
     }
     listen(
@@ -179,10 +172,10 @@ export function createReferenceComposerBinding(
       (event) => {
         if (!composing) {
           skillProbe?.input(event);
-          checkActivation(recordInput(event));
+          checkActivation(recordInput(event.inputType));
         }
       },
-      { capture: true, signal: native.signal },
+      { capture: true, signal },
     );
     function requestActivation() {
       checkActivation(webScheme.test(node.value));
@@ -209,12 +202,11 @@ export function createReferenceComposerBinding(
     const stopActivation = registerComposerActivation(node, {
       request: () => {
         if (entryHistory?.value !== node.value) {
-          group = undefined;
+          editing = undefined;
           startsGroup = false;
           if (journal.length) {
             journal.length = 0;
             entryHistory = previousInput = undefined;
-            editing = undefined;
           }
         }
         requestActivation();
@@ -239,7 +231,7 @@ export function createReferenceComposerBinding(
       await activate("transfer");
       if (editor) {
         editor.transfer(copied.text, copied.raw, drop);
-      } else if (!native.signal.aborted) {
+      } else if (!signal.aborted) {
         node.setRangeText(copied.text, node.selectionStart, node.selectionEnd, "end");
         node.dispatchEvent(
           new InputEvent("input", {
@@ -254,7 +246,7 @@ export function createReferenceComposerBinding(
       node,
       "paste",
       (event) => void transfer(event, readTransfer(event.clipboardData), false),
-      { signal: native.signal },
+      { signal },
     );
     let dropped: Transfer | undefined;
     listen(
@@ -263,7 +255,7 @@ export function createReferenceComposerBinding(
       (event) => {
         dropped = readTransfer(event.dataTransfer);
       },
-      { signal: native.signal },
+      { signal },
     );
     listen(
       node,
@@ -272,9 +264,9 @@ export function createReferenceComposerBinding(
         skillProbe?.beforeInput(event);
         startsGroup =
           !composing &&
-          (event.inputType === "insertText" || event.inputType?.startsWith("delete")) &&
-          (group?.inputType !== event.inputType ||
-            node.selectionStart !== group.end ||
+          isGrouped(event.inputType) &&
+          (editing?.inputType !== event.inputType ||
+            node.selectionStart !== editing.end ||
             node.selectionStart !== node.selectionEnd);
         if (startsGroup || (!composing && isStandaloneInsertion(event.inputType))) {
           entryHistory = snapshot();
@@ -285,7 +277,7 @@ export function createReferenceComposerBinding(
           void transfer(event, copied, true);
         }
       },
-      { signal: native.signal },
+      { signal },
     );
     listen(
       node,
@@ -294,7 +286,7 @@ export function createReferenceComposerBinding(
         entryHistory = snapshot();
         composing = true;
       },
-      { signal: native.signal },
+      { signal },
     );
     listen(
       node,
@@ -302,15 +294,15 @@ export function createReferenceComposerBinding(
       () => {
         composing = false;
         if (entryHistory?.value !== node.value) {
-          recordInput({ inputType: "insertCompositionText" });
+          recordInput("insertCompositionText");
         }
         requestAnimationFrame(() => {
-          if (!native.signal.aborted) {
+          if (!signal.aborted) {
             requestActivation();
           }
         });
       },
-      { signal: native.signal },
+      { signal },
     );
     requestActivation();
     return () => {

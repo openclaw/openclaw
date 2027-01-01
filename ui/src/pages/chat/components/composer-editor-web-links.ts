@@ -127,7 +127,19 @@ export const composerWebLinkExtension = StateField.define<ReturnType<typeof webL
       !tr.docChanged ||
       (paste && active && selection.from > active.from && selection.to <= active.to);
     if (tr.isUserEvent("undo") || tr.isUserEvent("redo")) {
-      const from = active ? tr.changes.mapPos(active.from, 1, MapMode.TrackAfter) : null;
+      const completed = previous?.ranges.iter(head);
+      const removed = tr.startState.doc.length - tr.newDoc.length;
+      const removedBoundary =
+        tr.isUserEvent("undo") &&
+        completed?.value &&
+        completed.to === head &&
+        removed > 0 &&
+        /^\s+$/u.test(tr.startState.doc.sliceString(head, head + removed));
+      const from = removedBoundary
+        ? completed.from
+        : active
+          ? tr.changes.mapPos(active.from, 1, MapMode.TrackAfter)
+          : null;
       return webLinkDecorations(tr.newDoc.toString(), head, from);
     }
     return webLinkDecorations(

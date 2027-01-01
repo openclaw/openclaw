@@ -7,7 +7,10 @@ import {
   getSlashCommandDescription,
   type SlashCommandDef,
 } from "../../../lib/chat/commands.ts";
-import { hasSkillOutsideWebAddresses } from "../../../lib/chat/skill-reference-token.ts";
+import {
+  hasSkillOutsideWebAddresses,
+  isEscapedReference,
+} from "../../../lib/chat/skill-reference-token.ts";
 import {
   focusComposerInput,
   readComposerEditor,
@@ -40,14 +43,6 @@ export type SkillMenuHost = {
   refreshCommands?: () => void | Promise<void>;
   getSkillCommands?: () => readonly SlashCommandDef[];
 };
-
-function isEscapedReference(value: string, dollar: number): boolean {
-  let backslashes = 0;
-  for (let cursor = dollar - 1; cursor >= 0 && value[cursor] === "\\"; cursor -= 1) {
-    backslashes += 1;
-  }
-  return backslashes % 2 === 1;
-}
 
 function findSkillMentionTarget(value: string, caret: number): SkillMentionTarget | null {
   const safeCaret = Math.max(0, Math.min(caret, value.length));
