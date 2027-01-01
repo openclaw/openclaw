@@ -582,18 +582,20 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn).not.toHaveBeenCalled();
   });
 
-  it("requires review when a neighboring command needs enforced rendering beside login", async () => {
+  it("requires review beside an authorized login only when the neighbor needs rewriting", async () => {
     const cwd = fs.realpathSync(root);
-    const login = ["/bin/sh", "-lc", "echo sample"];
+    const shell = fs.realpathSync("/bin/sh");
+    const echo = fs.realpathSync("/bin/echo");
+    const login = [shell, "-lc", "echo sample"];
     saveExecApprovals({
       version: 1,
       defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny" },
       agents: {
         main: {
           allowlist: [
-            { pattern: fs.realpathSync("/bin/echo") },
+            { pattern: echo },
             {
-              pattern: fs.realpathSync("/bin/sh"),
+              pattern: shell,
               argPattern: buildCwdBoundHashedArgPattern(login, cwd),
             },
           ],
@@ -605,8 +607,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         ? { status: "accepted", id: "chain" }
         : { decision: "deny" },
     );
-    const command = "/usr/bin/env /bin/echo first && /bin/sh -lc 'echo sample'";
-    const result = await createExecTool({
+    const tool = createExecTool({
       agentId: "main",
       host: "gateway",
       security: "allowlist",
@@ -614,7 +615,10 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       cwd,
       safeBins: [],
       messageProvider: "webchat",
-    }).execute("chain", { command });
+    });
+    const chain = (child: string) => `/usr/bin/env ${child} first && ${shell} -lc 'echo sample'`;
+    const command = chain("echo");
+    const result = await tool.execute("chain", { command });
     expect(callGatewayTool).toHaveBeenCalledWith(
       "exec.approval.request",
       expect.anything(),
@@ -626,20 +630,37 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     );
     expect(spawn).not.toHaveBeenCalled();
     expect(result.details.status).toBe("failed");
+
+    vi.mocked(callGatewayTool).mockClear();
+    const unchanged = chain(echo);
+    const allowed = await tool.execute("unchanged", { command: unchanged });
+    expect(allowed.details.status).toBe("completed");
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(spawn).toHaveBeenCalledOnce();
+    expect(spawn.mock.calls[0]?.[0].env?.OPENCLAW_EXEC_SCRIPT).toBe(unchanged);
   });
 
-  it("runs only the enforced script after a full-policy timeout falls back to the allowlist", async () => {
+  it("requires and retains the launcher when a timeout falls back to the allowlist", async () => {
     const cwd = fs.realpathSync(root);
     const script = path.join(cwd, "job.sh");
     const shell = path.join(binDir, "sh");
     fs.symlinkSync("/bin/sh", shell);
     fs.writeFileSync(script, "# inert");
     fs.writeFileSync(path.join(cwd, "nice"), "# inert", { mode: 0o755 });
-    saveExecApprovals({
-      version: 1,
-      defaults: { security: "full", ask: "always", askFallback: "allowlist" },
-      agents: { main: { allowlist: [{ pattern: script, argPattern: "^report$" }] } },
-    });
+    const save = (...launchers: string[]) =>
+      saveExecApprovals({
+        version: 1,
+        defaults: { security: "full", ask: "always", askFallback: "allowlist" },
+        agents: {
+          main: {
+            allowlist: [
+              { pattern: script, argPattern: "^report$" },
+              ...launchers.map((pattern) => ({ pattern })),
+            ],
+          },
+        },
+      });
+    save();
     vi.mocked(callGatewayTool).mockImplementation(async (method) =>
       method === "exec.approval.request"
         ? { status: "accepted", id: "timeout" }
@@ -655,12 +676,15 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       messageProvider: "webchat",
     });
     const run = (arg: string) => tool.execute(arg, { command: `./nice ./bin/sh ./job.sh ${arg}` });
+    expect((await run("report")).details.status).toBe("failed");
+    const launcher = path.join(cwd, "nice");
+    save(launcher);
     expect((await run("changed")).details.status).toBe("failed");
     expect(spawn).not.toHaveBeenCalled();
     expect((await run("report")).details.status).toBe("completed");
     expect(spawn).toHaveBeenCalledOnce();
     expect(spawn.mock.calls[0]?.[0].env?.OPENCLAW_EXEC_SCRIPT).toBe(
-      `${fs.realpathSync(shell)} ./job.sh report`,
+      `${launcher} ${shell} ./job.sh report`,
     );
   });
 

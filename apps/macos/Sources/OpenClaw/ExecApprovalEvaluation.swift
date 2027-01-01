@@ -200,8 +200,6 @@ struct ExecApprovalExecutionCommit: Sendable {
 
     private static func allowAlwaysGrants(context: ExecApprovalEvaluation) -> [ExecAllowlistUse] {
         guard context.canPersistAllowAlways else { return [] }
-        let resolvedPath = context.allowlistResolutions.first?.resolvedRealPath ??
-            context.allowlistResolutions.first?.resolvedPath
         var seenPatterns = Set<ExecAllowAlwaysPattern>()
         return context.allowAlwaysPatterns.compactMap { candidate in
             guard seenPatterns.insert(candidate).inserted else { return nil }
@@ -210,7 +208,7 @@ struct ExecApprovalExecutionCommit: Sendable {
                     pattern: candidate.pattern,
                     source: "allow-always",
                     argPattern: candidate.argPattern),
-                resolvedPath: resolvedPath)
+                resolvedPath: candidate.pattern)
         }
     }
 }
@@ -244,7 +242,8 @@ enum ExecLoginApproval {
             guard let payload = self.payloadLaunchers(shell, cwd: cwd, env: env) else { return [] }
             return outer + payload
         }
-        let nested = ExecCommandResolution.allowlistCommands(command: command, rawCommand: nil)
+        let shell = ExecShellWrapperParser.extractForAllowlist(command: command, rawCommand: nil)
+        let nested = ExecCommandResolution.allowlistCommands(command: command, shell: shell)
         for step in nested where step != command {
             guard depth < ExecEnvInvocationUnwrapper.maxWrapperDepth else { return [] }
             let words = ExecCommandResolution.unwrappingShellDispatch(step)
@@ -286,20 +285,7 @@ enum ExecLoginApproval {
         cwd: String,
         env: [String: String]) -> [ExecCommandResolution]
     {
-        var shell = command
-        var resolutions: [ExecCommandResolution] = []
-        while let name = shell.first, ExecCommandToken.basenameLower(name) == "env",
-              let invocation = ExecEnvInvocationUnwrapper.unwrapWithMetadata(shell, loginPayload: true)
-        {
-            guard resolutions.count < ExecEnvInvocationUnwrapper.maxWrapperDepth,
-                  let wrapper = ExecCommandResolution.resolve(command: [name], cwd: cwd, env: env),
-                  wrapper.rawExecutable == name else { return [] }
-            resolutions.append(wrapper)
-            shell = invocation.command
-        }
-        guard let target = ExecCommandResolution.resolve(command: shell, cwd: cwd, env: env),
-              target.rawExecutable == shell.first else { return [] }
-        return resolutions + [target]
+        ExecCommandResolution.resolveCommands([command], mode: .login, cwd: cwd, env: env)
     }
 
     private static func writable(_ path: String) -> Bool {
@@ -354,7 +340,12 @@ enum ExecLoginApproval {
                 guard let digest = self.fileDigest(url) else { return nil }
                 hash = digest
             }
-            identities.append([path, real, hash])
+            var identity: [Any] = [path, real, hash]
+            if let profile = launcher.sandboxProfile {
+                guard profile.binding != nil, let argv = launcher.argv else { return nil }
+                identity.append(launcher.approvalPattern(argv: argv, cwd: cwd))
+            }
+            identities.append(identity)
         }
         func scriptIdentity(_ script: String) -> [Any]? {
             let path = (script as NSString).isAbsolutePath ? script : (cwd as NSString).appendingPathComponent(script)
@@ -484,16 +475,18 @@ enum ExecApprovalEvaluator {
             command: command,
             rawCommand: allowlistRawCommand,
             cwd: effectiveCwd,
-            env: env)
-        let allowAlwaysPatterns = ExecCommandResolution.resolveAllowAlwaysPatterns(
-            command: command,
-            cwd: effectiveCwd,
             env: env,
-            rawCommand: allowlistRawCommand)
+            bindProfiles: security == .allowlist || ask != .off || approvalDecision != nil || approvalSource != nil)
         let boundCommand = ExecCommandResolution.bindForAllowlistExecution(
             command: command,
             rawCommand: allowlistRawCommand,
             resolutions: allowlistResolutions)
+        let allowAlwaysPatterns = ExecCommandResolution.resolveAllowAlwaysPatterns(
+            command: command,
+            cwd: effectiveCwd,
+            env: env,
+            rawCommand: allowlistRawCommand,
+            selection: (allowlistResolutions, boundCommand))
         let allowlistMatches = ExecAllowlistMatcher.matchAll(
             entries: approvals.allowlist,
             resolutions: allowlistResolutions)

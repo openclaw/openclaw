@@ -28,7 +28,7 @@ enum ExecHostExecutor {
         let effectiveCwd = approvedCwdSnapshot.path
         let loginScripts = request.loginOperation == nil ? nil : request.loginScripts
         let context = await ExecApprovalEvaluator.evaluate(
-            command: validatedRequest.command,
+            command: validatedRequest.approvalCommand,
             rawCommand: validatedRequest.evaluationRawCommand,
             displayCommand: validatedRequest.displayCommand,
             cwd: effectiveCwd,
@@ -45,19 +45,34 @@ enum ExecHostExecutor {
                 message: reason,
                 reason: "approval-read-failed")
         }
-        let executableSnapshots = ExecCommandResolution.captureApprovalExecutables(
-            context.allowlistResolutions + [ExecCommandResolution.resolve(
-                command: validatedRequest.command, cwd: effectiveCwd, env: context.env)].compactMap(\.self))
         let approvalSource = validatedRequest.approvalSource
         let security = ExecHostRequestEvaluator.effectiveSecurity(
             policy: context.policySnapshot,
             approvalSource: approvalSource)
+        let wrapperRequest = request.requestedExecutables == nil ? nil : validatedRequest
         let policy = ExecHostRequestEvaluator.evaluate(
             context: context,
             approvalDecision: request.approvalDecision,
-            approvalSource: approvalSource)
-        if case let .deny(error) = policy {
+            approvalSource: approvalSource,
+            wrapperRequest: wrapperRequest)
+        let check: ExecApprovalExecutableSnapshot.Check
+        switch policy {
+        case let .deny(error):
             return self.errorResponse(error)
+        case let .allow(required), let .requiresPrompt(required):
+            check = required
+        }
+        let executableSnapshots = ExecCommandResolution.captureApprovalExecutables(
+            context.allowlistResolutions + [ExecCommandResolution.resolve(
+                command: validatedRequest.command, cwd: effectiveCwd, env: context.env)].compactMap(\.self),
+            check: check)
+        if executableSnapshots.isEmpty, context.allowlistResolutions.contains(where: \.retainsInvocation) {
+            return self.errorResponse(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DENIED: cannot verify the selected command. " +
+                    "Check program paths and execute permission. Approval requires read access " +
+                    "to the programs and any sandbox profile file.",
+                reason: "approval-required")
         }
         let independent = if case .allow = policy {
             security == .full && approvalSource == nil &&
@@ -82,10 +97,12 @@ enum ExecHostExecutor {
         var persistAllowlist = request.approvalDecision == .allowAlways
 
         if case .requiresPrompt = policy {
+            let prompt = ExecApprovalPromptRequest(
+                local: context, cwd: effectiveCwd, sessionKey: request.sessionKey, nodeId: request.nodeId)
             guard let decision = await ExecApprovalsPromptPresenter.prompt(
-                ExecApprovalPromptRequest(
-                    local: context, cwd: effectiveCwd, sessionKey: request.sessionKey, nodeId: request.nodeId),
-                timeoutMs: execApprovalsSocketTimeoutMs)
+                prompt,
+                timeoutMs: execApprovalsSocketTimeoutMs),
+                prompt.allowedDecisions?.contains(decision) == true
             else {
                 return self.errorResponse(
                     code: "UNAVAILABLE",
@@ -93,15 +110,14 @@ enum ExecHostExecutor {
                     reason: "approval-cancelled")
             }
 
-            if decision != .deny {
-                explicitlyApproved = true
-            }
+            explicitlyApproved = explicitlyApproved || decision != .deny
             persistAllowlist = decision == .allowAlways
 
             switch ExecHostRequestEvaluator.evaluate(
                 context: context,
                 approvalDecision: decision,
-                approvalSource: approvalSource)
+                approvalSource: approvalSource,
+                wrapperRequest: wrapperRequest)
             {
             case let .deny(error):
                 return self.errorResponse(error)
@@ -120,17 +136,12 @@ enum ExecHostExecutor {
             !explicitlyApproved &&
             authorizationBasis != nil
 
-        let executionCommand: [String]
-        if reusableAuthorization {
-            guard let boundCommand = context.boundCommand else {
-                return self.errorResponse(
-                    code: "UNAVAILABLE",
-                    message: "SYSTEM_RUN_DENIED: reusable approval could not bind executable",
-                    reason: "allowlist-unbound")
-            }
-            executionCommand = boundCommand
-        } else {
-            executionCommand = validatedRequest.command
+        let useLocalBinding = reusableAuthorization && wrapperRequest == nil
+        guard let executionCommand = useLocalBinding ? context.boundCommand : validatedRequest.command else {
+            return self.errorResponse(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DENIED: reusable approval could not bind executable",
+                reason: "allowlist-unbound")
         }
 
         if request.needsScreenRecording == true,
@@ -154,6 +165,7 @@ enum ExecHostExecutor {
             delayedPolicySnapshot: validatedRequest.delayedPolicySnapshot)
         let timeoutSec = request.timeoutMs.flatMap { Double($0) / 1000.0 }
         let env = context.env
+        let profiles = context.allowlistResolutions.compactMap(\.sandboxProfile)
         if case let .failure(error) = await ExecApprovalsStore.commitExecution(executionCommit) {
             return self.errorResponse(
                 code: "UNAVAILABLE",
@@ -172,6 +184,7 @@ enum ExecHostExecutor {
                 env: env,
                 timeout: timeoutSec,
                 executableSnapshots: executableSnapshots,
+                profiles: profiles,
                 loginIsCurrent: {
                     guard let expected = context.loginOperation else { return true }
                     return ExecLoginApproval.operation(
@@ -195,6 +208,7 @@ enum ExecHostExecutor {
         env: [String: String],
         timeout: Double?,
         executableSnapshots: [ExecApprovalExecutableSnapshot] = [],
+        profiles: [ExecCommandResolution.SandboxProfile] = [],
         loginIsCurrent: @escaping @Sendable () -> Bool = { true }) async -> ShellExecutor.ShellResult
     {
         await ShellExecutor.runDetailed(
@@ -208,6 +222,9 @@ enum ExecHostExecutor {
                     ExecCommandResolution.revalidateApprovalExecutable($0, cwd: cwd.path, env: env)
                 }) else {
                     return "SYSTEM_RUN_DENIED: approved executable changed before execution"
+                }
+                guard profiles.allSatisfy(\.isCurrent) else {
+                    return "SYSTEM_RUN_DENIED: sandbox profile changed before execution"
                 }
                 // Local policy is committed, but Gateway-derived trust can retire
                 // while the command waits for application launch admission.

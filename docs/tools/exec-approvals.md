@@ -16,7 +16,7 @@ Exec approvals control shell commands on the Gateway and nodes. Commands must sa
 allowlist requirements, tool policy, [elevated mode](/tools/elevated), and any required approval.
 
 <Note>
-The stricter of `tools.exec.*` and the host approvals document wins, except in
+The stricter host or `tools.exec.*` setting wins, except in
 [full-permission Gateway sessions](/tools/permission-modes). Host `ask: "always"` still prompts
 with `ask: "on-miss"` in config.
 </Note>
@@ -42,8 +42,13 @@ The Gateway, macOS app or headless node checks commands it runs.
 
 ### macOS split
 
-The macOS app handles approvals and execution for its built-in node. A separate headless node does this itself, unless
-you route it through the app with `OPENCLAW_NODE_EXEC_HOST=app`; see [macOS IPC](/platforms/mac/xpc).
+The macOS app handles approvals and execution for its built-in node. Headless nodes
+run locally unless [`OPENCLAW_NODE_EXEC_HOST=app`](/platforms/mac/xpc) selects the app.
+
+**Update both components.** You can upgrade separately, preferably app first.
+Older nodes can ignore `nice`, leaving priority unchanged. Older apps can reject
+approved wrappers from updated nodes with `allowlist miss`. Unattended jobs may miss runs.
+Keep grants, update the app and verify the wrapper's effect before resuming.
 
 While an approval is pending, the agent cannot click on the approval panel with native computer use. This does not
 cover browser automation or other automation tools, so do not combine ask mode with unrestricted computer use for a
@@ -69,14 +74,12 @@ If a prompt is needed but no approval UI is available, `askFallback` decides (de
 
 ## Settings and storage
 
-The approvals document is stored in the state database on the host that runs the commands, by default
-`~/.openclaw/state/openclaw.sqlite`. `OPENCLAW_STATE_DIR` and `OPENCLAW_PROFILE` change the location. Each state
-directory has its own approvals. If you use PostgreSQL, the document is stored there.
+Each host stores approvals per state directory in `~/.openclaw/state/openclaw.sqlite`
+by default, or in PostgreSQL when configured. `OPENCLAW_STATE_DIR` and `OPENCLAW_PROFILE` change the location.
+Edit approvals only through the CLI, Control UI, or macOS app.
 
-Edit it with the CLI, the Control UI, or the macOS app, not directly in the database.
-
-- **`Exec policy unavailable`**: Commands cannot start until OpenClaw can read the policy. Check
-  `openclaw gateway status` and the database. If you use the macOS app, update the app and the CLI together.
+- **`Exec policy unavailable`** means commands cannot start until OpenClaw can read the policy.
+  Check `openclaw gateway status` and the database. If applicable, update the macOS app and CLI together.
 - **Old `exec-approvals.json` or `plugin-binding-approvals.json` file**: stop the Gateway and run
   `openclaw doctor --fix` once to import it. Then check with `openclaw approvals get`.
 - **Restoring an old policy** also restores old permissions. Do not use it to roll back an update.
@@ -157,7 +160,7 @@ Set `allowAlways: false` to offer only **Allow once** and **Deny**.
 { "defaults": { "allowAlways": false } }
 ```
 
-Merge this into your approvals document. `openclaw approvals set` replaces the approvals document.
+Merge this first. `openclaw approvals set` replaces the whole document.
 
 OpenClaw checks `agents.<id>.allowAlways`, `agents["*"].allowAlways`, then `defaults.allowAlways`.
 The first value wins (default `true`).
@@ -248,8 +251,8 @@ OpenClaw's exec policy also applies to managed Claude sessions, even if their ba
 
 ### Local shortcut
 
-`openclaw exec-policy preset yolo` changes both policies on this machine. Stop the Gateway first: the command refuses to
-run while a Gateway uses the same state. For remote hosts, use `openclaw approvals set --gateway` or
+`openclaw exec-policy preset yolo` sets both local policies. Stop any Gateway using that state first.
+Remotely, use `openclaw approvals set --gateway` or
 `--node <id|name|ip>`.
 
 | Preset     | `host`    | `security`  | `ask`     | `askFallback` |
@@ -258,14 +261,14 @@ run while a Gateway uses the same state. For remote hosts, use `openclaw approva
 | `cautious` | `gateway` | `allowlist` | `on-miss` | `deny`        |
 | `deny-all` | `gateway` | `deny`      | `off`     | `deny`        |
 
-To set fields one by one, use
+Set individual fields with
 `openclaw exec-policy set --host <auto|sandbox|gateway|node> --security <deny|allowlist|full> --ask <off|on-miss|always> --ask-fallback <deny|allowlist|full>`
-with any of these flags.
+using any subset.
 
 ### Node host
 
-Apply with `openclaw approvals set --node <id|name|ip> --stdin` (or `--file <path>`).
-Inspect with `openclaw approvals get --node <id|name|ip>`. `exec-policy` cannot change node approvals or set `--host node`.
+Use `openclaw approvals set --node <id|name|ip> --stdin` (or `--file <path>`) and
+`openclaw approvals get --node <id|name|ip>`. `exec-policy` cannot change node approvals or set `--host node`.
 
 For slow macOS companions, adjust [`timeouts`](/gateway/configuration-reference#operation-timeouts).
 
@@ -310,13 +313,23 @@ Commands OpenClaw cannot analyze never match automatically. [Some always fail](/
 
 Replace unrestricted `python3` rules to allow only `python3 safe.py`.
 
-Update the Gateway, devices and macOS companion together. On macOS/Linux, pause jobs relying on
-`cwd-argv:v1` rules marked `renew` by `openclaw approvals get` (`renew on POSIX` for unknown targets).
-With `ask: "on-miss"` and `allowAlways: true`, choose **Always allow here** interactively for the same
-agent, arguments, host and directory. Verify before resuming.
+Update Gateway, devices and macOS companion together.
+
+- On macOS/Linux, pause jobs depending solely on `cwd-argv:v1` rules marked `renew`
+  by `openclaw approvals get` (`renew on POSIX` for unknown targets).
+- If only the target is approved, verify both paths and review the wrapped symlink.
+- Direct Windows PowerShell `-Command` script approval excludes `nice -n 3`.
+  Approve the absolute `nice` path for installed PowerShell `-File`.
+  For private `pwsh /file`, also approve `pwsh`.
+
+Keep grants. Review interactively (`ask: "on-miss"`) with unchanged command,
+host, agent and directory. Check paths and arguments, including empty ones.
+**Allow once** saves nothing. **Always allow here** (`allowAlways: true`) binds
+arguments and directory. Restart and verify unattended execution before resuming.
 
 Before downgrading, [back up each host](/install/backups) with `openclaw backup create --verify`.
-Older versions can't use renewed rules. Their `openclaw doctor --fix` can delete them. Verify recovered jobs.
+Older versions ignore renewed rules. `openclaw doctor --fix` can delete them.
+Verify jobs before resuming.
 
 `openclaw update` and `openclaw doctor --fix` remove inactive pre-2026.8.1 entries.
 
@@ -337,19 +350,26 @@ In allowlist mode:
 
 - All chained commands (`&&`, `||`, `;`) must match.
 - Redirections and command substitution (`$()`, backticks) fail. Single-quote literal text.
-- Allowlisting alone cannot authorize `NAME=value cmd` or `NAME=value; cmd`, even with literal or single-quoted values.
+- Assignments (`NAME=value cmd`, `NAME=value; cmd`) need approval even for single-quoted literals.
 - Arithmetic loops (`for ((…))`) fail analysis. Unbindable commands fail before prompting.
 - macOS shell syntax requires an allowlisted shell.
-- Shell wrappers like `bash -c` keep overrides only for `TERM`, `LANG`, `LC_*`, `COLORTERM`,
-  `NO_COLOR` and `FORCE_COLOR`.
+- Shell wrappers like `bash -c` keep only `TERM`, `LANG`, `LC_*`, `COLORTERM`,
+  `NO_COLOR` and `FORCE_COLOR` overrides.
 
-`allow-always` can unwrap `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` and
-BusyBox/Toybox shell applets. Approve non-system wrappers by exact path.
-After `-` or `--`, only the selected script counts. `sh - -x report` or blank arguments
-may permit only one-time approval.
+Approve wrappers separately, even around safe bins.
+Verified, unmodified system `env` needs only child approval. On macOS, `full`,
+allowlisting and **Allow once** support execute-only children you can't modify or replace.
+Approve absolute paths and arguments for wrapped Windows shells.
+Unattended private wrappers and interpreters need exact paths, arguments and directories.
+For unverifiable `env`, `nice` or POSIX paths containing `..`, update nodes or use
+authorized absolute paths without `..`. Older Gateways may miss node-only paths.
 
-Upgrades can pause jobs without deleting rules. For unverified interpreters,
-approve the executable, arguments, and directory separately.
+Other macOS wrapper approvals require read access. Review `sandbox-exec -f`
+after profile path or content changes.
+Shell `nice` or `env` may offer only **Allow once** and **Deny**.
+
+After `-` or `--`, only the selected script counts.
+`sh - -x report` or blank arguments may require one-time approval.
 
 PowerShell script rules require verified installations, `-NoProfile` and the approved
 directory. Older direct node `-File` approvals on macOS/Linux may omit arguments.
@@ -365,7 +385,7 @@ don't authorize startup. **Always allow here** covers the exact command, agent, 
 initial directory, explicit environment and terminal mode, even after startup changes.
 Gateway login shells accepting terminal commands need fresh approval.
 
-Review argument variations without executing the example.
+Review variations without running the example.
 
 ```bash
 openclaw approvals allowlist login /usr/bin/echo --node lab --agent main --cwd /work --example "/bin/echo ok"
@@ -374,8 +394,8 @@ openclaw approvals allowlist login /usr/bin/echo --node lab --agent main --revok
 
 Confirm one rule. Renewal replaces startup consent.
 Startup can detect `--pty` (terminal) despite closed input.
-Keep context, shell and executable spelling. Separate plain words with single spaces.
-Named shell scripts require the same path and unchanged contents.
+Keep context, shell and executable spelling. Use single spaces between plain words.
+Named scripts require unchanged paths and contents.
 Review quotes and expansions separately. Optional flags include `--env KEY=VALUE` and `--expires-in-days 7`.
 
 `--revoke` preserves executable rules. For multiple permissions per path, use
@@ -391,8 +411,8 @@ For allowlisted interpreters like `python3` or `node`, set `tools.exec.strictInl
 
 ## Safe bins (stdin-only)
 
-In allowlist mode, `tools.exec.safeBins` filters need **no allowlist entry**.
-They read only stdin and reject file arguments and path-like arguments.
+`tools.exec.safeBins` permits stdin filters **without allowlist entries**.
+OpenClaw rejects file and path-like arguments.
 
 <Warning>
 Keep interpreters and runtimes (`python3`, `node`, `ruby`, `bash`, `sh`, `zsh`)
@@ -515,35 +535,35 @@ grant in its native config; remove that separately.
 
 ## Standing grants for automations
 
-Older script approvals don't cover login startup. Prepare before upgrading.
+Older script approvals exclude login startup.
 
 <Steps>
-  <Step title="Find and pause affected schedules">
-    `openclaw approvals grants list --limit 500` can omit grants and truncate commands.
+  <Step title="Pause affected schedules before upgrading">
+    `openclaw approvals grants list --limit 500` can omit grants or truncate commands.
     Cross-check `openclaw automations list --all` and `openclaw automations show <id>`.
-    Pause with `openclaw automations disable <id>`.
+    Run `openclaw automations disable <id>`.
   </Step>
-  <Step title="Connect a reviewer on the updated Gateway">
-    Use Control UI, Android, iOS, macOS, or an API client with `approvals` or `exec-approvals`.
-    Chat and TUI can't review these requests.
+  <Step title="Connect a reviewer after upgrading the Gateway">
+    Use Control UI, Android, iOS, macOS or an API client with `approvals` or `exec-approvals`.
+    Chat and TUI can't review automations.
   </Step>
   <Step title="Resume before reviewing">
-    With your reviewer ready, safely resume the unchanged automation using `openclaw automations enable <id>`.
-    Review startup during the next eligible run. **Always allow** saves this automation's exact command.
-    For variations, review an eligible executable rule separately.
+    Run `openclaw automations enable <id>` when safe.
+    Review startup on the next eligible run. **Always allow** saves this automation's exact command.
+    Review eligible executable rules separately for variations.
   </Step>
 </Steps>
 
-Avoid extra runs. [Manual runs](/cli/cron#manual-runs) have real effects and triggers can skip them.
-Pausing preserves grants. Grants saved while disabled don't carry over when enabled.
+[Manual runs](/cli/cron#manual-runs) have real effects and triggers can skip them.
+Pausing preserves grants. Enabling drops grants saved while disabled.
 
 ### What a grant covers, and when it stops
 
-Scheduled runs can reuse grants silently. Forced noninteractive mode can block saved direct commands.
+Schedules can reuse grants silently. Forced noninteractive mode can block saved direct commands.
 Devices can't prompt during automation. Requests without reviewers fail.
 Heredocs, mutable direct scripts, and strict inline evaluation need fresh approval.
 
-Deleting the automation or changing its definition invalidates grants. Undoing edits won’t restore them.
+Deleting an automation or changing its definition permanently invalidates grants.
 Command, working directory, and environment must match.
 
 ### Grant lifetime
@@ -559,41 +579,41 @@ A run already starting may finish.
 
 ## Auto-allow skill CLIs
 
-With **Auto-allow skill CLIs** (`autoAllowSkills`), programs that installed skills use count as allowlisted on nodes.
+`autoAllowSkills` allowlists installed skills’ programs on nodes.
 
 <Warning>
-This assumes that you trust the Gateway and the node equally. For strict control, keep `autoAllowSkills: false`.
+Unless you trust Gateway and node equally, keep `autoAllowSkills: false`.
 </Warning>
 
 ## Control UI editing
 
-**Control UI → Devices → Command approvals** edits defaults, per-agent overrides, and allowlists. Choose **Gateway** or a
-**Node** at the top. If a node does not support remote editing, use `openclaw approvals` on that host. The Windows companion's
-rules are read-only here; edit them in the companion or with `openclaw approvals set --node <id|name|ip>`.
+In **Devices → Command approvals**, select **Gateway** or **Node** for defaults,
+agent overrides and allowlists. Without remote editing, run `openclaw approvals`
+on-device. Edit read-only Windows rules in the companion or with
+`openclaw approvals set --node <id|name|ip>`.
 
-A **Full** setting on the host does not allow what the Gateway config denies.
+Gateway denials override host **Full**.
 
 ## Approval flow
 
-1. The Gateway sends `exec.approval.requested` to operators.
-2. Choose **Allow once**, **Deny** or an available permanent option.
-3. OpenClaw rechecks policy and revocation before launch, then reports the outcome to the agent.
+Operators receive `exec.approval.requested`. Check the host. **Request details** lists environment
+names only. Choose **Allow once**, **Deny** or an available permanent option.
+On macOS, **Command-Return** approves once. **Escape** denies or closes.
 
-Requests expire after 30 minutes by default. Late decisions can't restart ended turns. `SYSTEM_RUN_DENIED` means the device refused.
-**Request details** lists environment variable names only.
+Requests expire after 30 minutes by default. Late approvals can't restart ended turns.
+OpenClaw rechecks policy and revocation before launching and reports results to the agent.
+`SYSTEM_RUN_DENIED` means the device refused.
 
-On macOS, check the host. **Command-Return** approves once. **Escape** denies or closes.
-For `host=node`, the prepared command, directory, agent and session take precedence. Changed `env` fails.
+For `host=node`, prepared `command`, `rawCommand`, `cwd`, `agentId` and `sessionKey` override later changes.
+Changed `env` fails.
 
-Review login startup in `openclaw approvals pending` before adding `--reviewed-login`
-to `approvals resolve` or using `/approve --reviewed-login <id> allow-once`. If approval stays pending,
-use an updated client.
+Review startup in `openclaw approvals pending` before using `approvals resolve --reviewed-login`
+or `/approve --reviewed-login <id> allow-once`. Update your client if approval stays pending.
 
 ## Approval scope summaries
 
-Some approvals show a summary of what they affect: a message (`message-send`), a payment (`payment`), or a public post
-(`external-post`). For example: `Send to 3 recipients via email (external): alice@example.com, bob@example.com, +1 more`. The
-summary is information only.
+Informational summaries can describe messages (`message-send`), payments (`payment`),
+or public posts (`external-post`). For example, `Send to 3 recipients via email (external): alice@example.com, bob@example.com, +1 more`.
 
 ## System events and denials
 

@@ -71,7 +71,7 @@ import {
   prepareLoginOperation,
   prepareSystemRunExecutableIdentityBinding,
   prepareSystemRunMutableFileBinding,
-  resolveMutableFileOperandSnapshot,
+  resolvePreparedFileOperandSnapshot,
   type SystemRunMutableFileBinding,
 } from "../infra/system-run-approval-binding.js";
 import { normalizeSystemRunApprovalPlan } from "../infra/system-run-approval-plan.js";
@@ -790,7 +790,7 @@ async function executeSystemRunPhase(
     (phase.policy.approvedByAsk ||
       phase.approvalSource !== undefined ||
       phase.security === "allowlist")
-      ? await resolveMutableFileOperandSnapshot({
+      ? await resolvePreparedFileOperandSnapshot({
           argv: phase.argv,
           cwd: phase.cwd,
           shellCommand: phase.shellPayload,
@@ -852,6 +852,13 @@ async function executeSystemRunPhase(
       );
       return;
     }
+    const dispatch = phase.plannedAllowlistArgv && phase.segments[0]?.resolution?.dispatch;
+    const requestedExecutables: Record<number, string> = {};
+    dispatch?.[0]?.argv.forEach((arg, index) => {
+      if (arg !== execArgv[index]) {
+        requestedExecutables[index] = arg;
+      }
+    });
     const execRequest: ExecHostRequest = {
       command: execArgv,
       ...(phase.loginOperation
@@ -861,7 +868,12 @@ async function executeSystemRunPhase(
             nodeId: opts.nodeId,
           }
         : {}),
-      rawCommand: execArgv === phase.argv ? phase.commandText || null : formatExecCommand(execArgv),
+      ...(Object.keys(requestedExecutables).length
+        ? { requestedExecutables }
+        : {
+            rawCommand:
+              execArgv === phase.argv ? phase.commandText || null : formatExecCommand(execArgv),
+          }),
       cwd: phase.cwd ?? null,
       env: phase.envOverrides ?? null,
       timeoutMs: phase.timeoutMs ?? null,
@@ -890,8 +902,18 @@ async function executeSystemRunPhase(
       return;
     }
     if (!response.ok) {
+      const wrapperMiss =
+        response.error.code === "UNAVAILABLE" &&
+        response.error.reason === "allowlist-miss" &&
+        dispatch?.some((launcher) =>
+          phase.allowlistMatches.some(
+            (rule) => "resolvedPath" in rule && rule.resolvedPath === launcher.resolvedRealPath,
+          ),
+        );
       await phase.deny(
-        response.error.message,
+        wrapperMiss
+          ? `${response.error.message}. If you upgraded the node first, update the macOS companion app and verify the wrapper’s effect before resuming unattended runs.`
+          : response.error.message,
         normalizeDeniedReason(response.error.reason),
         response.error.code === "PERMISSION_MISSING" ? response.error.details : undefined,
       );
@@ -928,6 +950,7 @@ async function executeSystemRunPhase(
           agentId: phase.agentId,
           loginOperation: phase.loginOperation,
           segments: phase.segments,
+          transportArgv: phase.argv,
           cwd: phase.cwd,
           env: phase.env,
           platform: process.platform,

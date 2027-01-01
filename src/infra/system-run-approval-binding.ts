@@ -3,6 +3,7 @@ import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { sha256Hex } from "./crypto-digest.js";
+import { isDispatchWrapperExecutable } from "./dispatch-wrapper-resolution.js";
 import { evaluateAuthorizationPlan } from "./exec-approvals-allowlist.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
@@ -19,17 +20,21 @@ import {
 } from "./exec-authorization-plan.js";
 import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
+  bindSandboxProfile,
   isPosixScriptShell,
   isGeneratedHashedArgPattern,
+  isTransparentEnv,
   realpathForExec,
   resolveExecutableRealPath,
   resolveExternalLauncher,
   resolveExternalLaunchers,
   resolveCommandResolutionFromArgv,
+  type ShellLauncher,
 } from "./exec-command-resolution.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import { normalizeHostOverrideEnvVarKey } from "./host-env-security.js";
 import { resolveEnvironmentValue } from "./process-env.js";
+import { resolvePowerShellInvocation } from "./shell-inline-command.js";
 import {
   extractShellWrapperInlineCommand,
   hasPosixLoginStartup,
@@ -68,7 +73,12 @@ import {
   isAmbiguousShellScriptPath,
 } from "./system-run-shell-file-operand.js";
 import { getWindowsPowerShellExePath } from "./windows-install-roots.js";
-import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
+import {
+  analyzeWindowsShellCommand,
+  isDirectWindowsShellPayload,
+  isLiteralWindowsDispatch,
+  isNodeCmdTransport,
+} from "./windows-shell-command.js";
 
 export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval script operand changed before execution";
@@ -326,7 +336,13 @@ async function prepareLoginLauncher(argv: string[], cwd: string, env: NodeJS.Pro
   if (!resolution) {
     return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
-  resolution.shellLaunch = await resolveExternalLaunchers({ argv, cwd, env, shellCommand: false });
+  resolution.shellLaunch = await resolveExternalLaunchers({
+    argv,
+    dispatch: resolution.dispatch,
+    cwd,
+    env,
+    shellCommand: false,
+  });
   const prepared = await prepareSystemRunExecutableIdentityBinding({
     segments: [{ argv, raw: argv.join(" "), resolution }],
     env,
@@ -485,6 +501,7 @@ export async function prepareLoginOperation(params: {
         operand.executable && operand.invocationPath,
         operand.snapshot.path,
         operand.snapshot.sha256,
+        ...(operand.profile?.profileArgPattern ? [operand.profile.profileArgPattern] : []),
       ]),
       ...(nodePty ? ["pty"] : []),
     ]),
@@ -764,12 +781,161 @@ export async function resolveMutableFileOperandSnapshot(params: {
       return file;
     }
   }
-  const identities = launch.binding.operands.map((operand) => operand.snapshot);
+  const identities = launch.binding.operands.map((operand) =>
+    segments[0]?.resolution?.dispatch &&
+    operand.executable &&
+    operand.invocationPath !== operand.snapshot.path
+      ? [operand.invocationPath, operand.snapshot]
+      : operand.snapshot,
+  );
   return {
     ok: true,
     snapshot: {
       ...file.snapshot,
       sha256: sha256Hex(JSON.stringify([file.snapshot.sha256, identities])),
+    },
+  };
+}
+
+function isPowerShellCommand(argv: string[]): boolean {
+  const invocation = resolvePowerShellInvocation(argv);
+  return invocation?.kind === "inline" && invocation.rest;
+}
+
+export async function resolvePreparedFileOperandSnapshot(
+  params: Parameters<typeof resolveMutableFileOperandSnapshot>[0],
+): ReturnType<typeof resolveMutableFileOperandSnapshot> {
+  const command = params.argv[4];
+  if (process.platform === "win32" && command && isNodeCmdTransport(params.argv, command)) {
+    const analysis = await analyzeWindowsShellCommand({ ...params, command });
+    const segment = analysis.segments[0];
+    if (segment && isLiteralWindowsDispatch(command, segment, params.argv)) {
+      const payload = await resolvePreparedFileOperandSnapshot({
+        ...params,
+        argv: segment.argv,
+        shellCommand: extractShellCommandFromArgv(segment.argv),
+      });
+      if (!payload.ok) {
+        return payload;
+      }
+      return payload.snapshot
+        ? { ok: true, snapshot: { ...payload.snapshot, argvIndex: 4 } }
+        : { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+    }
+  }
+  const file = await resolveMutableFileOperandSnapshot(params);
+  if (!file.ok || !isDispatchWrapperExecutable(params.argv[0] ?? "")) {
+    return file;
+  }
+  const unwrapped = file.snapshot ? unwrapArgvForMutableOperand(params.argv) : undefined;
+  if (unwrapped?.powerShell?.kind === "file" && !unwrapped.opaqueMultiplexerSeen) {
+    return file;
+  }
+  const resolution = await resolveCommandResolutionFromArgv(
+    params.argv,
+    params.cwd,
+    params.env,
+    process.platform,
+    { literalArgv: true, useCache: false },
+  );
+  if (!resolution?.dispatch || (resolution.policyBlocked && resolution.blockedWrapper !== "env")) {
+    return file;
+  }
+  const first = resolution.dispatch[0];
+  const scriptShell =
+    resolution.blockedWrapper === "env" && unwrapped
+      ? unwrapped.argv[0]
+      : resolution.execution.rawExecutable;
+  if (
+    resolution.dispatch.length === 1 &&
+    first &&
+    isPosixScriptShell(scriptShell ?? "") &&
+    (await isTransparentEnv(first))
+  ) {
+    return file;
+  }
+  const launcher = first?.resolvedRealPath;
+  if (!launcher && !file.snapshot) {
+    return file;
+  }
+  const prepared = await prepareSystemRunExecutableIdentityBinding({
+    ...params,
+    segments: [{ raw: "", argv: params.argv, resolution }],
+    shellCommand: false,
+  });
+  if (!prepared.ok) {
+    return prepared;
+  }
+  const { operands } = prepared.binding;
+  if (!launcher || operands.length < resolution.dispatch.length + 1) {
+    return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
+  let payloadSegments: readonly ExecCommandSegment[] = [];
+  if (
+    params.shellCommand &&
+    isPosixScriptShell(resolution.execution.rawExecutable) &&
+    !hasPosixShellStartupBeforeInlineCommand(params.argv)
+  ) {
+    const plan = await planShellAuthorization({
+      command: params.shellCommand,
+      shellArgv: resolution.effectiveArgv,
+      cwd: params.cwd,
+      env: params.env,
+    });
+    if (plan.ok) {
+      const commands = plan.groups.flatMap((group) =>
+        group.candidates.map((candidate) => candidate.sourceSegment),
+      );
+      payloadSegments = segmentsForInspection(commands);
+    }
+  } else if (
+    process.platform === "win32" &&
+    params.shellCommand &&
+    isPowerShellCommand(resolution.effectiveArgv ?? []) &&
+    isDirectWindowsShellPayload(params.shellCommand)
+  ) {
+    const analysis = await analyzeWindowsShellCommand({ ...params, command: params.shellCommand });
+    payloadSegments = analysis.segments;
+  }
+  if (payloadSegments.length) {
+    const payload = await prepareSystemRunExecutableIdentityBinding({
+      ...params,
+      segments: payloadSegments,
+      shellCommand: true,
+    });
+    if (!payload.ok) {
+      return payload;
+    }
+    operands.push(...payload.binding.operands);
+  }
+  const script = file.snapshot;
+  const childIndex = params.argv.length - (resolution.effectiveArgv?.length ?? 0);
+  const positions = operands.map((operand) => ({
+    invocation: operand.executable ? operand.invocationPath : undefined,
+    path: operand.snapshot.path,
+    sha256: operand.snapshot.sha256,
+    profile: operand.profile?.profileArgPattern,
+  }));
+  if (script?.argvIndex === childIndex) {
+    const child = positions[resolution.dispatch.length];
+    if (child?.path !== script.path || (child.sha256 && child.sha256 !== script.sha256)) {
+      return { ok: false, message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE };
+    }
+    child.sha256 = script.sha256;
+  } else if (script) {
+    positions.push({
+      invocation: undefined,
+      path: script.path,
+      sha256: script.sha256,
+      profile: undefined,
+    });
+  }
+  return {
+    ok: true,
+    snapshot: {
+      argvIndex: script?.argvIndex ?? 0,
+      path: script?.path ?? launcher,
+      sha256: sha256Hex(JSON.stringify(positions)),
     },
   };
 }
@@ -780,11 +946,13 @@ export async function revalidateApprovedMutableFileOperand(params: {
   argv: string[];
   cwd: string | undefined;
 }): Promise<boolean> {
-  const current = await resolveMutableFileOperandSnapshot({
+  const current = await resolvePreparedFileOperandSnapshot({
     env: params.env,
     argv: params.argv,
     cwd: params.cwd,
-    shellCommand: null,
+    shellCommand: isDispatchWrapperExecutable(params.argv[0] ?? "")
+      ? extractShellCommandFromArgv(params.argv)
+      : null,
   });
   return (
     current.ok &&
@@ -797,7 +965,11 @@ export async function revalidateApprovedMutableFileOperand(params: {
 export type SystemRunMutableFileBinding = {
   commands: string[][];
   operands: Array<
-    { argv: string[]; pathSearch?: { path?: string; pathExt?: string } } & (
+    {
+      argv: string[];
+      pathSearch?: { path?: string; pathExt?: string };
+      profile?: ShellLauncher;
+    } & (
       | {
           kind: "mutable";
           snapshot: SystemRunApprovalFileOperand;
@@ -1228,13 +1400,22 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
     if (params.loginPayload && executable !== executable?.trim()) {
       return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
     }
-    const { launchers } =
-      segment.resolution?.shellLaunch ??
-      (await resolveExternalLaunchers({
-        ...params,
-        argv: segment.sourceArgv ?? segment.argv,
-        wrapperArgv: segment.shellWrapper?.argv,
-      }));
+    const launchers =
+      segment.resolution?.shellLaunch?.launchers ??
+      (!segment.shellWrapper &&
+      (!segment.sourceArgv ||
+        (segment.sourceArgv.length === segment.argv.length &&
+          segment.sourceArgv.every((arg, i) => arg === segment.argv[i])))
+        ? segment.resolution?.dispatch
+        : undefined) ??
+      (
+        await resolveExternalLaunchers({
+          ...params,
+          dispatch: segment.resolution?.dispatch,
+          argv: segment.sourceArgv ?? segment.argv,
+          wrapperArgv: segment.shellWrapper?.argv,
+        })
+      ).launchers;
     const external = [...launchers];
     const effective = segment.resolution?.blockedWrapper && segment.resolution.effectiveArgv;
     const invocation = effective ? unwrapArgvForMutableOperand(effective) : undefined;
@@ -1245,22 +1426,16 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
     const powerShellFile = invocation?.powerShell?.kind === "file";
-    let loginUtility: string[] | undefined;
-    if (invocation && (powerShellFile || isPosixScriptShell(invocation.argv[0] ?? ""))) {
-      const innerLaunchers = invocation.launchers.slice(1);
-      if (
-        segment.resolution?.blockedWrapper !== "env" ||
-        (!powerShellFile && params.shellCommand && innerLaunchers.length > 0)
-      ) {
-        return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
-      }
-      for (const name of [...innerLaunchers, invocation.argv[0] ?? ""]) {
-        external.push(await resolveExternalLauncher([name], params));
-      }
-    } else if (
-      params.loginPayload &&
+    let primary = powerShellFile ? undefined : segment.resolution?.execution;
+    let primaryArgv = segment.argv;
+    const selectedEnv =
+      invocation?.launchers.length &&
       segment.resolution?.blockedWrapper === "env" &&
-      invocation?.launchers.length
+      segment.resolution.dispatch?.at(-1)?.argv.length === effective?.length;
+    if (
+      params.loginPayload &&
+      invocation?.launchers.length &&
+      segment.resolution?.blockedWrapper === "env"
     ) {
       const name = invocation.argv[0] ?? "";
       if (
@@ -1273,14 +1448,30 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       if (invocation.changedLookup && (!path.isAbsolute(name) || invocation.launchers.length > 1)) {
         return UNBOUND_LOOKUP;
       }
-      for (const launcher of invocation.launchers.slice(1)) {
-        external.push(await resolveExternalLauncher([launcher], params));
-      }
-      loginUtility = invocation.argv;
     }
-    let primary = powerShellFile ? undefined : segment.resolution?.execution;
-    if (loginUtility) {
-      primary = await resolveExternalLauncher(loginUtility, params);
+    if (
+      invocation &&
+      (selectedEnv || powerShellFile || isPosixScriptShell(invocation.argv[0] ?? ""))
+    ) {
+      const innerLaunchers = invocation.launchers.slice(1);
+      if (
+        segment.resolution?.blockedWrapper !== "env" ||
+        (isPosixScriptShell(invocation.argv[0] ?? "") &&
+          params.shellCommand &&
+          innerLaunchers.length > 0)
+      ) {
+        return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+      }
+      for (const name of innerLaunchers) {
+        external.push(await resolveExternalLauncher([name], params));
+      }
+      const receiver = await resolveExternalLauncher(invocation.argv, params);
+      if (selectedEnv) {
+        primary = receiver;
+        primaryArgv = invocation.argv;
+      } else {
+        external.push(receiver);
+      }
     } else if (
       params.loginPayload &&
       primary &&
@@ -1288,7 +1479,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
     ) {
       primary = await resolveExternalLauncher([primary.rawExecutable], params);
     }
-    for (const execution of [...external, primary]) {
+    for (const [index, execution] of [...external, primary].entries()) {
       if (!execution) {
         continue;
       }
@@ -1307,8 +1498,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       const lookup = {
         executable: true as const,
         literalArgv: !params.shellCommand,
-        argv:
-          execution === primary ? [...(loginUtility ?? segment.argv)] : [execution.rawExecutable],
+        argv: execution === primary ? [...primaryArgv] : [execution.rawExecutable],
         pathSearch,
       };
       const resolvedExecutable = execution.resolvedRealPath ?? execution.resolvedPath;
@@ -1345,7 +1535,19 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       } catch {
         return { ok: false, message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE };
       }
-      const identity = { ...lookup, invocationPath };
+      const launcher = external[index];
+      if (launcher && !(await bindSandboxProfile(launcher, params.cwd))) {
+        return {
+          ok: false,
+          message:
+            "SYSTEM_RUN_DENIED: check the selected sandbox profile file and read access before approval",
+        };
+      }
+      const identity = {
+        ...(launcher?.profileArgPattern ? { profile: launcher } : {}),
+        ...lookup,
+        invocationPath,
+      };
       if (await pathLooksMutableForShellPayload(resolvedExecutable)) {
         const snapshot = await snapshotFileOperandAtPath({ argvIndex: 0, filePath: realPath });
         if (!snapshot.ok) {
@@ -1483,6 +1685,13 @@ export async function revalidateSystemRunMutableFileBinding(params: {
   for (const operand of params.binding.operands) {
     if (!operand.executable) {
       continue;
+    }
+    if (operand.profile && !(await bindSandboxProfile(operand.profile, params.cwd))) {
+      return {
+        ok: false,
+        message:
+          "SYSTEM_RUN_DENIED: could not verify the sandbox profile. Check the file and review the command again.",
+      };
     }
     const env = operand.pathSearch
       ? {

@@ -2,16 +2,30 @@ import Foundation
 
 struct ExecHostValidatedRequest {
     let command: [String]
+    let approvalCommand: [String]
     let displayCommand: String
     let evaluationRawCommand: String?
     let approvalSource: ExecApprovalRequestSource?
     let delayedPolicySnapshot: ExecApprovalPolicySnapshot?
+
+    func matchesExecution(_ resolutions: [ExecCommandResolution]) -> Bool {
+        let positions = resolutions.flatMap { $0.transparentLaunchers + [$0] }
+        guard positions.count > 1, positions.last?.retainsInvocation == true else { return false }
+        var rebound = self.approvalCommand
+        for position in positions {
+            guard let argv = position.argv, let path = position.resolvedPath else { return false }
+            let index = rebound.count - argv.count
+            guard rebound.indices.contains(index) else { return false }
+            rebound[index] = path
+        }
+        return rebound.elementsEqual(self.command) { $0.utf8.elementsEqual($1.utf8) }
+    }
 }
 
 enum ExecHostPolicyDecision {
     case deny(ExecHostError)
-    case requiresPrompt
-    case allow
+    case requiresPrompt(ExecApprovalExecutableSnapshot.Check)
+    case allow(ExecApprovalExecutableSnapshot.Check)
 }
 
 enum ExecHostRequestEvaluator {
@@ -54,6 +68,21 @@ enum ExecHostRequestEvaluator {
             return invalid("executable has surrounding whitespace")
         }
 
+        var approvalCommand = request.command
+        if let requested = request.requestedExecutables {
+            guard !carriesDelayedAuthority, !requested.isEmpty,
+                  requested.count <= ExecEnvInvocationUnwrapper.maxWrapperDepth + 1
+            else { return invalid("invalid wrapper request") }
+            for (index, selector) in requested {
+                guard approvalCommand.indices.contains(index), !selector.isEmpty,
+                      selector == selector.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !selector.utf8.contains(0)
+                else { return invalid("invalid executable selector") }
+                approvalCommand[index] = selector
+            }
+            guard !ExecShellWrapperParser.extractForAllowlist(command: approvalCommand, rawCommand: nil).isWrapper
+            else { return invalid("expected direct wrapper execution") }
+        }
         let validatedCommand = ExecSystemRunCommandValidator.resolve(
             command: request.command,
             rawCommand: request.rawCommand)
@@ -61,6 +90,7 @@ enum ExecHostRequestEvaluator {
         case let .ok(resolved):
             return .success(ExecHostValidatedRequest(
                 command: request.command,
+                approvalCommand: approvalCommand,
                 displayCommand: resolved.displayCommand,
                 evaluationRawCommand: resolved.evaluationRawCommand,
                 approvalSource: approvalSource,
@@ -107,7 +137,8 @@ enum ExecHostRequestEvaluator {
     static func evaluate(
         context: ExecApprovalEvaluation,
         approvalDecision: ExecApprovalDecision?,
-        approvalSource: ExecApprovalRequestSource? = nil) -> ExecHostPolicyDecision
+        approvalSource: ExecApprovalRequestSource? = nil,
+        wrapperRequest: ExecHostValidatedRequest? = nil) -> ExecHostPolicyDecision
     {
         if let error = self.denialBeforeMatching(
             policy: context.policySnapshot,
@@ -117,14 +148,25 @@ enum ExecHostRequestEvaluator {
             return .deny(error)
         }
         let security = self.effectiveSecurity(policy: context.policySnapshot, approvalSource: approvalSource)
+        if let wrapperRequest,
+           context.boundCommand == nil || !wrapperRequest.matchesExecution(context.allowlistResolutions)
+        {
+            return .deny(ExecHostError(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DENIED: command paths differ. Check the node and app search paths.",
+                reason: "execution-plan-miss"))
+        }
         let approvedByAsk = approvalDecision != nil || approvalSource == .autoReview
         let requiresPrompt = approvalSource == nil && ExecApprovalHelpers.requiresAsk(
             ask: context.ask,
             security: security,
             allowlistMatch: context.allowlistMatch,
             skillAllow: context.skillAllow) && approvalDecision == nil
+        let protectedEnv = context.allowlistResolutions.count == 1 &&
+            context.allowlistResolutions.first?.transparentLaunchers.isEmpty == false
+        let check: ExecApprovalExecutableSnapshot.Check = protectedEnv ? .protectedEnv : .content
         if requiresPrompt {
-            return .requiresPrompt
+            return .requiresPrompt(check)
         }
 
         if security == .allowlist,
@@ -132,13 +174,17 @@ enum ExecHostRequestEvaluator {
            !context.skillAllow,
            !approvedByAsk
         {
+            let code = context.allowlistResolutions.last?.retainsInvocation == true ? "ALLOWLIST_MISS" : "UNAVAILABLE"
             return .deny(ExecHostError(
-                code: "UNAVAILABLE",
+                code: code,
                 message: "SYSTEM_RUN_DENIED: allowlist miss",
                 reason: "allowlist-miss"))
         }
 
-        return .allow
+        if security == .full, approvalSource == nil, approvalDecision == nil {
+            return .allow(.identity)
+        }
+        return .allow(check)
     }
 
     static func effectiveSecurity(
