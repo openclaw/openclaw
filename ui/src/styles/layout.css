@@ -1777,6 +1777,7 @@ div.shell.shell--onboarding {
   padding: 4px 10px 10px calc(var(--sidebar-text-offset) + var(--sidebar-session-row-inset));
   color: var(--muted);
   font-size: var(--control-ui-text-xs);
+  overflow-wrap: anywhere;
 }
 
 .sidebar-sessions > .sidebar-session-empty-hint {

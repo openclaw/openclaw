@@ -865,7 +865,7 @@ describe("sidebar session feedback", () => {
     },
   );
 
-  it("retries the failed host without spending a healthy host's cursor", async () => {
+  it("announces the failed host and retries it without spending a healthy host's cursor", async () => {
     const { sidebar, request, enableCatalog, reply } = await emptyCatalogFixture();
     const first = matchingCatalog();
     const hosts = first.catalogs[0]!.hosts;
@@ -877,7 +877,11 @@ describe("sidebar session feedback", () => {
       kind: "node" as const,
       connected: true,
     };
-    hosts.push({ ...remote, sessions: [], error: { code: "UNAVAILABLE", message: "Unavailable" } });
+    hosts.push({
+      ...remote,
+      sessions: [],
+      error: { code: "NODE_INVOKE_FAILED", message: "Read failed: token=fixture-only" },
+    });
     reply(async () => first);
     enableCatalog();
     await pageButton(sidebar, catalogMore);
@@ -885,6 +889,10 @@ describe("sidebar session feedback", () => {
     await expectHint(sidebar);
     const retry = await pageButton(sidebar, catalogMore);
     expect(retry.textContent).toContain("Retry");
+    const notice = () =>
+      sidebar.querySelector('.sidebar-session-empty-hint[role="status"]')?.textContent;
+    expect(notice()).toContain("Codex · Remote: Read failed");
+    expect(notice()).not.toContain("fixture-only");
     const recovered = matchingCatalog();
     const host = recovered.catalogs[0]!.hosts[0]!;
     Object.assign(host, remote);
@@ -902,6 +910,7 @@ describe("sidebar session feedback", () => {
       ),
     );
     await vi.waitFor(() => expect(sidebar.textContent).toContain("Remote build"));
+    expect(notice()).toBeUndefined();
     expect(sidebar.textContent).toContain("Catalog conversation");
     const more = await pageButton(sidebar, catalogMore);
     expect(more.textContent).toContain("Show more");
@@ -1058,25 +1067,34 @@ describe("sidebar session feedback", () => {
     await expectHint(sidebar);
   });
 
-  it("retries a failed fresh catalog in Running sessions before declaring it empty", async () => {
-    const { sidebar, enableCatalog, reply } = await emptyCatalogFixture();
-    const failed = catalogPage([]);
-    Object.assign(failed.catalogs[0]!, {
-      requiresFreshList: true,
-      error: { code: "FILTER_PARTIAL", message: "Incomplete catalog" },
-    });
-    reply(async () => failed);
-    enableCatalog();
-    await pageButton(sidebar, catalogMore);
-    sidebar.toggleRunningSessions();
-    await expectHint(sidebar);
-    const retry = await pageButton(sidebar, catalogMore);
-    expect(retry.textContent).toContain("Retry");
-    reply(async () => matchingCatalog());
-    retry.click();
-    await vi.waitFor(() => expect(sidebar.textContent).toContain(hint));
-    expect(sidebar.querySelector(catalogMore)).toBeNull();
-  });
+  it.each(["FILTER_PARTIAL", "UNAVAILABLE"])(
+    "announces %s once before retrying a fresh catalog in Running sessions",
+    async (code) => {
+      const { sidebar, enableCatalog, reply } = await emptyCatalogFixture();
+      const failed = catalogPage([]);
+      const catalog = failed.catalogs[0]!;
+      catalog.requiresFreshList = true;
+      catalog.error = { code, message: "Incomplete catalog" };
+      if (code === "UNAVAILABLE") {
+        catalog.hosts[0]!.error = { ...catalog.error };
+      }
+      reply(async () => failed);
+      enableCatalog();
+      await pageButton(sidebar, catalogMore);
+      sidebar.toggleRunningSessions();
+      await expectHint(sidebar);
+      const retry = await pageButton(sidebar, catalogMore);
+      expect(retry.textContent).toContain("Retry");
+      expect(sidebar.querySelector('.sidebar-session-empty-hint[role="status"]')?.textContent).toBe(
+        "Codex: Incomplete catalog",
+      );
+      reply(async () => matchingCatalog());
+      retry.click();
+      await vi.waitFor(() => expect(sidebar.textContent).toContain(hint));
+      expect(sidebar.querySelector(catalogMore)).toBeNull();
+      expect(sidebar.textContent).not.toContain("Incomplete catalog");
+    },
+  );
 
   it("retries an initial discovery failure without a catalog to page", async () => {
     const { sidebar, enableCatalog, reply } = await emptyCatalogFixture();

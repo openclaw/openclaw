@@ -475,13 +475,19 @@ export function renderSessionCatalogGroups(params: SessionCatalogGroupsParams) {
           !catalog.hosts.some((host) => host.sessions.length || host.nextCursor)))
     );
   };
-  const partialNotice = createMemo(() => {
+  const catalogNotice = createMemo(() => {
     const catalog = readCatalog();
     const messages = new Set<string>();
     for (const source of [catalog, ...catalog.hosts]) {
-      if (source.error && !sessionCatalogPageFailed(source)) {
-        messages.add(formatUiError(source.error.message));
+      if (!source.error) {
+        continue;
       }
+      const label =
+        "hostId" in source && source.error.message !== catalog.error?.message
+          ? `${catalog.label} · ${source.label}`
+          : catalog.label;
+      const message = formatUiError(source.error.message || source.error.code);
+      messages.add(`${label}: ${message}`);
     }
     return [...messages].join("; ");
   });
@@ -691,9 +697,9 @@ export function renderSessionCatalogGroups(params: SessionCatalogGroupsParams) {
           {renderCatalogHosts(params, true)}
         </div>
       </Show>
-      <Show when={partialNotice()}>
+      <Show when={catalogNotice()}>
         <span class="sidebar-session-empty-hint" role="status">
-          {readCatalog().label}: {partialNotice()}
+          {catalogNotice()}
         </span>
       </Show>
       {continuation()}
