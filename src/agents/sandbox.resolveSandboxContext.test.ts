@@ -601,6 +601,7 @@ describe("resolveSandboxContext", () => {
     if (!result) {
       throw new Error("expected sandbox workspace resolution");
     }
+    expect(result.backendId).toBe("docker");
     expect(typeof result.workspaceDir).toBe("string");
     const [syncOptions] = syncSkillsToWorkspaceMock.mock.calls[0] ?? [];
     expect(syncOptions).toMatchObject({
