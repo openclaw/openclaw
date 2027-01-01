@@ -94,17 +94,15 @@ export async function stageSandboxNode(
   arch: LinuxNodeRuntimeArch,
   assertCurrent: () => void,
 ): Promise<VerifiedSandboxNode> {
-  const generation = sandboxNodeGeneration(arch);
-  const relative = `${SANDBOX_NODE_DIRECTORY}/${generation}`;
-  try {
-    return await verifyExistingSandboxNode(target, arch, assertCurrent);
-  } catch (error) {
-    if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "not-found")) {
+  const relative = `${SANDBOX_NODE_DIRECTORY}/${sandboxNodeGeneration(arch)}`;
+  if (await target.exists(relative)) {
+    try {
+      return await verifyExistingSandboxNode(target, arch, assertCurrent);
+    } catch (error) {
+      if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "not-found")) {
+        throw repairRequired(relative, "is incomplete", error);
+      }
       throw error;
-    }
-    assertCurrent();
-    if (await target.exists(relative)) {
-      throw repairRequired(relative, "is incomplete", error);
     }
   }
   const { staging, publish, cleanup } = await createSandboxSkillStage(target, assertCurrent);

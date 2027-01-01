@@ -27,7 +27,7 @@ vi.mock("../../src/shared/node-runtime-release.js", async (importOriginal) => ({
 const { preparePackagedSandboxRuntime, readOfficialSandboxNodePayload } =
   await import("../../scripts/package-sandbox-runtime.mts");
 const { readSandboxNodePayload } = await import("../../src/shared/sandbox-node-runtime-files.js");
-const { verifyExistingSandboxNode } =
+const { stageSandboxNode, verifyExistingSandboxNode } =
   await import("../../src/skills/loading/sandbox-node-files.js");
 const { SANDBOX_NODE_ARCHIVE, SANDBOX_NODE_ASSETS, sandboxNodeGeneration } =
   await import("../../src/shared/sandbox-node-runtime.js");
@@ -121,6 +121,29 @@ it.each([
 ] as const)("rejects a %s payload even inside a pinned source archive", (_name, entries) => {
   const file = archive(entries());
   expect(() => readOfficialSandboxNodePayload(file, "x64")).toThrow();
+});
+
+it("verifies a complete generation published when staging checks its destination", async () => {
+  const directory = directories.make("sandbox-node-published-");
+  const targetRoot = await root(directory);
+  const relative = `.openclaw-runtime/${sandboxNodeGeneration("x64")}`;
+  const ready = path.join(directory, "ready");
+  await fs.mkdir(path.join(ready, "bin"), { recursive: true });
+  await fs.writeFile(path.join(ready, "bin/node"), executable, { mode: 0o555 });
+  await fs.writeFile(path.join(ready, "LICENSE"), license);
+  await fs.mkdir(path.join(directory, ".openclaw-runtime"));
+  const exists = targetRoot.exists.bind(targetRoot);
+  const observed = vi.spyOn(targetRoot, "exists").mockImplementationOnce(async (file) => {
+    await fs.rename(ready, path.join(directory, relative));
+    return exists(file);
+  });
+  try {
+    await expect(stageSandboxNode(targetRoot, directory, "x64", () => {})).resolves.toMatchObject({
+      executable: `${relative}/bin/node`,
+    });
+  } finally {
+    observed.mockRestore();
+  }
 });
 
 it("verifies retained bytes without creating or repairing a generation", async () => {
