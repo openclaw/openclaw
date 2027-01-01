@@ -6,7 +6,7 @@ import { publishMcpAppContext } from "../../lib/mcp-app-context.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { setChatHistoryLoad } from "./chat-history-state.ts";
-import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
+import { findRequestPayload, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { createCapturedChatSession } from "./chat-pane-session-operations.runtime.ts";
 import { consumePaneSessionHandoff } from "./chat-pane-shared.ts";
@@ -292,11 +292,12 @@ describe("createCapturedChatSession on a chat without a board", () => {
     await handleSendChat(destination);
     const sends = requestCalls(destination.request, "chat.send");
     expect(sends).toHaveLength(1);
-    expect(sends[0]?.[1]).toMatchObject({
+    const payload = findRequestPayload(destination.request, "chat.send", "ordinary first send");
+    expect(payload).toMatchObject({
       message: text,
       attachments: [{ fileName: "brief.pdf", content: "JVBERi0xLjQK" }],
     });
-    expect(sends[0]?.[1]?.workContext).toBeUndefined();
+    expect(payload.workContext).toBeUndefined();
   });
 
   it.each([
