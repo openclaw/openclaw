@@ -294,6 +294,7 @@ export async function runConfigurableTopLevelScenario(
       params: { driverEventId: string; token: string },
     ) => boolean;
     roomId: string;
+    signal?: AbortSignal;
     sutUserId: string;
     timeoutMs: number;
     tokenPrefix: string;
@@ -322,6 +323,7 @@ export async function runConfigurableTopLevelScenario(
       (params.replyPredicate?.(event, { driverEventId, token }) ?? event.relatesTo === undefined),
     roomId: params.roomId,
     since: startSince,
+    signal: params.signal,
     timeoutMs: params.timeoutMs,
   });
   return {
@@ -339,11 +341,13 @@ export async function runAssertedDriverTopLevelScenario(params: {
   context: MatrixQaScenarioContext;
   label: string;
   roomId?: string;
+  signal?: AbortSignal;
   tokenPrefix: string;
 }) {
   const result = await runConfigurableTopLevelScenario({
     ...resolveMatrixQaActorSyncParams(params.context, "driver"),
     roomId: params.roomId ?? params.context.roomId,
+    signal: params.signal,
     sutUserId: params.context.sutUserId,
     timeoutMs: params.context.timeoutMs,
     tokenPrefix: params.tokenPrefix,

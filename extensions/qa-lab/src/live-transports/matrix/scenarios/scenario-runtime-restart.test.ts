@@ -21,16 +21,18 @@ afterEach(() => {
 });
 
 it.each([
-  { duplicate: false, sendDelayMs: 0 },
-  { duplicate: true, sendDelayMs: 0 },
-  { duplicate: false, sendDelayMs: 9_000 },
+  { duplicate: false, sendDelayMs: 0, rejectSend: false },
+  { duplicate: true, sendDelayMs: 0, rejectSend: false },
+  { duplicate: false, sendDelayMs: 9_000, rejectSend: false },
+  { duplicate: false, sendDelayMs: 0, rejectSend: true },
 ])(
-  "observes fresh traffic with send delay $sendDelayMs and late duplicate $duplicate",
-  async ({ duplicate, sendDelayMs }) => {
+  "observes fresh traffic with send delay $sendDelayMs and late duplicate $duplicate, rejected: $rejectSend",
+  async ({ duplicate, sendDelayMs, rejectSend }) => {
     vi.useFakeTimers({ now: 0 });
     vi.stubEnv("OPENCLAW_QA_MATRIX_NO_REPLY_WINDOW_MS", "8000");
     const roomId = "!room:matrix-qa.test";
     const pending: Array<{ at: number; body: string; id: string }> = [];
+    let polls = 0;
     let restarted = false;
     let firstMarker = "";
     const context = createMatrixQaE2eeTestContext({
@@ -71,6 +73,9 @@ it.each([
         if (typeof init?.body !== "string") {
           throw new Error("Expected Matrix message JSON");
         }
+        if (restarted && rejectSend) {
+          return Response.json({ error: "fresh send rejected" }, { status: 429 });
+        }
         const sent = JSON.parse(init.body) as { body: string };
         const marker = sent.body.slice(sent.body.lastIndexOf(" ") + 1);
         if (!restarted) {
@@ -90,6 +95,7 @@ it.each([
       }
       expect(url.pathname).toBe("/_matrix/client/v3/sync");
       if (restarted) {
+        polls++;
         await new Promise<void>((resolve) => {
           setTimeout(resolve, 1_000);
         });
@@ -119,6 +125,16 @@ it.each([
 
     const completed = vi.fn();
     void runStaleSyncReplayDedupeScenario(context).then(completed, completed);
+    if (rejectSend) {
+      await vi.advanceTimersByTimeAsync(80_000);
+      expect(completed).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "fresh send rejected" }),
+      );
+      const pollsAtFailure = polls;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(polls).toBe(pollsAtFailure);
+      return;
+    }
     await vi.advanceTimersByTimeAsync(85_000);
     expect(context.observedEvents.map((event) => event.eventId)).toContain("$fresh-reply");
     expect(completed).not.toHaveBeenCalled();
@@ -126,7 +142,11 @@ it.each([
     if (!duplicate) {
       expect(completed).not.toHaveBeenCalled();
     }
-    await vi.advanceTimersByTimeAsync(3_001);
+    await vi.advanceTimersByTimeAsync(1_000);
+    if (sendDelayMs) {
+      expect(completed).not.toHaveBeenCalled();
+    }
+    await vi.advanceTimersByTimeAsync(2_001);
     if (duplicate) {
       expect(completed).toHaveBeenCalledWith(
         expect.objectContaining({

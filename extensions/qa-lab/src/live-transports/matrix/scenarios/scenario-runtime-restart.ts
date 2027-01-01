@@ -134,6 +134,7 @@ export async function runStaleSyncReplayDedupeScenario(context: MatrixQaScenario
   });
 
   const noReplyWindowMs = resolveMatrixQaNoReplyWindowMs(context.timeoutMs);
+  const observations = new AbortController();
   const noDuplicate = client
     .waitForOptionalRoomEvent({
       observedEvents: context.observedEvents,
@@ -147,6 +148,8 @@ export async function runStaleSyncReplayDedupeScenario(context: MatrixQaScenario
       roomId,
       since: firstMatchedSince ?? startSince,
       timeoutMs: noReplyWindowMs,
+      preserveCursorOnTimeout: true,
+      signal: observations.signal,
     })
     .then((duplicate) => {
       if (duplicate.matched) {
@@ -164,29 +167,18 @@ export async function runStaleSyncReplayDedupeScenario(context: MatrixQaScenario
         );
       }
     });
-  const freshToken = buildMatrixQaToken("MATRIX_QA_STALE_SYNC_DEDUPE_FRESH");
-  const [freshMatch, freshDriverEventId] = await Promise.all([
-    client.waitForRoomEvent({
-      observedEvents: context.observedEvents,
-      predicate: (event) =>
-        isMatrixQaExactMarkerReply(event, {
-          roomId,
-          sutUserId: context.sutUserId,
-          token: freshToken,
-        }) && event.relatesTo === undefined,
-      roomId,
-      since: firstMatchedSince ?? startSince,
-      timeoutMs: context.timeoutMs,
-    }),
-    client.sendTextMessage({
-      body: buildMentionPrompt(context.sutUserId, freshToken),
-      mentionUserIds: [context.sutUserId],
-      roomId,
-    }),
-    noDuplicate,
-  ]);
-  const freshReply = buildMatrixReplyArtifact(freshMatch.event, freshToken);
-  assertTopLevelReplyArtifact("fresh post-stale-sync-restart reply", freshReply);
+  const fresh = runAssertedDriverTopLevelScenario({
+    context,
+    label: "fresh post-stale-sync-restart reply",
+    roomId,
+    signal: observations.signal,
+    tokenPrefix: "MATRIX_QA_STALE_SYNC_DEDUPE_FRESH",
+  });
+  const [postRestart] = await Promise.all([fresh, noDuplicate]).catch(async (error: unknown) => {
+    observations.abort(error);
+    await Promise.allSettled([fresh, noDuplicate]);
+    throw error;
+  });
 
   return {
     details: [
@@ -196,8 +188,8 @@ export async function runStaleSyncReplayDedupeScenario(context: MatrixQaScenario
       `first driver event: ${replayDriverEventId}`,
       ...buildMatrixReplyDetails("first reply", firstReply),
       `duplicate replay window: ${noReplyWindowMs}ms`,
-      `fresh post-restart driver event: ${freshDriverEventId}`,
-      ...buildMatrixReplyDetails("fresh reply", freshReply),
+      `fresh post-restart driver event: ${postRestart.driverEventId}`,
+      ...buildMatrixReplyDetails("fresh reply", postRestart.reply),
     ].join("\n"),
   } satisfies MatrixQaScenarioExecution;
 }

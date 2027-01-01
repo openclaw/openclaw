@@ -40,13 +40,16 @@ type MatrixQaSyncParams = {
 export type MatrixQaRoomObserver = {
   prime(): Promise<string | undefined>;
   waitForOptionalRoomEvent(params: {
+    preserveCursorOnTimeout?: boolean;
     predicate: (event: MatrixQaObservedEvent) => boolean;
     roomId: string;
+    signal?: AbortSignal;
     timeoutMs: number;
   }): Promise<MatrixQaRoomEventWaitResult>;
   waitForRoomEvent(params: {
     predicate: (event: MatrixQaObservedEvent) => boolean;
     roomId: string;
+    signal?: AbortSignal;
     timeoutMs: number;
   }): Promise<{
     event: MatrixQaObservedEvent;
@@ -160,6 +163,7 @@ export function createMatrixQaRoomObserver(
       let cursorIndex = roomObserver.cursorIndexes.get(waitParams.roomId) ?? 0;
       let didPoll = false;
       while (true) {
+        waitParams.signal?.throwIfAborted();
         const matched = findMatrixQaObservedEventMatch({
           cursorIndex,
           events: roomObserver.events,
@@ -183,10 +187,12 @@ export function createMatrixQaRoomObserver(
 
         const elapsedMs = Date.now() - startedAt;
         if (elapsedMs >= waitParams.timeoutMs && (didPoll || waitParams.timeoutMs <= 0)) {
-          roomObserver.cursorIndexes.set(
-            waitParams.roomId,
-            Math.max(roomObserver.cursorIndexes.get(waitParams.roomId) ?? 0, cursorIndex),
-          );
+          if (!waitParams.preserveCursorOnTimeout) {
+            roomObserver.cursorIndexes.set(
+              waitParams.roomId,
+              Math.max(roomObserver.cursorIndexes.get(waitParams.roomId) ?? 0, cursorIndex),
+            );
+          }
           return {
             matched: false,
             since: roomObserver.since ?? startSince,
