@@ -173,7 +173,17 @@ async function measure() {
     stop.signal.throwIfAborted();
   }
 
-  async function drain(child, cleanup) {
+  const captured = new Set();
+  const containerId = /^[a-f0-9]{64}$/;
+  async function drain(child, verb) {
+    const cleanup = verb === "rm";
+    let printed = "";
+    async function readCreatedId() {
+      for await (const chunk of child.stdout) {
+        printed += Buffer.from(chunk).toString("latin1");
+      }
+      return printed;
+    }
     const deadline = Promise.withResolvers();
     const timers = [];
     function interrupt() {
@@ -198,18 +208,27 @@ async function measure() {
       stop.signal.addEventListener("abort", interrupt, { once: true });
     }
     try {
-      const output = Promise.all([child.stdout.text(), child.stderr.text()]).finally(() =>
+      const stdoutText = verb === "create" ? readCreatedId() : child.stdout.text();
+      const output = Promise.all([stdoutText, child.stderr.text()]).finally(() =>
         child.stdin.end(),
       );
       const [status, [stdout, stderr]] = await Promise.race([
         Promise.all([child.exited, output]),
         deadline.promise,
       ]);
+      if (verb === "create" && status === 0) {
+        assert.match(stdout.trim(), containerId);
+      }
       return [status, stdout, stderr];
     } finally {
       stop.signal.removeEventListener("abort", interrupt);
       for (const timer of timers) {
         clearTimeout(timer);
+      }
+      const id = printed.trim();
+      if (containerId.test(id)) {
+        assert(!captured.has(id), "Reused container ID");
+        captured.add(id);
       }
     }
   }
@@ -226,7 +245,7 @@ async function measure() {
       stdout: "pipe",
       stderr: "pipe",
     });
-    const [status, stdout, stderr] = await drain(child, cleanup);
+    const [status, stdout, stderr] = await drain(child, argv[0]);
     if (status !== 0) {
       if (!cleanup) {
         stop.signal.throwIfAborted();
@@ -270,13 +289,6 @@ async function measure() {
     }
   }
 
-  const captured = new Set();
-  function captureCreatedId(id) {
-    assert.match(id, /^[a-f0-9]{64}$/);
-    assert(!captured.has(id), "Reused container ID");
-    captured.add(id);
-    return id;
-  }
   async function removeCaptured() {
     const errors = [];
     for (const id of captured) {
@@ -312,8 +324,7 @@ async function measure() {
       const entered = performance.now();
       try {
         stop.signal.throwIfAborted();
-        const result = await run(argv, cpu);
-        return argv[0] === "create" ? captureCreatedId(result) : result;
+        return await run(argv, cpu);
       } catch (error) {
         stop.abort(error);
         throw error;
@@ -404,7 +415,7 @@ async function measure() {
     if (mode !== "provision") {
       for (const workspace of workspaces) {
         stop.signal.throwIfAborted();
-        retained.push(captureCreatedId(await run(createArgs(workspace))));
+        retained.push(await run(createArgs(workspace)));
       }
     }
     await sample("AA-1", sessions);

@@ -58,6 +58,17 @@ case "$verb" in
         /bin/sleep 0.01
       done
     fi
+    if [ "$id" = 2 ] && [ "$FAIL" = printed ]; then
+      trap ': > "$ROOT/terminated"; exit 143' TERM
+      printf '%064d\\n' "$id"
+      echo $$ > "$ROOT/waiting"
+      while [ ! -f "$ROOT/release" ]; do /bin/sleep 0.02; done
+      exit 1
+    fi
+    if [ "$id" = 1 ] && [ "$FAIL" = shutdown ]; then
+      printf '%064d\\n' "$id"
+      exit 5
+    fi
     if [ "$FAIL" = create ]; then
       if [ "$id" = 1 ]; then exit 5; fi
       /bin/sleep 0.04
@@ -380,7 +391,7 @@ describe.runIf(Boolean(bun))("rootless Podman burst", () => {
     },
   );
 
-  it.each(["interrupt", "stall", "orphan"])(
+  it.each(["interrupt", "stall", "orphan", "printed"])(
     "drains active commands after a terminal %s",
     async (failure) => {
       const f = fixture(["--mode", "start", "--scope"], failure);
@@ -433,14 +444,16 @@ describe.runIf(Boolean(bun))("rootless Podman burst", () => {
     },
   );
 
-  it.each(["create", "inspect", "id"])(
+  it.each(["create", "inspect", "id", "shutdown"])(
     "drains callers and removes only captured IDs after a failed %s",
     (failure) => {
       const { stdout, stderr, removed } = run([], failure);
       expect(stdout).toBe("");
       expect(stderr).toContain("FAILED (exit 1)");
       expect(removed).toEqual(
-        (failure === "inspect" ? [1, 2] : [2]).map((n) => "rm -f " + String(n).padStart(64, "0")),
+        (failure === "inspect" || failure === "shutdown" ? [1, 2] : [2]).map(
+          (n) => "rm -f " + String(n).padStart(64, "0"),
+        ),
       );
     },
   );

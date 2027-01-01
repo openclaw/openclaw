@@ -88,7 +88,8 @@ The default is 1,000 ms. Removals get five times that interval. After the grace
 period the supervisor sends SIGTERM to its own group and escalates to SIGKILL
 500 ms later. The driver allows a final 500 ms to drain the pipes. If stderr
 stalls, the driver still exits with status 1. Discard an incomplete final line.
-Check the private store even if a stopped create never returned its ID.
+The driver records a complete container ID even if the create command fails during shutdown.
+Check the private store if a stopped create never returned its ID.
 
 After retaining the JSONL output, verify the private engine has no containers,
 remove its image, and verify its image inventory is empty using the same explicit
