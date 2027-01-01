@@ -39,13 +39,13 @@ import {
   normalizeDashboardsDisplay,
   normalizeSessionFilesDisplay,
   normalizeTextScale,
+  normalizeTypefaceOverride,
   UI_APPEARANCE_DEFAULTS,
   type UiPreferences,
   type UiSettings,
 } from "./settings-contract.ts";
 import { normalizeTerminalFontFamily } from "./terminal-font.ts";
 import { parseThemeSelection } from "./theme.ts";
-import { normalizeTypefaceOverride } from "./typography.ts";
 
 export {
   normalizeCatalogOpenTarget,

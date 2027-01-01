@@ -151,11 +151,11 @@ The job owner is its `agentId`, else the agent in its session key, else the defa
 - Changing a default moves future results of every job that relies on it.
 - A default's `channel` must name an installed channel plugin. `openclaw doctor` lists defaults whose plugin is not active. `cron.agents` keys that differ only by case are rejected.
 
-Failure alerts have the same layers. `cron.creators.<profileId>.failureAlert` and `cron.agents.<agentId>.failureAlert` set the route fields (`mode`, `channel`, `to`, `threadId`, `accountId`); the creator route wins, and either replaces the `cron.failureAlert` route fields whole. Threshold, cooldown, skipped-run counting, and `enabled` stay Gateway-wide in `cron.failureAlert`. For Telegram topics, use `to: "-100123456789", threadId: 1` or `to: "-100123456789:topic:1"`. With no failure route, alerts use the job's primary announce destination, including a default. A `none` job still gets failure alerts through a configured failure route.
+Failure alerts follow the same order: `cron.creators.<profileId>.failureAlert` overrides `cron.agents.<agentId>.failureAlert`, which overrides `cron.failureAlert`. Each route replaces `mode`, `channel`, `to`, `threadId` and `accountId` together. Threshold, cooldown, skipped-run counting and `enabled` stay Gateway-wide. Without a failure route, alerts follow the report, including its default. A `none` job can still use a configured failure route.
 
 ### Owner delivery and direct messages
 
-Set `delivery.target: "owner"` (`--delivery-target owner`) to deliver to the owner's DM. If the owner cannot be identified, the job still runs and records the unavailable destination; the result goes nowhere else. `delivery.directPolicy: "block"` (`--direct-policy block`) blocks DM delivery for the job; the default is `allow`.
+Set `delivery.target: "owner"` (`--delivery-target owner`) to send results to the owner’s DM. If no owner is found, the job runs but records the unavailable destination without redirecting. `delivery.directPolicy: "block"` (`--direct-policy block`) blocks DMs, including saved `delivery.failureDestination` chats. The default is `allow`.
 
 ```bash
 openclaw automations edit <job-id> \
@@ -199,7 +199,7 @@ Failure notification routes resolve in this order:
 
 If a local model provider is unreachable, the skipped run can alert even without `includeSkipped`. Start the provider or check its endpoint. Recurring jobs resume on their own. For a paused job or a one-shot with no remaining run, use **Run Now** or reschedule.
 
-A required delivery failure is not an execution failure: the run records `status: "ok"` with `completionStatus: "failed"`, and retry backoff does not change. It can alert a separate failure destination at once, and still honors `failureAlert.cooldownMs`. The alert is never sent to the route that just failed.
+Failed required delivery records `status: "ok"` and `completionStatus: "failed"` without changing retry backoff. Only a separate destination can receive the immediate alert, subject to `failureAlert.cooldownMs`.
 
 `openclaw automations edit` tunes alerts per job:
 
@@ -213,7 +213,9 @@ A required delivery failure is not an execution failure: the run records `status
 | `--failure-alert-account-id`                                         | Channel account                    |
 | `--failure-alert-include-skipped`, `--failure-alert-exclude-skipped` | Count skipped runs, or ignore them |
 
-Changing a failure destination's channel clears its account. Set the account in the same edit; in `cron.update`, use `delivery.failureDestination.accountId`. Alerts that follow the report move with it when you change the report's chat.
+Changing the failure channel clears its account unless you set `delivery.failureDestination.accountId`. Switching to chat saves the report chat if a webhook would otherwise take over, even with `to: null`. Use `threadId: null` to drop an embedded topic.
+
+Changing defaults won’t move a saved alert. For new automatic selections, repeating `cron.add` with the same `declarationKey` and delivery settings keeps the chat across restarts and prompt changes. Different delivery settings replace it. Manual pins and older selections still follow the next declaration.
 
 In the Control UI, leave threshold or cooldown blank, or choose **Default** mode, to use Gateway defaults. A cooldown of `0` means no cooldown.
 
