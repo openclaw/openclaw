@@ -168,7 +168,10 @@ it.skipIf(process.platform === "win32")(
       expect(await verify(ready.stamp)).toEqual(ready);
       expect(digest).toHaveBeenCalledTimes(1);
       await fs.chmod(file, 0o444);
-      await expect(verify(ready.stamp)).rejects.toThrow("not executable");
+      await expect(verify(ready.stamp)).rejects.toMatchObject({
+        code: "SANDBOX_NODE_REPAIR_REQUIRED",
+        message: expect.stringContaining("not executable"),
+      });
       await expect(verify()).rejects.toThrow("not executable");
       await expect(
         runSkillsSyncFilesystem(
@@ -179,6 +182,14 @@ it.skipIf(process.platform === "win32")(
       ).rejects.toThrow("not executable");
       await fs.chmod(file, 0o555);
       expect(await verify()).toMatchObject({ executable: ready.executable });
+      await fs.writeFile(
+        path.join(path.dirname(file), "..", "LICENSE"),
+        Buffer.alloc(1024 * 1024 + 1),
+      );
+      await expect(verify(ready.stamp)).rejects.toMatchObject({
+        code: "SANDBOX_NODE_REPAIR_REQUIRED",
+        message: expect.stringContaining("Node changed"),
+      });
     } finally {
       digest.mockRestore();
     }

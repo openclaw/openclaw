@@ -1,7 +1,7 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
-import { isMissingPathError } from "../../infra/errno.js";
+import { hasErrnoCode, isMissingPathError } from "../../infra/errno.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import {
   LINUX_NODE_RUNTIME_TARGETS,
@@ -11,6 +11,7 @@ import {
 import {
   SANDBOX_BUN_FLAGS,
   SANDBOX_JS_EXEC,
+  SANDBOX_NODE_REPAIR_REQUIRED,
   sandboxNodeExecutable,
   type SandboxSkillRuntimeInvocation,
   type VerifiedSandboxNode,
@@ -284,6 +285,7 @@ export async function admitSandboxSkillRuntime(params: {
     admittedRuntimes.delete(admissionKey);
   }
   const cached = admittedRuntimes.get(admissionKey);
+  let repairError: Error | undefined;
   let failedLaunch: Extract<SandboxSkillRuntimeAdmission, { kind: "pending" }> | undefined;
   if (
     cached &&
@@ -299,7 +301,11 @@ export async function admitSandboxSkillRuntime(params: {
         if (isMissingPathError(error)) {
           return undefined;
         }
-        throw error;
+        if (!(error instanceof Error && hasErrnoCode(error, SANDBOX_NODE_REPAIR_REQUIRED))) {
+          throw error;
+        }
+        repairError = error;
+        return undefined;
       });
     owner.assertCurrent();
     signal.throwIfAborted();
@@ -315,6 +321,9 @@ export async function admitSandboxSkillRuntime(params: {
     } else {
       admittedRuntimes.delete(admissionKey);
       if (!verified && params.requiredRuntime) {
+        if (repairError) {
+          throw repairError;
+        }
         return { kind: "pending", reason: RUNTIME_PENDING };
       }
     }
@@ -329,6 +338,9 @@ export async function admitSandboxSkillRuntime(params: {
       }
       return { kind: "installed", image, container: owner.containerId, ...installed };
     }
+  }
+  if (repairError) {
+    throw repairError;
   }
   if (failedLaunch) {
     return failedLaunch;

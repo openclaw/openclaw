@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { configureFsSafeNative, getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import {
   remapExplicitSkillSelectionPath,
@@ -10,6 +10,12 @@ import {
 import { prepareEmbeddedSkills } from "../../agents/embedded-agent-runner/skill-runtime.js";
 import { resolveRuntimeSkillsPrompt } from "../../agents/embedded-agent-runner/skills-prompt.js";
 import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
+import { retainSandboxContainerUsage } from "../../agents/sandbox/container-usage.js";
+import * as persistent from "../../agents/sandbox/persistent-exec.js";
+import { acquireSandboxRuntimeUse } from "../../agents/sandbox/registry-lifecycle.js";
+import { removeRegistryEntry, updateRegistry } from "../../agents/sandbox/registry.js";
+import { useSandboxRegistryState } from "../../agents/sandbox/registry.test-support.js";
+import { retireUnusedSandboxSkillGenerations } from "../../agents/sandbox/skill-runtime-retirement.js";
 import * as runtimeAdmission from "../../agents/sandbox/skill-runtime.js";
 import { createAgentToolsSandboxContext } from "../../agents/test-helpers/agent-tools-sandbox-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -115,7 +121,7 @@ async function createFixture(skillDirectory = "demo") {
       skillFilter,
       sandboxRuntime: {
         ...params.sandboxRuntime,
-        backend: guest(),
+        backend: selection.backend ?? guest(),
         onQualified: (rows) => {
           qualified = rows;
         },
@@ -573,6 +579,100 @@ it.each(["digest", "skill-key", "claimant", "bundled-root"] as const)(
     expect(probe).not.toHaveBeenCalled();
   },
 );
+
+describe("registered guests upgrading a released workspace", () => {
+  useSandboxRegistryState("sandbox-released-peers-");
+
+  it.each(["upgrade", "removed", "unseen", "independent"] as const)(
+    "keeps the verified predecessor for an idle registered peer until %s",
+    async (mode) => {
+      const f = await createFixture();
+      const { helper, revision, readPath } = await seedReleased(f);
+      const a = guest("a-shared");
+      const b = guest("b-shared");
+      const workspaceDir = mode === "independent" ? f.workspace : f.target;
+      const scopeKey = "shared";
+      for (const backend of [a, b]) {
+        await updateRegistry({
+          containerName: backend.runtimeId,
+          backendId: backend.id,
+          sessionKey: backend === b && mode === "independent" ? "other" : scopeKey,
+          workspaceDir,
+          image: "fixture",
+          createdAtMs: 1,
+          lastUsedAtMs: 1,
+        });
+      }
+      vi.spyOn(persistent, "hasSandboxPersistentExecCustody").mockResolvedValue(false);
+      using use = await acquireSandboxRuntimeUse({ workspaceDir, scopeKey });
+      using lifetime = new DisposableStack();
+      const setupUse = lifetime.adopt(retainSandboxContainerUsage(scopeKey), (release) =>
+        release(),
+      );
+      const select = (backend: SandboxBackendHandle) => {
+        f.selection.contextKey = (backend === a ? "a" : "b").repeat(64);
+        f.selection.backend = backend;
+      };
+      const retire = async () => {
+        const qualified = await f.qualify();
+        expect(qualified).toMatchObject([
+          { contextKey: f.selection.contextKey, sourceRevision: f.revision },
+        ]);
+        const retired = vi.fn();
+        await retireUnusedSandboxSkillGenerations({
+          workspaceDir,
+          targetWorkspaceDir: f.target,
+          materializedScopeKey: mode === "independent" ? scopeKey : undefined,
+          qualified,
+          setupUse,
+          assertCurrent: () => {},
+          retire: async (run) => {
+            await use.retireUnused(async (current) => {
+              await run(current);
+              retired();
+            });
+          },
+        });
+        expect(retired).toHaveBeenCalledOnce();
+      };
+      const installed = { kind: "installed", family: "node", executable: "/bin/node" } as const;
+      select(a);
+      f.admission.mockResolvedValue({ ...installed, container: a.runtimeId });
+      const [active] = await f.sync();
+      expect(active?.sourceRevision).toBe(f.revision);
+      await retire();
+      if (mode !== "independent") {
+        await fs.access(helper);
+        if (mode !== "unseen") {
+          select(b);
+          const probe = vi
+            .fn<SandboxBackendHandle["runShellCommand"]>()
+            .mockResolvedValue({ code: 0, stdout: Buffer.from("ready"), stderr: Buffer.alloc(0) });
+          runtimeAdmission.bindSandboxSkillRuntimeOwner(b, { runRuntimeProbe: probe });
+          f.admission.mockResolvedValue({ kind: "pending", reason: "No JavaScript runtime" });
+          expect(await f.sync()).toMatchObject([{ readPath, sourceRevision: revision }]);
+          expect(probe).toHaveBeenCalledOnce();
+          f.selection.backend = undefined;
+          expect(await f.sync()).toMatchObject([{ readPath, sourceRevision: revision }]);
+        }
+        if (mode === "upgrade") {
+          select(b);
+          f.admission.mockResolvedValue({ ...installed, container: b.runtimeId });
+          expect(await f.sync()).toMatchObject([{ sourceRevision: f.revision }]);
+          await fs.access(helper);
+        } else {
+          await removeRegistryEntry(b.runtimeId);
+          select(a);
+          f.admission.mockResolvedValue({ ...installed, container: a.runtimeId });
+        }
+        await retire();
+      }
+      await expect(fs.access(helper)).rejects.toMatchObject({ code: "ENOENT" });
+      await fs.access(active!.readPath);
+      expect(await f.qualify()).toEqual([]);
+    },
+  );
+});
 
 it.each(["upgrade", "revoke", "both-first"] as const)(
   "keeps one released copy until the last context qualifies its replacement or loses access (%s)",

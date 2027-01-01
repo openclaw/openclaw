@@ -44,8 +44,11 @@ function fileStamp({ exactIdentity, stat }: Pick<OpenResult, "exactIdentity" | "
 
 function executableStamp(file: Pick<OpenResult, "exactIdentity" | "stat">) {
   if (process.platform !== "win32" && (file.stat.mode & 0o111) === 0) {
-    throw new Error(
-      "Prepared sandbox Node is not executable. Restore its execute permissions and retry.",
+    throw Object.assign(
+      new Error(
+        "Prepared sandbox Node is not executable. Restore its execute permissions and retry.",
+      ),
+      { code: SANDBOX_NODE_REPAIR_REQUIRED },
     );
   }
   return fileStamp(file);
@@ -70,15 +73,19 @@ export async function verifyExistingSandboxNode(
     }
   }
   const expected = LINUX_NODE_RUNTIME_TARGETS[arch];
-  const executable = await target.read(nodePath, {
-    maxBytes: expected.executableBytes,
-    ...policy,
-  });
+  const read = async (file: string, maxBytes: number) => {
+    try {
+      return await target.read(file, { maxBytes, ...policy });
+    } catch (error) {
+      if (hasErrnoCode(error, "too-large")) {
+        throw repairRequired(relative, "changed", error);
+      }
+      throw error;
+    }
+  };
+  const executable = await read(nodePath, expected.executableBytes);
   const stamp = executableStamp(executable);
-  const license = await target.read(licensePath, {
-    maxBytes: 1024 * 1024,
-    ...policy,
-  });
+  const license = await read(licensePath, 1024 * 1024);
   try {
     verifySandboxNodePayload({ executable: executable.buffer, license: license.buffer }, arch);
   } catch (error) {

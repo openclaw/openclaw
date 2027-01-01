@@ -81,6 +81,7 @@ export type SkillsSyncFilesystemOperation =
       operation: "retire-generations";
       target: SkillsSyncTarget;
       qualified: SyncedSkillGeneration[];
+      registeredConsumers?: string[];
     }
   | { operation: "remove"; target: SkillsSyncTarget; relativePath: string }
   | {
@@ -219,6 +220,7 @@ export async function runSkillsSyncFilesystem(
             return false;
           }
         },
+        request.registeredConsumers,
       );
       assertMutationCurrent();
       if (!retirement) {

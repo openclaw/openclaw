@@ -3,6 +3,7 @@ import type { SandboxStateOwnerPath } from "./state-owner-path.js";
 
 export async function retireUnusedSandboxSkillGenerations(params: {
   workspaceDir: string;
+  materializedScopeKey?: string;
   setupUse: () => void;
   qualified: SyncedSkillGeneration[];
   targetWorkspaceDir: string;
@@ -51,7 +52,16 @@ export async function retireUnusedSandboxSkillGenerations(params: {
       assertRetirement();
       const { retireWorkspaceSkillGenerations } =
         await import("../../skills/loading/workspace-skill-sync.runtime.js");
+      const consumers = held.filter(
+        (current) =>
+          params.materializedScopeKey === undefined ||
+          current.sessionKey === params.materializedScopeKey,
+      );
+      if (!consumers.length) {
+        return;
+      }
       await retireWorkspaceSkillGenerations({
+        registeredConsumers: consumers.map((current) => current.containerName),
         qualified: params.qualified,
         targetWorkspaceDir: params.targetWorkspaceDir,
         signal: params.signal,

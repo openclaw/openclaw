@@ -7,7 +7,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveExecutablePath } from "../../infra/executable-path.js";
 import { LINUX_NODE_RUNTIME_TARGETS } from "../../shared/node-runtime-release.js";
-import { sandboxNodeGeneration } from "../../shared/sandbox-node-runtime.js";
+import {
+  SANDBOX_NODE_REPAIR_REQUIRED,
+  sandboxNodeGeneration,
+} from "../../shared/sandbox-node-runtime.js";
 import { shellEscape } from "../../shared/shell-quote.js";
 import { projectSandboxSkillFiles } from "../../skills/loading/workspace-skill-runtime-generation.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
@@ -315,47 +318,101 @@ it("joins cancellation to the in-flight guest probe", async () => {
   expect(f.stage).not.toHaveBeenCalled();
 });
 
-it.each([
-  ["node", false],
-  ["bun", false],
-  ["node", true],
-  ["bun", true],
-] as const)(
-  "uses an installed %s without staging when a cached launch failed=%s",
-  async (family, cached) => {
+function repairFailure() {
+  return Object.assign(new Error("Packaged Node changed. Repair the runtime."), {
+    code: SANDBOX_NODE_REPAIR_REQUIRED,
+  });
+}
+
+it.each(["exact", "unavailable", "cancelled"] as const)(
+  "preserves the %s outcome when a cached runtime needs repair",
+  async (mode) => {
     const f = setup();
-    if (cached) {
-      expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({ kind: "bundled" });
+    const initial = await admitSandboxSkillRuntime(f.input);
+    if (initial.kind !== "bundled") {
+      throw new Error("Expected a bundled runtime");
     }
-    f.run.mockReset();
+    const failure = repairFailure();
+    const controller = new AbortController();
+    const stopped = new Error("Verification cancelled");
+    f.run
+      .mockReset()
+      .mockResolvedValue({ code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
     f.exec.mockClear();
-    f.stage.mockClear();
-    if (cached) {
-      f.run.mockResolvedValueOnce({ code: 137, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
-    }
-    f.run.mockResolvedValue({
-      code: 0,
-      stderr: Buffer.alloc(0),
-      stdout: Buffer.from(
-        JSON.stringify({
-          platform: "linux",
-          supported: true,
-          family,
-          executable: `/usr/bin/${family}`,
-        }),
-      ),
+    f.input.verifyExisting.mockImplementationOnce(async () => {
+      if (mode === "cancelled") {
+        controller.abort(stopped);
+      }
+      throw failure;
     });
-    expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({
-      kind: "installed",
-      family,
-      executable: `/usr/bin/${family}`,
-    });
-    expect(f.stage).not.toHaveBeenCalled();
-    expect(f.exec).toHaveBeenCalledTimes(2);
-    expect(f.run).toHaveBeenCalledTimes(cached ? 2 : 1);
-    expect(f.run.mock.calls[0]![0].signal).toBe(f.run.mock.calls.at(-1)![0].signal);
+    await expect(
+      admitSandboxSkillRuntime({
+        ...f.input,
+        signal: controller.signal,
+        requiredRuntime:
+          mode === "exact"
+            ? {
+                kind: "bundled",
+                family: "node",
+                executable: initial.executable,
+              }
+            : undefined,
+      }),
+    ).rejects.toBe(mode === "cancelled" ? stopped : failure);
+    expect(f.exec).toHaveBeenCalledTimes(mode === "unavailable" ? 1 : 0);
+    expect(f.run).toHaveBeenCalledTimes(mode === "unavailable" ? 1 : 0);
+    expect(f.stage).toHaveBeenCalledOnce();
   },
 );
+
+it.each([
+  ["node", "cold"],
+  ["bun", "cold"],
+  ["node", "launch"],
+  ["bun", "launch"],
+  ["node", "repair"],
+  ["bun", "repair"],
+] as const)("uses an installed %s without staging on %s admission", async (family, state) => {
+  const f = setup();
+  if (state !== "cold") {
+    expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({ kind: "bundled" });
+  }
+  f.run.mockReset();
+  f.exec.mockClear();
+  f.stage.mockClear();
+  if (state === "repair") {
+    f.input.verifyExisting.mockRejectedValueOnce(repairFailure());
+  } else if (state === "launch") {
+    f.run.mockResolvedValueOnce({ code: 137, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
+  }
+  f.run.mockResolvedValue({
+    code: 0,
+    stderr: Buffer.alloc(0),
+    stdout: Buffer.from(
+      JSON.stringify({
+        platform: "linux",
+        supported: true,
+        family,
+        executable: `/usr/bin/${family}`,
+      }),
+    ),
+  });
+  expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({
+    kind: "installed",
+    family,
+    executable: `/usr/bin/${family}`,
+  });
+  expect(f.stage).not.toHaveBeenCalled();
+  expect(f.exec).toHaveBeenCalledTimes(2);
+  expect(f.run).toHaveBeenCalledTimes(state === "launch" ? 2 : 1);
+  expect(f.run.mock.calls[0]![0].signal).toBe(f.run.mock.calls.at(-1)![0].signal);
+  if (state === "repair") {
+    expect(f.input.verifyExisting.mock.calls[0]![1].signal).toBe(f.run.mock.calls[0]![0].signal);
+    expect(f.run.mock.calls[0]![0].script).toContain("for name in node bun");
+    expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({ kind: "installed", family });
+    expect(f.input.verifyExisting).toHaveBeenCalledOnce();
+  }
+});
 
 it("leaves an incompatible guest pending after testing the packaged interpreter", async () => {
   const f = setup();

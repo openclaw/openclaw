@@ -272,6 +272,7 @@ export async function ensureSandboxWorkspaceLayout(
                 await import("./skill-runtime-retirement.js");
               await retireUnusedSandboxSkillGenerations({
                 workspaceDir,
+                materializedScopeKey: cfg.workspaceAccess === "rw" ? scopeKey : undefined,
                 targetWorkspaceDir,
                 qualified,
                 setupUse,
