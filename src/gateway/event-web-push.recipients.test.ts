@@ -246,7 +246,7 @@ it("settles an in-flight question only on original browsers that retain access",
 
   const current = subscriptions.map((subscription) =>
     subscription.deviceId === "rebound"
-      ? { ...subscription, userProfileId: "another-person" }
+      ? Object.assign({}, subscription, { userProfileId: "another-person" })
       : subscription,
   );
   setBrowsers(...current, askingBrowser("new-browser"));
