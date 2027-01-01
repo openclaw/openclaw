@@ -261,8 +261,12 @@ async function runWithTimeoutAndAbort<T>(
 }
 
 export type ProcessExecRestrictEvaluationResult =
-  | { decision: "abstain"; reasons: string[]; policyIds: string[] }
-  | { decision: "ask"; reasons: string[]; policyIds: string[] }
+  | {
+      decision: "abstain" | "ask";
+      reasons: string[];
+      policyIds: string[];
+      isCurrent: () => boolean;
+    }
   | { decision: "deny"; reason: string; policyIds: string[] };
 
 export async function evaluateProcessExecRestrictPolicies(params: {
@@ -278,7 +282,7 @@ export async function evaluateProcessExecRestrictPolicies(params: {
 }): Promise<ProcessExecRestrictEvaluationResult> {
   const restrictEntries = params.policies.filter((entry) => entry.role === "restrict");
   if (restrictEntries.length === 0) {
-    return { decision: "abstain", reasons: [], policyIds: [] };
+    return { decision: "abstain", reasons: [], policyIds: [], isCurrent: () => true };
   }
 
   const registry = params.registry === undefined ? getActivePluginRegistry() : params.registry;
@@ -425,22 +429,17 @@ export async function evaluateProcessExecRestrictPolicies(params: {
   }
   params.abortSignal?.throwIfAborted();
 
-  const lost = restrictions.find(({ binding }) => !binding?.isCurrent());
+  const lostRestriction = () => restrictions.find(({ binding }) => !binding?.isCurrent());
+  const lost = lostRestriction();
   if (lost) {
     return unloaded(`${lost.entry.plugin}/${lost.entry.policy}`);
   }
 
-  if (askReasons.length > 0) {
-    return {
-      decision: "ask",
-      reasons: askReasons,
-      policyIds: askPolicyIds,
-    };
-  }
   return {
-    decision: "abstain",
-    reasons: [],
-    policyIds: evaluatedPolicyIds,
+    decision: askReasons.length > 0 ? "ask" : "abstain",
+    reasons: askReasons,
+    policyIds: askReasons.length > 0 ? askPolicyIds : evaluatedPolicyIds,
+    isCurrent: () => !lostRestriction(),
   };
 }
 

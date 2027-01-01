@@ -15,7 +15,10 @@ import {
 import { snapshotFileOperandAtPath } from "../infra/system-run-file-snapshot.js";
 import { prepareOomScoreAdjustedSpawn } from "../process/linux-oom-score.js";
 import { resolveGatewayExecApprovalDrift } from "./bash-tools.exec-approval-binding.js";
-import type { ProcessGatewayAllowlistParams } from "./bash-tools.exec-host-gateway.types.js";
+import type {
+  PreparedGatewayLaunch,
+  ProcessGatewayAllowlistParams,
+} from "./bash-tools.exec-host-gateway.types.js";
 import {
   execShellRuntimeEnv,
   prepareHostExecSpawn,
@@ -26,7 +29,7 @@ import type { getShellConfig } from "./shell-utils.js";
 
 export class GatewayLaunchBindingError extends Error {}
 
-export type PreparedGatewayLaunch = NonNullable<Awaited<ReturnType<typeof prepareGatewayLaunch>>>;
+export type { PreparedGatewayLaunch };
 
 export async function prepareGatewayLaunch(
   params: ProcessGatewayAllowlistParams,
@@ -38,7 +41,7 @@ export async function prepareGatewayLaunch(
     enforcedCommand?: string;
     segmentSatisfiedBy: readonly ExecSegmentSatisfiedBy[];
   },
-) {
+): Promise<PreparedGatewayLaunch | undefined> {
   const { shell, plan } = options;
   if (
     !shell ||
@@ -186,11 +189,15 @@ export async function prepareGatewayLaunch(
       if (drift) {
         throw new GatewayLaunchBindingError(drift);
       }
-      if (
-        resolveExecLaunchEnv(spec.env, false) !== spec.env ||
-        !isDeepStrictEqual(child, childInvocation())
-      ) {
-        throw new GatewayLaunchBindingError("Gateway launch inputs changed before execution");
+      if (resolveExecLaunchEnv(spec.env, false) !== spec.env) {
+        throw new GatewayLaunchBindingError(
+          "Gateway launch environment no longer matches the prepared environment",
+        );
+      }
+      if (!isDeepStrictEqual(child, childInvocation())) {
+        throw new GatewayLaunchBindingError(
+          "Gateway child invocation no longer matches the prepared invocation",
+        );
       }
     },
   };

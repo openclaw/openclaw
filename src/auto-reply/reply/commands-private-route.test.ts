@@ -221,8 +221,11 @@ it("preserves command identity and bounds private route expiry with an overflowi
   );
 });
 
-it("preserves origin reviewer custody when delivery moves to a private target", () => {
-  const commandParams = buildCommandParams();
+it("preserves the exec policy and origin reviewer when delivery moves to a private target", () => {
+  const config: OpenClawConfig = {
+    tools: { exec: { policies: [{ plugin: "guard", policy: "review", role: "restrict" }] } },
+  };
+  const commandParams = buildCommandParams(structuredClone(config));
   commandParams.ctx.ApprovalReviewerDeviceId = "  device-origin-reviewer  ";
 
   expect(
@@ -233,6 +236,7 @@ it("preserves origin reviewer custody when delivery moves to a private target", 
       threadId: 42,
     }),
   ).toEqual({
+    config,
     host: "gateway",
     security: "allowlist",
     ask: "always",

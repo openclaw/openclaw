@@ -277,10 +277,6 @@ policy or budget enforcement.
 - Policy ids only need to be unique within your plugin.
 - `matcher` takes the same tool-id list as `before_tool_call`. Omit it to match all tools.
 
-For a [Gateway process policy](/tools/exec#gateway-process-policies), register `target: "process.exec"`, `id`, `description`, and an `evaluate(subject, context)` or `observe(event)` handler. These registrations do not run as `before_tool_call` policies. The operator selects the role in `tools.exec.policies`.
-
-A restriction returns `{ kind: "abstain" }`, `{ kind: "ask" }`, or `{ kind: "deny" }`. Keep optional `reason` text suitable for display to the operator. For `exact` binding, the subject describes the prepared launch command and includes a digest of the sanitized launch environment. Otherwise, treat it as a request, not a guarantee of the final environment. Observers can correlate `pending` and `final` decisions by `requestId`. They receive a digest and risk flags, not the command, environment values, or reviewer rationale. An `allow` reports admission, not process completion.
-
 If a `before_tool_call` hook changes the parameters, trusted policies check the new
 parameters once more. They can block the call, change the parameters again, or ask for
 approval.
@@ -293,6 +289,21 @@ hook ask for approval of the new parameters, both must be approved, trusted poli
 
 A caller that cannot apply changed arguments can set `requiresUnchangedParams: true` to
 reject them before the user is asked.
+
+#### Gateway process policies
+
+Set `tools.exec.policies` to a list of `{ plugin, policy, role }` entries for local Gateway commands, including `/bash` and `!`. An agent's list replaces the global list. Each plugin and policy pair can appear once.
+
+- `observe` receives asynchronous audit events and cannot change a decision.
+- `restrict` can deny a command or require one-time approval, even in full mode. A denial wins over an approval request. A missing or failing restriction blocks execution. `timeoutMs` defaults to 15000 per policy, with a 120000 ms combined limit.
+
+With `requireExactBinding: true`, the Gateway runs only commands whose launch inputs it can pin and recheck. A single absolute executable with simple literal arguments can qualify, including an interpreter with a readable script. The Gateway binds the working directory, shell, executable, script and prepared environment. A changed file or directory stops launch.
+
+Pipelines, PTYs, shell snapshots, late environment grants and commands awaiting built-in review do not qualify. Leave `requireExactBinding` off if your policy needs to evaluate these requests.
+
+To implement a policy, register `target: "process.exec"`, `id`, `description`, and an `evaluate(subject, context)` or `observe(event)` handler. These registrations do not run as `before_tool_call` policies.
+
+A restriction returns `{ kind: "abstain" }`, `{ kind: "ask" }`, or `{ kind: "deny" }`. Keep optional `reason` text suitable for display to the operator. For `exact` binding, the subject describes the prepared launch command and includes a digest of the sanitized launch environment. Otherwise, treat it as a request, not a guarantee of the final environment. Observers can correlate `pending` and `final` decisions by `requestId`. They receive a digest and risk flags, not the command, environment values, or reviewer rationale. An `allow` reports admission, not process completion.
 
 ### Worker placement tools
 

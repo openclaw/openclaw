@@ -7,6 +7,7 @@ import { createTestApprovalManager } from "../gateway/exec-approval-manager.test
 import { commitExecAuthorizationLocked } from "../infra/exec-approvals.js";
 import type { ProcessExecAuditEvent } from "../infra/process-exec-policy-types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { revokePluginRecord } from "../plugins/registry-lifecycle.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
@@ -270,6 +271,103 @@ describe("Gateway local shared process.exec policy gate", () => {
     expect(commitExecAuthorizationLocked).not.toHaveBeenCalled();
   });
 
+  it.each(["auto-review", "ask-fallback"] as const)(
+    "defers the %s audit until final admission and records one late refusal",
+    async (source) => {
+      const registry = createEmptyPluginRegistry();
+      const observed: ProcessExecAuditEvent[] = [];
+      const final = Promise.withResolvers<void>();
+      registry.trustedToolPolicies.push({
+        pluginId: "audit",
+        source: "runtime",
+        policy: {
+          id: "log",
+          description: "audit",
+          target: "process.exec",
+          observe(event) {
+            observed.push(event);
+            final.resolve();
+          },
+        },
+      });
+      activatePolicies(registry);
+      const automatic = source === "auto-review";
+      vi.mocked(commitExecAuthorizationLocked).mockClear();
+      const result = await processGatewayAllowlist(
+        makeParams(await createTempDir(), {
+          command: "node --version",
+          security: automatic ? "allowlist" : "full",
+          ask: automatic ? "on-miss" : "always",
+          autoReview: automatic,
+          approvalTransport: {
+            observeToolAttempts: false,
+            bindExecution: vi.fn(),
+            assertExecution: vi.fn(),
+            review: async () => ({
+              decision: "allow-once",
+              risk: "low",
+              rationale: "version check",
+              userAuthorization: "high",
+            }),
+            request: async ({ id }) => ({
+              id,
+              expiresAtMs: Date.now() + 60000,
+              finalDecision: null,
+            }),
+            waitDecision: vi.fn(),
+          },
+          processExecPolicies: [{ plugin: "audit", policy: "log", role: "observe" }],
+        }),
+      );
+      expect(commitExecAuthorizationLocked).toHaveBeenCalledWith(
+        expect.objectContaining({
+          authorization: expect.objectContaining({ source }),
+        }),
+      );
+      expect(result.settleLaunch).toBeTypeOf("function");
+      expect(observed).toEqual([]);
+      result.settleLaunch?.("binding-changed");
+      result.settleLaunch?.("allow");
+      await final.promise;
+      expect(observed).toEqual([
+        expect.objectContaining({
+          stage: "final",
+          decision: "deny",
+          reasonCode: "binding-changed",
+        }),
+      ]);
+    },
+  );
+
+  it.each([false, true])(
+    "retains abstaining restrictions through the spawn guard (bypass: %s)",
+    async (bypassApprovals) => {
+      const registry = createEmptyPluginRegistry();
+      const evaluate = vi.fn(() => ({ kind: "abstain" as const }));
+      registry.trustedToolPolicies.push({
+        pluginId: "guard",
+        source: "runtime",
+        policy: { id: "check", target: "process.exec", description: "review", evaluate },
+      });
+      activatePolicies(registry);
+      const [owner] = registry.plugins;
+      if (!owner) {
+        throw new Error("missing policy owner");
+      }
+      const result = await processGatewayAllowlist(
+        makeParams(await createTempDir(), {
+          bypassApprovals,
+          processExecPolicies: [{ plugin: "guard", policy: "check", role: "restrict" }],
+        }),
+      );
+      expect(result.assertCurrent).toBeTypeOf("function");
+      expect(() => result.assertCurrent?.()).not.toThrow();
+      revokePluginRecord(registry, owner);
+      expect(() => result.assertCurrent?.()).toThrow("selected process policy");
+      expect(evaluate).toHaveBeenCalledOnce();
+    },
+  );
+
   it("merges stacked restrict asks into one manager record and blocks full fallback on expiry", async (context) => {
     const workdir = await createTempDir();
     const command = "git log -n 5 | head -n 3";
@@ -436,6 +534,8 @@ describe("Gateway local shared process.exec policy gate", () => {
     );
     expect(observeOnlyResult.deniedResult).toBeUndefined();
     expect(observed).toHaveLength(0);
+    expect(observeOnlyResult.settleLaunch).toBeTypeOf("function");
+    observeOnlyResult.settleLaunch?.("allow");
     await vi.waitFor(() => {
       expect(observed).toHaveLength(1);
     });
@@ -571,6 +671,14 @@ describe("Gateway local shared process.exec policy gate", () => {
       const decision = mode === "blocking" ? "allow-once" : "deny";
       expect(await manager.resolve(approvalId, decision, "operator")).toBe(true);
       const result = await pending;
+      if (mode === "blocking") {
+        expect(await result.revalidateBeforeExecution?.()).toBeUndefined();
+        result.assertCurrent?.();
+        expect(observed.map((event) => event.stage)).toEqual(["pending"]);
+        expect(result.settleLaunch).toBeTypeOf("function");
+        result.settleLaunch?.("allow");
+        result.settleLaunch?.("spawn-failed");
+      }
       await stages.final.promise;
       expect(observed).toHaveLength(2);
       expect(observed[1]).toMatchObject({

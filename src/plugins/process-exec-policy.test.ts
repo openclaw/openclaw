@@ -1,11 +1,16 @@
 import { setImmediate } from "node:timers/promises";
-import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { observeAgentRunApprovalWait } from "../agents/agent-run-approval-wait.js";
 import {
   onAgentEventForRun,
   resetAgentEventsForTest,
   type AgentEventPayload,
 } from "../infra/agent-events.js";
+import { prepareExecApprovalPresentation } from "../infra/approval-presentation.js";
+import {
+  sanitizeExecApprovalDisplayText,
+  sanitizeExecApprovalWarningText,
+} from "../infra/exec-approval-text-sanitize.js";
 import type {
   ProcessExecAuditEvent,
   ProcessExecRestrictEvaluation,
@@ -253,6 +258,46 @@ describe("trusted-tool-policy silent-drop fix & target: process.exec", () => {
     expect(onRes2).toHaveBeenCalledWith("deny");
   });
 
+  it("budgets merged reasons in the Gateway display representation", async () => {
+    const registry = createEmptyPluginRegistry();
+    const space = String.fromCodePoint(160);
+    const firstTitle = "Review" + (space + "file").repeat(8);
+    const label = "Second" + space + "reason";
+    const visibleLabel = sanitizeExecApprovalDisplayText(label);
+    const requests = [
+      { title: firstTitle, description: "First reason" + (space + "item").repeat(40) },
+      { title: label, description: visibleLabel + ": details" + (space + "item").repeat(40) },
+    ];
+    registry.trustedToolPolicies = requests.map((requireApproval, index) => ({
+      pluginId: "display-" + index,
+      source: "runtime",
+      policy: {
+        id: String(index),
+        description: "Check the requested file",
+        evaluate: () => ({ requireApproval }),
+      },
+    }));
+    const result = await runTrustedToolPolicies(
+      { toolName: "read", params: { path: "README.md" } },
+      { toolName: "read" },
+      { registry },
+    );
+    const approval = result?.requireApproval;
+    assert.isDefined(approval);
+    expect(approval.title).toBe(sanitizeExecApprovalDisplayText(approval.title));
+    expect(approval.description).toBe(sanitizeExecApprovalWarningText(approval.description));
+    expect(approval.description.split(visibleLabel)).toHaveLength(2);
+    expect(approval.description).toContain("First reason");
+    expect(approval.description).toContain(visibleLabel + ": details");
+    expect(
+      prepareExecApprovalPresentation("plugin", approval, approval.allowedDecisions),
+    ).toMatchObject({
+      title: approval.title,
+      description: approval.description,
+      allowedDecisions: ["allow-once", "deny"],
+    });
+  });
+
   it("ignores target: process.exec registrations during before_tool_call policy runs", async () => {
     const evaluate = vi.fn(() => ({ kind: "deny" as const }));
     const registry = createEmptyPluginRegistry();
@@ -385,6 +430,7 @@ describe("evaluateProcessExecRestrictPolicies & dispatchProcessExecAudit", () =>
     });
     expect(mergedAsk).toEqual({
       decision: "ask",
+      isCurrent: expect.any(Function),
       reasons: [
         "deploy-policy/prod-freeze: release freeze active",
         "workspace-guard/pipe-review: review pipeline",

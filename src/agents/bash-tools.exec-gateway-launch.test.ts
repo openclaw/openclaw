@@ -18,7 +18,9 @@ import { sha256Hex } from "../infra/crypto-digest.js";
 import { mergeGatewayAgentCliPath } from "../infra/openclaw-cli-shim.js";
 import type { ProcessExecutionSubjectV1 } from "../infra/process-exec-policy-types.js";
 import type { PluginTrustedProcessExecPolicyRegistration } from "../plugins/host-hooks.js";
+import { projectPluginContributions } from "../plugins/registry-contributions.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { revokePluginRecord } from "../plugins/registry-lifecycle.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
@@ -79,8 +81,10 @@ describe.skipIf(process.platform === "win32")("Gateway prepared launch", () => {
         policy: { target: "process.exec", id: "audit", description: "audit", observe },
       });
     }
-    registry.plugins.push(createPluginRecord({ id: "guard", source: "runtime" }));
+    const owner = createPluginRecord({ id: "guard", source: "runtime" });
+    registry.plugins.push(owner);
     setActivePluginRegistry(registry);
+    return { registry, owner };
   }
   it("binds the actual shell, executable and script before dispatch and rejects changed inputs", async () => {
     const cwd = await realpath(tempDirs.make("gateway-launch-"));
@@ -153,8 +157,13 @@ describe.skipIf(process.platform === "win32")("Gateway prepared launch", () => {
   });
 
   for (const detached of [false, true]) {
-    for (const changed of [false, true]) {
-      it(`${detached ? "detached" : "blocking"} approval ${changed ? "stops a changed script" : "dispatches the prepared launch"}`, async (context) => {
+    for (const scenario of [
+      "dispatches the prepared launch",
+      "stops a changed script",
+      "keeps the retained owner",
+      "rejects a revoked owner",
+    ] as const) {
+      it(`${detached ? "detached" : "blocking"} approval ${scenario}`, async (context) => {
         const cwd = await realpath(tempDirs.make("gateway-approval-"));
         const command = "/bin/sh ready.sh";
         const script = path.join(cwd, "ready.sh");
@@ -173,7 +182,7 @@ describe.skipIf(process.platform === "win32")("Gateway prepared launch", () => {
         const subjects: ProcessExecutionSubjectV1[] = [];
         const final = Promise.withResolvers<void>();
         const decisions: [string, number][] = [];
-        register(
+        const { registry, owner } = register(
           async (subject) => {
             subjects.push(subject);
             return { kind: "ask" };
@@ -241,15 +250,27 @@ describe.skipIf(process.platform === "win32")("Gateway prepared launch", () => {
         const [subject] = subjects;
         assert.isDefined(subject);
         expect(subject.bindingLevel).toBe("exact");
+        const changed = scenario === "stops a changed script";
+        const revoked = scenario === "rejects a revoked owner";
         if (changed) {
           await writeFile(script, "printf updated");
+        } else if (revoked) {
+          revokePluginRecord(registry, owner);
+        } else if (scenario === "keeps the retained owner") {
+          const next = createEmptyPluginRegistry();
+          next.plugins.push(owner, createPluginRecord({ id: "sibling" }));
+          projectPluginContributions(registry, owner, next);
+          setActivePluginRegistry(next);
         }
         expect(await manager.resolve(id, "allow-once", "operator")).toBe(true);
         const result = detached ? await delivery.promise : (await pending).details;
         await final.promise;
-        expect(decisions).toEqual([["ask", 0], changed ? ["deny", 0] : ["allow", 1]]);
-        if (changed) {
-          expect(JSON.stringify(result)).toContain("operand changed before execution");
+        expect(subjects).toHaveLength(1);
+        expect(decisions).toEqual([["ask", 0], changed || revoked ? ["deny", 0] : ["allow", 1]]);
+        if (changed || revoked) {
+          expect(JSON.stringify(result)).toContain(
+            revoked ? "selected process policy" : "operand changed before execution",
+          );
           expect(spawn).not.toHaveBeenCalled();
           return;
         }

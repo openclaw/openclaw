@@ -88,6 +88,7 @@ import {
   resolveGatewayExecApprovalFollowupText,
 } from "./bash-tools.exec-host-gateway.output.js";
 import type {
+  GatewayLaunchOutcome,
   ProcessGatewayAllowlistParams,
   ProcessGatewayAllowlistResult,
 } from "./bash-tools.exec-host-gateway.types.js";
@@ -113,7 +114,19 @@ const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
 };
 const MAX_GATEWAY_AUTO_REVIEW_CANDIDATES = 64;
 
-function createProcessExecAudit(params: ProcessGatewayAllowlistParams) {
+export function createGatewayProcessExecAudit(
+  params: Pick<
+    ProcessGatewayAllowlistParams,
+    | "runId"
+    | "agentId"
+    | "sessionId"
+    | "sessionKey"
+    | "toolCallId"
+    | "command"
+    | "env"
+    | "processExecPolicies"
+  > & { workdir?: string },
+) {
   let snapshot: Promise<BuiltProcessExecutionSubject> | undefined;
   let settled = false;
   let policyIds: string[] = [];
@@ -168,6 +181,13 @@ function createProcessExecAudit(params: ProcessGatewayAllowlistParams) {
   return {
     ensureSubject,
     emit,
+    settleLaunch: (outcome: GatewayLaunchOutcome, allowReason?: "standing-grant") => {
+      if (outcome === "allow") {
+        emit("allow", allowReason);
+      } else {
+        emit("deny", outcome);
+      }
+    },
     recordPolicies: (ids: string[]) => {
       policyIds = ids;
     },
@@ -177,10 +197,13 @@ function createProcessExecAudit(params: ProcessGatewayAllowlistParams) {
 export async function processGatewayAllowlist(
   params: ProcessGatewayAllowlistParams,
 ): Promise<ProcessGatewayAllowlistResult> {
-  const audit = createProcessExecAudit(params);
+  const audit = createGatewayProcessExecAudit(params);
   try {
     return await evaluateGatewayAllowlist(params, audit);
   } catch (error) {
+    if (error instanceof GatewayLaunchBindingError) {
+      return createGatewayExecDenial(params)(error.message);
+    }
     audit.emit("deny", params.signal?.aborted ? "run-aborted" : "host-denied");
     throw error;
   }
@@ -188,7 +211,7 @@ export async function processGatewayAllowlist(
 
 async function evaluateGatewayAllowlist(
   params: ProcessGatewayAllowlistParams,
-  audit: ReturnType<typeof createProcessExecAudit>,
+  audit: ReturnType<typeof createGatewayProcessExecAudit>,
 ): Promise<ProcessGatewayAllowlistResult> {
   const deny = createGatewayExecDenial(params);
   const { approvals, hostSecurity, hostAsk, askFallback } = await resolveExecHostApprovalContext({
@@ -203,7 +226,15 @@ async function evaluateGatewayAllowlist(
     (entry) => entry.role === "restrict",
   );
   const bypassApprovals = params.bypassApprovals === true;
-  let processExecRestrictEvaluated = false;
+  let restrictionsCurrent: (() => boolean) | undefined;
+  const assertRestrictionsCurrent = () => {
+    if (hasBlockingProcessExecPolicies && !restrictionsCurrent?.()) {
+      audit.emit("deny", "policy-denied");
+      throw new GatewayLaunchBindingError(
+        "Gateway launch denied: a selected process policy was unloaded or replaced",
+      );
+    }
+  };
   let processExecPolicyAsked = false;
   const cwdAuthorizationBound =
     !bypassApprovals && (hostSecurity === "allowlist" || hostAsk !== "off");
@@ -371,6 +402,7 @@ async function evaluateGatewayAllowlist(
       throw new Error("Exec authorization has not been committed");
     }
     assertCommittedAuthorization();
+    assertRestrictionsCurrent();
   };
   const durableApprovalRequiresBinding =
     hostSecurity === "allowlist" &&
@@ -398,6 +430,7 @@ async function evaluateGatewayAllowlist(
     });
     const delayedAuthorization =
       options.source === "explicit-approval" || options.source === "auto-review";
+    assertRestrictionsCurrent();
     assertCommittedAuthorization = await commitExecAuthorizationLocked({
       agentId: params.agentId,
       matches: allowlistMatches,
@@ -532,10 +565,9 @@ async function evaluateGatewayAllowlist(
   const applyRestrictions = async (
     proposedOutcome: "allow" | "ask",
   ): Promise<ProcessGatewayAllowlistResult | undefined> => {
-    if (!hasBlockingProcessExecPolicies || processExecRestrictEvaluated) {
+    if (!hasBlockingProcessExecPolicies || restrictionsCurrent) {
       return undefined;
     }
-    processExecRestrictEvaluated = true;
     if (
       proposedOutcome === "allow" &&
       !hostRequiresAsk &&
@@ -575,6 +607,7 @@ async function evaluateGatewayAllowlist(
       audit.emit("deny", "policy-denied");
       return deny(result.reason);
     }
+    restrictionsCurrent = result.isCurrent;
     if (result.decision === "ask") {
       if (!built.mutableFileBinding) {
         audit.emit("deny", "binding-unavailable");
@@ -594,22 +627,16 @@ async function evaluateGatewayAllowlist(
     return undefined;
   };
 
-  const admitLaunch = (): ProcessGatewayAllowlistResult => {
-    if (!preparedLaunch && !processExecPolicyAsked) {
-      audit.emit("allow");
-      return {};
-    }
-    return {
-      preparedLaunch,
-      settleLaunch: (outcome) => {
-        if (outcome === "allow") {
-          audit.emit("allow");
-        } else {
-          audit.emit("deny", outcome);
-        }
-      },
-    };
-  };
+  const admitLaunch = (
+    guard = assertCurrent,
+    allowReason?: "standing-grant",
+  ): ProcessGatewayAllowlistResult => ({
+    assertCurrent: guard,
+    preparedLaunch,
+    settleLaunch: processExecPolicies.length
+      ? (outcome) => audit.settleLaunch(outcome, allowReason)
+      : undefined,
+  });
 
   if (bypassApprovals) {
     const denial = await applyRestrictions("allow");
@@ -617,7 +644,10 @@ async function evaluateGatewayAllowlist(
       return denial;
     }
     if (!processExecPolicyAsked) {
-      return { ...admitLaunch(), execCommandOverride: preparedLaunch?.command };
+      return {
+        ...admitLaunch(assertRestrictionsCurrent),
+        execCommandOverride: preparedLaunch?.command,
+      };
     }
   }
 
@@ -662,14 +692,20 @@ async function evaluateGatewayAllowlist(
           reason,
           decision: "standing-grant",
         });
-        audit.emit(approved ? "allow" : "deny", approved ? "standing-grant" : "grant-invalidated");
+        if (!approved) {
+          audit.emit("deny", "grant-invalidated");
+        }
       };
       return {
         execCommandOverride: enforcedCommand,
-        assertCurrent: consumeGrant.assertCurrent,
+        ...admitLaunch(() => {
+          consumeGrant.assertCurrent();
+          assertRestrictionsCurrent();
+        }, "standing-grant"),
         initiateSpawn: consumeGrant.initiateSpawn,
         releaseSpawn: consumeGrant.releaseSpawn,
         revalidateBeforeExecution: async () => {
+          assertRestrictionsCurrent();
           let grantUse: Awaited<ReturnType<typeof consume>> | undefined;
           try {
             grantUse = await consume(params.signal);
@@ -880,10 +916,9 @@ async function evaluateGatewayAllowlist(
             source: "auto-review",
             resolvedPath: autoReviewResolvedPath,
           });
-          audit.emit("allow");
           return {
+            ...admitLaunch(),
             execCommandOverride: approvedEnforcedCommand,
-            assertCurrent,
             revalidateBeforeExecution,
           };
         }
@@ -1048,13 +1083,12 @@ async function evaluateGatewayAllowlist(
           params.workdir,
         ),
       });
-      audit.emit("allow");
       const execCommandOverride =
         fallbackSecurity === "allowlist" ? fallbackEnforcedCommand : enforcedCommand;
       return {
+        ...admitLaunch(),
         execCommandOverride,
         allowWithoutEnforcedCommand: execCommandOverride === undefined,
-        assertCurrent,
         revalidateBeforeExecution,
       };
     }
@@ -1209,7 +1243,6 @@ async function evaluateGatewayAllowlist(
         ...admitLaunch(),
         execCommandOverride: approvalDecision.execCommandOverride,
         allowWithoutEnforcedCommand: approvalDecision.execCommandOverride === undefined,
-        assertCurrent,
         revalidateBeforeExecution,
       };
     }
@@ -1267,7 +1300,10 @@ async function evaluateGatewayAllowlist(
           }
           try {
             await commitApprovalDecision(approvalDecision);
-          } catch {
+          } catch (error) {
+            if (error instanceof GatewayLaunchBindingError) {
+              return { status: "operand-drift" as const, message: error.message };
+            }
             return { status: "approval-state-write-failed" as const };
           }
           if (params.signal?.aborted) {
@@ -1371,7 +1407,7 @@ async function evaluateGatewayAllowlist(
         return;
       }
 
-      audit.emit("allow");
+      audit.settleLaunch("allow");
       const { run } = admitted;
 
       const outcome = await run.promise;
@@ -1399,10 +1435,10 @@ async function evaluateGatewayAllowlist(
       await sendExecApprovalFollowupResult(followupTarget, summary);
     })()
       .catch(async (): Promise<void> => {
+        audit.emit("deny", params.signal?.aborted ? "run-aborted" : "approval-request-failed");
         if (gatewayInvocationStarted || params.signal?.aborted) {
           return;
         }
-        audit.emit("deny", "approval-request-failed");
         await sendApprovalRequestFailedFollowup();
       })
       .catch(() => undefined);
@@ -1440,7 +1476,6 @@ async function evaluateGatewayAllowlist(
   return {
     ...admitLaunch(),
     execCommandOverride: preparedLaunch?.command ?? enforcedCommand,
-    assertCurrent,
     ...(approvedCwdSnapshot
       ? {
           revalidateBeforeExecution: () =>

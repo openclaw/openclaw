@@ -1,8 +1,10 @@
 import type { SafeBinProfile } from "../infra/exec-safe-bin-policy.js";
 import type { ToolExecPolicyConfigEntry } from "../infra/process-exec-policy-types.js";
+import type { SystemRunMutableFileBinding } from "../infra/system-run-approval-binding.js";
+import type { ApprovedCwdSnapshot } from "../infra/system-run-cwd-binding.js";
 import type { SpawnInitiation } from "../process/spawn-initiation.js";
 import type { SecretEgressSentinelBinding } from "../secrets/egress-proxy/proxy-server.js";
-import type { PreparedGatewayLaunch } from "./bash-tools.exec-gateway-launch.js";
+import type { prepareHostExecSpawn } from "./bash-tools.exec-host-spawn.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import type {
   DurableExecOptions,
@@ -34,9 +36,21 @@ export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
   cleanupMs?: number;
 };
 
+export type PreparedGatewayLaunch = {
+  command: string;
+  spec: Awaited<ReturnType<typeof prepareHostExecSpawn>>;
+  binding: SystemRunMutableFileBinding;
+  contentBinding: SystemRunMutableFileBinding;
+  cwdSnapshot: ApprovedCwdSnapshot;
+  reviewed: { ok: true; command: string };
+  revalidate: () => Promise<void>;
+};
+
+export type GatewayLaunchOutcome = "allow" | "binding-changed" | "run-aborted" | "spawn-failed";
+
 export type ProcessGatewayAllowlistResult = {
   preparedLaunch?: PreparedGatewayLaunch;
-  settleLaunch?: (outcome: "allow" | "binding-changed" | "run-aborted" | "spawn-failed") => void;
+  settleLaunch?: (outcome: GatewayLaunchOutcome) => void;
   execCommandOverride?: string;
   allowWithoutEnforcedCommand?: boolean;
   revalidateBeforeExecution?: () => Promise<AgentToolResult<ExecToolDetails> | undefined>;

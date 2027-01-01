@@ -3,6 +3,10 @@ import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  sanitizeExecApprovalDisplayText,
+  sanitizeExecApprovalWarningText,
+} from "../infra/exec-approval-text-sanitize.js";
 import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/plugin-approval-canonical-decisions.js";
 import {
   PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH,
@@ -182,9 +186,11 @@ const MIN_POLICY_REASON_LENGTH = 6;
 function describePolicyApprovals(approvals: TrustedToolApprovalRequest[]): string {
   const budget = Math.floor((PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH + 1) / approvals.length) - 1;
   return approvals
-    .map(({ title, description }, index) => {
+    .map((approval, index) => {
+      const title = sanitizeExecApprovalDisplayText(approval.title).trim();
+      const description = sanitizeExecApprovalWarningText(approval.description).trim();
       const label =
-        index === 0 || !title.trim() || description.includes(title.trim())
+        index === 0 || !title || description.includes(title)
           ? ""
           : clampApprovalText(
               title,
@@ -199,7 +205,10 @@ function mergeTrustedToolPolicyApprovals(
   current: TrustedToolApprovalRequest,
   incoming: TrustedToolApprovalRequest,
 ): TrustedToolApprovalRequest {
-  const currentTitle = clampApprovalText(current.title, PLUGIN_APPROVAL_TITLE_MAX_LENGTH);
+  const currentTitle = clampApprovalText(
+    sanitizeExecApprovalDisplayText(current.title),
+    PLUGIN_APPROVAL_TITLE_MAX_LENGTH,
+  );
   const severity =
     current.severity && incoming.severity
       ? APPROVAL_SEVERITY_RANK[incoming.severity] > APPROVAL_SEVERITY_RANK[current.severity]

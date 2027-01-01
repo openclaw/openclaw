@@ -2,6 +2,7 @@ import { onAgentEventForRun } from "../infra/agent-events.js";
 
 export type AgentRunApprovalWait = {
   pending: boolean;
+  readonly humanApprovalPending: boolean;
   pausedMs: number;
   onChange?: (pending: boolean) => void;
   dispose: () => void;
@@ -18,6 +19,9 @@ export function observeAgentRunApprovalWait(params: {
   let unsubscribe = () => {};
   const state: AgentRunApprovalWait = {
     pending: false,
+    get humanApprovalPending() {
+      return approvals.size > 0;
+    },
     get pausedMs() {
       return completedPausedMs + (state.pending ? performance.now() - pausedAtMs : 0);
     },
