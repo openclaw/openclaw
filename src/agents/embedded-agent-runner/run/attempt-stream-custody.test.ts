@@ -685,7 +685,9 @@ describe("installed replay repair ownership", () => {
         expect(requests).toBe(2);
         expect(fixture.thinkingPresent()).toBe(true);
         expect(settled.map((read) => read())).toEqual(pending.map(() => false));
-        if (boundary === "rebuilding") held.startReconcile();
+        if (boundary === "rebuilding") {
+          held.startReconcile();
+        }
         held.release();
         await Promise.all(pending);
         expect(fixture.thinkingPresent()).toBe(false);

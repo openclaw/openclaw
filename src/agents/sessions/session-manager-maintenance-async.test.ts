@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
+import { captureMethodCall } from "../../../test/helpers/capture-method-call.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { makeUserMessage as userMessage } from "../../../test/helpers/user-message.js";
@@ -634,11 +635,11 @@ it.each(["abort", "retire"] as const)(
         }
       },
     });
-    const append = SessionManager.prototype.appendLeafControlAsync;
+    const append = captureMethodCall("appendLeafControlAsync")(SessionManager.prototype);
     const stage = vi
       .spyOn(SessionManager.prototype, "appendLeafControlAsync")
       .mockImplementationOnce(async function (this: SessionManager, params) {
-        const leaf = await append.call(this, params);
+        const leaf = await append(this, params);
         if (action === "abort") {
           controller.abort(closed);
         } else {

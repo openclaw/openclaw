@@ -530,7 +530,7 @@ it("keeps entries the bounded view omits when a thinking repair rewrites the bra
   }
   await waitForSessionTranscriptProjection(target);
 
-  const describe = (manager: SessionManager) =>
+  const describeMessages = (manager: SessionManager) =>
     manager
       .getBranch()
       .filter((entry) => entry.type === "message")
@@ -545,7 +545,7 @@ it("keeps entries the bounded view omits when a thinking repair rewrites the bra
                 .join("+")
         }`;
       });
-  const before = describe(await SessionManager.openAsync(target, directory));
+  const before = describeMessages(await SessionManager.openAsync(target, directory));
   expect(before).toHaveLength(8);
 
   const view = await SessionManager.openAsync(
@@ -559,7 +559,7 @@ it("keeps entries the bounded view omits when a thinking repair rewrites the bra
       sessionKey: target.sessionKey,
     }),
   ).resolves.toMatchObject({ repaired: true });
-  expect(describe(view)).toEqual([
+  expect(describeMessages(view)).toEqual([
     "user:question",
     "assistant:toolCall",
     "toolResult:ok",
@@ -572,7 +572,7 @@ it("keeps entries the bounded view omits when a thinking repair rewrites the bra
     throw new Error("missing repaired tail");
   }
   await rewrite(view, last.id, { ...last.message, content: "next question (edited)" });
-  const after = describe(await SessionManager.openAsync(target, directory));
+  const after = describeMessages(await SessionManager.openAsync(target, directory));
   expect(after).toEqual([
     "user:question",
     "assistant:toolCall",
