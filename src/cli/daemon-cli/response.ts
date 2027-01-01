@@ -137,10 +137,7 @@ export function createDaemonActionContext(params: {
   return { stdout, warnings, emit, emitMessage, fail };
 }
 
-async function buildInstallFailureHints(
-  error: unknown,
-  serviceNoun: string,
-): Promise<string[] | undefined> {
+async function buildInstallFailureHints(error: unknown): Promise<string[] | undefined> {
   const detail = String(error);
   if (process.platform !== "linux" || !isSystemdUnavailableDetail(detail)) {
     return undefined;
@@ -148,7 +145,6 @@ async function buildInstallFailureHints(
   return renderSystemdUnavailableHints({
     wsl: await isWSL(),
     kind: classifySystemdUnavailableDetail(detail),
-    serviceNoun,
   });
 }
 
@@ -171,7 +167,7 @@ export async function installDaemonServiceAndEmit(params: {
   } catch (err) {
     params.fail(
       `${params.serviceNoun} ${phase} failed: ${String(err)}`,
-      await buildInstallFailureHints(err, params.serviceNoun),
+      await buildInstallFailureHints(err),
     );
     return;
   }

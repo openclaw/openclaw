@@ -273,7 +273,12 @@ it("suggests the selected node host when systemd is unavailable", async () => {
 
   await expect(start({ serviceNoun: "Node" })).rejects.toThrow("__exit__:1");
 
-  expect(readJsonLog().hintItems).toContainEqual({
+  const { hintItems } = readJsonLog();
+  expect(hintItems).toContainEqual({
+    kind: "systemd-unavailable",
+    text: expect.stringContaining("run the node host under your supervisor"),
+  });
+  expect(hintItems).toContainEqual({
     kind: "container-foreground",
     text: expect.stringContaining("openclaw --profile work node run"),
   });
