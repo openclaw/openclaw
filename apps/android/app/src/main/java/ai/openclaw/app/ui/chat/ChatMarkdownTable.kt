@@ -68,7 +68,7 @@ internal fun ChatMarkdownTable(
               .horizontalScroll(scroll)
               .padding(start = 5.dp, end = 20.dp),
         )
-        ChatMoreButton(nativeString("Show full table")) { readers.open { onDismiss -> ChatTableReader(latestRows, onDismiss) } }
+        ChatMoreButton(nativeString("Show full table"), Modifier.fillMaxWidth()) { readers.open { onDismiss -> ChatTableReader(latestRows, onDismiss) } }
       },
     ) { (table, more), constraints ->
       val hidesColumns = table.maxIntrinsicWidth(Constraints.Infinity) > constraints.maxWidth

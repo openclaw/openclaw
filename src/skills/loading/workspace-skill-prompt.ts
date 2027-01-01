@@ -61,6 +61,7 @@ export async function buildSkillSnapshot(
 type ResolveSkillsPromptParams = {
   contextTokenBudget?: number;
   skillsSnapshot?: SkillSnapshot;
+  skillOverrides?: SkillSnapshot["skillOverrides"];
   entries?: SkillEntry[];
   config?: OpenClawConfig;
   workspaceDir: string;

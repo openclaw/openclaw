@@ -226,6 +226,7 @@ describe("wake (cron timer)", () => {
       }),
     ]);
     state.deps.nowMs = () => lastRunAtMs + 60_000;
+    expect(await wake(state, { mode: "next-heartbeat", text: "ping" })).toEqual(noReceiver);
     expect(await wake(state, webhook)).toEqual(noReceiver);
     expect(deferSessionEvent).not.toHaveBeenCalled();
   });

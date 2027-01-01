@@ -6,17 +6,12 @@ import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.OUTBOX_BRANCH_CHANGED_ERROR
 import ai.openclaw.app.chat.chatOutboxDisplayError
-import ai.openclaw.app.chat.imageLoadKey
-import ai.openclaw.app.chat.normalizeVisibleChatMessageRole
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.GatewayMediaKind
-import ai.openclaw.app.gateway.isInboundMediaSource
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.nativeStringResource
 import ai.openclaw.app.ui.design.ClawTheme
-import ai.openclaw.app.ui.image.RemoteImageResult
-import ai.openclaw.app.ui.image.safeRemoteImageStore
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -24,7 +19,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,13 +26,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -53,21 +43,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -135,175 +121,6 @@ internal fun chatBubbleWidthFraction(isUser: Boolean): Float = if (isUser) 0.78f
 internal const val CHAT_MESSAGE_TEXT_INSET_DP = 12
 
 internal const val CHAT_BUBBLE_CORNER_RADIUS_DP = 24
-
-@Composable
-internal fun ChatMessageLinkPreview(
-  messageId: String,
-  role: String,
-  content: List<ChatMessageContent>,
-  excludedUrls: Set<String> = emptySet(),
-) {
-  val normalizedRole = normalizeVisibleChatMessageRole(role) ?: return
-  if (normalizedRole != "user" && normalizedRole != "assistant") return
-  val previewUrl =
-    remember(messageId, normalizedRole, content, excludedUrls) {
-      content
-        .asSequence()
-        .filter { it.type == "text" }
-        .mapNotNull { it.text?.let(::extractFirstBareUrl) }
-        .firstOrNull()
-        ?.takeUnless { chatSourceKey(it) in excludedUrls }
-    }
-  if (previewUrl != null) {
-    ChatLinkPreview(messageId = messageId, url = previewUrl)
-  }
-}
-
-@Composable
-private fun ChatLinkPreview(
-  messageId: String,
-  url: String,
-) {
-  var expanded by rememberSaveable(messageId, url) { mutableStateOf(false) }
-  var result by remember(messageId, url) { mutableStateOf<LinkPreviewResult?>(null) }
-  val domain = remember(url) { linkPreviewDomain(url) }
-
-  if (!expanded) {
-    Surface(
-      onClick = { expanded = true },
-      shape = RoundedCornerShape(8.dp),
-      color = ClawTheme.colors.surfaceRaised,
-      border = BorderStroke(1.dp, ClawTheme.colors.border),
-    ) {
-      Row(
-        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text(
-          text = nativeString("Preview · \$domain", domain),
-          style = ClawTheme.type.caption.copy(fontWeight = FontWeight.SemiBold),
-          color = ClawTheme.colors.textMuted,
-          modifier = Modifier.weight(1f),
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        androidx.compose.material3.Icon(
-          imageVector = Icons.Default.ExpandMore,
-          contentDescription = nativeString("Expand link preview"),
-          tint = ClawTheme.colors.textMuted,
-        )
-      }
-    }
-    return
-  }
-
-  LaunchedEffect(messageId, url) {
-    result = chatLinkPreviewStore.get(url)
-  }
-  val imageUrl = (result as? LinkPreviewResult.Loaded)?.metadata?.imageUrl
-  var previewImage by remember(messageId, url, imageUrl) { mutableStateOf<ImageBitmap?>(null) }
-  LaunchedEffect(imageUrl) {
-    previewImage =
-      when (val image = imageUrl?.let { safeRemoteImageStore.get(it) }) {
-        is RemoteImageResult.Raster -> image.bitmap.asImageBitmap()
-        is RemoteImageResult.Svg, RemoteImageResult.Failed, null -> null
-      }
-  }
-  val uriHandler = LocalUriHandler.current
-  val cardShape = RoundedCornerShape(ClawTheme.radii.sheet)
-  val metadataAnchor = rememberChatReaderAnchor(result)
-  Surface(
-    onClick = { uriHandler.openUri(url) },
-    shape = cardShape,
-    color = ClawTheme.colors.surfaceRaised,
-    border = BorderStroke(1.dp, ClawTheme.colors.border),
-  ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-      previewImage?.let { image ->
-        val imageAnchor = rememberChatReaderAnchor(imageUrl)
-        Image(
-          bitmap = image,
-          contentDescription = null,
-          contentScale = ContentScale.Crop,
-          modifier =
-            Modifier
-              .fillMaxWidth()
-              .heightIn(max = 120.dp)
-              .clip(cardShape)
-              .then(imageAnchor?.modifier ?: Modifier),
-        )
-      }
-      Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp).then(metadataAnchor?.modifier ?: Modifier),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = domain,
-            style = ClawTheme.type.captionSmall,
-            color = ClawTheme.colors.textMuted,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          Surface(
-            onClick = { expanded = false },
-            shape = CircleShape,
-            color = Color.Transparent,
-          ) {
-            Icon(
-              imageVector = Icons.Default.ExpandLess,
-              contentDescription = nativeString("Collapse link preview"),
-              tint = ClawTheme.colors.textMuted,
-            )
-          }
-        }
-        when (val preview = result) {
-          null -> {
-            Text(nativeString("Loading preview…"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-          }
-
-          LinkPreviewResult.Failed -> {
-            Text(nativeString("No preview available"), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-          }
-
-          is LinkPreviewResult.Loaded -> {
-            preview.metadata.title?.let { title ->
-              Text(
-                text = title,
-                style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold),
-                color = ClawTheme.colors.text,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            preview.metadata.description?.let { description ->
-              Text(
-                text = description,
-                style = ClawTheme.type.caption,
-                color = ClawTheme.colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-private fun linkPreviewDomain(url: String): String =
-  runCatching { java.net.URI(url).host }
-    .getOrNull()
-    ?.removePrefix("www.")
-    ?.takeIf(String::isNotBlank)
-    ?: url
 
 /** Assistant placeholder shown while a run is active but no text has streamed yet. */
 @Composable
@@ -476,7 +293,7 @@ private fun ChatOutboxImage(
   }
   val loaded = image
   if (loaded != null) {
-    ChatImagePreview(image = loaded, description = nativeString("Photo"), stateKey = "outbox:${attachment.id}", compact = false)
+    ChatImagePreview(image = loaded, description = nativeString("Photo"), stateKey = "outbox:${attachment.id}")
   } else {
     ChatOutboxPhotoRow()
   }
@@ -538,57 +355,43 @@ internal fun chatMessageContentGroups(content: List<ChatMessageContent>): List<L
 internal fun ChatMessageAttachmentGroup(
   parts: List<ChatMessageContent>,
   user: Boolean,
-  firstImageIndex: Int,
-  imagePage: Int,
   resolverReady: Boolean,
   inboundMediaBasePath: String?,
   loadImage: suspend (String) -> GatewayLoadedImage?,
   loadMedia: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
+  photoSlots: Semaphore,
 ) {
-  val compact = parts.count { it.type == "image" } > 1
-  var imageIndex = firstImageIndex
-  FlowRow(
-    modifier = Modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp),
-    horizontalArrangement = Arrangement.spacedBy(8.dp, if (user) Alignment.End else Alignment.Start),
+  val runs = remember(parts) { chatAttachmentRuns(parts) }
+  Column(
+    modifier = Modifier.padding(horizontal = if (user) 0.dp else CHAT_MESSAGE_TEXT_INSET_DP.dp),
+    horizontalAlignment = if (user) Alignment.End else Alignment.Start,
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    parts.forEachIndexed { index, part ->
-      val visible = part.type != "image" || imageIndex++ / CHAT_MESSAGE_IMAGE_WINDOW == imagePage
-      if (visible) {
-        val imageLoadKey = part.imageLoadKey().takeIf { part.type == "image" }
-        key(index, imageLoadKey, part.base64) {
-          Box(Modifier.widthIn(max = if (compact && part.type == "image") 136.dp else 360.dp)) {
-            when {
-              part.type == "image" && !part.base64.isNullOrBlank() -> {
-                ChatBase64Image(part.base64, part.mimeType, compact = compact)
-              }
-
-              imageLoadKey != null -> {
-                ChatManagedImage(
-                  artifactId = imageLoadKey,
-                  historyWidth = part.width ?: 0,
-                  historyHeight = part.height ?: 0,
-                  label = part.alt?.takeIf(String::isNotBlank) ?: part.fileName ?: nativeString("Image"),
-                  resolverReady = resolverReady,
-                  inboundMediaBasePath = inboundMediaBasePath,
-                  loadImage = loadImage,
-                  compact = compact,
-                )
-              }
-
-              part.type == "file" -> {
-                ChatFileAttachment(content = part, resolverReady = resolverReady, loadMedia = loadMedia)
-              }
-
-              else -> {
-                Text(part.fileName ?: nativeString("Attachment"), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-              }
-            }
-          }
+    runs.forEachIndexed { index, run ->
+      key(index) {
+        if (run.first().type == "image") {
+          ChatPhotoGroup(
+            photos = remember(run) { run.map(ChatMessageContent::toChatPhoto) },
+            user = user,
+            resolverReady = resolverReady,
+            inboundMediaBasePath = inboundMediaBasePath,
+            loadImage = loadImage,
+            slots = photoSlots,
+          )
+        } else {
+          Box(Modifier.widthIn(max = 360.dp)) { ChatFileAttachment(content = run.single(), resolverReady = resolverReady, loadMedia = loadMedia) }
         }
       }
     }
   }
+}
+
+private fun chatAttachmentRuns(parts: List<ChatMessageContent>): List<List<ChatMessageContent>> {
+  val runs = mutableListOf<MutableList<ChatMessageContent>>()
+  parts.forEach { part ->
+    if (part.type == "image" && runs.lastOrNull()?.last()?.type == "image") runs.last().add(part) else runs.add(mutableListOf(part))
+  }
+  return runs
 }
 
 @Composable
@@ -596,101 +399,15 @@ internal fun ChatBase64Image(
   base64: String,
   mimeType: String?,
   source: Base64ImageSource = Base64ImageSource.Inline,
-  compact: Boolean = false,
 ) {
   val imageState = rememberBase64ImageState(base64, source)
   val image = imageState.image
 
   if (image != null) {
-    ChatImagePreview(image = image, description = mimeType ?: nativeString("Attachment"), stateKey = base64, compact = compact)
+    ChatImagePreview(image = image, description = mimeType ?: nativeString("Attachment"), stateKey = base64)
   } else if (imageState.failed) {
     Text(nativeString("Unsupported attachment"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
   }
-}
-
-@Composable
-internal fun ChatManagedImage(
-  artifactId: String,
-  label: String,
-  resolverReady: Boolean,
-  inboundMediaBasePath: String? = null,
-  compact: Boolean = false,
-  historyWidth: Int = 0,
-  historyHeight: Int = 0,
-  loadImage: suspend (String) -> GatewayLoadedImage?,
-) {
-  val reloadPath = if (isInboundMediaSource(artifactId)) inboundMediaBasePath else null
-  var image by remember(artifactId) { mutableStateOf<ImageBitmap?>(null) }
-  var loadedPath by remember(artifactId) { mutableStateOf<String?>(null) }
-  var failed by remember(artifactId) { mutableStateOf(false) }
-  var retryGeneration by rememberSaveable(artifactId) { mutableStateOf(0) }
-  val decodeDispatcher = LocalChatImageDecodeDispatcher.current
-  var imageWidth by rememberSaveable(artifactId, reloadPath) { mutableIntStateOf(0) }
-  var imageHeight by rememberSaveable(artifactId, reloadPath) { mutableIntStateOf(0) }
-
-  LaunchedEffect(artifactId, resolverReady, retryGeneration, decodeDispatcher, reloadPath) {
-    if (image != null && (reloadPath == null || reloadPath == loadedPath)) return@LaunchedEffect
-    image = null
-    if (!resolverReady) {
-      failed = true
-      return@LaunchedEffect
-    }
-    failed = false
-    val loaded = runCatching { loadImage(artifactId) }.getOrNull()
-    // A path change cancels the previous load; its late result must not replace the new image.
-    currentCoroutineContext().ensureActive()
-    image =
-      loaded?.let { value ->
-        withContext(decodeDispatcher) { decodeImageBytes(value.bytes)?.asImageBitmap() }
-      }
-    image?.let {
-      loadedPath = reloadPath
-      imageWidth = it.width
-      imageHeight = it.height
-    }
-    failed = image == null
-  }
-
-  when {
-    image != null -> {
-      ChatImagePreview(image = checkNotNull(image), description = label, stateKey = artifactId, compact = compact)
-    }
-
-    failed -> {
-      Surface(
-        onClick = { retryGeneration += 1 },
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, ClawTheme.colors.border),
-        color = ClawTheme.colors.surfaceRaised,
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        ChatImageStatus(nativeString("Image unavailable · Tap to retry"))
-      }
-    }
-
-    imageWidth == 0 && imageHeight == 0 && historyWidth > 0 && historyHeight > 0 -> {
-      val loadingLabel = nativeString("Loading image…")
-      Box(Modifier.chatImagePreviewSize(historyWidth, historyHeight, compact), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(
-          modifier = Modifier.size(18.dp).semantics { contentDescription = loadingLabel },
-          strokeWidth = 2.dp,
-          color = ClawTheme.colors.textMuted,
-        )
-      }
-    }
-
-    else -> {
-      val size = if (imageWidth > 0 && imageHeight > 0) Modifier.chatImagePreviewSize(imageWidth, imageHeight, compact) else Modifier
-      Box(size) {
-        ChatImageStatus(nativeString("Loading image…"))
-      }
-    }
-  }
-}
-
-@Composable
-private fun ChatImageStatus(text: String) {
-  Text(text, modifier = Modifier.padding(12.dp), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
 }
 
 @Composable
@@ -698,7 +415,6 @@ private fun ChatImagePreview(
   image: ImageBitmap,
   description: String,
   stateKey: String,
-  compact: Boolean,
 ) {
   val anchor = rememberChatReaderAnchor(stateKey)
   var previewVisible by rememberSaveable(stateKey) { mutableStateOf(false) }
@@ -708,7 +424,7 @@ private fun ChatImagePreview(
     color = ClawTheme.colors.surfaceRaised,
     modifier =
       Modifier
-        .chatImagePreviewSize(image.width, image.height, compact)
+        .chatImagePreviewSize(image.width, image.height)
         .clickable(role = Role.Button, onClickLabel = nativeString("Open image preview")) { previewVisible = true },
   ) {
     Box {
@@ -728,10 +444,9 @@ private fun ChatImagePreview(
 private fun Modifier.chatImagePreviewSize(
   imageWidth: Int,
   imageHeight: Int,
-  compact: Boolean,
 ): Modifier =
-  widthIn(min = 48.dp, max = if (compact) 136.dp else 360.dp)
-    .heightIn(min = 48.dp, max = if (compact) 144.dp else 320.dp)
+  widthIn(min = 48.dp, max = 360.dp)
+    .heightIn(min = 48.dp, max = 320.dp)
     .layout { measurable, constraints ->
       val scale = minOf(constraints.maxWidth.toFloat() / imageWidth, constraints.maxHeight.toFloat() / imageHeight)
       val width = (imageWidth * scale).roundToInt().coerceIn(constraints.minWidth, constraints.maxWidth)

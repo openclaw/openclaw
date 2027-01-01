@@ -247,7 +247,7 @@ export function unwrapShellWrapper(command: string): string {
   return inner ? (stripOuterQuotes(inner) ?? command) : command;
 }
 
-type HeredocMarker = {
+export type HeredocMarker = {
   value: string;
   stripLeadingTabs: boolean;
   operatorIndex: number;
@@ -300,6 +300,12 @@ export function parseHeredocMarker(
   return value ? { value, stripLeadingTabs, operatorIndex } : undefined;
 }
 
+export function readShellLine(command: string, start: number) {
+  const newline = command.indexOf("\n", start);
+  const end = newline === -1 ? command.length : newline;
+  return { line: command.slice(start, end).replace(/\r$/u, ""), end };
+}
+
 function findHeredocBodyEnd(
   command: string,
   marker: HeredocMarker,
@@ -307,20 +313,42 @@ function findHeredocBodyEnd(
 ): number | undefined {
   let lineStart = bodyStart;
   while (lineStart <= command.length) {
-    const lineEnd = command.indexOf("\n", lineStart);
-    const end = lineEnd === -1 ? command.length : lineEnd;
-    const rawLine = command.slice(lineStart, end).replace(/\r$/u, "");
-    const candidate = marker.stripLeadingTabs ? rawLine.replace(/^\t+/u, "") : rawLine;
+    const { line, end } = readShellLine(command, lineStart);
+    const candidate = marker.stripLeadingTabs ? line.replace(/^\t+/u, "") : line;
     if (candidate === marker.value) {
       return end;
     }
-    if (lineEnd === -1) {
-      return undefined;
-    }
-    lineStart = lineEnd + 1;
+    lineStart = end + 1;
   }
 
   return undefined;
+}
+
+type HeredocBodyVisitor = (operatorIndex: number, start: number, end: number) => void;
+
+export function findHeredocGroupEnd(
+  command: string,
+  markers: readonly HeredocMarker[],
+  bodyStart: number,
+  visitHeredocBody?: HeredocBodyVisitor,
+): number | undefined {
+  const bodies: Array<{ operatorIndex: number; start: number; end: number }> = [];
+  let start = bodyStart;
+  let end: number | undefined;
+  for (const marker of markers) {
+    end = findHeredocBodyEnd(command, marker, start);
+    if (end === undefined) {
+      return undefined;
+    }
+    if (visitHeredocBody) {
+      bodies.push({ operatorIndex: marker.operatorIndex, start, end });
+    }
+    start = end + 1;
+  }
+  for (const body of bodies) {
+    visitHeredocBody?.(body.operatorIndex, body.start, body.end);
+  }
+  return end;
 }
 
 function findArithmeticSecondParen(command: string, firstParenIndex: number): number | undefined {
@@ -334,7 +362,7 @@ function findArithmeticSecondParen(command: string, firstParenIndex: number): nu
 export function scanTopLevelChars(
   command: string,
   visit: (char: string, index: number) => boolean | void,
-  visitHeredocBody?: (operatorIndex: number, start: number, end: number) => void,
+  visitHeredocBody?: HeredocBodyVisitor,
 ): void {
   let quote: '"' | "'" | "ansi-c" | undefined;
   let escaped = false;
@@ -412,22 +440,9 @@ export function scanTopLevelChars(
     }
 
     if (char === "\n" && pendingHeredocs.length > 0) {
-      let bodyStart = i + 1;
-      let bodyEnd: number | undefined;
-      const bodies: Array<{ marker: HeredocMarker; start: number; end: number }> = [];
-      for (const marker of pendingHeredocs) {
-        bodyEnd = findHeredocBodyEnd(command, marker, bodyStart);
-        if (bodyEnd === undefined) {
-          break;
-        }
-        bodies.push({ marker, start: bodyStart, end: bodyEnd });
-        bodyStart = bodyEnd + 1;
-      }
+      const bodyEnd = findHeredocGroupEnd(command, pendingHeredocs, i + 1, visitHeredocBody);
       pendingHeredocs = [];
       if (bodyEnd !== undefined) {
-        for (const body of bodies) {
-          visitHeredocBody?.(body.marker.operatorIndex, body.start, body.end);
-        }
         i = bodyEnd - 1;
         continue;
       }

@@ -17,6 +17,7 @@ import type {
 } from "../../sessions/session-controller.contracts.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import type { CliNativeReplyCallbacks } from "../cli-output-contracts.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { loadCliPromptImages } from "./helpers.js";
 import { cliBackendLog } from "./log.js";
@@ -37,6 +38,7 @@ export function createSteeredCliMessageInjection(params: {
     submittedUserTurns?: PreparedCliRunContext["submittedUserTurns"];
   };
   onInputSubmitted?: (recorder: UserTurnTranscriptRecorder | undefined) => void;
+  saveUserMessage?: CliNativeReplyCallbacks["saveUserMessage"];
 }): ReplyBackendMessageInjectionV2 {
   const gate = params.context.beforeModelRequest;
   let lastInput: Promise<void> = Promise.resolve();
@@ -154,7 +156,11 @@ export function createSteeredCliMessageInjection(params: {
       accepted = true;
       options?.onQueueAccepted?.(true);
       if (recorder && !recorder.hasPersisted() && !recorder.isBlocked()) {
-        const persisted = await recorder.persistApproved({ cwd });
+        let persisted: Awaited<ReturnType<typeof recorder.persistApproved>>;
+        const persist = async () => {
+          persisted = await recorder.persistApproved({ cwd });
+        };
+        await (params.saveUserMessage?.(persist) ?? persist());
         if (!persisted && !recorder.hasPersisted() && (await recorder.resolveMessage())) {
           recorder.markBlocked();
           result = {

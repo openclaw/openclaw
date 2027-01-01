@@ -34,7 +34,7 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
   "session.store":
     "Sets the session storage file path used to persist session records across restarts. Use an explicit path only when you need custom disk layout, backup routing, or mounted-volume storage.",
   "session.transcriptStorage":
-    'Selects the storage format for new transcripts: "v1" (default) or experimental "v2". Changing this setting does not migrate existing transcripts. Once v2 is on, older OpenClaw versions can no longer open this agent\'s chats, even after switching back to v1, so make a backup first.',
+    'Selects how transcripts are stored: "v1" (default) or experimental "v2", which lets forks share history. With v2 on, an existing transcript converts the first time a fork shares its history, and switching back to v1 does not convert it back. Once v2 is on, older OpenClaw versions can no longer open this agent\'s chats, even after switching back to v1, so make a backup first.',
   "session.mainKey":
     'Accepted but ignored: the per-agent main session suffix is always "main". Omit this field; global session scope uses "global" instead.',
   "session.sendPolicy":
