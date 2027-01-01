@@ -215,13 +215,28 @@ it("delivers a routeless named-session alert to its creating conversation", asyn
   });
 });
 
+const telegramOwner = "account:telegram:default:222222222";
 it.each([
-  ["auth", "allow", "current owner"],
-  ["auth_permanent", "allow", "missing owner"],
-  ["auth", "block", "blocked DM"],
+  { name: "current owner", owner: telegramOwner, allowed: "333333333", recipient: "222222222" },
+  { name: "missing owner", reason: "auth_permanent", error: "no-route" },
+  { name: "blocked DM", owner: telegramOwner, directPolicy: "block", error: "dm-blocked" },
+  {
+    name: "owner on another channel",
+    owner: "account:discord:default:111111111",
+    allowed: "333333333",
+    error: "No listed Gateway owner",
+  },
+  { name: "channel allowlist only", allowed: "333333333", recipient: "333333333" },
 ] as const)(
-  "keeps %s notices out of the creating group (direct policy: %s, %s)",
-  async (reason, directPolicy, destination) => {
+  "keeps owner sign-in notices out of the creating group: $name",
+  async ({
+    reason = "auth" as const,
+    directPolicy = "allow" as const,
+    owner,
+    allowed,
+    recipient,
+    error,
+  }) => {
     await withOwnerConversation(async ({ storePath, cfg }) => {
       const group = "agent:main:telegram:group:-100123";
       await recordSession(cfg.session.store, group, "creator-group", "-100123");
@@ -237,11 +252,8 @@ it.each([
             agentId: "main",
             cfg: {
               ...cfg,
-              channels: { telegram: { enabled: true } },
-              commands: {
-                ownerAllowFrom:
-                  destination === "missing owner" ? [] : ["account:telegram:default:222222222"],
-              },
+              channels: { telegram: { enabled: true, allowFrom: allowed ? [allowed] : [] } },
+              commands: { ownerAllowFrom: owner ? [owner] : [] },
             },
           }),
         }),
@@ -271,6 +283,7 @@ it.each([
             targetPrefixes: ["telegram"],
             inferTargetChatType: telegramPlugin.messaging?.inferTargetChatType,
           },
+          { resolveAllowFrom: ({ cfg: config }) => config.channels?.telegram?.allowFrom ?? [] },
         );
         await cron.start();
         const job = await cron.add(
@@ -299,16 +312,14 @@ it.each([
           expect.objectContaining({ target: "owner", directPolicy, to: undefined }),
         );
         const delivery = send.mock.results[0]?.value;
-        const delivered = destination === "current owner";
+        const delivered = recipient !== undefined;
         if (delivered) {
           await delivery;
           expect(sendText).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({ to: "222222222" }),
+            expect.objectContaining({ to: recipient }),
           );
         } else {
-          await expect(delivery).rejects.toThrow(
-            destination === "missing owner" ? "no-route" : "dm-blocked",
-          );
+          await expect(delivery).rejects.toThrow(error);
           expect(sendText).not.toHaveBeenCalled();
         }
         expect(enqueueSessionEvent).not.toHaveBeenCalled();

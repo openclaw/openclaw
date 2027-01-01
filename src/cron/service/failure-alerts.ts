@@ -1425,11 +1425,12 @@ function maybeEmitFailureAlert(
       reserveRenewalNotice(current, ownerIncident, job.state.lastFailureNotificationId, now);
     }
   }
-  transportOnly ||=
+  const ownerSignIn =
     ownerConversation &&
     needsOwnerAction &&
     !missingCreatorChannel &&
     alertConfig.target === "owner";
+  transportOnly ||= ownerSignIn;
   const sessionNotice: CronSessionNotice = missingCreatorChannel
     ? { noticeMode: "owner-post" }
     : params.hadPotentialSideEffects || transportOnly
@@ -1472,7 +1473,7 @@ function maybeEmitFailureAlert(
       ? { ownerFallbackText: payloadFor(AGENT_SESSION_NOTICE).text }
       : {}),
     runAtMs: params.runAtMs,
-    route: alertConfig,
+    route: ownerSignIn ? { ...alertConfig, listedOwnerOnly: "if-configured" } : alertConfig,
   };
   if (repair) {
     params.deferredNotifications.push({
