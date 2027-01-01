@@ -19,6 +19,7 @@ import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fall
 import { configuresToolsBySender } from "../../cron/scheduled-owner-sender.js";
 import { createTrustedCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
+import { getGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import {
   isExecCompletionInputProvenance,
   isHostGeneratedInputProvenance,
@@ -209,7 +210,10 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
   const effectiveTerminalReplyExpectation = resolveEffectiveRunTerminalReplyExpectation(
     turn.followupRun.run,
   );
+  const oneShotCliSessionKey =
+    turn.replyOperation && getGatewayContextResolver(turn.replyOperation)?.()?.oneShotCliSessionKey;
   return {
+    oneShotCliRun: oneShotCliSessionKey !== undefined && oneShotCliSessionKey === turn.sessionKey,
     preparedTtsPreferences: turn.opts?.preparedTtsPreferences,
     awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
     preparedRunAdmission: params.preparedRunAdmission,
