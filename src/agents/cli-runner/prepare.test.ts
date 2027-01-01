@@ -3949,9 +3949,14 @@ describe("prepareCliRunContext", () => {
     expect(claude.forkImages?.map((image) => image.data)).toEqual([png.toString("base64")]);
   });
 
-  it.each(["claude-cli", "google-gemini-cli"])(
-    "gives a fresh %s fork the screenshots from answered parent turns",
-    async (provider) => {
+  it.each([
+    { provider: "claude-cli", requester: false, older: 1 },
+    { provider: "claude-cli", requester: true, older: 1 },
+    { provider: "claude-cli", requester: true, older: 8 },
+    { provider: "google-gemini-cli", requester: false, older: 1 },
+  ])(
+    "gives a fresh $provider fork screenshots from answered parent turns (requester: $requester, older: $older)",
+    async ({ provider, requester, older }) => {
       const { dir, sessionTarget } = fixture.session;
       setCliBackendForPrepareTest(
         provider === "claude-cli"
@@ -3965,13 +3970,17 @@ describe("prepareCliRunContext", () => {
             },
       );
       const parent = SessionManager.open(sessionTarget, dir);
-      const png = createSolidPngBuffer(1, 1, { r: 200, g: 40, b: 90 });
-      const saved = await saveMediaBuffer(png, "image/png");
+      const pngs = Array.from({ length: older }, (_, index) =>
+        createSolidPngBuffer(1, 1, { r: 200, g: 40, b: 90 + index }),
+      );
+      const saved = await Promise.all(pngs.map((png) => saveMediaBuffer(png, "image/png")));
       const screenshot = {
         ...makeUserMessage("What is in this screenshot?", 1),
         __openclaw: {
-          media: [{ kind: "image", url: `media://inbound/${saved.id}` }],
-          mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+          media: saved.map((image) => ({ kind: "image", url: `media://inbound/${image.id}` })),
+          mediaImageLayout: {
+            slots: saved.map((_, factIndex) => ({ kind: "inline", factIndex })),
+          },
         },
       };
       await parent.appendMessageAsync(screenshot);
@@ -3981,9 +3990,17 @@ describe("prepareCliRunContext", () => {
       });
       expect(reply.ok).toBe(true);
       const sessionKey = "agent:main:subagent:screenshot-fork";
-      const forkRequesterUserEntryId = await parent.appendMessageAsync(
-        makeUserMessage("Spawn a fork to inspect the screenshot.", 2),
-      );
+      const currentPng = createSolidPngBuffer(1, 1, { r: 10, g: 180, b: 240 });
+      const current = requester ? await saveMediaBuffer(currentPng, "image/png") : undefined;
+      const forkRequesterUserEntryId = await parent.appendMessageAsync({
+        ...makeUserMessage("Spawn a fork to inspect the screenshot.", 2),
+        ...(current && {
+          __openclaw: {
+            media: [{ kind: "image", url: `media://inbound/${current.id}` }],
+            mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+          },
+        }),
+      });
       const fork = await forkSessionEntryFromParent({
         entryPatch: { forked: { forkRequesterUserEntryId } },
         agentId: sessionTarget.agentId,
@@ -4012,8 +4029,18 @@ describe("prepareCliRunContext", () => {
       await recorder.persistApproved();
 
       const fresh = await fixture.prepare({ ...child, userTurnTranscriptRecorder: recorder });
-      expect(fresh.openClawHistoryPrompt).toContain("[Screenshot 1]");
-      expect(fresh.historyImages?.map((image) => image.data)).toEqual([png.toString("base64")]);
+      expect([fresh.openClawHistoryPrompt, fresh.resumeContext].join("\n")).toContain(
+        "What is in this screenshot?",
+      );
+      expect([fresh.openClawHistoryPrompt, fresh.resumeContext].join("\n")).toContain(
+        "Spawn a fork to inspect the screenshot.",
+      );
+      const images = fresh.historyImages ?? fresh.forkImages;
+      expect(images?.map((image) => image.data)).toEqual(
+        [...(requester ? [currentPng] : []), ...pngs]
+          .slice(0, 8)
+          .map((png) => png.toString("base64")),
+      );
 
       setCliRunnerPrepareTestDeps({
         claudeCliSessionTranscriptHasContent: vi.fn(async () => true),
@@ -4021,7 +4048,7 @@ describe("prepareCliRunContext", () => {
       });
       const resumed = await fixture.prepare({ ...child, cliSessionId: "child-native-session" });
       expect(resumed.reusableCliSession.mode).toBe("reuse");
-      expect(resumed.historyImages).toBeUndefined();
+      expect(resumed.historyImages ?? resumed.forkImages).toBeUndefined();
     },
   );
 

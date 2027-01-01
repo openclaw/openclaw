@@ -744,22 +744,23 @@ function renderCliPreservedTurns(
         !sentImages &&
         (!params.cliSessionBinding || params.sessionEntry?.spawnDepth === 1))
     : binding?.forkNextResume === true;
-  const selected =
-    freshOpening && !replayFork
-      ? []
-      : selectCliResumeEntries(
-          entries,
-          inherited && binding
-            ? { ...binding, sessionId: inherited.checkpointSessionId }
-            : params.cliSessionBinding,
-          replayFork,
-          params.sessionId,
-          replies.findLast((reply) => reply.kind === "ordinary")?.index,
-          eligible,
-          isRequesterInput,
-          modelRow,
-          params.userTurnTranscriptRecorder ? { entryId: currentUserEntryId } : undefined,
-        );
+  const selected = freshOpening
+    ? replayFork
+      ? entries
+      : []
+    : selectCliResumeEntries(
+        entries,
+        inherited && binding
+          ? { ...binding, sessionId: inherited.checkpointSessionId }
+          : params.cliSessionBinding,
+        replayFork,
+        params.sessionId,
+        replies.findLast((reply) => reply.kind === "ordinary")?.index,
+        eligible,
+        isRequesterInput,
+        modelRow,
+        params.userTurnTranscriptRecorder ? { entryId: currentUserEntryId } : undefined,
+      );
   const candidates =
     freshOpening && !selected.length && params.forkRequesterUserEntryId
       ? entries.filter((entry) => entry.type === "message" && isRequesterInput(entry))
