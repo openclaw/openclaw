@@ -165,6 +165,13 @@ export function completeDoctorMigrationBackups(
     maintenance.assertAdmission();
     for (const target of manifest.targets) {
       target.validationBeforeArchive = "passed";
+      if (!manifest.updateRunId) {
+        for (const move of [...target.plannedMoves, ...target.completedMoves]) {
+          if (move.artifact?.reason === "pre-cron-repair-backup") {
+            move.artifact.classification = "protected";
+          }
+        }
+      }
     }
     manifest.completedAt = new Date().toISOString();
     writeSessionSqliteMigrationManifest({ manifest, manifestPath });

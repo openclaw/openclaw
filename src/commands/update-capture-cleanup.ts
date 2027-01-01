@@ -27,7 +27,7 @@ export function isVerifiedSuccessfulUpdate(run: UpdateRunRecord): boolean {
   return (
     run.status === "succeeded" &&
     run.finishedAtMs !== null &&
-    isUpdateRunVerificationConfirmed(run.verification)
+    (isUpdateRunVerificationConfirmed(run.verification) || run.confirmedAtMs != null)
   );
 }
 

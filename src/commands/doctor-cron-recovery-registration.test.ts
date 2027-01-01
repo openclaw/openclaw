@@ -387,7 +387,13 @@ it.each(["env", "trial", "standalone"] as const)(
         }),
       );
       verify(initiating.runId);
-      finishUpdateRun(initiating.runId, { status: "succeeded" }, { env: state.env });
+      finishUpdateRun(
+        initiating.runId,
+        mode === "trial"
+          ? { status: "succeeded", confirmedAtMs: Date.now() }
+          : { status: "succeeded" },
+        { env: state.env },
+      );
       expect(inventory().report.artifacts).toContainEqual(
         expect.objectContaining({
           path: backups[0],
@@ -396,6 +402,15 @@ it.each(["env", "trial", "standalone"] as const)(
             mode === "standalone" ? "awaiting-later-completed-update" : "verified-update-backup",
         }),
       );
+      if (mode === "trial") {
+        expect(collectRecoveryInventory({ cfg, env: state.env }).report.artifacts).toContainEqual(
+          expect.objectContaining({
+            path: backups[0],
+            outcome: "candidate",
+            reason: "verified-update-backup",
+          }),
+        );
+      }
       if (mode === "standalone") {
         expect(
           collectRecoveryInventory({
@@ -504,5 +519,46 @@ it("keeps an interrupted cron original protected after the update verifies", asy
         reason: "incomplete-recovery-operation",
       }),
     );
+  });
+});
+
+it("persists the standalone hold when offline Doctor completes an interrupted cron backup", async () => {
+  await withOpenClawTestState({ label: "cron-recovery-doctor-complete" }, async (state) => {
+    const storePath = state.statePath("cron", "jobs.json");
+    await saveCronJobsStore(storePath, { version: 1, jobs: [makeCronJob({ id: "ownerless" })] });
+    const { path: databasePath } = openOpenClawStateDatabase();
+    await withDoctorConfigMaintenance(async () => {
+      const assertCurrent = () =>
+        getOpenClawDatabaseMaintenanceScope()!.assertDatabaseAccess(databasePath);
+      await expect(
+        repairLegacyCronJobOwnersForDoctor(
+          { env: state.env },
+          {
+            assertCurrent,
+            assertOwnedInTransaction() {
+              throw new Error("repair interrupted before write");
+            },
+          },
+          storePath,
+          "main",
+        ),
+      ).rejects.toThrow("repair interrupted before write");
+      const { completeDoctorMigrationBackups } =
+        await import("./doctor-migration-backup-artifacts.js");
+      completeDoctorMigrationBackups(state.env, [databasePath]);
+    });
+    const backups = backupPaths(databasePath);
+    expect(backups).toHaveLength(1);
+    const inventory = collectRecoveryInventory({ cfg: {}, env: state.env });
+    expect(inventory.report.artifacts).toContainEqual(
+      expect.objectContaining({
+        path: backups[0],
+        outcome: "protected",
+        reason: "awaiting-later-completed-update",
+      }),
+    );
+    const refs = inventory.references.get(backups[0]!)!;
+    expect(refs[0]!.target.plannedMoves[0]?.artifact?.classification).toBe("protected");
+    expect(refs[0]!.target.completedMoves[0]?.artifact?.classification).toBe("protected");
   });
 });
