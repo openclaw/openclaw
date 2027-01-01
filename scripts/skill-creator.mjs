@@ -521,7 +521,6 @@ function constructFields(doc, source) {
   return fields;
 }
 
-// Python's str.strip also accepts the four ASCII information separators, but not a BOM.
 function isSkillWhitespace(char) {
   return /\p{White_Space}/u.test(char) || (char >= "\x1c" && char <= "\x1f");
 }
