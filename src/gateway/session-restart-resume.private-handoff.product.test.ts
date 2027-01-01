@@ -152,22 +152,21 @@ it.for([
         let restarting = false;
         const releaseWake = createDeferred();
         const onWake = wakeFlow.maybeWakeRequesterAfterAllChildrenSettled;
-        using _wakeGate = vi
-          .spyOn(wakeFlow, "maybeWakeRequesterAfterAllChildrenSettled")
-          .mockImplementation(async (params) => {
-            if (
-              batch &&
-              requesterKey &&
-              params.requesterSessionKey === requesterKey &&
-              (params.settledEntry.runId === firstId || params.settledEntry.runId === secondId)
-            ) {
-              await withinTest(
-                releaseWake.promise,
-                AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
-              );
-            }
-            return onWake(params);
-          });
+        using wakeGate = vi.spyOn(wakeFlow, "maybeWakeRequesterAfterAllChildrenSettled");
+        wakeGate.mockImplementation(async (params) => {
+          if (
+            batch &&
+            requesterKey &&
+            params.requesterSessionKey === requesterKey &&
+            (params.settledEntry.runId === firstId || params.settledEntry.runId === secondId)
+          ) {
+            await withinTest(
+              releaseWake.promise,
+              AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+            );
+          }
+          return onWake(params);
+        });
         async function waitForRun(runId: string): Promise<void> {
           await expect(
             fixture.client.request(

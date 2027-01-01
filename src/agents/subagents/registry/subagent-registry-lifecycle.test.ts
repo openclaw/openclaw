@@ -75,6 +75,7 @@ import {
 import { createSubagentRegistryCompletionRuntime } from "./subagent-registry-completion-runtime.js";
 import { resolveSubagentKillTargetState } from "./subagent-registry-completion.js";
 import { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
+import { resolveAnnounceRetryDelayMs } from "./subagent-registry-helpers.js";
 import { registerRequesterDatabaseAdmissionTests } from "./subagent-registry-lifecycle-admission.test-support.js";
 import {
   registerCleanupBurstAuthorityTest,
@@ -1006,9 +1007,16 @@ describe("subagent registry lifecycle hardening", () => {
 
       try {
         await startFailedCleanup(controller, entry);
+        const advanceRetry = async () => {
+          const join = observeRootWork();
+          await vi.advanceTimersByTimeAsync(
+            resolveAnnounceRetryDelayMs(helperMocks.safeRemoveAttachmentsDir.mock.calls.length),
+          );
+          await join();
+        };
         if (phase === "exhaustion") {
           for (let retry = 0; retry < 3; retry += 1) {
-            await vi.runOnlyPendingTimersAsync();
+            await advanceRetry();
           }
         }
         const attempts = phase === "exhaustion" ? 4 : 1;
@@ -1034,12 +1042,11 @@ describe("subagent registry lifecycle hardening", () => {
         expect(helperMocks.safeRemoveAttachmentsDir).toHaveBeenCalledTimes(attempts);
         expect(readLifecycleRun(entry).cleanupHandled).toBe(false);
         expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
-        if (phase === "backoff") {
-          await vi.advanceTimersByTimeAsync(1_000);
-          expect(helperMocks.safeRemoveAttachmentsDir).toHaveBeenCalledTimes(2);
-        } else {
-          expect(vi.getTimerCount()).toBe(0);
-        }
+        expect(controller.scheduledResumeTimers.size).toBe(phase === "backoff" ? 1 : 0);
+        await advanceRetry();
+        expect(helperMocks.safeRemoveAttachmentsDir).toHaveBeenCalledTimes(
+          phase === "backoff" ? 2 : attempts,
+        );
       } finally {
         helperMocks.safeRemoveAttachmentsDir.mockReset().mockResolvedValue(undefined);
         controller.clearRuntimeState();
