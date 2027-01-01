@@ -1641,7 +1641,7 @@ async function prepareCliRunContextWithinReadFence(
               !reusableCliSessionId &&
               !cliHistoryAdmission?.forkRequesterUserEntryId &&
               privateContext) ||
-            (freshFork && executionTarget.kind === "process"),
+            (freshFork && executionTarget.kind !== "node"),
           forkImageInput:
             (preparingFork ||
               (!reusableCliSessionId && cliHistoryAdmission?.forkRequesterUserEntryId)) &&
