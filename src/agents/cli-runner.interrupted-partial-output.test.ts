@@ -58,24 +58,25 @@ function restartContext() {
   };
   const context = buildPreparedCliRunContext({ sessionTarget: target });
   const controller = new AbortController();
-  return { target, context, controller };
+  context.params.persistAssistantTranscript = true;
+  context.params.abortSignal = controller.signal;
+  context.params.assertCurrent = () => controller.signal.throwIfAborted();
+  const observer = vi
+    .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
+    .mockResolvedValue({ ok: true, target, messageId: "saved" });
+  return { context, controller, observer };
 }
 
 describe("runPreparedCliAgent interrupted partial output", () => {
   it.each(["restart", "stop"] as const)(
     "settles one pre-tool note and one answer on %s",
     async (mode) => {
-      const { target, context, controller } = restartContext();
+      const { context, controller, observer } = restartContext();
       const reason =
         mode === "restart"
           ? createAgentRunRestartAbortError()
           : createAgentRunDirectAbortError("rpc");
-      context.params.persistAssistantTranscript = true;
-      context.params.abortSignal = controller.signal;
-      context.params.assertCurrent = () => controller.signal.throwIfAborted();
-      using append = vi
-        .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
-        .mockResolvedValue({ ok: true, target, messageId: "saved" });
+      using append = observer;
       executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
         const note = vi.fn();
         const parser = createClaudeParser({ ...options, onCommentaryText: note });
@@ -142,14 +143,9 @@ describe("runPreparedCliAgent interrupted partial output", () => {
   it.each(["", '\n<invoke name="Read">'])(
     "retains only accepted unfinished text on restart: %s",
     async (suffix) => {
-      const { target, context, controller } = restartContext();
+      const { context, controller, observer } = restartContext();
       const reason = createAgentRunRestartAbortError();
-      context.params.persistAssistantTranscript = true;
-      context.params.abortSignal = controller.signal;
-      context.params.assertCurrent = () => controller.signal.throwIfAborted();
-      using append = vi
-        .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
-        .mockResolvedValue({ ok: true, target, messageId: "saved" });
+      using append = observer;
       executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
         const parser = createClaudeParser({ onNativeReply: options?.onNativeReply });
         finishCliFrames(

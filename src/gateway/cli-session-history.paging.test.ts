@@ -204,6 +204,7 @@ async function verifyMainWrittenLegacy() {
         "Status.\n\n**Ready.**",
       ]);
     }
+    await fs.appendFile(fixture.filePath, "\n" + native("separate", "Separate.", 2001));
     await fixture.setEvents([
       { type: "message", id: "mirror", parentId: null, message },
       {
@@ -230,6 +231,7 @@ async function verifyMainWrittenLegacy() {
     expect(page.messages.map((row) => extractAssistantTranscriptSourceText(row))).toEqual([
       "Status.",
       "Ready.",
+      "Separate.",
       "Status.\n\n**Ready.**",
       "Ready.",
     ]);
@@ -382,6 +384,12 @@ it.each([
     const replies = collectCliNativeReplies(runParams, "fixture");
     const parser = createClaudeParser(replies.callbacks);
     finishCliFrames(parser, ...frames);
+    const tail = resumed ? ["Second.", "Third.", "Fourth."] : [];
+    if (resumed) {
+      const next = captured("next-record", "tail-response", textBlock("Second."));
+      next.message.content.push(textBlock("Third."));
+      finishCliFrames(parser, next, captured("last-record", "end-response", textBlock("Fourth.")));
+    }
     const output = expectDefined(parser.getOutput(), "captured interruption");
     if (loopback) {
       const receipt = "90ff4d01-d521-46ad-a9d6-1c3f1695d9a2";
@@ -437,19 +445,15 @@ it.each([
     const tokens = (messages: unknown[]) =>
       messages.flatMap((message) => {
         const row = asOptionalRecord(message);
-        if (row?.role === "assistant" && typeof row.content === "string") {
+        if (row?.role !== "assistant") {
+          return [];
+        }
+        if (!Array.isArray(row.content)) {
           return [row.content];
         }
-        return row?.role === "assistant" && Array.isArray(row.content)
-          ? row.content.flatMap((value) => {
-              const block = asOptionalRecord(value);
-              return block?.type === "text"
-                ? [block.text]
-                : block?.type === "toolcall"
-                  ? [block.id]
-                  : [];
-            })
-          : [];
+        return row.content
+          .map(asOptionalRecord)
+          .flatMap((b) => (b?.type === "toolcall" ? [b.id] : b?.type === "text" ? [b.text] : []));
       });
     const expected = loopback
       ? [
@@ -459,35 +463,34 @@ it.each([
           "toolu_send_fixture",
           "Ready.",
           "Working.",
+          ...tail,
           ...(recovered ? ["Resume complete."] : []),
         ]
       : ["Checking the file.", "toolu_01EuHvyRPA6HeBXorjGAeXdx", "It has two lines."];
     for (let read = 0; read < 2; read++) {
       await fixture.owner.run(fixture.target.database, () =>
-        withCliReader(historyParams(fixture, fixture.homeDir), fixture.readers, async (cli) => {
-          const raw = await cli.readers.readSessionMessagesPageWithStatsAsync(fixture.scope, {
-            offset: 0,
-            maxMessages: 30,
-            maxBytes: 65536,
-          });
+        withCliReader(historyParams(fixture, fixture.homeDir, 30), fixture.readers, async (cli) => {
+          const getPage = (offset: number) =>
+            cli.readers.readSessionMessagesPageWithStatsAsync(fixture.scope, {
+              offset,
+              maxMessages: 30,
+              maxBytes: 65536,
+            });
+          const raw = await getPage(0);
           expect(tokens(raw.messages)).toEqual(expected);
-          const page = await readPreparedPage(historyParams(fixture, fixture.homeDir), cli);
-          expect(
-            page.messages
-              .map((message) => extractAssistantTranscriptSourceText(message))
-              .filter(Boolean),
-          ).toEqual(
-            loopback
-              ? [
-                  "Checking.",
-                  "Ready.",
-                  "Ready.",
-                  "Working.",
-                  ...(resumed ? ["Continue"] : []),
-                  ...(recovered ? ["Resume complete."] : []),
-                ]
-              : ["Checking the file.", "It has two lines."],
+          const cut = raw.messages.length - 2;
+          const head = await getPage(2);
+          expect(head.messages.map(cli.sequence)).toEqual(
+            Array.from({ length: cut }, (_, i) => i + 1),
           );
+          const page = await readPreparedPage(historyParams(fixture, fixture.homeDir, 30), cli);
+          const shown = expected.filter((item) => !item.startsWith("toolu_"));
+          if (resumed) {
+            shown.splice(-1, 0, "Continue");
+          }
+          expect(
+            page.messages.map((row) => extractAssistantTranscriptSourceText(row)).filter(Boolean),
+          ).toEqual(shown);
           const readId = loopback ? "toolu_read_fixture" : "toolu_01EuHvyRPA6HeBXorjGAeXdx";
           const activity =
             page.activity
@@ -504,21 +507,15 @@ it.each([
 
 it("keeps the native Read between the two recovered text blocks", async () => {
   await withPagingHistory("cli-blocks", async (fixture) => {
+    const record = captured("record", "response", textBlock("Checking."));
+    record.message.content.push(
+      { type: "tool_use", id: "read-1", name: "Read", input: {} },
+      textBlock("Ready."),
+    );
     const frame = {
-      type: "assistant",
+      ...record,
       session_id: fixture.nativeId,
-      uuid: "record",
       timestamp: new Date(1000).toISOString(),
-      message: {
-        id: "response",
-        role: "assistant",
-        stop_reason: null,
-        content: [
-          { type: "text", text: "Checking." },
-          { type: "tool_use", id: "read-1", name: "Read", input: {} },
-          { type: "text", text: "Ready." },
-        ],
-      },
     };
     await fs.writeFile(fixture.filePath, JSON.stringify(frame) + "\n");
     const runParams = restartParams(fixture);

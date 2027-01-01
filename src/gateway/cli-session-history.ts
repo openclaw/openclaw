@@ -67,12 +67,17 @@ function withBlockActivity(message: unknown, activity: BlockActivity | undefined
     : message;
 }
 
+type ReadIndex = Pick<
+  CliHistoryIndex,
+  "count" | "importedCount" | "rows" | "message" | "ordinal" | "localOrdinal" | "close"
+>;
+
 type CachedIndex = {
   sources: Map<string, string | undefined>;
   activity: Map<number, BlockActivity>;
   database?: EngineConnection;
   key: string;
-  index: CliHistoryIndex;
+  index: ReadIndex;
   release: () => void;
   readWindow?: TranscriptReadWindow;
   displaySource?: string;
@@ -94,7 +99,7 @@ function retire(identity: string): void {
 
 function nativeAnswerCoverage() {
   const positions = new Map<string, number>();
-  const restartSessions = new Set<string>();
+  const restartRuns = new Set<string>();
   const nativeTools = new Map<string, Map<string, { index: number; block: unknown }>>();
   const activity = new Map<number, BlockActivity>();
   const groups = new Map<string, { indices: number[]; whole: string; tail?: string }>();
@@ -124,7 +129,7 @@ function nativeAnswerCoverage() {
   };
   return {
     positions,
-    restartSessions,
+    restartRuns,
     nativeTools,
     covered,
     activity,
@@ -180,13 +185,10 @@ function nativeAnswerCoverage() {
       }
       const meta = asOptionalRecord(row["__openclaw"]);
       const key = resolveImportedExternalIdentityKey(meta);
-      if (
-        typeof meta?.cliSessionId === "string" &&
-        (typeof meta.cliBlockIndex === "number" || typeof meta.cliToolUseId === "string")
-      ) {
-        restartSessions.add(meta.cliSessionId);
-      }
       if (key && meta?.importedFrom === "claude-cli" && typeof meta.cliBlockIndex === "number") {
+        if (row.stopReason === "aborted" && typeof meta.runId === "string") {
+          restartRuns.add(meta.runId);
+        }
         if (row.stopReason === "aborted" && Array.isArray(meta.cliToolUseIds)) {
           const before: unknown[] = [];
           const after: unknown[] = [];
@@ -223,8 +225,8 @@ function orderRestartHistory(
   index: CliHistoryIndex,
   coverage: ReturnType<typeof nativeAnswerCoverage>,
   currentSession: string,
-): CliHistoryIndex {
-  if (!coverage.restartSessions.size) {
+): ReadIndex {
+  if (!coverage.restartRuns.size) {
     return index;
   }
   const rows = index.rows(0, index.count);
@@ -240,9 +242,10 @@ function orderRestartHistory(
   for (const [slot, row] of rows.entries()) {
     const meta = row.metadata ? asOptionalRecord(JSON.parse(row.metadata)) : undefined;
     const session = meta?.cliSessionId;
+    const run = typeof meta?.runId === "string" ? meta.runId : undefined;
     if (
       typeof session !== "string" ||
-      (!coverage.restartSessions.has(session) && session !== currentSession)
+      (row.local_seq !== null && (!run || !coverage.restartRuns.has(run)))
     ) {
       continue;
     }
@@ -267,7 +270,6 @@ function orderRestartHistory(
     if (position === undefined && row.local_seq === null) {
       continue;
     }
-    const run = typeof meta?.runId === "string" ? JSON.stringify([session, meta.runId]) : undefined;
     if (run && position !== undefined) {
       runEnds.set(run, Math.max(runEnds.get(run) ?? -1, position));
     }
@@ -278,7 +280,7 @@ function orderRestartHistory(
       run,
       block: tool
         ? tool.index + 1
-        : typeof meta?.cliBlockIndex === "number"
+        : position !== undefined && typeof meta?.cliBlockIndex === "number"
           ? meta.cliBlockIndex
           : 0,
     });
@@ -305,11 +307,11 @@ function orderRestartHistory(
   return {
     count: index.count,
     importedCount: index.importedCount,
-    appendLocal: (messages) => index.appendLocal(messages),
-    appendImported: (message) => index.appendImported(message),
-    finish: () => index.finish(),
     close: () => index.close(),
-    rows: (start, end) => ordered.slice(start, end),
+    rows: (start, end) =>
+      ordered
+        .slice(start, end)
+        .map((row, offset) => Object.assign({}, row, { ordinal: start + offset })),
     message: (id) => index.message(id),
     ordinal: (id) => translate(index.ordinal(id)),
     localOrdinal: (seq) => translate(index.localOrdinal(seq)),
@@ -376,7 +378,10 @@ export async function prepareCliSessionHistoryReader(
   let cached = revision?.database ? indexes.get(identity) : undefined;
   if (cached) {
     for (const [session, fingerprint] of cached.sources) {
-      if ((await resolveClaudeCliHistorySource(nativeFor(session)))?.[1] !== fingerprint) {
+      if (
+        session !== native.cliSessionId &&
+        (await resolveClaudeCliHistorySource(nativeFor(session)))?.[1] !== fingerprint
+      ) {
         retire(identity);
         cached = undefined;
         break;
@@ -493,7 +498,8 @@ export async function prepareCliSessionHistoryReader(
           if (
             meta?.importedFrom === "claude-cli" &&
             typeof meta.cliSessionId === "string" &&
-            (typeof meta.cliBlockIndex === "number" || typeof meta.cliToolUseId === "string")
+            typeof meta.cliBlockIndex === "number" &&
+            asOptionalRecord(message)?.stopReason === "aborted"
           ) {
             await importSession(meta.cliSessionId);
           }

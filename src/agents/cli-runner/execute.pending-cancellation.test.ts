@@ -233,16 +233,8 @@ describe("CLI execution cancellation", () => {
           ] as const) {
             yield claudeMessageStart(id);
             yield claudeTextDelta(text, 0);
-            yield {
-              type: "assistant",
-              uuid: id,
-              message: {
-                id,
-                role: "assistant",
-                stop_reason: null,
-                content: [{ type: "text", text }],
-              },
-            };
+            const frame = assistantEvent(text);
+            yield { ...frame, uuid: id, message: { ...frame.message, id } };
             yield { type: "result", result: text, openclaw_interim_result: true };
           }
           const args = { action: "send", message: "Delivered.", final };
@@ -320,19 +312,17 @@ describe("CLI execution cancellation", () => {
         reason,
       );
       expect(earlyBound).toBe(true);
-      expect(earlyRows).toContainEqual(
-        expect.objectContaining({
-          message: expect.objectContaining({
-            idempotencyKey: "sent",
-            __openclaw: expect.objectContaining({
-              cliSessionId: "sdk-session",
-              externalId: "receipt",
-              cliToolUseId: "send-1",
-              cliAssistantId: "send",
-            }),
-          }),
-        }),
-      );
+      const mirror = {
+        idempotencyKey: "sent",
+        content: [{ text: "Delivered." }],
+        __openclaw: {
+          cliSessionId: "sdk-session",
+          externalId: "receipt",
+          cliToolUseId: "send-1",
+          cliAssistantId: "send",
+        },
+      };
+      expect(earlyRows).toMatchObject([expect.anything(), { message: mirror }]);
       if (final) {
         expect(interrupt).toHaveBeenCalledWith("source_reply");
       } else {
@@ -343,16 +333,7 @@ describe("CLI execution cancellation", () => {
         typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
       );
       expect(rows).toMatchObject([
-        {
-          idempotencyKey: "sent",
-          content: [{ text: "Delivered." }],
-          __openclaw: {
-            cliSessionId: "sdk-session",
-            externalId: "receipt",
-            cliToolUseId: "send-1",
-            cliAssistantId: "send",
-          },
-        },
+        mirror,
         { content: [{ text: "Delivered." }], __openclaw: { externalId: "earlier" } },
         { content: [{ text: "Checking." }], __openclaw: { externalId: "middle" } },
       ]);
