@@ -68,7 +68,9 @@ function recordInterruptedRun(params: {
         delivered: false,
         deliveryStatus: interrupted.deliveryStatus ?? "unknown",
         deliveryError:
-          interrupted.deliveryStatus === "not-requested" ? undefined : STARTUP_INTERRUPTED_ERROR,
+          (interrupted.deliveryStatus ?? "unknown") === "unknown"
+            ? STARTUP_INTERRUPTED_ERROR
+            : undefined,
         failureNotificationDelivery: job ? failureNotificationDeliveryFromJobState(job) : undefined,
         runId: interrupted.runId,
         runAtMs: interrupted.runAtMs,
@@ -256,7 +258,6 @@ export function recoverCronJobInDatabase(
             runStatus: "error",
             deliveryAttempted: true,
             deliveryNotStarted: true,
-            error: STARTUP_INTERRUPTED_ERROR,
           })
         : undefined;
     interrupted = markInterruptedStartupRun({

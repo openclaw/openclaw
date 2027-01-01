@@ -265,7 +265,7 @@ export function resolveDeliveryState(params: {
       return {
         delivered: false,
         status: "not-delivered",
-        error: params.error,
+        error: params.delivered === undefined ? undefined : params.error,
         deliverySuppressionReason: params.deliverySuppressionReason,
         failureNotification: noFailureNotification,
       };

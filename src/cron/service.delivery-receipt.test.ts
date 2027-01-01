@@ -173,6 +173,8 @@ it.each<[string, Runner]>([
       lastDeliveryStatus: "not-delivered",
     });
     expect(h.history()).toMatchObject([{ status: "error", deliveryStatus: "not-delivered" }]);
+    expect((await h.state())?.lastDeliveryError).toBeUndefined();
+    expect(h.history()[0]?.deliveryError).toBeUndefined();
   } finally {
     h.cron.stop();
   }
@@ -258,11 +260,11 @@ it.each<[string, Runner, number]>([
 });
 
 it.each([
-  ["before any send", false, "not-delivered"],
-  ["after a send started", true, "unknown"],
+  ["before any send", false, "not-delivered", undefined],
+  ["after a send started", true, "unknown", "cron: job interrupted by gateway restart"],
 ] as const)(
   "settles a manual run interrupted %s across two restarts",
-  async (_name, start, status) => {
+  async (_name, start, status, deliveryError) => {
     const reached = createDeferred();
     const release = createDeferred();
     const runner = vi.fn<Runner>(async (args) => {
@@ -289,11 +291,15 @@ it.each([
           lastDelivered: false,
           lastDeliveryStatus: status,
         });
+        expect((await h.state(next))?.lastDeliveryError).toBe(deliveryError);
       }
-      expect(h.history()).toMatchObject([{ status: "error", deliveryStatus: status }]);
-      expect(
-        h.onEvent.mock.calls.map(([event]) => event).filter((event) => event.action === "finished"),
-      ).toMatchObject([{ deliveryStatus: status }]);
+      const events = h.onEvent.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.action === "finished");
+      for (const records of [h.history(), events]) {
+        expect(records).toMatchObject([{ status: "error", deliveryStatus: status }]);
+        expect(records[0]?.deliveryError).toBe(deliveryError);
+      }
       expect(runner).toHaveBeenCalledTimes(1);
       expect(sent).toEqual([]);
     } finally {

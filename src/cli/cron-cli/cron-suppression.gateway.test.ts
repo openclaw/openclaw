@@ -309,9 +309,9 @@ describe("cron CLI delivery suppression readback", () => {
               expect(history.entries[0]?.deliveryError).toBeUndefined();
             } else if (phase === "execution-error") {
               expect(persisted.state.lastError).toContain("fixture agent execution failed");
-              expect(persisted.state.lastDeliveryError).toContain("fixture agent execution failed");
+              expect(persisted.state.lastDeliveryError).toBeUndefined();
               expect(history.entries[0]?.error).toContain("fixture agent execution failed");
-              expect(history.entries[0]?.deliveryError).toContain("fixture agent execution failed");
+              expect(history.entries[0]?.deliveryError).toBeUndefined();
             } else {
               expect(persisted.state.lastDeliveryError).toContain(
                 "fixture delivery route unavailable",
