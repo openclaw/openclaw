@@ -211,14 +211,29 @@ describe("Agents API completed reply settlement", () => {
     { usage: 120_000, settlement: 95_000, elapsed: 30_000, limit: 63_000, outcome: "pending" },
     { usage: 1_250, settlement: 60_000, elapsed: 3_000, limit: 1_250, outcome: "pending" },
     { usage: 120_000, settlement: 8_000, elapsed: 5_000, limit: 1_500, outcome: "cleanup" },
-    { usage: 120_000, settlement: undefined, elapsed: 0, limit: 1_250, outcome: "cancel" },
+    { outcome: "first", cancelAt: 100, limit: 250 },
+    { outcome: "partial", cancelAt: 600, limit: 750 },
+    { outcome: "read-error", cancelAt: 600, limit: 750 },
+    { outcome: "pending", usage: 120_000, cancelAt: 1_249, limit: 28_000 },
+    { outcome: "pending", usage: 1_250, settlement: 60_000, cancelAt: 1_249, limit: 1_250 },
+    {
+      outcome: "pending",
+      usage: 120_000,
+      settlement: 8_000,
+      elapsed: 5_000,
+      cancelAt: 1_249,
+      limit: 1_500,
+    },
+    { usage: 1_250, settlement: 60_000, elapsed: 0, limit: 1_250, outcome: "late" },
     { usage: 120_000, settlement: 8_000, elapsed: 0, limit: 0, outcome: "cancel-items" },
     { usage: 120_000, settlement: 8_000, elapsed: 0, limit: 0, outcome: "cancel-artifacts" },
     { usage: 120_000, settlement: undefined, elapsed: 0, limit: 500, outcome: "ready" },
   ])(
-    "settles usage ($outcome, usage=$usage, settlement=$settlement, elapsed=$elapsed)",
-    async ({ usage, settlement, elapsed, limit, outcome }) => {
+    "settles usage ($outcome, usage=$usage, settlement=$settlement, elapsed=$elapsed, cancelAt=$cancelAt)",
+    async ({ usage, settlement, elapsed = 0, limit, outcome, cancelAt }) => {
       const fixture = await createAttempt();
+      const reportOutputTokens = vi.fn();
+      fixture.params.hostCapabilities = { ...fixture.params.hostCapabilities, reportOutputTokens };
       fixture.params.config = {
         timeouts: {
           ...(usage === undefined ? {} : { "plugin.agentsapi.usage-read": usage }),
@@ -250,8 +265,11 @@ describe("Agents API completed reply settlement", () => {
           return [];
         },
       );
+      const late = createDeferred<void>();
       const submitted = createDeferred<void>();
+      const submit = vi.fn(async () => submitted.resolve());
       const reading = createDeferred<AbortSignal>();
+      let outputSignal: AbortSignal | undefined;
       const turn = outcome === "cleanup" ? createTurn({ status: "failed" }) : completedTurn;
       const counters = {
         input_tokens: 11,
@@ -264,12 +282,15 @@ describe("Agents API completed reply settlement", () => {
       let polls = 0;
       let usageSignal: AbortSignal | undefined;
       createSession.mockImplementationOnce((options) => {
-        vi.spyOn(options.client, "message").mockImplementation(async () => submitted.resolve());
+        vi.spyOn(options.client, "message").mockImplementation(submit);
         vi.spyOn(options.client, "turns").mockImplementation(
           async (_id, _signal, _after, latest) =>
             latest ? [] : [createTurn({ id: measured.id }), turn],
         );
         readItems.mockImplementation(async (_id, turnId, signal) => {
+          if (turnId === turn.id) {
+            outputSignal = signal;
+          }
           if (outcome === "cancel-items" && turnId === turn.id) {
             fixture.controller.abort();
             signal.throwIfAborted();
@@ -297,6 +318,18 @@ describe("Agents API completed reply settlement", () => {
           if (cancelledDuringOutput) {
             return [measured, { ...turn, usage: counters }];
           }
+          if (
+            outcome === "first" ||
+            (polls === 2 && (outcome === "partial" || outcome === "read-error"))
+          ) {
+            await sleepWithAbort(250, signal);
+            if (outcome === "read-error") {
+              throw new Error("Accounting unavailable");
+            }
+            return outcome === "first"
+              ? [measured, { ...turn, usage: counters }]
+              : [{ ...turn, usage: counters }];
+          }
           if (polls === 1) {
             return [measured, turn];
           }
@@ -304,6 +337,10 @@ describe("Agents API completed reply settlement", () => {
             return outcome === "ready"
               ? [{ ...turn, usage: counters }]
               : [createTurn({ id: measured.id }), turn];
+          }
+          if (outcome === "late") {
+            await late.promise;
+            return [{ ...turn, usage: counters }];
           }
           return new Promise<never>((_, reject) => {
             signal.addEventListener("abort", () => reject(new Error("Usage read aborted")), {
@@ -324,28 +361,42 @@ describe("Agents API completed reply settlement", () => {
         const result = await attempt;
         expect(result.terminal).toEqual({ kind: "aborted", source: "external" });
         expect(result.attemptUsage).toMatchObject({ input: 22, output: 6, total: 28 });
+        expect(reportOutputTokens.mock.calls).toEqual([[6]]);
+        expect(submit).toHaveBeenCalledOnce();
         expect(polls).toBe(1);
         return;
       }
       const signal = await awaitGateBeforeSettlement(reading.promise, attempt, "No usage request");
       try {
-        await vi.advanceTimersByTimeAsync(limit - 1);
-        expect(signal.aborted).toBe(false);
-        if (outcome === "cancel") {
+        const expectedPolls =
+          outcome === "first" ? 1 : ["ready", "partial", "read-error"].includes(outcome) ? 2 : 3;
+        if (cancelAt !== undefined) {
+          await vi.advanceTimersByTimeAsync(cancelAt);
+          expect(polls).toBe(expectedPolls);
           fixture.controller.abort();
-        } else {
-          await vi.advanceTimersByTimeAsync(1);
+          expect(outputSignal?.aborted).toBe(true);
+        }
+        await vi.advanceTimersByTimeAsync(limit - (cancelAt ?? 0) - 1);
+        expect(signal.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        if (outcome === "late") {
+          expect(reportOutputTokens.mock.calls).toEqual([[3]]);
+          late.resolve();
         }
         if (outcome === "ready") {
           await vi.advanceTimersByTimeAsync(500);
-          expect(polls).toBe(2);
-        } else {
-          expect(signal.aborted).toBe(true);
         }
+        expect(signal.aborted).toBe(
+          ["pending", "cleanup", "slow-output", "late"].includes(outcome),
+        );
         const result = await attempt;
-        expect(polls).toBe(outcome === "ready" ? 2 : 3);
-        if (outcome === "cancel") {
+        const complete = ["first", "partial", "ready"].includes(outcome);
+        expect(polls).toBe(expectedPolls);
+        expect(submit).toHaveBeenCalledOnce();
+        if (cancelAt !== undefined) {
           expect(result.terminal).toEqual({ kind: "aborted", source: "external" });
+          expect(result.assistantTexts).toEqual([]);
+          expect(fixture.onPartialReply).not.toHaveBeenCalled();
         } else if (outcome === "cleanup") {
           expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt" });
         } else {
@@ -353,15 +404,15 @@ describe("Agents API completed reply settlement", () => {
           expect(result.assistantTexts).toEqual([answerText]);
           expect(result.messagesSnapshot).toContainEqual(savedAnswer);
           expect(result.currentAttemptCompletedAssistant).toMatchObject({
-            usage: { output: outcome === "ready" ? 6 : 3 },
+            usage: { output: complete ? 6 : 3 },
           });
         }
+        expect(reportOutputTokens.mock.calls).toEqual([[complete ? 6 : 3]]);
         expect(result.attemptUsage).toMatchObject(
-          outcome === "ready"
-            ? { input: 22, output: 6, total: 28 }
-            : { input: 11, output: 3, total: 14 },
+          complete ? { input: 22, output: 6, total: 28 } : { input: 11, output: 3, total: 14 },
         );
       } finally {
+        late.resolve();
         if (!signal.aborted) {
           await vi.advanceTimersByTimeAsync(120_000);
         }

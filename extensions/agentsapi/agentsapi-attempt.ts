@@ -568,7 +568,8 @@ export async function runAgentsApiAttempt(
     terminalTurnId = result.turn.id;
     assertCurrent();
     beginSettlement();
-    const collecting = createSettlementReadSignal(controller.signal, settlementDeadlineAtMs);
+    const settlementReads = createSettlementReadSignal(settlementDeadlineAtMs);
+    const collecting = AbortSignal.any([controller.signal, settlementReads]);
     const collectOutput = async (sessionId: string) => {
       let items: Awaited<ReturnType<typeof client.items>> = [];
       if (result.cancelled || result.terminatedByTool) {
@@ -593,7 +594,7 @@ export async function runAgentsApiAttempt(
       }
     };
     const [turns, { items, outputFailure }] = await Promise.all([
-      native.readUsageTurns(collecting),
+      native.readUsageTurns(settlementReads),
       collectOutput(remoteSessionId),
     ]);
     assertCurrent();
@@ -650,7 +651,7 @@ export async function runAgentsApiAttempt(
     try {
       if (native && projection && !attemptUsage) {
         const turns = await native.readUsageTurns(
-          createSettlementReadSignal(cleanupSignal, cleanupStartedAtMs + cleanupMs),
+          createSettlementReadSignal(cleanupStartedAtMs + cleanupMs),
         );
         assertHarnessCurrent();
         settleUsage(projection, turns);
@@ -779,13 +780,13 @@ export async function runAgentsApiAttempt(
   return result;
 }
 
-function createSettlementReadSignal(signal: AbortSignal, deadlineAtMs: number | undefined) {
+function createSettlementReadSignal(deadlineAtMs: number | undefined) {
   const remainingMs = Math.max(0, (deadlineAtMs ?? 0) - Date.now());
   if (!remainingMs) {
     return AbortSignal.abort(new Error("Agents API settlement timed out"));
   }
   const projectionReserveMs = Math.min(2_000, Math.floor(remainingMs / 2));
-  return AbortSignal.any([signal, AbortSignal.timeout(remainingMs - projectionReserveMs)]);
+  return AbortSignal.timeout(remainingMs - projectionReserveMs);
 }
 
 type AgentsApiPromptHistory = {

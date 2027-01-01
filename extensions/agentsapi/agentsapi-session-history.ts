@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Turn } from "openai/resources/beta/agents/sessions/turns";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   isAgentsApiTerminalTurn,
   type AgentsApiClient,
@@ -115,11 +115,9 @@ export function createAgentsApiSessionHistory(options: {
     const turns = new Map<string, Turn>();
     try {
       while (true) {
-        usageSignal.throwIfAborted();
-        const saved = await cleanupClient.turns(
-          sessionId,
+        const saved = await racePromiseWithAbortSignal(
+          () => cleanupClient.turns(sessionId, usageSignal, options.getBaselineTurnId()),
           usageSignal,
-          options.getBaselineTurnId(),
         );
         for (const turn of saved) {
           if (turn.usage || !turns.get(turn.id)?.usage) {
