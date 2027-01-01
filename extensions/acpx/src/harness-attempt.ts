@@ -704,6 +704,7 @@ export async function runAcpHarnessAttempt(params: {
     ...transcript,
     config: input.config,
     runId: input.runId,
+    signal,
     source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
       .assertLegacyCurrent,
   });
@@ -2525,7 +2526,10 @@ export async function runAcpHarnessAttempt(params: {
     const saved = {
       ...assistant,
       ...(text && !unsaved
-        ? { openclawDisplayContent: assistant.content.filter((block) => block.type !== "text") }
+        ? {
+            openclawDisplayContent: assistant.content.filter((block) => block.type !== "text"),
+            excludeFromContext: true,
+          }
         : {
             content: assistant.content.map((block) =>
               block.type === "text" ? { ...block, text: unsaved } : block,
