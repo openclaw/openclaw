@@ -209,6 +209,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     await maybeMarkInboundAsRead(target);
   };
   const messageDebouncer = createWhatsAppInboundMessageDebouncer({
+    resolveConfig: () => options.loadConfig?.() ?? options.cfg,
     resolveDebounceMs: () => {
       const cfg = options.loadConfig?.() ?? options.cfg;
       const inbound = cfg.messages?.inbound;
