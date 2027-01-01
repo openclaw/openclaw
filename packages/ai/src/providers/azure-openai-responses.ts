@@ -20,8 +20,8 @@ import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { requireApiKey } from "../utils/required-api-key.js";
 import { resolveAzureDeploymentNameFromMap } from "./azure-deployment-map.js";
 import {
-  isOpenAICompatibleAzureResponsesBaseUrl,
   isTraditionalAzureOpenAIHost,
+  resolveAzureOpenAICredentialHeader,
 } from "./azure-openai-responses-client-compat.js";
 import {
   resolveOpenAISimpleReasoningEffort,
@@ -89,6 +89,7 @@ export const streamAzureOpenAIResponses: StreamFunction<
         Object.assign(headers, options.headers);
       }
       const { baseUrl, apiVersion } = resolveAzureConfig(requestModel, options);
+      const credentialHeader = resolveAzureOpenAICredentialHeader(baseUrl);
       const clientOptions = {
         apiKey,
         dangerouslyAllowBrowser: true,
@@ -96,6 +97,7 @@ export const streamAzureOpenAIResponses: StreamFunction<
         baseURL: baseUrl,
         fetch: withOpenAIErrorResponseHook(
           buildGuardedModelFetch({ ...requestModel, baseUrl }, undefined, {
+            credentialHeader,
             formatJsonSseData: formatResponsesJsonSseData,
           }),
           options?.onResponse,
@@ -103,7 +105,7 @@ export const streamAzureOpenAIResponses: StreamFunction<
         ),
         maxRetries: 0,
       };
-      return isOpenAICompatibleAzureResponsesBaseUrl(baseUrl)
+      return credentialHeader === "authorization"
         ? new OpenAI(clientOptions)
         : new AzureOpenAI({ ...clientOptions, apiVersion });
     },

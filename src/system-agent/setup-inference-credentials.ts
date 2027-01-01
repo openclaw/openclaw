@@ -4,10 +4,30 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import { resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
+import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
+import { resolveContextWindowInfo } from "../agents/context-window-guard.js";
+import { DEFAULT_CONTEXT_TOKENS, DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { findModelByNativeAlias, findModelInCatalog } from "../agents/model-catalog-lookup.js";
+import { loadManifestModelCatalog } from "../agents/model-catalog.js";
+import { modelTransportRoutesPhysicallyMatch } from "../agents/model-compat-catalog.js";
+import { resolveModelRefWithConfiguredAliases } from "../agents/model-selection-shared.js";
+import { type ModelRef, parseModelRef } from "../agents/model-selection.js";
+import { readModelServingContextWindow } from "../agents/model-serving-context.js";
+import {
+  createModelVisibilityPolicy,
+  RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
+} from "../agents/model-visibility-policy.js";
+import { loadSelectedProviderAccountCatalog } from "../agents/models-config.providers.catalog-context.js";
 import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
+import { selectProbeModel } from "../commands/models/list.probe.models.js";
 import { ensureModelSelectionRuntimePlugins } from "../commands/runtime-plugin-install.js";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
+import {
+  findConfiguredProviderModel,
+  resolveMergedModelProviderConfig,
+} from "../config/model-provider-config.js";
 import { projectSetupConfigChanges } from "../config/source-value-projection.js";
+import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveUtilityModelSeparationError } from "../config/utility-model-separation-migration.js";
@@ -24,6 +44,11 @@ import {
 import { readProviderAuthFailure } from "../plugins/provider-auth-failure.js";
 import { runProviderPluginAuthMethodUnpersisted } from "../plugins/provider-auth-method.js";
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
+import { capturedServingLimits } from "../plugins/provider-catalog-expiry.js";
+import {
+  type ProviderCatalogOutcome,
+  readListedModelIds,
+} from "../plugins/provider-catalog-outcome.js";
 import { resolveProviderInstallCatalogEntry } from "../plugins/provider-install-catalog.js";
 import type { ProviderAuthResult, ProviderPlugin } from "../plugins/types.js";
 import { WizardCancelledError, WizardNavigationError } from "../wizard/prompts.js";
@@ -40,12 +65,14 @@ import {
   type StageContext,
   type StageFailure,
   parseInferenceRef,
+  resolveSetupContextShortfall,
   resolveSetupModel,
   validateSetupModelTarget,
   SetupInferenceCancelledError,
   throwIfSetupInferenceCancelled,
   waitForProviderAuth,
 } from "./setup-inference-core.js";
+import { withPreparedSetupCredentialAccess } from "./setup-inference-credential-access.js";
 import { prepareCustomSetupCredentials } from "./setup-inference-custom.js";
 import {
   mergeSavedSetupInferenceConfig,
@@ -341,6 +368,256 @@ async function stagePreparedCandidate(
   };
 }
 
+function configuredSetupModelRefs(cfg: OpenClawConfig, agentId: string, provider: string) {
+  const declared = Object.entries(cfg.models?.providers ?? {})
+    .filter(([id]) => normalizeProviderId(id) === provider)
+    .flatMap(([, entry]) => (entry.models ?? []).map((model) => `${provider}/${model.id}`))
+    .map((raw) => parseModelRef(raw, DEFAULT_PROVIDER));
+  const primary = resolveModelRefWithConfiguredAliases({
+    cfg,
+    agentId,
+    raw: resolveAgentEffectiveModelPrimary(cfg, agentId) ?? "",
+    defaultProvider: DEFAULT_PROVIDER,
+  });
+  return { primary: primary?.ref ?? null, declared };
+}
+
+type SavedCredentialModel = Pick<StagedCandidate, "modelRef" | "listedProvider">;
+
+async function selectSavedCredentialModel(
+  ctx: StageContext,
+  params: {
+    profileId: string;
+    credential: AuthProfileCredential;
+    plugin: ProviderPlugin;
+    provider: string;
+    label: string;
+  },
+): Promise<SavedCredentialModel | StageFailure> {
+  const provider = normalizeProviderId(params.provider);
+  const policy = createModelVisibilityPolicy({
+    cfg: ctx.cfg,
+    catalog: [],
+    defaultProvider: DEFAULT_PROVIDER,
+    agentId: ctx.routeAgentId,
+    ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
+  });
+  const isOwn = (ref: ModelRef | null): ref is ModelRef =>
+    ref !== null && normalizeProviderId(ref.provider) === provider;
+  const toRef = (model: string) => `${provider}/${model}`;
+  const refs = configuredSetupModelRefs(ctx.cfg, ctx.routeAgentId, provider);
+  const allowedDeclared = refs.declared.flatMap((ref) =>
+    isOwn(ref) && policy.allows(ref) ? [ref.model] : [],
+  );
+  const refusedConfigured = allowedDeclared.length < refs.declared.length;
+  const catalog = loadManifestModelCatalog({ config: ctx.cfg, workspaceDir: ctx.workspace });
+  const isLikelyChatModel = (
+    id: string,
+    listed?: ModelProviderConfig["models"][number]["inference"],
+  ) =>
+    [listed, findModelInCatalog(catalog, provider, id)?.inference].every(
+      (inference) => inference?.chat !== false && inference?.chatEvidence !== "unlikely",
+    );
+  const declared = allowedDeclared.filter((id) => isLikelyChatModel(id));
+  const current = isOwn(refs.primary) ? refs.primary.model : undefined;
+  const configured = resolveMergedModelProviderConfig(ctx.cfg, provider);
+  const findAuthored = (id: string) => findConfiguredProviderModel(configured, provider, id);
+  const resolveShortfall = (
+    id: string,
+    row?: ModelProviderConfig["models"][number],
+    route?: ModelProviderConfig,
+    limits?: ReturnType<typeof capturedServingLimits>,
+  ) => {
+    const model = findAuthored(id);
+    const api = row?.api ?? route?.api;
+    const baseUrl = row?.baseUrl ?? route?.baseUrl;
+    const listed = modelTransportRoutesPhysicallyMatch(
+      { api, baseUrl },
+      { api: model?.api ?? configured?.api, baseUrl: model?.baseUrl },
+    )
+      ? row
+      : undefined;
+    const { tokens } = resolveContextWindowInfo({
+      cfg: ctx.cfg,
+      provider,
+      modelId: id,
+      modelContextTokens: listed?.contextTokens,
+      modelContextWindow: listed?.contextWindow,
+      modelServingContextWindow:
+        listed &&
+        readModelServingContextWindow({
+          id: listed.id,
+          provider,
+          api,
+          baseUrl,
+          servingContextLimit: limits?.find((limit) => limit.id === listed.id),
+        }),
+      defaultTokens: DEFAULT_CONTEXT_TOKENS,
+    });
+    return resolveSetupContextShortfall({ modelLabel: toRef(id) }, tokens);
+  };
+  const { isSelfHostedDiscoverySkippedByConfig } =
+    await import("../plugins/provider-self-hosted-discovery.js");
+  const discoverySkipped = isSelfHostedDiscoverySkippedByConfig(ctx.cfg, provider);
+  const docsPath = params.plugin.docsPath;
+  const docs = docsPath
+    ? ` See https://docs.openclaw.ai${docsPath.startsWith("/") ? "" : "/"}${docsPath}.`
+    : "";
+  const policyRefusal = {
+    error: `No model from ${params.label} is allowed by ${policy.allowConfigPath ?? policy.allowRepairConfigPath}. Allow one there.`,
+  };
+  const declaredOnly = ctx.cfg.models?.mode === "replace";
+  const preferDeclared = (ids: readonly string[]) =>
+    ids.find((id) => id === current) ?? ids.find((id) => !resolveShortfall(id)) ?? ids[0];
+  const preferredDeclared = preferDeclared(declared);
+  const separate = declared.filter(
+    (id) =>
+      !modelTransportRoutesPhysicallyMatch(
+        { baseUrl: configured?.baseUrl },
+        { baseUrl: findAuthored(id)?.baseUrl },
+      ),
+  );
+  const selectDeclared = (id: string) => {
+    const error = id === current ? undefined : resolveShortfall(id);
+    return error ? { error } : { modelRef: toRef(id) };
+  };
+  if (declaredOnly) {
+    if (preferredDeclared) {
+      return selectDeclared(preferredDeclared);
+    }
+    return refusedConfigured
+      ? policyRefusal
+      : {
+          error: `OpenClaw found no declared chat model for ${params.label}, and models.mode "replace" uses only declared models. Declare a model for the provider.${docs}`,
+        };
+  }
+  return await withPreparedSetupCredentialAccess<SavedCredentialModel | StageFailure>(
+    ctx,
+    { config: ctx.cfg },
+    params.profileId,
+    async (runtimeCredential) => {
+      const authStore = await loadAuthProfileStoreWithoutExternalProfilesAsync(ctx.agentDir);
+      const saved = runtimeCredential?.materialized ?? params.credential;
+      let listed: ModelProviderConfig | undefined;
+      let servingLimits: ReturnType<typeof capturedServingLimits>;
+      let own: readonly ProviderCatalogOutcome[] = [];
+      const unscoped: ProviderCatalogOutcome[] = [];
+      let failed = false;
+      try {
+        own = await loadSelectedProviderAccountCatalog({
+          provider: params.plugin,
+          providerId: provider,
+          profileId: params.profileId,
+          authStore: {
+            ...authStore,
+            profiles: { ...authStore.profiles, [params.profileId]: saved },
+          },
+          config: ctx.cfg,
+          agentDir: ctx.agentDir,
+          workspaceDir: ctx.workspace,
+          refresh: true,
+          isCurrent: () => !ctx.params.signal?.aborted,
+          assertCurrent: () => throwIfSetupInferenceCancelled(ctx.params),
+          onUnscopedOutcome: (outcome) => {
+            unscoped.push(outcome);
+          },
+          onProviders: (providers) => {
+            listed = providers[provider];
+            servingLimits = capturedServingLimits(provider);
+          },
+        });
+      } catch {
+        throwIfSetupInferenceCancelled(ctx.params);
+        failed = true;
+      }
+      throwIfSetupInferenceCancelled(ctx.params);
+      const reported = [...own, ...unscoped];
+      if (reported.some((outcome) => outcome.status === "auth-rejected")) {
+        return {
+          error: `${params.label} rejected the model list request. Your key is saved. Check the key and any request authentication configured for ${params.label}.`,
+        };
+      }
+      const unlistable = {
+        error: `OpenClaw could not list models from ${params.label}. Check that its server is running and reachable.`,
+      };
+      if (
+        failed ||
+        unscoped.some((outcome) => outcome.status === "unavailable") ||
+        (own.length > 0 && !own.some((outcome) => outcome.status === "ready"))
+      ) {
+        const fallback = preferDeclared(separate);
+        return fallback ? selectDeclared(fallback) : unlistable;
+      }
+      if (!listed && reported.length === 0) {
+        if (preferredDeclared) {
+          return selectDeclared(preferredDeclared);
+        }
+        if (!discoverySkipped) {
+          return unlistable;
+        }
+        return refusedConfigured
+          ? policyRefusal
+          : {
+              error: `OpenClaw found no declared chat model for ${params.label} and model discovery is off for it. Declare a model for the provider or turn on model discovery.${docs}`,
+            };
+      }
+      const listings = [own, unscoped]
+        .map((outcomes) => outcomes.map(readListedModelIds).filter((ids) => ids !== undefined))
+        .find((ids) => ids.length > 0);
+      const chatModels = (listed?.models ?? []).filter(
+        (model) =>
+          listings?.some((ids) => ids.includes(model.id)) !== false &&
+          isLikelyChatModel(model.id, model.inference),
+      );
+      const findListed = (wanted: string) =>
+        chatModels.find(
+          ({ id }) => id === wanted || parseModelRef(toRef(id), DEFAULT_PROVIDER)?.model === wanted,
+        ) ??
+        findModelByNativeAlias(
+          chatModels.map((model) => ({ ...model, provider })),
+          provider,
+          wanted,
+        );
+      const toChoices = (row: (typeof chatModels)[number] | undefined, wanted = row?.id) => {
+        const id = wanted && findAuthored(wanted) ? wanted : row?.id;
+        return id && (row || separate.includes(id)) && policy.allows({ provider, model: id })
+          ? [{ id, row, error: resolveShortfall(id, row, listed, servingLimits) }]
+          : [];
+      };
+      const declaredChoices = declared.flatMap((id) => toChoices(findListed(id), id));
+      const otherChoices = chatModels
+        .filter(({ id }) => !declaredChoices.some(({ row }) => row?.id === id))
+        .flatMap((row) => toChoices(row));
+      const probe = selectProbeModel({
+        provider,
+        candidates: new Map(),
+        catalog: otherChoices.flatMap(({ id, error }) => (error ? [] : [{ provider, id }])),
+        config: ctx.cfg,
+        profile: params.credential,
+      });
+      const selected =
+        (current ? toChoices(findListed(current), current)[0] : undefined) ??
+        declaredChoices.find(({ error }) => !error) ??
+        otherChoices.find(({ id }) => id === probe?.model);
+      if (selected) {
+        const modelRef = toRef(selected.id);
+        return !listed || !selected.row || findAuthored(selected.id)
+          ? { modelRef }
+          : { modelRef, listedProvider: { ...listed, models: [selected.row] } };
+      }
+      const shortfall = [...declaredChoices, ...otherChoices][0]?.error;
+      if (shortfall) {
+        return { error: shortfall };
+      }
+      if (chatModels.length > 0 && !policy.allowAny) {
+        return policyRefusal;
+      }
+      return { error: `${params.label} has no model available yet. Add one on its server.${docs}` };
+    },
+    ({ status, error }) => ({ status, error }),
+  );
+}
+
 export async function stageSavedAuthCandidate(
   ctx: StageContext,
   profileId: string,
@@ -379,7 +656,7 @@ export async function stageSavedAuthCandidate(
           "Choose this provider's endpoint and model again. Your saved sign-in is still available.",
       };
     }
-    const modelRef = saved?.modelRef ?? loaded?.method.starterModel;
+    let modelRef = saved?.modelRef ?? loaded?.method.starterModel;
     const requested = ctx.params.modelRef?.trim();
     if (
       choice?.onboardingFree &&
@@ -390,6 +667,21 @@ export async function stageSavedAuthCandidate(
       return {
         error: `This free sign-in only checks ${modelRef}. To use another model, finish setup, then run openclaw models set.`,
       };
+    }
+    let selection: Pick<StagedCandidate, "autoSelectedModel" | "listedProvider"> = {};
+    if (!modelRef && loaded && !requested) {
+      const selected = await selectSavedCredentialModel(ctx, {
+        profileId,
+        credential,
+        plugin: loaded.provider,
+        provider: choice?.providerId ?? loaded.provider.id,
+        label: loaded.provider.label,
+      });
+      if ("error" in selected) {
+        return selected;
+      }
+      modelRef = selected.modelRef;
+      selection = { autoSelectedModel: true, listedProvider: selected.listedProvider };
     }
     const { validateConfigObjectRaw } = await import("../config/validation-core.js");
     const storedConfig = saved
@@ -428,7 +720,7 @@ export async function stageSavedAuthCandidate(
       }
     }
     ctx.effects.credentialsSaved = true;
-    return await stagePreparedCandidate(ctx, {
+    const staged = await stagePreparedCandidate(ctx, {
       result: { profiles: [{ profileId, credential }], defaultModel: modelRef },
       config,
       credentialState: "saved",
@@ -438,6 +730,7 @@ export async function stageSavedAuthCandidate(
       agentRuntimeId: saved?.agentRuntimeId,
       pendingPluginInstalls: config.plugins?.installs,
     });
+    return "error" in staged ? staged : { ...staged, ...selection };
   };
   return choice
     ? withSetupProviderAuthMethod({ ...ctx, choice, activation: ctx.params }, materialize)

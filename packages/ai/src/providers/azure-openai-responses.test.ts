@@ -7,7 +7,7 @@ import {
   type ProviderContext,
 } from "../provider-types.js";
 import type { Context, Model } from "../types.js";
-import { isOpenAICompatibleAzureResponsesBaseUrl } from "./azure-openai-responses-client-compat.js";
+import { resolveAzureOpenAICredentialHeader } from "./azure-openai-responses-client-compat.js";
 import {
   streamAzureOpenAIResponses as stream,
   streamSimpleAzureOpenAIResponses as streamSimple,
@@ -62,7 +62,9 @@ describe("azure-openai-responses", () => {
     ["https://project.services.ai.azure.com/api/projects/demo/openai/v1", true],
     ["https://aoai.internal/openai/v1", false],
   ])("classifies the %s client path", (baseUrl, expected) => {
-    expect(isOpenAICompatibleAzureResponsesBaseUrl(baseUrl)).toBe(expected);
+    expect(resolveAzureOpenAICredentialHeader(baseUrl)).toBe(
+      expected ? "authorization" : "api-key",
+    );
   });
 
   it("uses the configured Azure resource host and API version at the stream boundary", async () => {

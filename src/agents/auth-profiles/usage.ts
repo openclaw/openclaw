@@ -118,6 +118,24 @@ async function updateOwnedAuthProfileUsage(
   return updated;
 }
 
+export function hasConfiguredRequestCredential(
+  cfg: OpenClawConfig,
+  { provider, model }: { provider: string; model: string },
+): boolean {
+  const config = resolveMergedModelProviderConfig(cfg, provider);
+  const auth = config?.request?.auth;
+  const selected = findConfiguredProviderModel(config, provider, model);
+  const headers = [config?.headers, config?.request?.headers, selected?.headers];
+  return (
+    (auth !== undefined && auth.mode !== "provider-default") ||
+    headers.some((values) =>
+      Object.keys(values ?? {}).some((name) =>
+        /^(?:authorization|api-key|x-api-key|x-goog-api-key)$/i.test(name.trim()),
+      ),
+    )
+  );
+}
+
 export async function recordSetupKeyCheck(params: {
   store: AuthProfileStore;
   profileId: string;
@@ -131,19 +149,7 @@ export async function recordSetupKeyCheck(params: {
   if (profile?.type !== "api_key" || !profile.setup) {
     return false;
   }
-  const { provider, model } = params.model;
-  const config = resolveMergedModelProviderConfig(params.config, provider);
-  const auth = config?.request?.auth;
-  const selected = findConfiguredProviderModel(config, provider, model);
-  const headers = [config?.headers, config?.request?.headers, selected?.headers];
-  if (
-    (auth && auth.mode !== "provider-default") ||
-    headers.some((values) =>
-      Object.keys(values ?? {}).some((name) =>
-        /^(?:authorization|api-key|x-api-key|x-goog-api-key)$/i.test(name.trim()),
-      ),
-    )
-  ) {
+  if (hasConfiguredRequestCredential(params.config, params.model)) {
     return false;
   }
   const credential = serializeAuthProfileCredential(profile);

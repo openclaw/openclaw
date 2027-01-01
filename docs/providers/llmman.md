@@ -46,9 +46,8 @@ hosted providers. OpenClaw uses the `openai-completions` adapter on `/v1`.
 
 ## Getting started
 
-In the Control UI, you can pick **llmman** under **Models** → **Add provider**
-and enter `llmman-local` (or a key from `LLMMAN_API_KEYS`). For a server on
-another host, use the manual config below.
+In **Models** → **Add provider**, choose **llmman**. Enter `llmman-local` or a
+key from `LLMMAN_API_KEYS`. For remote servers, use the manual config below.
 
 <Steps>
   <Step title="Install llmman">
@@ -154,6 +153,9 @@ entry takes precedence: only its declared models are used, unless
 `agents.defaults.models` also has `"llmman/*": {}`. Declare models with a
 provider-local `id` (no `llmman/` prefix).
 
+Saved the key before pulling a model? Pull one, press **Test access**, then
+choose it as **Model** under **Defaults for all agents**.
+
 | Behavior     | Detail                                                                                                                                      |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | Model ids    | Short (`qwen3.8`, `qwen3.5:9b`), Hugging Face (`unsloth/Qwen3.5-0.8B-GGUF`), or fully qualified (`docker.io/ai/qwen3.8:latest`)             |
@@ -173,8 +175,7 @@ openclaw models list --provider llmman
 ### Pull a model from the Control UI
 
 Administrators can pull models from **Settings > Models** → **Pull a model**. The
-Gateway asks its configured llmman or Ollama server to download the model, so
-it lands on that server's storage.
+Gateway's configured llmman or Ollama server downloads and stores the model.
 
 1. Choose the server (llmman is preselected when both or neither are configured).
 2. Type a model ref, such as `qwen3.8`, `gemma4:e4b` or `hf.co/org/model`.

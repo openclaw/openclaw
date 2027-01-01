@@ -90,6 +90,28 @@ it.each([
   expect(result.model).toMatchObject({ provider: "local", id: "nemo" });
 });
 
+it("shows a pending restart instead of a ready model", async () => {
+  const { context } = createHarness("main");
+  const result = await activateAddedKey({
+    context,
+    client: createTestGatewayClient(async () => ({
+      ok: true,
+      modelRef: "local/nemo",
+      lines: ["Inference verified: local/nemo"],
+      gatewayRestartRequired: true,
+    })),
+    agentId: "main",
+    profileId: "local:manual-api-key",
+    provider: "local",
+  });
+  expect(result.message).toEqual({
+    kind: "success",
+    text: "Added local",
+    warning: "Gateway restart required.",
+  });
+  expect(result.model).toBeUndefined();
+});
+
 it("retains the diagnostic when activation cannot be checked", async () => {
   const { context } = createHarness("main");
   const client = createTestGatewayClient(async () => {

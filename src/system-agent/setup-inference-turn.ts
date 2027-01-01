@@ -12,6 +12,7 @@ import {
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { CONNECTION_CHECK_PROMPT } from "../agents/connection-check.js";
 import type { AgentExecutionAuthBinding } from "../agents/execution-auth-binding.js";
+import { UnresolvedModelError } from "../agents/failover/error.js";
 import { hasLongWindowRateLimitEvidence } from "../agents/failover/retry-evidence.js";
 import {
   requiresAgentHarnessPluginSelection,
@@ -85,6 +86,7 @@ export async function runSetupInferenceTurn(params: {
   prompt?: string;
   timeoutMs?: number;
   requireExecutionOwner: boolean;
+  unresolvedModelError?: string;
   assertSourceCurrent?: () => void;
   signal?: AbortSignal;
   runtime?: RuntimeEnv;
@@ -256,6 +258,9 @@ export async function runSetupInferenceTurn(params: {
         : {}),
     };
   } catch (error) {
+    if (params.unresolvedModelError && error instanceof UnresolvedModelError) {
+      return failed("unavailable", params.unresolvedModelError);
+    }
     const described = describeSetupInferenceError(error, route);
     return failed(described.status, described.error);
   } finally {

@@ -130,6 +130,7 @@ export function resolveApiKeyFromCredential(
     return undefined;
   }
   const ref = parseSecretRef(cred.type === "api_key" ? cred.keyRef : cred.tokenRef);
+  const value = cred.type === "api_key" ? cred.key : cred.token;
   if (ref && ref.id.trim()) {
     if (ref.source === "env") {
       const envVar = ref.id.trim();
@@ -142,9 +143,9 @@ export function resolveApiKeyFromCredential(
     return {
       apiKey: resolveNonEnvSecretRefApiKeyMarker(ref.source),
       source: "non-env-ref",
+      discoveryApiKey: toDiscoveryApiKey(value),
     };
   }
-  const value = cred.type === "api_key" ? cred.key : cred.token;
   return value?.trim()
     ? { apiKey: value, source: "plaintext", discoveryApiKey: toDiscoveryApiKey(value) }
     : undefined;

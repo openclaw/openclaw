@@ -14,11 +14,13 @@ it.each([
 ])(
   "saves one canonical provider after applying $patchKey auth to $sourceKey",
   async ({ sourceKey, patchKey, canonicalKey }) => {
-    await withOpenClawTestState({ label: "provider-auth-canonical" }, async (state) => {
+    const env = { MADE_UP_KEY: "made-up-key", MADE_UP_HEADER: "made-up-header" };
+    await withOpenClawTestState({ label: "provider-auth-canonical", env }, async (state) => {
       const provider: ModelProviderConfig = {
         baseUrl: "http://127.0.0.1:4000/v1",
         api: "openai-completions",
-        headers: { "x-provider": "keep-provider-header" },
+        apiKey: "${MADE_UP_KEY}",
+        headers: { "x-provider": "${MADE_UP_HEADER}" },
         request: {
           allowPrivateNetwork: true,
           headers: { "x-route": "keep-request-header" },

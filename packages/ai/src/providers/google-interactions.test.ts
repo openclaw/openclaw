@@ -406,7 +406,7 @@ describe("google-interactions provider", () => {
     expect(buildModelFetch.mock.calls[0]).toEqual([
       expect.objectContaining({ id: model.id }),
       3_600_000,
-      { sanitizeSse: true },
+      { credentialHeader: "authorization", sanitizeSse: true },
     ]);
     expect(result.usage.cost).toMatchObject({ total: 0, totalOrigin: "provider-billed" });
   });

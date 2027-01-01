@@ -92,7 +92,7 @@ export function createModelProviderConfigActions(deps: {
         provider: params.provider,
       });
       state.addStartChat = activated.model ?? null;
-      if (activated.model) {
+      if (activated.message.kind === "success") {
         void context.runtimeConfig.refresh({ background: true });
         void refresh();
       }

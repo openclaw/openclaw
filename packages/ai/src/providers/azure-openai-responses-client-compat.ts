@@ -4,10 +4,11 @@ export function isTraditionalAzureOpenAIHost(hostname: string): boolean {
   );
 }
 
-export function isOpenAICompatibleAzureResponsesBaseUrl(baseUrl: string): boolean {
+/** Bearer endpoints use the OpenAI client; the rest use AzureOpenAI, which sends `api-key`. */
+export function resolveAzureOpenAICredentialHeader(baseUrl: string): "authorization" | "api-key" {
   const url = URL.parse(baseUrl);
   if (!url || isTraditionalAzureOpenAIHost(url.hostname)) {
-    return false;
+    return "api-key";
   }
 
   const hostname = url.hostname.toLowerCase();
@@ -15,9 +16,9 @@ export function isOpenAICompatibleAzureResponsesBaseUrl(baseUrl: string): boolea
     hostname.endsWith(".services.ai.azure.com") ||
     hostname.endsWith(".api.cognitive.microsoft.com");
   if (!isFoundryHost) {
-    return false;
+    return "api-key";
   }
 
   const normalizedPath = url.pathname.replace(/\/+$/, "");
-  return normalizedPath === "/openai/v1" || normalizedPath.endsWith("/openai/v1");
+  return normalizedPath.endsWith("/openai/v1") ? "authorization" : "api-key";
 }

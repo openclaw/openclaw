@@ -123,6 +123,8 @@ export class FailoverError extends Error {
   }
 }
 
+export class UnresolvedModelError extends FailoverError {}
+
 export function assertModelSupportsChat(
   chat: boolean | undefined,
   ref: { provider: string; model: string },

@@ -306,6 +306,7 @@ describe("Anthropic SDK host fetch wiring", () => {
           [undefined, "kimi-api-key", undefined],
         ]);
         expect(buildModelFetch).toHaveBeenLastCalledWith(cases.at(-1)?.model, undefined, {
+          credentialHeader: "x-api-key",
           sanitizeSse: false,
         });
       },

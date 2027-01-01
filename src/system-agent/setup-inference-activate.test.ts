@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import dns from "node:dns/promises";
 import fs from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
@@ -16,15 +19,27 @@ import { fingerprintResolvedProviderAuth } from "../agents/execution-auth-bindin
 import * as modelAuth from "../agents/model-auth.js";
 import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
 import { buildAllowedModelSet } from "../agents/model-selection.js";
+import { reportProviderRequestCredential } from "../agents/provider-request-credential.js";
 import { ensureOnboardingAgent } from "../commands/onboard-agent.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { readConfigFileSnapshot as readSnapshot } from "../config/config.js";
 import { resolveAgentModelPrimaryValue as primaryModel } from "../config/model-input.js";
+import type { ModelProviderConfig } from "../config/types.models.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
+import {
+  LiveModelCatalogHttpError,
+  runLiveProviderCatalog,
+} from "../plugin-sdk/provider-catalog-live-outcome.internal.js";
+import { buildCatalogModel } from "../plugin-sdk/provider-catalog.test-support.js";
 import { mergePluginDeclaredSurfaces } from "../plugins/capability-summary.js";
 import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
 import * as providerChoices from "../plugins/provider-auth-choices.js";
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
+import type { ProviderCatalogResult } from "../plugins/provider-catalog.types.js";
+import {
+  discoverOpenAICompatibleLocalModels,
+  discoverOpenAICompatibleSelfHostedProvider,
+} from "../plugins/provider-self-hosted-discovery.js";
 import { renderClassifiedAssistantRequestFailureCopy } from "../shared/provider-run-failure-presentation.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
 import { listSystemAgentAuditEntriesForTests } from "./audit.test-support.js";
@@ -1270,5 +1285,841 @@ describe("saved provider replacement", () => {
       expect(providers?.unrelated).toEqual(unrelated);
     }
     expect(snapshot.sourceConfig.models?.providers?.openai?.models).toEqual(replacement.models);
+  });
+});
+
+type Listing = { status: number; body: string };
+
+const SAVED_KEY_PROFILE_ID = "openai:fixture";
+const SAVED_KIND = "saved-auth:openai%3Afixture";
+const ENV_KEY = "fixture-environment-key";
+const secretRefCredential: AuthProfileCredential = {
+  type: "api_key",
+  provider: "openai",
+  keyRef: { source: "env", provider: "default", id: "SETUP_ACTIVATION_FIXTURE_KEY" },
+};
+
+const servers: http.Server[] = [];
+
+const models = (...ids: string[]): Listing => ({
+  status: 200,
+  body: JSON.stringify({ data: ids.map((id) => ({ id, object: "model" })) }),
+});
+const rejected: Listing = { status: 401, body: "{}" };
+
+async function startServer(answers: Record<string, Listing>) {
+  const bearers: Array<string | undefined> = [];
+  const server = http.createServer((req, res) => {
+    bearers.push(req.headers.authorization);
+    const { status, body } = answers[req.headers.authorization ?? ""] ?? rejected;
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(body);
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = server.address() as AddressInfo;
+  return { url: `http://127.0.0.1:${port}/v1/models`, bearers };
+}
+
+const bearer = (key: string) => `Bearer ${key}`;
+
+function catalogFrom(
+  setup: Setup,
+  url: string,
+  gate?: { reached: () => void; released: Promise<void> },
+) {
+  setup.provider.catalog = {
+    run: async (ctx) => {
+      const auth = ctx.resolveProviderApiKey("openai");
+      if (gate) {
+        gate.reached();
+        await gate.released;
+      }
+      return await runLiveProviderCatalog({
+        providerId: "openai",
+        profileId: auth.profileId,
+        run: async () => {
+          const response = await fetch(url, {
+            headers: { authorization: bearer(auth.discoveryApiKey ?? auth.apiKey ?? "") },
+          });
+          if (!response.ok) {
+            throw new LiveModelCatalogHttpError("openai", response.status);
+          }
+          const rows = ((await response.json()) as { data: Array<{ id: string }> }).data;
+          return {
+            provider: {
+              baseUrl: "https://provider.example/v1",
+              models: rows.map(({ id }) =>
+                buildCatalogModel(
+                  id,
+                  id.includes("embed")
+                    ? { inference: { chat: true, chatEvidence: "unlikely" } }
+                    : {},
+                ),
+              ),
+            },
+          };
+        },
+      });
+    },
+  };
+}
+
+async function savedKeySetup(
+  options: { secretRef?: boolean; configured?: boolean; sent?: string | null } = {},
+): Promise<Setup> {
+  const setup = await fixture({ authMethod: "api_key", secretRef: options.secretRef });
+  const reply = setup.run.getMockImplementation();
+  assert(reply);
+  const sent = options.sent === undefined ? credential.key : options.sent;
+  setup.run.mockImplementation(async (params) => {
+    if (sent !== null) {
+      reportProviderRequestCredential({ authorization: bearer(sent) }, "authorization");
+    }
+    return await reply(params);
+  });
+  const method = setup.provider.auth[0];
+  if (!method) {
+    throw new Error("fixture provider has no auth method");
+  }
+  delete method.starterModel;
+  setup.provider.docsPath = "/providers/fixture";
+  if (!options.configured) {
+    const provider = setup.config.models?.providers?.openai;
+    if (provider) {
+      provider.models = [];
+    }
+    delete setup.config.agents?.defaults?.models;
+    await fs.writeFile(setup.configPath, JSON.stringify(setup.config));
+  }
+  await persistProviderAuthProfilesAfterLogin({
+    config: setup.config,
+    agentDir: setup.agentDir,
+    profiles: [
+      {
+        profileId: SAVED_KEY_PROFILE_ID,
+        credential: options.secretRef ? secretRefCredential : credential,
+      },
+    ],
+  });
+  return setup;
+}
+
+const withoutExplicitModel = { modelRef: undefined };
+
+describe("saved key with no stored or fixed starter model", () => {
+  afterEach(async () => {
+    for (const server of servers.splice(0)) {
+      server.closeAllConnections();
+      await new Promise((resolve) => {
+        server.close(resolve);
+      });
+    }
+  });
+
+  it("uses the explicit model and never lists", async () => {
+    const setup = await savedKeySetup();
+    const server = await startServer({ [bearer(credential.key)]: models("listed") });
+    catalogFrom(setup, server.url);
+
+    const result = await setup.activate(SAVED_KIND, true, { modelRef });
+
+    expect(result).toMatchObject({ ok: true, modelRef });
+    expect(server.bearers).toEqual([]);
+    expect(setup.run).toHaveBeenCalledOnce();
+  });
+
+  it("lists for a provider with its own discovery rule when no wildcard is set", async () => {
+    const setup = await savedKeySetup();
+    const provider = setup.config.models?.providers?.openai;
+    if (!provider) {
+      throw new Error("fixture provider entry is missing");
+    }
+    provider.models = [buildCatalogModel("retired")];
+    await writeConfig(setup, setup.config);
+    const server = await startServer({ [bearer(credential.key)]: models("listed") });
+    catalogFrom(setup, server.url);
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({ ok: true, modelRef: "openai/listed" });
+    expect(server.bearers).toEqual([bearer(credential.key)]);
+  });
+
+  it("ends Ready on a listed model with the saved key as bearer", async () => {
+    const setup = await savedKeySetup();
+    const server = await startServer({
+      [bearer(credential.key)]: models("docker.io/ai/qwen4:latest"),
+    });
+    catalogFrom(setup, server.url);
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({ ok: true, modelRef: "openai/docker.io/ai/qwen4:latest" });
+    expect(server.bearers).toEqual([bearer(credential.key)]);
+    expect(setup.run).toHaveBeenCalledOnce();
+  });
+
+  it("lists models when only a prefix wildcard is configured", async () => {
+    const setup = await savedKeySetup();
+    assert(setup.config.agents?.defaults);
+    setup.config.agents.defaults.models = { "openai/qwen*": {} };
+    await fs.writeFile(setup.configPath, JSON.stringify(setup.config));
+    const server = await startServer({ [bearer(credential.key)]: models("qwen4") });
+    catalogFrom(setup, server.url);
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({ ok: true, modelRef: "openai/qwen4" });
+  });
+
+  it.each([
+    ["llama3", "qwen4"],
+    ["qwen4", "llama3"],
+  ])("picks the listed model the agent's policy allows from %s, %s", async (...listed) => {
+    const setup = await savedKeySetup();
+    assert(setup.config.agents?.defaults);
+    setup.config.agents.defaults.modelPolicy = { allow: ["openai/qwen*"] };
+    await fs.writeFile(setup.configPath, JSON.stringify(setup.config));
+    const server = await startServer({ [bearer(credential.key)]: models(...listed) });
+    catalogFrom(setup, server.url);
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({ ok: true, modelRef: "openai/qwen4" });
+  });
+
+  it("skips a configured model the agent's policy refuses", async () => {
+    const setup = await savedKeySetup({ configured: true });
+    assert(setup.config.agents?.defaults);
+    setup.config.agents.defaults.modelPolicy = { allow: ["openai/qwen*"] };
+    await fs.writeFile(setup.configPath, JSON.stringify(setup.config));
+    const server = await startServer({ [bearer(credential.key)]: models("qwen4") });
+    catalogFrom(setup, server.url);
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({ ok: true, modelRef: "openai/qwen4" });
+  });
+
+  it("names the policy when it refuses every listed model", async () => {
+    const setup = await savedKeySetup();
+    assert(setup.config.agents?.defaults);
+    setup.config.agents.defaults.modelPolicy = { allow: ["openai/qwen*"] };
+    await fs.writeFile(setup.configPath, JSON.stringify(setup.config));
+    const server = await startServer({ [bearer(credential.key)]: models("llama3") });
+    catalogFrom(setup, server.url);
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("agents.defaults.modelPolicy.allow"),
+    });
+    expect(setup.run).not.toHaveBeenCalled();
+  });
+
+  it("prefers a configured model the provider lists", async () => {
+    const setup = await savedKeySetup({ configured: true });
+    const server = await startServer({
+      [bearer(credential.key)]: models("listed", modelRef.replace("openai/", "")),
+    });
+    catalogFrom(setup, server.url);
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({ ok: true, modelRef });
+    expect(server.bearers).toEqual([bearer(credential.key)]);
+  });
+
+  it("drops the account pin from the current model", async () => {
+    const setup = await savedKeySetup({ configured: true });
+    assert(setup.config.agents?.defaults);
+    setup.config.agents.defaults.model = `${modelRef}@openai:other`;
+    await fs.writeFile(setup.configPath, JSON.stringify(setup.config));
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({ ok: true, modelRef });
+  });
+
+  it.each([
+    [
+      "is empty and reports no outcome",
+      { provider: { baseUrl: "https://provider.example/v1", models: [] } },
+      "no model available",
+    ],
+    [
+      "is provider-wide ready without rows",
+      { providers: {}, outcomes: [{ provider: "openai", status: "ready" }] },
+      "no model available",
+    ],
+    [
+      "fails with a fallback row",
+      {
+        provider: {
+          baseUrl: "https://provider.example/v1",
+          models: [buildCatalogModel(modelRef.replace("openai/", ""))],
+        },
+        outcomes: [{ provider: "openai", profileId: SAVED_KEY_PROFILE_ID, status: "unavailable" }],
+      },
+      "could not list models",
+    ],
+  ] satisfies [string, ProviderCatalogResult, string][])(
+    "keeps the key and default when the listing %s",
+    async (_name, listing, error) => {
+      const setup = await savedKeySetup({ configured: true });
+      const before = (await readSnapshot()).sourceConfig.agents?.defaults?.model;
+      setup.provider.catalog = { run: async () => listing };
+
+      const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+      expect(result).toMatchObject({
+        ok: false,
+        status: "unavailable",
+        error: expect.stringContaining(error),
+      });
+      expect(setup.run).not.toHaveBeenCalled();
+      expect((await readSnapshot()).sourceConfig.agents?.defaults?.model).toEqual(before);
+      expect(setup.readProfile()?.[1]).toMatchObject(credential);
+    },
+  );
+
+  it.each([
+    ["listedModelIds", { listedModelIds: ["qwen4"] }, true],
+    ["modelIdCatalog", { modelIdCatalog: { baseUrl: "https://x", modelIds: ["qwen4"] } }, true],
+    ["an empty listing", { listedModelIds: [] }, false],
+  ])("picks only models in %s", async (_name, membership, ok) => {
+    const setup = await savedKeySetup({ configured: true });
+    delete setup.config.agents?.defaults?.models;
+    await writeConfig(setup, setup.config);
+    const stale = modelRef.replace("openai/", "");
+    setup.provider.catalog = {
+      run: async () => ({
+        provider: {
+          baseUrl: "https://provider.example/v1",
+          models: [buildCatalogModel(stale), buildCatalogModel("qwen4")],
+        },
+        outcomes: [
+          { provider: "openai", profileId: SAVED_KEY_PROFILE_ID, status: "ready", ...membership },
+          { provider: "openai", status: "ready", listedModelIds: [stale] },
+        ],
+      }),
+    };
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject(
+      ok
+        ? { ok, modelRef: "openai/qwen4" }
+        : { ok, error: expect.stringContaining("no model available") },
+    );
+    expect(setup.run).toHaveBeenCalledTimes(ok ? 1 : 0);
+  });
+
+  it("checks the configured model when the provider skips listing", async () => {
+    const setup = await savedKeySetup({ configured: true });
+    setup.provider.catalog = { run: async () => null };
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({ ok: true, modelRef });
+    expect(setup.run).toHaveBeenCalledOnce();
+  });
+
+  it("reports a rejected check neutrally for a configured model and keeps the key", async () => {
+    const setup = await savedKeySetup({ configured: true });
+    setup.run.mockRejectedValueOnce(new Error("401 invalid_api_key: bearer rejected"));
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: "unavailable",
+      error: expect.stringContaining("Your key is saved"),
+    });
+    expect(result.ok ? "" : result.error).not.toContain("Replace the key");
+    expect(setup.readProfile()?.[1]).toMatchObject(credential);
+  });
+
+  it("skips non-chat rows", async () => {
+    const setup = await savedKeySetup();
+    const server = await startServer({
+      [bearer(credential.key)]: models("a-embed-model", "z-chat-model"),
+    });
+    catalogFrom(setup, server.url);
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({ ok: true, modelRef: "openai/z-chat-model" });
+  });
+
+  it("reports a rejected listing neutrally and keeps the key", async () => {
+    const setup = await savedKeySetup();
+    const server = await startServer({});
+    catalogFrom(setup, server.url);
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: "unavailable",
+      error: expect.stringContaining("rejected the model list request"),
+    });
+    expect(result.ok ? "" : result.error).not.toContain("Replace the key");
+    expect(setup.run).not.toHaveBeenCalled();
+    expect(setup.readProfile()?.[1]).toMatchObject(credential);
+  });
+
+  it.each([
+    ["a listed model", false, "qwen4"],
+    ["a configured model", true, modelRef.replace("openai/", "")],
+  ])(
+    "reports a rejected verification of %s neutrally and keeps the key",
+    async (_name, configured, listed) => {
+      const setup = await savedKeySetup({ configured });
+      const server = await startServer({ [bearer(credential.key)]: models(listed) });
+      catalogFrom(setup, server.url);
+      setup.run.mockRejectedValueOnce(new Error("401 invalid_api_key: request auth rejected"));
+
+      const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+      expect(result).toMatchObject({
+        ok: false,
+        status: "unavailable",
+        error: expect.stringContaining("request authentication"),
+      });
+      expect(result.ok ? "" : result.error).not.toMatch(/did not accept this key|Replace the key/u);
+      expect(setup.readProfile()?.[1]).toMatchObject(credential);
+    },
+  );
+
+  it("reports an unreachable server as unavailable, not as a rejected key", async () => {
+    const setup = await savedKeySetup();
+    const server = await startServer({ [bearer(credential.key)]: models("qwen4") });
+    catalogFrom(setup, server.url.replace(/:\d+\//, ":1/"));
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: "unavailable",
+      error: expect.stringContaining("could not list models"),
+    });
+    expect(setup.readProfile()?.[1]).toMatchObject(credential);
+  });
+
+  describe("with a listing deadline", () => {
+    const DEADLINE_MS = 5_000;
+    const slowSetup = async () => {
+      const setup = await savedKeySetup();
+      const server = await startServer({ [bearer(credential.key)]: models("qwen4") });
+      const reached = Promise.withResolvers<void>();
+      const released = Promise.withResolvers<void>();
+      catalogFrom(setup, server.url, { reached: reached.resolve, released: released.promise });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      return { setup, server, reached: reached.promise, release: released.resolve };
+    };
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("reports a listing that answers after the deadline as unreachable and keeps the key", async () => {
+      const { setup, reached, release } = await slowSetup();
+
+      const pending = setup.activate(SAVED_KIND, true, withoutExplicitModel);
+      await reached;
+      await vi.advanceTimersByTimeAsync(DEADLINE_MS);
+      release();
+      const result = await pending;
+
+      expect(result).toMatchObject({
+        ok: false,
+        status: "unavailable",
+        error: expect.stringContaining("could not list models"),
+      });
+      expect(setup.run).not.toHaveBeenCalled();
+      expect(setup.readProfile()?.[1]).toMatchObject(credential);
+    });
+
+    it("ends Ready when the listing answers just before the deadline", async () => {
+      const { setup, server, reached, release } = await slowSetup();
+
+      const pending = setup.activate(SAVED_KIND, true, withoutExplicitModel);
+      await reached;
+      await vi.advanceTimersByTimeAsync(DEADLINE_MS - 1);
+      release();
+      const result = await pending;
+
+      expect(result).toMatchObject({ ok: true, modelRef: "openai/qwen4" });
+      expect(server.bearers).toEqual([bearer(credential.key)]);
+    });
+  });
+
+  it("keeps the key and says no model is available when the listing is empty", async () => {
+    const setup = await savedKeySetup();
+    const server = await startServer({ [bearer(credential.key)]: models() });
+    catalogFrom(setup, server.url);
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: "unavailable",
+      error: expect.stringMatching(
+        /no model available yet.*docs\.openclaw\.ai\/providers\/fixture/u,
+      ),
+    });
+    expect(setup.run).not.toHaveBeenCalled();
+    expect(setup.readProfile()?.[1]).toMatchObject(credential);
+  });
+
+  it("lists with the credential a SecretRef-backed profile resolves to", async () => {
+    const setup = await savedKeySetup({ secretRef: true });
+    const server = await startServer({ [bearer(credential.key)]: models("qwen4") });
+    catalogFrom(setup, server.url);
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({ ok: true, modelRef: "openai/qwen4" });
+    expect(server.bearers).toEqual([bearer(credential.key)]);
+  });
+
+  describe("with an environment key for the same provider", () => {
+    it("lists with the saved key and never sends the environment key", async () => {
+      const setup = await savedKeySetup();
+      vi.stubEnv("OPENAI_API_KEY", ENV_KEY);
+      const server = await startServer({
+        [bearer(credential.key)]: models("saved-model"),
+        [bearer(ENV_KEY)]: models("environment-model"),
+      });
+      catalogFrom(setup, server.url);
+
+      const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+      expect(result).toMatchObject({ ok: true, modelRef: "openai/saved-model" });
+      expect(server.bearers).toEqual([bearer(credential.key)]);
+    });
+  });
+
+  it("never sends another saved profile's key", async () => {
+    const setup = await savedKeySetup();
+    await persistProviderAuthProfilesAfterLogin({
+      config: setup.config,
+      agentDir: setup.agentDir,
+      profiles: [
+        {
+          profileId: "openai:other",
+          credential: { type: "api_key", provider: "openai", key: "fixture-other-key" },
+        },
+      ],
+    });
+    const server = await startServer({ [bearer(credential.key)]: models("saved-model") });
+    catalogFrom(setup, server.url);
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({ ok: true, modelRef: "openai/saved-model" });
+    expect(server.bearers).toEqual([bearer(credential.key)]);
+  });
+});
+
+function selfHostedCatalogFrom(setup: Setup, baseUrl: string) {
+  setup.provider.catalog = {
+    run: async (ctx) => {
+      const auth = ctx.resolveProviderApiKey("openai");
+      return await runLiveProviderCatalog({
+        providerId: "openai",
+        profileId: auth.profileId,
+        run: () =>
+          discoverOpenAICompatibleSelfHostedProvider({
+            ctx: { ...ctx, resolveProviderApiKey: () => auth },
+            providerId: "openai",
+            buildProvider: async (params) => {
+              const result = await discoverOpenAICompatibleLocalModels({
+                baseUrl,
+                apiKey: params.apiKey,
+                configuredProvider: { config: ctx.config, id: "openai" },
+                env: ctx.env,
+                signal: ctx.signal,
+                label: "openai",
+                discoverRuntimeContext: false,
+                rawResult: true,
+              });
+              if (result.kind === "http-error") {
+                throw new LiveModelCatalogHttpError("openai", result.status);
+              }
+              if (result.kind !== "success") {
+                throw result.error;
+              }
+              return {
+                baseUrl,
+                api: "openai-completions" as const,
+                models: result.rows.map(({ model }) => buildCatalogModel(String(model.id))),
+              };
+            },
+          }),
+      });
+    },
+  };
+}
+
+describe("saved key listing through a self-hosted provider entry", () => {
+  const CONFIGURED_TOKEN = "fixture-configured-token";
+  const configure = async (
+    setup: Setup,
+    options: { wildcard: boolean; provider?: Partial<ModelProviderConfig> },
+  ) => {
+    const provider = setup.config.models?.providers?.openai;
+    if (!provider) {
+      throw new Error("fixture provider entry is missing");
+    }
+    Object.assign(provider, options.provider);
+    if (options.wildcard) {
+      setup.config.agents ??= {};
+      setup.config.agents.defaults = {
+        ...setup.config.agents.defaults,
+        models: { "openai/*": {} },
+      };
+    }
+    await writeConfig(setup, setup.config);
+  };
+  const baseUrl = (url: string) => url.replace(/\/models$/u, "");
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    for (const server of servers.splice(0)) {
+      server.closeAllConnections();
+      await new Promise((resolve) => {
+        server.close(resolve);
+      });
+    }
+  });
+
+  it.each([
+    [
+      "request.auth bearer",
+      { request: { auth: { mode: "authorization-bearer", token: CONFIGURED_TOKEN } } },
+      CONFIGURED_TOKEN,
+    ],
+    ["headers", { headers: { Authorization: "Bearer ph" } }, "ph"],
+  ] as const)(
+    "reports a neutral failure when the configured %s credential is rejected",
+    async (_label, provider, sent) => {
+      const setup = await savedKeySetup();
+      await configure(setup, { wildcard: true, provider });
+      const server = await startServer({ [bearer(credential.key)]: models("qwen4") });
+      selfHostedCatalogFrom(setup, baseUrl(server.url));
+
+      const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+      expect(server.bearers.map((value) => value?.replace(/^Bearer /u, ""))).toEqual([sent]);
+      expect(result).toMatchObject({
+        ok: false,
+        status: "unavailable",
+        error: expect.stringContaining("rejected the model list request"),
+      });
+      expect(result.ok ? "" : result.error).not.toMatch(/did not accept this key|Replace the key/u);
+      expect(setup.run).not.toHaveBeenCalled();
+      expect(setup.readProfile()?.[1]).toMatchObject(credential);
+    },
+  );
+
+  it.each([
+    ["is empty", bearer(CONFIGURED_TOKEN), "no model available"],
+    ["is rejected", bearer("other"), "rejected the model list request"],
+  ])(
+    "does not check a declared model when a listing no profile owns %s",
+    async (_name, accepted, error) => {
+      const setup = await savedKeySetup();
+      await configure(setup, {
+        wildcard: true,
+        provider: {
+          headers: { Authorization: bearer(CONFIGURED_TOKEN) },
+          models: [buildCatalogModel("declared")],
+        },
+      });
+      const server = await startServer({ [accepted]: models() });
+      setup.provider.catalog = {
+        run: async () =>
+          await runLiveProviderCatalog({
+            providerId: "openai",
+            run: async () => {
+              const response = await fetch(server.url, {
+                headers: { Authorization: bearer(CONFIGURED_TOKEN) },
+              });
+              if (!response.ok) {
+                throw new LiveModelCatalogHttpError("openai", response.status);
+              }
+              return {
+                providers: {},
+                outcomes: [
+                  {
+                    provider: "openai",
+                    status: "ready",
+                    modelIdCatalog: { baseUrl: baseUrl(server.url), modelIds: [] },
+                  },
+                ],
+              };
+            },
+          }),
+      };
+
+      const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+      expect(server.bearers).toEqual([bearer(CONFIGURED_TOKEN)]);
+      expect(result).toMatchObject({ ok: false, status: "unavailable" });
+      expect(result.ok ? "" : result.error).toContain(error);
+      expect(setup.run).not.toHaveBeenCalled();
+      expect(setup.readProfile()?.[1]).toMatchObject(credential);
+    },
+  );
+
+  it.each([
+    ["without request authentication", {}],
+    [
+      "with request.auth",
+      { request: { auth: { mode: "authorization-bearer", token: CONFIGURED_TOKEN } } },
+    ],
+  ] as const)(
+    "does not select the saved key when the request reports no credential %s",
+    async (_name, provider) => {
+      const setup = await savedKeySetup({ sent: null });
+      await configure(setup, {
+        wildcard: false,
+        provider: { ...provider, models: [buildCatalogModel("declared")] },
+      });
+
+      const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+      expect(setup.run).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({
+        ok: false,
+        status: "unavailable",
+        error: expect.stringContaining("could not confirm that it used your key"),
+      });
+      expect((await readSnapshot()).sourceConfig.agents?.defaults?.model).toBeUndefined();
+      expect(setup.readProfile()?.[1]).toMatchObject(credential);
+    },
+  );
+
+  it("does not select the saved key when only the configured bearer was tested", async () => {
+    const setup = await savedKeySetup({ sent: CONFIGURED_TOKEN });
+    await configure(setup, {
+      wildcard: true,
+      provider: { request: { auth: { mode: "authorization-bearer", token: CONFIGURED_TOKEN } } },
+    });
+    const server = await startServer({ [bearer(CONFIGURED_TOKEN)]: models("qwen4") });
+    selfHostedCatalogFrom(setup, baseUrl(server.url));
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: "unavailable",
+      error: expect.stringContaining("your key was not tested"),
+    });
+    expect(server.bearers).toEqual([bearer(CONFIGURED_TOKEN)]);
+    expect((await readSnapshot()).sourceConfig.agents?.defaults?.model).toBeUndefined();
+    expect(setup.readProfile()?.[1]).toMatchObject(credential);
+  });
+
+  it("reports a neutral failure when the saved key is rejected and nothing overrides it", async () => {
+    const setup = await savedKeySetup();
+    await configure(setup, { wildcard: true });
+    const server = await startServer({ [bearer(CONFIGURED_TOKEN)]: models("qwen4") });
+    selfHostedCatalogFrom(setup, baseUrl(server.url));
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(server.bearers).toEqual([bearer(credential.key)]);
+    expect(result).toMatchObject({ ok: false, status: "unavailable" });
+  });
+
+  it("says discovery is off, not that the server is unreachable, when nothing is declared", async () => {
+    const setup = await savedKeySetup();
+    await configure(setup, { wildcard: false });
+    const server = await startServer({ [bearer(credential.key)]: models("qwen4") });
+    selfHostedCatalogFrom(setup, baseUrl(server.url));
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(server.bearers).toEqual([]);
+    expect(result).toMatchObject({
+      ok: false,
+      status: "unavailable",
+      error: expect.stringMatching(
+        /no declared chat model.*discovery is off.*docs\.openclaw\.ai\/providers\/fixture/u,
+      ),
+    });
+    expect(result.ok ? "" : result.error).not.toContain("server is running");
+    expect(setup.run).not.toHaveBeenCalled();
+    expect(setup.readProfile()?.[1]).toMatchObject(credential);
+  });
+
+  it("names the policy when discovery is off and it refuses the declared model", async () => {
+    const setup = await savedKeySetup({ configured: true });
+    assert(setup.config.agents?.defaults);
+    setup.config.agents.defaults.modelPolicy = { allow: ["openai/qwen4"] };
+    await fs.writeFile(setup.configPath, JSON.stringify(setup.config));
+    const server = await startServer({ [bearer(credential.key)]: models("qwen4") });
+    selfHostedCatalogFrom(setup, baseUrl(server.url));
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(server.bearers).toEqual([]);
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("agents.defaults.modelPolicy.allow"),
+    });
+  });
+
+  it("reports a listing that stalls before any request as unreachable, not as discovery off", async () => {
+    const setup = await savedKeySetup();
+    await configure(setup, { wildcard: true });
+    selfHostedCatalogFrom(setup, "http://stalled-listing.example.test:17434/v1");
+    const lookupStarted = Promise.withResolvers<void>();
+    const lookup = dns.lookup.bind(dns);
+    vi.spyOn(dns, "lookup").mockImplementation(((host: string, ...rest: unknown[]) => {
+      if (host === "stalled-listing.example.test") {
+        lookupStarted.resolve();
+        return new Promise(() => {});
+      }
+      return (lookup as (...args: unknown[]) => unknown)(host, ...rest);
+    }) as typeof dns.lookup);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    const pending = setup.activate(SAVED_KIND, true, withoutExplicitModel);
+    await lookupStarted.promise;
+    await vi.advanceTimersByTimeAsync(5_000);
+    const result = await pending;
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: "unavailable",
+      error: expect.stringContaining("could not list models"),
+    });
+    expect(result.ok ? "" : result.error).not.toContain("discovery is off");
+    expect(setup.run).not.toHaveBeenCalled();
+    expect(setup.readProfile()?.[1]).toMatchObject(credential);
+  });
+
+  it("still reports an unreachable server when discovery is on", async () => {
+    const setup = await savedKeySetup();
+    await configure(setup, { wildcard: true });
+    const server = await startServer({ [bearer(credential.key)]: models("qwen4") });
+    selfHostedCatalogFrom(setup, baseUrl(server.url).replace(/:\d+\//u, ":1/"));
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: "unavailable",
+      error: expect.stringContaining("could not list models"),
+    });
   });
 });

@@ -209,18 +209,21 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
         const optionHeaders = resolveOpencodeSessionHeaders(model, transportOptions);
         const needsInterleavedBeta =
           (transportOptions.interleavedThinking ?? true) && !supportsClaudeAdaptiveThinking(model);
-        const fetch = withModelRequestBodyBytes(
-          options,
-          withRequestCompression(
-            /^kimi(?:-|$)/.test(normalizeLowercaseStringOrEmpty(model.provider ?? "")) &&
-              transportOptions.thinkingEnabled === true
-              ? buildGuardedModelFetch(model, undefined, { sanitizeSse: false })
-              : buildGuardedModelFetch(model),
-          ),
-        );
         const copilot = model.provider === "github-copilot";
         const bearerAuth = copilot || usesFoundryBearerAuth(resolveModelHeaderSentinels(model));
         const isOAuthToken = !bearerAuth && isAnthropicOAuthApiKey(apiKey);
+        const fetch = withModelRequestBodyBytes(
+          options,
+          withRequestCompression(
+            buildGuardedModelFetch(model, undefined, {
+              credentialHeader: bearerAuth || isOAuthToken ? "authorization" : "x-api-key",
+              ...(/^kimi(?:-|$)/.test(normalizeLowercaseStringOrEmpty(model.provider ?? "")) &&
+              transportOptions.thinkingEnabled === true
+                ? { sanitizeSse: false }
+                : {}),
+            }),
+          ),
+        );
         let defaultHeaders: ModelRequestHeaders | undefined;
         let claudeCodeVersion: string | undefined;
         let directApiKeyBetaHeader: string | undefined;

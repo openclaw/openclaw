@@ -24,7 +24,7 @@ import {
 } from "../../admitted-run-context.js";
 import { resolveSessionAgentIdsStrict } from "../../agent-scope.js";
 import { createNativeModelOwnedRuntimeModel } from "../../defaults.js";
-import { FailoverError } from "../../failover-error.js";
+import { UnresolvedModelError } from "../../failover/error.js";
 import { AgentHarnessPreflightError } from "../../harness/errors.js";
 import {
   assertAgentHarnessExecutionEnvironment,
@@ -453,13 +453,16 @@ export async function resolveEmbeddedRunModelSetup(params: {
     if (nativeCatalogFailure) {
       throw nativeCatalogFailure.error;
     }
-    throw new FailoverError(modelResolution.error ?? `Unknown model: ${provider}/${modelId}`, {
-      reason: "model_not_found",
-      provider,
-      model: modelId,
-      sessionId: runParams.sessionId,
-      lane: params.globalLane,
-    });
+    throw new UnresolvedModelError(
+      modelResolution.error ?? `Unknown model: ${provider}/${modelId}`,
+      {
+        reason: "model_not_found",
+        provider,
+        model: modelId,
+        sessionId: runParams.sessionId,
+        lane: params.globalLane,
+      },
+    );
   }
   const { model, authStorage, modelRegistry } = modelResolution;
   if (!nativeSessionRuntime) {

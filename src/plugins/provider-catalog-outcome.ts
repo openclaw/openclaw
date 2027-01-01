@@ -42,6 +42,12 @@ export function resolveProviderCatalogFailure(
     : { ...identity, status: "unavailable" };
 }
 
+export function readListedModelIds(outcome: ProviderCatalogOutcome): readonly string[] | undefined {
+  return outcome.status === "ready"
+    ? (outcome.listedModelIds ?? outcome.modelIdCatalog?.modelIds)
+    : undefined;
+}
+
 export function isModelInCredentialListing(
   outcomes: readonly ProviderCatalogOutcome[] | undefined,
   ref: { provider: string; modelId: string; profileId?: string },
@@ -49,9 +55,8 @@ export function isModelInCredentialListing(
   const provider = normalizeProviderId(ref.provider);
   return (outcomes ?? []).some(
     (outcome) =>
-      outcome.status === "ready" &&
       outcome.profileId === ref.profileId &&
       normalizeProviderId(outcome.provider) === provider &&
-      (outcome.listedModelIds ?? outcome.modelIdCatalog?.modelIds)?.includes(ref.modelId),
+      readListedModelIds(outcome)?.includes(ref.modelId),
   );
 }

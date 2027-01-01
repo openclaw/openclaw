@@ -8,7 +8,7 @@ import {
   withOpenAIErrorResponseHook,
 } from "../transports/openai-transport-shared.js";
 import type { Model, ModelRequestHeaders, StreamOptions } from "../types.js";
-import { isOpenAICompatibleAzureResponsesBaseUrl } from "./azure-openai-responses-client-compat.js";
+import { resolveAzureOpenAICredentialHeader } from "./azure-openai-responses-client-compat.js";
 import { isCloudflareProvider, resolveCloudflareBaseUrl } from "./cloudflare.js";
 
 export function createOpenAIProviderClient(
@@ -23,14 +23,14 @@ export function createOpenAIProviderClient(
     Object.assign(headers, optionsHeaders);
   }
 
-  const defaultHeaders =
+  const gatewayHeaders =
     model.provider === "cloudflare-ai-gateway"
       ? {
           ...headers,
           Authorization: headers.Authorization ?? null,
           "cf-aig-authorization": `Bearer ${apiKey}`,
         }
-      : headers;
+      : undefined;
 
   const baseUrl = isCloudflareProvider(model.provider)
     ? resolveCloudflareBaseUrl(model)
@@ -39,10 +39,13 @@ export function createOpenAIProviderClient(
     apiKey,
     baseURL: resolveOpenAIClientBaseUrl(model, baseUrl),
     dangerouslyAllowBrowser: true,
-    defaultHeaders,
+    defaultHeaders: gatewayHeaders ?? headers,
     maxRetries: 0,
     fetch: withOpenAIErrorResponseHook(
-      buildGuardedModelFetch(model, undefined, fetchOptions),
+      buildGuardedModelFetch(model, undefined, {
+        ...fetchOptions,
+        credentialHeader: gatewayHeaders ? "cf-aig-authorization" : "authorization",
+      }),
       onResponse,
       model,
     ),
@@ -81,7 +84,7 @@ export function createAzureOpenAIClient(
     ...buildOpenAISdkClientOptions(model),
   };
 
-  if (isOpenAICompatibleAzureResponsesBaseUrl(baseURL)) {
+  if (resolveAzureOpenAICredentialHeader(baseURL) === "authorization") {
     return new OpenAI(clientOptions);
   }
 

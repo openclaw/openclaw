@@ -290,6 +290,7 @@ export function createRadiusStreamFn(): StreamFunction<string, RadiusStreamOptio
         payload = await applyProviderPayloadHook(options, payload, model);
         options.signal?.throwIfAborted();
         const guardedFetch = buildGuardedModelFetch(model, options.timeoutMs, {
+          credentialHeader: "authorization",
           sanitizeSse: false,
         });
         response = await guardedFetch(`${model.baseUrl.replace(/\/+$/u, "")}/messages`, {

@@ -114,6 +114,8 @@ type AnthropicInlineContentNormalizer = (
 ) => Promise<AiInlineContentBlock[]>;
 
 export type ModelFetchOptions = {
+  /** Header that carries the credential. Without it, setup cannot activate a saved key automatically. */
+  credentialHeader?: string;
   sanitizeSse?: boolean;
   onSseComment?: () => void;
   formatJsonSseData?: (data: string) => string;

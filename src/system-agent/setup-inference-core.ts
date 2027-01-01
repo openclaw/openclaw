@@ -11,6 +11,7 @@ import { FAILOVER_PROBE_STATUS as SETUP_STATUS_BY_FAILOVER_REASON } from "../age
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../agents/workspace-default.js";
 import type { InferenceBackendKind } from "../commands/onboard-inference.js";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
+import type { ModelProviderConfig } from "../config/types.models.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -456,6 +457,8 @@ export type StagedCandidate = {
   agentRuntimeId?: string;
   authProfileId?: string;
   pluginId?: string;
+  autoSelectedModel?: true;
+  listedProvider?: ModelProviderConfig;
   config: OpenClawConfig;
   pendingPluginInstalls?: Record<string, PluginInstallRecord>;
 };

@@ -321,7 +321,9 @@ describe("anthropic transport stream", () => {
       expect(latestAnthropicRequestHeaders().get(name)).toBe(value);
     }
     if (guarded) {
-      expect(buildGuardedModelFetchMock).toHaveBeenCalledWith(model);
+      expect(buildGuardedModelFetchMock).toHaveBeenCalledWith(model, undefined, {
+        credentialHeader: "x-api-key",
+      });
       const [url, init] = guardedFetchCall();
       expect(url).toBe("https://api.anthropic.com/v1/messages");
       expect(init?.method).toBe("POST");

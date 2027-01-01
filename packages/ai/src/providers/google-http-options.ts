@@ -11,7 +11,9 @@ export function buildGoogleHttpOptions(
   profile: "generative-ai" | "vertex",
 ): HttpOptions | undefined {
   const httpOptions: HttpOptions = {};
-  const fetcher = buildManagedModelFetch(model);
+  const fetcher = buildManagedModelFetch(model, undefined, {
+    credentialHeader: "x-goog-api-key",
+  });
   if (fetcher) {
     httpOptions.fetch = fetcher;
   }

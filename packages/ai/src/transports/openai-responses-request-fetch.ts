@@ -36,6 +36,7 @@ function withDefaultResponsesStreamEncoding(
 export function createResponsesRequestFetch(
   model: Model,
   options: {
+    credentialHeader?: string;
     stream?: boolean;
     matchesSelectedBearer?: ModelFetchOptions["matchesSelectedBearer"];
     lifecycle?: ResponsesRequestLifecycle;
@@ -44,6 +45,7 @@ export function createResponsesRequestFetch(
 ): typeof globalThis.fetch {
   const lifecycle = options.lifecycle;
   const fetch = buildGuardedModelFetch(model, undefined, {
+    credentialHeader: options.credentialHeader,
     formatJsonSseData: formatResponsesJsonSseData,
     onSseComment: options.stream ? options.onSseComment : undefined,
     ...(options.matchesSelectedBearer

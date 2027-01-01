@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { findNormalizedProviderKey } from "@openclaw/model-catalog-core/provider-id";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   resolveAmbientOwnerAgentId,
@@ -7,9 +8,17 @@ import {
 import { resolveAgentDir, resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
 import type { SetupRuntimeCredential } from "../agents/auth-profiles/setup-access.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
+import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
+import { hasConfiguredRequestCredential } from "../agents/auth-profiles/usage.js";
 import { resolveCliRuntimeCanonicalProvider } from "../agents/cli-backends.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { loadManifestModelCatalog } from "../agents/model-catalog.js";
+import { resolveEnvApiKeyVarName } from "../agents/models-config.providers.secret-helpers.js";
+import { createProviderApiKeyResolver } from "../agents/models-config.providers.secrets.js";
+import {
+  type ProviderRequestCredentialCheck,
+  withProviderRequestCredentialCheck,
+} from "../agents/provider-request-credential.js";
 import {
   ANTHROPIC_API_DEFAULT_MODEL_REF,
   CLAUDE_CLI_DEFAULT_MODEL_REF,
@@ -336,6 +345,70 @@ async function activateCandidate(
   );
 }
 
+async function resolveOtherListingKey(route: SystemAgentConfiguredRoute, workspaceDir: string) {
+  const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(route.agentDir);
+  const profiles = Object.fromEntries(
+    Object.entries(store.profiles).map(([id, profile]) => [
+      id,
+      id === route.authProfileId ? { ...profile, setup: undefined } : profile,
+    ]),
+  );
+  const { apiKey, profileId } = createProviderApiKeyResolver(
+    process.env,
+    { ...store, profiles },
+    route.runConfig,
+    undefined,
+    workspaceDir,
+  )(route.provider);
+  if (!apiKey || profileId === route.authProfileId) {
+    return undefined;
+  }
+  return profileId
+    ? `the saved sign-in ${profileId}`
+    : (resolveEnvApiKeyVarName(route.provider, process.env, {
+        config: route.runConfig,
+        workspaceDir,
+      }) ?? "the key in this provider's settings");
+}
+
+function withListedProvider(
+  route: SystemAgentConfiguredRoute,
+  listed: StagedCandidate["listedProvider"],
+): SystemAgentConfiguredRoute {
+  if (!listed) {
+    return route;
+  }
+  const { apiKey: _apiKey, auth: _auth, ...transport } = listed;
+  const providers = route.runConfig.models?.providers;
+  const key = findNormalizedProviderKey(providers, route.provider) ?? route.provider;
+  return {
+    ...route,
+    runConfig: {
+      ...route.runConfig,
+      models: {
+        ...route.runConfig.models,
+        providers: {
+          ...providers,
+          [key]: { ...transport, ...providers?.[key], models: listed.models },
+        },
+      },
+    },
+  };
+}
+
+function resolveProfileSecret(credential: AuthProfileCredential | undefined) {
+  switch (credential?.type) {
+    case "api_key":
+      return credential.key;
+    case "token":
+      return credential.token;
+    case "oauth":
+      return credential.access;
+    default:
+      return undefined;
+  }
+}
+
 async function verifyAndActivateCandidate(
   ctx: StageContext,
   staged: StagedCandidate,
@@ -470,6 +543,19 @@ async function verifyAndActivateCandidate(
       executionRoute: route,
     }),
   );
+  const otherListingKey = staged.listedProvider
+    ? await resolveOtherListingKey(route, ctx.workspace)
+    : undefined;
+  const checkedRoute = otherListingKey ? route : withListedProvider(route, staged.listedProvider);
+  const readSavedCredential = async () =>
+    staged.authProfileId
+      ? (await loadAuthProfileStoreWithoutExternalProfilesAsync(ctx.agentDir)).profiles[
+          staged.authProfileId
+        ]
+      : undefined;
+  const credentialCheck: ProviderRequestCredentialCheck = {
+    secret: resolveProfileSecret(runtimeCredential?.materialized ?? (await readSavedCredential())),
+  };
   params.onPreparationComplete?.();
   throwIfSetupInferenceCancelled(params);
   const progress = params.prompter?.progress("Testing your AI connection…");
@@ -497,12 +583,18 @@ async function verifyAndActivateCandidate(
       if (native) {
         return native;
       }
-      return await runSetupInferenceTurn({
-        route,
-        requireExecutionOwner: true,
-        signal: params.signal,
-        runtime: params.runtime,
-      });
+      const check = staged.autoSelectedModel ? credentialCheck : undefined;
+      return await withProviderRequestCredentialCheck(check, () =>
+        runSetupInferenceTurn({
+          route: checkedRoute,
+          requireExecutionOwner: true,
+          unresolvedModelError:
+            otherListingKey &&
+            `OpenClaw lists models for chat with ${otherListingKey} before your key, and that did not find ${route.model}. Remove or fix it, then test your key again.`,
+          signal: params.signal,
+          runtime: params.runtime,
+        }),
+      );
     } catch (error) {
       return { ok: false as const, ...describeSetupInferenceError(error, route) };
     }
@@ -519,7 +611,27 @@ async function verifyAndActivateCandidate(
       );
       return failure({ ...verification, ...diagnosis });
     }
+    if (staged.autoSelectedModel && verification.status === "auth") {
+      const reason = credentialCheck.sent ? ` ${verification.error.replace(/^⚠️\s*/u, "")}` : "";
+      return failure({
+        ok: false,
+        status: "unavailable",
+        error: `The connection check was rejected for the model OpenClaw picked. Your key is saved. Check the key and any request authentication configured for this provider.${reason}`,
+      });
+    }
     return failure(verification);
+  }
+  const savedCredential = await readSavedCredential();
+  if (staged.autoSelectedModel && !credentialCheck.sent) {
+    return failure({
+      ok: false,
+      status: "unavailable",
+      error:
+        credentialCheck.sent === false &&
+        hasConfiguredRequestCredential(checkedRoute.runConfig, route)
+          ? "The connection works, but your key was not tested because this provider's request settings replaced it. To test it, remove only the setting that sends the other key and keep any separate gateway sign-in."
+          : "The connection works, but OpenClaw could not confirm that it used your key, so the key was not selected. Choose a model for this provider to use it.",
+    });
   }
   const evidence =
     "auth" in verification ? validateSetupInferenceEvidence(route, verification, params) : {};
@@ -530,11 +642,6 @@ async function verifyAndActivateCandidate(
     await params.prompter.note(evidence.warning, "Context window");
     throwIfSetupInferenceCancelled(params);
   }
-  const savedCredential = staged.authProfileId
-    ? (await loadAuthProfileStoreWithoutExternalProfilesAsync(ctx.agentDir)).profiles[
-        staged.authProfileId
-      ]
-    : undefined;
   if (savedCredential?.setup?.replacement && !params.activationConfirmed) {
     if (
       !params.prompter ||
