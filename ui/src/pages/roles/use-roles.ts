@@ -39,7 +39,6 @@ export function useRoles() {
   }
   const gateway = useGatewayPage({
     getGateway: () => context.gateway,
-    // A direct page load can ask before the connection is up; the bootstrap config has no roles.
     ensureInitialData: () => void context.runtimeConfig.ensureLoaded(),
     onIdentityChange: () => writer.update({ busy: false, error: null, notice: null }),
     onSnapshot: ({ snapshot }) => {

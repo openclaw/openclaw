@@ -46,7 +46,6 @@ export function LabsPage() {
   const [receipt, setReceipt] = createSignal({ completion: Promise.resolve() });
   const page = useGatewayPage({
     getGateway: () => latest(() => context.gateway),
-    // A direct page load can ask before the connection is up, and Labs needs the saved config.
     ensureInitialData: () => void context.runtimeConfig.ensureLoaded(),
     invalidateRequests: () => {
       admittedFeatureId = null;
