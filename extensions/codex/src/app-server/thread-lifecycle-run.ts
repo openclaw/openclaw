@@ -128,12 +128,10 @@ export async function startOrResumeThread(
       );
     }
     using _ = { [Symbol.dispose]: () => params.mcpOAuthProjection?.dispose() };
-    const preflight = await prepareCodexThreadLifecyclePreflight(params);
-    const migratingMcpOAuth =
-      !incognito &&
-      Boolean(
-        binding && params.mcpOAuthProjection?.hasRoutes && binding.mcpOAuthIdentityVersion !== 1,
-      );
+    const legacyMcpBinding =
+      !incognito && Boolean(binding && binding.mcpOAuthIdentityVersion !== 1);
+    const preflight = await prepareCodexThreadLifecyclePreflight(params, legacyMcpBinding);
+    const migratingMcpOAuth = legacyMcpBinding && params.mcpOAuthProjection?.hasRoutes;
     const callerConfig = params.config;
     const {
       contextEngineBinding,
@@ -566,6 +564,11 @@ export async function startOrResumeThread(
         !(
           binding.connectionScope === "supervision" &&
           binding.userMcpServersFingerprint === undefined
+        ) &&
+        !(
+          migratingMcpOAuth &&
+          preflight.migrationFingerprint !== undefined &&
+          binding.userMcpServersFingerprint === preflight.migrationFingerprint
         ) &&
         !areUserMcpServersFingerprintsCompatible({
           previous:

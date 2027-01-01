@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { FetchLike } from "@modelcontextprotocol/client";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { filterStringRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -37,6 +38,32 @@ const resolveMcpAuthProfileBearerToken = createLazyRuntimeMethod(
   (runtime) => runtime.resolveMcpAuthProfileBearerToken,
 );
 
+export async function captureMcpOAuthMigration(servers: BundleMcpConfig["mcpServers"]) {
+  const observed = new Map<string, { authorizationId: string; headerDigest: string }>();
+  for (const [name, server] of Object.entries(servers)) {
+    if (server.auth !== "oauth" || resolveMcpAuthProfileId(server)) {
+      continue;
+    }
+    const config = resolveMcpTransportConfig(name, server, { logWarnings: false });
+    if (config?.kind !== "http" || config.oauth?.identity === "per-requester") {
+      continue;
+    }
+    const { operatorMcpOAuthIdentity } = await import("./mcp-oauth-identity.js");
+    const { readMcpOAuthStoreReadOnly } = await import("./mcp-oauth-store.js");
+    const { hasMcpOAuthAuthorization } = await import("./mcp-oauth-authorization-facts.js");
+    const store = await readMcpOAuthStoreReadOnly(
+      operatorMcpOAuthIdentity(name, config.url).storeKey,
+    );
+    if (store.authorizationId && store.tokens?.access_token && hasMcpOAuthAuthorization(store)) {
+      observed.set(name, {
+        authorizationId: store.authorizationId,
+        headerDigest: sha256Hex("Bearer " + store.tokens.access_token),
+      });
+    }
+  }
+  return observed;
+}
+
 async function resolveMcpBearerToken(params: {
   serverName: string;
   server: BundleMcpServerConfig;
@@ -44,7 +71,11 @@ async function resolveMcpBearerToken(params: {
   cfg?: OpenClawConfig;
   agentDir?: string;
   signal?: AbortSignal;
-}): Promise<string | { url: string; token: string; originalToken: string } | undefined> {
+}): Promise<
+  | string
+  | { url: string; token: string; originalToken: string; authorizationId: string }
+  | undefined
+> {
   const authProfileId = resolveMcpAuthProfileId(params.server);
   if (authProfileId) {
     return await resolveMcpAuthProfileBearerToken({
@@ -121,6 +152,7 @@ export async function resolveMcpBearerBundleConfig(
     config: BundleMcpConfig;
     env?: Record<string, string>;
     tokenProjection?: "env" | "literal";
+    migration?: Awaited<ReturnType<typeof captureMcpOAuthMigration>>;
     localCodex?: LocalCodexMcpConnection;
     omitUnavailableOAuthServers?: boolean;
     onServerUnavailable?: (serverName: string, error: unknown) => void;
@@ -129,10 +161,12 @@ export async function resolveMcpBearerBundleConfig(
 ): Promise<{
   config: BundleMcpConfig;
   originalConfig?: BundleMcpConfig;
+  previousHeaders?: ReadonlyMap<string, string>;
   env?: Record<string, string>;
 }> {
   let nextServers: Record<string, BundleMcpServerConfig> | undefined;
   const originalServers: Record<string, BundleMcpServerConfig> = {};
+  const previousHeaders = new Map<string, string>();
   let nextEnv = params.env;
   const tokenProjection = params.tokenProjection ?? "env";
 
@@ -192,6 +226,14 @@ export async function resolveMcpBearerBundleConfig(
     nextServers ??= { ...params.config.mcpServers };
     const { auth: _auth, oauth: _oauth, ...externalServer } = server;
     if (typeof resolved !== "string") {
+      const observed = params.migration?.get(serverName);
+      if (
+        observed &&
+        observed.authorizationId === resolved.authorizationId &&
+        observed.headerDigest !== sha256Hex("Bearer " + resolved.originalToken)
+      ) {
+        previousHeaders.set(serverName, observed.headerDigest);
+      }
       Object.defineProperty(originalServers, serverName, {
         value: {
           ...externalServer,
@@ -214,6 +256,7 @@ export async function resolveMcpBearerBundleConfig(
 
   return {
     config: nextServers ? { mcpServers: nextServers } : params.config,
+    ...(previousHeaders.size ? { previousHeaders } : {}),
     ...(Object.keys(originalServers).length
       ? { originalConfig: { mcpServers: { ...nextServers, ...originalServers } } }
       : {}),

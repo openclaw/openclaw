@@ -677,7 +677,12 @@ export async function bindCodexMcpOAuth(
         scope.bindings.add(previous);
         previous.preparing.add(scope);
       }
-      return { url: origin + previous.path, token: previous.token, originalToken };
+      return {
+        url: origin + previous.path,
+        token: previous.token,
+        originalToken,
+        authorizationId: grant.authorizationId,
+      };
     }
     const path = "/mcp/" + randomUUID();
     const token = randomBytes(32).toString("base64url");
@@ -706,7 +711,7 @@ export async function bindCodexMcpOAuth(
       scope.created.add(binding);
     }
     retained = true;
-    return { url: origin + path, token, originalToken };
+    return { url: origin + path, token, originalToken, authorizationId: grant.authorizationId };
   } finally {
     if (!retained) {
       grant.dispose();

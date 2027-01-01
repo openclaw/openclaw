@@ -499,7 +499,10 @@ export function buildCodexThreadRequestConfig(
   return config;
 }
 
-export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrResumeThreadParams) {
+export async function prepareCodexThreadLifecyclePreflight(
+  params: CodexStartOrResumeThreadParams,
+  migrateOAuth = false,
+) {
   let effectiveConfig = await assertCodexModelBackedReviewerEffectiveConfig({
     client: params.client,
     approvalsReviewer: params.appServer.approvalsReviewer,
@@ -557,6 +560,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     buildContextEngineBinding(params.params, params.contextEngineProjection),
   );
   let originalConfig: JsonObject | undefined;
+  let migrationFingerprint: string | undefined;
   const userMcpServersConfigPatch =
     params.userMcpServersEnabled === false
       ? undefined
@@ -569,8 +573,12 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
             params.appServer.connectionClass === "local-loopback"
               ? params.mcpOAuthProjection?.connection
               : undefined,
-          onOriginalConfig: (config) => {
+          migrateOAuth,
+          onOriginalConfig: (config, previousHeaders) => {
             originalConfig = config;
+            if (previousHeaders) {
+              migrationFingerprint = fingerprintUserMcpServersConfigPatch(config, previousHeaders);
+            }
           },
           warn: (message) => embeddedAgentLog.warn(message),
           onServerUnavailable: (serverName, error) =>
@@ -754,6 +762,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     hostSystemAgentActive,
     legacyDynamicToolsFingerprint,
     legacyUserMcpServersFingerprint,
+    migrationFingerprint,
     lifecycleTiming,
     nativeSkillIsolation,
     nativeSkillIsolationFingerprint,
