@@ -7,6 +7,7 @@ import {
   collectForbiddenPackedContentErrors as contentErrors,
   collectForbiddenPackedPathErrors as pathErrors,
   collectPackedTestCargoErrors,
+  collectStateSchemaVersionErrors,
   resolveNpmCommandInvocation,
   runNpmReleaseCheckCommand,
 } from "../scripts/openclaw-npm-release-check.ts";
@@ -16,6 +17,14 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const npmArgs = ["view", "openclaw@beta", "version"];
 const npmInvocation = (npmExecPath = "", comSpec = process.env.ComSpec ?? "cmd.exe") =>
   resolveNpmCommandInvocation({ npmExecPath, comSpec, npmArgs, platform: "win32" });
+
+it("refuses a release whose manifest and code disagree on the state schema", () => {
+  const source = "export const OPENCLAW_STATE_SCHEMA_VERSION = 42;\n";
+  const pkg = (state: number) => ({ openclaw: { schemaVersions: { state } } });
+  expect(collectStateSchemaVersionErrors(pkg(42), source)).toEqual([]);
+  expect(collectStateSchemaVersionErrors(pkg(43), source)).toHaveLength(1);
+  expect(collectStateSchemaVersionErrors({}, source)).toHaveLength(1);
+});
 
 it("wraps bare Windows npm_execpath through npm.cmd", () => {
   expect(npmInvocation("npm", "C:\\Windows\\System32\\cmd.exe")).toEqual({

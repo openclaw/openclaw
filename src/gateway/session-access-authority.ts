@@ -78,6 +78,7 @@ export class SessionAccessPreparationPendingError extends SessionMutationAuthori
 
 export async function prepareGatewaySessionAccessAuthority(request: {
   policy: GatewayMethodSessionAccess;
+  method?: string;
   methodOwner?: GatewayMethodOwner;
   pluginRegistry?: PluginRegistry;
   requestParams: unknown;
@@ -349,7 +350,11 @@ export async function prepareGatewaySessionAccessAuthority(request: {
               expectedProfileId: profileId,
               isCreator: sharing.isCreator,
             })) ||
-          sharing.authorizeTarget(current, undefined, false)
+          sharing.authorizeTarget(
+            current,
+            undefined,
+            params.methodOwner?.kind === "core" && params.method === "chat.imageUpload",
+          )
         ) {
           denied();
         }

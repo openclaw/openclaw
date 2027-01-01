@@ -81,4 +81,5 @@ export type McpToolCatalogDiagnostic = {
   message: string;
   /** Name-free recovery guidance for a bounded model notice; message remains the operator record. */
   promptMessage?: string;
+  launchHint?: string;
 };

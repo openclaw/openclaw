@@ -4,6 +4,7 @@ import type { TtsSpeakResult } from "@openclaw/gateway-protocol";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.ts";
 import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
+import { WAV_HEADER_BYTES } from "../../../lib/pcm-wav.ts";
 import { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
 import { gatewayRequestError } from "../../../test-helpers/gateway-errors.test-support.ts";
 import { restoreMocksAndGlobals } from "../../../test-helpers/mock-cleanup.ts";
@@ -138,7 +139,11 @@ it.each([false, true])(
     userActivation = false;
     expect(play).toHaveBeenCalledOnce();
     expect(audio).toHaveLength(1);
-    expect(audio[0]?.src).toMatch(/^data:audio\/wav/);
+    const primer = audio[0]?.src ?? "";
+    expect(primer).toMatch(/^data:audio\/wav;base64,/);
+    const pcm = atob(primer.split(",")[1] ?? "").slice(WAV_HEADER_BYTES);
+    expect(pcm.length, "Safari rejects very short WAV primers").toBeGreaterThan(8);
+    expect(pcm).toBe("\0".repeat(pcm.length));
     if (notify) {
       gatewayListeners.forEach((listener) => listener());
       flush();

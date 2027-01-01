@@ -1,3 +1,4 @@
+import { normalizeAgentIdSelectorStrict } from "@openclaw/normalization-core/agent-id";
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
@@ -74,7 +75,14 @@ export async function sessionsImportCommand(
   opts: SessionsImportOptions,
   runtime: RuntimeEnv,
 ): Promise<void> {
-  const agentId = optionalValue(opts.agent, "--agent");
+  const agent = optionalValue(opts.agent, "--agent");
+  const selector = agent === undefined ? undefined : normalizeAgentIdSelectorStrict(agent);
+  if (selector && !selector.ok) {
+    invalidOptions(
+      "--agent must be a valid agent ID. Use the destination agent's configured ID, for example --agent work.",
+    );
+  }
+  const agentId = selector?.value;
   const hostId = optionalValue(opts.host, "--host");
   const sourceHomeId = optionalValue(opts.sourceHome, "--source-home");
   const catalogId = optionalValue(opts.catalogId, "<catalogId>");

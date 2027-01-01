@@ -12,6 +12,7 @@ import type {
   ReadSessionMessagesAroundIdResult,
   ReadSessionMessagesResult,
   SessionTranscriptDisplayDeltaResult,
+  SessionTranscriptMessageBatch,
   SessionTranscriptMessageByIdOptions,
   SessionTranscriptPageOptions,
   SessionTranscriptReader,
@@ -59,13 +60,17 @@ export type ChatHistoryResponsePage = {
 };
 
 export type ChatHistoryPageCursor = {
+  historical?: true;
   sessionId: string;
   source: string;
   messageId: string;
   direction: "older" | "newer";
 };
 
-export type ChatHistoryPageAnchor = Pick<ChatHistoryPageCursor, "sessionId" | "source"> & {
+export type ChatHistoryPageAnchor = Pick<
+  ChatHistoryPageCursor,
+  "sessionId" | "source" | "historical"
+> & {
   direction?: ChatHistoryPageCursor["direction"];
   hasOlder: boolean;
   hasNewer: boolean;
@@ -301,6 +306,10 @@ export type SessionHistoryWorkerRequest =
         options?: SessionTranscriptMessageByIdOptions & { allowResetArchiveFallback?: boolean };
       };
     }
+  | {
+      kind: "messages-by-ids";
+      params: { target: SessionTranscriptReadScope; batch: SessionTranscriptMessageBatch };
+    }
   | { kind: "message-count"; params: { target: SessionTranscriptReadScope } }
   | {
       kind: "recent";
@@ -343,6 +352,7 @@ export type SessionHistoryWorkerResult =
   | ChatHistoryDisplayResult
   | { kind: "message-lookup"; messages: unknown[] }
   | { kind: "message-by-id"; result: ReadSessionMessageByIdResult }
+  | { kind: "messages-by-ids"; result: ReadSessionMessageByIdResult[] }
   | { kind: "message-count"; count: number }
   | { kind: "recent"; messages: unknown[] }
   | ({ kind: "delta" } & SessionHistoryDelta)

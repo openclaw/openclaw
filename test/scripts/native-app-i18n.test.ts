@@ -736,7 +736,9 @@ describe("native app i18n inventory", () => {
               site.path.startsWith("apps/android/app/src/thirdParty/") ||
               site.path === "apps/android/wear/src/main/res/values/strings.xml" ||
               site.path ===
-                "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json",
+                "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json" ||
+              site.path ===
+                "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-operations.json",
           ),
         ),
     ).toBe(true);
@@ -753,7 +755,7 @@ describe("native app i18n inventory", () => {
               entry,
               (site) =>
                 site.path ===
-                "apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt",
+                "apps/android/app/src/main/java/ai/openclaw/app/ui/AppearanceSettingsScreen.kt",
             ),
         )
         .map((entry) => entry.source),

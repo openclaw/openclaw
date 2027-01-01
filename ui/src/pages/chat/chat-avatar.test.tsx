@@ -100,6 +100,7 @@ function expectBearerFetch(
 
 function nativeSender(accountId = "sample-bot") {
   return {
+    nativeDirectThreadId: null,
     name: "Riley Adams",
     identity: {
       type: "observation" as const,
@@ -152,7 +153,7 @@ function mountChatImage(
   return mountSolid(() => <ChatAvatar role="user" sender={sender} />);
 }
 
-function renderNativeAvatar(sender: ReturnType<typeof nativeSender>) {
+function renderNativeAvatar(sender: NonNullable<ChatAvatarProps["sender"]>) {
   const viewer = { name: "Viewer", avatar: "/api/users/gateway-owner/avatar" };
   const view = mountSolid(() => (
     <ChatAvatar role="user" user={viewer} sender={sender} channelAvatar={channelPortrait()} />

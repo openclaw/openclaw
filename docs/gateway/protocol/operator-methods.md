@@ -58,7 +58,7 @@ settings. `source` is `core`, `plugin`, `channel`, or `mcp`.
 - It does not connect to MCP servers. If their tools are not loaded yet, the response includes a notice: `mcp-not-yet-connected`, `mcp-not-yet-listed`, or `mcp-stale-catalog`.
 - GitHub tools can appear before credentials are checked. Seeing them does not grant publish or merge rights.
 
-`tools.invoke` follows the same policy as [`/tools/invoke`](/gateway/tools-invoke-http-api).
+`tools.invoke` follows the same policy as [`/tools/invoke`](/gateway/tools-invoke-http-api). Before upgrading clients that use `sessions_create`, [opt in to independent session creation](/gateway/tools-invoke-http-api#upgrading-direct-session-clients).
 `name` is required. `args`, `sessionKey`, `agentId`, `confirm`, and `idempotencyKey` are
 optional.
 

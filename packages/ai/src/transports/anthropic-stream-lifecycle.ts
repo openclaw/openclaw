@@ -1,6 +1,9 @@
 import type { MessageCreateParams } from "@anthropic-ai/sdk/resources/messages.js";
 import type { AssistantMessageEvent, Context, MaybePromise, Model } from "@openclaw/llm-core";
-import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
+import {
+  appendAssistantThinking,
+  recordAssistantToolSnapshot,
+} from "@openclaw/llm-core/event-stream";
 import {
   asRecord,
   asOptionalObjectRecord,
@@ -136,7 +139,7 @@ export async function runAnthropicStreamLifecycle(params: {
   const { model, stream, options, profile } = params;
   const output = createAssistantOutput(model, "anthropic-messages");
   const refusalBuffer = usesClaudeStreamingRefusalContract(model)
-    ? createDeferredEventBuffer<AssistantMessageEvent>(stream)
+    ? createDeferredEventBuffer<AssistantMessageEvent>(stream, { markBufferedDeltas: true })
     : undefined;
   let sentMessages = 0;
   try {
@@ -232,7 +235,7 @@ export async function runAnthropicStreamLifecycle(params: {
       search: true,
     });
     let terminalStopReason: string | undefined;
-    await (async () => {
+    const terminalAt = await (async () => {
       const reducerOptions = prepared.options ?? {};
       const isOAuthToken = prepared.isOAuthToken;
       const toolProjection = built.toolProjection;
@@ -281,7 +284,20 @@ export async function runAnthropicStreamLifecycle(params: {
           Extract<AnthropicStreamBlock, { type: "toolCall" }>,
           ToolArgumentPreviewSchedule
         >();
-        const seededToolArguments = new WeakMap<AnthropicStreamBlock, unknown>();
+        const toolInputs = new Map<
+          AnthropicStreamBlock,
+          {
+            seeded: unknown;
+            seed: { confirmed?: boolean };
+            live: { confirmed?: boolean };
+          }
+        >();
+        const rejectToolTiming = () => {
+          for (const { seed, live } of toolInputs.values()) {
+            seed.confirmed = false;
+            live.confirmed = false;
+          }
+        };
         const sealedToolCalls: Array<{
           block: Extract<AnthropicStreamBlock, { type: "toolCall" }>;
           contentIndex: number;
@@ -294,8 +310,8 @@ export async function runAnthropicStreamLifecycle(params: {
           text: new Map<number, number>(),
         };
         let sawMessageStart = false;
-        let sawMessageStop = false;
-        let sawStopReason = false;
+        let messageStopAt: number | undefined;
+        let stopReasonAt: number | undefined;
         let sawFallbackBoundary = false;
         let terminalFallbackModel: string | undefined;
         const emitContentEnd = (
@@ -312,7 +328,13 @@ export async function runAnthropicStreamLifecycle(params: {
         const emitContentStart = (kind: "thinking" | "text", contentIndex: number, delta = "") => {
           eventSink.push({ type: `${kind}_start`, contentIndex, partial: output });
           if (delta.length > 0) {
-            eventSink.push({ type: `${kind}_delta`, contentIndex, delta, partial: output });
+            eventSink.push({
+              type: `${kind}_delta`,
+              contentIndex,
+              delta,
+              buffered: true,
+              partial: output,
+            });
           }
         };
         const appendContentDelta = (
@@ -383,6 +405,10 @@ export async function runAnthropicStreamLifecycle(params: {
             notifyLlmRequestActivity(reducerOptions.signal);
           }
           if (event.type === "error") {
+            rejectToolTiming();
+            if (event.error instanceof Error) {
+              throw event.error;
+            }
             const error = asOptionalObjectRecord(event.error);
             throw Object.assign(
               new Error(readStringField(error, "message") || "Anthropic Messages stream failed"),
@@ -402,7 +428,7 @@ export async function runAnthropicStreamLifecycle(params: {
             continue;
           }
           if (event.type === "message_stop") {
-            sawMessageStop = true;
+            messageStopAt ??= Date.now();
             continue;
           }
           if (event.type === "content_block_start") {
@@ -415,6 +441,7 @@ export async function runAnthropicStreamLifecycle(params: {
               sawFallbackBoundary = true;
               refusalBuffer?.discard();
               search = createHostedSearch();
+              toolInputs.clear();
               sealedToolCalls.length = 0;
               blockIndexes.clear();
               pendingThinkingSignatures.clear();
@@ -495,16 +522,23 @@ export async function runAnthropicStreamLifecycle(params: {
               };
               output.content.push(block);
               blockIndexes.set(index, output.content.length - 1);
-              seededToolArguments.set(
-                block,
-                managed ? block.arguments : (contentBlock.input ?? {}),
-              );
+              const input = {
+                seeded: managed ? block.arguments : (contentBlock.input ?? {}),
+                seed: {},
+                live: {},
+              };
+              toolInputs.set(block, input);
               toolArgumentPreviewSchedules.set(block, createToolArgumentPreviewSchedule());
-              eventSink.push({
-                type: "toolcall_start",
+              const start = {
+                type: "toolcall_start" as const,
                 contentIndex: output.content.length - 1,
+                ...(Object.keys(block.arguments).length > 0 ? { buffered: true as const } : {}),
                 partial: output,
-              });
+              };
+              if (start.buffered) {
+                recordAssistantToolSnapshot(stream, start, input.seed);
+              }
+              eventSink.push(start);
             }
             continue;
           }
@@ -604,12 +638,14 @@ export async function runAnthropicStreamLifecycle(params: {
                     )
                   : parseStreamingJson(partialJson);
               }
-              eventSink.push({
-                type: "toolcall_delta",
+              const preview = {
+                type: "toolcall_delta" as const,
                 contentIndex: index,
                 delta: delta.partial_json,
                 partial: output,
-              });
+              };
+              recordAssistantToolSnapshot(stream, preview, toolInputs.get(block)?.live);
+              eventSink.push(preview);
               continue;
             }
             if (
@@ -674,7 +710,7 @@ export async function runAnthropicStreamLifecycle(params: {
             const terminal = typeof stopReason === "string" && stopReason.length > 0;
             observeSearchUsage(usage, terminal);
             if (terminal) {
-              sawStopReason = true;
+              stopReasonAt ??= Date.now();
               terminalStopReason = stopReason;
               const iteration = Array.isArray(usage?.iterations)
                 ? asOptionalObjectRecord(usage.iterations.at(-1))
@@ -693,10 +729,13 @@ export async function runAnthropicStreamLifecycle(params: {
                     ? "stop"
                     : mapAnthropicStopReason(stopReason);
               }
+              if (output.stopReason !== "toolUse") {
+                rejectToolTiming();
+              }
             }
             applyAnthropicMessageDeltaUsage(output.usage, usage, messageStartPromptUsage, model);
             if (
-              sawStopReason &&
+              stopReasonAt !== undefined &&
               messageStartPromptUsage &&
               typeof usage?.output_tokens === "number"
             ) {
@@ -705,7 +744,10 @@ export async function runAnthropicStreamLifecycle(params: {
             calculateCost(costModel, output.usage);
           }
         }
-        if ((isDirectAnthropicModel(model) || (!managed && refusalBuffer)) && !sawMessageStop) {
+        if (
+          (isDirectAnthropicModel(model) || (!managed && refusalBuffer)) &&
+          messageStopAt === undefined
+        ) {
           throw new Error("Anthropic stream ended before message_stop");
         }
         if (reducerOptions.signal?.aborted) {
@@ -714,6 +756,10 @@ export async function runAnthropicStreamLifecycle(params: {
         if (output.stopReason === "aborted" || output.stopReason === "error") {
           throw new Error(output.errorMessage ?? "An unknown error occurred");
         }
+        const terminalReceived = messageStopAt !== undefined || stopReasonAt !== undefined;
+        if (terminalReceived) {
+          rejectToolTiming();
+        }
         if ([...blockIndexes.values()].some((index) => blocks[index]?.type === "toolCall")) {
           throw new Error(
             terminalStopReason === "max_tokens"
@@ -721,15 +767,14 @@ export async function runAnthropicStreamLifecycle(params: {
               : "Provider completed stream with an incomplete tool call",
           );
         }
-        if ((sawMessageStart || blocks.length > 0) && !sawMessageStop && !sawStopReason) {
+        if ((sawMessageStart || blocks.length > 0) && !terminalReceived) {
           throw new Error("Anthropic stream ended before a terminal event");
         }
+        const streamedArguments = (block: Extract<AnthropicStreamBlock, { type: "toolCall" }>) =>
+          Boolean(block.partialJson?.length);
         finalizeTerminalToolCallArguments(
           sealedToolCalls.map(({ block }) => block),
-          (block) =>
-            block.partialJson && block.partialJson.length > 0
-              ? block.partialJson
-              : seededToolArguments.get(block),
+          (block) => (streamedArguments(block) ? block.partialJson : toolInputs.get(block)?.seeded),
           undefined,
           { repairStringLiterals: true },
         );
@@ -750,6 +795,11 @@ export async function runAnthropicStreamLifecycle(params: {
           ];
         }
         for (const sealed of sealedToolCalls) {
+          const input = toolInputs.get(sealed.block);
+          if (input) {
+            const selected = streamedArguments(sealed.block) ? input.live : input.seed;
+            selected.confirmed = output.stopReason === "toolUse";
+          }
           delete sealed.block.partialJson;
           eventSink.push({
             type: "toolcall_end",
@@ -768,6 +818,7 @@ export async function runAnthropicStreamLifecycle(params: {
           saveSearchReplay(output, search.entries, model, options);
         }
         refusalBuffer?.flush();
+        return stopReasonAt ?? messageStopAt;
       } finally {
         const unpricedSearch = terminalSearchUsed ?? observedSearch;
         if (
@@ -780,7 +831,7 @@ export async function runAnthropicStreamLifecycle(params: {
         logAnthropicThinkingDrops(inputTransformations);
       }
     })();
-    finalizeTransportStream({ stream, output });
+    finalizeTransportStream({ stream, output, terminalAt });
   } catch (error) {
     failTransportStream({
       stream,

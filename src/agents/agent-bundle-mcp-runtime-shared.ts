@@ -33,6 +33,7 @@ function projectBundleMcpCatalogFailure(
   diagnostic: McpToolCatalogDiagnostic,
   error?: unknown,
 ): McpToolCatalog {
+  const launchHint = error instanceof McpStartupBackoffError ? error.launchHint : undefined;
   const promptMessage =
     error instanceof McpStartupBackoffError || error instanceof McpOAuthDiagnosticError
       ? error.promptMessage
@@ -40,7 +41,13 @@ function projectBundleMcpCatalogFailure(
   return {
     ...(catalog ?? { version: 1, servers: {}, tools: [] }),
     generatedAt: Date.now(),
-    diagnostics: [{ ...diagnostic, ...(promptMessage ? { promptMessage } : {}) }],
+    diagnostics: [
+      {
+        ...diagnostic,
+        ...(promptMessage ? { promptMessage } : {}),
+        ...(launchHint ? { launchHint } : {}),
+      },
+    ],
   };
 }
 

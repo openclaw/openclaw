@@ -12,6 +12,7 @@ import {
 } from "./session-actor-memory-publication.test-support.js";
 import { createMemorySessionActorOwner } from "./session-actor-memory.js";
 import type { SessionActorStorageAuthority } from "./session-actor-storage-contract.js";
+import { timedMessageEvent } from "./transcript-message.test-support.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 const parentKey = "agent:main:dashboard:incognito-fork-parent";
@@ -35,13 +36,8 @@ function storage(actor: SessionActor): SessionActorStorage {
   return actor.storage;
 }
 
-const message = (id: string, parentId: string | null, second: number, body: object) => ({
-  type: "message",
-  id,
-  parentId,
-  timestamp: `2026-01-01T00:00:0${second}.000Z`,
-  message: body,
-});
+const message = (id: string, parentId: string | null, second: number, body: object) =>
+  timedMessageEvent(id, parentId, `2026-01-01T00:00:0${second}.000Z`, body);
 const transcript = [
   {
     type: "session",

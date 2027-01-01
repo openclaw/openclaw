@@ -344,6 +344,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
 }
 
 export async function materializeBundleMcpToolsForRun(params: {
+  awaitStartupRetry?: boolean;
   runtime: SessionMcpRuntime;
   /** One run's authenticated requester, independent of the cached runtime's lifetime. */
   assertRequesterCurrent?: () => void;
@@ -393,7 +394,7 @@ export async function materializeBundleMcpToolsForRun(params: {
   try {
     releaseLease = params.releaseLease ?? runtime.acquireLease?.();
     runtime.markUsed();
-    const catalog = await runtime.getCatalog();
+    const catalog = await runtime.getCatalog({ awaitStartupRetry: params.awaitStartupRetry });
     const reservedToolNames = params.reservedToolNames
       ? Array.from(params.reservedToolNames)
       : undefined;

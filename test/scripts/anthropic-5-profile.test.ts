@@ -61,6 +61,9 @@ function releaseFixture(name: string) {
 }
 const opusSonnet = releaseFixture("opus-sonnet-5");
 const { profileId, classId, authored } = opusSonnet;
+const opus5Id = "openclaw/anthropic-opus-5";
+const opusSonnet56 = releaseFixture("opus-sonnet-5-6");
+const opus56Id = "openclaw/anthropic-opus-5-6";
 const fable = releaseFixture("fable-5");
 const mythos = releaseFixture("mythos-5");
 let policy: AnthropicPolicy;
@@ -108,8 +111,13 @@ function prepare(candidate: Candidate, runtime = "openclaw", selection?: ModelPr
   });
 }
 
-function expectInapplicable(candidate: Candidate, reason: string, runtime = "openclaw") {
-  for (const selection of [{ agent: profileId }, { defaults: profileId }]) {
+function expectInapplicable(
+  candidate: Candidate,
+  reason: string,
+  runtime = "openclaw",
+  selections: ModelProfileSelection[] = [{ agent: profileId }, { defaults: profileId }],
+) {
+  for (const selection of selections) {
     try {
       prepare(candidate, runtime, selection);
     } catch (error) {
@@ -235,44 +243,71 @@ function expectAdaptive(payload: unknown, effort: string) {
 }
 
 it.each([
-  ["claude-opus-5", undefined],
-  ["claude-sonnet-5", undefined],
-  ["opus-5", undefined],
-  ["sonnet-5", undefined],
-  ["anthropic/CLAUDE.OPUS.5", undefined],
-  ["claude-sonnet-5-20261101", undefined],
-  ["us.anthropic.claude-opus-5-v1:0", undefined],
-  ["global.anthropic.claude-sonnet-5-20261101-v1:0", undefined],
-  ["opus-5", "anthropic/CLAUDE.OPUS.5"],
-  ["claude-sonnet-5", "claude-sonnet-5-20261101"],
-] as const)("carries the authored 5.0 leaf through %s/%s to the wire", async (id, canonical) => {
-  await expectRelease(id, canonical, opusSonnet, "high");
-});
+  ["claude-opus-5", undefined, opus5Id],
+  ["claude-sonnet-5", undefined, profileId],
+  ["opus-5", undefined, opus5Id],
+  ["sonnet-5", undefined, profileId],
+  ["anthropic/CLAUDE.OPUS.5", undefined, opus5Id],
+  ["claude-sonnet-5-20261101", undefined, profileId],
+  ["us.anthropic.claude-opus-5-v1:0", undefined, opus5Id],
+  ["global.anthropic.claude-sonnet-5-20261101-v1:0", undefined, profileId],
+  ["opus-5", "anthropic/CLAUDE.OPUS.5", opus5Id],
+  ["claude-sonnet-5", "claude-sonnet-5-20261101", profileId],
+  ["opus-5", "sonnet-5", profileId],
+  ["sonnet-5", "opus-5", profileId],
+] as const)(
+  "carries the 5.0 selection through %s/%s to the wire",
+  async (id, canonical, selectedProfileId) => {
+    await expectRelease(id, canonical, opusSonnet, "high", selectedProfileId);
+  },
+);
+
+it.each([
+  ["claude-opus-5-6", undefined, opus56Id],
+  ["opus", undefined, opus56Id],
+  ["opus", "anthropic/CLAUDE.OPUS.5.6", opus56Id],
+  ["claude-sonnet-5-6", undefined, opusSonnet56.profileId],
+  ["sonnet", undefined, opusSonnet56.profileId],
+  ["opus", "sonnet", opusSonnet56.profileId],
+  ["sonnet", "opus", opusSonnet56.profileId],
+] as const)(
+  "carries the 5.6 selection through %s/%s to the wire",
+  async (id, canonical, selectedProfileId) => {
+    await expectRelease(id, canonical, opusSonnet56, "medium", selectedProfileId);
+  },
+);
 
 async function expectRelease(
   id: string,
   canonical: string | undefined,
-  leaf: ReturnType<typeof releaseFixture>,
+  authoredProfile: ReturnType<typeof releaseFixture>,
   expected: "medium" | "high",
+  selectedProfileId = authoredProfile.profileId,
 ) {
   const candidate = model(id, canonical);
   const prepared = prepare(candidate);
   expect(prepared.catalogCanonicalModelId).toBe(canonical);
   const resolved = prepared.modelProfile.resolved;
-  expect(resolved.profileId).toBe(leaf.profileId);
+  const inherited = selectedProfileId !== authoredProfile.profileId;
+  expect(resolved.profileId).toBe(selectedProfileId);
   expect(resolved.selection.source).toBe("class");
   expect(resolved.ancestry.map((entry) => entry.profileId)).toEqual([
     "openclaw/base",
-    leaf.profileId,
+    authoredProfile.profileId,
+    ...(inherited ? [selectedProfileId] : []),
   ]);
   expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual(
-    leaf.authored.spec.common?.behavior?.chat?.defaults?.reasoning,
+    authoredProfile.authored.spec.common?.behavior?.chat?.defaults?.reasoning,
   );
   expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-    profileId: leaf.profileId,
+    profileId: authoredProfile.profileId,
     packIdentity: "openclaw/built-in",
-    inherited: false,
+    inherited,
   });
+  const explicit = prepare(candidate, "openclaw", { defaults: authoredProfile.profileId });
+  expect(explicit.modelProfile.resolved.profileId).toBe(authoredProfile.profileId);
+  expect(explicit.modelProfile.resolved.selection.source).toBe("defaults-explicit");
+  expect(explicit.modelProfile.resolved.common).toEqual(resolved.common);
   const selected = select(candidate, prepared);
   expect(selected).toEqual(expectedProfileThinking(expected, expected, true));
   const legacy = attempt(candidate, undefined);
@@ -283,13 +318,13 @@ async function expectRelease(
 
   const changed = {
     ...prepared,
-    modelProfile: leaf.resolveLowerDefault({
+    modelProfile: authoredProfile.resolveLowerDefault({
       ...resolved.context,
       runtime: "embedded",
       task: "chat",
     }),
   };
-  expect(changed.modelProfile.resolved.profileId).toBe(leaf.profileId);
+  expect(changed.modelProfile.resolved.profileId).toBe(authoredProfile.profileId);
   expect(select(candidate, changed)).toEqual(expectedProfileThinking("low", "low", true));
   const lower = attempt(candidate, changed);
   expect(lower).toEqual({ level: "low" });
@@ -556,10 +591,6 @@ it("keeps profile intent while the selected model excludes high on the wire", as
 });
 
 it.each([
-  ["claude-opus-5-6", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
-  ["claude-sonnet-5-6", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
-  ["opus", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
-  ["sonnet", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
   ["claude-opus-5-5", "openclaw/anthropic-opus-5-5", "medium"],
   ["claude-sonnet-5-5", "openclaw/anthropic-sonnet-5-5", "high"],
   ["claude-haiku-5-5", "openclaw/anthropic-haiku-5-5", "medium"],
@@ -578,7 +609,7 @@ it.each(["claude-cli", "amazon-bedrock", "google-vertex", "openrouter"])(
     const { resolved } = prepare(candidate).modelProfile;
     expect(resolved.profileId).toBe("openclaw/base");
     expect(resolved.diagnostics).toContainEqual({
-      profileId,
+      profileId: opus5Id,
       reason: `${profileId}:mismatch:providerId`,
     });
     expectInapplicable(candidate, "mismatch:providerId");
@@ -599,14 +630,14 @@ it("keeps the 5.0 class scoped to chat", () => {
     providerId: "anthropic",
     canonicalModelId: "claude-opus-5",
     wireModelId: "claude-opus-5",
-    classes: [classId],
+    classes: [classId, "openclaw:anthropic-opus-5"],
     runtime: "embedded",
     task: "decision",
   } as const;
   const decision = resolveBuiltInModelProfile(context);
   expect(decision.profileId).toBe("openclaw/base");
   expect(decision.diagnostics).toContainEqual({
-    profileId,
+    profileId: opus5Id,
     reason: `${profileId}:mismatch:task`,
   });
   expect(() => resolveBuiltInModelProfile(context, { agent: profileId })).toThrow(
@@ -616,11 +647,13 @@ it("keeps the 5.0 class scoped to chat", () => {
 
 it("leaves native Claude outside the embedded leaf", () => {
   const candidate = model("claude-opus-5");
-  const { resolved } = prepare(candidate, "claude-cli").modelProfile;
-  expect(resolved.profileId).toBe("openclaw/base");
-  expect(resolved.diagnostics).toContainEqual({
-    profileId,
-    reason: `${profileId}:mismatch:runtime`,
-  });
-  expectInapplicable(candidate, "mismatch:runtime", "claude-cli");
+  for (const selection of [undefined, { defaults: profileId }]) {
+    const { resolved } = prepare(candidate, "claude-cli", selection).modelProfile;
+    expect(resolved.profileId).toBe("openclaw/base");
+    expect(resolved.diagnostics).toContainEqual({
+      profileId: opus5Id,
+      reason: `${profileId}:mismatch:runtime`,
+    });
+  }
+  expectInapplicable(candidate, "mismatch:runtime", "claude-cli", [{ agent: profileId }]);
 });
