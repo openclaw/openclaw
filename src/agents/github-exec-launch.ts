@@ -17,7 +17,7 @@ import { buildGitHubHeadlessBusGuard } from "./github-session-bus.js";
 
 const log = createSubsystemLogger("agents/github-exec");
 
-export async function trackGitHubShellLaunch() {
+export async function trackDeferredShellLaunch() {
   const dir = await fs.promises.mkdtemp(path.join(tmpdir(), "openclaw-launch-"));
   const pending = path.join(dir, "pending");
   const refused = pending + ".refused";
@@ -79,6 +79,32 @@ function resolveGitHubNativeRedirect(workerUrl: URL) {
   return resolveWindowsNativeRedirect(derivedAppRoot, skipNativeRedirect);
 }
 
+type ShellIdentity = Pick<fs.BigIntStats, "dev" | "ino" | "ctimeNs">;
+
+export function buildDeferredShellArgv(
+  argv: string[],
+  pin: ShellIdentity | undefined,
+  check?: string,
+  bootstrap = "",
+): string[] {
+  const runtime = process.versions.bun ? "--no-install --no-env-file --config=/dev/null " : "";
+  const refuse = check
+    ? `command -p mv ${quoteCliArg(check)} ${quoteCliArg(check + ".refused")}; `
+    : "";
+  const verify = pin
+    ? `(cd / && command -p env -i BUN_BE_BUN=1 ${quoteCliArg(process.execPath)} ${runtime}-e ${quoteCliArg(
+        'const fs=require("node:fs"),[,shell,pin,check]=process.argv,s=fs.statSync(shell,{bigint:true});if([s.dev,s.ino,s.ctimeNs].join(":")!==pin)process.exit(1);if(check)fs.unlinkSync(check)',
+      )} "$1" ${pin.dev}:${pin.ino}:${pin.ctimeNs} ${quoteCliArg(check ?? "")}) 2>/dev/null || { ${refuse}printf '%s\\n' 'The Gateway shell changed or could not be verified. Check the installation and retry.' >&2; exit 1; }; `
+    : "";
+  return [
+    "/bin/sh",
+    "-c",
+    `${bootstrap}${verify}exec "$@"`,
+    bootstrap ? "openclaw-github-exec" : "openclaw-exec",
+    ...argv,
+  ];
+}
+
 export function buildGitHubExecLaunchArgv(
   argv: string[],
   profileDir: string,
@@ -87,7 +113,7 @@ export function buildGitHubExecLaunchArgv(
     externalCommandShell?: { shell: string; args: readonly string[] };
     bashEnv?: string;
     tokenFromStdin?: boolean;
-    shellIdentity?: Pick<import("node:fs").BigIntStats, "dev" | "ino" | "ctimeNs">;
+    shellIdentity?: ShellIdentity;
     shellCheck?: string;
   },
 ): string[] {
@@ -155,12 +181,6 @@ export function buildGitHubExecLaunchArgv(
   const readToken = options?.tokenFromStdin
     ? `unset GH_TOKEN; IFS= read -r GH_TOKEN && [ -n "$GH_TOKEN" ] || { printf '%s\\n' ${quoteCliArg(GITHUB_EXEC_CREDENTIAL_UNAVAILABLE)} 'GitHub Identity stage: credential-read' >&2; exit 1; }`
     : `GH_TOKEN="$(${enterResolverDir}; exec ${launcher.map(quoteCliArg).join(" ")})" || exit $?`;
-  const pin = options?.shellIdentity;
-  const verify = pin
-    ? `command -p env -i BUN_BE_BUN=1 ${quoteCliArg(process.execPath)} -e ${quoteCliArg(
-        'const fs=require("node:fs"),[,shell,pin,check]=process.argv;let ok=false;try{const s=fs.statSync(shell,{bigint:true});ok=[s.dev,s.ino,s.ctimeNs].join(":")===pin}catch{}if(check){if(ok)fs.unlinkSync(check);else fs.renameSync(check,check+".refused")}if(!ok)process.exit(1)',
-      )} "$1" ${pin.dev}:${pin.ino}:${pin.ctimeNs} ${quoteCliArg(options.shellCheck ?? "")} 2>/dev/null || { printf '%s\\n' 'The Gateway shell changed or could not be verified. Check the installation and retry.' >&2; exit 1; }; `
-    : "";
-  const bootstrap = `set +x; ${readToken}; export OPENCLAW_GITHUB_LAUNCH="$(printf %s "$GH_TOKEN" | command -p cksum):"${quoteCliArg(`${host}:${profileDir}`)}; GH_HOST=${quoteCliArg(host)}; ${publicToken ? "GH_ENTERPRISE_TOKEN=;" : "GH_ENTERPRISE_TOKEN=$GH_TOKEN; GH_TOKEN=;"} GITHUB_TOKEN=; GITHUB_ENTERPRISE_TOKEN=; export GH_HOST GH_TOKEN GH_ENTERPRISE_TOKEN GITHUB_TOKEN GITHUB_ENTERPRISE_TOKEN; ${headlessBus} ${bashEnv}${verify}exec "$@"`;
-  return ["/bin/sh", "-c", bootstrap, "openclaw-github-exec", ...argv];
+  const bootstrap = `set +x; ${readToken}; export OPENCLAW_GITHUB_LAUNCH="$(printf %s "$GH_TOKEN" | command -p cksum):"${quoteCliArg(`${host}:${profileDir}`)}; GH_HOST=${quoteCliArg(host)}; ${publicToken ? "GH_ENTERPRISE_TOKEN=;" : "GH_ENTERPRISE_TOKEN=$GH_TOKEN; GH_TOKEN=;"} GITHUB_TOKEN=; GITHUB_ENTERPRISE_TOKEN=; export GH_HOST GH_TOKEN GH_ENTERPRISE_TOKEN GITHUB_TOKEN GITHUB_ENTERPRISE_TOKEN; ${headlessBus} ${bashEnv}`;
+  return buildDeferredShellArgv(argv, options?.shellIdentity, options?.shellCheck, bootstrap);
 }

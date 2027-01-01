@@ -8,7 +8,7 @@ import { findPathKey, removePathPrepend } from "../infra/path-prepend.js";
 import { carryShellScript } from "../infra/shell-script-carrier.js";
 import type { SpawnInput } from "../process/supervisor/types.js";
 import { readGitHubExecToken } from "./github-exec-credential.js";
-import { buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
+import { buildDeferredShellArgv, buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
 import { bindGatewayShell, getShellConfig } from "./shell-utils.js";
 import { GatewayShellError } from "./workspace-write-scope.js";
@@ -76,7 +76,7 @@ export async function prepareHostExecSpawn(
     execCommand?: string;
     shellBinding?: GatewayShellBinding;
     usePty: boolean;
-    acceptsInput?: boolean;
+    durable?: boolean;
     shellCheck?: string;
   },
 ) {
@@ -106,7 +106,7 @@ export async function prepareHostExecSpawn(
     await params.shellBinding?.assertCurrent(env);
     const shellArgv = [shell, ...shellArgs, carryShellScript(shell, commandWithShellSnapshot, env)];
     const tokenProfileDir =
-      params.acceptsInput && !params.usePty && process.platform !== "win32"
+      !params.durable && !params.usePty && process.platform !== "win32"
         ? params.githubProfileDir
         : undefined;
     let expectedArgv: string[] | undefined;
@@ -122,7 +122,13 @@ export async function prepareHostExecSpawn(
               shellIdentity: params.shellBinding?.assertPinned(),
               shellCheck: params.shellCheck,
             })
-          : shellArgv;
+          : params.durable && params.shellBinding
+            ? buildDeferredShellArgv(
+                shellArgv,
+                params.shellBinding.assertPinned(),
+                params.shellCheck,
+              )
+            : shellArgv;
         return expectedArgv.slice();
       },
       assertLaunch: params.shellBinding

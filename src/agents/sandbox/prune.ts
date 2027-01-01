@@ -294,11 +294,15 @@ async function pruneSandboxBrowsers(
             [
               "exec",
               state.id,
-              "/usr/bin/awk",
-              'BEGIN { port = ENVIRON["OPENCLAW_BROWSER_NOVNC_PORT"] } ' +
-                '$4 == "01" && $2 ~ sprintf(":%04X$", port) { active = 1; exit } ' +
-                'END { print port && !active ? "idle" : "active" }',
-              "/proc/net/tcp",
+              "/bin/sh",
+              "-ec",
+              'test -n "$OPENCLAW_BROWSER_NOVNC_PORT"; ' +
+                'port=$(printf "%04X" "$OPENCLAW_BROWSER_NOVNC_PORT"); ' +
+                "for table in /proc/net/tcp /proc/net/tcp6; do " +
+                'if [ "$table" = /proc/net/tcp6 ] && [ ! -e "$table" ]; then continue; fi; ' +
+                "while read -r slot addr peer state rest; do " +
+                'if [ "$state" = 01 ] && [ "${addr##*:}" = "$port" ]; then exit 0; fi; ' +
+                'done < "$table"; done; echo idle',
             ],
             { assertCurrent: assertStopCurrent, prepareCurrent: guard?.prepareHost },
           );

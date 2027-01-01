@@ -136,25 +136,31 @@ it.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
   },
 );
 
-it.skipIf(process.platform === "win32").each([true, false])(
-  "checks the final GitHub shell after credential retrieval (input %s)",
-  async (acceptsInput) => {
-    const home = tempDirs.make("openclaw-github-shell-");
+it.skipIf(process.platform === "win32").each([
+  { durable: false, github: true },
+  { durable: true, github: true },
+  { durable: true, github: false },
+])(
+  "checks the final shell after handoff (durable $durable, GitHub $github)",
+  async ({ durable, github }) => {
+    const home = tempDirs.make("openclaw-deferred-shell-");
     const shell = path.join(home, "sh");
     const profile = path.join(home, "profile");
-    fs.mkdirSync(profile, { mode: 0o700 });
-    fs.writeFileSync(path.join(profile, "hosts.yml"), "github.com:\n  oauth_token: synthetic\n", {
-      mode: 0o600,
-    });
+    if (github) {
+      fs.mkdirSync(profile, { mode: 0o700 });
+      fs.writeFileSync(path.join(profile, "hosts.yml"), "github.com:\n  oauth_token: synthetic\n", {
+        mode: 0o600,
+      });
+    }
     fs.symlinkSync("/bin/sh", shell);
     vi.stubEnv("SHELL", shell);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, "state"));
     const params = {
-      command: 'test -n "$GH_TOKEN" && printf ok',
+      command: github ? 'test -n "$GH_TOKEN" && printf ok' : 'test -z "$GH_TOKEN" && printf ok',
       workdir: home,
       env: { HOME: home, PATH: process.env.PATH ?? "/usr/bin:/bin", OPENCLAW_SHELL: "exec" },
-      githubProfileDir: profile,
-      acceptsInput,
+      githubProfileDir: github ? profile : undefined,
+      durable,
       usePty: false,
     };
     const shellBinding = await bindHostExecShell(params);

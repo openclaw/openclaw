@@ -732,6 +732,18 @@ it.skipIf(process.platform === "win32").each([false, true])(
     const initial = await listCronStandingGrants();
     expect(initial).toMatchObject([{ useCount: 1, lastUsedAtMs: expect.any(Number) }]);
     fs.unlinkSync(effects);
+    if (!usePty) {
+      const runtime = process.execPath;
+      try {
+        process.execPath = path.join(workdir, "unavailable");
+        const unavailable = await run("retry");
+        expect(unavailable.aggregated).toContain("Gateway shell changed or could not be verified");
+      } finally {
+        process.execPath = runtime;
+      }
+      expect(fs.existsSync(effects)).toBe(false);
+      expect(await listCronStandingGrants()).toEqual(initial);
+    }
     const refused = await run("replace");
     expect(refused.exitCode).toBe(1);
     expect(refused.aggregated).toContain("Gateway shell changed or could not be verified");

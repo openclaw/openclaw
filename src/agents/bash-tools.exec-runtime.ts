@@ -86,7 +86,7 @@ import {
   resolvePendingMaxOutputChars,
 } from "./bash-tools.shared.js";
 import type { ExecApprovalTransport } from "./exec-approval-transport.js";
-import { trackGitHubShellLaunch } from "./github-exec-launch.js";
+import { trackDeferredShellLaunch } from "./github-exec-launch.js";
 import { captureAgentCleanupScope, recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import type { AgentToolResult } from "./runtime/index.js";
@@ -455,7 +455,7 @@ export async function runExecProcess({
   let terminateSandboxProcess: (() => Promise<void>) | undefined;
   let sandboxTermination: Promise<{ error: unknown } | undefined> | undefined;
   let secretEgressGrant: SecretEgressProcessGrant | undefined;
-  let shellCheck: Awaited<ReturnType<typeof trackGitHubShellLaunch>> | undefined;
+  let shellCheck: Awaited<ReturnType<typeof trackDeferredShellLaunch>> | undefined;
   let shellSettlement: Promise<void> | undefined;
   const beginSandboxTermination = () => {
     const terminate = terminateSandboxProcess;
@@ -611,14 +611,14 @@ export async function runExecProcess({
         stdinMode: backendExecSpec.stdinMode,
       };
     }
-    if (settleShell && opts.githubProfileDir && opts.shellBinding) {
-      shellCheck = await trackGitHubShellLaunch();
+    if (settleShell && (opts.githubProfileDir || durable) && opts.shellBinding) {
+      shellCheck = await trackDeferredShellLaunch();
     }
     const spec = await prepareHostExecSpawn({
       shellCheck: shellCheck?.pending,
       ...opts,
       env: shellRuntimeEnv,
-      acceptsInput: !durable,
+      durable: Boolean(durable),
     });
     assertHostLaunch = spec.assertLaunch;
     return spec;
