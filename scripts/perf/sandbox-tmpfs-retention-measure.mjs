@@ -343,7 +343,8 @@ async function main() {
     }
     const [, stop] = await measured(async () => {
       const state = JSON.parse(await inspect(container, "json .State"));
-      assert(state.Running && state.Paused === paused, "Unexpected pre-stop container state");
+      assert.equal(state.Paused, paused, "Unexpected pre-stop pause state");
+      assert.equal(state.Status, paused ? "paused" : "running", "Unexpected pre-stop status");
       if (state.Paused) {
         await engine("unpause", container);
       }
