@@ -90,7 +90,6 @@ internal fun CommandPalette(
       providerSubtitle = providerCommandSubtitle(isConnected, providers, models),
     )
   val browser = rememberSessionBrowserSearchState(viewModel, sessions, query = normalizedQuery, archived = false)
-  val archived = if (normalizedQuery.isEmpty() || !isConnected) null else rememberSessionBrowserSearchState(viewModel, sessions, query = normalizedQuery, archived = true)
   val titleMatches =
     sessions.filter { session ->
       val title = sessionPresentationTitle(session) { nativeString("Main chat") }
@@ -101,7 +100,7 @@ internal fun CommandPalette(
     if (normalizedQuery.isEmpty()) {
       titleMatches.take(5)
     } else {
-      (titleMatches + browser.entries + archived?.entries.orEmpty()).distinctBy { it.ownerAgentId to it.key }
+      (titleMatches + browser.entries).distinctBy { it.key }
     }
 
   Surface(modifier = Modifier.fillMaxSize(), color = ClawTheme.colors.canvas, contentColor = ClawTheme.colors.text) {

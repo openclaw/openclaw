@@ -452,6 +452,21 @@ internal data class ChatActiveRunPresentation(
   val thinking: Boolean = false,
 )
 
+internal data class ChatMessageHit(
+  val sessionKey: String,
+  val ownerAgentId: String,
+  val sessionId: String,
+  val messageId: String,
+  val snippet: String,
+  val session: ChatSessionEntry?,
+)
+
+internal data class ChatMessageTarget(
+  val sessionKey: String,
+  val agentId: String,
+  val messageId: String,
+)
+
 /**
  * Stable session selector row; [key] is the gateway session key used in chat requests.
  */
