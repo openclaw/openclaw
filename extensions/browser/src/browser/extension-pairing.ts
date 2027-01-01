@@ -7,6 +7,7 @@ import type { GatewayRpcOpts } from "openclaw/plugin-sdk/gateway-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
 import { z } from "zod";
 import { relayListenerAudience } from "../../chrome-extension/modules/relay-auth-v2-crypto.js";
+import { parseGatewayHint } from "../../chrome-extension/modules/relay-core.js";
 import {
   resolveBrowserConfig,
   resolveFirstExtensionProfileName,
@@ -124,7 +125,9 @@ export async function buildBrowserExtensionPairing(params: {
   if (authVersion === 2 && nativeGateway && params.profile) {
     relayUrl.searchParams.set("profile", params.profile);
   }
-  relayUrl.searchParams.set("gateway", gatewayHint);
+  if (parseGatewayHint(gatewayHint)) {
+    relayUrl.searchParams.set("gateway", gatewayHint);
+  }
   if (authVersion === 3) {
     let defaultProfile = false;
     let listener = relayListenerAudience("relay", relayPort);
