@@ -1,9 +1,13 @@
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { getSessionEntryAsync } from "../../plugin-sdk/session-store-runtime.js";
+import {
+  applySessionEntryPatch,
+  getSessionEntryAsync,
+} from "../../plugin-sdk/session-store-runtime.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import {
   loadSessionEntry,
   recordInboundSessionMeta,
@@ -107,4 +111,37 @@ it("private SDK title: rejects a legacy archive rename when the registry still r
   expect(await read({ threadOwnerId: endpoint })).toBeUndefined();
   expect(loadSessionEntry(scope)?.otherThreadTitles).toEqual(before?.otherThreadTitles);
   expect(loadSessionEntry(scope)?.delivery).toEqual(before?.delivery);
+});
+
+it("private SDK title: keeps blank edit targets closed for missing or conflicting owners", async () => {
+  const { scope, visit } = fixture();
+  await visit(bot);
+  await visit(replacement);
+  const before = loadSessionEntry(scope);
+  const other = { ...address, accountId: "unseen" };
+  for (const threadTitleFor of [
+    address,
+    { ...other, threadOwnerId: undefined },
+    { ...other, threadOwnerId: null },
+  ]) {
+    const view = await getSessionEntryAsync({
+      ...scope,
+      threadTitleFor,
+      readConsistency: "latest",
+    });
+    expect(view?.topicNameSnapshot?.requestedRoute).toBeNull();
+    expect(view).not.toHaveProperty("topicName");
+    const delivery = normalizeSessionDeliveryState({
+      context: {
+        channel: address.channel,
+        accountId: threadTitleFor.accountId,
+        to: "telegram:42001",
+        threadId: address.threadId,
+      },
+    });
+    await expect(
+      applySessionEntryPatch({ ...scope, patch: { ...view, delivery, topicName: "Forecast" } }),
+    ).rejects.toThrow("Select the requested topic");
+  }
+  expect(loadSessionEntry(scope)).toEqual(before);
 });
