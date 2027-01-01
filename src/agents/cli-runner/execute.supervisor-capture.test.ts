@@ -482,7 +482,10 @@ it.each([
         }
       | undefined;
     if (transport === "an input session") {
-      context.preparedBackend.skillEnv = { GEMINI_SANDBOX: "docker" };
+      context.preparedBackend.skillEnv = {
+        GEMINI_SANDBOX: "docker",
+        GEMINI_CLI_SYSTEM_DEFAULTS_PATH: "/nonexistent/openclaw-gemini-child-defaults.json",
+      };
       context.backendResolved.openInputSession = (input) => {
         session = input;
         return undefined;
@@ -497,6 +500,9 @@ it.each([
     if (transport === "an input session") {
       assert(session);
       expect(session.env?.GEMINI_SANDBOX).toBe("docker");
+      expect(session.env?.GEMINI_CLI_SYSTEM_DEFAULTS_PATH).toBe(
+        "/nonexistent/openclaw-gemini-child-defaults.json",
+      );
       expect(session.prompt).toContain("[Screenshot 1]");
       expect(session.prompt).toContain(`Attached screenshots in order: ${attached}.`);
       expect(session.images.map((image) => Buffer.from(image.data, "base64"))).toEqual(

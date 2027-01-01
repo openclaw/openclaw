@@ -328,18 +328,30 @@ describe("Gemini CLI image turns", () => {
     expect(result).not.toHaveProperty("stats");
   });
 
-  it("keeps the file route when system defaults from GEMINI_CLI_SYSTEM_DEFAULTS_PATH define tool hooks", async () => {
-    await withTempDir("openclaw-gemini-acp-defaults-", async (dir) => {
-      const defaults = path.join(dir, "defaults.json");
-      await fs.writeFile(defaults, JSON.stringify({ hooks: { BeforeTool: [] } }));
-      vi.stubEnv("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", defaults);
-      expect(
-        buildGoogleGeminiCliBackend().openInputSession?.({
-          prompt: "look",
-          images: [image],
-          cwd: dir,
-        }),
-      ).toBeUndefined();
-    });
-  });
+  it.each(["gateway", "child", "child-relative"])(
+    "keeps the file route when %s system defaults define tool hooks",
+    async (source) => {
+      await withTempDir("openclaw-gemini-acp-defaults-", async (dir) => {
+        const defaults = path.join(dir, "defaults.json");
+        await fs.writeFile(defaults, JSON.stringify({ hooks: { BeforeTool: [] } }));
+        if (source === "gateway") {
+          vi.stubEnv("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", defaults);
+        }
+        expect(
+          buildGoogleGeminiCliBackend().openInputSession?.({
+            prompt: "look",
+            images: [image],
+            cwd: dir,
+            env:
+              source === "gateway"
+                ? undefined
+                : {
+                    GEMINI_CLI_SYSTEM_DEFAULTS_PATH:
+                      source === "child-relative" ? path.basename(defaults) : defaults,
+                  },
+          }),
+        ).toBeUndefined();
+      });
+    },
+  );
 });

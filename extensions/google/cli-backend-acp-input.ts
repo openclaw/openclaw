@@ -34,7 +34,10 @@ function systemSettingsPath(): string {
     : "/etc/gemini-cli/settings.json";
 }
 
-function settingsFiles(cwd: string): string[] {
+function settingsFiles(
+  cwd: string,
+  defaultsPath = process.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH,
+): string[] {
   const home = process.env.GEMINI_CLI_HOME || os.homedir();
   const system = systemSettingsPath();
   const extensions = path.join(home, ".gemini", "extensions");
@@ -50,8 +53,9 @@ function settingsFiles(cwd: string): string[] {
   return [
     path.join(home, ".gemini", "settings.json"),
     system,
-    process.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH ||
-      path.join(path.dirname(system), "system-defaults.json"),
+    defaultsPath
+      ? path.resolve(cwd, defaultsPath)
+      : path.join(path.dirname(system), "system-defaults.json"),
     path.join(cwd, ".gemini", "settings.json"),
     ...extensionHooks,
   ];
@@ -59,12 +63,15 @@ function settingsFiles(cwd: string): string[] {
 
 const SANDBOX_SETTING = /"sandbox"\s*:\s*(?:true|"(?!false")[^"]+"|\{[^}]*"enabled"\s*:\s*true)/;
 
-export function canUseGeminiCliAcp(cwd: string, sandboxEnv = process.env.GEMINI_SANDBOX): boolean {
-  const sandbox = sandboxEnv?.trim().toLowerCase();
+export function canUseGeminiCliAcp(
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  const sandbox = (env.GEMINI_SANDBOX ?? process.env.GEMINI_SANDBOX)?.trim().toLowerCase();
   if (sandbox && sandbox !== "false" && sandbox !== "0") {
     return false;
   }
-  return !settingsFiles(cwd).some((file) => {
+  return !settingsFiles(cwd, env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH).some((file) => {
     try {
       const text = fs.readFileSync(file, "utf8");
       return TOOL_HOOK_EVENTS.test(text) || SANDBOX_SETTING.test(text);
