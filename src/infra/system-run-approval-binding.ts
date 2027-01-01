@@ -424,13 +424,13 @@ export async function resolveMutableFileOperandSnapshot(params: {
         ...(neighbor ?? []).filter((item) => /^__init__\./iu.test(item.name)),
       ].filter((item) => !item.isDirectory() && extension.test(item.name));
       const build = extensions.length ? await systemPythonBuild(params) : undefined;
-      const source = windows ? /^__main__\.pyw?$/iu : /^__main__\.py$/iu;
-      const entry = ["__main__.py", "__main__.pyc"].find((name) =>
-        entries.some((item) => item.name === name),
-      );
+      const names = windows
+        ? ["__main__.py", "__main__.pyw", "__main__.pyc"]
+        : ["__main__.py", "__main__.pyc"];
+      const entry = names.find((name) => entries.some((item) => item.name.toLowerCase() === name));
       if (
         !entry ||
-        (entry === "__main__.pyc" && entries.some((item) => source.test(item.name))) ||
+        !entries.some((item) => item.name === entry) ||
         !neighbor ||
         neighbor.some((item) => !item.isDirectory() && packageSource.test(item.name)) ||
         extensions.some((item) => {
@@ -722,19 +722,52 @@ async function shellExpansionSpans(source: string, shell: string) {
       "simple_expansion",
       "expansion",
       "command_substitution",
+      "process_substitution",
       "arithmetic_expansion",
       "ansi_c_string",
       "translated_string",
     ]);
     const spans = new Map<number, ShellSpan>();
+    const substitutions: string[][] = [];
     for (const part of parts) {
       const span: ShellSpan = { end: part.endIndex };
+      spans.set(part.startIndex, span);
       if (part.type === "ansi_c_string") {
         span.literal = shell === "bash" || shell === "zsh" ? ansiCLiteral(part.text) : null;
+      } else if (part.type === "command_substitution") {
+        const command = part.firstNamedChild;
+        if (
+          part.childCount !== 3 ||
+          command?.type !== "command" ||
+          (part.text.startsWith("`") && part.text.includes("\\"))
+        ) {
+          return null;
+        }
+        const name = command.firstNamedChild?.text;
+        if (
+          name === "echo" ||
+          name === "pwd" ||
+          (name === "printf" && /^["']?[%\w.]/u.test(command.namedChild(1)?.text ?? ""))
+        ) {
+          continue;
+        }
+        const words = splitShellArgs(command.text, { rejectShellSyntax: true });
+        if (
+          !words?.[0] ||
+          [".", "source", "eval"].includes(words[0]) ||
+          isEnvAssignmentToken(words[0]) ||
+          resolveExecWrapperTrustPlan(words).dispatchChain?.length !== 1 ||
+          extractShellWrapperInlineCommand(words) !== null ||
+          hasUnquotedShellExpansionSource(command.text, shell === "zsh")
+        ) {
+          return null;
+        }
+        substitutions.push(words);
+      } else if (part.type === "process_substitution" || /`|[<>]\(/u.test(part.text)) {
+        return null;
       }
-      spans.set(part.startIndex, span);
     }
-    return spans;
+    return { spans, substitutions };
   } finally {
     tree.delete();
   }
@@ -895,13 +928,15 @@ async function prepareMutableFileBindingsForArgv(params: {
         });
       const source = raw?.trim() === text ? raw : text;
       let payloadArgv = splitPayload(source);
-      if (!payloadArgv && needsExpansionSpans) {
-        const spans = await shellExpansionSpans(source, shell.executable).catch(() => null);
-        if (!spans) {
+      let substitutions: string[][] = [];
+      if (!payloadArgv && redirects && (needsExpansionSpans || /[<>]\(/u.test(source))) {
+        const parsed = await shellExpansionSpans(source, shell.executable).catch(() => null);
+        if (!parsed) {
           return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
         }
         expansions.clear();
-        payloadArgv = splitPayload(source, spans);
+        payloadArgv = splitPayload(source, parsed.spans);
+        substitutions = parsed.substitutions;
       }
       if (source !== text && !redirectedLogin) {
         expansions.clear();
@@ -943,6 +978,9 @@ async function prepareMutableFileBindingsForArgv(params: {
         payloadArgv = redirectedLogin ? command : null;
       }
       if (!payloadArgv) {
+        if (substitutions.length) {
+          return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+        }
         redirectedLogin = false;
         payloadArgv = await resolveCompoundLoginPayload(text, argv, zsh, params.cwd, params.env);
       }
@@ -982,6 +1020,38 @@ async function prepareMutableFileBindingsForArgv(params: {
         bindingArgv = env ?? plan.argv;
       }
       const offset = redirectedLogin && sourceArgv ? sourceArgv.length - bindingArgv.length : 0;
+      for (const child of substitutions) {
+        const input = { argv: child, cwd: params.cwd, env: params.env };
+        const { segments } = await analyzeArgvCommand(input);
+        if (!segments[0]?.resolution?.execution.resolvedPath) {
+          return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+        }
+        const nested = await resolveMutableFileOperandSnapshot({
+          ...input,
+          literalPath: true,
+          shellCommand: null,
+        });
+        if (!nested.ok) {
+          return nested;
+        }
+        if (nested.snapshot) {
+          operands.push({
+            kind: "mutable",
+            argv: child,
+            snapshot: nested.snapshot,
+            loginShellPayload: true,
+          });
+        }
+        const launch = await prepareSystemRunExecutableIdentityBinding({
+          ...input,
+          segments,
+          shellCommand: false,
+        });
+        if (!launch.ok) {
+          return launch;
+        }
+        operands.push(...launch.binding.operands);
+      }
       const payload = bindingArgv.length
         ? await resolveMutableFileOperandSnapshot({
             argv: bindingArgv,

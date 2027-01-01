@@ -1488,6 +1488,41 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it("rechecks both scripts when a login shell computes an argument or destination", async () => {
+    await withTempDir("exec-report-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const report = path.join(cwd, "report.sh");
+      const label = path.join(cwd, "label.sh");
+      for (const text of [
+        'sh ./report.sh "$(sh ./label.sh)" >report.log',
+        'sh >"`sh ./label.sh`" ./report.sh',
+        'sh ./report.sh >"${OUTPUT:-$(sh ./label.sh)}"',
+        'sh ./report.sh >"$(printf %s "$(sh ./label.sh)")"',
+      ]) {
+        const command = { kind: "argv" as const, argv: ["bash", "-lc", text] };
+        fs.writeFileSync(report, "echo report");
+        fs.writeFileSync(label, "echo report.log");
+        const original = await bind(command, cwd);
+        await expectRevalidation(original, cwd);
+        fs.writeFileSync(label, "echo daily.log");
+        await expectRevalidation(original, cwd, false);
+        const fresh = await bind(command, cwd);
+        await expectRevalidation(fresh, cwd);
+        fs.writeFileSync(report, "echo daily");
+        await expectRevalidation(fresh, cwd, false);
+      }
+      for (const text of [
+        'sh ./report.sh >"${OUTPUT:-`sh ./label.sh`}"',
+        'sh ./report.sh "$(true; sh ./label.sh)" >report.log',
+        'sh ./report.sh "$(sh "$LABEL")" >report.log',
+        "sh ./report.sh <(sh ./label.sh) >report.log",
+      ]) {
+        const command = { kind: "argv" as const, argv: ["bash", "-lc", text] };
+        expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok, text).toBe(false);
+      }
+    });
+  });
+
   it("rechecks the exact redirected script when a similar filename exists", async () => {
     await withTempDir("exec-script-name-", async (root) => {
       const cwd = fs.realpathSync(root);
@@ -1619,6 +1654,17 @@ describe("mutable file operand binding", () => {
       const alternate = path.join(app, windows ? "__main__.pyw" : "__MAIN__.py");
       fs.writeFileSync(alternate, "print(0)");
       await expectRevalidation(updated, cwd, false);
+      if (windows) {
+        const windowed = await bind(command, cwd);
+        expect(scriptPaths(windowed)).toEqual([alternate]);
+        await expectRevalidation(windowed, cwd);
+        fs.writeFileSync(alternate, "print(1)");
+        await expectRevalidation(windowed, cwd, false);
+        const reviewed = await bind(command, cwd);
+        fs.writeFileSync(entry, "print(2)");
+        await expectRevalidation(reviewed, cwd, false);
+        expect(scriptPaths(await bind(command, cwd))).toEqual([entry]);
+      }
       fs.unlinkSync(alternate);
       fs.writeFileSync(path.join(app, `__main__.${foreign}`), "");
       fs.writeFileSync(path.join(neighbor, `__init__.other.${foreign}`), "");
