@@ -133,17 +133,20 @@ export async function evaluateSystemRunAllowlist(params: {
         continue;
       }
       const selected = evaluation.allowlistMatches;
-      let complete = false;
+      const dispatch = analysis.segments[index]?.resolution?.dispatch;
+      const launcher = dispatch?.length === 1 ? dispatch[0] : undefined;
+      let scope: "child" | "saved-invocation" = "child";
       if (
-        evaluation.cwdBoundSegments?.has(index) &&
+        process.platform !== "win32" &&
         analysis.segments.length === 1 &&
-        analysis.segments[0]?.resolution?.dispatch?.length === 1 &&
+        launcher &&
         selected.length === 2 &&
-        selected.every((rule) => rule.source === "allow-always") &&
+        match?.source === "allow-always" &&
         hasNodeCommandAllowAlwaysMarker({
           allowlist: context.allowlist,
           commandText: formatExecCommand(params.argv),
-        })
+        }) &&
+        !(await isTrustedSystemExecutable(launcher.rawExecutable, launcher))
       ) {
         const coverage = await resolveAllowAlwaysPatternCoverage({
           segments: analysis.segments,
@@ -151,17 +154,29 @@ export async function evaluateSystemRunAllowlist(params: {
           env: params.env,
           platform: process.platform,
         });
-        complete =
+        const [wrapper, child] = coverage.patterns;
+        if (
           coverage.complete &&
-          coverage.patterns.length === selected.length &&
-          coverage.patterns.every(({ pattern, argPattern }) =>
-            selected.some((rule) => rule.pattern === pattern && rule.argPattern === argPattern),
+          coverage.patterns.length === 2 &&
+          wrapper &&
+          child &&
+          child.pattern === match.pattern &&
+          child.argPattern === match.argPattern &&
+          wrapper.pattern === launcher.resolvedRealPath
+        ) {
+          const saved = context.allowlist.find(
+            (rule) =>
+              rule.source === "allow-always" &&
+              rule.pattern === wrapper.pattern &&
+              rule.argPattern === wrapper.argPattern,
           );
+          if (saved) {
+            selected[0] = { ...saved, resolvedPath: wrapper.pattern };
+            scope = "saved-invocation";
+          }
+        }
       }
-      (evaluation.cwdBoundSegments ??= new Map()).set(
-        index,
-        complete ? "saved-invocation" : "child",
-      );
+      (evaluation.cwdBoundSegments ??= new Map()).set(index, scope);
     }
   }
   return {

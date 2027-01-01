@@ -568,7 +568,7 @@ async function resolveSegmentAllowlistMatch(params: {
   const preferUnscoped = Boolean(
     (params.context.directNode &&
       resolution?.dispatch?.length &&
-      !isShellWrapperInvocation &&
+      (!isShellWrapperInvocation || powerShellFile || isPosixScriptShell(rawExecutable)) &&
       !isWindowsPlatform(params.context.platform)) ||
     (params.context.transportArgv &&
       ((!isWindowsPlatform(params.context.platform) &&
@@ -618,7 +618,7 @@ async function resolveSegmentAllowlistMatch(params: {
     argv: string[],
     candidateTrustPath: string,
   ) => {
-    const entries = matchingAllowlistEntries(
+    const args: Parameters<typeof matchingAllowlistEntries> = [
       allowlist,
       {
         kind: "executable",
@@ -630,10 +630,12 @@ async function resolveSegmentAllowlistMatch(params: {
       argv,
       params.context.platform,
       params.context.cwd,
-    );
-    for (const entry of entries) {
+    ];
+    if (!windowsScript) {
+      return matchInvocation(preferUnscoped, ...args);
+    }
+    for (const entry of matchingAllowlistEntries(...args)) {
       if (
-        !windowsScript ||
         entry.source !== "allow-always" ||
         entry.pattern === candidateTrustPath ||
         (await sameWindowsScript(entry.pattern, candidateTrustPath))

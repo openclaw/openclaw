@@ -452,7 +452,7 @@ function unwrapXcrunInvocation(
         return "invalid";
       }
       const next = argv[index + 1];
-      if (token === "--sdk" || token === "--toolchain") {
+      if (/^--?(?:sdk|toolchain)$/u.test(token)) {
         return next && !next.startsWith("-") && index + 2 < argv.length
           ? "consume-next"
           : "invalid";

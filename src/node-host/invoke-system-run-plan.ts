@@ -75,9 +75,7 @@ import {
 import { resolveShellCommandLaunch } from "../infra/node-shell.js";
 import {
   hasPosixLoginStartupBeforeScript,
-  isPowerShellInlineFileCommandFlag,
   resolvePowerShellFileOperand,
-  resolvePowerShellInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
 import {
   resolvePreparedFileOperandSnapshot,
@@ -282,6 +280,10 @@ const LOGIN_CWD_DENIED =
   "SYSTEM_RUN_DENIED: interactive startup or login can change the approved directory. Run the script directly without startup options.";
 
 const inputFlags = {
+  install:
+    process.platform === "darwin"
+      ? /^-[bCcdpSsUv]+$/u
+      : /^-(?:[bCcDdpPsTv]+|-(?:backup(?:=.+)?|compare|directory|no-target-directory|preserve-timestamps|strip|verbose))$/u,
   cp: /^-(?:[afHilLnPpRrTuvx]+|-(?:archive|force|interactive|no-clobber|recursive|update|verbose|no-target-directory))$/u,
   mv: /^-(?:[finTuv]+|-(?:force|interactive|no-clobber|no-target-directory|update|verbose))$/u,
   mkdir: /^-(?:[pv]+|-(?:parents|verbose))$/u,
@@ -316,10 +318,19 @@ function inputOption(
     const patternFile = name === "grep" && (key === "-f" || key === "--file");
     const file =
       patternFile ||
+      (name === "install" &&
+        (process.platform === "darwin"
+          ? ["-M", "-D", "-N"].includes(key)
+          : ["-t", "--target-directory", "--strip-program"].includes(key))) ||
       (name === "grep" && key === "--exclude-from") ||
       ((name === "touch" || name === "truncate") && (key === "-r" || key === "--reference"));
     const takesValue =
       file ||
+      (name === "install" &&
+        (process.platform === "darwin"
+          ? ["-B", "-f", "-g", "-h", "-l", "-m", "-o", "-T"]
+          : ["-g", "-m", "-o", "-S", "--group", "--mode", "--owner", "--suffix"]
+        ).includes(key)) ||
       (name === "mkdir" && (key === "-m" || key === "--mode")) ||
       (name === "truncate" && (key === "-s" || key === "--size")) ||
       (name === "grep" && SAFE_BIN_PROFILES.grep?.allowedValueFlags?.has(key)) ||
@@ -442,9 +453,9 @@ function hasDirectoryIndependentInput(name: string, args: string[]) {
   return false;
 }
 
-function usesRelativeScript(argv: string[]) {
+function posixScriptPath(argv: string[]) {
   const script = resolvePosixShellScriptOperand(argv, normalizeExecutableToken(argv[0] ?? ""));
-  return Boolean(script && !path.isAbsolute(argv[script.index] ?? ""));
+  return script ? argv[script.index] : undefined;
 }
 
 function matchesLauncher(selected: ShellLauncher, execution: SystemRunReceiver["execution"]) {
@@ -783,7 +794,13 @@ async function resolvePayloadInvocation(
       (shell ? shell.startup : hasScriptStartup(plan.argv)) ||
       (exec?.argv.length === plan.argv.length && (exec.login || exec.argv0?.startsWith("-")));
     if (!shell) {
-      return { launchers, primary, startup, relativeScript: usesRelativeScript(primary.argv) };
+      const script = posixScriptPath(primary.argv);
+      return {
+        launchers,
+        primary,
+        startup,
+        relativeScript: Boolean(script && !path.isAbsolute(script)),
+      };
     }
     launchers.push(primary);
     return { launchers, inner: primary, startup, changedLookup: changedAt !== undefined };
@@ -791,13 +808,63 @@ async function resolvePayloadInvocation(
   return { launchers };
 }
 
+async function validateScriptLaunchers(
+  params: Parameters<typeof resolveSystemRunFiles>[0],
+  shell: string[],
+  selected: readonly ShellLauncher[],
+): Promise<SystemRunBindingFailure | undefined> {
+  for (const execution of selected) {
+    const { resolvedPath } = execution;
+    if (resolvedPath && !(await pathLooksMutableForShellPayload(resolvedPath))) {
+      continue;
+    }
+    if (selected.length > 1 || !resolvedPath || !params.cwd) {
+      return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+    }
+    const hash = buildCwdBoundHashedArgPattern(shell, params.cwd, process.platform);
+    if (
+      !(await isInstalledGitExecutable(execution, "shell")) &&
+      !params.preparingAllowlist?.some(
+        (entry) => entry.pattern === resolvedPath && matchesCwdBoundArgPattern(entry, hash),
+      )
+    ) {
+      return {
+        ok: false,
+        message:
+          "SYSTEM_RUN_DENIED: approval cannot verify the shell launcher. No approval request was created. Use a trusted installation of the intended shell where the node account cannot change the launcher, its directory or any symlinks. Then review the command interactively with that absolute path and the same working directory.",
+      };
+    }
+  }
+  return undefined;
+}
+
 async function resolveWindowsRunFiles(
   params: Parameters<typeof resolveSystemRunFiles>[0],
 ): ReturnType<typeof resolveSystemRunFiles> {
-  const operand = params.bindOperand
-    ? await resolvePreparedFileOperandSnapshot(params)
+  const unwrapped = params.bindOperand ? unwrapArgvForMutableOperand(params.argv) : undefined;
+  const operand = unwrapped
+    ? await resolvePreparedFileOperandSnapshot(params, unwrapped)
     : { ok: true as const, snapshot: null };
   if (!operand.ok || !params.shellCommand) {
+    if (
+      operand.ok &&
+      operand.snapshot &&
+      unwrapped &&
+      params.preparingAllowlist &&
+      params.shellCommand === null &&
+      !resolveShellWrapperTransportArgv(params.argv)
+    ) {
+      const { argv, launchers } = unwrapped;
+      const name = argv[0] ?? "";
+      if (isPosixScriptShell(name)) {
+        const selected = await Promise.all(
+          [...launchers, name].map((token) =>
+            resolveExternalLauncher([token], { cwd: params.cwd, shellCommand: false }),
+          ),
+        );
+        return (await validateScriptLaunchers(params, argv, selected)) ?? operand;
+      }
+    }
     return operand;
   }
   const literal = "literalWindowsDispatch" in operand && operand.literalWindowsDispatch;
@@ -919,7 +986,10 @@ export async function resolveSystemRunFiles(params: {
   const unwrapped = unwrapArgvForMutableOperand(params.argv);
   const { fileWrapper, dispatches } = unwrapped;
   const inspected = fileWrapper && (params.bindOperand || params.reviewed);
-  const selection = selectSystemRunShell(params.argv, inspected ? unwrapped.argv : undefined);
+  const powerShellFile = unwrapped.powerShell?.kind === "file" ? unwrapped.powerShell : undefined;
+  const selection = powerShellFile
+    ? undefined
+    : selectSystemRunShell(params.argv, inspected ? unwrapped.argv : undefined);
   const transport = selection?.shell;
   const shellCommand =
     inspected && transport && unwrapped.inspectedPayload !== null
@@ -937,33 +1007,35 @@ export async function resolveSystemRunFiles(params: {
     params.bindOperand ||
     params.reviewed ||
     Boolean(params.cwdBoundSegments?.size || params.relativeScriptSegments?.size);
-  const direct = !transport && !isPosixScriptShell(name);
+  const posixScript = !transport && isPosixScriptShell(name);
+  const direct = !transport && !posixScript;
+  const script = posixScript ? posixScriptPath(shell) : undefined;
   const fileOperand = "wrappedFile" in operand ? operand.wrappedFile : operand.snapshot;
   const inputIndex =
     direct && fileOperand && fileOperand.argvIndex > unwrapped.baseIndex
       ? fileOperand.argvIndex - unwrapped.baseIndex
-      : undefined;
+      : params.reviewed
+        ? powerShellFile?.index
+        : undefined;
   const input =
     inputIndex === undefined
       ? undefined
-      : (("programFile" in operand ? operand.programFile : undefined) ??
+      : (powerShellFile?.token ??
+        ("programFile" in operand ? operand.programFile : undefined) ??
         unwrapped.argv[inputIndex]);
   const relativeInput = Boolean(input && !path.isAbsolute(input));
-  const directScope = direct ? params.cwdBoundSegments?.get(0) : undefined;
+  const directScope = !transport ? params.cwdBoundSegments?.get(0) : undefined;
   const reviewedScript =
-    params.delegated &&
-    (!transport || unwrapped.powerShell?.kind === "file") &&
-    fileOperand &&
-    fileOperand.argvIndex > unwrapped.baseIndex
+    params.delegated && !transport && fileOperand && fileOperand.argvIndex > unwrapped.baseIndex
       ? fileOperand
       : undefined;
-  const scriptStartup = !direct && !transport && bound && hasScriptStartup(shell);
+  const scriptStartup = posixScript && bound && hasScriptStartup(shell);
   const lookup = { cwd: params.cwd, env: params.env, shellCommand: false };
-  const directScript =
-    !transport &&
-    !direct &&
+  const directScript = Boolean(
+    script &&
     (operand.snapshot || params.reviewed || params.relativeScriptSegments?.has(0)) &&
-    usesRelativeScript(shell);
+    !path.isAbsolute(script),
+  );
   const stat = params.approvedCwdSnapshot?.stat;
   const bindDirectory = (file: SystemRunApprovalFileOperand) =>
     stat
@@ -1021,17 +1093,8 @@ export async function resolveSystemRunFiles(params: {
       reviewedDirectory,
     };
   }
-  if (!direct && !transport && !operand.snapshot && !directScript && !scriptStartup) {
+  if (posixScript && !operand.snapshot && !directScript && !scriptStartup && !directScope) {
     return operand;
-  }
-  if (POWERSHELL_WRAPPERS.has(normalizeExecutableToken(name))) {
-    const { valueTokenIndex } = resolvePowerShellInlineCommandMatch(shell);
-    if (
-      valueTokenIndex !== null &&
-      isPowerShellInlineFileCommandFlag(shell[valueTokenIndex - 1] ?? "")
-    ) {
-      return { ...operand, reviewedScript };
-    }
   }
   if (unwrapped.uncertainCwd || unwrapped.unboundLauncher || (direct && unwrapped.unboundLookup)) {
     return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
@@ -1074,12 +1137,11 @@ export async function resolveSystemRunFiles(params: {
       ? program
       : await resolveExternalLauncher(params.argv.slice(argvIndex), lookup);
   if (scriptStartup) {
-    const script = resolvePosixShellScriptOperand(shell, normalizeExecutableToken(name));
     if (
       !operand.snapshot ||
       params.cwdBoundSegments?.size ||
       !script ||
-      !path.isAbsolute(shell[script.index] ?? "") ||
+      !path.isAbsolute(script) ||
       normalizeExecutableToken(name) !== "bash" ||
       hasPosixShellCodeLoadingOption(shell, "bash") ||
       !(await isTrustedSystemExecutable(name, outerLauncher, true))
@@ -1154,10 +1216,25 @@ export async function resolveSystemRunFiles(params: {
         execution: outerLauncher,
         argvIndex,
         previous: launches.at(-1),
-        relativeOperand: directScript,
+        relativeOperand: directScript || directScope === "child",
       },
       direct ? terminal?.file : undefined,
     );
+  }
+  if (
+    posixScript &&
+    operand.snapshot &&
+    params.preparingAllowlist &&
+    params.shellCommand === null
+  ) {
+    const failure = await validateScriptLaunchers(
+      params,
+      shell,
+      launches.map(({ execution }) => execution),
+    );
+    if (failure) {
+      return failure;
+    }
   }
   let lookupName: string | undefined;
   const outer: ShellScope = {
@@ -1484,7 +1561,7 @@ export async function resolveSystemRunFiles(params: {
     }
     bindProgram(argvIndex, resolvedPath, false);
   }
-  if (direct && !bindDispatch) {
+  if ((direct && !bindDispatch) || (posixScript && !params.bindOperand && !params.delegated)) {
     return operand;
   }
   if (pins.length && shellCommand) {
@@ -1559,7 +1636,7 @@ export async function resolveSystemRunFiles(params: {
     ok: true,
     receivers,
     reviewedScript,
-    reviewedDirectory: directoryInput || Boolean(directScript),
+    reviewedDirectory: directoryInput || directScript,
     reviewedExecutables: reviewedExecutables.length
       ? reviewedExecutables.toSorted((a, b) => a.argvIndex - b.argvIndex)
       : undefined,
@@ -1772,40 +1849,6 @@ export async function buildSystemRunApprovalPlan(
     : { ok: true as const, snapshot: null, boundArgv: undefined };
   if (!mutableFileOperand.ok) {
     return mutableFileOperand;
-  }
-  if (
-    mutableFileOperand.snapshot &&
-    command.shellPayload === null &&
-    !resolveShellWrapperTransportArgv(hardening.argv)
-  ) {
-    const { argv, launchers } = unwrapArgvForMutableOperand(hardening.argv);
-    if (isPosixScriptShell(argv[0] ?? "")) {
-      for (const name of [...launchers, argv[0] ?? ""]) {
-        const execution = await resolveExternalLauncher([name], {
-          cwd: hardening.cwd,
-          shellCommand: false,
-        });
-        const { resolvedPath } = execution;
-        if (!resolvedPath || (await pathLooksMutableForShellPayload(resolvedPath))) {
-          if (launchers.length || !resolvedPath || !hardening.cwd) {
-            return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
-          }
-          const hash = buildCwdBoundHashedArgPattern(argv, hardening.cwd, process.platform);
-          if (
-            !(await isInstalledGitExecutable(execution, "shell")) &&
-            !allowlist.some(
-              (entry) => entry.pattern === resolvedPath && matchesCwdBoundArgPattern(entry, hash),
-            )
-          ) {
-            return {
-              ok: false,
-              message:
-                "SYSTEM_RUN_DENIED: approval cannot verify the shell launcher. No approval request was created. Use a trusted installation of the intended shell where the node account cannot change the launcher, its directory or any symlinks. Then review the command interactively with that absolute path and the same working directory.",
-            };
-          }
-        }
-      }
-    }
   }
   return {
     ok: true,

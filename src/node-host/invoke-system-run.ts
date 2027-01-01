@@ -1055,6 +1055,11 @@ async function executeSystemRunPhase(
     ...(phase.approvalGrantSource ? { policySnapshot: phase.evaluationPolicySnapshot } : {}),
     requireAutoAllowSkills: !selectedExact && phase.segmentSatisfiedBy.includes("skills"),
     requireExactCommandApproval: Boolean(selectedExact),
+    ...(requiresLocalAllowlist &&
+    !selectedExact &&
+    phase.cwdBoundSegments?.get(0) === "saved-invocation"
+      ? { requireSavedNodeInvocation: true }
+      : {}),
     ...(requiresLocalAllowlist
       ? {
           nodeReceiverKeys: childKeys

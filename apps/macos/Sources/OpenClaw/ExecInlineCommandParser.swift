@@ -162,17 +162,18 @@ enum ExecInlineCommandParser {
                 }
                 if "command".hasPrefix(flag) || "encodedcommand".hasPrefix(flag) ||
                     ["ec", "commandwithargs", "cwa"].contains(flag) { return (nil, nil) }
-                skipValue = ["ep", "if", "of", "wd", "ea"].contains(flag) ||
+                skipValue = ["ep", "if", "of", "wd", "ea", "configurationfile"].contains(flag) ||
                     [
-                        "executionpolicy",
-                        "inputformat",
-                        "outputformat",
-                        "windowstyle",
-                        "workingdirectory",
-                        "configurationname",
-                        "custompipename",
-                        "encodedarguments",
-                    ].contains { $0.hasPrefix(flag) }
+                        ("executionpolicy", "ex"),
+                        ("inputformat", "inp"),
+                        ("outputformat", "o"),
+                        ("windowstyle", "w"),
+                        ("workingdirectory", "wo"),
+                        ("configurationname", "config"),
+                        ("custompipename", "cus"),
+                        ("encodedarguments", "encodeda"),
+                        ("settingsfile", "settings"),
+                    ].contains { name, prefix in flag.hasPrefix(prefix) && name.hasPrefix(flag) }
             }
             return (nil, nil)
         }

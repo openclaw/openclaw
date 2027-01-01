@@ -3,6 +3,7 @@ import {
   buildAllowlistEntryMatchKey,
   createExecApprovalPolicySnapshot,
   hasExactCommandDurableExecApproval,
+  hasNodeCommandAllowAlwaysMarker,
   isExecApprovalPolicySnapshotCurrent,
 } from "./exec-approvals-allow-always.js";
 import type {
@@ -24,6 +25,7 @@ function isActiveMatch(
 ): boolean {
   return (
     !requiresExecApprovalRenewal(entry) &&
+    (!authorization.requireSavedNodeInvocation || entry.source === "allow-always") &&
     (authorization.nodeReceiverKeys === undefined ||
       classifyExecAllowlistScope(entry) !== "inactive")
   );
@@ -116,6 +118,11 @@ export function assertCurrentUsageAuthorization(params: {
   const receivers = params.authorization.nodeReceiverKeys;
   if (
     !params.authorization.allowlistSatisfied ||
+    (params.authorization.requireSavedNodeInvocation &&
+      !hasNodeCommandAllowAlwaysMarker({
+        allowlist: current.allowlist,
+        commandText: params.command,
+      })) ||
     (durable && ![...params.matchKeys].some((key) => !receivers?.includes(key)))
   ) {
     throw new Error("Exec approval changed before execution");

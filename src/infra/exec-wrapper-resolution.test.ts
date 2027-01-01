@@ -192,6 +192,7 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
       for (const selection of [
         [],
         ["--sdk", "macosx"],
+        ["-sdk", "macosx", "-toolchain", "default"],
         ["--sdk", "macosx", "--toolchain", "default"],
       ]) {
         const argv = ["xcrun", ...selection, ...query];
@@ -300,7 +301,16 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
         incomplete: false,
       });
       expect(resolveDispatchWrapperTrustPlan(argv)).toMatchObject({ argv, policyBlocked: true });
-      expect(inspectDispatchEnvironment(["xcrun", "--sdk"]).incomplete).toBe(true);
+      for (const selector of ["-sdk", "--sdk", "-toolchain", "--toolchain"]) {
+        expect(inspectDispatchEnvironment(["xcrun", selector]).incomplete).toBe(true);
+        expect(inspectDispatchEnvironment(["xcrun", selector, "--find", "clang"]).incomplete).toBe(
+          true,
+        );
+        expect(
+          inspectDispatchEnvironment(["xcrun", selector, "name", "--find", "clang", "extra"])
+            .incomplete,
+        ).toBe(true);
+      }
     },
   );
 

@@ -11,10 +11,12 @@ import {
 } from "../infra/system-run-approval-binding.js";
 import { normalizeSystemRunApprovalPlan } from "../infra/system-run-approval-plan.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
+import { captureApprovedCwdSnapshot } from "../infra/system-run-cwd-binding.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   buildSystemRunApprovalPlan,
   hardenApprovedExecutionPaths,
+  resolveSystemRunFiles,
 } from "./invoke-system-run-plan.js";
 import {
   canMutateNativeBinaryFixturePath,
@@ -358,14 +360,27 @@ it("checks the PowerShell receiver and selected file across a prepared approval"
     throw new Error("missing PowerShell file binding");
   }
   expect(snapshot.path).toBe(fs.realpathSync(path.join(cwd, script)));
-  const current = () =>
-    revalidateApprovedMutableFileOperand({ snapshot, argv: prepared.plan.argv, cwd });
-  expect(await current()).toBe(true);
+  const current = async () => {
+    const directory = await captureApprovedCwdSnapshot(cwd);
+    if (!directory.ok) {
+      throw new Error(directory.message);
+    }
+    const files = await resolveSystemRunFiles({
+      argv: prepared.plan.argv,
+      cwd,
+      shellCommand: null,
+      approvedCwdSnapshot: directory.snapshot,
+      bindOperand: true,
+    });
+    return files.ok ? files.snapshot : null;
+  };
+  expect(await current()).toEqual(snapshot);
   fs.writeFileSync(receiver, "updated receiver");
-  expect(await current()).toBe(false);
+  expect(await current()).not.toEqual(snapshot);
   fs.writeFileSync(receiver, "receiver");
+  expect(await current()).toEqual(snapshot);
   fs.writeFileSync(path.join(cwd, script), "updated report");
-  expect(await current()).toBe(false);
+  expect(await current()).not.toEqual(snapshot);
 });
 
 it.skipIf(process.platform === "win32")(

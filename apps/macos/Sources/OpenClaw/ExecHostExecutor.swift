@@ -277,6 +277,8 @@ enum ExecHostExecutor {
         let token = arguments[index]
         let option: String
         switch name {
+        case "pwsh", "pwsh.exe", "powershell", "powershell.exe":
+            return token.replacingOccurrences(of: "\\", with: "/")
         case "sed", "gsed": option = #"(?:-[EHabnrsuz]*f|--file)"#
         case "awk", "gawk", "mawk", "nawk": option = #"(?:-[fEi]|--(?:file|exec|include))"#
         case _ where name.wholeMatch(of: #/php(?:[0-9]+(?:\.[0-9]+)?)?/#) != nil:

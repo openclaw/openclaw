@@ -305,6 +305,9 @@ struct ExecAllowlistTests {
             (3, ["/usr/bin/env", "/bin/sh", "-e", "job.sh"]),
             (1, ["pwsh", "job.sh", "-File", "data"]),
             (3, ["pwsh", "-NoProfile", "-File", "job.sh", "data"]),
+            (3, ["pwsh", "-i", "-File", "job.sh"]),
+            (2, ["pwsh", "-in", "job.sh", "data"]),
+            (4, ["pwsh", "-inp", "Text", "-f", "job.sh"]),
             (4, ["pwsh", "-OutputFormat", "Text", "-f", "job.sh"]),
         ] {
             let script = ExecReviewedExecutable(argvIndex: index, path: cwd.path + "/" + command[index], sha256: digest)
@@ -313,6 +316,12 @@ struct ExecAllowlistTests {
             #expect(await ExecHostExecutor.wrappedExecutables(
                 command, cwd: cwd.path, env: [:], reviewed: files([], script: script), requireReview: true) != nil)
         }
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            ["pwsh", "-NoProfile", "-File", ".\\job.sh"],
+            cwd: cwd.path,
+            env: [:],
+            reviewed: files([], script: binding),
+            requireReview: true) != nil)
         for command in [
             ["/bin/sh", "-c", "echo OK"], ["/bin/sh", "-s", "job.sh"],
             ["pwsh", "-NoProfile", "-Command", "Write-Output OK"],
