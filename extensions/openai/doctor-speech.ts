@@ -48,12 +48,15 @@ function migrateVoices(settings: Settings, path: string, changes: string[]) {
   return undefined;
 }
 
+function openAISettings(tts: Settings | undefined) {
+  return asOptionalRecord(asOptionalRecord(tts?.providers)?.openai) ?? asOptionalRecord(tts?.openai);
+}
+
 function scopedSettings(cfg: OpenClawConfig) {
   const scopes: { settings: Settings; path: string }[] = [];
   function add(value: unknown, path: string) {
     const tts = asOptionalRecord(value);
-    const settings =
-      asOptionalRecord(asOptionalRecord(tts?.providers)?.openai) ?? asOptionalRecord(tts?.openai);
+    const settings = openAISettings(tts);
     if (settings) {
       scopes.push({ settings, path: path + ".providers.openai" });
     }
@@ -76,6 +79,12 @@ function scopedSettings(cfg: OpenClawConfig) {
       add(entry?.tts, "channels.*.accounts.*.tts");
       add(asOptionalRecord(entry?.voice)?.tts, "channels.*.accounts.*.voice.tts");
     }
+  }
+  const calls = asOptionalRecord(cfg.plugins?.entries?.["voice-call"]?.config);
+  const callPath = "plugins.entries.voice-call.config";
+  add(calls?.tts, callPath + ".tts");
+  for (const route of Object.values(asOptionalRecord(calls?.numbers) ?? {})) {
+    add(asOptionalRecord(route)?.tts, callPath + ".numbers.*.tts");
   }
   return scopes;
 }
@@ -137,7 +146,14 @@ export function requiredSpeechEncoders(cfg: OpenClawConfig, env = process.env) {
     }
   }
   if (hostedTalk && talk && effectiveTalkModel(cfg) === REALTIME_SPEECH_MODEL) {
-    add({ ...base, ...talk });
+    const talkSettings = { ...base, ...talk };
+    add(talkSettings);
+    for (const persona of Object.values(cfg.tts?.personas ?? {})) {
+      const settings = openAISettings(asOptionalRecord(persona));
+      if (settings) {
+        add({ ...talkSettings, ...settings });
+      }
+    }
   }
   return [...required];
 }
@@ -170,22 +186,18 @@ export function migrateOpenAISpeech(
   const inheritsMigration =
     !normalizeOptionalString(talk?.modelId) &&
     (replaceBase || (replaceRefs && retiring(talkModel)));
+  const talkProvider =
+    normalizeOptionalString(cfg.talk?.provider) ??
+    (talk && Object.keys(cfg.talk?.providers ?? {}).length === 1 ? "openai" : undefined);
   const replaceTalk =
     hostedTalk &&
     (retiring(talk?.modelId) ||
       (!inheritsMigration &&
-        cfg.talk?.provider === "openai" &&
+        talkProvider === "openai" &&
         retiring(talkModel ?? "gpt-4o-mini-tts")));
   const unchanged = { config: cfg, changes: [] as string[] };
   if (!shared && !replaceTalk) {
-    if (
-      hosted &&
-      !base?.model &&
-      !base?.modelId &&
-      !refs &&
-      !cfg.tts?.provider &&
-      (credentials || base)
-    ) {
+    if (hosted && !base?.model && !base?.modelId && !refs && (credentials || base)) {
       return {
         ...unchanged,
         warnings: [
@@ -226,10 +238,22 @@ export function migrateOpenAISpeech(
       );
     }
     for (const { settings, path } of scopedSettings(config)) {
-      if (settings.baseUrl || settings.model || settings.modelId || hasExtraBody(settings)) {
+      const url = normalizeOptionalString(settings.baseUrl);
+      if (
+        (url && isCustomOpenAITtsBaseUrl(url)) ||
+        (settings.model && !retiring(settings.model)) ||
+        (settings.modelId && !retiring(settings.modelId)) ||
+        hasExtraBody(settings)
+      ) {
         return review(
           `Review the model, endpoint or extraBody override in ${path} before changing inherited speech settings.`,
         );
+      }
+      for (const key of ["model", "modelId"]) {
+        if (retiring(settings[key])) {
+          settings[key] = REALTIME_SPEECH_MODEL;
+          paths.push(path + "." + key);
+        }
       }
       const problem = migrateVoices(settings, path, notices);
       if (problem) {

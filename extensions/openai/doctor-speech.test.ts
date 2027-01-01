@@ -345,3 +345,80 @@ it("warns about saved /tts selection without enabling replies or pinning a provi
   expect(ctx.cfg).toEqual({});
   expect(runCommandBuffered).not.toHaveBeenCalled();
 });
+
+it.each(["plugin", "number"])("protects inherited Voice Call models at %s scope", (scope) => {
+  const tts = { providers: { openai: { baseUrl: custom } } };
+  const config = scope === "plugin" ? { tts } : { numbers: { "+12025550123": { tts } } };
+  const cfg = {
+    tts: { providers: { openai: { model: "tts-1", voice: "nova" } } },
+    plugins: { entries: { "voice-call": { config } } },
+  };
+  const original = structuredClone(cfg);
+  const result = migrateOpenAISpeech(cfg);
+  expect(result).toMatchObject({
+    config: original,
+    changes: [],
+    warnings: [expect.stringContaining("voice-call")],
+  });
+  expect(JSON.stringify(result.warnings)).not.toContain("+12025550123");
+});
+
+it("migrates a sole hosted Talk provider without creating ordinary TTS settings", () => {
+  const providers = { openai: { apiKey, voiceId: "nova" } };
+  const result = migrateOpenAISpeech({ talk: { providers } }, {});
+  expect(result.config).toEqual({
+    talk: { providers: { openai: { apiKey, voiceId: "coral", modelId: model } } },
+  });
+  expect(result.changes.join(" ")).toContain("nova → coral");
+  expect(migrateOpenAISpeech(result.config, {}).changes).toEqual([]);
+  const multiple = { ...providers, other: {} };
+  expect(migrateOpenAISpeech({ talk: { providers: multiple } }, {}).changes).toEqual([]);
+  expect(migrateOpenAISpeech({ talk: { provider: "other", providers } }, {}).changes).toEqual([]);
+});
+
+it("checks Talk WAV at persona speed before writing an MP3 migration", async () => {
+  const ctx = update({
+    tts: {
+      providers: { openai: { model: "tts-1", responseFormat: "mp3" } },
+      personas: { narrator: { providers: { openai: { speed: 1.2 } } } },
+    },
+    talk: { providers: { openai: { responseFormat: "wav" } } },
+  });
+  const findings = await speechMigrationCheck.detect(ctx);
+  encoders("libmp3lame");
+  const blocked = await speechMigrationCheck.repair!(ctx, findings);
+  expect(blocked.reason).toContain("pcm_s16le");
+  expect(blocked).not.toHaveProperty("config");
+  encoders("libmp3lame pcm_s16le");
+  const fixed = await speechMigrationCheck.repair!(ctx, findings);
+  expect(fixed.config?.tts?.providers?.openai?.model).toBe(model);
+  expect(fixed.config?.tts?.personas).toEqual(ctx.cfg.tts?.personas);
+});
+
+it("keeps explicit hosted agent and channel models explicit during migration", () => {
+  const scope = (value: string) => ({ providers: { openai: { model: value, voice: "ash" } } });
+  const cfg = {
+    tts: scope("tts-1"),
+    agents: { entries: { reader: { tts: scope("tts-1") } } },
+    channels: { fixture: { tts: scope("tts-1-hd") } },
+  };
+  const result = migrateOpenAISpeech(cfg);
+  expect(result.config).toEqual({
+    tts: scope(model),
+    agents: { entries: { reader: { tts: scope(model) } } },
+    channels: { fixture: { tts: scope(model) } },
+  });
+  expect(migrateOpenAISpeech(result.config).changes).toEqual([]);
+  const channels = { fixture: { tts: scope("private-model") } };
+  expect(migrateOpenAISpeech({ ...cfg, channels }).changes).toEqual([]);
+});
+
+it("warns when saved OpenAI preferences could override another provider", () => {
+  const cfg = { tts: { provider: "other", auto: "always" as const } };
+  expect(migrateOpenAISpeech(cfg, { OPENAI_API_KEY: "test-key" })).toMatchObject({
+    config: cfg,
+    changes: [],
+    warnings: [expect.stringContaining("/tts")],
+  });
+  expect(migrateOpenAISpeech(cfg, {}).warnings).toBeUndefined();
+});
