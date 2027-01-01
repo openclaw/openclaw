@@ -396,7 +396,8 @@ function constructFields(doc, source) {
   const anchors = new Map();
   const targets = new Map();
   const projected = new Set();
-  const nodes = [];
+  const problems = [...doc.errors, ...doc.warnings];
+  const tagOwners = new Map();
   visit(doc, {
     Pair(_position, pair, parents) {
       const parent = parents.at(-1);
@@ -413,10 +414,19 @@ function constructFields(doc, source) {
       if (span.length > 2048 || (span.length > 1024 && [...span].length > 1024))
         throw new Error("Implicit mapping key is too long");
     },
-    Node(_position, node) {
-      // A flow sequence can wrap a pair in a synthetic map beginning at its
-      // key. Only the real source node owns diagnostics at that position.
-      if (node.srcToken || !isMap(node)) nodes.push(node);
+    Node(position, node, parents) {
+      // The composer reports explicit tags on their property token and implicit
+      // tags on the scalar. A block map can start at exactly its first key.
+      if (problems.length) {
+        if (node.tag) {
+          const parent = parents.at(-1);
+          const props = isSeq(parent)
+            ? parent.srcToken.items[position].start
+            : parent.srcToken?.[position === "key" ? "start" : "sep"];
+          const tag = props?.find((token) => token.type === "tag");
+          if (tag) tagOwners.set(tag.offset, node);
+        } else if (isScalar(node)) tagOwners.set(node.range[0], node);
+      }
       if (node.anchor) {
         if (anchors.has(node.anchor)) throw new Error("Duplicate anchor: " + node.anchor);
         anchors.set(node.anchor, node);
@@ -429,26 +439,15 @@ function constructFields(doc, source) {
       }
     },
   });
-  const problems = [...doc.errors, ...doc.warnings];
-  const isTagProblem = ({ code }) =>
-    code === "TAG_RESOLVE_FAILED" || code === "BAD_COLLECTION_TYPE";
   const live = constructedNodes(doc, targets, projected);
   // Composition validates syntax throughout the document. Merges read mapping
   // entries directly, and scalar-tagged maps construct only their selected value.
   for (const problem of problems) {
-    const tagProblem = isTagProblem(problem);
+    const tagProblem =
+      problem.code === "TAG_RESOLVE_FAILED" || problem.code === "BAD_COLLECTION_TYPE";
     if (tagProblem) {
-      const offset = problem.pos[0];
-      let low = 0;
-      let high = nodes.length;
-      while (low < high) {
-        const mid = low + Math.floor((high - low) / 2);
-        if (nodes[mid].range[0] < offset) low = mid + 1;
-        else high = mid;
-      }
-      const owner = nodes[low];
-      const ownTag = owner?.tag || owner?.range[0] === offset;
-      if (ownTag && (!live.has(owner) || projected.has(owner))) continue;
+      const owner = tagOwners.get(problem.pos[0]);
+      if (owner && (!live.has(owner) || projected.has(owner))) continue;
     }
     if (tagProblem || doc.errors.includes(problem)) {
       const before = source.slice(0, problem.pos[0]);
