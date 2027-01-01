@@ -21,6 +21,13 @@ import type { StreamFn } from "./runtime/index.js";
 import { completionContext } from "./simple-completion.test-support.js";
 import "./ai-transport-runtime-host.js";
 
+const [_chatProvider, _chatModel, ...chatRoute] = routes[1];
+const [_messagesProvider, _messagesModel, ...messagesRoute] = routes[5];
+const hooks = [
+  ["wrapStreamFn", rawStream],
+  ["wrapSimpleCompletionStreamFn", streamSimple],
+] as const;
+
 afterEach(() => {
   clearLiveCatalogCacheForTests();
   vi.restoreAllMocks();
@@ -70,25 +77,28 @@ describe("qualified OpenCode replay and native thinking", () => {
   it.each(
     ["kimi-k2.5", "kimi-k2.6", "kimi-k2.7-code", "kimi-k3"].flatMap((upstream) =>
       [true, false].flatMap((native) =>
-        (["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const).map((hook) => ({
-          upstream,
-          native,
-          hook,
-        })),
+        hooks.map(([hook, streamFn]) => ({ upstream, native, hook, streamFn })),
       ),
     ),
   )(
     "matches native Kimi replay policy: $upstream $native $hook",
-    async ({ upstream, native, hook }) => {
-      const route: Route = [
-        "opencode-go",
-        upstream,
-        "openai-completions",
-        "llm.chat",
-        "chat_completions",
-        "/chat/completions",
-        "openai.chat_completions",
-      ];
+    async ({ upstream, native, hook, streamFn }) => {
+      const route: Route = ["opencode-go", upstream, ...chatRoute];
+      const chunk = `data: ${JSON.stringify({
+        id: "k2-replay",
+        object: "chat.completion.chunk",
+        model: upstream,
+        choices: [
+          {
+            index: 0,
+            delta: {
+              reasoning_content: "Synthetic replay reasoning",
+              content: "Prior answer",
+            },
+            finish_reason: "stop",
+          },
+        ],
+      })}\n\ndata: [DONE]\n\n`;
       const entry = await loadBundledPluginFacade<{
         default: Parameters<typeof registerSingleProviderPlugin>[0];
       }>({ pluginId: "opencode-go", artifactBasename: "index.js" });
@@ -122,7 +132,7 @@ describe("qualified OpenCode replay and native thinking", () => {
               provider: selected.model.provider,
               modelId: selected.model.id,
               model: selected.model,
-              streamFn: hook === "wrapStreamFn" ? rawStream : streamSimple,
+              streamFn,
             })!;
             const options = { apiKey: "synthetic-router-key", cacheRetention: "none" as const };
             const first = await (
@@ -166,25 +176,7 @@ describe("qualified OpenCode replay and native thinking", () => {
         {
           native,
           catalogId: native ? "opencode-go/opaque-kimi-id" : undefined,
-          respond: () =>
-            new Response(
-              `data: ${JSON.stringify({
-                id: "k2-replay",
-                object: "chat.completion.chunk",
-                model: upstream,
-                choices: [
-                  {
-                    index: 0,
-                    delta: {
-                      reasoning_content: "Synthetic replay reasoning",
-                      content: "Prior answer",
-                    },
-                    finish_reason: "stop",
-                  },
-                ],
-              })}\n\ndata: [DONE]\n\n`,
-              { headers: { "content-type": "text/event-stream" } },
-            ),
+          respond: () => new Response(chunk, { headers: { "content-type": "text/event-stream" } }),
         },
       );
     },
@@ -201,26 +193,28 @@ describe("qualified OpenCode replay and native thinking", () => {
   ] as const)(
     "bounds replay sanitation to $provider $upstream $api",
     async ({ provider, upstream, api, strip }) => {
-      const chat = api === "openai-completions";
-      const route: Route = [
-        provider,
-        upstream,
-        api,
-        chat ? "llm.chat" : "llm.responses",
-        chat ? "chat_completions" : "responses",
-        chat ? "/chat/completions" : "/responses",
-        chat ? "openai.chat_completions" : "openai.responses",
-      ];
+      const route: Route =
+        api === "openai-completions"
+          ? [provider, upstream, ...chatRoute]
+          : [
+              provider,
+              upstream,
+              api,
+              "llm.responses",
+              "responses",
+              "/responses",
+              "openai.responses",
+            ];
       for (const native of [true, false]) {
         await fixture(
           route,
           async ({ model, plugin, requests }) => {
-            for (const hook of ["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const) {
+            for (const [hook, streamFn] of hooks) {
               const stream = plugin[hook]!({
                 provider: "clawrouter",
                 modelId: model.id,
                 model,
-                streamFn: hook === "wrapStreamFn" ? rawStream : streamSimple,
+                streamFn,
               })!;
               const controls = {
                 reasoning_content: "synthetic",
@@ -300,9 +294,8 @@ describe("qualified OpenCode replay and native thinking", () => {
       await fixture(
         route,
         async ({ model, plugin, requests, expectedUrl }) => {
-          for (const hook of ["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const) {
+          for (const [hook, underlying] of hooks) {
             let observed: Parameters<StreamFn>[1] | undefined;
-            const underlying = hook === "wrapStreamFn" ? rawStream : streamSimple;
             const delegate: StreamFn = (selected, context, options) => {
               observed = context;
               return underlying(selected, context, options);
@@ -371,20 +364,12 @@ describe("qualified OpenCode replay and native thinking", () => {
   it.each(["deepseek-v4-flash", "deepseek-v4.1-flash"])(
     "uses native Flash thinking and replay for %s",
     async (upstream) => {
-      const route: Route = [
-        "opencode-go",
-        upstream,
-        "openai-completions",
-        "llm.chat",
-        "chat_completions",
-        "/chat/completions",
-        "openai.chat_completions",
-      ];
+      const route: Route = ["opencode-go", upstream, ...chatRoute];
       for (const native of [true, false]) {
         await fixture(
           route,
           async ({ model, plugin, requests }) => {
-            for (const hook of ["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const) {
+            for (const [hook, streamFn] of hooks) {
               for (const [configured, requested, effort] of [
                 ["high", "low", "low"],
                 ["off", "max", "max"],
@@ -398,7 +383,7 @@ describe("qualified OpenCode replay and native thinking", () => {
                   provider: "clawrouter",
                   modelId: model.id,
                   model,
-                  streamFn: hook === "wrapStreamFn" ? rawStream : streamSimple,
+                  streamFn,
                   thinkingLevel: configured,
                 })!;
                 const options = {
@@ -470,51 +455,11 @@ describe("qualified OpenCode replay and native thinking", () => {
   });
 
   it.each([
-    [
-      "opencode",
-      "qwen3.8-max",
-      "anthropic-messages",
-      "llm.messages",
-      "messages",
-      "/v1/messages",
-      "anthropic.messages",
-    ],
-    [
-      "opencode-go",
-      "qwen3.8-max",
-      "openai-completions",
-      "llm.chat",
-      "chat_completions",
-      "/chat/completions",
-      "openai.chat_completions",
-    ],
-    [
-      "opencode-go",
-      "Qwen3.8-Max",
-      "anthropic-messages",
-      "llm.messages",
-      "messages",
-      "/v1/messages",
-      "anthropic.messages",
-    ],
-    [
-      "opencode-go",
-      "qwen3.8-max-latest",
-      "anthropic-messages",
-      "llm.messages",
-      "messages",
-      "/v1/messages",
-      "anthropic.messages",
-    ],
-    [
-      "opencode-go",
-      "qwen-future",
-      "anthropic-messages",
-      "llm.messages",
-      "messages",
-      "/v1/messages",
-      "anthropic.messages",
-    ],
+    ["opencode", "qwen3.8-max", ...messagesRoute],
+    ["opencode-go", "qwen3.8-max", ...chatRoute],
+    ["opencode-go", "Qwen3.8-Max", ...messagesRoute],
+    ["opencode-go", "qwen3.8-max-latest", ...messagesRoute],
+    ["opencode-go", "qwen-future", ...messagesRoute],
   ] satisfies Route[])(
     "does not infer a native reasoning fact across %s %s %s",
     async (...route) => {

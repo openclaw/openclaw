@@ -1655,11 +1655,13 @@ describe("ci workflow guards", () => {
 
   it.each([
     ["node", ["src/process/terminal-pty-node.test.ts"], true],
+    ["node", ["test/scripts/sandbox-container-burst-measure.test.ts"], true],
+    ["node", ["test/scripts/sandbox-tmpfs-retention-measure.test.ts"], true],
     ["node", ["src/process/terminal-pty-node.failure.test.ts"], false],
     ["node", undefined, true],
     ["dual-all", ["src/process/terminal-pty-node.test.ts"], true],
   ] as const)(
-    "provisions Bun with %s for the Node PTY shard selecting %j: %s",
+    "provisions Bun with %s for the Node shard selecting %j: %s",
     (policy, files, requiresBun) => {
       const manifest = runBundledManifest({
         bunTestRuntime: true,
