@@ -1077,7 +1077,8 @@ it.each<[string, string[], boolean]>([
 ])("reads all steps and listens again after %s", async (progress, opening, keepProgress) => {
   const h = harness("openai");
   h.intercept("talk.speak", async (next, params) => {
-    if (!normalizeSpeechText(String(asOptionalRecord(params)?.text ?? ""))) {
+    const text = asOptionalRecord(params)?.text;
+    if (typeof text !== "string" || !normalizeSpeechText(text)) {
       throw new Error("Empty speech input");
     }
     return next();
