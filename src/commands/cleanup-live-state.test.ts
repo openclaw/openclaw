@@ -632,6 +632,62 @@ it.each(["inactive", "running"])(
   },
 );
 
+it.skipIf(process.platform === "win32").each(["terminal", "intermediate"])(
+  "preserves the external target of the %s workspace link in the running update installation",
+  async (kind) => {
+    const { state, workspace: external } = await makeSelectedWorkspace();
+    const release = state.statePath("git-install");
+    const link = path.join(release, "link");
+    const workspace = kind === "terminal" ? link : path.join(link, "project");
+    const target = kind === "terminal" ? external : path.join(external, "project");
+    const marker = `${LEGACY_WORKSPACE_ATTESTATION_HEADER}\n2026-07-15T11:00:00.000Z\n`;
+    await fs.mkdir(target, { recursive: true });
+    await fs.writeFile(path.join(target, "notes.txt"), "retained");
+    await fs.writeFile(`${target}.attested`, marker);
+    await fs.mkdir(release, { recursive: true });
+    await fs.symlink(external, link);
+    await fs.writeFile(`${link}.attested`, marker);
+    await state.writeConfig({ agents: { defaults: { workspace } } });
+    runFromRelease(release);
+    const runtime = quietRuntime();
+    await uninstallCommand(runtime, {
+      state: true,
+      workspace: true,
+      yes: true,
+      nonInteractive: true,
+    });
+    expect(runtime.error).not.toHaveBeenCalled();
+    expect(await fs.readFile(path.join(target, "notes.txt"), "utf8")).toBe("retained");
+    expect(await fs.readFile(`${target}.attested`, "utf8")).toBe(marker);
+    await expect(fs.lstat(release)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "settles a workspace inspection error when the state sweep removes a loop",
+  async () => {
+    const state = await makeState();
+    await state.writeText("git-install/installed", "release");
+    await fs.symlink("loop", state.statePath("loop"));
+    await state.writeConfig({
+      agents: { defaults: { workspace: state.statePath("loop", "project") } },
+    });
+    runFromRelease(state.statePath("git-install"));
+    const runtime = quietRuntime();
+    await uninstallCommand(runtime, {
+      state: true,
+      workspace: true,
+      yes: true,
+      nonInteractive: true,
+    });
+    expect(runtime.error).not.toHaveBeenCalled();
+    await expect(fs.lstat(state.statePath("loop"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.lstat(state.statePath("git-install"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "finishes an enclosing workspace after removing the update installation",
   async () => {

@@ -1309,8 +1309,17 @@ async function planReleaseWorkspaces(
   const deferredEntries: string[] = [];
   let ancestors: CleanupDirectoryIdentity[] = [];
   async function checkWorkspace(index: number) {
+    const workspace = dirs[index]!;
+    const parents = await collectCleanupPathDependencies([path.dirname(workspace)]);
+    if (parents.entries.some(({ entry }) => isCleanupEntryInside(releaseDir, entry))) {
+      deferredEntries.push(workspace);
+      return undefined;
+    }
     const planned = targets[index]!;
     if (planned.status === "rejected") {
+      if (!(await lstatIfExists(workspace, "ENOENT"))) {
+        return undefined;
+      }
       throw planned.reason;
     }
     const { target, ancestors: chain, preserve } = planned.value;
@@ -1319,7 +1328,7 @@ async function planReleaseWorkspaces(
       assertSameCleanupEntry(target, current);
       if (isCleanupEntryInside(releaseDir, target.entry)) {
         deferredEntries.push(target.entry);
-        return { entry: target.entry, preserve: [releaseDir], missing: false };
+        return undefined;
       }
       if (chain.length > ancestors.length) {
         ancestors = chain;
