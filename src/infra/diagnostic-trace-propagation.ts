@@ -44,6 +44,7 @@ export function isBackgroundCompletionPurpose(
 }
 
 export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
+  traceDestinationKey?: string;
   startMcpRequest?: (
     trace: DiagnosticTraceContext,
     request: McpRequest,
@@ -256,6 +257,10 @@ export function runWithBackgroundCompletionTrace<T>(
 
 export function hasDiagnosticTracePropagationConsumer(): boolean {
   return tracePropagationState.activeBridge?.prepareEvent !== undefined;
+}
+
+export function getDiagnosticTraceDestinationKey(): string | undefined {
+  return tracePropagationState.activeBridge?.traceDestinationKey;
 }
 
 export function startDiagnosticGatewayHttpSpan(

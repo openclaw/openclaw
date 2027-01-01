@@ -7,10 +7,16 @@ import {
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
 } from "../infra/diagnostic-events.js";
+import { markTrustedOtelDiagnosticListener } from "../infra/diagnostic-otel-listener-provenance.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { recordGatewayBootRestart } from "../infra/gateway-boot-restart.js";
 import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { captureWorkerStartObserver } from "../infra/worker-request-diagnostics.js";
+import {
+  getDiagnosticStabilitySnapshot,
+  startDiagnosticStabilityRecorder,
+  stopDiagnosticStabilityRecorder,
+} from "../logging/diagnostic-stability.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createDeferredCore } from "../shared/deferred.js";
 
@@ -43,6 +49,12 @@ vi.mock("node:perf_hooks", async (importOriginal) => {
 import { logGatewaySidecarsReady } from "./server-startup-readiness.js";
 import { createGatewayStartupTrace } from "./server-startup-trace.js";
 
+function onOtelPhase(listener: Parameters<typeof onTrustedInternalDiagnosticEvent>[0]) {
+  return onTrustedInternalDiagnosticEvent(markTrustedOtelDiagnosticListener(listener), {
+    include: ["diagnostic.phase.completed"],
+  });
+}
+
 describe("gateway startup trace", () => {
   const originalArgv = process.argv;
   beforeEach(() => {
@@ -69,7 +81,7 @@ describe("gateway startup trace", () => {
         : undefined;
       const roots = new Map<string, { spanId: string; kind: string }>();
       const children: { name: string; trusted: boolean; parent?: string }[] = [];
-      const unsubscribe = onTrustedInternalDiagnosticEvent((event, metadata) => {
+      const unsubscribe = onOtelPhase((event, metadata) => {
         if (event.type !== "diagnostic.phase.completed") {
           return;
         }
@@ -153,16 +165,18 @@ describe("gateway startup trace", () => {
     },
   );
 
-  it.each([true, false])(
-    "only reuses a startup parent exported before reload (exported=%s)",
-    async (active) => {
+  it.each(["same", "changed", "initially off"])(
+    "only reuses a startup parent from the same collector (%s)",
+    async (destination) => {
       const exported = { traceId: "1234567890abcdef1234567890abcdef", spanId: "fedcba0987654321" };
-      const first = active
-        ? registerDiagnosticTracePropagationBridge({
-            prepareEvent: () => {},
-            resolveTraceContext: () => exported,
-          })
-        : undefined;
+      const first =
+        destination !== "initially off"
+          ? registerDiagnosticTracePropagationBridge({
+              prepareEvent: () => {},
+              traceDestinationKey: "first",
+              resolveTraceContext: () => exported,
+            })
+          : undefined;
       recordGatewayBootRestart({ kind: "manual" }, Date.now());
       const startup = createGatewayStartupTrace(createSubsystemLogger("gateway-startup-test"));
       try {
@@ -172,18 +186,17 @@ describe("gateway startup trace", () => {
       }
       const second = registerDiagnosticTracePropagationBridge({
         prepareEvent: () => {},
+        traceDestinationKey: destination === "changed" ? "second" : "first",
         resolveTraceContext: () => undefined,
       });
       const phases = vi.fn();
-      const unsubscribe = onTrustedInternalDiagnosticEvent(phases, {
-        include: ["diagnostic.phase.completed"],
-      });
+      const unsubscribe = onOtelPhase(phases);
       try {
         await startup.measure("post-ready.startup-maintenance", () => {});
         expect(phases).toHaveBeenCalledOnce();
         const [event, metadata] = phases.mock.calls[0]!;
-        expect(metadata.trusted).toBe(active);
-        if (active) {
+        expect(metadata.trusted).toBe(destination === "same");
+        if (destination === "same") {
           expect(event.trace).toMatchObject({
             traceId: exported.traceId,
             parentSpanId: exported.spanId,
@@ -207,7 +220,7 @@ describe("gateway startup trace", () => {
     let dropped: unknown;
     let children = 0;
     let roots = 0;
-    const unsubscribe = onTrustedInternalDiagnosticEvent((event) => {
+    const unsubscribe = onOtelPhase((event) => {
       if (event.type === "diagnostic.phase.completed") {
         if (event.trace?.parentSpanId) {
           children++;
@@ -226,6 +239,43 @@ describe("gateway startup trace", () => {
       expect({ roots, children, dropped }).toEqual({ roots: 1, children: 512, dropped: 2 });
     } finally {
       startup.close();
+      unsubscribe();
+      detach();
+    }
+  });
+
+  it("records each traced startup phase in stability immediately and exports it only once", async () => {
+    const detach = registerDiagnosticTracePropagationBridge({
+      prepareEvent: () => {},
+      resolveTraceContext: (trace) => trace,
+    });
+    const names: string[] = [];
+    const unsubscribe = onOtelPhase((event) => {
+      if (event.type === "diagnostic.phase.completed") {
+        names.push(event.name);
+      }
+    });
+    startDiagnosticStabilityRecorder();
+    const local = () =>
+      getDiagnosticStabilitySnapshot({ type: "diagnostic.phase.completed" }).events.map(
+        (event) => event.phase,
+      );
+    const startup = createGatewayStartupTrace(createSubsystemLogger("gateway-startup-test"));
+    try {
+      await startup.measure("sidecars.total", () => {});
+      expect(local()).toEqual(["sidecars.total"]);
+      expect(names).toEqual([]);
+      startup.mark("sidecars.ready");
+      await startup.measure("post-ready.startup-maintenance", () => {});
+      expect(local()).toEqual(["sidecars.total", "post-ready.startup-maintenance"]);
+      expect(names).toEqual([
+        "gateway.startup",
+        "sidecars.total",
+        "post-ready.startup-maintenance",
+      ]);
+    } finally {
+      startup.close();
+      stopDiagnosticStabilityRecorder();
       unsubscribe();
       detach();
     }

@@ -1,7 +1,7 @@
 import { performance } from "node:perf_hooks";
 import {
   areDiagnosticsEnabledForProcess,
-  emitDiagnosticEvent,
+  emitDiagnosticPhaseCompleted,
   type DiagnosticPhaseDetails,
   type DiagnosticPhaseSnapshot,
 } from "../infra/diagnostic-events.js";
@@ -78,8 +78,8 @@ export async function withDiagnosticPhase<T>(
       details: active.details,
     };
     pushRecentPhase(snapshot);
-    if (areDiagnosticsEnabledForProcess() && !record?.(snapshot)) {
-      emitDiagnosticEvent({ type: "diagnostic.phase.completed", ...snapshot });
+    if (areDiagnosticsEnabledForProcess()) {
+      emitDiagnosticPhaseCompleted(snapshot, record?.(snapshot) ? "local" : "all");
     }
   }
 }

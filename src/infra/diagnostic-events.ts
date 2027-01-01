@@ -966,6 +966,7 @@ function dispatchDiagnosticEvent(
     postgresReservation?: PostgresReservation;
     trustedListenersOnly?: boolean;
     otelListenersOnly?: boolean;
+    excludeOtelListeners?: boolean;
   } = {},
 ): void {
   if (state.dispatchDepth > 100) {
@@ -1003,7 +1004,7 @@ function dispatchDiagnosticEvent(
         continue;
       }
       const otel = isTrustedOtelDiagnosticListener(listener);
-      if (options.otelListenersOnly && !otel) {
+      if ((options.otelListenersOnly && !otel) || (options.excludeOtelListeners && otel)) {
         continue;
       }
       try {
@@ -1166,6 +1167,7 @@ type EmitDiagnosticEventOptions = {
   trustedTraceContext?: boolean;
   queuedPhase?: true;
   otelListenersOnly?: true;
+  excludeOtelListeners?: true;
 };
 
 const subagentDiagnosticRun = new AsyncContext<{
@@ -1379,7 +1381,12 @@ function emitDiagnosticEventWithTrust(
   if (queued) {
     scheduleAsyncDiagnosticDrain(state);
   } else if (interested) {
-    dispatchDiagnosticEvent(state, enriched, metadata, privateData, { hostPluginId, cronJob });
+    dispatchDiagnosticEvent(state, enriched, metadata, privateData, {
+      hostPluginId,
+      cronJob,
+      otelListenersOnly: options.otelListenersOnly,
+      excludeOtelListeners: options.excludeOtelListeners,
+    });
   }
 }
 
@@ -1470,6 +1477,24 @@ export function emitWorkerRequestDiagnosticEvent(
   workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"],
 ) {
   emitDiagnosticEventWithTrust(event, true, { hostPostgres, workerDatabase });
+}
+
+export function emitDiagnosticPhaseCompleted(
+  phase: DiagnosticPhaseSnapshot,
+  destination: "all" | "local" | DiagnosticTraceContext,
+): void {
+  const event = { type: "diagnostic.phase.completed" as const, ...phase };
+  if (typeof destination === "string") {
+    emitDiagnosticEventWithTrust(
+      event,
+      false,
+      destination === "local" ? { excludeOtelListeners: true } : {},
+    );
+  } else {
+    emitDiagnosticEventWithTrust({ ...event, trace: destination }, true, {
+      otelListenersOnly: true,
+    });
+  }
 }
 
 export function createQueuedDiagnosticPhaseEmitter() {

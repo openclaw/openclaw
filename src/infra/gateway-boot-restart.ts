@@ -2,6 +2,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   areDiagnosticsEnabledForProcess,
   type DiagnosticPhaseSnapshot,
+  emitDiagnosticPhaseCompleted,
   emitTrustedDiagnosticEvent,
 } from "./diagnostic-events.js";
 import {
@@ -12,6 +13,7 @@ import {
 } from "./diagnostic-trace-context.js";
 import {
   getActivePropagatedDiagnosticTraceContext,
+  getDiagnosticTraceDestinationKey,
   hasDiagnosticTracePropagationConsumer,
 } from "./diagnostic-trace-propagation.js";
 
@@ -72,6 +74,7 @@ export function takeGatewayStartupDiagnostic(fallbackStartedAtMs: number) {
   const startedAt = startup?.startedAtMs ?? fallbackStartedAtMs;
   const { kind, previousExit, reason } = startup?.restart ?? {};
   let root: DiagnosticTraceContext | undefined;
+  let destination: string | undefined;
   let phases: DiagnosticPhaseSnapshot[] | undefined = [];
   let phasesDropped = 0;
   const record = (phase: DiagnosticPhaseSnapshot) => {
@@ -79,11 +82,10 @@ export function takeGatewayStartupDiagnostic(fallbackStartedAtMs: number) {
       return false;
     }
     if (root) {
-      emitTrustedDiagnosticEvent({
-        type: "diagnostic.phase.completed",
-        ...phase,
-        trace: createChildDiagnosticTraceContext(root),
-      });
+      if (destination !== getDiagnosticTraceDestinationKey()) {
+        return false;
+      }
+      emitDiagnosticPhaseCompleted(phase, createChildDiagnosticTraceContext(root));
     } else if (!phases) {
       return false;
     } else if (phases.length < MAX_PENDING_STARTUP_PHASES) {
@@ -104,6 +106,7 @@ export function takeGatewayStartupDiagnostic(fallbackStartedAtMs: number) {
       return;
     }
     const endedAt = Date.now();
+    destination = getDiagnosticTraceDestinationKey();
     root = createDiagnosticTraceContext();
     emitTrustedDiagnosticEvent({
       type: "diagnostic.phase.completed",

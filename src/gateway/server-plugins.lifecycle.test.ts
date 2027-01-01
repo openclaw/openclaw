@@ -6,6 +6,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as configFileSource from "../config/source-file.js";
 import { onTrustedInternalDiagnosticEvent } from "../infra/diagnostic-events.js";
+import { markTrustedOtelDiagnosticListener } from "../infra/diagnostic-otel-listener-provenance.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import * as packageRoots from "../infra/openclaw-root.js";
 import { markGatewayRestartHandled } from "../infra/restart.js";
@@ -283,14 +284,16 @@ describe("gateway plugin instance bindings", () => {
       resolveTraceContext: (trace) => trace,
     });
     const phases: { name: string; spanId?: string; parentSpanId?: string }[] = [];
-    const unsubscribe = onTrustedInternalDiagnosticEvent((event) => {
-      if (
-        event.type === "diagnostic.phase.completed" &&
-        (event.name === "gateway.startup" || event.name === "gateway.active-work-import")
-      ) {
-        phases.push({ name: event.name, ...event.trace });
-      }
-    });
+    const unsubscribe = onTrustedInternalDiagnosticEvent(
+      markTrustedOtelDiagnosticListener((event) => {
+        if (
+          event.type === "diagnostic.phase.completed" &&
+          (event.name === "gateway.startup" || event.name === "gateway.active-work-import")
+        ) {
+          phases.push({ name: event.name, ...event.trace });
+        }
+      }),
+    );
     try {
       const { server } = await startServer({ sidecarStartup: "defer" });
       await prepared.promise;

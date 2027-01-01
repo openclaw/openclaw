@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import {
   createNoopMeter,
   diag,
@@ -720,6 +721,17 @@ export function createDiagnosticsOtelService(
         };
         active.unregisterTracePropagationBridge =
           registerBridge({
+            traceDestinationKey: sdkPreloaded
+              ? "preloaded"
+              : hash(
+                  "sha256",
+                  JSON.stringify([
+                    traceUrl,
+                    Object.entries(headers ?? {}).toSorted(([a], [b]) => a.localeCompare(b)),
+                    process.env.OTEL_EXPORTER_OTLP_TRACES_HEADERS ??
+                      process.env.OTEL_EXPORTER_OTLP_HEADERS,
+                  ]),
+                ),
             resolveTurnContext: diagnosticsTrace.resolveTurnContext,
             startSessionObserver: startBackgroundCompletion,
             startBackgroundCompletion,
