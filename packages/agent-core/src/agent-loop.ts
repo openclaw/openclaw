@@ -6,6 +6,7 @@ import {
   createStreamedSteeringConfig,
   getSteeringAtCheckpoint,
   getSteeringBetweenTools,
+  hasUndeliveredSteering,
 } from "./agent-loop-steering.js";
 import {
   prepareToolCallExecution,
@@ -508,28 +509,29 @@ async function executeToolCalls(
     }
   }
   let hasSequentialToolCall = false;
-  const lastCalls = new Set<AgentToolCall>();
-  for (const toolCall of toolCalls) {
-    if (signal?.aborted) {
-      break;
-    }
-    const resolution = await resolveToolCallTool(batch, toolCall);
-    const tool = resolution.kind === "resolved" ? resolution.tool : undefined;
-    hasSequentialToolCall ||= tool?.executionMode === "sequential";
-    if (tool && runsAfterOtherCalls(tool)) {
-      lastCalls.add(toolCall);
+  if (config.toolExecution !== "sequential") {
+    for (const toolCall of toolCalls) {
+      if (signal?.aborted) {
+        break;
+      }
+      const resolution = await resolveToolCallTool(batch, toolCall);
+      if (resolution.kind === "resolved" && resolution.tool?.executionMode === "sequential") {
+        hasSequentialToolCall = true;
+        break;
+      }
     }
   }
-  const pendingInput =
-    getInternalSteeringQueueObserver(config.getSteeringMessages)?.hasPendingInput?.() === true;
-  if (pendingInput) {
-    lastCalls.clear();
-  }
+  const pendingInput = hasUndeliveredSteering(config);
   const sequential = config.toolExecution === "sequential" || hasSequentialToolCall || pendingInput;
+  const lastTools = new Set(
+    pendingInput ? [] : currentContext.tools?.filter(runsAfterOtherCalls).map(({ name }) => name),
+  );
+  const lastCalls = toolCalls.filter(({ name }) => lastTools.has(name));
+  const otherCalls = toolCalls.filter(({ name }) => !lastTools.has(name));
   if (sequential && scheduling) {
     await scheduling.waitForPrevious();
   }
-  return executeToolCallGroups(batch, toolCalls, sequential, lastCalls);
+  return executeToolCallGroups(batch, [...otherCalls, ...lastCalls], sequential, otherCalls.length);
 }
 
 export type ToolBatchContext = {
@@ -551,43 +553,23 @@ export type ToolBatchContext = {
 
 async function executeToolCallGroups(
   batch: ToolBatchContext,
-  callOrder: AgentToolCall[],
+  toolCalls: AgentToolCall[],
   sequential: boolean,
-  lastCalls: ReadonlySet<AgentToolCall>,
+  lastGroup: number,
 ): Promise<ExecutedToolCallBatch> {
-  const toolCalls = callOrder.toSorted(
-    (a, b) => Number(lastCalls.has(a)) - Number(lastCalls.has(b)),
-  );
-  const lastGroup = toolCalls.length - lastCalls.size;
-  const reordered = toolCalls.some((toolCall, index) => toolCall !== callOrder[index]);
   const finalizedCalls: FinalizedToolCallOutcome[] = [];
   const messages: ToolResultMessage[] = [];
-  const held: FinalizedToolCallOutcome[] = [];
-  const publish = async (finalized: FinalizedToolCallOutcome) => {
-    messages.push(await emitToolResultMessage(finalized, batch.emit));
-    finalizedCalls.push(finalized);
-  };
-  const record = async (finalized: FinalizedToolCallOutcome) => {
-    if (reordered) {
-      held.push(finalized);
-    } else {
-      await publish(finalized);
-    }
-  };
-  const publishHeld = async () => {
-    const position = ({ toolCall }: FinalizedToolCallOutcome) =>
-      callOrder.findIndex(({ id }) => id === toolCall.id);
-    for (const finalized of held.splice(0).toSorted((a, b) => position(a) - position(b))) {
-      await publish(finalized);
-    }
-  };
   let steeringMessages: AgentMessage[] = [];
   let cursor = 0;
   let fatal: ExecutedToolCallBatch["fatal"];
 
   while (cursor < toolCalls.length) {
-    const checksSteering = sequential || (cursor > 0 && cursor === lastGroup);
-    if (checksSteering && batch.toolPlan.executionStarted && !batch.signal?.aborted) {
+    const beforeLastGroup = cursor > 0 && cursor === lastGroup;
+    const checksSteering = () =>
+      !batch.signal?.aborted &&
+      ((sequential && batch.toolPlan.executionStarted) ||
+        (beforeLastGroup && hasUndeliveredSteering(batch.config)));
+    if (checksSteering()) {
       const steering = getSteeringBetweenTools(batch.config);
       steeringMessages = Array.isArray(steering) ? steering : await steering;
     }
@@ -630,7 +612,7 @@ async function executeToolCallGroups(
       }
 
       const hasReady = entries.some((entry) => "kind" in entry);
-      if (checksSteering && batch.toolPlan.executionStarted && hasReady && !batch.signal?.aborted) {
+      if (hasReady && checksSteering()) {
         const steering = getSteeringBetweenTools(batch.config);
         steeringMessages = Array.isArray(steering) ? steering : await steering;
       }
@@ -685,7 +667,8 @@ async function executeToolCallGroups(
       try {
         for (const finalized of ordered) {
           if (finalized) {
-            await record(finalized);
+            messages.push(await emitToolResultMessage(finalized, batch.emit));
+            finalizedCalls.push(finalized);
           }
         }
       } catch (error) {
@@ -702,12 +685,12 @@ async function executeToolCallGroups(
           thrown ?? fatal,
           async ({ index, entry }, outcome) => {
             const finalized = await settle(index, entry, outcome);
-            await record(finalized);
+            messages.push(await emitToolResultMessage(finalized, batch.emit));
+            finalizedCalls.push(finalized);
           },
         )) ?? thrown;
     }
     if (thrown) {
-      await publishHeld();
       throw thrown.error;
     }
     if (steeringMessages.length > 0 || fatal || batch.signal?.aborted) {
@@ -730,9 +713,9 @@ async function executeToolCallGroups(
         reason: skippedReason,
         hideFromChannelProgress: hidesToolCallFromChannelProgress(batch, toolCall),
       });
-      await record(finalized);
+      messages.push(await emitToolResultMessage(finalized, batch.emit));
+      finalizedCalls.push(finalized);
     }
-    await publishHeld();
   } catch (error) {
     throw mergeToolExecutionFailure(fatal, error).error;
   }

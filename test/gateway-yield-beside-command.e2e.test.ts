@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
@@ -119,6 +120,7 @@ it.skipIf(process.platform === "win32").for([
           failed.promise,
           vi.waitFor(() => expect(parentRead).toBe(true), { timeout: 60_000, interval: 50 }),
         ]);
+        await setTimeout(3_000, undefined, { signal });
         expect(childTurns).toEqual([1]);
       },
       async () => {
