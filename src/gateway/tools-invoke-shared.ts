@@ -511,6 +511,10 @@ async function invokeGatewayToolWithSignal(
           await import("../agents/cli-runner/native-web-search.js")
         ).resolveCliWebSearch(params.cfg, selectedAgentId, sessionEntry, sessionModel)
       : undefined;
+  const requesterOrigin = captureOperatorRequesterOrigin(
+    params.senderIsOwner ? undefined : profile,
+    { sessionKey, agentAccountId: params.accountId },
+  );
   const { resolved, mcpUnavailable } = await resolveToolsWithInvocationMcp({
     toolName,
     knownCoreTool,
@@ -526,18 +530,15 @@ async function invokeGatewayToolWithSignal(
         modelId: sessionModel?.model,
         webSearchModelSelection: sessionModel && { ...sessionModel, authProfileId },
         webSearchDisabled: sessionEntry?.toolOverrides?.webSearch === false ? true : undefined,
-        spawnedBy: nativeSearch ? resolveSessionLimitSource(sessionEntry).sessionKey : undefined,
+        spawnedBy:
+          nativeSearch || !requesterOrigin
+            ? resolveSessionLimitSource(sessionEntry).sessionKey
+            : undefined,
         nativeWebSearch: nativeSearch
           ? () => ({ ...nativeSearch, operatorAuthority: readOperatorToolRunAuthority() })
           : undefined,
         messageProvider: params.messageChannel,
-        requesterOrigin: captureOperatorRequesterOrigin(
-          params.senderIsOwner ? undefined : profile,
-          {
-            sessionKey,
-            agentAccountId: params.accountId,
-          },
-        ),
+        requesterOrigin,
         accountId: params.accountId,
         agentTo: params.agentTo,
         agentThreadId: params.agentThreadId,
