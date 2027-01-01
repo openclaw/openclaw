@@ -476,6 +476,11 @@ describe("origin warnings", () => {
     [{ groupPolicy: "allowlist", groupAllowFrom: ["M1", "GROUP1"] }, undefined],
     [{ groupPolicy: "allowlist", groupAllowFrom: ["*"] }, undefined],
     [{ groupPolicy: "disabled" }, undefined],
+    [{ groupPolicy: "disabled", groups: {} }, undefined],
+    [
+      { groupPolicy: "disabled", groups: { "*": {} } },
+      'because channels.qqbot.groupPolicy is "disabled"',
+    ],
     [{}, undefined],
   ])("notes QQBot accounts that answer in no group: %j", async (groups, text) => {
     const qqbot = { appId: "app-1", allowFrom: ["M1"], ...groups };

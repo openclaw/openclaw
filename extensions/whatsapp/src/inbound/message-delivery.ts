@@ -16,10 +16,9 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { getChildLogger } from "openclaw/plugin-sdk/logging-core";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
-import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { racePromiseWithAbortSignal, raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { maybeResolveWhatsAppApprovalReaction } from "../approval-reactions.js";
-import { logWhatsAppVerbose } from "../auto-reply/loggers.js";
+import { logWhatsAppVerbose, whatsappInboundLog } from "../auto-reply/loggers.js";
 import { warnWhatsAppGroupNotRegistered } from "../auto-reply/monitor/group-registry-warning.js";
 import { identitiesOverlap, resolveComparableIdentity } from "../identity.js";
 import { addWhatsAppImagePreviewFields } from "../image-preview.js";
@@ -36,7 +35,7 @@ import {
   type WhatsAppIngressLifecycle,
   type WhatsAppReadReceiptTarget,
 } from "./durable-receive.js";
-import { extractText } from "./extract.js";
+import { extractText, hasInboundUserContent } from "./extract.js";
 import type { WhatsAppGroupMetadataCacheOwner } from "./group-metadata-cache.js";
 import {
   createWhatsAppInboundMessageDebouncer,
@@ -55,6 +54,7 @@ import type { WebInboundCallbackMessage } from "./types.js";
 const INBOUND_CLOSE_DRAIN_TIMEOUT_MS = 5_000;
 const WHATSAPP_INGRESS_DRAIN_INTERVAL_MS = 1_000;
 export const WHATSAPP_APPEND_REPLY_MAX_AGE_MS = 20 * 60_000;
+const WHATSAPP_APPEND_DM_REPLY_MAX_AGE_MS = 24 * 60 * 60_000;
 
 function parseWhatsAppTimestampSeconds(value: unknown): number | undefined {
   if (value == null) {
@@ -97,7 +97,6 @@ type WhatsAppMessageDeliveryOptions = {
 
 export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessageDeliveryOptions) {
   const inboundLogger = getChildLogger({ module: "web-inbound" });
-  const inboundConsoleLog = createSubsystemLogger("gateway/channels/whatsapp").child("inbound");
   const sock = options.sock;
   const socketSession = options.socketSession;
   const groupMetadata = options.groupMetadata;
@@ -226,25 +225,81 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     onPendingWorkChanged: publishPendingWorkState,
     onError: (error) => {
       inboundLogger.error({ error: String(error) }, "failed handling inbound web message");
-      inboundConsoleLog.error(`Failed handling inbound web message: ${String(error)}`);
+      whatsappInboundLog.error(`Failed handling inbound web message: ${String(error)}`);
     },
   });
 
   const appendReplyMaxAgeMs = socketSession.hasSyncedHistory
     ? (options.appendReplyMaxAgeMs ?? WHATSAPP_APPEND_REPLY_MAX_AGE_MS)
     : undefined;
-  const shouldSkipStaleAppend = (msg: WAMessage, upsertType: string | undefined): boolean => {
+  const resolveDirectChat = async (key: WAMessage["key"]) => {
+    for (const jid of [key.remoteJid, key.remoteJidAlt]) {
+      const resolved = jid ? await resolveInboundJid(jid).catch(() => null) : null;
+      if (resolved) {
+        return resolved;
+      }
+    }
+    return undefined;
+  };
+  const collectPhoneReplies = async (batch: readonly WAMessage[]) => {
+    const latestByChat = new Map<string, number>();
+    for (const msg of batch) {
+      const { key, message, messageTimestamp } = msg;
+      if (
+        !key?.fromMe ||
+        !message ||
+        !hasInboundUserContent(message) ||
+        shouldSkipRecentOutboundEcho(msg)
+      ) {
+        continue;
+      }
+      const chat = await resolveDirectChat(key);
+      const sentAt = parseWhatsAppTimestampSeconds(messageTimestamp) ?? 0;
+      if (chat && sentAt > (latestByChat.get(chat) ?? 0)) {
+        latestByChat.set(chat, sentAt);
+      }
+    }
+    return latestByChat;
+  };
+  const resolveStaleAppendReason = async (
+    msg: WAMessage,
+    upsertType: string | undefined,
+    getPhoneReplies: () => Promise<Map<string, number>>,
+  ): Promise<string | undefined> => {
     if (upsertType !== "append") {
-      return false;
+      return undefined;
     }
     const APPEND_RECENT_GRACE_MS = 60_000;
     const msgTsSeconds = parseWhatsAppTimestampSeconds(msg.messageTimestamp);
-    const msgTsMs = msgTsSeconds !== undefined ? msgTsSeconds * 1000 : 0;
+    if (msgTsSeconds === undefined) {
+      return "no valid timestamp";
+    }
+    const msgTsMs = msgTsSeconds * 1000;
     const appendAfterMs =
       appendReplyMaxAgeMs !== undefined
         ? Date.now() - appendReplyMaxAgeMs
         : connectedAtMs - APPEND_RECENT_GRACE_MS;
-    return msgTsMs < appendAfterMs;
+    if (msgTsMs >= appendAfterMs) {
+      return undefined;
+    }
+    const chatJid = msg.key?.remoteJid;
+    if (
+      appendReplyMaxAgeMs !== WHATSAPP_APPEND_REPLY_MAX_AGE_MS ||
+      !chatJid ||
+      msg.key.fromMe ||
+      chatJid.endsWith("@g.us") ||
+      msgTsMs < Date.now() - WHATSAPP_APPEND_DM_REPLY_MAX_AGE_MS
+    ) {
+      return "too old";
+    }
+    const chat = await resolveDirectChat(msg.key);
+    if (!chat || chat === self.e164) {
+      return "too old";
+    }
+    const repliedAt = (await getPhoneReplies()).get(chat);
+    return repliedAt !== undefined && repliedAt > msgTsSeconds
+      ? "answered from the phone"
+      : undefined;
   };
 
   type PreparedInbound = NonNullable<Awaited<ReturnType<typeof normalizeInboundMessage>>>;
@@ -642,7 +697,10 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     if (upsert.type !== "notify" && upsert.type !== "append") {
       return;
     }
-    for (const msg of upsert.messages ?? []) {
+    const batch = upsert.messages ?? [];
+    let phoneReplies: Promise<Map<string, number>> | undefined;
+    const getPhoneReplies = () => (phoneReplies ??= collectPhoneReplies(batch));
+    for (const msg of batch) {
       if (!msg.message && msg.messageStubType === WAMessageStubType.CIPHERTEXT) {
         continue;
       }
@@ -664,7 +722,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       }
 
       const receivedAt = Date.now();
-      const skipStaleAppend = shouldSkipStaleAppend(msg, upsert.type);
+      const staleAppendReason = await resolveStaleAppendReason(msg, upsert.type, getPhoneReplies);
       const remoteJid = msg.key?.remoteJid;
       const id = msg.key?.id;
       const durableId =
@@ -691,7 +749,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
           {
             message: msg,
             upsertType: upsert.type,
-            skipStaleAppend,
+            skipStaleAppend: staleAppendReason !== undefined,
             skipRecentOutboundEcho,
             receivedAt,
             receiveOrder,
@@ -705,7 +763,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
           { error: formattedError },
           "failed persisting durable WhatsApp inbound after retries; message dropped",
         );
-        inboundConsoleLog.error(
+        whatsappInboundLog.error(
           `Failed persisting durable WhatsApp inbound after retries; message dropped: ${formattedError}`,
         );
         continue;
@@ -727,7 +785,16 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
           finishPreparation(null);
         } else {
           try {
-            finishPreparation(await normalizeInboundMessage(msg), true);
+            const inbound = await normalizeInboundMessage(msg);
+            finishPreparation(inbound, true);
+            if (staleAppendReason && inbound && !inbound.group && socketSession.hasSyncedHistory) {
+              whatsappInboundLog.info(`Skipped WhatsApp DM: ${staleAppendReason}`, {
+                messageId: inbound.id,
+                timestamp: inbound.messageTimestampMs,
+                receivedAt,
+                consoleMessage: false,
+              });
+            }
           } catch (error) {
             finishPreparation(undefined);
             inboundLogger.warn(
@@ -744,7 +811,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
   const handleMessagesUpsertEvent = (upsert: { type?: string; messages?: Array<WAMessage> }) => {
     const task = handleMessagesUpsert(upsert).catch((err: unknown) => {
       inboundLogger.error({ error: String(err) }, "messages.upsert handler error");
-      inboundConsoleLog.error(`Messages upsert handler error: ${String(err)}`);
+      whatsappInboundLog.error(`Messages upsert handler error: ${String(err)}`);
     });
     trackInboundWork(task);
   };
