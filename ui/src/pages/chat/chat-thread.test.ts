@@ -662,6 +662,15 @@ describe("buildCachedChatItems row identity", () => {
 describe("buildCachedChatItems working spark", () => {
   const readingIndicator = (props: Partial<CachedChatItemsProps>) =>
     buildItems(props).find((item) => item.kind === "reading-indicator");
+  it("uses live tool timing while the session row still describes the previous reply", () => {
+    const indicator = readingIndicator({
+      runWorking: true,
+      soleActiveRunId: "old",
+      gatewayStart: { runId: "old", startedAt: 10_000, source: "row" },
+      toolMessages: [{ role: "toolResult", runId: "new", __openclawToolStreamReceivedAt: 80_000 }],
+    });
+    expect(indicator).toMatchObject({ runId: "new", startedAt: 80_000 });
+  });
   it("starts a fresh clock when the sole active run changes without a timestamp", () => {
     vi.spyOn(Date, "now").mockReturnValue(80_000);
     const first = readingIndicator({

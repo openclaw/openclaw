@@ -195,9 +195,8 @@ export function resolveWorkingProgress(
       (candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,
     );
   const pending = queuedProgress && (!runId || queuedProgress.queueMode === "interrupt");
-  const explicitRunId = pending
-    ? queuedRunId
-    : (runId ?? soleActiveRunId ?? segmentRunId ?? toolRunId ?? gatewayStart?.runId);
+  const activeRunId = runId ?? segmentRunId ?? toolRunId ?? soleActiveRunId;
+  const explicitRunId = pending ? queuedRunId : (activeRunId ?? gatewayStart?.runId);
   const start = gatewayStart?.runId === explicitRunId ? gatewayStart : undefined;
   const localSend =
     pending || (queuedRunId && queuedRunId === explicitRunId)
@@ -260,13 +259,7 @@ export function resolveWorkingProgress(
     ])}`;
   const progress: WorkingProgress = { key, runId: displayedRunId, startedAt };
   if (queuedProgress?.queueMode === "interrupt") {
-    const owner =
-      runId ??
-      soleActiveRunId ??
-      segmentRunId ??
-      toolRunId ??
-      cached?.commentaryRunId ??
-      cached?.runId;
+    const owner = activeRunId ?? cached?.commentaryRunId ?? cached?.runId;
     if (owner && owner !== queuedRunId) {
       progress.commentaryRunId = owner;
     }

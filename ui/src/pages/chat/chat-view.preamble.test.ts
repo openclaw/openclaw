@@ -99,6 +99,16 @@ it.each(["explicit", "segment", "tool", "cached"] as const)(
       ...props,
       streamSegments: source === "segment" ? [segment] : [],
       toolMessages: source === "tool" ? [activeTool] : [],
+      selectedSession:
+        source === "tool"
+          ? {
+              key: "main",
+              kind: "direct" as const,
+              hasActiveRun: true,
+              activeRunIds: ["old-run"],
+              activeRunStart: { runId: "old-run", startedAt: 1 },
+            }
+          : undefined,
     };
     draw(container, active);
     await flushDeferredRowPrune();

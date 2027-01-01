@@ -173,8 +173,13 @@ function sendTimer(beforeAck?: () => Promise<void>) {
   return timer;
 }
 
-it("keeps the follow-up wait when chat.send acknowledges it before the active reply ends", async () => {
-  const { state, render, clock, sessionInfo } = sendTimer();
+it("keeps the follow-up wait when chat.send acknowledges a mixed-case thread before the first receipt", async () => {
+  const { state, render, clock, sessionInfo, client } = sendTimer();
+  const key = "agent:main:main:thread:$Ab";
+  const request = vi.spyOn(client, "request");
+  state.sessionKey = key;
+  sessionInfo.key = key;
+  state.sessionsResult = sessionsResult([{ key, kind: "direct", sessionId: "current" }]);
   state.chatRunId = "live";
   state.chatStreamStartedAt = 25_000;
   const runId = "followup";
@@ -184,10 +189,15 @@ it("keeps the follow-up wait when chat.send acknowledges it before the active re
     ...queued,
     queueMode: "followup",
     sendRunId: runId,
+    sessionKey: key.toLowerCase(),
+    routingSessionKey: key,
   }));
   clock.mockReturnValue(98_000);
   await sendQueuedChatMessage(state, item.id, { storageMode: "memory", allowActiveRunSend: true });
   await vi.waitFor(() => expect(state.chatQueue).toHaveLength(0));
+  expect(request.mock.calls.find(([method]) => method === "chat.send")?.[1]).toMatchObject({
+    sessionKey: key,
+  });
   expect(state.chatRunId).toBe("live");
   expect(gatewayRunStart("other", runId, undefined, state)).toBeUndefined();
   clock.mockReturnValue(100_000);

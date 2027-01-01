@@ -608,7 +608,6 @@ export async function sendPreparedChatQueueItem(
             !completed &&
             sendingItem.queueMode === "followup" &&
             ack.runId === runId &&
-            (!sendingItem.sessionKey || sendingItem.sessionKey === route) &&
             (host.chatSnapshotStart?.sessionKey !== host.sessionKey ||
               host.chatSnapshotStart.runId !== runId)
           ) {
