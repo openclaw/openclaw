@@ -1791,6 +1791,7 @@ async function prepareCliRunContextWithinReadFence(
     const historyInput = shouldPrepareOpenClawHistoryPrompt
       ? await prepareCliSessionHistoryInput({
           messages: sessionPromptContext?.reseedMessages ?? [],
+          forkRequesterImageUrls: sessionPromptContext?.forkRequesterImageUrls,
           prompt: historyPromptCurrentTurn,
           maxHistoryChars,
           escapeFileReferences: backendResolved.config.imageArg === "@",
