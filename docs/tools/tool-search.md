@@ -91,8 +91,9 @@ defers MCP tools but keeps the read tools of the `github` server direct:
 Use the **registered tool name**. Tools from `mcp.servers` register as
 `<safe-server>__<safe-tool>`, such as `github__read_file`. Unsupported characters become
 `-`, names that do not start with a letter get an `mcp-` or `tool-` prefix, and long or
-colliding names are shortened or get a numeric suffix. `openclaw mcp probe --json` previews
-names, but collision suffixes can differ at run time.
+colliding names are shortened or get a numeric suffix. To preview names, stop the Gateway, run
+`openclaw mcp probe --json`, then start the Gateway again. Collision suffixes can differ at run
+time.
 
 Each selector needs `source`, `name`, or both. Empty selectors, blank names, unsupported
 sources, and unknown fields are rejected.

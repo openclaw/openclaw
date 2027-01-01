@@ -144,7 +144,13 @@ export async function serveMemoryFiles(options: {
   const workspace = path.resolve(options.workspace);
   let result: unknown;
   let failure:
-    | { message: string; name?: string; code?: string; publication?: "uncertain" | "committed" }
+    | {
+        message: string;
+        name?: string;
+        code?: string;
+        publication?: "uncertain" | "committed";
+        memoryPath?: string;
+      }
     | undefined;
   try {
     switch (request.operation) {
@@ -197,6 +203,9 @@ export async function serveMemoryFiles(options: {
     failure = {
       message: error instanceof Error ? error.message : String(error),
       ...(error instanceof Error ? { name: error.name } : {}),
+      ...(request.operation === "inspect"
+        ? { memoryPath: path.relative(workspace, request.filePath).replace(/\\/g, "/") }
+        : {}),
       ...(error &&
       typeof error === "object" &&
       "publication" in error &&
