@@ -1,5 +1,9 @@
 import { isStringObject } from "node:util/types";
-import { isMessagesWebSearchTool, promptCachePrewarmRefusal } from "@openclaw/ai/internal/shared";
+import {
+  isMessagesWebSearchTool,
+  isToolChoiceCacheNeutral,
+  promptCachePrewarmRefusal,
+} from "@openclaw/ai/internal/shared";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
@@ -205,6 +209,7 @@ export type SessionForkRequest = {
   modelRef?: ModelRef;
   cliHistorySource?: Pick<InternalSessionEntry, "sessionId" | "cliHistoryBoundary">;
   preparedRequest?: Record<string, unknown>;
+  preparedRequestApi?: Model["api"];
   preparedModelToolsEnabled?: boolean;
   liveTarget?: ForkModelTarget;
   livePromptCacheKey?: string;
@@ -288,6 +293,7 @@ export function selectCompatibleSessionFork(
   const {
     pin: _pin,
     preparedRequest: _prepared,
+    preparedRequestApi: _preparedApi,
     preparedModelToolsEnabled: _enabled,
     liveTarget: _target,
     livePromptCacheKey: _cacheKey,
@@ -375,7 +381,9 @@ export function applySessionForkRequest(
   const { api, allowedTools } = run;
   const prepared = fork.preparedRequest;
   const changedTarget =
-    prepared !== undefined && payload.model !== undefined && prepared.model !== payload.model;
+    prepared !== undefined &&
+    ((payload.model !== undefined && prepared.model !== payload.model) ||
+      (fork.preparedRequestApi !== undefined && fork.preparedRequestApi !== api));
   if (changedTarget && fork.cachePrewarm) {
     throw promptCachePrewarmRefusal("a changed model route");
   }
@@ -446,14 +454,15 @@ export function applySettledTurnRequest(
   const key = ["input", "messages"].find((name) => Array.isArray(payload[name]));
   const ownItems = key ? payload[key] : undefined;
   const sentItems = key ? prepared[key] : undefined;
-  const shape = TOOL_CHOICE_NONE.get(api);
+  const shape = isToolChoiceCacheNeutral(api) ? TOOL_CHOICE_NONE.get(api) : undefined;
   if (
     !shape ||
     !key ||
     !Array.isArray(ownItems) ||
     !Array.isArray(sentItems) ||
     sentItems.length === 0 ||
-    prepared.previous_response_id != null
+    prepared.previous_response_id != null ||
+    (payload.model !== undefined && prepared.model !== payload.model)
   ) {
     return;
   }
@@ -479,7 +488,11 @@ export function readLiveSessionForkRequest(params: {
 }):
   | Pick<
       SessionForkRequest,
-      "liveTarget" | "livePromptCacheKey" | "preparedRequest" | "preparedModelToolsEnabled"
+      | "liveTarget"
+      | "livePromptCacheKey"
+      | "preparedRequest"
+      | "preparedRequestApi"
+      | "preparedModelToolsEnabled"
     >
   | undefined {
   const attachment = resolveActiveEmbeddedRunBySessionFile(params.sessionKey);
@@ -508,6 +521,7 @@ export function readLiveSessionForkRequest(params: {
     (prepared.model.wireModelId ?? prepared.model.id) === (live.model.wireModelId ?? live.model.id)
       ? {
           preparedRequest: prepared.body,
+          preparedRequestApi: prepared.model.api,
           preparedModelToolsEnabled: supportsModelTools(prepared.model),
         }
       : {}),
