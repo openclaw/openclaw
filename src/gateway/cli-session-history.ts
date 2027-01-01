@@ -229,7 +229,14 @@ function orderRestartHistory(
   }
   const rows = index.rows(0, index.count);
   const sessions = new Map<string, number>([[currentSession, Number.POSITIVE_INFINITY]]);
-  const orderedSlots: { slot: number; session: string; position: number; block: number }[] = [];
+  const runEnds = new Map<string, number>();
+  const orderedSlots: {
+    slot: number;
+    session: string;
+    position?: number;
+    run?: string;
+    block: number;
+  }[] = [];
   for (const [slot, row] of rows.entries()) {
     const meta = row.metadata ? asOptionalRecord(JSON.parse(row.metadata)) : undefined;
     const session = meta?.cliSessionId;
@@ -260,10 +267,15 @@ function orderRestartHistory(
     if (position === undefined && row.local_seq === null) {
       continue;
     }
+    const run = typeof meta?.runId === "string" ? JSON.stringify([session, meta.runId]) : undefined;
+    if (run && position !== undefined) {
+      runEnds.set(run, Math.max(runEnds.get(run) ?? -1, position));
+    }
     orderedSlots.push({
       slot,
       session,
-      position: position ?? Number.POSITIVE_INFINITY,
+      position,
+      run,
       block: tool
         ? tool.index + 1
         : typeof meta?.cliBlockIndex === "number"
@@ -271,12 +283,15 @@ function orderRestartHistory(
           : 0,
     });
   }
+  const rank = (row: (typeof orderedSlots)[number]) =>
+    row.position ??
+    ((row.run ? runEnds.get(row.run) : undefined) ?? Number.POSITIVE_INFINITY) + 0.5;
   const sorted = orderedSlots.toSorted(
     (a, b) =>
       (a.session === b.session
         ? 0
         : (sessions.get(a.session) ?? 0) - (sessions.get(b.session) ?? 0)) ||
-      a.position - b.position ||
+      rank(a) - rank(b) ||
       a.block - b.block ||
       a.slot - b.slot,
   );
@@ -503,18 +518,18 @@ export async function prepareCliSessionHistoryReader(
       if (boundaryMessage !== undefined) {
         index.appendLocal([localRow(boundaryMessage)]);
       }
-      if (!index.importedCount) {
-        index.close();
-        return undefined;
-      }
       let sourcesCurrent = true;
       for (const [session, fingerprint] of sources) {
         sourcesCurrent &&=
           (await resolveClaudeCliHistorySource(nativeFor(session)))?.[1] === fingerprint;
       }
       await assertCurrent();
-      index.finish(coverage.covered);
-      const orderedIndex = orderRestartHistory(index, coverage, native.cliSessionId);
+      if (index.importedCount) {
+        index.finish(coverage.covered);
+      }
+      const orderedIndex = index.importedCount
+        ? orderRestartHistory(index, coverage, native.cliSessionId)
+        : index;
       if (activeSource && revision?.database && sourcesCurrent) {
         cached = {
           database: revision?.database,
@@ -560,7 +575,16 @@ export async function prepareCliSessionHistoryReader(
     indexes.set(identity, cached);
   }
   const index = cached.index;
-  const indexCursorSource = createTranscriptDisplaySource([key]);
+  if (!index.importedCount) {
+    if (!cached.database) {
+      index.close();
+    }
+    return undefined;
+  }
+  const indexCursorSource = createTranscriptDisplaySource([
+    key,
+    JSON.stringify([...cached.sources]),
+  ]);
   let canonicalAnchorPage = false;
   const sequence = (message: unknown) => {
     const id = readChatHistoryMessageId(message);

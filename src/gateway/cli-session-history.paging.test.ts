@@ -239,126 +239,108 @@ async function verifyMainWrittenLegacy() {
   });
 }
 
-const capturedInterleavings: Record<
-  "haiku" | "loopback",
-  [string, string, string | null, unknown[]][]
-> = {
+function restartParams(fixture: HistoryFixture & NativeFixture) {
+  return {
+    ...fixture.scope,
+    provider: "claude-cli",
+    runId: "captured",
+    sessionFile: fixture.target.transcript.sessionFile,
+    config: {},
+    workspaceDir: fixture.homeDir,
+    prompt: "hi",
+    timeoutMs: 1000,
+    persistAssistantTranscript: true,
+  };
+}
+
+const [beforeRead, afterRead, note, send, work] = [
+  "msg_011Ciad2cW4TWLFHgGn6LKDf",
+  "msg_011Ciad2iJ4q8dKGc92cdHZg",
+  "msg_a94706678b5c4f3897b418b3fcf1676a",
+  "msg_6b1b45a2b8a34b7fb78136e312491593",
+  "msg_a31d57d609be4286b23e5beb91a70e61",
+] as const;
+function captured(uuid: string, id: string | null, block: Record<string, unknown>) {
+  const role = id ? "assistant" : "user";
+  return { type: role, uuid, message: { id, role, content: [block] } };
+}
+const textBlock = (text: string) => ({ type: "text", text });
+const thinking = { type: "thinking", thinking: "" };
+const resultBlock = (tool_use_id: string, content: string) => ({
+  type: "tool_result",
+  tool_use_id,
+  content,
+});
+const capturedInterleavings = {
   haiku: [
-    [
-      "assistant",
-      "c15eae5e-32ea-4719-9384-82bc569f2cf4",
-      "msg_011Ciad2cW4TWLFHgGn6LKDf",
-      [{ type: "thinking", thinking: "" }],
-    ],
-    [
-      "assistant",
-      "6edb4fbb-4ba6-4f44-81ba-09fd54a52226",
-      "msg_011Ciad2cW4TWLFHgGn6LKDf",
-      [{ type: "text", text: "Checking the file." }],
-    ],
-    [
-      "assistant",
-      "39e6620f-c8fe-4ef6-85db-3291dff6c057",
-      "msg_011Ciad2cW4TWLFHgGn6LKDf",
-      [
-        {
-          type: "tool_use",
-          id: "toolu_01EuHvyRPA6HeBXorjGAeXdx",
-          name: "Read",
-          input: { file_path: "note.txt" },
-          caller: { type: "direct" },
-        },
-      ],
-    ],
-    [
-      "user",
+    captured("c15eae5e-32ea-4719-9384-82bc569f2cf4", beforeRead, thinking),
+    captured("6edb4fbb-4ba6-4f44-81ba-09fd54a52226", beforeRead, textBlock("Checking the file.")),
+    captured("39e6620f-c8fe-4ef6-85db-3291dff6c057", beforeRead, {
+      type: "tool_use",
+      id: "toolu_01EuHvyRPA6HeBXorjGAeXdx",
+      name: "Read",
+      input: { file_path: "note.txt" },
+      caller: { type: "direct" },
+    }),
+    captured(
       "deffed21-383d-4f36-a53b-1ef970e54d35",
       null,
-      [
-        {
-          tool_use_id: "toolu_01EuHvyRPA6HeBXorjGAeXdx",
-          type: "tool_result",
-          content: "1\talpha line\n2\tbeta line\n3\t",
-        },
-      ],
-    ],
-    [
-      "assistant",
-      "25d5beab-f49e-4847-9981-f931faeb8dbc",
-      "msg_011Ciad2iJ4q8dKGc92cdHZg",
-      [{ type: "thinking", thinking: "" }],
-    ],
-    [
-      "assistant",
-      "d2579b69-3579-4053-8463-bd57bb9df07f",
-      "msg_011Ciad2iJ4q8dKGc92cdHZg",
-      [{ type: "text", text: "It has two lines." }],
-    ],
+      resultBlock("toolu_01EuHvyRPA6HeBXorjGAeXdx", "1\talpha line\n2\tbeta line\n3\t"),
+    ),
+    captured("25d5beab-f49e-4847-9981-f931faeb8dbc", afterRead, thinking),
+    captured("d2579b69-3579-4053-8463-bd57bb9df07f", afterRead, textBlock("It has two lines.")),
   ],
   loopback: [
-    [
-      "assistant",
-      "3d1761a7-8bce-4cc5-bc52-6dace06134ef",
-      "msg_a94706678b5c4f3897b418b3fcf1676a",
-      [{ type: "text", text: "Checking." }],
-    ],
-    [
-      "assistant",
-      "df52f975-a7a5-4c8d-b2af-65b46f38c648",
-      "msg_a94706678b5c4f3897b418b3fcf1676a",
-      [
-        {
-          type: "tool_use",
-          id: "toolu_read_fixture",
-          name: "mcp__openclaw__read",
-          input: { path: "note.txt" },
-        },
-      ],
-    ],
-    [
-      "assistant",
-      "b377c01b-df3f-4f37-a391-ad2f565f89b8",
-      "msg_a94706678b5c4f3897b418b3fcf1676a",
-      [{ type: "text", text: "Ready." }],
-    ],
-    [
-      "user",
+    captured("3d1761a7-8bce-4cc5-bc52-6dace06134ef", note, textBlock("Checking.")),
+    captured("df52f975-a7a5-4c8d-b2af-65b46f38c648", note, {
+      type: "tool_use",
+      id: "toolu_read_fixture",
+      name: "mcp__openclaw__read",
+      input: { path: "note.txt" },
+    }),
+    captured("b377c01b-df3f-4f37-a391-ad2f565f89b8", note, textBlock("Ready.")),
+    captured(
       "784f630b-c370-43d8-900c-904f219ad351",
       null,
-      [{ type: "tool_result", tool_use_id: "toolu_read_fixture", content: "captured result" }],
-    ],
-    [
-      "assistant",
-      "fb238318-5bcb-48c7-a8f4-750f1e90b621",
-      "msg_6b1b45a2b8a34b7fb78136e312491593",
-      [
-        {
-          type: "tool_use",
-          id: "toolu_send_fixture",
-          name: "mcp__openclaw__message",
-          input: { action: "send", message: "Ready.", final: false },
-        },
-      ],
-    ],
-    [
-      "user",
+      resultBlock("toolu_read_fixture", "captured result"),
+    ),
+    captured("fb238318-5bcb-48c7-a8f4-750f1e90b621", send, {
+      type: "tool_use",
+      id: "toolu_send_fixture",
+      name: "mcp__openclaw__message",
+      input: { action: "send", message: "Ready.", final: false },
+    }),
+    captured(
       "90ff4d01-d521-46ad-a9d6-1c3f1695d9a2",
       null,
-      [{ type: "tool_result", tool_use_id: "toolu_send_fixture", content: "captured result" }],
-    ],
-    [
-      "assistant",
-      "e57f7319-f21d-4dad-ac36-ef916f5be910",
-      "msg_a31d57d609be4286b23e5beb91a70e61",
-      [{ type: "text", text: "Working." }],
-    ],
+      resultBlock("toolu_send_fixture", "captured result"),
+    ),
+    captured("e57f7319-f21d-4dad-ac36-ef916f5be910", work, textBlock("Working.")),
   ],
 };
+
+it("reuses missing native history until a source appears", async () => {
+  await withPagingHistory("no-log", async (fixture) => {
+    await fs.unlink(fixture.filePath);
+    await fixture.setEvents([local("one", null, "Saved.")]);
+    const params = historyParams(fixture, fixture.homeDir);
+    using pages = vi.spyOn(fixture.readers, "readSessionMessagesPageWithStatsAsync");
+    await fixture.owner.run(fixture.target.database, async () => {
+      for (let i = 0; i < 2; i++) {
+        expect(await prepareCliSessionHistoryReader(params, fixture.readers)).toBeUndefined();
+      }
+      expect(pages).toHaveBeenCalledOnce();
+      await fs.writeFile(fixture.filePath, native("new", "New."));
+      expect((await readNativePage(params, fixture.readers)).messages).toHaveLength(2);
+    });
+  });
+});
 
 it.each([
   "live Haiku",
   "later repeated progress receipt",
   "progress then new CLI session",
+  "progress then same CLI session",
   "main-written legacy",
 ] as const)("preserves the captured interleaving: %s", async (mode) => {
   if (mode === "main-written legacy") {
@@ -367,14 +349,15 @@ it.each([
   }
   await withPagingHistory("captured-restart", async (fixture) => {
     const loopback = mode !== "live Haiku";
-    const recovered = mode === "progress then new CLI session";
+    const resumed = mode === "progress then same CLI session";
+    const recovered = mode === "progress then new CLI session" || resumed;
     const frames = (loopback ? capturedInterleavings.loopback : capturedInterleavings.haiku).map(
-      ([type, uuid, id, content], i) => ({
+      ({ type, uuid, message }, i) => ({
         type,
         uuid,
+        message,
         session_id: fixture.nativeId,
         timestamp: new Date(1000 + i).toISOString(),
-        message: { id, role: type, content },
       }),
     );
     const workingId = "e57f7319-f21d-4dad-ac36-ef916f5be910";
@@ -385,17 +368,7 @@ it.each([
         .map((frame) => JSON.stringify(frame))
         .join("\n"),
     );
-    const runParams = {
-      ...fixture.scope,
-      provider: "claude-cli",
-      runId: "captured",
-      sessionFile: fixture.target.transcript.sessionFile,
-      config: {},
-      workspaceDir: fixture.homeDir,
-      prompt: "hi",
-      timeoutMs: 1000,
-      persistAssistantTranscript: true,
-    };
+    const runParams = restartParams(fixture);
     if (loopback) {
       const saved = await appendAssistantMessageToSessionTranscript({
         ...fixture.scope,
@@ -411,15 +384,30 @@ it.each([
     finishCliFrames(parser, ...frames);
     const output = expectDefined(parser.getOutput(), "captured interruption");
     if (loopback) {
+      const receipt = "90ff4d01-d521-46ad-a9d6-1c3f1695d9a2";
+      if (!recovered) {
+        output.sourceReplyCheckpoint = { mirrorKey: "captured-delivery", resultId: receipt };
+        const read = output.restartBlocks?.find(
+          (block) => block.kind === "tool" && block.toolUseId === "toolu_read_fixture",
+        );
+        if (read?.kind === "tool") {
+          read.resultId = receipt;
+        }
+      }
       output.deliveryCheckpoints = [
         {
           mirrorKey: "captured-delivery",
           cliSessionId: fixture.nativeId,
           toolCallId: "toolu_send_fixture",
           assistantId: "fb238318-5bcb-48c7-a8f4-750f1e90b621",
-          resultId: "90ff4d01-d521-46ad-a9d6-1c3f1695d9a2",
+          resultId: receipt,
         },
       ];
+      expect(
+        resolveCliRestartRows(output, replies.replies)
+          .filter((row) => row.sourceReplyCheckpointKey)
+          .map((row) => row.nativeIdentity?.cliToolUseId),
+      ).toEqual(["toolu_send_fixture"]);
     }
     for (const row of resolveCliRestartRows(output, replies.replies)) {
       await persistCliAssistantTranscript({
@@ -429,7 +417,15 @@ it.each([
         ...row,
       });
     }
-    if (recovered) {
+    if (resumed) {
+      await fs.appendFile(
+        fixture.filePath,
+        "\n" +
+          native("later-user", "Continue", 1500, "user") +
+          "\n" +
+          native("later-reply", "Resume complete.", 2000),
+      );
+    } else if (recovered) {
       fixture.entry.cliSessionBindings["claude-cli"].sessionId = "recovered-cli";
       await replaceSessionEntry(fixture.scope, fixture.entry);
       await fs.writeFile(
@@ -487,6 +483,7 @@ it.each([
                   "Ready.",
                   "Ready.",
                   "Working.",
+                  ...(resumed ? ["Continue"] : []),
                   ...(recovered ? ["Resume complete."] : []),
                 ]
               : ["Checking the file.", "It has two lines."],
@@ -524,17 +521,7 @@ it("keeps the native Read between the two recovered text blocks", async () => {
       },
     };
     await fs.writeFile(fixture.filePath, JSON.stringify(frame) + "\n");
-    const runParams = {
-      ...fixture.scope,
-      provider: "claude-cli",
-      sessionFile: fixture.target.transcript.sessionFile,
-      runId: "ordered",
-      config: {},
-      workspaceDir: fixture.homeDir,
-      prompt: "hi",
-      timeoutMs: 1000,
-      persistAssistantTranscript: true,
-    };
+    const runParams = restartParams(fixture);
     const replies = collectCliNativeReplies(runParams, "fixture");
     const parser = createClaudeParser(replies.callbacks);
     finishCliFrames(parser, frame);

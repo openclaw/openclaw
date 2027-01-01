@@ -539,6 +539,7 @@ async function runPreparedCliAgentOwned(
       const refused = readCliStreamRefusalOutput(error);
       if (refused) {
         stopFallbackAfterToolEffects(error, refused);
+        await persistStoppedFirstCliSession(error, refused, cliSessionIdToUse);
         if (
           refused.restartBlocks &&
           isCliPartialOutputRejected(error) &&
@@ -546,7 +547,6 @@ async function runPreparedCliAgentOwned(
         ) {
           throw params.abortSignal?.reason;
         }
-        await persistStoppedFirstCliSession(error, refused, cliSessionIdToUse);
       }
       await nativeReplies.persistFailed(error);
       throw error;

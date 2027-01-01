@@ -36,14 +36,14 @@ export function resolveCliRestartRows(
   const rows: RestartRow[] = [];
   for (const [restartPosition, block] of output.restartBlocks.entries()) {
     if (block.kind === "tool") {
-      const checkpoint =
-        output.deliveryCheckpoints?.find(
-          (delivery) =>
-            delivery.toolCallId === block.toolUseId &&
-            delivery.resultId === block.resultId &&
-            delivery.cliSessionId === block.native?.cliSessionId,
-        ) ?? output.sourceReplyCheckpoint;
-      if (checkpoint && block.native && block.resultId === checkpoint.resultId) {
+      const checkpoint = output.deliveryCheckpoints?.find(
+        (delivery) =>
+          delivery.toolCallId === block.toolUseId &&
+          delivery.resultId === block.resultId &&
+          delivery.cliSessionId === block.native?.cliSessionId &&
+          delivery.assistantId === block.native.externalId,
+      );
+      if (checkpoint && block.native) {
         rows.push({
           text: "",
           restartPosition,

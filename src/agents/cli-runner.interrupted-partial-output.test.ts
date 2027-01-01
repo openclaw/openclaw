@@ -12,8 +12,10 @@ import {
 } from "./cli-output.test-helpers.js";
 import { runCliAgent, runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
+import { createCliStreamRefusalError } from "./cli-runner/exit-error.js";
 import * as cliPreparation from "./cli-runner/prepare.runtime.js";
 import * as cliTranscript from "./command/attempt-execution.helpers.js";
+import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "./failover/error.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -47,18 +49,23 @@ beforeEach(() => {
   getGlobalHookRunnerMock.mockReset();
 });
 
+function restartContext() {
+  const target = {
+    agentId: "main",
+    sessionKey: "agent:main:restart",
+    sessionId: "restart",
+    storePath: "store",
+  };
+  const context = buildPreparedCliRunContext({ sessionTarget: target });
+  const controller = new AbortController();
+  return { target, context, controller };
+}
+
 describe("runPreparedCliAgent interrupted partial output", () => {
   it.each(["restart", "stop"] as const)(
     "settles one pre-tool note and one answer on %s",
     async (mode) => {
-      const target = {
-        agentId: "main",
-        sessionKey: "agent:main:restart",
-        sessionId: "restart",
-        storePath: "store",
-      };
-      const context = buildPreparedCliRunContext({ sessionTarget: target });
-      const controller = new AbortController();
+      const { target, context, controller } = restartContext();
       const reason =
         mode === "restart"
           ? createAgentRunRestartAbortError()
@@ -135,14 +142,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
   it.each(["", '\n<invoke name="Read">'])(
     "retains only accepted unfinished text on restart: %s",
     async (suffix) => {
-      const target = {
-        agentId: "main",
-        sessionKey: "agent:main:restart",
-        sessionId: "restart",
-        storePath: "store",
-      };
-      const context = buildPreparedCliRunContext({ sessionTarget: target });
-      const controller = new AbortController();
+      const { target, context, controller } = restartContext();
       const reason = createAgentRunRestartAbortError();
       context.params.persistAssistantTranscript = true;
       context.params.abortSignal = controller.signal;
@@ -224,6 +224,26 @@ describe("runPreparedCliAgent directly stopped first turn", () => {
   });
 
   afterEach(() => vi.restoreAllMocks());
+
+  it("keeps a flushed first binding when restart rejects the protocol suffix", async () => {
+    const context = buildPreparedCliRunContext();
+    const controller = new AbortController();
+    const persist = vi.fn(async () => {});
+    context.params.persistStoppedFirstCliSession = persist;
+    context.params.abortSignal = controller.signal;
+    const reason = createAgentRunRestartAbortError();
+    executePreparedCliRunMock.mockImplementationOnce(async () => {
+      controller.abort(reason);
+      throw createCliStreamRefusalError(
+        "protocol",
+        context.params,
+        { ...partialOutput("aborted"), restartBlocks: [{ kind: "text", index: 0, text: "Kept." }] },
+        { code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE },
+      );
+    });
+    await expect(runPreparedCliAgent(context)).rejects.toBe(reason);
+    expect(persist).toHaveBeenCalledWith(expect.objectContaining({ sessionId }));
+  });
 
   it.each([
     { name: "a flushed first turn", bind: true },
