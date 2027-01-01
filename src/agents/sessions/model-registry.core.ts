@@ -217,7 +217,7 @@ export class ModelRegistry {
     this.pluginMetadataSnapshot = source.pluginMetadataSnapshot;
   }
 
-  /** @deprecated Use createAsync or fromCapturedSources. Supported through 2026-12-31; removal ships in the first January 2027 stable release. */
+  /** @deprecated Use createAsync or fromCapturedSources. Removal is pending until published plugins have migrated. */
   static create(
     this: void,
     authStorage: AuthStorage,
@@ -276,7 +276,7 @@ export class ModelRegistry {
     );
   }
 
-  /** @deprecated Await refreshAsync for disk-backed catalogs. Supported through 2026-12-31; removal ships in the first January 2027 stable release. */
+  /** @deprecated Await refreshAsync for disk-backed catalogs. Removal is pending until published plugins have migrated. */
   refresh(): void {
     if (this.pluginCatalogs === undefined && this.modelsJsonPath) {
       ModelRegistry.warnNativeCatalogRead("ModelRegistry.refresh", "ModelRegistry.refreshAsync");
@@ -745,7 +745,7 @@ export class ModelRegistry {
    * Also resets dynamic OAuth and API stream registrations before reapplying
    * remaining dynamic providers.
    * Has no effect if the provider was never registered.
-   * @deprecated Use unregisterProviderAsync for disk-backed registries. Supported through 2026-12-31; removal ships in the first January 2027 stable release.
+   * @deprecated Use unregisterProviderAsync for disk-backed registries. Removal is pending until published plugins have migrated.
    */
   unregisterProvider(providerName: string): void {
     if (this.pluginCatalogs === undefined && this.modelsJsonPath) {
