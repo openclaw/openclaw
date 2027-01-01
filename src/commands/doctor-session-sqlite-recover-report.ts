@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import type { SessionStoreTarget } from "../config/sessions/targets.js";
 import { hasDeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
 import { readErrorName } from "../infra/errors.js";
@@ -418,6 +420,8 @@ async function repairCanonicalIndexesForRecovery(
     const sourcePaths = inspectSqliteRecoveryFiles(sqlitePath).existing;
     const inspection = inspectSqliteForRecovery(sqlitePath, sourcePaths, false);
     if (!inspection.ok) {
+      const doctor = formatRecoveryCommand("openclaw doctor", databaseOptions.env);
+      const quote = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
       return isConfirmedSqliteDamage(inspection.error)
         ? inspection
         : {
@@ -425,7 +429,7 @@ async function repairCanonicalIndexesForRecovery(
             error: describeUnfinishedCheck(
               inspection.error,
               "Maintenance of the original database finished and its full integrity check passed",
-              'run doctor again with "--session-sqlite compact" and the same store selection to release any quarantine',
+              `run \`${doctor} --session-sqlite compact --session-sqlite-store ${quote(sqlitePath)} --session-sqlite-agent ${quote(databaseOptions.agentId)}\` to release any quarantine. Reuse the previous selection only if you specified --session-sqlite-store`,
             ),
           };
     }

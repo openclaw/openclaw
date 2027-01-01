@@ -5,6 +5,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import { upsertSessionEntryCore as upsertEntry } from "../config/sessions/session-accessor.sqlite-entry.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { createSessionSqliteMigrationRun } from "../infra/session-sqlite-migration-manifest.js";
@@ -525,8 +526,15 @@ it("explains a temporary folder too full for the first copy", async () => {
   expect(message).toContain(`temporary folder ${os.tmpdir()}`);
 });
 
-it("explains a full temporary folder after the repair is already in place", async () => {
-  const { sqlitePath, store } = await createImportedStoreForCompaction();
+it.each(["store", "agent", "all"])("targets compact after final-copy ENOSPC (%s)", async (by) => {
+  const { sqlitePath: importedPath, store } = await createImportedStoreForCompaction();
+  const agentDir = path.join(store.stateDir, "beta's data");
+  const agent = by === "store" ? "main" : "beta";
+  const sqlitePath = by === "store" ? importedPath : path.join(agentDir, "openclaw-agent.sqlite");
+  if (by !== "store") {
+    openAgentDatabase({ agentId: agent, env: store.env, path: sqlitePath });
+    closeAgentHandles();
+  }
   seedCacheEntries(sqlitePath);
   damagePage(sqlitePath, "idx_agent_cache_updated", loseLastCell);
   quarantine(store, sqlitePath, "damaged page");
@@ -539,18 +547,36 @@ it("explains a full temporary folder after the repair is already in place", asyn
     }
     copyFile(source, destination, mode);
   });
-  const report = await runStore(store, "recover");
+  const report =
+    by === "store"
+      ? await runStore(store, "recover")
+      : await runDoctorSessionSqlite({
+          cfg: { agents: { entries: { main: {}, beta: { agentDir } } } },
+          env: store.env,
+          mode: "recover",
+          ...(by === "agent" ? { agent } : { allAgents: true }),
+        });
   expect(inspections).toBe(2);
-  const message = report.targets[0]?.issues[0]?.message;
+  const message = report.targets.find((target) => target.sqlitePath === sqlitePath)?.issues[0]
+    ?.message;
   expect(message).toContain("finished and its full integrity check passed");
   expect(message).toContain(`temporary folder ${os.tmpdir()}`);
   expect(message).toContain("ENOSPC: no space left on device");
-  expect(message).toContain('"--session-sqlite compact" and the same store selection');
+  const quote = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
+  expect(message).toContain(
+    `doctor --session-sqlite compact --session-sqlite-store ${quote(sqlitePath)} --session-sqlite-agent ${quote(agent)}`,
+  );
   expect(message).not.toMatch(/not repaired|doctor --fix/u);
   expect(readQuarantine(sqlitePath, { env: store.env })).toBeDefined();
   expectDatabase(sqlitePath, { "PRAGMA integrity_check": [{ integrity_check: "ok" }] });
   spy.mockRestore();
-  expect((await runStore(store)).totals.issues).toBe(0);
+  const retry = await runDoctorSessionSqlite({
+    env: store.env,
+    mode: "compact",
+    store: sqlitePath,
+    agent,
+  });
+  expect(retry.totals.issues).toBe(0);
   expect(readQuarantine(sqlitePath, { env: store.env })).toBeUndefined();
 });
 
