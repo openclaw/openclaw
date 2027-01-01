@@ -198,6 +198,8 @@ Verify the image with `git --no-lazy-fetch --version`.
 The Node test planner marks only shards that run the real native grep fixture.
 Those Linux jobs install the `ripgrep` package when the selected runner image
 does not provide it. Other Node shards do not pay that setup cost.
+The shard that runs the Mantis evidence test installs the `7zip` package the same
+way, because the test decodes BZIP2 and LZMA archives with `/usr/lib/7zip/7z`.
 
 Current targets share one checkout/setup per fast contract family. The two weighted plugin selections still run as separate `test:contracts:plugins` processes; the two channel selections still run separate `test:contracts:channels` invocations, each retaining its four owning configs, four project slots and one worker per project. The envelopes run sequentially, and any nonzero exit stops the job before another envelope is admitted. Frozen targets keep their original matrix rows and execute one envelope per row. Runner routing, caches, worker budgets and aggregate-gate selection stay unchanged. In main run `33704083233`, the separate plugin bodies totaled 94 seconds and the channel bodies 145 seconds; those sums support consolidation but are not measured combined durations.
 

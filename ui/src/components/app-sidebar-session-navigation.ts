@@ -425,9 +425,9 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     projected: SidebarRecentSession[],
     ownerFacet: SessionsListResult["owners"],
   ): SidebarRecentSession[] {
-    const result = personalSidebarOwnerProjection(this, projected, ownerFacet);
     const agentId = this.sidebarAgentsMode === "roster" ? "*" : this.expandedAgentId();
     this.sessionOwnerFilter.observeOwnerFacet(agentId, ownerFacet);
+    const result = personalSidebarOwnerProjection(this, projected, ownerFacet);
     this.ownerOptions = result.ownerOptions;
     this.sessionOwnershipVisibility = result.ownershipVisibility;
     this.activeSessionOwnerId = result.activeOwnerId;

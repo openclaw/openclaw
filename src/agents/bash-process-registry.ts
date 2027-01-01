@@ -9,6 +9,7 @@ import type {
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
+import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import {
   matchesExecRequestTurn,
@@ -103,10 +104,13 @@ export interface ProcessSession {
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
   notifySessionTarget?: SessionEventTarget;
+  diagnosticTrace?: DiagnosticTraceContext;
+  restartTraceparent?: string;
   execDelivery?: ExecExitDelivery;
   // Null means this command already used its one stall notice.
   stallNotice?: SessionEventReceipt | null;
   operatorSource?: QueuedOperatorRecoverySource;
+  sourcePolicy?: unknown;
   /** The unit of a restored service whose record doesn't say who started it. */
   unitWithoutRequester?: string;
   exitWakeAfterYield?: true;
@@ -338,6 +342,15 @@ export function listAwaitedExitsInDelivery(): ProcessSession[] {
   const finalizing = listFinishedSessions().filter((session) => session.finalizing === true);
   return [...new Set([...finalizing, ...exitsInDelivery.keys()])].filter((session) =>
     isExitResultAwaited(session),
+  );
+}
+
+export function hasAwaitedExecResultFromRun(runId: string): boolean {
+  return [...listRunningSessions(), ...listAwaitedExitsInDelivery()].some(
+    (session) =>
+      matchesExecRequestTurn({ runId: session.startedByRunId }, { runId }) &&
+      (exitsInDelivery.has(session) || (hasExitWake(session) && !session.exitWakeAfterYield)) &&
+      isExitResultAwaited(session),
   );
 }
 

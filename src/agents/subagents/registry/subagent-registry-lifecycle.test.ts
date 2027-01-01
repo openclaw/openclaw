@@ -202,7 +202,7 @@ const completionDeliveryMocks = vi.hoisted(() => ({
 }));
 
 const gatewayMocks = vi.hoisted(() => ({
-  callGateway: vi.fn(async (_opts: CallGatewayOptions) => ({})),
+  callGateway: vi.fn(async (_opts: Pick<CallGatewayOptions, "method">) => ({})),
 }));
 
 const helperMocks = vi.hoisted(() => ({
@@ -360,7 +360,7 @@ function makeRunModeCleanupEntry(
 
 function createLifecycleController(params: Parameters<typeof createLifecycleControllerFixture>[0]) {
   return createLifecycleControllerFixture(params, {
-    callGateway: async <T = Record<string, unknown>>(opts: CallGatewayOptions): Promise<T> =>
+    callGateway: async <T = Record<string, unknown>>(opts: CallGatewayOptions<T>): Promise<T> =>
       (await gatewayMocks.callGateway(opts)) as T,
     cleanupBrowserSessionsForLifecycleEnd:
       browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
@@ -1525,6 +1525,51 @@ describe("subagent registry lifecycle hardening", () => {
     } finally {
       controller.clearRuntimeState();
       vi.useRealTimers();
+    }
+  });
+
+  it("wakes a held run whose descendants settle before cleanup counts them", async () => {
+    const entry = createRunEntry({
+      endedAt: Date.now() - 1_000,
+      expectsCompletionMessage: true,
+      outcome: { status: "ok" },
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      delivery: { status: "pending", deadlineAt: Date.now() + 3_600_000 },
+      retainAttachmentsOnKeep: true,
+    });
+    const runs = new Map([[entry.runId, entry]]);
+    let descendantsPending = true;
+    const announce = vi.fn(async (_params: { wakeOnDescendantSettle?: boolean }) => {
+      const outcome = descendantsPending ? "awaiting_descendants" : "delivered";
+      descendantsPending = false;
+      return outcome;
+    });
+    const controller = createLifecycleController({
+      entry,
+      runs,
+      countPendingDescendantRuns: async () => 0,
+      runSubagentAnnounceFlow: announce,
+      resumeSubagentRun: (runId) => {
+        const current = runs.get(runId);
+        if (current) {
+          controller.startSubagentAnnounceCleanupFlow(current);
+        }
+      },
+    });
+
+    try {
+      const join = observeRootWork();
+      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+      await join();
+      expect(announce).toHaveBeenCalledTimes(2);
+      expect(announce).toHaveBeenLastCalledWith(
+        expect.objectContaining({ wakeOnDescendantSettle: true }),
+      );
+      expect(completionDeliveryMocks.settleSubagentCompletionInHistory).not.toHaveBeenCalled();
+      expect(readLifecycleRun(entry).delivery?.status).toBe("delivered");
+      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+    } finally {
+      controller.clearRuntimeState();
     }
   });
 

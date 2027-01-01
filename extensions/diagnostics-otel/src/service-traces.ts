@@ -62,6 +62,7 @@ export function createDiagnosticsTraceRuntime(
     { span: ReturnType<typeof tracer.startSpan>; spanId: string; owner: string }
   >();
   const retainedTrustedSpanContexts = new Map<string, SpanContext>();
+  const cronRunContexts = new WeakMap<DiagnosticTraceContext, SpanContext>();
   const owners = new WeakMap<
     ReturnType<typeof tracer.startSpan> | SpanContext,
     { kind: "turn" | "skill-workshop-review"; trace: DiagnosticTraceContext }
@@ -175,7 +176,8 @@ export function createDiagnosticsTraceRuntime(
       active?.spanContext() ??
       (http
         ? retainedHttpContexts.get(retainedTrustedSpanContextKey(traceContext.traceId, spanId))
-        : retainedTrustedSpanContext(traceContext, spanId, owner));
+        : retainedTrustedSpanContext(traceContext, spanId, owner)) ??
+      (target === "span" && !http ? cronRunContexts.get(traceContext) : undefined);
     if (!span && target === "parent" && !http) {
       const dispatch = runtimeOptions.dispatchSpans.parentContext({
         traceId: traceContext.traceId,
@@ -452,8 +454,9 @@ export function createDiagnosticsTraceRuntime(
     scheme: "http" | "https",
   ) => {
     const knownMethod = HTTP_METHODS.has(method);
+    const name = knownMethod ? method : "HTTP";
     const span = spanWithDuration(
-      knownMethod ? method : "HTTP",
+      name,
       {
         "http.request.method": knownMethod ? method : "_OTHER",
         "url.scheme": scheme,
@@ -469,9 +472,13 @@ export function createDiagnosticsTraceRuntime(
     if (request.spanId) {
       activeGatewayHttpSpans.set(request.spanId, span);
     }
-    return (statusCode?: number, failed?: boolean) => {
+    return (statusCode?: number, failed?: boolean, route?: string) => {
       if (request.spanId && !activeGatewayHttpSpans.delete(request.spanId)) {
         return;
+      }
+      if (route) {
+        span.setAttribute("http.route", route);
+        span.updateName(`${name} ${route}`);
       }
       if (statusCode !== undefined) {
         span.setAttribute("http.response.status_code", statusCode);
@@ -549,6 +556,7 @@ export function createDiagnosticsTraceRuntime(
   return {
     tracer,
     activeTrustedSpans,
+    cronRunContexts,
     activeMessageGroups,
     activeExportedSpan,
     activeTrustedSpanAliases,

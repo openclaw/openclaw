@@ -246,6 +246,10 @@ function requestsFor(result: ReviewResult, route: string) {
   return result.requests.filter((entry) => `${entry.method} ${entry.path}` === route.split("?")[0]);
 }
 
+function clearsApprovalGuard(entry: { body?: { state?: string; context?: string } | null }) {
+  return entry.body?.state === "success" && entry.body.context !== "openclaw/schema-floor-review";
+}
+
 function afterFirstWait(result: ReviewResult) {
   return result.requests.slice(result.requests.findIndex((entry) => entry.method === "WAIT") + 1);
 }
@@ -391,7 +395,7 @@ describe("combined security review entry point", () => {
     expectReview(result, "failure", 0, [1_000]);
     const afterWait = afterFirstWait(result);
     expect(afterWait[0]).toMatchObject({ method: "GET", path: pullPath });
-    expect(afterWait.some((entry) => entry.body?.state === "success")).toBe(false);
+    expect(afterWait.some(clearsApprovalGuard)).toBe(false);
   });
 
   it("recovers a lockfile read deadline before submitting one cleanup commit", () => {
@@ -536,7 +540,7 @@ describe("combined security review entry point", () => {
   it.each([
     { phase: "before dependency approval", stableReads: 2 },
     { phase: "between guards", stableReads: 3 },
-    { phase: "before combined success", stableReads: 5 },
+    { phase: "before combined success", stableReads: 7 },
   ])("restarts the complete review when the file count changes $phase", ({ stableReads }) => {
     const changed = { ...pr, changed_files: 3 };
     const result = evaluate({
@@ -549,7 +553,7 @@ describe("combined security review entry point", () => {
     expectReview(result, "failure", 0, [30_000, 30_000]);
     const afterWait = afterFirstWait(result);
     expect(afterWait[0]).toMatchObject({ method: "GET", path: pullPath });
-    expect(afterWait.some((entry) => entry.body?.state === "success")).toBe(false);
+    expect(afterWait.some(clearsApprovalGuard)).toBe(false);
     expect(afterWait.map((entry) => entry.body?.body ?? "").join("\n")).toContain(
       "src/secrets/store.ts",
     );
@@ -563,7 +567,7 @@ describe("combined security review entry point", () => {
       [rolePath]: { role_name: "read" },
     });
     expectReview(result, "failure", 0, [30_000, 30_000]);
-    expect(result.reviews.some((entry) => entry.body?.state === "success")).toBe(false);
+    expect(result.reviews.some(clearsApprovalGuard)).toBe(false);
     const notices = result.requests.map((entry) => entry.body?.body ?? "").join("\n");
     expect(notices).toContain("/allow-dependencies-change");
     expect(notices).toContain("/allow-security-sensitive-change");
@@ -723,7 +727,7 @@ describe("combined security review entry point", () => {
     expect(result.waits).toHaveLength(1);
     const afterWait = afterFirstWait(result);
     expect(afterWait[0]?.path).toBe(pullPath);
-    expect(afterWait.some((entry) => entry.body?.state === "success")).toBe(false);
+    expect(afterWait.some(clearsApprovalGuard)).toBe(false);
   });
 
   it("stops after the head changes while recovering a failed success write", () => {
@@ -756,7 +760,7 @@ describe("combined security review entry point", () => {
 
   it("rereads CI after a failed combined-success publication", () => {
     const result = evaluate({
-      [statusPath]: { responses: [{}, {}, {}, {}, {}, { httpError: 500 }, {}] },
+      [statusPath]: { responses: [{}, {}, {}, {}, {}, {}, {}, { httpError: 500 }, {}] },
       [jobsPath]: {
         responses: [jobs, { ...jobs, jobs: [{ ...jobs.jobs[0], conclusion: "failure" }] }],
       },
@@ -939,7 +943,7 @@ describe("combined security review entry point", () => {
   ])("requires CI and both guards on the actual head of an $name", ({ responses }) => {
     const result = evaluate({ [`GET ${pullPath}`]: { responses } });
     expectReview(result, ["pending", "success"]);
-    expect(result.reviews.filter((entry) => entry.body?.state === "success")).toHaveLength(2);
+    expect(result.reviews.filter((entry) => entry.body?.state === "success")).toHaveLength(3);
     expect(
       result.requests
         .filter((entry) => entry.path.includes("/statuses/"))
@@ -1144,7 +1148,7 @@ describe("combined security review entry point", () => {
     });
     expectReview(result, "failure", 1);
     expect(result.stderr).toContain("Fixture API failure");
-    expect(result.reviews.some((entry) => entry.body?.state === "success")).toBe(false);
+    expect(result.reviews.some(clearsApprovalGuard)).toBe(false);
   });
 
   it.each([
@@ -2294,7 +2298,7 @@ describe("combined security review entry point", () => {
         [`GET ${pullPath}/files`]: [{ filename, status: "modified" }],
       });
       expectReview(result, "failure");
-      expect(result.reviews.filter((entry) => entry.body?.state === "success")).toHaveLength(1);
+      expect(result.reviews.filter((entry) => entry.body?.state === "success")).toHaveLength(2);
     },
   );
 
@@ -2328,7 +2332,7 @@ describe("combined security review entry point", () => {
     expect(notices.map((entry) => entry.body?.body).join("\n")).toContain(
       "/allow-security-sensitive-change",
     );
-    expect(result.reviews.every((entry) => entry.body?.state === "pending")).toBe(true);
+    expect(result.reviews.some(clearsApprovalGuard)).toBe(false);
     const approved = evaluate({
       [rolePath]: { role_name: "write" },
       "GET /repos/openclaw/openclaw/collaborators/reviewer/permission": { role_name: "admin" },
@@ -2350,7 +2354,7 @@ describe("combined security review entry point", () => {
       ],
     });
     expectReview(approved, "success");
-    expect(approved.reviews.filter((entry) => entry.body?.state === "success")).toHaveLength(2);
+    expect(approved.reviews.filter((entry) => entry.body?.state === "success")).toHaveLength(3);
   });
 
   it("rechecks author authority after CI reads before publishing success", () => {
@@ -2436,5 +2440,314 @@ describe("combined security review entry point", () => {
       .join("\n");
     expect(notices).toContain("/allow-dependencies-change");
     expect(notices).toContain("/allow-security-sensitive-change");
+  });
+
+  const floorFile = "src/state/openclaw-agent-schema.sql";
+  const checkFile = "scripts/check-schema-reader-floor.mts";
+  const commentsPath = "GET /repos/openclaw/openclaw/issues/7/comments";
+  const floorJob = {
+    ...gate,
+    id: 61,
+    name: "schema-reader-floor",
+    conclusion: "failure",
+    html_url: "https://github.com/openclaw/openclaw/actions/runs/10/job/61",
+    steps: [{ name: "Check reader floors", conclusion: "failure" }],
+  };
+  const passedJob = {
+    ...floorJob,
+    conclusion: "success",
+    steps: [{ name: "Check reader floors", conclusion: "success" }],
+  };
+  const floorNotice = {
+    id: 70,
+    user: { login: "github-actions[bot]", type: "Bot" },
+    body: `<!-- openclaw:schema-floor-guard -->\n<!-- openclaw:approval-request ${JSON.stringify({ head, base: "main", requestedAt: "2026-01-01T10:00:00Z" })} -->`,
+    updated_at: "2026-01-01T10:00:00Z",
+  };
+  const floorApproval = {
+    id: 71,
+    user: { id: 9, login: "reviewer", type: "User" },
+    body: "/allow-schema-floor-change",
+    created_at: "2026-01-01T11:00:00Z",
+    updated_at: "2026-01-01T11:00:00Z",
+    html_url: "https://github.com/openclaw/openclaw/pull/7#issuecomment-71",
+  };
+  const person = (id: number | null, email = `${id}@example.com`) => ({
+    email,
+    user: id === null ? null : { databaseId: id },
+  });
+  function commitPeople(authors = [person(1)], committer = person(1), totalCount = 1) {
+    return {
+      data: {
+        repository: {
+          pullRequest: {
+            headRefOid: head,
+            commits: {
+              totalCount,
+              pageInfo: { hasNextPage: false },
+              nodes: [
+                {
+                  commit: {
+                    abbreviatedOid: "aaaaaaa",
+                    authors: { totalCount: authors.length, nodes: authors },
+                    committer,
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    };
+  }
+  function floorReview({
+    filenames = [floorFile],
+    patch = undefined as string | undefined,
+    job = floorJob as object | null,
+    ci = {},
+    gateJob = gate as object,
+    comments = [] as object[],
+    people = commitPeople() as object,
+    routes = {},
+  } = {}) {
+    const currentRun = { ...run, conclusion: "success", ...ci };
+    const result = evaluate({
+      [`GET ${pullPath}`]: { ...pr, changed_files: filenames.length, commits: 1 },
+      [`GET ${pullPath}/files`]: filenames.map((filename) => ({
+        filename,
+        status: "modified",
+        patch,
+      })),
+      [runsPath]: { total_count: 1, workflow_runs: [currentRun] },
+      [`GET ${actions}/runs/10`]: currentRun,
+      [jobsPath]: { total_count: job ? 2 : 1, jobs: [gateJob, ...(job ? [job] : [])] },
+      "GET /repos/openclaw/openclaw/collaborators/reviewer/permission": { role_name: "maintain" },
+      [commentsPath]: comments,
+      "POST /graphql": people,
+      ...routes,
+    });
+    const statuses = result.requests.filter(
+      (entry) => entry.body?.context === "openclaw/schema-floor-review",
+    );
+    const notice = result.requests.findLast((entry) =>
+      entry.body?.body?.includes("openclaw:schema-floor-guard"),
+    )?.body?.body;
+    return { result, floor: statuses.at(-1)?.body?.state, notice };
+  }
+  function expectFloor(
+    options: Parameters<typeof floorReview>[0],
+    floor: string,
+    combined: string,
+    status = 0,
+  ) {
+    const review = floorReview(options);
+    expectReview(review.result, combined, status);
+    expect(review.floor).toBe(floor);
+    return review;
+  }
+
+  it("clears a PR without watched files before it reads CI", () => {
+    const { result, notice } = expectFloor(
+      { filenames: ["docs/index.md"], ci: { status: "in_progress", conclusion: null } },
+      "success",
+      "pending",
+    );
+    expect(notice).toBeUndefined();
+    const cleared = result.requests.findIndex(
+      (entry) =>
+        entry.body?.context === "openclaw/schema-floor-review" && entry.body.state === "success",
+    );
+    expect(result.requests.slice(0, cleared).some((entry) => entry.path.startsWith(actions))).toBe(
+      false,
+    );
+  });
+
+  it.each([
+    { name: "passed", job: passedJob, floor: "success" },
+    {
+      name: "passed without the check step",
+      job: { ...passedJob, steps: [{ name: "Checkout", conclusion: "success" }] },
+      floor: "failure",
+    },
+    { name: "failed", job: floorJob, floor: "pending" },
+    {
+      name: "passed with a failed step",
+      job: { ...floorJob, conclusion: "success" },
+      floor: "pending",
+    },
+    {
+      name: "failed during setup",
+      job: { ...floorJob, steps: [{ name: "Checkout", conclusion: "failure" }] },
+      floor: "failure",
+    },
+    { name: "missing", job: null, floor: "pending" },
+    { name: "skipped", job: { ...floorJob, conclusion: "skipped" }, floor: "pending" },
+    { name: "cancelled", job: { ...floorJob, conclusion: "cancelled" }, floor: "failure" },
+    { name: "timed out", job: { ...floorJob, conclusion: "timed_out" }, floor: "failure" },
+    {
+      name: "missing from cancelled CI",
+      job: null,
+      ci: { conclusion: "cancelled" },
+      floor: "failure",
+    },
+  ])("decides a watched change when the floor job $name", ({ name, floor, ...options }) => {
+    const { notice } = expectFloor(options, floor, floor === "success" ? "success" : "failure");
+    if (floor === "pending") {
+      expect(notice).toContain("/allow-schema-floor-change");
+      expect(notice).toContain("make the change additive");
+      expect(notice).toContain("can no longer go back to an older release");
+      expect(notice?.includes(floorJob.html_url)).toBe(name !== "missing");
+    } else {
+      expect(notice).toBeUndefined();
+    }
+  });
+
+  it("does not let approval replace a cancelled or running floor job", () => {
+    const comments = [floorNotice, floorApproval];
+    expectFloor({ comments, job: { ...floorJob, conclusion: "cancelled" } }, "failure", "failure");
+    expectFloor(
+      { comments, ci: { status: "in_progress", conclusion: null } },
+      "pending",
+      "pending",
+    );
+  });
+
+  it("requires approval for an edit of the check even when its job passed", () => {
+    const job = passedJob;
+    const filenames = [checkFile];
+    const { notice } = expectFloor({ filenames, job }, "pending", "failure");
+    expect(notice).toContain(checkFile);
+    expectFloor(
+      { filenames: [floorFile, ".github/workflows/ci.yml"], job, patch: "+  other: 1" },
+      "pending",
+      "failure",
+    );
+    expectFloor({ filenames, job, comments: [floorNotice, floorApproval] }, "success", "success");
+  });
+
+  it.each([
+    { file: ".github/workflows/ci.yml", patch: "+  other: 1", floor: "success" },
+    { file: ".github/workflows/ci.yml", patch: "-  schema-reader-floor:", floor: "pending" },
+    { file: ".github/workflows/ci.yml", patch: " run_schema_reader_floor: x", floor: "pending" },
+    { file: ".github/workflows/ci.yml", patch: undefined, floor: "pending" },
+    { file: "package.json", patch: '+  "other": "1"', floor: "success" },
+    { file: "package.json", patch: '-  "check:schema-reader-floor": "x"', floor: "pending" },
+  ])("reviews a $file edit with patch $patch as $floor", ({ file, patch, floor }) => {
+    const manifest = {
+      type: "file",
+      encoding: "base64",
+      content: Buffer.from('{"name":"openclaw"}').toString("base64"),
+    };
+    const { notice } = expectFloor(
+      {
+        filenames: [file],
+        job: null,
+        patch,
+        routes: {
+          [`GET /repos/openclaw/openclaw/compare/${pr.base.sha}...${head}`]: {
+            base_commit: { sha: pr.base.sha },
+            merge_base_commit: { sha: pr.base.sha },
+          },
+          [`GET /repos/openclaw/openclaw/dependency-graph/compare/${pr.base.sha}...${head}`]: [],
+          [`GET /repos/openclaw/openclaw/contents/package.json?ref=${pr.base.sha}`]: manifest,
+          [`GET /repos/openclaw/openclaw/contents/package.json?ref=${head}`]: manifest,
+        },
+      },
+      floor,
+      floor === "success" ? "success" : "failure",
+    );
+    expect(notice?.includes(file) ?? false).toBe(floor === "pending");
+  });
+
+  it("passes after another maintainer approves, without hiding other CI failures", () => {
+    const comments = [floorNotice, floorApproval];
+    const { notice } = expectFloor({ comments }, "success", "success");
+    expect(notice).toContain("Approved by @reviewer");
+    expectFloor({ comments, gateJob: { ...gate, conclusion: "failure" } }, "success", "failure");
+  });
+
+  it.each([
+    { name: "the PR author, an admin", comment: { user: pr.user } },
+    { name: "a co-author of a bot PR", people: commitPeople([person(1), person(9)]) },
+    { name: "a committer", people: commitPeople([person(1)], person(9)) },
+    { name: "a write-only user", role: "write" },
+    { name: "a bot", comment: { user: { ...floorApproval.user, type: "Bot" } } },
+    { name: "an edited comment", comment: { updated_at: "2026-01-01T11:05:00Z" } },
+    {
+      name: "a comment older than the notice",
+      comment: { created_at: "2026-01-01T09:00:00Z", updated_at: "2026-01-01T09:00:00Z" },
+    },
+    {
+      name: "a comment for an earlier push",
+      notice: { body: floorNotice.body.replace(head, "c".repeat(40)) },
+    },
+    {
+      name: "an unlinked commit identity",
+      people: commitPeople([person(null)]),
+      blocked: "cannot link",
+    },
+    {
+      name: "an incomplete commit list",
+      people: commitPeople(undefined, undefined, 2),
+      blocked: "did not return every commit",
+    },
+  ])("refuses approval by $name", ({ comment, notice, people, role = "maintain", blocked }) => {
+    const review = expectFloor(
+      {
+        people,
+        comments: [
+          { ...floorNotice, ...notice },
+          { ...floorApproval, ...comment },
+        ],
+        routes: {
+          "GET /repos/openclaw/openclaw/collaborators/reviewer/permission": { role_name: role },
+        },
+      },
+      "pending",
+      "failure",
+    );
+    if (blocked) {
+      expect(review.notice).toContain(blocked);
+    } else {
+      expect(review.notice).not.toContain("Nobody can approve yet");
+    }
+  });
+
+  it("ignores web-flow and GitHub App identities in commits", () => {
+    expectFloor(
+      {
+        comments: [floorNotice, floorApproval],
+        people: commitPeople(
+          [person(1), person(null, "5+helper[bot]@users.noreply.github.com")],
+          person(null, "noreply@github.com"),
+        ),
+      },
+      "success",
+      "success",
+    );
+  });
+
+  it("withdraws approval when the approver loses the role before publication", () => {
+    expectFloor(
+      {
+        comments: [floorNotice, floorApproval],
+        routes: {
+          "GET /repos/openclaw/openclaw/collaborators/reviewer/permission": {
+            responses: [{ role_name: "maintain" }, { role_name: "write" }],
+          },
+        },
+      },
+      "pending",
+      "failure",
+    );
+  });
+
+  it("fails closed when commit authors stay unavailable", () => {
+    const { result } = floorReview({
+      comments: [floorNotice, floorApproval],
+      people: { httpError: 502 },
+    });
+    expectReview(result, false, 1, [1_000, 2_000, 4_000]);
+    expect(result.combined.at(-1)).toBe("failure");
   });
 });

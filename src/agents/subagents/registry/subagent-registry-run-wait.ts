@@ -19,7 +19,7 @@ import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
 import { waitForAgentRun } from "../../run-wait.js";
-import { withSubagentOutcomeTiming } from "../announce/subagent-announce-output.js";
+import { withSubagentOutcomeTiming } from "../subagent-run-outcome.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,

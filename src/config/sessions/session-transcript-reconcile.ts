@@ -113,10 +113,13 @@ export function reconcileRewrittenTranscriptIndex(
   database: OpenClawAgentDatabase,
   sessionId: string,
   rebuildSynchronously: boolean,
+  onProjectionReconcileNeeded?: () => void,
 ): void {
   markSessionTranscriptIndexDirtyInTransaction(database.db, sessionId);
   if (rebuildSynchronously) {
     reconcileSessionTranscriptIndexInTransaction(database.db, sessionId);
+  } else if (onProjectionReconcileNeeded) {
+    onProjectionReconcileNeeded();
   } else {
     scheduleTranscriptProjectionReconcile(database, sessionId, true, {});
   }
@@ -597,6 +600,18 @@ export async function waitForSessionTranscriptProjection(
     databaseOptions,
     abortSignal,
   );
+}
+
+export async function catchUpSessionTranscriptIndexes(
+  input: OpenClawAgentDatabaseOptions,
+  sessionIds: readonly string[],
+  signal: AbortSignal,
+): Promise<void> {
+  const params = prepareReconcileParams(input);
+  for (const sessionId of sessionIds) {
+    startSessionTranscriptIndexReconcile({ ...params, preferredSessionId: sessionId });
+    await waitForPreparedSessionTranscriptProjection(sessionId, params, signal);
+  }
 }
 
 export async function waitForPreparedSessionTranscriptProjection(

@@ -45,12 +45,15 @@ import {
   normalizePositiveInt,
   normalizePositiveTimerMs,
 } from "./shared.js";
+import {
+  DEFAULT_FILE_MAX_BYTES,
+  DEFAULT_FILE_TIMEOUT_MS,
+  readSingleValueSecretFile,
+} from "./single-value-file.js";
 
 const DEFAULT_PROVIDER_CONCURRENCY = 4;
 const DEFAULT_MAX_REFS_PER_PROVIDER = 512;
 const DEFAULT_MAX_BATCH_BYTES = 256 * 1024;
-const DEFAULT_FILE_MAX_BYTES = 1024 * 1024;
-const DEFAULT_FILE_TIMEOUT_MS = 5_000;
 const DEFAULT_EXEC_TIMEOUT_MS = 5_000;
 const DEFAULT_EXEC_MAX_OUTPUT_BYTES = 1024 * 1024;
 const SAFE_EXEC_ERROR_CODES = new Set(["AMBIGUOUS_DUPLICATE_KEY", "NOT_FOUND"]);
@@ -190,15 +193,18 @@ async function resolveProviderRefs({
           DEFAULT_FILE_TIMEOUT_MS,
         );
         const maxBytes = normalizePositiveInt(providerConfig.maxBytes, DEFAULT_FILE_MAX_BYTES);
+        const label = `secrets.providers.${providerName}.path`;
         try {
           const { buffer: payload } = await retryAsync(
             () =>
-              readSecureFile({
-                filePath,
-                label: `secrets.providers.${providerName}.path`,
-                io: { maxBytes, timeoutMs },
-                permissions: { allowInsecure: false },
-              }),
+              providerConfig.mode === "singleValue"
+                ? readSingleValueSecretFile({ filePath, label, maxBytes, timeoutMs })
+                : readSecureFile({
+                    filePath,
+                    label,
+                    io: { maxBytes, timeoutMs },
+                    permissions: { allowInsecure: false },
+                  }),
             {
               attempts: 3,
               minDelayMs: 250,

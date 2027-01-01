@@ -12,6 +12,7 @@ import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { CronJobConfigRevisionConflictError } from "../config-revision.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { resolveDeliveryTarget } from "../isolated-agent/delivery-target.js";
 import type { CronJob, CronJobPatch } from "../types.js";
@@ -442,6 +443,90 @@ it("clears a retained alert account when a declaration moves the report", async 
       expect((await readJob(fixture, job.id))?.failureAlert).toEqual(expected);
       expect(await fixture.cron.add(next)).toMatchObject({ id: job.id, updated: false });
     }
+  });
+});
+
+it.each([
+  ["Slack to Telegram", "slack", toTelegram.delivery, undefined],
+  ["Slack to Telegram, repeating only the threshold", "slack", toTelegram.delivery, undefined, {}],
+  ["Slack to a pinned Slack chat", "slack", slackReports, "ops"],
+  ["Telegram to a pinned Telegram chat", "telegram", toTelegram.delivery, "ops"],
+] as const)("re-declares a report from its last chat: %s", async (...row) => {
+  const [, chat, delivery, accountId, alert = { accountId: "ops" }] = row;
+  const routes = {
+    "agent:main:slack": slackReports,
+    "agent:main:telegram": { channel: "telegram", to: "7" },
+  };
+  await withLastChats(routes, async (fixture) => {
+    const input = makeCronJob({
+      id: crypto.randomUUID(),
+      agentId: "main",
+      sessionKey: `agent:main:${chat}`,
+      declarationKey: "report",
+      delivery: { mode: "announce", channel: "last" },
+      failureAlert: { after: 4, accountId: "ops" },
+    });
+    const { id } = await fixture.cron.add(input);
+    const moved = {
+      ...input,
+      delivery: { mode: "announce" as const, ...delivery },
+      failureAlert: { after: 4, ...alert },
+    };
+    expect(await fixture.cron.add(moved)).toMatchObject({ id, updated: true });
+    expect((await readJob(fixture, id))?.failureAlert).toEqual({
+      after: 4,
+      ...(accountId ? { accountId } : {}),
+    });
+    expect(await fixture.cron.add(moved)).toMatchObject({ id, updated: false });
+  });
+});
+
+it("keeps the alert account when only the chat that created the report was on another channel", async () => {
+  const routes = {
+    "agent:main:slack": slackReports,
+    "agent:main:telegram": { channel: "telegram", to: "7" },
+  };
+  await withLastChats(routes, async (fixture) => {
+    const input = makeCronJob({
+      id: crypto.randomUUID(),
+      agentId: "main",
+      sessionKey: "agent:main:telegram",
+      declarationKey: "report",
+      delivery: { mode: "announce", channel: "last" },
+      failureAlert: { after: 4, accountId: "ops" },
+    });
+    const sourceConversation = { sessionKey: "agent:main:slack", sessionId: "made" };
+    const { id } = await fixture.cron.add(input, { sourceConversation });
+    const moved = { ...input, delivery: { mode: "announce" as const, ...toTelegram.delivery } };
+    expect(await fixture.cron.add(moved)).toMatchObject({ id, updated: true });
+    expect((await readJob(fixture, id))?.failureAlert).toEqual(input.failureAlert);
+  });
+});
+
+it("refuses a re-declaration when the report is edited while its last chat is read", async () => {
+  await withLastChats({ "agent:main:slack": slackReports }, async (fixture) => {
+    const input = makeCronJob({
+      id: crypto.randomUUID(),
+      agentId: "main",
+      sessionKey: "agent:main:slack",
+      declarationKey: "report",
+      delivery: { mode: "announce", channel: "last" },
+      failureAlert: { after: 4, accountId: "ops" },
+    });
+    const { id } = await fixture.cron.add(input);
+    const read = fixture.state.deps.resolveOriginDeliveryContext;
+    fixture.state.deps.resolveOriginDeliveryContext = async (route) => {
+      fixture.state.deps.resolveOriginDeliveryContext = read;
+      await fixture.cron.update(id, { name: "Peer edit" });
+      return await read?.(route);
+    };
+    const moved = { ...input, delivery: { mode: "announce" as const, ...toTelegram.delivery } };
+    await expect(fixture.cron.add(moved)).rejects.toThrow(CronJobConfigRevisionConflictError);
+    expect(await readJob(fixture, id)).toMatchObject({
+      name: "Peer edit",
+      delivery: { channel: "last" },
+      failureAlert: { accountId: "ops" },
+    });
   });
 });
 

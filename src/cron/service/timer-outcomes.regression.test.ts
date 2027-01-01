@@ -422,13 +422,45 @@ it.each([{ min: "1m" }, { min: "1m", max: "1h" }])(
   },
 );
 
+it.each(["done", "blocked"] as const)(
+  "only starts temporary expiry on a completed stop: %s",
+  (outcome) => {
+    const { job, apply } = outcomeFixture(startedAt, { lifetime: "temporary" });
+    const result = { outcome, summary: "Status" };
+    apply({ status: "ok", result, delivered: true });
+    expect(job.enabled).toBe(true);
+    expect(job.state.retiredAtMs).toBeUndefined();
+    apply({ status: "ok", result, nextCheck: { delayMs: Infinity }, delivered: true });
+    expect(job.enabled).toBe(false);
+    expect(job.state.retiredAtMs).toBe(outcome === "done" ? startedAt + 10 : undefined);
+  },
+);
+
+it("retires a paused temporary job only on explicit successful completion", () => {
+  const { job, apply } = outcomeFixture(startedAt, { lifetime: "temporary", enabled: false });
+  apply({ status: "ok" }, { scheduleMode: "preserve" });
+  expect(job.state.retiredAtMs).toBeUndefined();
+  apply(
+    {
+      status: "ok",
+      completionStatus: "succeeded",
+      result: { outcome: "done", summary: "Finished" },
+      nextCheck: { delayMs: Infinity },
+    },
+    { scheduleMode: "preserve" },
+  );
+  expect(job.state.retiredAtMs).toBe(startedAt + 10);
+});
+
 it("keeps an automation on when its final report could not be delivered", () => {
   const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    lifetime: "temporary",
     delivery: { mode: "webhook", to: "https://example.com/hook" },
   });
   const result = { outcome: "done", summary: "Release 4.2 shipped." } as const;
   apply({ status: "ok", result, nextCheck: { delayMs: Infinity }, completionStatus: "failed" });
   expect(job.enabled).toBe(true);
+  expect(job.state.retiredAtMs).toBeUndefined();
   expect(JSON.stringify(deferredNotifications)).not.toContain("now off");
 });
 
@@ -1507,6 +1539,14 @@ it.each(["at", "every"] as const)(
       return nextJob;
     };
 
+    const labeled = mutate(
+      { ...base, deleteAfterRun: kind === "at" },
+      { lifetime: "lasting", deleteAfterRun: false },
+      startedAt + 1_000,
+      false,
+    );
+    expect(labeled.state.restartRetryConsumed).toEqual({ sessionId: "sess-a" });
+    expect(labeled.state.nextRunAtMs).toBe(atMs);
     const paused = mutate(base, { enabled: false }, startedAt + 1_000);
     if (kind === "at") {
       expect(paused.state.restartRetryConsumed).toEqual({ sessionId: "sess-a" });
