@@ -887,13 +887,64 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
+  fun olderHistoryKeepsAPlacementFromALiveEvent() =
+    runTest {
+      var placement = """"sidebarParentKey":"agent:main:parent","sidebarRoot":false"""
+      var release: CompletableDeferred<Unit>? = null
+      val (controller) =
+        chatControllerTestSetup {
+          respond("sessions.list") {
+            check(release == null) { "offline" }
+            """{"sessions":[{"key":"main","agentId":"main","sessionId":"session-main",$placement}]}"""
+          }
+          respond("health", "{}")
+          respond("chat.history") {
+            val sampled = placement
+            release?.await()
+            """{"sessionId":"session-main","messages":[],"sessionInfo":{"key":"main","agentId":"main","sessionId":"session-main",$sampled}}"""
+          }
+        }
+
+      fun row() = controller.sessions.value.single()
+      controller.handleGatewayEvent("health", null)
+      controller.load("main")
+      controller.refreshSessions(limit = 50)
+      advanceUntilIdle()
+      assertEquals("agent:main:parent", row().sidebarParentKey)
+
+      suspend fun moveDuringHistory(next: String) {
+        val held = CompletableDeferred<Unit>()
+        release = held
+        controller.refresh()
+        runCurrent()
+        placement = next
+        controller.handleGatewayEvent(
+          "sessions.changed",
+          """{"reason":"patch","sessionKey":"main","agentId":"main","session":{"key":"main","agentId":"main","sessionId":"session-main",$next}}""",
+        )
+        runCurrent()
+        held.complete(Unit)
+        advanceUntilIdle()
+      }
+
+      moveDuringHistory(""""category":"Work","sidebarRoot":true""")
+      assertEquals("Work", row().category)
+      assertEquals(true, row().sidebarRoot)
+      assertEquals(null, row().sidebarParentKey)
+
+      moveDuringHistory(""""sidebarParentKey":"agent:main:parent","sidebarRoot":false""")
+      assertEquals(null, row().category)
+      assertEquals(false, row().sidebarRoot)
+      assertEquals("agent:main:parent", row().sidebarParentKey)
+    }
+
+  @Test
   fun historyClearsAGroupAfterAMissedEvent() =
     runTest {
       var placement = """"category":"Work","sidebarRoot":false"""
       val (controller) =
         chatControllerTestSetup {
           respond("sessions.list") {
-            // Only history may answer after the missed event.
             check("category" in placement) { "offline" }
             """{"sessions":[{"key":"main","agentId":"main","sessionId":"session-main",$placement}]}"""
           }

@@ -7,6 +7,7 @@ import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.chat.SessionSnooze
 import ai.openclaw.app.chat.isSessionRunActive
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawLoadingState
 import ai.openclaw.app.ui.design.ClawPlainIconButton
@@ -884,6 +885,8 @@ private fun SessionRow(
               pinAccess == PersonalSessionPinAccess.Unsupported -> nativeString("Update the Gateway to change personal session pins.")
               !pinAccess.canEdit(session.sharingRole) -> nativeString("Personal pins are read-only here.")
               nextPinned == false -> nativeString("Unpin")
+              session.sidebarParentHidden == true -> nativeString("This thread can't be pinned while its parent is hidden.")
+              !session.isPinnable() -> nativeString("Pin the parent thread instead.")
               else -> nativeString("Pin")
             }
           SessionMenuItem(pinLabel, enabled = nextPinned != null) {
@@ -1184,17 +1187,28 @@ internal fun isSessionVisibleInNavigation(
   nowMs: Long = System.currentTimeMillis(),
 ): Boolean = !session.isSnoozed(nowMs) && (session.key == currentSessionKey || (session.archived != true && !isAutomationSession(session)))
 
-/** Snooze hides a saved pin from the roster rank; it does not remove the preference. */
+/** Snoozing or filing a chat hides its saved pin from the roster rank; it does not remove the preference. */
 internal fun PersonalSessionPinAccess.nextSessionPin(
   session: ChatSessionEntry,
   nowMs: Long,
 ): Boolean? =
   when {
     this !is PersonalSessionPinAccess.Verified || !canEdit(session.sharingRole) -> null
-    !session.isSnoozed(nowMs) -> session.pinned != true
+    !session.isSnoozed(nowMs) && session.pinned == true -> false
+    !session.isSnoozed(nowMs) && session.isPinnable() -> true
     session.key in savedKeys -> false
     else -> null
   }
+
+/** Same rule as isPinnableSessionEntry in the Gateway, which refuses to pin child sessions. */
+internal fun ChatSessionEntry.isPinnable(): Boolean {
+  val agentId = resolveAgentIdFromMainSessionKey(key)
+  if (key.removePrefix("agent:$agentId:").startsWith("subagent:") || sidebarParentHidden == true) return false
+  if (sidebarRoot == true) return true
+  if (sidebarParentKey != null || !spawnedBy.isNullOrBlank()) return false
+  val parentKey = parentSessionKey?.trim().orEmpty()
+  return parentKey.isEmpty() || parentKey == "agent:$agentId:main"
+}
 
 internal fun canSnoozeSession(session: ChatSessionEntry): Boolean {
   val key = session.key.trim().lowercase()

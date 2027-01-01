@@ -110,6 +110,34 @@ class SessionsScreenGroupingTest {
   }
 
   @Test
+  fun onlyTopLevelSessionsOfferPinAndEveryPinnedOneOffersUnpin() {
+    val writable = PersonalSessionPinAccess.Verified(ownSessionsOnly = false)
+    val root = ChatSessionEntry(key = "agent:main:chat", updatedAtMs = 1, sidebarRoot = true)
+    val child = root.copy(sidebarRoot = false)
+    val pinnable =
+      listOf(
+        root,
+        root.copy(parentSessionKey = "agent:main:other"),
+        child,
+        child.copy(parentSessionKey = "agent:main:main"),
+        root.copy(key = "agent:subagent:chat"),
+      )
+    val refused =
+      listOf(
+        child.copy(sidebarParentKey = "agent:main:parent"),
+        child.copy(sidebarParentKey = "agent:main:parent", category = "Work"),
+        root.copy(sidebarParentHidden = true),
+        child.copy(spawnedBy = "agent:main:main"),
+        child.copy(parentSessionKey = "agent:main:other"),
+        root.copy(key = "agent:main:subagent:one"),
+      )
+    assertEquals(pinnable.map { true }, pinnable.map { writable.nextSessionPin(it, nowMs = 0) })
+    assertEquals(refused.map { null }, refused.map { writable.nextSessionPin(it, nowMs = 0) })
+    assertEquals(refused.map { false }, refused.map { writable.nextSessionPin(it.copy(pinned = true), nowMs = 0) })
+    assertEquals(refused.map { false }, refused.map { writable.copy(savedKeys = setOf(it.key)).nextSessionPin(it, nowMs = 0) })
+  }
+
+  @Test
   fun snoozeMenuRequiresADurableNonArchivedUnprotectedSession() {
     val eligible = session("agent:main:dashboard:work").copy(sessionId = "durable")
     assertEquals(true, canSnoozeSession(eligible))

@@ -398,6 +398,7 @@ class ChatController internal constructor(
     val isCurrent: () -> Boolean,
   ) {
     var list: SessionListSample? = null
+    var placementChanged = false
   }
 
   private fun ChatSessionEntry.withGatewayClock(offsetMs: Long?): ChatSessionEntry =
@@ -7766,6 +7767,9 @@ class ChatController internal constructor(
     val applied =
       synchronized(gatewayScopeApplyLock) {
         if (eventKey == _sessionKey.value && "label" in eventObject) rememberSelectedManualTitle(entry, entry.key, eventOwner)
+        if (eventKey == _sessionKey.value && ("sidebarRoot" in eventObject || "category" in eventObject || "sidebarParentKey" in eventObject)) {
+          activeHistoryReads.values.forEach { it.placementChanged = true }
+        }
         upsertSessionEntry(
           entry = if (ownedEntry.ownerAgentId == eventOwner) ownedEntry else ownedEntry.copy(ownerAgentId = eventOwner),
           replaceRunActivity = authoritativeSessionSettings && (isFullSessionSnapshot(payload) || isFullSessionSnapshot(eventObject)),
@@ -9525,9 +9529,20 @@ class ChatController internal constructor(
       history.sessionInfo.takeIf { includeSessionInfo }?.copy(hasSessionUsageMetadata = true)
         ?: thinkingLevel?.let { ChatSessionEntry(key = history.sessionKey, updatedAtMs = null, thinkingLevel = it) }
         ?: return null
-    val entry = info.copy(ownerAgentId = ownerAgentId, thinkingLevel = thinkingLevel ?: info.thinkingLevel)
+    val read = activeHistoryReads[sequence]
+    // An event that arrived during the read knows the newer group and parent.
+    val placed = currentSelectedSession()?.takeIf { read?.placementChanged == true && it.key == info.key } ?: info
+    val entry =
+      info.copy(
+        ownerAgentId = ownerAgentId,
+        thinkingLevel = thinkingLevel ?: info.thinkingLevel,
+        category = placed.category,
+        sidebarRoot = placed.sidebarRoot,
+        sidebarParentKey = placed.sidebarParentKey,
+        sidebarParentHidden = placed.sidebarParentHidden,
+      )
     val hasSessionInfo = includeSessionInfo && history.sessionInfo != null
-    val list = activeHistoryReads[sequence]?.list?.takeIf { hasSessionInfo && it.row.key == entry.key }
+    val list = read?.list?.takeIf { hasSessionInfo && it.row.key == entry.key }
     if (list != null && !list.acceptsHistory(entry, sequence)) return currentSelectedSession()
     if (hasSessionInfo) {
       val gatewayScope = currentCacheScope()
