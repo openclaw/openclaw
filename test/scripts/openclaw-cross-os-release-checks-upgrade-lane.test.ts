@@ -1,9 +1,18 @@
 import { type ChildProcessByStdio, spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { devNull, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as Installer from "../../scripts/lib/cross-os-release-checks/install.ts";
@@ -676,6 +685,176 @@ describe("cross-OS manual gateway lane evidence", () => {
       expect(result.error).toContain(`${code}: package directory is locked`);
     }
   });
+
+  function decemberUpgrade() {
+    windows();
+    mocks.readInstalledVersion.mockReset().mockReturnValue("2026.12.26");
+    installedVersion("2026.12.27");
+    return {
+      ...upgradeParams(),
+      baselineSpec: "openclaw@2026.12.26",
+      build: { ...candidate, candidateVersion: "2026.12.27" },
+    };
+  }
+  it("rejects a mismatched December baseline before update", async () => {
+    const result = await runUpgradeLane({ ...decemberUpgrade(), baselineSpec: "openclaw@latest" });
+    expect(result.error).toContain("pinned older baseline");
+    expect(mocks.runOpenClaw).not.toHaveBeenCalled();
+  });
+  it.each(["Command timed out", "EPERM"])(
+    "preserves the December updater failure without a direct install: %s",
+    async (failure) => {
+      const params = decemberUpgrade();
+      if (failure === "EPERM") {
+        mocks.runOpenClaw.mockResolvedValueOnce(
+          commandResult(
+            "",
+            1,
+            "global install swap: EPERM unlink /prefix/.openclaw-1-2/native.node",
+          ),
+        );
+      } else {
+        mocks.runOpenClaw.mockRejectedValueOnce(updateTimeout());
+      }
+      const result = await runUpgradeLane(params);
+      expect(result.error).toContain(failure);
+      expect(result.updateFallback).toBeUndefined();
+      expect(mocks.installPackageSpec).toHaveBeenCalledTimes(1);
+      expect(mocks.startGateway).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["success", "wrong build", "rpc failure", "stale capture"])(
+    "checks the December terminal Windows update: %s",
+    async (scenario) => {
+      const params = decemberUpgrade();
+      const { build } = params;
+      const events: string[] = [];
+      mocks.startGateway.mockImplementation(async ({ force }) => {
+        if (events.length) {
+          expect(force).toBe(false);
+          events.push("restart");
+        }
+        return { ...gatewayFixture(), child: { pid: 123, exitCode: null, signalCode: null } };
+      });
+      mocks.stopGateway.mockImplementation(async (gateway) => {
+        if (gateway) {
+          events.push("stop");
+          gateway.child.exitCode = 0;
+        }
+      });
+      mocks.runAgentTurn.mockImplementation(async () => {
+        events.push("agent");
+        return commandResult("OK");
+      });
+      mocks.runOpenClaw.mockImplementation(async (call) => {
+        const { args } = call;
+        if (args[0] === "models") {
+          const rootDir = dirname(call.cwd);
+          expect(call.cwd).toBe(join(rootDir, "home"));
+          expect(call.cliPath).toBe(
+            join(rootDir, "prefix", "node_modules", "openclaw", "openclaw.mjs"),
+          );
+          expect(args).toEqual(["models", "set", params.providerConfig.model]);
+          const captures = join(call.cwd, ".openclaw", "tmp", "plugin-captures");
+          const [instance] = readdirSync(captures);
+          if (!instance) {
+            throw new Error("Expected a staged capture before models set");
+          }
+          expect(readFileSync(join(captures, instance, "owner.sqlite"), "utf8")).toBe("");
+          if (scenario !== "stale capture") {
+            renameSync(join(captures, instance), join(rootDir, "simulated-reclamation"));
+          }
+          events.push("models");
+          return commandResult();
+        }
+        const root = join(call.lane.prefixDir, "node_modules", "openclaw");
+        if (args[0] === "update" && args[1] !== "status") {
+          expect(args.slice(0, 3)).toEqual(["update", "--tag", params.candidateUrl]);
+          mkdirSync(join(root, "dist"), { recursive: true });
+          writeFileSync(join(root, "openclaw.mjs"), "cli");
+          writeFileSync(join(root, "node-host-launcher.mjs"), "launcher");
+          writeFileSync(
+            join(root, "package.json"),
+            JSON.stringify({ version: build.candidateVersion }),
+          );
+          writeFileSync(
+            join(root, "dist", "build-info.json"),
+            JSON.stringify({ commit: build.sourceSha, buildId: "candidate" }),
+          );
+          return jsonResult({ status: "ok", phase: "finished" });
+        }
+        if (args[0] !== "gateway") {
+          return commandResult("{}");
+        }
+        expect(call.cliPath).toBeUndefined();
+        expect(call.logPath).toBe(devNull);
+        if (call.args[1] === "status") {
+          return jsonResult({
+            rpc: {
+              ok: true,
+              url: `ws://127.0.0.1:${call.lane.gatewayPort}`,
+              server: {
+                version: build.candidateVersion,
+                buildId: scenario === "wrong build" ? "bootstrap" : "candidate",
+              },
+            },
+          });
+        }
+        if (scenario === "rpc failure") {
+          throw new Error("sensitive output tail");
+        }
+        expect(call.args).toContain("tools.invoke");
+        events.push("status");
+        return jsonResult({
+          ok: true,
+          source: "core",
+          toolName: "session_status",
+          output: {
+            details: {
+              ok: true,
+              agentId: "main",
+              sessionKey: "agent:main:main",
+              statusText: "ready",
+            },
+          },
+        });
+      });
+      const result = await runUpgradeLane(params);
+      if (scenario === "stale capture") {
+        expect(result.error).toContain("Unexpected capture custody at after-models-set");
+        expect(events).toEqual(["agent", "stop", "models"]);
+        return;
+      }
+      if (scenario !== "success") {
+        expect(result.status).toBe("fail");
+        expect(result.error).toContain(
+          scenario === "wrong build"
+            ? "did not confirm the candidate build"
+            : "session_status verification failed",
+        );
+        expect(result.error).not.toContain("sensitive output tail");
+        return;
+      }
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe("pass");
+      expect(events).toEqual(["agent", "stop", "models", "restart", "status", "stop"]);
+      const rows = readLog("upgrade-capture-integrity")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(rows.map((row) => row.step)).toEqual([
+        "prepared",
+        "after-models-set",
+        "after-restart-session-status",
+        "after-stop",
+      ]);
+      expect(rows.at(-1)).toMatchObject({
+        reclaimed: true,
+        prefix: { files: 4 },
+        unrelated: { files: 3 },
+      });
+    },
+  );
 
   describe("prepared release-aware first hop", () => {
     function arrangePreparedUpdate(lastRun: Record<string, unknown>) {
