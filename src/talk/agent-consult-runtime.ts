@@ -494,6 +494,13 @@ async function runRealtimeVoiceAgentConsult(
       }
 
       const sessionEntry = await (async () => {
+        if (
+          runsAgentTurn &&
+          params.bootstrapContextMode === "none" &&
+          initialSessionEntry?.sessionId?.trim()
+        ) {
+          return initialSessionEntry;
+        }
         const { cfg, sessionKey, spawnedBy, contextMode, agentRuntime, logger } = params;
         const now = Date.now();
         const deliveryFields = resolveDeliverySessionFields(resolvedDeliveryContext);

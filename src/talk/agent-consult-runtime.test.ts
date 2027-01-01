@@ -459,6 +459,7 @@ describe("realtime voice agent consult runtime", () => {
       updatedAt: 1,
     };
     await runConsult(runtime, { runner: "agent-turn", sessionKey, bootstrapContextMode: "none" });
+    expect(sessionStore[sessionKey].updatedAt).toBe(1);
     const [turn] = expectDefined(runCommandFromIngress.mock.calls[0], "agent turn");
     expect(turn).toMatchObject({
       sessionKey,
