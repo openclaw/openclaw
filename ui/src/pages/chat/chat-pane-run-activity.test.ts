@@ -211,6 +211,41 @@ it("keeps the follow-up wait when chat.send acknowledges a mixed-case thread bef
   await render("1m 2s");
 });
 
+it.each([
+  ["agent:main:main:thread:$Ab", "1m 2s"],
+  ["agent:main:main:thread:$aB", "2s"],
+])(
+  "recovers only the visible thread's wait when history confirms %s before retry",
+  async (routingSessionKey, elapsed) => {
+    const { state, render, clock, sessionInfo, history } = workingTimer([98_000]);
+    const key = "agent:main:main:thread:$Ab";
+    sessionInfo.key = key;
+    sessionInfo.sessionId = "current";
+    sessionInfo.activeRunStart = { runId: "live", startedAt: 98_000 };
+    state.sessionKey = key;
+    state.currentSessionId = "current";
+    state.sessionsResult = sessionsResult([sessionInfo]);
+    clock.mockReturnValue(38_000);
+    const item = expectDefined(enqueueChatMessage(state, "Follow up"), "queued follow-up");
+    updateQueuedMessage(state, item.id, (queued) => ({
+      ...queued,
+      sessionKey: key.toLowerCase(),
+      routingSessionKey,
+      sessionId: "current",
+      queueMode: "followup",
+      waitingForInjection: true,
+      sendState: "waiting-reconnect",
+      sendRunId: "live",
+      sendAttempts: 1,
+    }));
+    clock.mockReturnValue(100_000);
+    history.inputReceipts = [{ runId: "live", state: "consumed", consumedByEventId: "input" }];
+    await loadChatHistory(state);
+    expect(state.chatQueue).toHaveLength(0);
+    await render(elapsed);
+  },
+);
+
 it("keeps a queued follow-up's elapsed time through acknowledgment and a later row", async () => {
   const gate = Promise.withResolvers<void>();
   const beforeAck = vi.fn(() => gate.promise);

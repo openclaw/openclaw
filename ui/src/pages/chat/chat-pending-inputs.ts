@@ -19,6 +19,7 @@ import {
   promoteRetainedRunStart,
   retainChatRunStart,
 } from "../../lib/session-run-state.ts";
+import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
@@ -280,15 +281,12 @@ export function reconcilePendingInputPage(
       continue;
     }
     const delivered = !stopped.has(runId) && !canonical?.isImported;
+    const reconnectTarget = {
+      sessionKey: item.sessionKey ?? state.sessionKey,
+      agentId: item.agentId,
+    };
     if (delivered) {
-      const sessionKey = item.sessionKey ?? state.sessionKey;
-      retainReconnectReply(
-        state,
-        runId,
-        { sessionKey, agentId: item.agentId },
-        item.routingSessionKey,
-        item.sessionId,
-      );
+      retainReconnectReply(state, runId, reconnectTarget, item.routingSessionKey, item.sessionId);
     }
     const removed = removeQueuedMessage(state, item.id);
     if (
@@ -300,7 +298,7 @@ export function reconcilePendingInputPage(
           item.queueMode === "followup" &&
           item.waitingForInjection)) &&
       item.queueMode !== "steer" &&
-      (!item.sessionKey || item.sessionKey === state.sessionKey)
+      visibleDeliverySessionMatches(state, reconnectTarget, item.routingSessionKey)
     ) {
       retainChatRunStart(
         state,
