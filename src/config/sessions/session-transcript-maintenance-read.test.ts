@@ -86,6 +86,10 @@ it("pages selected rewrite gaps without loading retained bodies or abandoned bra
       },
       ...gap,
       message("end", "gap-129", large),
+      ...Array.from({ length: 300 }, (_, index) =>
+        message(`later-${index}`, index ? `later-${index - 1}` : "end", "later ".repeat(100)),
+      ),
+      { type: "leaf", id: "back", parentId: "later-299", targetId: "end", appendParentId: "end" },
     ]);
     const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
     const { version } = readSessionTranscriptMaintenance(database, scope, { operation: "version" });
@@ -116,6 +120,24 @@ it("pages selected rewrite gaps without loading retained bodies or abandoned bra
       expect(last.rewrite?.nextEntryId).toBeUndefined();
       expect(last.version).toEqual(first.version);
       expect([...(first.events ?? []), ...(last.events ?? [])]).toEqual(gap);
+      const beforeSibling = reads.rowCounts.transcript;
+      const sibling = readSessionTranscriptMaintenance(database, scope, {
+        operation: "rewrite",
+        version,
+        entryId: "start",
+        pendingLeafId: "abandoned",
+        retainedIds: ["start", "abandoned"],
+      });
+      expect(sibling.rewrite).toEqual({
+        keptTargets: [],
+        parentId: "prefix",
+        order: ["start", "abandoned"],
+      });
+      expect(sibling.events).toEqual([]);
+      // Even a payload-free navigation scan must stop before the later branch.
+      const siblingRows = reads.rowCounts.transcript - beforeSibling;
+      expect(siblingRows).toBeGreaterThan(0);
+      expect(siblingRows).toBeLessThan(gap.length);
       expect(reads.textBytes.transcript).toBeLessThan(128 * 1024);
       expect(() => read("abandoned")).toThrow("selected");
     } finally {
@@ -149,12 +171,20 @@ it("pages selected rewrite gaps without loading retained bodies or abandoned bra
 it("resolves an indexed stale selection after an imported reset", () =>
   withSessionState("rewrite-imported-reset", async ({ scope }) => {
     const { sessionId } = scope;
+    const prefix = Array.from({ length: 96 }, (_, index) =>
+      messageEvent(
+        `past-${index}`,
+        index ? `past-${index - 1}` : null,
+        makeUserMessage("past", index),
+      ),
+    );
     await seedUnindexedTranscriptForTest({
       ...scope,
       entry: { sessionId, updatedAt: 2 },
       events: [
         { type: "session", id: sessionId, version: 3 },
-        messageEvent("stale", null, makeUserMessage("old", 1)),
+        ...prefix,
+        messageEvent("stale", prefix.at(-1)!.id, makeUserMessage("old", 1)),
         { type: "reset", id: "reset", parentId: "stale", reason: "new" },
         messageEvent("selected", "reset", makeUserMessage("new", 2)),
       ].map((event, seq) => ({
@@ -176,6 +206,25 @@ it("resolves an indexed stale selection after an imported reset", () =>
     const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
     const { version } = readSessionTranscriptMaintenance(database, scope, { operation: "version" });
     assert(version);
+    const reads = trackSqliteStatementExecutions(
+      requireNativeSqliteDatabase(database.db),
+      ["transcript"],
+      (sql) => (/\btranscript_events\b/i.test(sql) ? "transcript" : null),
+    );
+    try {
+      const page = readSessionTranscriptMaintenance(database, scope, {
+        operation: "rewrite",
+        entryId: "selected",
+        version,
+        retainedIds: ["selected"],
+        firstKeptIds: ["selected", "stale"],
+      });
+      expect(page.rewrite?.keptTargets).toEqual([]);
+      expect(reads.rowCounts.transcript).toBeGreaterThan(0);
+      expect(reads.rowCounts.transcript).toBeLessThan(prefix.length);
+    } finally {
+      reads.restore();
+    }
     expect(
       readSessionTranscriptMaintenance(database, scope, {
         operation: "rewrite",

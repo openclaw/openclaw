@@ -474,12 +474,10 @@ it("drains incognito reset windows with retained tool pairs and reports later re
   });
 });
 
-it.each(["new root", "earlier leaf"])(
+it.each(["new root", "earlier leaf", "resident sibling"])(
   "rewrites only the bounded incognito selection on a %s",
   async (scenario) => {
-    const { target } = await create(
-      scenario === "new root" ? "fresh-selection" : "rewound-selection",
-    );
+    const { target } = await create(scenario.replace(" ", "-"));
     const manager = await SessionManager.openAsync(target);
     const previous = expectDefined(
       await manager.appendMessageAsync(makeUserMessage("old turn", 1)),
@@ -493,6 +491,11 @@ it.each(["new root", "earlier leaf"])(
       await manager.appendMessageAsync(makeUserMessage("selected", 2)),
       "selected",
     );
+    if (scenario === "resident sibling") {
+      await manager.appendMessageAsync(
+        Object.assign(makeUserMessage("/status", 3), { excludeFromContext: true as const }),
+      );
+    }
     if (scenario === "earlier leaf") {
       const later = expectDefined(
         await manager.appendMessageAsync(makeUserMessage("later", 3)),
@@ -508,6 +511,13 @@ it.each(["new root", "earlier leaf"])(
       maxEvents: 20,
       maxBytes: 8192,
     });
+    if (scenario === "resident sibling") {
+      await view.appendLeafControlAsync({ targetId: previous, appendParentId: previous });
+      await view.appendMessageAsync(makeUserMessage("alternative", 4));
+      await view.branchAsync(selected);
+      const saved = await SessionManager.openAsync(target);
+      expect(saved.getBranch().at(-1)).toMatchObject({ message: { content: "alternative" } });
+    }
     expect(view.getBranch().at(-1)?.id).toBe(selected);
     await expect(
       rewriteTranscriptEntriesInSessionManager({
@@ -581,6 +591,9 @@ it.each(["initial", "live", "reset"])(
       expect(kept).toContainEqual(expect.objectContaining({ content: "keep" }));
       expect(kept).not.toContainEqual(expect.objectContaining({ content: "before" }));
       expect(users(await openBounded())).toEqual(kept);
+      await expect(drainVisible({ ...target, start: "reset-window" })).resolves.toMatchObject({
+        ids: [hidden, edit],
+      });
       return;
     }
     const live = mode === "live" ? await openBounded() : undefined;

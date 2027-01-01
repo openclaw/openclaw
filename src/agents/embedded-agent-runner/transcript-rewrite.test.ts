@@ -658,12 +658,13 @@ it.each([
   "omitted tail",
   "branch before visible",
   "branch before hidden",
+  "resident sibling",
 ] as const)(
   "preserves the selected continuation through thinking repair (%s)",
   async (scenario) => {
     const { target, directory } = await persistedTarget("bounded-repair-rewound");
     const seed = await SessionManager.openAsync(target, directory);
-    await seed.appendMessageAsync(
+    const questionId = await seed.appendMessageAsync(
       asAppendMessage({ role: "user", content: "question", timestamp: 1 }),
     );
     const answerId = await seed.appendMessageAsync(
@@ -701,7 +702,12 @@ it.each([
       resolveEmbeddedSessionContextLimits({}),
     );
     const pending = scenario === "branch before visible" || scenario === "branch before hidden";
-    if (pending) {
+    if (scenario === "resident sibling") {
+      const question = expectDefined(questionId, "question");
+      await view.appendLeafControlAsync({ targetId: question, appendParentId: question });
+      await view.appendMessageAsync(asAppendMessage(makeUserMessage("alternative", 2)));
+      await view.branchAsync(expectDefined(answerId, "resident answer"));
+    } else if (pending) {
       await view.branchAsync(expectDefined(answerId, "answer entry"));
     } else if (scenario !== "omitted tail") {
       view.appendLeafControl({
@@ -715,7 +721,12 @@ it.each([
     expect(roles(view)).toEqual(["user", "assistant"]);
     const expected =
       scenario === "omitted tail" ? ["user", "assistant", "custom"] : ["user", "assistant"];
-    const persisted = pending ? ["user", "assistant", "custom"] : [...expected];
+    const persisted =
+      scenario === "resident sibling"
+        ? ["user", "user"]
+        : pending
+          ? ["user", "assistant", "custom"]
+          : [...expected];
     if (scenario === "branch before visible") {
       persisted.push("user");
     }

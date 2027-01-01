@@ -91,6 +91,7 @@ export class SessionManagerHydration extends SessionManagerCore {
         operation: "rewrite",
         version,
         entryId,
+        pendingLeafId: pendingLeaf ?? undefined,
         retainedIds: retained.map((entry) => entry.id),
         firstKeptIds: retained.flatMap(({ id }) => {
           const entry = this.byId.get(id);
@@ -98,7 +99,7 @@ export class SessionManagerHydration extends SessionManagerCore {
             entry?.type === "compaction" || entry?.type === "reset"
               ? entry.firstKeptEntryId
               : undefined;
-          if (!kept || requested.has(kept) || keptTargets.has(kept)) {
+          if (!kept || this.byId.has(kept) || requested.has(kept) || keptTargets.has(kept)) {
             return [];
           }
           requested.add(kept);
@@ -138,13 +139,10 @@ export class SessionManagerHydration extends SessionManagerCore {
         }
         order.add(id);
         previous = id;
-        if (id === pendingLeaf) {
-          break;
-        }
       }
-      entryId = previous === pendingLeaf ? undefined : rewrite.nextEntryId;
+      entryId = rewrite.nextEntryId;
     }
-    if (cursor !== visible.length) {
+    if (cursor !== visible.length || (pendingLeaf && previous !== pendingLeaf)) {
       throw new Error("Incomplete transcript rewrite path");
     }
     return { order, parentId, omitted, appendParentId, keptTargets };

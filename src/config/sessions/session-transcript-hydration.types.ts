@@ -41,6 +41,7 @@ export type SessionTranscriptMaintenanceRead =
       operation: "rewrite";
       version: SessionTranscriptContextVersion;
       entryId: string;
+      pendingLeafId?: string;
       retainedIds: readonly string[];
       firstKeptIds?: readonly string[];
     }

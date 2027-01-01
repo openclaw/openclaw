@@ -315,8 +315,8 @@ function maintenance(
     const tree = scanSessionTranscriptTree(window.events.map((row) => row.event));
     const selected = tree.hasInvalidLeafControl
       ? []
-      : selectSessionTranscriptTreePathNodes(tree, tree.leafId).filter((node) =>
-          shouldProjectActiveEvent(node.entry),
+      : selectSessionTranscriptTreePathNodes(tree, request.pendingLeafId ?? tree.leafId).filter(
+          (node) => shouldProjectActiveEvent(node.entry),
         );
     const start = selected.findIndex((node) => node.id === request.entryId);
     if (start < 0) {

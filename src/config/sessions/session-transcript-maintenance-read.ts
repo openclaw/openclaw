@@ -25,6 +25,7 @@ import {
   iterateUnindexedActiveTranscriptNavigation,
 } from "./session-accessor.sqlite-history-navigation.js";
 import {
+  type CurrentTranscriptProjection,
   readCurrentProjectionSnapshot,
   selectActiveTranscriptIdentityRows,
   selectActiveTranscriptMetadataRows,
@@ -41,6 +42,8 @@ import {
 import {
   resolveTranscriptMessageAppendParent,
   createKeptControlReader,
+  findUnindexedNavigationEntry,
+  selectTranscriptNavigationRows,
 } from "./session-accessor.sqlite-transcript-parent.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
@@ -57,7 +60,9 @@ import {
   selectTranscriptRewritePage,
   resolveRewriteKeptTargets,
 } from "./session-transcript-maintenance-suffix.js";
+import { shouldProjectActiveEvent } from "./session-transcript-projection-append.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
+import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 import {
   SessionTranscriptReadFenceError,
   resolveSqliteSessionTranscriptReadFence,
@@ -69,6 +74,124 @@ import {
   readTranscriptReportNavigation,
 } from "./session-transcript-report-read.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
+import {
+  scanSessionTranscriptTree,
+  selectSessionTranscriptTreePathNodes,
+} from "./transcript-tree.js";
+
+// A resident sibling selected before the next write has no active positions.
+// Reconstruct its ancestry from navigation columns only, stopping at the
+// selected event so later branches never enter this page.
+function readLocalBranchPage(
+  projection: CurrentTranscriptProjection,
+  leaf: string,
+  entryId: string,
+  retainedIds: readonly string[],
+) {
+  const {
+    database,
+    resolved: { sessionId },
+  } = projection;
+  const throughSeq =
+    readTranscriptIdentityByEventId(database, sessionId, leaf)?.seq ??
+    findUnindexedNavigationEntry(projection, leaf)?.event_seq;
+  if (throughSeq === undefined) {
+    throw new Error("Transcript rewrite entry is not on the selected path");
+  }
+  const metadata = executeSqliteQuerySync(
+    database.db,
+    selectTranscriptNavigationRows(database, sessionId, throughSeq).select([
+      "seq",
+      transcriptEventHeaderReadBytesSql().as("bytes"),
+    ]),
+  ).rows;
+  const tree = scanSessionTranscriptTree(
+    metadata.map((row) => JSON.parse(row.event_json) as unknown),
+  );
+  const path = tree.hasInvalidLeafControl
+    ? []
+    : selectSessionTranscriptTreePathNodes(tree, leaf).filter(({ entry }) =>
+        shouldProjectActiveEvent(entry),
+      );
+  const start = path.findIndex(({ id }) => id === entryId);
+  if (start < 0 || path.at(-1)?.id !== leaf) {
+    throw new Error("Transcript rewrite entry is not on the selected path");
+  }
+  const rows = path.slice(start, start + REWRITE_PAGE_ROWS + 1).map(({ id, index }) => {
+    const { seq, bytes } = metadata[index]!;
+    return { id, seq, bytes: bytes + 1 };
+  });
+  return selectTranscriptRewritePage(rows, retainedIds, path[start - 1]?.id ?? null);
+}
+
+function readRewritePage(
+  projection: CurrentTranscriptProjection,
+  request: Extract<SessionTranscriptMaintenanceRead, { operation: "rewrite" }>,
+) {
+  const { database, resolved, state } = projection;
+  const lookup = (id: string) =>
+    executeSqliteQueryTakeFirstSync(
+      database.db,
+      selectActiveTranscriptIdentityRows(database)
+        .select("active.active_position")
+        .where("identity.session_id", "=", resolved.sessionId)
+        .where("identity.event_id", "=", id),
+    ) ?? findUnindexedActiveTranscriptEntry(projection, id);
+  const leaf = request.pendingLeafId;
+  const tip = leaf ? lookup(leaf) : undefined;
+  if (leaf && !tip) {
+    return readLocalBranchPage(projection, leaf, request.entryId, request.retainedIds);
+  }
+  const anchor = lookup(request.entryId);
+  const end = tip ? tip.active_position + 1 : state.activeEventCount;
+  if (!anchor || anchor.active_position >= end) {
+    throw new Error("Transcript rewrite entry is not on the selected path");
+  }
+  const start = anchor.active_position;
+  const offset = Math.max(0, start - 1);
+  const limit = Math.min(end - start, REWRITE_PAGE_ROWS + 1) + start - offset;
+  const rows = executeSqliteQuerySync(
+    database.db,
+    selectActiveTranscriptMetadataRows(database)
+      .leftJoin("transcript_event_identities as identity", (join) =>
+        join
+          .onRef("identity.session_id", "=", "active.session_id")
+          .onRef("identity.seq", "=", "active.event_seq"),
+      )
+      .select("identity.event_id as id")
+      .where("active.session_id", "=", resolved.sessionId)
+      .where("active.active_position", ">=", offset)
+      .orderBy("active.active_position", "asc")
+      .limit(limit),
+  ).rows;
+  if (projection.hasUnindexedPrefix && rows.some((row) => row.id === null)) {
+    for (const prior of iterateUnindexedActiveTranscriptNavigation(projection, {
+      beforeActivePosition: offset + limit,
+    })) {
+      if (prior.active_position < offset) {
+        break;
+      }
+      const row = rows[prior.active_position - offset];
+      if (row?.event_seq === prior.event_seq && typeof prior.event.id === "string") {
+        row.id ??= prior.event.id;
+      }
+    }
+  }
+  if (rows.length !== limit) {
+    throw new Error("Transcript rewrite page is incomplete");
+  }
+  const page = rows.map((row, index) => {
+    if (row.active_position !== offset + index || !row.id) {
+      throw new Error("Transcript rewrite requires a selected entry");
+    }
+    return { id: row.id, seq: row.event_seq, bytes: row.serialized_bytes };
+  });
+  return selectTranscriptRewritePage(
+    page.slice(start - offset),
+    request.retainedIds,
+    start > 0 ? page[0]!.id : null,
+  );
+}
 
 export function readSessionTranscriptMaintenance(
   database: OpenClawAgentReadOnlyDatabase,
@@ -205,7 +328,7 @@ export function readSessionTranscriptMaintenance(
     return readWithCanonicalSessionAdmission(database, () => {
       const resolved = resolveSqliteTranscriptReadScope(target);
       const snapshot = readCurrentProjectionSnapshot(database, resolved, (projection) => {
-        const { version, state } = projection;
+        const { version } = projection;
         const fence = resolveSqliteSessionTranscriptReadFence({ database, ...resolved });
         if (fence && version.rawSeq !== null && version.rawSeq >= fence.beforeRawSeq) {
           throw new SessionTranscriptReadFenceError(
@@ -215,62 +338,7 @@ export function readSessionTranscriptMaintenance(
         if (!sameSessionTranscriptContextVersion(request.version, version)) {
           throw new Error("Session transcript changed before rewrite preparation");
         }
-        const anchor =
-          executeSqliteQueryTakeFirstSync(
-            database.db,
-            selectActiveTranscriptIdentityRows(database)
-              .select("active.active_position")
-              .where("identity.session_id", "=", resolved.sessionId)
-              .where("identity.event_id", "=", request.entryId),
-          ) ?? findUnindexedActiveTranscriptEntry(projection, request.entryId);
-        if (!anchor) {
-          throw new Error("Transcript rewrite entry is not on the selected path");
-        }
-        const start = anchor.active_position;
-        const offset = Math.max(0, start - 1);
-        const limit =
-          Math.min(state.activeEventCount - start, REWRITE_PAGE_ROWS + 1) + start - offset;
-        const rows = executeSqliteQuerySync(
-          database.db,
-          selectActiveTranscriptMetadataRows(database)
-            .leftJoin("transcript_event_identities as identity", (join) =>
-              join
-                .onRef("identity.session_id", "=", "active.session_id")
-                .onRef("identity.seq", "=", "active.event_seq"),
-            )
-            .select("identity.event_id as id")
-            .where("active.session_id", "=", resolved.sessionId)
-            .where("active.active_position", ">=", offset)
-            .orderBy("active.active_position", "asc")
-            .limit(limit),
-        ).rows;
-        if (projection.hasUnindexedPrefix && rows.some((row) => row.id === null)) {
-          for (const prior of iterateUnindexedActiveTranscriptNavigation(projection, {
-            beforeActivePosition: offset + limit,
-          })) {
-            if (prior.active_position < offset) {
-              break;
-            }
-            const row = rows[prior.active_position - offset];
-            if (row?.event_seq === prior.event_seq && typeof prior.event.id === "string") {
-              row.id ??= prior.event.id;
-            }
-          }
-        }
-        if (rows.length !== limit) {
-          throw new Error("Transcript rewrite page is incomplete");
-        }
-        const page = rows.map((row, index) => {
-          if (row.active_position !== offset + index || !row.id) {
-            throw new Error("Transcript rewrite requires a selected entry");
-          }
-          return { id: row.id, seq: row.event_seq, bytes: row.serialized_bytes };
-        });
-        const { rewrite, omitted } = selectTranscriptRewritePage(
-          page.slice(start - offset),
-          request.retainedIds,
-          start > 0 ? page[0]!.id : null,
-        );
+        const { rewrite, omitted } = readRewritePage(projection, request);
         const events = [
           ...readTranscriptReportEvents(
             database,
