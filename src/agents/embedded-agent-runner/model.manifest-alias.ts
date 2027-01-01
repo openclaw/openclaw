@@ -12,7 +12,10 @@ import {
   isActivatedManifestOwner,
   isBundledManifestOwner,
 } from "../../plugins/manifest-owner-policy.js";
-import { loadPluginManifestRegistryCore } from "../../plugins/manifest-registry.js";
+import {
+  loadPluginManifestRegistryCore,
+  type PluginManifestRecord,
+} from "../../plugins/manifest-registry.js";
 import { staticModelIdMatches } from "./model.static-id.js";
 
 type ManifestModelCatalogProviderTransport = Readonly<Pick<ModelCatalogAlias, "api" | "baseUrl">>;
@@ -27,6 +30,7 @@ export function resolveManifestModelCatalogProviderAliasMetadata(params: {
   provider: string;
   modelId?: string;
   cfg?: OpenClawConfig;
+  plugins?: readonly PluginManifestRecord[];
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
 }): ManifestModelCatalogProviderAliasMetadata {
@@ -36,14 +40,15 @@ export function resolveManifestModelCatalogProviderAliasMetadata(params: {
   }
   const env = params.env ?? process.env;
   const currentPlugins =
-    env === process.env
+    params.plugins ??
+    (env === process.env
       ? getCurrentPluginMetadataSnapshot({
           config: params.cfg,
           workspaceDir: params.workspaceDir,
           env,
           ...(params.cfg === undefined ? { requireDefaultDiscoveryContext: true } : {}),
         })?.plugins
-      : undefined;
+      : undefined);
   const plugins =
     currentPlugins ??
     loadPluginManifestRegistryCore({

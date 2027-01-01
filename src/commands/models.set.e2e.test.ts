@@ -216,6 +216,50 @@ describe("models set + fallbacks", () => {
     });
   });
 
+  const azure = "azure-openai-responses/gpt-5.5";
+  const direct = "openai/gpt-5.5";
+  it.each([
+    ["az-work", "provider", azure],
+    [azure, "provider", azure],
+    ["az-work", "model", azure],
+    [direct, "provider", direct],
+  ])(
+    "keeps separate routes when selecting %s with a %s endpoint",
+    async (input, level, primary) => {
+      const baseUrl = "http://127.0.0.1:51501/openai/v1";
+      const model = modelDefinition("gpt-5.5");
+      const models = {
+        [azure]: { alias: "az-work", params: { temperature: 0.2 } },
+        [direct]: { alias: "direct-work", params: { temperature: 0.7 } },
+      };
+      mockConfigSnapshot({
+        models: {
+          providers: {
+            "azure-openai-responses":
+              level === "model"
+                ? { models: [{ ...model, baseUrl }] }
+                : { baseUrl, models: [model] },
+            openai: { baseUrl: "http://127.0.0.1:51502/v1", models: [model] },
+          },
+        },
+        agents: { defaults: { models } },
+      });
+
+      for (let i = 0; i < 2; i++) {
+        await modelsSetCommand(input, runtime);
+        expectDefaults({ model: { primary }, models });
+        mockConfigSnapshot(getWrittenConfig());
+      }
+    },
+  );
+
+  it("uses the catalog provider for an Azure alias without an endpoint", async () => {
+    const entry = { alias: "az-work" };
+    mockDefaults({ models: { [azure]: entry } });
+    await modelsSetCommand("az-work", runtime, "imageModel");
+    expectDefaults({ imageModel: { primary: direct }, models: { [direct]: entry } });
+  });
+
   it("prefers an alias named like a configured model id", async () => {
     mockConfigSnapshot({
       models: { providers: { ollama: ollamaProvider } },
