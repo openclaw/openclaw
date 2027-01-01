@@ -1,6 +1,5 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.R
@@ -98,6 +97,7 @@ internal fun SessionsScreen(
   onNewChat: () -> Unit,
   onOpenSearch: () -> Unit,
   onOpenAutomations: () -> Unit,
+  onOpenGateway: () -> Unit,
 ) {
   val sessions by viewModel.chatSessions.collectAsState()
   val chatSessionKey by viewModel.chatSessionKey.collectAsState()
@@ -105,6 +105,7 @@ internal fun SessionsScreen(
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val isConnected = connection.isConnected
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
+  val rosterRead by viewModel.sessionRosterRead.collectAsState()
   val coroutineScope = rememberCoroutineScope()
   var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
   var expandedSessionKeys by
@@ -218,21 +219,26 @@ internal fun SessionsScreen(
       state = listState,
       contentPadding = PaddingValues(top = sessionListTop, bottom = sessionListBottom),
     ) {
-      if (!isConnected) item(key = "connection") { SessionsConnectionStrip(connection, viewModel::refreshGatewayConnection) }
+      if (!isConnected) item(key = "connection") { GatewayConnectionStrip(connection, viewModel::refreshGatewayConnection, onOpenGateway) }
       if (visibleSessions.isEmpty()) {
         item(key = "empty") {
           Box(Modifier.fillParentMaxHeight(0.7f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             when {
-              browser.loading -> {
+              browser.loading || (isConnected && filter != SessionFilter.Archived && rosterRead == null) -> {
                 ClawLoadingState(title = nativeString("Loading sessions"))
               }
 
-              browser.unavailable || (!isConnected && sessions.isEmpty()) -> {
+              browser.unavailable || (sessions.isEmpty() && (!isConnected || rosterRead == false)) -> {
                 ClawEmptyState(
                   title = nativeString("Couldn’t load sessions"),
                   icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
                   status = ClawStatus.Danger,
-                  action = { ClawSecondaryButton(text = nativeString("Try again"), onClick = viewModel::refreshCurrentChatSessionWindow) },
+                  action =
+                    if (gatewayDeniesAccess(connection)) {
+                      null
+                    } else {
+                      { ClawSecondaryButton(text = nativeString("Try again"), onClick = viewModel::refreshCurrentChatSessionWindow) }
+                    },
                 )
               }
 
@@ -363,25 +369,6 @@ internal fun SessionsScreen(
           viewModel.deleteChatSessionGroup(group, expectedGatewayStableId = target.gatewayStableId)
         }
       },
-    )
-  }
-}
-
-@Composable
-private fun SessionsConnectionStrip(
-  connection: GatewayConnectionDisplay,
-  onRetry: () -> Unit,
-) {
-  val modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-  if (connection.statusText.contains("connecting", ignoreCase = true)) {
-    ClawStatusStrip(nativeString("Reconnecting"), modifier)
-  } else {
-    ClawStatusStrip(
-      text = nativeString("Offline"),
-      modifier = modifier,
-      icon = ImageVector.vectorResource(R.drawable.ic_symbol_cloud_off),
-      actionLabel = nativeString("Retry"),
-      onAction = onRetry,
     )
   }
 }

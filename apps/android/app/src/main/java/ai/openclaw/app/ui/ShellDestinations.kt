@@ -41,7 +41,9 @@ internal fun ShellDestination(
           viewModel = viewModel,
           showSidebarButton = showSidebarButton,
           onOpenSidebar = onOpenSidebar,
-          onSelectTab = nav::selectTab,
+          onOpenTab = nav::openDetailTab,
+          onOpenSessions = nav::openSessions,
+          onOpenSession = onOpenSession,
           onOpenSettingsRoute = nav::openSettingsRoute,
           onOpenCommand = onOpenCommand,
         )
@@ -91,6 +93,7 @@ internal fun ShellDestination(
             },
             onOpenSearch = onOpenCommand,
             onOpenAutomations = { nav.openSettingsRoute(SettingsRoute.CronJobs) },
+            onOpenGateway = { nav.openSettingsRoute(SettingsRoute.Gateway) },
           )
         }
       }
