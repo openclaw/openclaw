@@ -116,6 +116,28 @@ extension ChatViewModelOutboxTests {
         #expect(await transport.state.sentIdempotencyKeys.sorted() == texts.sorted())
     }
 
+    @Test(arguments: [
+        ("/btw What does this mean?", "/btw\n> **Molty:** Set \\$home to $5.\n\nWhat does this mean?"),
+        ("/side: Why?", "/btw\n> **Molty:** Set \\$home to $5.\n\nWhy?"),
+        ("/btw /status", "/btw /status"),
+        ("/status", "/status"),
+    ]) @MainActor
+    func `a side question takes the selected quote along`(typed: String, sent: String) async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let model = await makeOutboxViewModel(
+            transport: OutboxTestTransport(healthy: false), outbox: store, transcriptCache: store)
+        defer { model.detachTransport() }
+        model.setReplyTarget(messageID: UUID(), text: "Set $home to $5.", senderLabel: "Molty")
+        model.input = typed
+        await model.send()?.value
+        #expect(await store.loadCommands().map(\.text) == [sent])
+        #expect((model.replyTarget == nil) == sent.contains("Molty"))
+    }
+
     @Test(arguments: ["/ new ideas", "/new@other hello", "/newer hello"]) @MainActor
     func `text that only looks like slash new stays in the open chat`(typed: String) async throws {
         let (store, databases, directory) = try makeOutboxStore()
