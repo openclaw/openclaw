@@ -34,12 +34,12 @@ export function applyModelProviderToolPolicy(
     preserveToolNames: params?.localModelLeanPreserveToolNames ?? params?.runtimeToolAllowlist,
   });
 
-  if (
-    params?.suppressManagedWebSearch !== false &&
-    resolveNativeWebSearchRoute({
+  if (params?.suppressManagedWebSearch !== false) {
+    const route = resolveNativeWebSearchRoute({
       config: params?.config,
       modelProvider: params?.modelProvider,
       modelApi: params?.modelApi,
+      modelSupportsTools: params?.modelCompat?.supportsTools,
       modelBaseUrl: params?.modelBaseUrl,
       modelParams: params?.modelParams,
       modelId: params?.modelId,
@@ -49,9 +49,10 @@ export function applyModelProviderToolPolicy(
       runtimeToolAllowlist: params?.runtimeToolAllowlist,
       preparedRequesterPolicy: params?.preparedRequesterPolicy,
       pluginMetadataSnapshot: params?.preparedModelRuntime?.metadataSnapshot,
-    }).kind === "native"
-  ) {
-    return tools.filter((tool) => tool.name !== "web_search");
+    });
+    if (route.kind === "native" || route.kind === "unavailable") {
+      return tools.filter((tool) => tool.name !== "web_search");
+    }
   }
   return tools;
 }

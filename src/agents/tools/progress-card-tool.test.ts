@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { validateToolArguments } from "../../../packages/agent-core/src/validation.js";
 import * as gateway from "./in-process-gateway.js";
 import { createProgressCardTool } from "./progress-card-tool.js";
 import { resolveProgressCardVisibleInChat } from "./progress-card-visibility.js";
@@ -136,6 +137,71 @@ describe("progress_card tool", () => {
     });
     expect(tool.parameters).not.toHaveProperty("properties.agentId");
     expect(tool.parameters).not.toHaveProperty("properties.sessionKey");
+  });
+
+  it("exposes a flat string enum for plan step status and normalizes common aliases", async () => {
+    const callGateway = vi.spyOn(gateway, "callInProcessGatewayTool").mockResolvedValue({
+      card: {
+        sessionKey: "agent:main:main",
+        markdown: "Checking aliases",
+        steps: [
+          { step: "First", status: "completed" },
+          { step: "Second", status: "in_progress" },
+          { step: "Third", status: "pending" },
+        ],
+        revision: 1,
+        updatedAt: 1,
+      },
+    });
+    const tool = createProgressCardTool({ agentSessionKey: "agent:main:main" });
+
+    const planSchema = (tool.parameters as { properties?: Record<string, unknown> }).properties
+      ?.plan as { items?: { properties?: Record<string, Record<string, unknown>> } };
+    const statusSchema = planSchema?.items?.properties?.status;
+    expect(statusSchema).toMatchObject({
+      type: "string",
+      enum: ["pending", "in_progress", "completed"],
+    });
+    expect(statusSchema).not.toHaveProperty("anyOf");
+
+    const rawArgs = {
+      markdown: "Checking aliases",
+      plan: [
+        { step: "First", status: "done" },
+        { step: "Second", status: "in-progress" },
+        { step: "Third", status: "TODO" },
+      ],
+    };
+    const prepared = tool.prepareArguments?.(rawArgs) ?? rawArgs;
+    const validated = validateToolArguments(tool, {
+      type: "toolCall",
+      id: "call-aliases",
+      name: tool.name,
+      arguments: prepared as Record<string, unknown>,
+    });
+    await tool.execute("call-aliases", validated);
+    expect(callGateway).toHaveBeenCalledWith("progressCard.put", {
+      sessionKey: "agent:main:main",
+      markdown: "Checking aliases",
+      plan: [
+        { step: "First", status: "completed" },
+        { step: "Second", status: "in_progress" },
+        { step: "Third", status: "pending" },
+      ],
+    });
+
+    for (const badStatus of ["bogus", "constructor", "__proto__"]) {
+      const badArgs = { plan: [{ step: "Bad", status: badStatus }] };
+      const preparedBad = tool.prepareArguments?.(badArgs) ?? badArgs;
+      expect(() =>
+        validateToolArguments(tool, {
+          type: "toolCall",
+          id: `call-${badStatus}`,
+          name: tool.name,
+          arguments: preparedBad as Record<string, unknown>,
+        }),
+      ).toThrow();
+    }
   });
 
   it("reports internal-only storage when progress cards are not visible in chat", async () => {

@@ -88,7 +88,7 @@ extension OpenClawChatComposer {
     /// The level, stop (keep the words) and send. Send stops first and goes once the final words arrive.
     private func dictationTrailingControls(_ control: OpenClawChatDictationControl) -> some View {
         HStack(spacing: 0) {
-            ChatDictationWaveform(control: control)
+            ChatDictationWaveform(phase: control.phase) { control.resolvedLevel }
                 .frame(maxWidth: .infinity)
                 .padding(.trailing, ChatDictationFooterMetrics.waveformTrailingGap)
             ChatDictationFinishButton(phase: control.phase) {
@@ -220,8 +220,7 @@ extension OpenClawChatComposer {
 
     @ViewBuilder
     private var cleanPhoneModelControls: some View {
-        // The cold catalog reveals the name and its options together; a cached choice is ready now.
-        if !self.viewModel.usesSuggestionComposer, !self.viewModel.isWaitingForComposerModelName {
+        if self.viewModel.showsPhoneModelChip {
             self.cleanInlineModelPicker(compact: false)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
@@ -490,6 +489,9 @@ extension OpenClawChatComposer {
     }
 
     private var cleanInlineModelDisabledHint: String? {
+        if self.viewModel.composerAccessRefreshing {
+            return String(localized: "Loading chat settings…")
+        }
         if !self.viewModel.composerModelMutationAvailable {
             #if os(iOS)
             return String(localized: "You don’t have permission to change the model.")
@@ -508,6 +510,9 @@ extension OpenClawChatComposer {
 
     #if !os(iOS)
     private var cleanInlineEffortDisabledHint: String? {
+        if self.viewModel.composerAccessRefreshing {
+            return String(localized: "Loading chat settings…")
+        }
         if !self.viewModel.composerEffortMutationAvailable {
             return String(localized: "Thinking and Fast controls require operator.write or operator.admin access.")
         }

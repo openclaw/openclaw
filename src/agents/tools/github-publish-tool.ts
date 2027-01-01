@@ -209,6 +209,7 @@ export function createGitHubPublishTool(
         return guidedResult(
           githubActionGuidance.readiness,
           readiness.custody.kind === "unbound_workspace" &&
+            readiness.remedies.length === 0 &&
             !input.publishingSessionKey &&
             publicationAvailable &&
             workspacePreparationAvailable
@@ -231,6 +232,7 @@ export function createGitHubPublishTool(
             method === "sessions.github.publish" ? GITHUB_PUBLISH_TOOL_TIMEOUT_MS : undefined,
           sessionId: options.sessionId,
           runId: options.runId,
+          toolCallId,
           operation,
           requestOwners,
           onYield: options.onYield,

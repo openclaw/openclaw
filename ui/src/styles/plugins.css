@@ -156,6 +156,31 @@
   }
 }
 
+.plugin-filter-menu .oc-menu-heading {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.plugin-filter-menu .oc-menu-heading__label,
+.plugin-filter-menu .oc-menu-heading__value {
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.plugin-filter-menu__trigger {
+  position: relative;
+}
+
+.plugin-filter-menu__count.settings-count {
+  position: absolute;
+  inset-block-start: -3px;
+  inset-inline-end: -3px;
+  padding: 0 5px;
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
 .plugin-catalog-results {
   display: grid;
   gap: var(--space-4);

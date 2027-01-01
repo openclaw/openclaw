@@ -23,8 +23,37 @@ const locale = "ui/src/i18n/.i18n/fr.tm.jsonl";
 const owner = { file: "src/fixture.test.ts", project: "fixture", pool: "forks" };
 
 const run = "scripts/lib/vitest-worker-run.mts";
+const compilerCacheEnv = {
+  CI: "1",
+  GITHUB_ACTIONS: "",
+  OPENCLAW_VITEST_WORKER_CACHE: "1",
+  OPENCLAW_VITEST_COMPILER_TRACE_DIR: "",
+  NODE_OPTIONS: "",
+  NODE_PATH: "",
+  NAPI_RS_NATIVE_LIBRARY_PATH: "",
+  NAPI_RS_WASI_FLAVOR: "",
+  NAPI_RS_FORCE_WASI: "",
+};
 
-function prepareCompilerFixture(root: string, extraEntries: string[] = []) {
+function runCompilerProbe(
+  lifetime: ReturnType<typeof createFixtureLifetime>,
+  root: string,
+  signal: AbortSignal,
+  probe: string,
+  env: NodeJS.ProcessEnv = { ...process.env, ...compilerCacheEnv },
+) {
+  return lifetime.track(
+    runNodeScript(probe, env, undefined, {
+      cwd: root,
+      signal,
+      maxBuffer: 2 * 1024 * 1024,
+      requireProcessTreeExit: process.platform !== "win32",
+    }),
+  );
+}
+
+function prepareCompilerFixture(directory: string, extraEntries: string[] = []) {
+  const root = path.join(directory, "project");
   const sourceRoot = process.cwd();
   const compiler = "scripts/lib/vitest-worker-compiler.mts";
   const inputs = collectRuntimeImportClosure(
@@ -34,6 +63,7 @@ function prepareCompilerFixture(root: string, extraEntries: string[] = []) {
       includeDynamicImports: true,
     },
   );
+  const directories = new Set<string>();
   for (const name of new Set([
     ...inputs,
     ...vitestWorkerRuntimeAssets,
@@ -50,12 +80,16 @@ function prepareCompilerFixture(root: string, extraEntries: string[] = []) {
     "src/infra/database-engine/port-command.entry.worker.ts",
   ])) {
     const target = path.join(root, name);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const parent = path.dirname(target);
+    if (!directories.has(parent)) {
+      fs.mkdirSync(parent, { recursive: true });
+      directories.add(parent);
+    }
     fs.copyFileSync(path.join(sourceRoot, name), target);
   }
   fs.symlinkSync(
     fs.realpathSync("node_modules"),
-    path.join(root, "node_modules"),
+    path.join(directory, "node_modules"),
     process.platform === "win32" ? "junction" : "dir",
   );
   writeFixture(
@@ -94,6 +128,7 @@ function prepareCompilerFixture(root: string, extraEntries: string[] = []) {
     `import {createRequire} from 'node:module';
 export const catalog = createRequire(import.meta.url)('./sqlite-state-catalogs.json');`,
   );
+  return root;
 }
 
 it("rebuilds watched SQL and arriving locale inputs through the compiler cache and shadow graph", async ({
@@ -103,8 +138,7 @@ it("rebuilds watched SQL and arriving locale inputs through the compiler cache a
   const lifetime = createFixtureLifetime();
   onTestFinished(() => lifetime.cleanup());
   return lifetime.run(async () => {
-    const root = lifetime.createTempDir("vitest-worker-inputs-");
-    prepareCompilerFixture(root);
+    const root = prepareCompilerFixture(lifetime.createTempDir("vitest-worker-inputs-"));
     writeFixture(root, sql, "SELECT 'first';");
     writeFixture(root, catalog, JSON.stringify({ version: 1 }));
     writeFixture(
@@ -156,30 +190,7 @@ try {
 } finally {await owner.dispose();}`,
     );
     const execute = async () => {
-      const result = await lifetime.track(
-        runNodeScript(
-          probe,
-          {
-            ...process.env,
-            CI: "1",
-            GITHUB_ACTIONS: "",
-            OPENCLAW_VITEST_WORKER_CACHE: "1",
-            OPENCLAW_VITEST_COMPILER_TRACE_DIR: "",
-            NODE_OPTIONS: "",
-            NODE_PATH: "",
-            NAPI_RS_NATIVE_LIBRARY_PATH: "",
-            NAPI_RS_WASI_FLAVOR: "",
-            NAPI_RS_FORCE_WASI: "",
-          },
-          undefined,
-          {
-            cwd: root,
-            signal,
-            maxBuffer: 2 * 1024 * 1024,
-            requireProcessTreeExit: process.platform !== "win32",
-          },
-        ),
-      );
+      const result = await runCompilerProbe(lifetime, root, signal, probe);
       expect(result.error, result.stderr).toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
       const [observed, manifest] = result.stdout
@@ -272,6 +283,56 @@ try {
   });
 }, 60_000);
 
+it("never caches old code for a source edited during its build", async ({
+  signal,
+  onTestFinished,
+}) => {
+  const lifetime = createFixtureLifetime();
+  onTestFinished(() => lifetime.cleanup());
+  return lifetime.run(async () => {
+    const root = prepareCompilerFixture(lifetime.createTempDir("vitest-worker-edited-input-"));
+    const source = writeFixture(root, "fixture.ts", 'export const value = "before";');
+    // buildEnd runs after the compiler read the source and before it writes its outputs.
+    writeFixture(
+      root,
+      "scripts/lib/public-session-card-assets.mts",
+      `import fs from 'node:fs';
+export const createPublicSessionCardAssetsPlugin = () => ({
+  name: 'edit-during-build',
+  buildEnd() {fs.writeFileSync(${JSON.stringify(source)}, 'export const value = "after";');},
+});`,
+    );
+    const probe = writeFixture(
+      root,
+      "probe.mjs",
+      `import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import path from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {createVitestWorkerRun} from './${run}';
+const owner = createVitestWorkerRun(process.env, undefined, 'runtime');
+try {
+  const child = spawn(process.execPath, ['--input-type=module','-e', ${JSON.stringify(`import {requestVitestWorkerArtifacts} from './scripts/lib/vitest-worker-artifacts.mts';
+try {await requestVitestWorkerArtifacts();}
+catch (error) {console.error(error);process.exitCode = 1;}
+finally {process.disconnect();}`)}], {stdio:['ignore','ignore','inherit','ipc']});
+  const [code] = await owner.borrow(child, once(child,'close'));
+  process.exitCode = code;
+  if (code === 0) {
+    const output = pathToFileURL(path.join(owner.descriptor.directory,'dist/fixture.js')).href;
+    console.log((await import(output)).value);
+  }
+} finally {await owner.dispose();}`,
+    );
+    const execute = () => runCompilerProbe(lifetime, root, signal, probe);
+    const edited = await execute();
+    const next = await execute();
+    expect(next.stdout.trim(), next.stderr).toBe("after");
+    expect(edited.status).not.toBe(0);
+    expect(edited.stderr).toContain("Source changed during compiled subprocess invocation");
+  });
+}, 60_000);
+
 it("keeps compiler evidence distinct from runtime file coverage in a real shadow miss", async ({
   signal,
   onTestFinished,
@@ -279,7 +340,7 @@ it("keeps compiler evidence distinct from runtime file coverage in a real shadow
   const lifetime = createFixtureLifetime();
   onTestFinished(() => lifetime.cleanup());
   return lifetime.run(async () => {
-    const root = lifetime.createTempDir("vitest-runtime-inputs-");
+    const directory = lifetime.createTempDir("vitest-runtime-inputs-");
     fs.mkdirSync(path.join(process.cwd(), ".artifacts"), { recursive: true });
     const selectorDirectory = lifetime.createTempDir(
       "vitest-parent-inputs-",
@@ -298,7 +359,7 @@ it("keeps compiler evidence distinct from runtime file coverage in a real shadow
       OPENCLAW_VITEST_INCLUDE_FILE: selector,
       OPENCLAW_VITEST_POST_SHARD_INCLUDE_FILE: selector,
     };
-    prepareCompilerFixture(root, [
+    const root = prepareCompilerFixture(directory, [
       "scripts/lib/vitest-resource-reporter.mts",
       "scripts/lib/vitest-worker-bootstrap.mts",
       "test/helpers/vitest-shutdown-command.ts",
@@ -362,7 +423,7 @@ export default {
       "observed-cli.mts",
       `import {requestVitestWorkerArtifacts} from './scripts/lib/vitest-worker-artifacts.mts';
 await requestVitestWorkerArtifacts();
-await import('./node_modules/vitest/vitest.mjs');`,
+await import('../node_modules/vitest/vitest.mjs');`,
     );
     const probe = writeFixture(
       root,
@@ -403,36 +464,16 @@ try {
     const observationDirectory = path.join(root, ".artifacts/observations");
     fs.mkdirSync(observationDirectory, { recursive: true });
     const execute = async () => {
-      const result = await lifetime.track(
-        runNodeScript(
-          probe,
-          {
-            ...env,
-            CI: "1",
-            GITHUB_ACTIONS: "",
-            GITHUB_REPOSITORY: "example/project",
-            OPENCLAW_VITEST_WORKER_CACHE: "1",
-            OPENCLAW_VITEST_COMPILER_TRACE_DIR: "",
-            OPENCLAW_VITEST_OBSERVATION_DIR: observationDirectory,
-            OPENCLAW_VITEST_OBSERVATION_AUDIT_ONLY: "",
-            OPENCLAW_VITEST_OBSERVATION_AUDIT_CONFIG: "",
-            OPENCLAW_VITEST_INCLUDE_FILE: "",
-            OPENCLAW_VITEST_POST_SHARD_INCLUDE_FILE: "",
-            NODE_OPTIONS: "",
-            NODE_PATH: "",
-            NAPI_RS_NATIVE_LIBRARY_PATH: "",
-            NAPI_RS_WASI_FLAVOR: "",
-            NAPI_RS_FORCE_WASI: "",
-          },
-          undefined,
-          {
-            cwd: root,
-            signal,
-            maxBuffer: 2 * 1024 * 1024,
-            requireProcessTreeExit: process.platform !== "win32",
-          },
-        ),
-      );
+      const result = await runCompilerProbe(lifetime, root, signal, probe, {
+        ...env,
+        ...compilerCacheEnv,
+        GITHUB_REPOSITORY: "example/project",
+        OPENCLAW_VITEST_OBSERVATION_DIR: observationDirectory,
+        OPENCLAW_VITEST_OBSERVATION_AUDIT_ONLY: "",
+        OPENCLAW_VITEST_OBSERVATION_AUDIT_CONFIG: "",
+        OPENCLAW_VITEST_INCLUDE_FILE: "",
+        OPENCLAW_VITEST_POST_SHARD_INCLUDE_FILE: "",
+      });
       expect(result.status, result.stderr).toBe(0);
       const observed: {
         code: number;

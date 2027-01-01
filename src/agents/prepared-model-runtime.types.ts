@@ -100,6 +100,7 @@ export type PreparedModelRuntimeSnapshot = Omit<PublishedModelCatalogOwnerCandid
     ) => Promise<ModelCatalogSnapshot>;
     loadNativeModelCatalog?: (
       selection?: PreparedNativeModelSelection,
+      options?: Pick<PreparedModelCatalogRefreshOptions, "wait">,
     ) => Promise<ModelCatalogSnapshot>;
     configuredRuntimeModels: readonly PreparedConfiguredRuntimeModel[];
     fallbackRateLimitModels?: ReadonlyMap<string, Model | undefined>;
@@ -201,6 +202,7 @@ export type PreparedModelRuntimeRefreshOptions = {
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   isPublicationCurrent?: () => boolean;
   joinSupersedingPublication?: boolean;
+  retryRetiredPluginGeneration?: boolean;
   agentIds?: ReadonlySet<string>;
   preservePluginGenerations?: boolean;
   retainNativeInventory?: boolean;
@@ -281,6 +283,7 @@ export type PreparedModelRuntimeOwner = {
     error: Error;
     scheduledAttempted: boolean;
     retryAfter: number;
+    thawEpoch?: number;
     replacementGateId?: PreparedModelRuntimeReplacementGateId;
     pending?: Promise<void>;
   };

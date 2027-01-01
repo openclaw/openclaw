@@ -17,6 +17,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         let message: String
         let detailCode: String
         let requestId: String
+        var canRetryWithDeviceToken = false
 
         static let pairingRequired = ConnectFailure(
             message: "pairing required",
@@ -27,6 +28,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
     struct Request: Sendable {
         let method: String
         let target: String
+        let version: String
         let headers: [String: String]
 
         var isWebSocket: Bool {
@@ -38,6 +40,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         var status = 200
         var headers: [String: String] = [:]
         var body = Data()
+        var interim = ""
         var holdBody = false
         var holdHeaders = false
     }
@@ -146,11 +149,12 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         return true
     }
 
-    private static let tickIntervalMs = 30_000
+    private static let tickIntervalMs = 30000
     private static let websocketGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
     private let listener: NWListener
     private let queue: DispatchQueue
     private let issuedDeviceTokens: [String?]
+    private let helloDelay: DispatchTimeInterval
     private let connectFailures: [Int: ConnectFailure]
     private let requiredWebSocketHeaders: [String: String]
     private var clients: [Int: Client] = [:]
@@ -166,6 +170,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         port: UInt16,
         fingerprint: String?,
         issuedDeviceTokens: [String?],
+        helloDelay: DispatchTimeInterval,
         connectFailures: [Int: ConnectFailure],
         requiredWebSocketHeaders: [String: String])
     {
@@ -174,6 +179,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         self.port = port
         self.fingerprint = fingerprint
         self.issuedDeviceTokens = issuedDeviceTokens
+        self.helloDelay = helloDelay
         self.connectFailures = connectFailures
         self.requiredWebSocketHeaders = requiredWebSocketHeaders
         self.listener.newConnectionHandler = { [weak self] connection in
@@ -189,6 +195,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
     @concurrent
     nonisolated static func start(
         issuedDeviceTokens: [String?],
+        helloDelay: DispatchTimeInterval = .seconds(0),
         connectFailures: [Int: ConnectFailure] = [:],
         tls: Bool = false,
         requiredWebSocketHeaders: [String: String] = [:]) async throws -> NativeGatewayWebSocketFixture
@@ -234,6 +241,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
                         port: port.rawValue,
                         fingerprint: fingerprint,
                         issuedDeviceTokens: issuedDeviceTokens,
+                        helloDelay: helloDelay,
                         connectFailures: connectFailures,
                         requiredWebSocketHeaders: requiredWebSocketHeaders)
                     try Task.checkCancellation()
@@ -363,7 +371,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         }
         let lines = text.components(separatedBy: "\r\n")
         let first = lines[0].split(separator: " ")
-        guard first.count >= 2 else { self.close(index)
+        guard first.count == 3 else { self.close(index)
             return
         }
         var headers: [String: String] = [:]
@@ -373,7 +381,8 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
                 headers[String(parts[0]).lowercased()] = parts[1].trimmingCharacters(in: .whitespaces)
             }
         }
-        let request = Request(method: String(first[0]), target: String(first[1]), headers: headers)
+        let request = Request(
+            method: String(first[0]), target: String(first[1]), version: String(first[2]), headers: headers)
         if !request.isWebSocket {
             client.phase = .http
             self.clients[index] = client
@@ -455,12 +464,12 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
     private func sendHTTP(_ response: HTTPResponse, request: Request, index: Int) {
         guard let client = self.clients[index] else { return }
         var headers = response.headers
-        headers["Content-Length"] = String(response.body.count)
+        if headers["Transfer-Encoding"] == nil { headers["Content-Length"] = String(response.body.count) }
         headers["Connection"] = "close"
         let head = (["HTTP/1.1 \(response.status) Fixture"] +
             headers.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" } + ["", ""])
             .joined(separator: "\r\n")
-        var data = Data(head.utf8)
+        var data = Data((response.interim + head).utf8)
         if request.method != "HEAD", !response.holdBody { data.append(response.body) }
         client.connection.send(content: data, completion: .contentProcessed { [weak self] error in
             if error != nil || !response.holdBody { self?.close(index) }
@@ -510,6 +519,10 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         self.connectRoleEvents.continuation.yield(role)
         if let failure = self.connectFailures[index] {
             self.sendConnectFailure(id: id, failure: failure, index: index)
+        } else if self.helloDelay != .seconds(0) {
+            self.queue.asyncAfter(deadline: .now() + self.helloDelay) { [weak self] in
+                self?.sendConnectOK(id: id, role: role, index: index)
+            }
         } else {
             self.sendConnectOK(id: id, role: role, index: index)
         }
@@ -604,6 +617,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
                 "details": [
                     "code": failure.detailCode,
                     "requestId": failure.requestId,
+                    "canRetryWithDeviceToken": failure.canRetryWithDeviceToken,
                 ],
             ],
         ]

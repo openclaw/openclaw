@@ -5,9 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
-import { resolveMutableFileOperandSnapshot } from "../infra/system-run-approval-binding.js";
+import {
+  resolveMutableFileOperandSnapshot,
+  revalidateApprovedMutableFileOperand,
+} from "../infra/system-run-approval-binding.js";
+import { normalizeSystemRunApprovalPlan } from "../infra/system-run-approval-plan.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
-import { revalidateApprovedMutableFileOperand } from "../infra/system-run-file-snapshot.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   buildSystemRunApprovalPlan,
@@ -17,6 +20,15 @@ import {
   canMutateNativeBinaryFixturePath,
   resolveNativeBinaryFixturePath,
 } from "./system-run-native-binary.test-helpers.js";
+
+it("rejects a Docker config request override during node planning", async () => {
+  expect(
+    await buildSystemRunApprovalPlan({
+      command: [process.execPath, "ok"],
+      env: { DOCKER_CONFIG: "/request" },
+    }),
+  ).toEqual({ ok: false, message: expect.stringContaining("DOCKER_CONFIG") });
+});
 
 type ScriptOperandFixture = {
   command: string[];
@@ -311,6 +323,88 @@ const unsafeRuntimeInvocationCases = [
   ),
 ];
 
+it("checks the PowerShell receiver and selected file across a prepared approval", async () => {
+  const cwd = createFixtureDir("pwsh");
+  const receiver = path.join(cwd, process.platform === "win32" ? "pwsh.exe" : "pwsh");
+  fs.writeFileSync(receiver, "receiver", { mode: 0o755 });
+  const script = process.platform === "win32" ? " report.ps1" : "report.ps1 ";
+  writeFiles(cwd, [
+    [script, "report"],
+    ["input.txt", "data"],
+  ]);
+  const command = [receiver, "-NoProfileLoadTime", "-File", script, "input.txt", ""];
+  const prepared = await buildSystemRunApprovalPlan({ command, cwd });
+  requireSuccess(prepared);
+  const snapshot = prepared.plan.mutableFileOperand;
+  if (!snapshot) {
+    throw new Error("missing PowerShell file binding");
+  }
+  expect(snapshot.path).toBe(fs.realpathSync(path.join(cwd, script)));
+  const current = () =>
+    revalidateApprovedMutableFileOperand({ snapshot, argv: prepared.plan.argv, cwd });
+  expect(await current()).toBe(true);
+  fs.writeFileSync(receiver, "updated receiver");
+  expect(await current()).toBe(false);
+  fs.writeFileSync(receiver, "receiver");
+  fs.writeFileSync(path.join(cwd, script), "updated report");
+  expect(await current()).toBe(false);
+});
+
+it.skipIf(process.platform === "win32")(
+  "binds the prefix, PowerShell receiver and script at the original file index",
+  async () => {
+    const cwd = createFixtureDir("pwsh-prefix");
+    const prefix = path.join(cwd, "nice");
+    const receiver = path.join(cwd, "pwsh");
+    const script = path.join(cwd, "job.ps1 ");
+    for (const file of [prefix, receiver, script]) {
+      fs.writeFileSync(file, file, { mode: 0o755 });
+    }
+    const child = [receiver, "-nop", "-File", script, ""];
+    for (const key of ["LANG", "PATH"]) {
+      const result = await resolveMutableFileOperandSnapshot({
+        argv: ["/usr/bin/env", "-u", key, "pwsh", ...child.slice(1)],
+        cwd,
+        env: { PATH: cwd },
+        shellCommand: null,
+      });
+      expect(result.ok, key).toBe(key === "LANG");
+    }
+    const priority = [prefix, "-n", "7"];
+    const locale = ["/usr/bin/env", "LANG=C"];
+    for (const launchers of [priority, locale, [...locale, ...priority]]) {
+      const command = [...launchers, ...child];
+      const prepared = await buildSystemRunApprovalPlan({ command, cwd });
+      requireSuccess(prepared);
+      expect(prepared.plan.argv).toEqual(command);
+      const snapshot = normalizeSystemRunApprovalPlan(prepared.plan)?.mutableFileOperand;
+      expect(snapshot).toMatchObject({
+        path: fs.realpathSync(script),
+        argvIndex: command.indexOf(script),
+      });
+      if (!snapshot) {
+        throw new Error("missing script");
+      }
+      const current = () =>
+        revalidateApprovedMutableFileOperand({ snapshot, argv: prepared.plan.argv, cwd });
+      fs.writeFileSync(script.trimEnd(), "neighbor");
+      expect(await current()).toBe(true);
+      for (const file of [receiver, script, ...(launchers.includes(prefix) ? [prefix] : [])]) {
+        fs.writeFileSync(file, "changed");
+        expect(await current(), file).toBe(false);
+        fs.writeFileSync(file, file);
+      }
+    }
+    for (const option of ["-token", "-pscf", "-conf", "-configurationf", "-ssh"]) {
+      const result = await buildSystemRunApprovalPlan({
+        command: [receiver, "-nop", option, "value", "-File", script],
+        cwd,
+      });
+      expect(result.ok, option).toBe(false);
+    }
+  },
+);
+
 describe("hardenApprovedExecutionPaths", () => {
   it.runIf(process.platform !== "win32")("handles approval hardening cases", async () => {
     const tmp = createFixtureDir("openclaw-approval-hardening-");
@@ -433,6 +527,66 @@ describe("hardenApprovedExecutionPaths", () => {
       }
     });
   });
+
+  it.runIf(process.platform !== "win32").each([
+    ["x=local", "python3"],
+    ["x=local", "command python3"],
+    ["HOME=alternate", "command python3"],
+  ])(
+    "refuses a node approval that loses a script after a newline with %s and %s",
+    async (assignment, interpreter) => {
+      const cwd = createFixtureDir("approval-newline-");
+      writeFiles(cwd, [["task.py", "print(1)"]]);
+      const command = ["/bin/sh", "-c", `${assignment}\n${interpreter} task.py`];
+      expect(await buildSystemRunApprovalPlan({ command, cwd })).toEqual(DENIED_RUNTIME_APPROVAL);
+      expect((await buildSystemRunApprovalPlan({ command, cwd }, false)).ok).toBe(true);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "uses the request AWKPATH when preparing a node approval",
+    async () => {
+      const cwd = createFixtureDir("approval-awk-");
+      writeFiles(cwd, [
+        ["rules.awk", "1"],
+        ["search/rules.awk", "2"],
+        ["input", "data"],
+      ]);
+      const env = { AWKPATH: "search" };
+      await withFakeRuntimeBins(["gawk"], async () => {
+        const prepare = (file: string) =>
+          buildSystemRunApprovalPlan({ command: ["gawk", "-f", file, "input"], cwd, env });
+        expect(await prepare("rules.awk")).toMatchObject({
+          ok: false,
+          message: expect.stringContaining("AWKPATH"),
+        });
+        const argv = ["gawk", "-f", "rules.awk", "input"];
+        const initial = await resolveMutableFileOperandSnapshot({
+          argv,
+          cwd,
+          env: {},
+          shellCommand: null,
+        });
+        requireSuccess(initial);
+        if (!initial.snapshot) {
+          throw new Error("missing initial working-directory snapshot");
+        }
+        expect(
+          await revalidateApprovedMutableFileOperand({
+            snapshot: initial.snapshot,
+            argv,
+            cwd,
+            env,
+          }),
+        ).toBe(false);
+        const explicit = await prepare("./search/rules.awk");
+        requireSuccess(explicit);
+        expect(explicit.plan.mutableFileOperand?.path).toBe(
+          fs.realpathSync(path.join(cwd, "search/rules.awk")),
+        );
+      });
+    },
+  );
 
   it("captures mutable shell script operands in approval plans", async () => {
     const { fixture, tmp } = makeScriptFixture("openclaw-approval-script-plan-");
@@ -632,6 +786,7 @@ describe("hardenApprovedExecutionPaths", () => {
       expect((await shellPlan("env LANG=C /bin/sh -c 'echo okay'", cwd)).ok).toBe(true);
       expect((await shellPlan("command env LANG=C echo okay", cwd)).ok).toBe(true);
       expect((await shellPlan("bash -c 'echo okay'", cwd)).ok).toBe(true);
+      expect((await shellPlan("sh -c 'printf %s '\\$", cwd)).ok).toBe(true);
     },
   );
 
@@ -679,7 +834,18 @@ describe("hardenApprovedExecutionPaths", () => {
       const pattern = fs.realpathSync(path.join(cwd, "sub/sh"));
       for (const args of [["./job.sh"], ["-", "-i", "report"], ["-", "-i", "", "report"]]) {
         const command = [pattern, ...args];
-        const exact = [{ pattern, argPattern: buildCwdBoundHashedArgPattern(command, cwd) }];
+        const argPattern = buildCwdBoundHashedArgPattern(command, cwd);
+        const exact = [{ pattern, argPattern }];
+        const old = { pattern, argPattern: argPattern.replace(":v2:", ":v1:") };
+        expect(
+          await buildSystemRunApprovalPlan({ command, cwd }, true, [
+            { ...old, source: "allow-always" },
+          ]),
+        ).toMatchObject({
+          ok: false,
+          message: expect.stringMatching(/launcher.*node account.*interactive/i),
+        });
+        expect((await buildSystemRunApprovalPlan({ command, cwd }, true, [old])).ok).toBe(true);
         expect(await buildSystemRunApprovalPlan({ command, cwd })).toMatchObject({
           ok: false,
           message: expect.stringMatching(/launcher/i),

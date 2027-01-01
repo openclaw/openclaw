@@ -39,18 +39,18 @@ Without `operator.admin`, `config.get` returns only display and policy values, a
 
 ### Automations
 
-| Action                                                                                           | Requirement                                                                          |
-| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
-| Scheduler status                                                                                 | `operator.read`                                                                      |
-| Edit, pause, resume, run, or remove your own jobs, or change their scratch data                  | Verified ownership, with `operator.write` in the role and the paired device grant    |
-| Create jobs directly, manage or reassign other people's jobs, or jobs without a verified creator | `operator.admin`                                                                     |
-| Change, enable, or manually run command jobs, on-exit jobs, and Gateway-hosted streams           | `operator.admin`. Owners can still rename, pause, delete, or transfer eligible jobs. |
-| Manage jobs across conversations                                                                 | A fresh Control UI or native app admin turn with `operator.admin`                    |
-| Restrict everyone, including admins, to their own scope                                          | `tools.gatewayPolicy.automations.scope: "caller"`                                    |
+| Action                                                                                            | Requirement                                                                       |
+| ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Scheduler status                                                                                  | `operator.read`                                                                   |
+| Edit, pause, resume, run, or remove your own jobs, or change their scratch data                   | Verified ownership, with `operator.write` in the role and the paired device grant |
+| Create jobs directly, manage or take over other people's jobs, or jobs without a verified creator | `operator.admin`                                                                  |
+| Change, enable, or manually run command jobs, on-exit jobs, and Gateway-hosted streams            | `operator.admin`. Owners can still rename, pause, or delete them.                 |
+| Manage jobs across conversations                                                                  | A fresh Control UI or native app admin turn with `operator.admin`                 |
+| Restrict everyone, including admins, to their own scope                                           | `tools.gatewayPolicy.automations.scope: "caller"`                                 |
 
-**Transfer a job.** Change **Agent** > **Owner** and save. The recipient may need to select **Accept and use my account**; until then nothing changes. Paused jobs stay paused. A new owner does not widen the job's scopes, tools, routing or approval limits.
+**Take over a job.** An administrator signed in with their own profile, not only a token, opens it and chooses **Take over**. It runs with their access. Paused jobs stay paused, except guest jobs whose invitation ended. Jobs cannot be assigned to others.
 
-To transfer a job to the OpenClaw ID owner, that person must be signed in as **Shared owner** with admin access. A token or password is not enough.
+Offers from earlier versions still work: the recipient can **Accept and use my account**, the owner can **Cancel transfer**.
 
 ### Self-service exceptions
 
@@ -180,7 +180,7 @@ Set `accessPolicyPlugin` to a plugin that must confirm each person's current acc
 
 ### Live reload
 
-Changes to `gateway.roles` and `gateway.auth.identityScopes` apply without a restart, and affected clients reconnect. Reducing a person's access also stops their running work. Restoring it does not resume that work.
+Changes to `gateway.roles` and `gateway.auth.identityScopes` apply without restarting. Affected clients reconnect, and running work continues. Reduced access applies from the next message or run, except to [automations without roles](/automation/cron-jobs/how-it-works#who-a-job-runs-as).
 
 ### Other people's sessions
 
@@ -192,7 +192,9 @@ People always own the sessions they create. `sessions.others` controls sessions 
 | `"invited"` | Visible only while the person is a member. Gateway-wide cost and meeting transcript archives are denied. |
 | `"view"`    | Read only. Shows complete shared transcripts, tool output included, from every agent.                    |
 | `"suggest"` | View, plus suggest messages.                                                                             |
-| `"write"`   | Take part. Drafts and incognito sessions stay private.                                                   |
+| `"write"`   | Take part, excluding drafts and incognito sessions.                                                      |
+
+Drafts are not a security boundary: people allowed unsandboxed commands can still read them. A role's [`sandbox: "required"`](#sandbox-requirement) blocks this for covered session commands; [exclusions apply](#sandbox-exclusions).
 
 The creator or an admin adds members directly or by an @mention in the chat. On `"view"` and `"suggest"` roles, a mention works only with `maxInvitedAccess`. Removing a member revokes access.
 
@@ -229,7 +231,7 @@ File tools stay in the session root. Commands start there but are not confined t
 }
 ```
 
-- Include `tool_search`, `tool_describe` and `dispatch_action` when participants need deferred tools. Include `automations` to let them create jobs.
+- Include `tool_search`, `tool_describe` and `dispatch_action` when participants need deferred tools. Include `automations` to let them change the jobs they already have; participants cannot create new ones.
 - Participants can never use the `openclaw` tool or change config, roles, members or plugins, even with `"*"`.
 - The list does not sandbox plugins, MCP servers, desktop access or channel credentials.
 - Participant turns need the **OpenClaw** runtime on the Gateway, not a CLI harness or a remote worker.
@@ -267,7 +269,7 @@ An invited collaborator can approve only requests from their own messages, and o
 
 ### OpenClaw ID member roles
 
-OpenClaw ID members use the role of their linked Gateway profile. An invitation assigns its role. Change it with `users.setRole` or in **Settings → Team → Roles**. A role change disconnects the person and stops their work.
+OpenClaw ID members use the role of their linked Gateway profile. An invitation assigns its role. Change it with `users.setRole` or in **Settings → Team → Roles**. Changes disconnect the person; [lowering the role](/concepts/multi-user#lowering-someones-role) stops their work.
 
 Turning on OpenClaw ID adds any missing preset below and keeps your own roles. This rewrites the config file as JSON and removes its comments, even with `gateway.reload.mode: "off"`. Restart the Gateway if the OpenClaw ID status asks for it.
 
@@ -344,7 +346,7 @@ Configure these paths before you admit people you do not trust with the host.
 - Code Mode with the default `node` executor runs in the Gateway process. Use the [QuickJS executor](/tools/code-mode/executors#choose-an-executor).
 - [CLI backends](/gateway/cli-backends) such as Claude CLI run their own tools on the Gateway host. Exclude them with `modelPolicy`.
 - A role with `operator.write` or `operator.admin` can run commands on a paired node with `node.invoke`. Node policy and approvals still apply. The guest preset lacks these scopes.
-- `sessions.others: "view"` shows complete shared transcripts. Keep sensitive work in drafts.
+- `sessions.others: "view"` shows complete shared transcripts.
 - GitHub publication uses the shared account. See [Workflow and CI changes](/gateway/config-tools/github-identity#workflow-and-ci-changes).
 
 ### Scope ceiling
@@ -451,11 +453,11 @@ Without `operator.admin`, paired devices see and manage only their own entry.
 
 `node.pair.approve` needs more scopes when the node declares commands. See [Gateway pairing](/gateway/pairing).
 
-| Declared commands                                                                                                                               | Required scopes                       |
-| ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| none                                                                                                                                            | `operator.pairing`                    |
-| ordinary node commands                                                                                                                          | `operator.pairing` + `operator.write` |
-| `system.run`, `system.run.prepare`, `system.which`, `browser.proxy`, `browser.proxy.upload.v1`, `fs.listDir`, or `system.execApprovals.get/set` | `operator.pairing` + `operator.admin` |
+| Declared commands                                                                                                                                                  | Required scopes                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
+| none                                                                                                                                                               | `operator.pairing`                    |
+| ordinary node commands                                                                                                                                             | `operator.pairing` + `operator.write` |
+| `system.run`, `system.run.prepare`, `system.which`, `browser.proxy`, `browser.proxy.upload.v1`, `fs.listDir`, `terminal.upload`, or `system.execApprovals.get/set` | `operator.pairing` + `operator.admin` |
 
 A node offers `computer.act` only when Computer Control is on. Calling it needs `operator.write`. Dangerous or privacy-heavy commands also need an entry in `gateway.nodes.commands.allow`. Pairing does not replace the node's own `system.run` approval policy.
 

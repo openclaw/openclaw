@@ -346,13 +346,33 @@ describe("modelsStatusCommand auth overview", () => {
   });
 
   it("checks the implicit agent's model without displaying it as the shared default", async () => {
-    configureAgents({}, { main: { model: "anthropic/claude-sonnet-4-6" } });
+    configureAgents(
+      { model: { fallbacks: ["google/gemini-2.5-pro"] } },
+      { main: { model: "anthropic/claude-sonnet-4-6" } },
+    );
     const { payload, runtime } = await jsonStatus({ check: true });
     expect(payload).toMatchObject({ defaultModel: null, resolvedDefault: null });
+    expect(payload.fallbacks).toEqual(["google/gemini-2.5-pro"]);
     expect(payload).not.toHaveProperty("modelConfig");
     expect(runtime.exit).toHaveBeenCalledWith(0);
     mocks.store.profiles = {};
     expect((await jsonStatus({ check: true })).runtime.exit).toHaveBeenCalledWith(1);
+  });
+
+  it("checks the implicit agent's fallback using its own alias", async () => {
+    configureAgents(
+      {},
+      {
+        main: {
+          model: { primary: "anthropic/claude-sonnet-4-6", fallbacks: ["backup"] },
+          models: { "google/gemini-2.5-pro": { alias: "backup" } },
+        },
+      },
+    );
+    const { payload, runtime } = await jsonStatus({ check: true });
+    expect(payload.fallbacks).toEqual([]);
+    expect(payload.auth.missingProvidersInUse).toEqual(["google"]);
+    expect(runtime.exit).toHaveBeenCalledWith(1);
   });
 
   it("checks the provider default even when the implicit agent has healthy auth", async () => {
@@ -482,6 +502,14 @@ describe("modelsStatusCommand auth overview", () => {
     [{ probeConcurrency: "2.5" }, "--probe-concurrency must be a positive integer."],
     [{ probeTimeout: "abc" }, "--probe-timeout must be a positive number."],
     [{ json: false, plain: true }, "--probe cannot be used with --plain output."],
+    [{ probeProvider: "" }, "--probe-provider requires a provider id."],
+    [{ probeProvider: "  " }, "--probe-provider requires a provider id."],
+    [{ probeProfile: "" }, "--probe-profile requires at least one auth profile id."],
+    [{ probeProfile: " , " }, "--probe-profile requires at least one auth profile id."],
+    [
+      { probeProfile: ["openai:work", ""] },
+      "--probe-profile requires at least one auth profile id.",
+    ],
   ])("rejects invalid options %j", async (opts, message) => {
     const localRuntime = createTestRuntime();
     await expect(
@@ -489,6 +517,20 @@ describe("modelsStatusCommand auth overview", () => {
     ).rejects.toMatchObject({ name: "ExpectedCliError", message });
     expect(mocks.runAuthProbes).not.toHaveBeenCalled();
     expect(localRuntime.log).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [undefined, []],
+    ["openai:work,, openai:home,", ["openai:work", "openai:home"]],
+    [
+      ["openai:work", "openai:home"],
+      ["openai:work", "openai:home"],
+    ],
+  ])("probes the profiles named by --probe-profile %j", async (probeProfile, profileIds) => {
+    await jsonStatus({ probe: true, probeProfile });
+    expect(mocks.runAuthProbes).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ options: expect.objectContaining({ profileIds }) }),
+    );
   });
 
   it.each([

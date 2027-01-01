@@ -250,6 +250,34 @@ it.each([
   },
 );
 
+it("does not count empty Claude thinking steps towards a page or send their signatures", async () => {
+  await withPagingHistory("cli-empty-thinking", async (fixture) => {
+    const step = (uuid: string, ...content: Record<string, unknown>[]) =>
+      JSON.stringify({
+        type: "assistant",
+        uuid,
+        timestamp: new Date(1000).toISOString(),
+        message: { role: "assistant", content },
+      });
+    const rows = [
+      native("older"),
+      step("thought", { type: "thinking", thinking: "Check.", signature: "opaque" }),
+      step(
+        "empty",
+        { type: "thinking", thinking: "", signature: "opaque" },
+        { type: "redacted_thinking", data: "opaque" },
+      ),
+      native("answer", undefined, 2000),
+    ];
+    await fs.writeFile(fixture.filePath, rows.join("\n"));
+    const { messages } = await fixture.owner.run(fixture.target.database, () =>
+      readNativePage(historyParams(fixture, fixture.homeDir, 2), fixture.readers),
+    );
+    expect(messages.map(readChatHistoryMessageId)).toEqual(["thought", "empty", "answer"]);
+    expect(JSON.stringify(messages)).not.toContain("opaque");
+  });
+});
+
 it("pages past native interrupts without consuming an identical canonical human turn", async () => {
   await withPagingHistory("cli-interrupts", async (fixture) => {
     const { scope, entry, readers, filePath, homeDir } = fixture;
@@ -269,7 +297,7 @@ it("pages past native interrupts without consuming an identical canonical human 
         native("before", "Earlier reply", 1_000),
         userRow("interrupt", [{ type: "text", text }], 1_500),
         userRow("native-human", text, 2_001, "sdk"),
-        native("after", "Later reply", 3_000),
+        native("after", "L".repeat(16_000), 3_000),
         userRow(
           "tool-interrupt",
           [{ type: "text", text: "[Request interrupted by user for tool use]" }],
@@ -289,6 +317,18 @@ it("pages past native interrupts without consuming an identical canonical human 
           { content: text, __openclaw: { id: "human", externalId: "native-human" } },
         ]);
         expect([...older.messages, ...latest.messages].map(cli.sequence)).toEqual([1, 2, 3, 4]);
+        expect(
+          await cli.readers.readSessionMessagesByIdsAsync(scope, {
+            messageIds: ["after", "human", "missing", "before"],
+            options: { historyVisibility: {} },
+            replyPreview: {},
+          }),
+        ).toMatchObject([
+          { found: true, message: { content: `${"L".repeat(500)}\n...(truncated)...` } },
+          { found: true, message: { content: text } },
+          { found: false },
+          { found: true, message: { content: "Earlier reply" } },
+        ]);
         const raw = await cli.readers.readRecentSessionMessagesWithStatsAsync(scope, {
           maxMessages: 10,
         });
@@ -304,7 +344,31 @@ it("pages past native interrupts without consuming an identical canonical human 
   });
 });
 
-it("rebuilds the CLI history index only for a change to its own transcript", async () => {
+it("keeps unrelated local bodies out of the Claude index without losing shared turns", () => {
+  using open = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
+  const index = new CliSessionHistoryIndex();
+  try {
+    const database = expectDefined(open.mock.results[0]?.value, "temporary history database");
+    const pages = () => Number(database.prepare("PRAGMA page_count").get()?.page_count);
+    const initial = pages();
+    const shared = { role: "assistant", content: "Shared answer", timestamp: 2 };
+    index.appendImported(shared);
+    index.appendImported({ role: "assistant", content: "Only in Claude", timestamp: 3 });
+    index.appendLocal([
+      { seq: 1, message: { role: "user", content: "x".repeat(512 * 1024), timestamp: 1 } },
+      { seq: 2, message: shared },
+    ]);
+    index.finish();
+    expect(index.rows(0, 3).map((row) => row.local_seq)).toEqual([1, 2, null]);
+    expect(index.count).toBe(3);
+    const pageSize = Number(database.prepare("PRAGMA page_size").get()?.page_size);
+    expect((pages() - initial) * pageSize).toBeLessThan(128 * 1024);
+  } finally {
+    index.close();
+  }
+});
+
+it("builds the CLI history index once per change to its own transcript, even for overlapping reads", async () => {
   await withPagingHistory("cli-rewrite-cost", async (fixture) => {
     const { scope, entry, readers } = fixture;
     await fs.writeFile(fixture.filePath, native("older", "Older reply", 1));
@@ -326,7 +390,10 @@ it("rebuilds the CLI history index only for a change to its own transcript", asy
     using builds = vi.spyOn(CliSessionHistoryIndex.prototype, "finish");
     await fixture.owner.run(fixture.target.database, async () => {
       const before = readers.readHistoryRevision();
-      expect(await readIds()).toEqual(["older", "steer"]);
+      expect(await Promise.all([readIds(), readIds()])).toEqual([
+        ["older", "steer"],
+        ["older", "steer"],
+      ]);
       expect(builds).toHaveBeenCalledTimes(1);
 
       const other = { ...scope, sessionId: "other", sessionKey: "agent:main:other" };
@@ -355,10 +422,35 @@ it("rebuilds the CLI history index only for a change to its own transcript", asy
       expect(after.updatedAt).toBeGreaterThan(
         expectDefined(before.updatedAt, "initial transcript revision"),
       );
-      expect(await readIds()).toEqual(["older", "steer"]);
-      expect(builds).toHaveBeenCalledTimes(2);
+      builds.mockImplementationOnce(() => {
+        throw new Error("interrupted build");
+      });
+      expect(await Promise.allSettled([readIds(), readIds()])).toEqual(
+        expect.arrayContaining([
+          { status: "rejected", reason: new Error("interrupted build") },
+          { status: "fulfilled", value: ["older", "steer"] },
+        ]),
+      );
+      expect(builds).toHaveBeenCalledTimes(3);
       expect(await readIds(1)).toEqual(["steer"]);
-      expect(builds).toHaveBeenCalledTimes(2);
+      expect(builds).toHaveBeenCalledTimes(3);
+
+      builds.mockClear();
+      for (let open = 0; open < 20; open++) {
+        const chat = await historyFixture(fixture.state, fixture.nativeId, `chat-${open % 10}`);
+        if (open < 10) {
+          await chat.setEvents([local("reply", null, "Reply")]);
+        }
+        await withCliReader(historyParams(chat, fixture.homeDir), chat.readers, async () => {});
+      }
+      expect(builds).toHaveBeenCalledTimes(10);
+
+      await fs.writeFile(fixture.filePath, native("updated", "Updated reply", 1));
+      builds.mockImplementationOnce(() => {
+        throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+      });
+      expect(await readIds()).toEqual(["updated", "steer"]);
+      expect(builds).toHaveBeenCalledTimes(12);
     });
   });
 });
@@ -590,6 +682,7 @@ it("pages merged incognito CLI history without allocating SQLite", async () => {
       readRecentSessionMessagesWithStatsAsync: unusedReader,
       readSessionMessagesAroundIdWithStatsAsync: unusedReader,
       readSessionMessageByIdAsync: unusedReader,
+      readSessionMessagesByIdsAsync: unusedReader,
     };
     const open = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation(() => {
       throw new Error("Incognito history must not allocate SQLite");

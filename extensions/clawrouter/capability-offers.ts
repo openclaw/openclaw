@@ -26,6 +26,7 @@ export type ClawRouterCapabilityOffer = {
   requestFormat: string;
   responseFormat: string;
   permittedServiceTiers?: string[];
+  productIds?: string[];
   model?: Record<string, unknown>;
   hostedToolAdmission?: Record<string, unknown>;
 };
@@ -174,6 +175,13 @@ export function readClawRouterCapabilityOffers(
         methods: route.methods.filter((method): method is string => typeof method === "string"),
         requestFormat,
         responseFormat,
+        ...(Array.isArray(offer.productOffers)
+          ? {
+              productIds: offer.productOffers.map(
+                (item) => normalizeOptionalString(asOptionalRecord(item)?.productId) ?? "",
+              ),
+            }
+          : {}),
         ...(Array.isArray(offer.permittedServiceTiers)
           ? { permittedServiceTiers: normalizeTrimmedStringList(offer.permittedServiceTiers) }
           : {}),

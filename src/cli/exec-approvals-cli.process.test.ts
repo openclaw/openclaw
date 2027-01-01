@@ -6,13 +6,16 @@ import { getCliProcessTestTimeout, runCliProcessChild } from "./cli-process-chil
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-async function runApprovalsCliProcess(args: string[]) {
+async function runApprovalsCliProcess(
+  args: string[],
+  config: Record<string, unknown> = { logging: { consoleStyle: "json", level: "silent" } },
+) {
   const root = tempDirs.make("openclaw-approvals-process-");
   const stateDir = path.join(root, "state");
   const configPath = path.join(stateDir, "openclaw.json");
   const { mkdir } = await import("node:fs/promises");
   await mkdir(stateDir, { recursive: true });
-  await writeFixtureJson(configPath, { logging: { consoleStyle: "json", level: "silent" } });
+  await writeFixtureJson(configPath, config);
   return runCliProcessChild({
     nodeArgs: ["--import", "tsx", "src/entry.ts", ...args],
     env: {
@@ -60,5 +63,22 @@ describe("exec approvals CLI process", () => {
       expect(result.stderr).not.toContain("Pass only one of --gateway or --node.");
     },
     getCliProcessTestTimeout(120_000),
+  );
+
+  it(
+    "prints bare grants help with an invalid config while grants list still reports the config error",
+    async () => {
+      const invalidConfig = { unknownTopLevelKeyForTest: true };
+      const help = await runApprovalsCliProcess(["approvals", "grants"], invalidConfig);
+      expect(help.signal).toBeNull();
+      expect(help.code).toBe(0);
+      expect(help.stdout).toContain("Usage: openclaw approvals grants [options] [command]");
+      expect(help.stderr).not.toContain("OpenClaw config is invalid");
+
+      const list = await runApprovalsCliProcess(["approvals", "grants", "list"], invalidConfig);
+      expect(list.code).not.toBe(0);
+      expect(list.stderr).toContain("OpenClaw config is invalid");
+    },
+    getCliProcessTestTimeout(120_000, 120_000),
   );
 });

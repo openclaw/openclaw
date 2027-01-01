@@ -4,6 +4,18 @@ import OSLog
 
 private let outboxLogger = Logger(subsystem: "ai.openclaw", category: "OpenClawChatOutbox")
 
+extension OpenClawChatTransportRouteLease {
+    fileprivate func hasTextOrPhotoCustody(for command: OpenClawChatOutboxCommand) -> Bool {
+        self.supportsInputCustody && command.attachments.allSatisfy { $0.mimeType.lowercased().hasPrefix("image/") }
+    }
+
+    fileprivate func savesOnArrival(_ command: OpenClawChatOutboxCommand) -> Bool {
+        self.hasTextOrPhotoCustody(for: command) && !["/", "!"].contains(where: command.text.hasPrefix) &&
+            !command.deliverySessionKey.contains(":acp:") &&
+            [nil, OpenClawChatSessionSettingsPatch()].contains(command.newChatSettings)
+    }
+}
+
 /// Display state for a transcript row backed by a durable outbox command.
 public enum OpenClawChatOutboxMessageState: Equatable, Sendable {
     case queued
@@ -40,11 +52,18 @@ public enum OpenClawChatOutboxWakeDrain: String, Sendable {
 /// strictly in createdAt order when health recovers. A gateway ACK only moves
 /// a row to awaiting-confirmation; canonical history owns durable completion.
 extension OpenClawChatViewModel {
+    private static let branchChangedError = "Session branch changed; review and retry this message."
+    private static let activeLeafChangedReason = "active-leaf-changed"
+
     static func isRetryableAdmissionRejection(_ error: Error) -> Bool {
         guard let response = error as? GatewayResponseError else { return false }
         return response.isRetryableStartupAdmissionRefusal ||
             (response.code == "UNAVAILABLE" && response.detailsReason == "gateway-restarting" &&
                 response.details["retryable"]?.boolValue == true)
+    }
+
+    private static func isFinalRefusal(_ error: Error) -> Bool {
+        (error as? GatewayResponseError).map { $0.retryable != true } ?? false
     }
 
     /// True when this view model owns a gateway-scoped durable text outbox.
@@ -85,6 +104,10 @@ extension OpenClawChatViewModel {
         var connectionHistoryFloor: UInt64 = 0
         /// Newest live (not cached) history request applied to the visible session.
         var latestLiveHistoryRequestID: UInt64 = 0
+        /// Newest history request shown in the open chat, complete or not.
+        var latestAppliedHistoryRequestID: UInt64 = 0
+        /// Entries the Gateway returned for the open chat, without rows this view kept on its own.
+        var confirmedEntryIDs: Set<String> = []
         /// Shared across outbox refreshes until the person opens another chat.
         var olderHistoryLoads = 0
         /// Reported by the presenting view: on screen, unobscured, and the app active.
@@ -184,18 +207,45 @@ extension OpenClawChatViewModel {
     }
 
     func confirmOutboxBranchChange(_ session: SessionSnapshot, activeLeafEntryID: String) async -> Bool {
-        guard let outbox, let scope = self.outboxBranchScope(for: session) else { return self.outbox == nil }
+        guard let scope = self.outboxBranchScope(for: session) else { return self.outbox == nil }
+        return await self.confirmOutboxBranchChange(in: scope, activeLeafEntryID: activeLeafEntryID)
+    }
+
+    private func confirmOutboxBranchChange(
+        in scope: OpenClawChatOutboxScope,
+        activeLeafEntryID: String) async -> Bool
+    {
+        guard let outbox else { return true }
         self.reconciledOutboxBranchScopes.remove(scope)
         await self.pendingCacheWriteTask?.value
         guard let commands = await outbox.confirmBranchChange(
             scope,
             activeLeafEntryID: activeLeafEntryID,
-            lastError: "Session branch changed; review and retry this message.")
+            lastError: Self.branchChangedError)
         else { return false }
         self.reconciledOutboxBranchScopes.insert(scope)
-        guard self.isCurrentSession(session) else { return true }
+        let session = self.currentSessionSnapshot()
+        guard self.outboxBranchScope(for: session) == scope else { return true }
         self.presentOutboxCommands(commands.filter { self.commandMatchesTarget($0, session: session) })
         return true
+    }
+
+    /// After the Gateway refuses the last read entry, holds the rest of this chat's queue and
+    /// points Try Again at the chat as it is now.
+    private func adoptChangedBranch(
+        _ scope: OpenClawChatOutboxScope,
+        deliverySessionKey: String,
+        agentID: String?) async -> Bool
+    {
+        guard let response = try? await self.requestSessionBranchListing(
+            sessionKey: deliverySessionKey,
+            agentID: agentID)
+        else { return false }
+        if let activeLeaf = Self.activeBranchLeafEntryID(in: response.branches) {
+            return await self.confirmOutboxBranchChange(in: scope, activeLeafEntryID: activeLeaf)
+        }
+        return await self.reconcileOutboxBranchScope(
+            scope, branches: response.branches, previousState: self.outbox?.branchState(for: scope))
     }
 
     func pauseOutboxBranchScope(_ session: SessionSnapshot) {
@@ -206,6 +256,34 @@ extension OpenClawChatViewModel {
     func captureOutboxBranchState(for session: SessionSnapshot) async -> OpenClawChatOutboxBranchState? {
         guard let outbox, let scope = self.outboxBranchScope(for: session) else { return nil }
         await self.pendingCacheWriteTask?.value
+        return await self.outboxBranchState(for: scope, in: outbox)
+    }
+
+    /// Earlier versions could save a transcript without its last entry while a message waited.
+    private func outboxBranchState(
+        for scope: OpenClawChatOutboxScope,
+        in outbox: any OpenClawChatCommandOutbox) async -> OpenClawChatOutboxBranchState?
+    {
+        guard var state = await outbox.branchState(for: scope) else { return nil }
+        guard state.hadPendingCommands, state.switchPendingSince == nil, let transcriptCache else { return state }
+        let saved = await transcriptCache.loadTranscript(
+            sessionKey: scope.sessionKey,
+            agentID: Self.transcriptCacheAgentID(sessionKey: scope.sessionKey, agentID: scope.agentID))
+        if let id = state.lastActiveLeafEntryID {
+            guard let note = saved.lastIndex(where: { $0.transcriptMessageID == id }),
+                  saved[note].branchEntryID == nil else { return state }
+            if let original = Self.transcriptLeafEntryID(in: saved[..<note]) {
+                state.lastActiveLeafEntryID = original
+                return state
+            }
+        } else if let tip = Self.transcriptLeafEntryID(in: saved) {
+            guard await outbox.updateLastActiveLeafEntryID(tip, expectedEpoch: state.epoch, for: scope) else {
+                return state
+            }
+            return await outbox.branchState(for: scope)
+        }
+        guard saved.contains(where: { $0.sourceMetadata?.importedFrom != nil }) else { return state }
+        guard await outbox.parkQueuedCommands(in: scope, lastError: Self.branchChangedError) else { return nil }
         return await outbox.branchState(for: scope)
     }
 
@@ -216,8 +294,9 @@ extension OpenClawChatViewModel {
 
     func observeOutboxTranscriptTip(_ message: OpenClawChatMessage, session: SessionSnapshot) {
         guard let outbox, let scope = self.outboxBranchScope(for: session),
-              let tip = message.transcriptMessageID?.trimmingCharacters(in: .whitespacesAndNewlines), !tip.isEmpty
+              let tip = message.branchEntryID
         else { return }
+        self.outboxRestoreEvidence.confirmedEntryIDs.insert(tip)
         let state = Task { await outbox.branchState(for: scope) }
         let previous = self.pendingCacheWriteTask
         self.pendingCacheWriteTask = Task.detached {
@@ -225,6 +304,11 @@ extension OpenClawChatViewModel {
             guard let epoch = await state.value?.epoch else { return }
             _ = await outbox.updateLastActiveLeafEntryID(tip, expectedEpoch: epoch, for: scope)
         }
+    }
+
+    private var isTranscriptCurrent: Bool {
+        self.hasAppliedLiveHistory && !self.isShowingCachedTranscript &&
+            self.outboxRestoreEvidence.latestAppliedHistoryRequestID > self.outboxRestoreEvidence.connectionHistoryFloor
     }
 
     @discardableResult
@@ -245,16 +329,41 @@ extension OpenClawChatViewModel {
                 ?? (self.outboxBranchScope(for: session) == scope)
             return isVisible ? session : nil
         }
-        let activeTranscriptEntryIDs = visibleSession() != nil
-            ? Set(self.messages.compactMap(\.transcriptMessageID))
-            : []
+        var gatewayChecksLeaf = false
+        if let activeLeaf, activeLeaf != previousState.lastActiveLeafEntryID {
+            guard let state = await outbox.branchState(for: scope) else { return false }
+            if state.hadPendingCommands {
+                guard let checksLeaf = await self.transport.gatewayChecksExpectedLeaf() else { return false }
+                gatewayChecksLeaf = checksLeaf
+                // Rows from before this connection do not show where the chat is now; wait for the live ones.
+                if !checksLeaf || state.hasPendingSteer, visibleSession() != nil,
+                   !self.usesWebConversation, !self.isTranscriptCurrent
+                {
+                    await self.refreshHistoryAfterRun()
+                    guard visibleSession() != nil else { return false }
+                    if !self.isTranscriptCurrent {
+                        // Without that read only the Gateway can decide, so steering messages are held.
+                        guard checksLeaf, await self.transport.gatewayChecksExpectedLeaf() == true
+                        else { return false }
+                    }
+                }
+            }
+        }
+        let activeTranscriptEntryIDs: Set<String> = if visibleSession() == nil {
+            []
+        } else if self.usesWebConversation {
+            Set(self.messages.compactMap(\.branchEntryID))
+        } else {
+            self.isTranscriptCurrent ? self.outboxRestoreEvidence.confirmedEntryIDs : []
+        }
         guard let commands = await outbox.reconcileBranchScope(
             scope,
             previousState: previousState,
             activeLeafEntryID: activeLeaf,
             branchLeafEntryIDs: leaves,
             activeTranscriptEntryIDs: activeTranscriptEntryIDs,
-            lastError: "Session branch changed; review and retry this message.")
+            gatewayChecksLeaf: gatewayChecksLeaf,
+            lastError: Self.branchChangedError)
         else { return false }
         self.reconciledOutboxBranchScopes.insert(scope)
         if let session = visibleSession() {
@@ -270,48 +379,91 @@ extension OpenClawChatViewModel {
     }
 
     func reconcilePendingOutboxBranchScopes() {
-        guard let outbox, self.healthOK else { return }
-        Task { [weak self] in
-            guard let self, let commands = await outbox.loadCommandsIfAvailable() else { return }
-            let grouped = Dictionary(grouping: commands.filter {
-                $0.status == .queued || $0.status == .sending || $0.status == .awaitingConfirmation
-            }, by: Self.outboxBranchScope(for:))
-            for (scope, scopedCommands) in grouped where !self.reconciledOutboxBranchScopes.contains(scope) {
-                guard let command = scopedCommands.first,
-                      let state = await outbox.branchState(for: scope)
-                else { continue }
-                do {
-                    let response = try await self.requestSessionBranchListing(
-                        sessionKey: command.deliverySessionKey,
-                        agentID: command.agentID)
-                    _ = await self.reconcileOutboxBranchScope(
-                        scope,
-                        branches: response.branches,
-                        previousState: state)
-                } catch {
-                    if Self.branchListingIsUnsupported(error) {
-                        self.reconciledOutboxBranchScopes.insert(scope)
+        guard let outbox, self.healthOK, self.outboxReconciliationTask == nil else { return }
+        self.outboxReconciliationTask = Task { [weak self] in
+            await self?.reconcileUnresolvedOutboxScopes(in: outbox)
+            guard let self, !Task.isCancelled else { return }
+            self.outboxReconciliationTask = nil
+            self.flushOutboxIfNeeded()
+        }
+    }
+
+    private func reconcileUnresolvedOutboxScopes(in outbox: any OpenClawChatCommandOutbox) async {
+        while !Task.isCancelled, let commands = await outbox.loadCommandsIfAvailable() {
+            var pending = Dictionary(
+                grouping: commands.filter { $0.status != .failed && self.needsScopeReconciliation($0) },
+                by: Self.outboxBranchScope(for:))
+                .compactMap { scope, commands in
+                    commands.first.map { (scope, $0, commands.contains(where: Self.canDispatchOutboxCommand)) }
+                }
+                .sorted { $0.1.createdAt < $1.1.createdAt }[...]
+            guard !pending.isEmpty else { return }
+            await withTaskGroup(of: Void.self) { group in
+                for _ in 0..<OpenClawChatSQLiteTranscriptCache.maxConcurrentSends {
+                    guard let (scope, command, sending) = pending.popFirst() else { break }
+                    group.addTask {
+                        await self.reconcileOutboxScope(scope, command: command, sending: sending, in: outbox)
+                    }
+                }
+                while await group.next() != nil, !Task.isCancelled {
+                    guard let (scope, command, sending) = pending.popFirst() else { continue }
+                    group.addTask {
+                        await self.reconcileOutboxScope(scope, command: command, sending: sending, in: outbox)
                     }
                 }
             }
-            if !self.reconciledOutboxBranchScopes.isSuperset(of: grouped.keys) {
-                let statuses = await outbox.loadCommandStatusesIfAvailable()
-                guard self.healthOK, self.hasCurrentSessionMetadata, !self.isTransportDetached else { return }
-                let unresolvedIDs = Set(grouped.filter { !self.reconciledOutboxBranchScopes.contains($0.key) }
-                    .values.joined().map(\.id))
-                guard let statuses, !statuses.contains(where: { $0.status != .failed && unresolvedIDs.contains($0.id) })
-                else {
-                    self.scheduleOutboxRetry(afterAttempts: 1)
-                    return
-                }
-            }
-            self.flushOutboxIfNeeded()
         }
+    }
+
+    private func reconcileOutboxScope(
+        _ scope: OpenClawChatOutboxScope,
+        command: OpenClawChatOutboxCommand,
+        sending: Bool,
+        in outbox: any OpenClawChatCommandOutbox) async
+    {
+        let state = await self.outboxBranchState(for: scope, in: outbox)
+        guard !Task.isCancelled else { return }
+        guard let state else { return self.holdOutboxScope(scope, afterAttempts: 1) }
+        do {
+            let response = try await GatewayChannelActor.$preparingChatSend.withValue(sending) {
+                try await self.requestSessionBranchListing(
+                    sessionKey: command.deliverySessionKey,
+                    agentID: command.agentID)
+            }
+            guard !Task.isCancelled else { return }
+            _ = await self.reconcileOutboxBranchScope(scope, branches: response.branches, previousState: state)
+        } catch {
+            guard !Task.isCancelled else { return }
+            if Self.branchListingIsUnsupported(error) {
+                self.reconciledOutboxBranchScopes.insert(scope)
+            }
+        }
+        if self.reconciledOutboxBranchScopes.contains(scope) {
+            self.flushOutboxIfNeeded()
+            return
+        }
+        let isWaiting = await outbox.loadCommandsIfAvailable()?.contains {
+            $0.status != .failed && Self.outboxBranchScope(for: $0) == scope
+        } ?? true
+        guard isWaiting, !Task.isCancelled, self.healthOK, !self.isTransportDetached else { return }
+        self.holdOutboxScope(scope, afterAttempts: 1)
+    }
+
+    private func needsScopeReconciliation(_ command: OpenClawChatOutboxCommand) -> Bool {
+        let scope = Self.outboxBranchScope(for: command)
+        return !self.reconciledOutboxBranchScopes.contains(scope) && self.heldOutboxScopes[scope] == nil
+    }
+
+    func cancelOutboxReconciliation() {
+        self.outboxReconciliationTask?.cancel()
+        self.outboxReconciliationTask = nil
     }
 
     func invalidateOutboxBranchReconciliation() {
         self.outboxBranchConnectionGeneration &+= 1
         self.reconciledOutboxBranchScopes.removeAll()
+        self.answeredOutboxCommandIDs.removeAll()
+        self.cancelOutboxReconciliation()
     }
 
     /// Tap-to-retry for a failed command: reset attempts, refresh createdAt
@@ -323,8 +475,10 @@ extension OpenClawChatViewModel {
               let failure = self.outboxFailuresByMessageID[messageID]?.version
         else { return }
         let session = self.currentSessionSnapshot()
+        let expectedSessionSettings = self.durableSessionSettingsExpectation()
         Task { [weak self] in
             guard let self else { return }
+            var failure = failure
             let agentID = self.outboxAgentID(for: session)
             if self.outboxRequiresAgentID(for: session), agentID == nil {
                 self.errorText = String(localized: "Choose an agent first.")
@@ -337,7 +491,27 @@ extension OpenClawChatViewModel {
                 self.errorText = String(localized: "Reconnect, then try again.")
                 return
             }
-            let expectedSessionSettings = self.durableSessionSettingsExpectation()
+            // Adopting the current branch rewrites this reason, so it means that read is still missing.
+            if failure.lastError == Self.branchChangedError, let scope = self.outboxBranchScope(for: session) {
+                guard await self.adoptChangedBranch(
+                    scope, deliverySessionKey: deliverySessionKey, agentID: agentID)
+                else {
+                    if self.isCurrentSession(session) {
+                        self.errorText = String(localized: "Reconnect, then try again.")
+                    }
+                    return
+                }
+                // Another chat may be on screen by now, so the new reason comes from the store.
+                if let command = await outbox.loadCommands().first(where: { $0.id == commandID }),
+                   command.attemptVersion == failure.attemptVersion
+                {
+                    failure = OpenClawChatOutboxRetryExpectation(
+                        attemptVersion: command.attemptVersion,
+                        retryCount: command.retryCount,
+                        lastError: command.lastError)
+                }
+            }
+            let replacementID = UUID().uuidString
             let result = await outbox.markCommandRetriedIfPresent(
                 id: commandID,
                 expectation: failure,
@@ -345,8 +519,19 @@ extension OpenClawChatViewModel {
                 deliverySessionKey: deliverySessionKey,
                 routingContract: routingContract,
                 expectedSessionSettings: expectedSessionSettings,
-                replacementID: UUID().uuidString)
+                replacementID: replacementID)
             if result == .updated {
+                if let scope = self.outboxBranchScope(for: session) { self.heldOutboxScopes[scope] = nil }
+                if let replacement = await outbox.loadCommands().first(where: { $0.id == replacementID }),
+                   self.isCurrentSession(session)
+                {
+                    self.clearOutboxState(forCommandID: commandID)
+                    self.readerHistoryDeletionRevision &+= 1
+                    self.replaceMessages(self.messages.filter { $0.id != messageID })
+                    self.presentOutboxCommands([replacement])
+                    self.flushOutboxIfNeeded()
+                    return
+                }
                 // Durable work is gateway-global. Flush even when the visible
                 // session changed while the SQLite update was suspended.
                 self.flushOutboxIfNeeded()
@@ -380,6 +565,73 @@ extension OpenClawChatViewModel {
     /// queued or failed, never in flight, unconfirmed, or parked by a branch
     /// change (that park may follow an accepted attempt). It needs a bound
     /// durable draft to move into.
+    /// A waiting message the Gateway already holds can still leave before its turn: the Gateway withdraws an
+    /// input that has not started, and never stops one that has.
+    public func canWithdrawQueuedMessage(_ messageID: UUID) -> Bool {
+        self.healthOK && self.outboxStatesByMessageID[messageID] == .confirming && self.messageQueue.holds(messageID) &&
+            !(self.outboxCommandIDsByMessageID[messageID].map(self.withdrawnQueuedCommandIDs.contains) ?? false)
+    }
+
+    /// Delete for a waiting message the Gateway holds. Nothing changes until the Gateway confirms it dropped the
+    /// input; then the row retires as a confirmed cancellation.
+    public func withdrawQueuedMessage(_ messageID: UUID) {
+        guard self.canWithdrawQueuedMessage(messageID), let outbox,
+              let commandID = self.outboxCommandIDsByMessageID[messageID] else { return }
+        let origin = self.sessionKey
+        self.removeOutboxMessage(messageID, commandID: commandID) { [weak self] in
+            guard let self else { return .unavailable }
+            guard let command = await outbox.loadCommandsIfAvailable()?.first(where: { $0.id == commandID }) else {
+                if self.sessionKey == origin {
+                    self.errorText = String(localized: "Couldn’t delete the message. Try again.")
+                }
+                return .unavailable
+            }
+            guard case let .available(route) = await self.transport.acquireOutboxRouteLease() else {
+                if self.sessionKey == origin {
+                    self.errorText = String(localized: "Couldn’t delete the message. Try again.")
+                }
+                return .unavailable
+            }
+            let withdrawn: Bool
+            do {
+                withdrawn = try await route.withdrawPendingInput(
+                    sessionKey: command.deliverySessionKey, agentID: command.agentID, runID: commandID) ?? false
+            } catch {
+                if self.sessionKey == origin { self.errorText = Self.queuedDeleteFailure(error) }
+                return .unavailable
+            }
+            guard withdrawn else {
+                if self.sessionKey == origin {
+                    self.errorText = String(localized: "Too late to delete: this message already left the queue.")
+                }
+                return .unavailable
+            }
+            let result = await outbox.confirmCancellation(id: commandID, attemptVersion: command.attemptVersion)
+            if result == .unavailable {
+                self.withdrawnQueuedCommandIDs.insert(commandID)
+                // The Gateway's cancelled receipt lets the outbox's confirmation read retire the row.
+                self.scheduleOutboxConfirmation(
+                    targets: [Self.deliveryTarget(for: command): [commandID]],
+                    routeLease: route)
+                if self.sessionKey == origin {
+                    self
+                        .errorText =
+                        String(localized: "Deleted. It won’t be sent, but the app couldn’t update its queue yet.")
+                }
+            }
+            return result
+        }
+    }
+
+    /// A refusal from the Gateway won't change on retry; a dropped request might.
+    static func queuedDeleteFailure(_ error: Error) -> String {
+        if let response = error as? GatewayResponseError, response.code != "UNAVAILABLE", response.retryable != true {
+            return String(
+                localized: "This message can’t be deleted from the queue. It will be sent when its turn comes.")
+        }
+        return String(localized: "Couldn’t delete the message. Try again.")
+    }
+
     public func canEditOutboxMessage(_ messageID: UUID) -> Bool {
         // A reply pill in the composer would claim the moved text; cancel it to edit.
         guard self.composerDraftKey != nil, self.replyTarget == nil,
@@ -479,7 +731,13 @@ extension OpenClawChatViewModel {
         let notice = failure.map { failure in
             let reason = (OpenClawChatSQLiteTranscriptCache.outboxDisplayError(failure.lastError) ?? "")
                 .trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespacesAndNewlines))
+            #if os(iOS)
+            return reason.isEmpty ? String(localized: "Not sent") : String(
+                format: String(localized: "Not sent · %@"),
+                reason)
+            #else
             return String(format: String(localized: "Not sent: %@. Your message is back in the composer."), reason)
+            #endif
         }
         self.removeOutboxMessage(messageID, commandID: commandID) { [weak self] in
             // Row text never changes, so this snapshot is what the store moves.
@@ -649,6 +907,7 @@ extension OpenClawChatViewModel {
             queueMode: queueMode,
             replyToId: replyToId,
             expectedSessionSettings: expectedSessionSettings,
+            newChatSettings: self.unappliedNewChatDraft(for: session)?.settings,
             createdAt: Date().timeIntervalSince1970,
             status: .queued,
             retryCount: 0,
@@ -676,6 +935,13 @@ extension OpenClawChatViewModel {
             }
             return false
         }
+        if self.newChatDraft?.key == session.key {
+            self.newChatDraft?.settingsApplied = true
+            if self.newChatDraft?.title == nil {
+                self.newChatDraft?.title = NewChatDraft.title(
+                    text: command.text, attachmentName: command.attachments.first?.fileName)
+            }
+        }
         if let draftConsumption {
             self.noteComposerDraftConsumed(draftConsumption)
         }
@@ -701,13 +967,14 @@ extension OpenClawChatViewModel {
         // flushing here closes that gap instead of waiting for the next event.
         if self.healthOK {
             self.flushOutboxIfNeeded()
+            if self.needsScopeReconciliation(command) { self.reconcilePendingOutboxBranchScopes() }
         }
         return true
     }
 
     /// Durable path for a failed live text send. Known pre-dispatch route
-    /// changes remain queued; ambiguous results fail closed until canonical
-    /// history or explicit retry resolves them.
+    /// changes remain queued; ambiguous results ask for their receipt unless
+    /// the stored copy is incomplete.
     /// Returns false when the queue refuses (caller keeps the failure path).
     func preserveFailedLiveSend( // swiftlint:disable:this function_parameter_count
         runId: String,
@@ -717,7 +984,8 @@ extension OpenClawChatViewModel {
         messageID: UUID,
         session: SessionSnapshot,
         expectedSessionSettings: OpenClawChatSessionSettingsExpectation,
-        deliveryIsAmbiguous: Bool) async -> Bool
+        deliveryIsAmbiguous: Bool,
+        needsExplicitRetry: Bool) async -> Bool
     {
         guard let outbox else { return false }
         let agentID = self.outboxAgentID(for: session)
@@ -736,7 +1004,7 @@ extension OpenClawChatViewModel {
             replyToId: replyToId,
             expectedSessionSettings: expectedSessionSettings,
             createdAt: Date().timeIntervalSince1970,
-            status: deliveryIsAmbiguous ? .failed : .queued,
+            status: needsExplicitRetry ? .failed : .queued,
             retryCount: 0,
             lastError: deliveryIsAmbiguous
                 ? OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
@@ -746,8 +1014,6 @@ extension OpenClawChatViewModel {
         guard self.isCurrentSession(session) else { return true }
         self.mapOutboxCommand(command, to: messageID)
         self.errorText = nil
-        // Ambiguous rows only reconcile history; known-unsent rows may flush
-        // automatically once the replacement route becomes healthy.
         self.flushOutboxIfNeeded()
         return true
     }
@@ -787,7 +1053,8 @@ extension OpenClawChatViewModel {
                     continue
                 }
                 let visible = commands.filter { self.commandMatchesTarget($0, session: session) }
-                self.presentOutboxCommands(visible)
+                self.restoreQueuedNewChatDraft(from: visible)
+                self.presentOutboxCommands(visible, restoring: true)
                 // The FIFO send gate assumes a backlog until this point.
                 self.hasRestoredOutboxMessages = true
                 self.restoreRejectedOutboxMessageIfProven()
@@ -818,22 +1085,34 @@ extension OpenClawChatViewModel {
 
     /// A canonical message keeps its bubble. An explicitly cancelled input loses its bubble.
     /// An absent key proves neither outcome.
-    func confirmOutboxCommands(in messages: [OpenClawChatMessage], cancelledRunIDs: Set<String> = []) {
+    func confirmOutboxCommands(
+        in messages: [OpenClawChatMessage],
+        cancelledInputs: [String: ChatDroppedInput?] = [:],
+        consumedEventIDs: [String: String] = [:])
+    {
         self.observeCanonicalOutboxMessageKeys(in: messages)
         Task { [weak self] in
-            await self?.confirmOutboxCommandsNow(in: messages, cancelledRunIDs: cancelledRunIDs)
+            await self?.confirmOutboxCommandsNow(
+                in: messages,
+                cancelledInputs: cancelledInputs,
+                consumedEventIDs: consumedEventIDs)
         }
     }
 
-    func confirmOutboxCommandsNow(in messages: [OpenClawChatMessage], cancelledRunIDs: Set<String> = []) async {
+    func confirmOutboxCommandsNow(
+        in messages: [OpenClawChatMessage],
+        cancelledInputs: [String: ChatDroppedInput?] = [:],
+        consumedEventIDs: [String: String] = [:]) async
+    {
         self.observeCanonicalOutboxMessageKeys(in: messages)
         guard let outbox else { return }
         let confirmedKeys = Set(messages.compactMap { ChatPayloadDecoding.trimmedNonEmptyString($0.idempotencyKey) })
-        guard !confirmedKeys.isEmpty || !cancelledRunIDs.isEmpty else { return }
+        guard !confirmedKeys.isEmpty || !cancelledInputs.isEmpty || !consumedEventIDs.isEmpty else { return }
         let commands = await outbox.loadCommands().filter { command in
             // Command UUIDs are gateway-global. Match the durable identity,
             // not a presentation alias (`main` vs `agent:<id>:main`).
-            confirmedKeys.contains(Self.outboxUserIdempotencyKey(command.id)) || cancelledRunIDs.contains(command.id)
+            confirmedKeys.contains(Self.outboxUserIdempotencyKey(command.id)) || cancelledInputs[command.id] != nil ||
+                consumedEventIDs[command.id] != nil
         }
         for command in commands {
             if let canonicalMessage = messages.first(where: {
@@ -841,13 +1120,57 @@ extension OpenClawChatViewModel {
                     Self.outboxUserIdempotencyKey(command.id)
             }) {
                 await self.persistCanonicalOutboxEvidence(canonicalMessage, for: command)
+            } else if let event = consumedEventIDs[command.id] {
+                // A collect turn carries this send inside another row, which may be off the loaded pages.
+                let isMerged = consumedEventIDs.values.count(where: { $0 == event }) > 1
+                if isMerged || (messages + self.messages).contains(where: { $0.transcriptMessageID == event }) {
+                    // Every view drops its own bubble; a send already seen in history keeps its row.
+                    _ = await outbox.confirmCancellation(id: command.id, attemptVersion: command.attemptVersion)
+                    continue
+                }
+                // Taken, but nothing here shows it: the send settles and its bubble stays as the only copy.
             } else if !self.canonicalOutboxMessageKeys.contains(Self.outboxUserIdempotencyKey(command.id)) {
+                if case let dropped?? = cancelledInputs[command.id],
+                   await self.keepDroppedCommand(command, as: dropped, in: outbox) { continue }
                 _ = await outbox.confirmCancellation(id: command.id, attemptVersion: command.attemptVersion)
                 continue
             }
             let result = await outbox.confirmCommand(id: command.id, attemptVersion: command.attemptVersion)
             if result == .updated || result == .confirmed {
                 self.clearOutboxState(forCommandID: command.id)
+            }
+        }
+    }
+
+    private func keepDroppedCommand(
+        _ command: OpenClawChatOutboxCommand,
+        as dropped: ChatDroppedInput,
+        in outbox: any OpenClawChatCommandOutbox) async -> Bool
+    {
+        if command.lastError != dropped.error {
+            let result = await outbox.markCommandDropped(
+                id: command.id, attemptVersion: command.attemptVersion, lastError: dropped.error)
+            guard result == .updated else { return false }
+        }
+        guard let shownID = self.outboxMessageIDsByCommandID[command.id],
+              self.outboxStatesByMessageID[shownID] != .failed(reason: dropped.error),
+              let kept = await outbox.loadCommands().first(where: { $0.id == command.id }),
+              let messageID = self.outboxMessageIDsByCommandID[command.id]
+        else { return true }
+        self.gatewayHeldInputRunIDs.remove(command.id)
+        self.outboxDispatchedCommandIDs.remove(command.id)
+        self.mapOutboxCommand(kept, to: messageID)
+        return true
+    }
+
+    /// A finished `/btw` question never reaches history, so its result is the only proof of delivery.
+    func confirmOutboxSideQuestion(runID: String) {
+        guard let outbox else { return }
+        Task { [weak self] in
+            guard let command = await outbox.loadCommands().first(where: { $0.id == runID }) else { return }
+            let result = await outbox.confirmCommand(id: runID, attemptVersion: command.attemptVersion)
+            if result == .updated || result == .confirmed {
+                self?.clearOutboxState(forCommandID: runID)
             }
         }
     }
@@ -887,7 +1210,7 @@ extension OpenClawChatViewModel {
     /// Appends bubbles for commands in the current session, adopting rows
     /// that already carry the command's user idempotency key from an earlier
     /// restore, and refreshes their display states.
-    private func presentOutboxCommands(_ commands: [OpenClawChatOutboxCommand]) {
+    private func presentOutboxCommands(_ commands: [OpenClawChatOutboxCommand], restoring: Bool = false) {
         // Queue custody is Gateway-wide; a web pane only retires this window's
         // native transcript projection, not delivery for other conversations.
         guard !self.usesWebConversation else { return }
@@ -912,6 +1235,9 @@ extension OpenClawChatViewModel {
             }
             let message = Self.outboxUserMessage(for: command)
             next.append(message)
+            if restoring, command.status == .queued || command.status == .sending {
+                self.outboxSendContextByMessageID[message.id] = (command.queueMode, true)
+            }
             self.mapOutboxCommand(command, to: message.id)
         }
         self.replaceMessages(next, restoringCache: self.isShowingCachedTranscript)
@@ -937,6 +1263,16 @@ extension OpenClawChatViewModel {
             idempotencyKey: self.outboxUserIdempotencyKey(command.id))
     }
 
+    /// A send made now waits for another reply to end, or to read it when it steers, unless it interrupts that
+    /// reply. The send's own run may already count as live once it is delivered, so any other live run is the
+    /// reply ahead.
+    func sendWaitsForReply(runID: String, queueMode: OpenClawChatQueueMode?) -> Bool {
+        let mode = queueMode?.rawValue ?? self.activeSessionEntry()?.effectiveQueueMode
+        let live = self.liveLocalRunIDs.union(self.liveAdvertisedRunIDs)
+        let otherReply = live.isEmpty ? self.hasActiveSessionRunWithoutChatSnapshot : !live.subtracting([runID]).isEmpty
+        return mode != "interrupt" && (otherReply || mode != "steer" && self.awaitsPromisedResult)
+    }
+
     private func mapOutboxCommand(_ command: OpenClawChatOutboxCommand, to messageID: UUID) {
         self.outboxCommandIDsByMessageID[messageID] = command.id
         self.outboxMessageIDsByCommandID[command.id] = messageID
@@ -945,11 +1281,11 @@ extension OpenClawChatViewModel {
         // reason for dimming on this row instead of consulting the current run at render time.
         let context = self.outboxSendContextByMessageID[messageID]
         if context == nil || (command.status == .queued && context?.waitsForReply == false) {
-            let mode = command.queueMode?.rawValue ?? self.currentSessionEntry()?.effectiveQueueMode
-            let otherReply = self.liveUsageRunID.map { $0 != command.id } ?? self.hasActiveSessionRunWithoutChatSnapshot
+            let waitedAtSend = self.optimisticSendMessageID == messageID && self.optimisticSendWaitsForReply
             self.outboxSendContextByMessageID[messageID] = (
                 command.queueMode,
-                otherReply && mode != "steer" && mode != "interrupt")
+                waitedAtSend || command.status == .queued && !self.healthOK
+                    || self.sendWaitsForReply(runID: command.id, queueMode: command.queueMode))
         }
         if command.status == .failed {
             let version = OpenClawChatOutboxRetryExpectation(
@@ -1013,8 +1349,13 @@ extension OpenClawChatViewModel {
         // Every poll lands here; an equal write would still notify the views that read health.
         if ok != wasHealthy { self.healthOK = ok }
         if !ok {
+            self.hasWholeRoster = false
             // A later page comes from another connection.
             if wasHealthy { self.outboxRestoreEvidence.connectionHistoryFloor = self.lastIssuedHistoryRequestID }
+            self.heldOutboxScopes.removeAll()
+            self.answeredOutboxCommandIDs.removeAll()
+            self.startingChatChecks.removeAll()
+            self.cancelOutboxReconciliation()
             self.resetSessionReactions()
         } else if !wasHealthy {
             self.syncSessionReactions(refreshMetadata: refreshSessionsOnReconnect)
@@ -1029,7 +1370,7 @@ extension OpenClawChatViewModel {
                 self.reconcilePendingOutboxBranchScopes()
             } else if refreshSessionsOnReconnect {
                 let session = self.currentSessionSnapshot()
-                Task { await self.fetchSessions(limit: 50, sessionSnapshot: session) }
+                Task { await self.fetchSessions(limit: 50, sessionSnapshot: session, openChatOnly: true) }
             }
         }
     }
@@ -1046,6 +1387,7 @@ extension OpenClawChatViewModel {
             // race) so their commands are not stranded until the next
             // health transition.
             self.isOutboxFlushRequestedWhileActive = true
+            self.wakeActiveOutboxFlush?()
             return
         }
         self.outboxDeliveryTask = Task { [weak self] in
@@ -1113,28 +1455,29 @@ extension OpenClawChatViewModel {
         }
         let visibleSession = self.currentSessionSnapshot()
         self.presentOutboxCommands(initialCommands.filter { self.commandMatchesTarget($0, session: visibleSession) })
-        if initialCommands.contains(where: {
-            ($0.status == .queued || $0.status == .sending || $0.status == .awaitingConfirmation) &&
-                !self.reconciledOutboxBranchScopes.contains(Self.outboxBranchScope(for: $0))
-        }) {
+        if initialCommands.contains(where: { $0.status != .failed && self.needsScopeReconciliation($0) }) {
             self.reconcilePendingOutboxBranchScopes()
-            return
         }
+        self.answeredOutboxCommandIDs.formIntersection(
+            initialCommands.lazy.filter { $0.status == .failed }.map(\.id))
         // Do not capability-gate ordinary live chat when no durable work
         // needs a replay lease (notably against older gateways).
-        let hasRouteWork = initialCommands.contains { command in
-            command.status == .queued ||
-                command.status == .sending ||
-                Self.needsOutboxDeliveryReconciliation(command)
+        let sendable = initialCommands.filter {
+            $0.status == .failed ? !self.answeredOutboxCommandIDs.contains($0.id) :
+                self.reconciledOutboxBranchScopes.contains(Self.outboxBranchScope(for: $0))
         }
-        guard hasRouteWork else { return }
-        let routeResult = await self.transport.acquireOutboxRouteLease()
+        let sending = sendable.contains(where: Self.canDispatchOutboxCommand)
+        guard sending || sendable.contains(where: { Self.needsOutboxDeliveryReconciliation($0) }) else { return }
+        let routeResult = await GatewayChannelActor.$preparingChatSend.withValue(sending) {
+            await self.transport.acquireOutboxRouteLease()
+        }
         guard case let .available(routeLease) = routeResult else {
             // The store owner no longer matches the active gateway route.
             // Leave every row queued; the replacement view model owns the
             // new gateway and a later matching reconnect can resume this one.
-            if case let .unavailable(reason, _) = routeResult, let reason {
-                self.errorText = reason
+            if case let .unavailable(reason, allowsLiveSend) = routeResult {
+                if let reason { self.errorText = reason }
+                if allowsLiveSend { await self.parkInterruptedSends(outbox: outbox) }
             }
             self.applyTransportHealth(false)
             return
@@ -1143,58 +1486,121 @@ extension OpenClawChatViewModel {
             self.applyTransportHealth(false)
             return
         }
-        var confirmationTargets: [OutboxDeliveryTarget: Set<String>] = [:]
-        flushLoop: while self.healthOK {
-            let presentationGeneration = self.outboxPresentationGeneration
-            let commands = await outbox.loadCommands()
-            if presentationGeneration != self.outboxPresentationGeneration {
-                continue
-            }
-            for command in commands where Self.needsOutboxDeliveryReconciliation(command) {
-                confirmationTargets[Self.deliveryTarget(for: command), default: []].insert(command.id)
-            }
+        if initialCommands.contains(where: { $0.status == .sending }),
+           let recovered = await outbox.loadCommandsIfAvailable()
+        {
             let visibleSession = self.currentSessionSnapshot()
-            self.presentOutboxCommands(commands.filter { self.commandMatchesTarget($0, session: visibleSession) })
-            guard let next = await outbox.claimNextCommand() else { break }
-            let scope = Self.outboxBranchScope(for: next)
-            guard self.reconciledOutboxBranchScopes.contains(scope) else {
+            self.presentOutboxCommands(recovered.filter { self.commandMatchesTarget($0, session: visibleSession) })
+        }
+        var confirmationTargets: [OutboxDeliveryTarget: Set<String>] = [:]
+        self.confirmStartingChats(in: sendable, routeLease: routeLease)
+        for command in sendable where Self.needsOutboxDeliveryReconciliation(command) &&
+            command.newChatSettings == nil
+        {
+            confirmationTargets[Self.deliveryTarget(for: command), default: []].insert(command.id)
+        }
+        for (target, ids) in await self.sendQueuedCommands(outbox: outbox, routeLease: routeLease) {
+            confirmationTargets[target, default: []].formUnion(ids)
+        }
+        self.scheduleOutboxConfirmation(targets: confirmationTargets, routeLease: routeLease)
+    }
+
+    private func sendQueuedCommands(
+        outbox: any OpenClawChatCommandOutbox,
+        routeLease: OpenClawChatTransportRouteLease) async -> [OutboxDeliveryTarget: Set<String>]
+    {
+        var confirmationTargets: [OutboxDeliveryTarget: Set<String>] = [:]
+        await withTaskGroup(of: (OpenClawChatOutboxCommand, OutboxFlushDisposition)?.self) { group in
+            var isStopped = false
+            var sending = 0
+            defer { self.wakeActiveOutboxFlush = nil }
+            repeat {
+                self.isOutboxFlushRequestedWhileActive = false
+                if self.wakeActiveOutboxFlush == nil {
+                    let (wake, signal) = AsyncStream<Void>.makeStream()
+                    self.wakeActiveOutboxFlush = { signal.finish() }
+                    group.addTask {
+                        for await _ in wake {}
+                        return nil
+                    }
+                }
+                while !isStopped, self.healthOK,
+                      let next = await self.claimDeliverableCommand(from: outbox, lease: routeLease)
+                {
+                    sending += 1
+                    group.addTask {
+                        await (next, self.deliverOutboxCommand(next, outbox: outbox, routeLease: routeLease))
+                    }
+                }
+                if sending == 0 {
+                    if self.isOutboxFlushRequestedWhileActive, !isStopped, self.healthOK { continue }
+                    break
+                }
+                guard let result = await group.next() else { break }
+                guard let (command, disposition) = result else {
+                    self.wakeActiveOutboxFlush = nil
+                    if !self.startingChatChecks.isEmpty, let commands = await outbox.loadCommandsIfAvailable() {
+                        self.confirmStartingChats(in: commands, routeLease: routeLease)
+                    }
+                    continue
+                }
+                sending -= 1
+                switch disposition {
+                case .continueFlush:
+                    break
+                case let .continueAndReconcile(target):
+                    if command.newChatSettings == nil {
+                        confirmationTargets[target, default: []].insert(command.id)
+                    } else if let commands = await outbox.loadCommandsIfAvailable() {
+                        self.confirmStartingChats(in: commands, routeLease: routeLease)
+                    }
+                case .stop:
+                    isStopped = true
+                case let .stopAndReconcile(target):
+                    confirmationTargets[target, default: []].insert(command.id)
+                    isStopped = true
+                }
+            } while true
+            group.cancelAll()
+        }
+        return confirmationTargets
+    }
+
+    private func claimDeliverableCommand(
+        from outbox: any OpenClawChatCommandOutbox,
+        lease: OpenClawChatTransportRouteLease) async -> OpenClawChatOutboxCommand?
+    {
+        while self.healthOK {
+            let scopes = self.reconciledOutboxBranchScopes.subtracting(self.heldOutboxScopes.keys)
+            guard let next = await outbox.claimNextCommand(in: scopes) else { return nil }
+            guard self.reconciledOutboxBranchScopes.contains(Self.outboxBranchScope(for: next)) else {
                 _ = await outbox.markCommandQueued(
                     id: next.id,
                     attemptVersion: next.attemptVersion,
                     retryCount: next.retryCount,
                     lastError: next.lastError)
-                break
+                return nil
             }
             guard next.branchEpoch == next.scopeBranchEpoch else {
-                _ = await self.failOutboxCommand(
+                let update = await self.failOutboxCommand(
                     next,
                     outbox: outbox,
                     retryCount: next.retryCount,
-                    reason: "Session branch changed; review and retry this message.")
+                    reason: Self.branchChangedError)
+                guard update != .unavailable else { return nil }
                 continue
             }
             if self.transport.outboxRequiresSessionRoutingContract,
-               next.routingContract != routeLease.sessionRoutingContract
+               next.routingContract != lease.sessionRoutingContract
             {
                 guard await self.parkOutboxCommand(
                     next, outbox: outbox, reason: OpenClawChatSQLiteTranscriptCache.outboxChangedTargetError)
-                else { break }
+                else { return nil }
                 continue
             }
-            switch await self.deliverOutboxCommand(next, outbox: outbox, routeLease: routeLease) {
-            case .continueFlush:
-                continue
-            case let .continueAndReconcile(target):
-                confirmationTargets[target, default: []].insert(next.id)
-                continue
-            case .stop:
-                break flushLoop
-            case let .stopAndReconcile(target):
-                confirmationTargets[target, default: []].insert(next.id)
-                break flushLoop
-            }
+            return next
         }
-        self.scheduleOutboxConfirmation(targets: confirmationTargets, routeLease: routeLease)
+        return nil
     }
 
     private func scheduleOutboxConfirmation(
@@ -1202,7 +1608,8 @@ extension OpenClawChatViewModel {
         routeLease: OpenClawChatTransportRouteLease)
     {
         guard !targets.isEmpty else { return }
-        self.pendingOutboxConfirmation = (targets, routeLease)
+        let waiting = self.pendingOutboxConfirmation?.targets ?? [:]
+        self.pendingOutboxConfirmation = (waiting.merging(targets) { $0.union($1) }, routeLease)
         guard self.outboxConfirmationTask == nil else { return }
         self.outboxConfirmationTask = Task { [weak self] in
             guard let self else { return }
@@ -1212,8 +1619,43 @@ extension OpenClawChatViewModel {
                 await self.refreshHistoriesAfterOutboxFlush(
                     targets: confirmation.targets,
                     routeLease: confirmation.routeLease)
+                await self.continueStartingChats()
             }
         }
+    }
+
+    private func confirmStartingChats(
+        in commands: [OpenClawChatOutboxCommand],
+        routeLease: OpenClawChatTransportRouteLease)
+    {
+        for command in commands
+            where command.newChatSettings != nil && Self.needsOutboxDeliveryReconciliation(command)
+        {
+            guard command.status != .failed || !self.answeredOutboxCommandIDs.contains(command.id) else { continue }
+            let scope = Self.outboxBranchScope(for: command)
+            guard self.heldOutboxScopes[scope] == nil else { continue }
+            self.startingChatChecks[scope, default: 0] += 0
+            self.scheduleOutboxConfirmation(
+                targets: [Self.deliveryTarget(for: command): [command.id]], routeLease: routeLease)
+        }
+    }
+
+    /// A Gateway can drop the first message of a chat when the next one arrives before the chat exists.
+    private func continueStartingChats() async {
+        guard self.healthOK, let commands = await self.outbox?.loadCommandsIfAvailable() else { return }
+        let unstarted = commands.filter { $0.newChatSettings != nil }
+        let starting = Set(unstarted.filter { $0.status == .awaitingConfirmation }.map(Self.outboxBranchScope(for:)))
+        let unfinished = unstarted.filter { $0.status != .queued || Self.needsOutboxDeliveryReconciliation($0) }
+        let started = Set(self.startingChatChecks.keys).subtracting(unfinished.map(Self.outboxBranchScope(for:)))
+        for scope in started {
+            self.startingChatChecks[scope] = nil
+        }
+        for scope in starting {
+            let checks = (self.startingChatChecks[scope] ?? 0) + 1
+            self.startingChatChecks[scope] = checks
+            self.holdOutboxScope(scope, afterAttempts: checks)
+        }
+        if !started.isEmpty { self.flushOutboxIfNeeded() }
     }
 
     private func deliverOutboxCommand(
@@ -1230,14 +1672,15 @@ extension OpenClawChatViewModel {
             agentID: command.agentID,
             sessionRoutingContract: command.routingContract)
         {
-            _ = await self.failOutboxCommand(
+            self.holdOutboxScope(Self.outboxBranchScope(for: command), afterAttempts: 1)
+            let update = await self.failOutboxCommand(
                 command,
                 outbox: outbox,
                 retryCount: command.retryCount,
                 reason: settingsError)
             // The message's own line says it wasn't sent.
             outboxLogger.error("outbox send held by settings: \(settingsError, privacy: .public)")
-            return .stop
+            return update == .unavailable ? .stop : .continueFlush
         }
         let settingsFailure: String? = if self.transport.outboxRequiresSessionRoutingContract,
                                           !routeLease.supportsSessionSettingsCAS
@@ -1258,45 +1701,56 @@ extension OpenClawChatViewModel {
             return update == .unavailable ? .stop : .continueFlush
         }
         let isReplayingUnconfirmedSend = OpenClawChatSQLiteTranscriptCache.deliveryIsUnconfirmed(command.lastError)
-        // Don't automatically replay old work: the Gateway's fast dedupe window
-        // is bounded, even though a stored input can outlive it.
-        let isRecent = Date().timeIntervalSince1970 - command.createdAt < 5 * 60
+        let savesOnArrival = routeLease.savesOnArrival(command)
+        if !isReplayingUnconfirmedSend { self.outboxFirstSendDates[command.id] = Date() }
+        let isRecent = self.outboxFirstSendDates[command.id].map { Date().timeIntervalSince($0) < 5 * 60 } ?? false
         if command.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError,
-           !routeLease.supportsInputCustody || !isRecent
+           !savesOnArrival, !routeLease.supportsInputCustody || !isRecent
         {
-            let update = await self.failOutboxCommand(
-                command,
-                outbox: outbox,
-                retryCount: command.retryCount,
-                reason: OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
-            return update == .updated ? .continueAndReconcile(Self.deliveryTarget(for: command)) : .stop
+            return await self.leaveUnconfirmedDeliveryToUser(command, outbox: outbox)
         }
+        self.outboxDispatchedCommandIDs.remove(command.id)
         self.setOutboxState(.sending, forCommandID: command.id)
+        if !isReplayingUnconfirmedSend,
+           let disposition = await self.applyNewChatSettings(of: command, outbox: outbox) { return disposition }
         let attachments: [OpenClawChatAttachmentPayload]
+        var isKnownMissing = false
         do {
-            if isReplayingUnconfirmedSend, command.attachments.contains(where: { $0.mimeType.hasPrefix("video/") }) {
-                // A lost chat.send ACK can outlive the upload reservation. Ask the original
-                // route about this input before reserving or transmitting its bytes again.
+            if isReplayingUnconfirmedSend,
+               routeLease.hasTextOrPhotoCustody(for: command) ||
+               command.attachments.contains(where: { $0.mimeType.hasPrefix("video/") })
+            {
                 let history = try await routeLease.requestHistory(
                     sessionKey: command.deliverySessionKey, agentID: command.agentID, inputRunIDs: [command.id])
                 let rows = await Self.decodeMessages(history.messages ?? [])
                 let key = Self.outboxUserIdempotencyKey(command.id)
-                if history.cancelledInputRunIDs.contains(command.id) || rows
-                    .contains(where: { $0.idempotencyKey == key })
-                {
-                    await self.confirmOutboxCommandsNow(
-                        in: rows,
-                        cancelledRunIDs: history.cancelledInputRunIDs.intersection([command.id]))
+                let cancelled = history.cancelledInputs.filter { $0.key == command.id }
+                if !cancelled.isEmpty || rows.contains(where: { $0.idempotencyKey == key }) {
+                    await self.confirmOutboxCommandsNow(in: rows, cancelledInputs: cancelled)
                     return .continueFlush
                 }
                 if history.hasInputReceipt(for: command.id) {
                     return await self.finishAcceptedOutboxCommand(command, outbox: outbox)
                 }
+                isKnownMissing = history.answersInputReceipts
+                let isUnanswered = !isKnownMissing && !isRecent &&
+                    command.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
+                if savesOnArrival, isUnanswered || command.retryCount >= Self.maxOutboxSendAttempts {
+                    return await self.leaveUnconfirmedDeliveryToUser(command, outbox: outbox)
+                }
             }
             attachments = try await routeLease.attachments(for: command)
+        } catch let error as URLError where isReplayingUnconfirmedSend && error.code == .dataLengthExceedsMaximum {
+            return await self.leaveUnconfirmedDeliveryToUser(command, outbox: outbox)
         } catch where isReplayingUnconfirmedSend {
             // Neither a failed history read nor a failed re-upload disproves the first send.
-            return await self.stopAfterUnconfirmedDelivery(command, outbox: outbox)
+            let failures = (self.outboxFailedReceiptChecks[command.id] ?? 0) + 1
+            let asksAgain = failures < Self.maxOutboxSendAttempts && savesOnArrival && !Self.isFinalRefusal(error)
+            self.outboxFailedReceiptChecks[command.id] = asksAgain ? failures : nil
+            return await self.stopAfterUnconfirmedDelivery(
+                command,
+                outbox: outbox,
+                asksAgainAfter: asksAgain ? command.retryCount : nil)
         } catch {
             // No chat request was made. Keep the complete command for an explicit retry.
             let update = await self.failOutboxCommand(
@@ -1312,7 +1766,39 @@ extension OpenClawChatViewModel {
             outbox: outbox,
             routeLease: routeLease,
             isRecent: isRecent,
-            isReplayingUnconfirmedSend: isReplayingUnconfirmedSend)
+            isReplayingUnconfirmedSend: isReplayingUnconfirmedSend,
+            isKnownMissing: isKnownMissing)
+    }
+
+    private func applyNewChatSettings(
+        of command: OpenClawChatOutboxCommand,
+        outbox: any OpenClawChatCommandOutbox) async -> OutboxFlushDisposition?
+    {
+        guard let settings = command.newChatSettings, settings != OpenClawChatSessionSettingsPatch() else { return nil }
+        do {
+            guard let lease = await self.transport.acquireSessionSettingsRouteLease()
+            else { throw OpenClawChatTransportSendError.notDispatched }
+            _ = try await lease.patchSessionSettings(command.deliverySessionKey, command.agentID, settings)
+            return nil
+        } catch where error is OpenClawChatTransportSendError || error is GatewayRequestSocketLost ||
+            error is CancellationError || Self.isRetryableAdmissionRejection(error)
+        {
+            let isRefused = Self.isRetryableAdmissionRejection(error)
+            if isRefused { self.holdOutboxScope(Self.outboxBranchScope(for: command), afterAttempts: 1) }
+            _ = await outbox.markCommandQueued(
+                id: command.id,
+                attemptVersion: command.attemptVersion,
+                retryCount: command.retryCount,
+                lastError: command.lastError)
+            self.setOutboxState(.queued, forCommandID: command.id)
+            if isRefused { return .continueFlush }
+            self.applyTransportHealth(false)
+            return .stop
+        } catch {
+            outboxLogger.error("new chat settings failed: \(error.localizedDescription, privacy: .public)")
+            return await self.outboxRejectionDisposition(
+                command, outbox: outbox, reason: String(localized: "Couldn’t apply this chat’s settings."))
+        }
     }
 
     private func sendPreparedOutboxCommand(
@@ -1321,8 +1807,11 @@ extension OpenClawChatViewModel {
         outbox: any OpenClawChatCommandOutbox,
         routeLease: OpenClawChatTransportRouteLease,
         isRecent: Bool,
-        isReplayingUnconfirmedSend: Bool) async -> OutboxFlushDisposition
+        isReplayingUnconfirmedSend: Bool,
+        isKnownMissing: Bool) async -> OutboxFlushDisposition
     {
+        let hasCustody = routeLease.hasTextOrPhotoCustody(for: command)
+        let nextAttempt = routeLease.savesOnArrival(command) ? command.retryCount + 1 : nil
         do {
             var target = OpenClawChatSendTarget(
                 agentID: command.agentID,
@@ -1330,6 +1819,8 @@ extension OpenClawChatViewModel {
                 expectedSessionSettings: command.expectedSessionSettings,
                 queueMode: command.queueMode)
             target.replyToId = command.replyToId
+            if routeLease.supportsInputCustody { target.expectedLeafEntryID = command.expectedLeafEntryID }
+            self.outboxDispatchedCommandIDs.insert(command.id)
             let response = try await routeLease.sendMessage(
                 sessionKey: command.deliverySessionKey,
                 target: target,
@@ -1353,28 +1844,23 @@ extension OpenClawChatViewModel {
                 return await self.outboxRejectionDisposition(
                     command,
                     outbox: outbox,
-                    reason: "Run failed to start (\(response.status)).")
+                    reason: "Run failed to start (\(response.status)).",
+                    retry: !hasCustody)
             }
             return await self.finishAcceptedOutboxCommand(command, outbox: outbox)
-        } catch is GatewayRequestSocketLost {
-            guard routeLease.supportsInputCustody, !isReplayingUnconfirmedSend, isRecent, !Task.isCancelled else {
-                return await self.stopAfterUnconfirmedDelivery(command, outbox: outbox)
-            }
-            // The row stays with its attachments, target, and idempotency key. The
-            // normal reconnect flush must recheck branch, routing, and settings.
-            let update = await outbox.markCommandQueued(
-                id: command.id,
-                attemptVersion: command.attemptVersion,
-                retryCount: command.retryCount,
-                lastError: OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
-            if update == .missing || update == .confirmed {
-                self.clearOutboxState(forCommandID: command.id)
-            }
-            self.applyTransportHealth(false)
-            return .stop
-        } catch where isReplayingUnconfirmedSend {
+        } catch let error where error is GatewayRequestSocketLost ||
+            (hasCustody && (error as NSError).domain == "Gateway" && (error as NSError).code == 5)
+        {
+            let replaysOnce = routeLease.supportsInputCustody && !isReplayingUnconfirmedSend && isRecent &&
+                !Task.isCancelled
+            return await self.stopAfterUnconfirmedDelivery(
+                command, outbox: outbox, asksAgainAfter: nextAttempt ?? (replaysOnce ? command.retryCount : nil))
+        } catch where isReplayingUnconfirmedSend &&
+            (nextAttempt == nil || !((isKnownMissing && Self.isFinalRefusal(error)) ||
+                    error is OpenClawChatTransportSendError || Self.isRetryableAdmissionRejection(error)))
+        {
             // A refusal of this attempt says nothing about the first attempt.
-            return await self.stopAfterUnconfirmedDelivery(command, outbox: outbox)
+            return await self.stopAfterUnconfirmedDelivery(command, outbox: outbox, asksAgainAfter: nextAttempt)
         } catch let error as OpenClawChatQueueModeUnsupportedError {
             let update = await self.failOutboxCommand(
                 command, outbox: outbox, retryCount: command.retryCount, reason: error.localizedDescription)
@@ -1388,35 +1874,48 @@ extension OpenClawChatViewModel {
                 attemptVersion: command.attemptVersion,
                 retryCount: command.retryCount,
                 lastError: command.lastError)
-            self.setOutboxState(.queued, forCommandID: command.id)
+            self.setOutboxState(isReplayingUnconfirmedSend ? .sending : .queued, forCommandID: command.id)
             self.applyTransportHealth(false)
             return .stop
         } catch is CancellationError {
             // Cancellation while the request is suspended does not prove that
-            // the gateway rejected it. Never replay automatically.
-            return await self.stopAfterUnconfirmedDelivery(command, outbox: outbox)
+            // the gateway rejected it.
+            return await self.stopAfterUnconfirmedDelivery(command, outbox: outbox, asksAgainAfter: nextAttempt)
         } catch let error as GatewayResponseError {
+            var command = command
+            command.lastError = nil
             if error.detailsReason == OpenClawChatSessionRoutingContract.changedErrorReason {
                 let parked = await self.parkOutboxCommand(
                     command, outbox: outbox, reason: OpenClawChatSQLiteTranscriptCache.outboxChangedTargetError)
                 return parked ? .continueFlush : .stop
+            }
+            if error.detailsReason == Self.activeLeafChangedReason {
+                let parked = await self.parkOutboxCommand(
+                    command, outbox: outbox, reason: Self.branchChangedError)
+                guard parked else { return .stop }
+                let scope = Self.outboxBranchScope(for: command)
+                self.reconciledOutboxBranchScopes.remove(scope)
+                if await !self.adoptChangedBranch(
+                    scope, deliverySessionKey: command.deliverySessionKey, agentID: command.agentID)
+                {
+                    self.reconcilePendingOutboxBranchScopes()
+                }
+                return .continueFlush
             }
             if error.detailsReason == OpenClawChatSessionSettingsContract.changedErrorReason {
                 let parked = await self.parkOutboxCommand(
                     command, outbox: outbox, reason: OpenClawChatSQLiteTranscriptCache.outboxSettingsChangedError)
                 return parked ? .continueFlush : .stop
             }
-            // A response error proves the gateway rejected the request; unlike
-            // a socket/timeout failure, replay cannot duplicate an accepted run.
             return await self.outboxRejectionDisposition(
                 command,
                 outbox: outbox,
-                reason: error.localizedDescription)
+                reason: error.localizedDescription,
+                retry: !hasCustody || error.retryable == true)
         } catch {
-            // A socket error or timeout is ambiguous: preserve the command for
-            // canonical-history reconciliation or explicit user retry.
+            // A socket error or timeout is ambiguous.
             outboxLogger.error("outbox flush send failed \(error.localizedDescription, privacy: .public)")
-            return await self.stopAfterUnconfirmedDelivery(command, outbox: outbox)
+            return await self.stopAfterUnconfirmedDelivery(command, outbox: outbox, asksAgainAfter: nextAttempt)
         }
     }
 
@@ -1439,6 +1938,12 @@ extension OpenClawChatViewModel {
             self.applyTransportHealth(false)
             return .stop
         }
+        self.outboxFirstSendDates[command.id] = nil
+        self.outboxFailedReceiptChecks[command.id] = nil
+        if let draft = self.newChatDraft, draft.key == command.sessionKey, draft.settingsApplied {
+            self.startedChatTitle = draft.title.map { (draft.key, $0) }
+            self.newChatDraft = nil
+        }
         if update == .updated {
             self.setOutboxState(.confirming, forCommandID: command.id)
         } else {
@@ -1449,7 +1954,7 @@ extension OpenClawChatViewModel {
         return .continueAndReconcile(Self.deliveryTarget(for: command))
     }
 
-    private func stopAfterUnconfirmedDelivery(
+    private func leaveUnconfirmedDeliveryToUser(
         _ command: OpenClawChatOutboxCommand,
         outbox: any OpenClawChatCommandOutbox) async -> OutboxFlushDisposition
     {
@@ -1458,9 +1963,38 @@ extension OpenClawChatViewModel {
             outbox: outbox,
             retryCount: command.retryCount,
             reason: OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
+        return update == .updated ? .continueAndReconcile(Self.deliveryTarget(for: command)) : .stop
+    }
+
+    private func stopAfterUnconfirmedDelivery(
+        _ command: OpenClawChatOutboxCommand,
+        outbox: any OpenClawChatCommandOutbox,
+        asksAgainAfter attempts: Int? = nil) async -> OutboxFlushDisposition
+    {
+        if let attempts {
+            let update = await outbox.markCommandQueued(
+                id: command.id,
+                attemptVersion: command.attemptVersion,
+                retryCount: attempts,
+                lastError: OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
+            if update == .missing || update == .confirmed {
+                self.clearOutboxState(forCommandID: command.id)
+            }
+            self.applyTransportHealth(false)
+            return .stop
+        }
+        let update = await self.failOutboxCommand(
+            command,
+            outbox: outbox,
+            retryCount: command.retryCount,
+            reason: OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
         self.applyTransportHealth(false)
         guard update == .updated else { return .stop }
         return .stopAndReconcile(Self.deliveryTarget(for: command))
+    }
+
+    private nonisolated static func canDispatchOutboxCommand(_ command: OpenClawChatOutboxCommand) -> Bool {
+        command.status == .queued || command.status == .sending
     }
 
     private static func needsOutboxDeliveryReconciliation(_ command: OpenClawChatOutboxCommand) -> Bool {
@@ -1484,21 +2018,28 @@ extension OpenClawChatViewModel {
         // A settings or branch check may stop a replay before it even reaches the transport.
         let failure = OpenClawChatSQLiteTranscriptCache.deliveryIsUnconfirmed(command.lastError)
             ? OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError : reason
-        let update = await outbox.markCommandFailedIfPresent(
-            id: command.id,
-            attemptVersion: command.attemptVersion,
-            retryCount: retryCount,
-            lastError: failure)
+        let update = if command.status == .queued {
+            await outbox.markCommandDropped(
+                id: command.id, attemptVersion: command.attemptVersion, lastError: failure)
+        } else {
+            await outbox.markCommandFailedIfPresent(
+                id: command.id,
+                attemptVersion: command.attemptVersion,
+                retryCount: retryCount,
+                lastError: failure)
+        }
         switch update {
         case .updated:
+            // The retry action needs the same failed version as its badge;
+            // history may stay unavailable after this durable transition.
+            var failed = command
+            failed.status = .failed
+            failed.retryCount = retryCount
+            failed.lastError = failure
             if let messageID = self.outboxMessageIDsByCommandID[command.id] {
-                // The retry action needs the same failed version as its badge;
-                // history may stay unavailable after this durable transition.
-                var failed = command
-                failed.status = .failed
-                failed.retryCount = retryCount
-                failed.lastError = failure
                 self.mapOutboxCommand(failed, to: messageID)
+            } else if self.commandMatchesTarget(failed, session: self.currentSessionSnapshot()) {
+                self.presentOutboxCommands([failed])
             }
         case .missing, .confirmed, .superseded:
             self.clearOutboxState(forCommandID: command.id)
@@ -1506,6 +2047,15 @@ extension OpenClawChatViewModel {
             self.applyTransportHealth(false)
         }
         return update
+    }
+
+    private func parkInterruptedSends(outbox: any OpenClawChatCommandOutbox) async {
+        guard await outbox.recoverInterruptedSends(), let commands = await outbox.loadCommandsIfAvailable()
+        else { return }
+        let reason = OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
+        for command in commands where command.status == .queued && command.lastError == reason {
+            _ = await self.failOutboxCommand(command, outbox: outbox, retryCount: 0, reason: reason)
+        }
     }
 
     private func parkOutboxCommand(
@@ -1520,15 +2070,14 @@ extension OpenClawChatViewModel {
             reason: reason) != .unavailable
     }
 
-    /// Gateway rejections ("error"/"timeout" send acks) burn a retry attempt
-    /// and become terminally 'failed' after `maxOutboxSendAttempts`.
     private func outboxRejectionDisposition(
         _ command: OpenClawChatOutboxCommand,
         outbox: any OpenClawChatCommandOutbox,
-        reason: String) async -> OutboxFlushDisposition
+        reason: String,
+        retry: Bool = true) async -> OutboxFlushDisposition
     {
         outboxLogger.error("outbox flush send rejected \(reason, privacy: .public)")
-        let attempts = command.retryCount + 1
+        let attempts = retry ? command.retryCount + 1 : Self.maxOutboxSendAttempts
         if attempts >= Self.maxOutboxSendAttempts {
             // Terminal failure needs user action; let younger commands
             // flush instead of blocking behind it forever.
@@ -1545,30 +2094,34 @@ extension OpenClawChatViewModel {
             case .missing, .confirmed, .superseded: return .continueFlush
             }
         }
+        self.holdOutboxScope(Self.outboxBranchScope(for: command), afterAttempts: attempts)
         _ = await outbox.markCommandQueued(
             id: command.id,
             attemptVersion: command.attemptVersion,
             retryCount: attempts,
             lastError: reason)
         self.setOutboxState(.queued, forCommandID: command.id)
-        // Strict createdAt ordering: never skip ahead of a command that
-        // still has retries left.
-        self.scheduleOutboxRetry(afterAttempts: attempts)
-        return .stop
+        return .continueFlush
     }
 
-    private func scheduleOutboxRetry(afterAttempts attempts: Int) {
+    private func holdOutboxScope(_ scope: OpenClawChatOutboxScope, afterAttempts attempts: Int) {
         let delays = self.outboxRetryDelaysMs
-        let delayMs = delays.isEmpty ? nil : delays[min(max(attempts - 1, 0), delays.count - 1)]
+        let delayMs = delays.isEmpty ? 0 : delays[min(max(attempts - 1, 0), delays.count - 1)]
+        self.heldOutboxScopes[scope] = .now + .milliseconds(delayMs)
+        self.scheduleHeldOutboxRetry()
+    }
+
+    private func scheduleHeldOutboxRetry() {
         self.outboxRetryTask?.cancel()
+        self.outboxRetryTask = nil
+        guard let deadline = self.heldOutboxScopes.values.min() else { return }
         self.outboxRetryTask = Task { [weak self] in
-            if let delayMs {
-                try? await Task.sleep(nanoseconds: delayMs * 1_000_000)
-                guard !Task.isCancelled else { return }
-            } else {
-                await Task.yield()
-            }
-            self?.flushOutboxIfNeeded()
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard !Task.isCancelled, let self else { return }
+            self.outboxRetryTask = nil
+            self.heldOutboxScopes = self.heldOutboxScopes.filter { $0.value > .now }
+            self.scheduleHeldOutboxRetry()
+            self.flushOutboxIfNeeded()
         }
     }
 
@@ -1615,7 +2168,9 @@ extension OpenClawChatViewModel {
         _ command: OpenClawChatOutboxCommand,
         session: SessionSnapshot) -> Bool
     {
-        guard command.sessionKey == session.key else { return false }
+        guard command.sessionKey == session.key || self.matchesCurrentSessionKey(
+            incoming: command.sessionKey, agentId: command.agentID, current: session.key)
+        else { return false }
         // Failed rows never auto-send. Keep them reachable on their original
         // presentation alias after an owner change for explicit retry/delete.
         if command.status == .failed { return true }
@@ -1637,25 +2192,63 @@ extension OpenClawChatViewModel {
     }
 
     private func clearOutboxState(forCommandID commandID: String) {
-        guard let messageID = self.outboxMessageIDsByCommandID.removeValue(forKey: commandID) else { return }
+        guard let messageID = self.outboxMessageIDsByCommandID[commandID] else {
+            self.outboxDispatchedCommandIDs.remove(commandID)
+            return
+        }
+        self.keepReleasedPlace(of: messageID)
+        self.outboxDispatchedCommandIDs.remove(commandID)
+        self.gatewayHeldInputRunIDs.remove(commandID)
+        self.withdrawnQueuedCommandIDs.remove(commandID)
+        self.outboxMessageIDsByCommandID.removeValue(forKey: commandID)
         self.outboxCommandIDsByMessageID.removeValue(forKey: messageID)
         self.outboxStatesByMessageID.removeValue(forKey: messageID)
         self.outboxSendContextByMessageID.removeValue(forKey: messageID)
         self.outboxFailuresByMessageID.removeValue(forKey: messageID)
     }
 
+    /// A message that left the queue shows after the reply it waited for, while the outbox still names it. Its
+    /// canonical row can sit before that reply, so the place is written into the transcript before the outbox lets
+    /// go of it.
+    private func keepReleasedPlace(of messageID: UUID) {
+        let queue = self.messageQueue
+        guard queue.released.contains(messageID) || queue.holds(messageID),
+              self.messages.first(where: { $0.id == messageID })?.steerTargetRunID == nil else { return }
+        // The ones still waiting follow it: counted as said, they would hold it ahead of the reply. One that
+        // history already carries keeps the place history gave it.
+        let waiting = queue.held.filter { message in
+            message.id != messageID && message.idempotencyKey.map(self.canonicalOutboxMessageKeys.contains) != true
+        }
+        let waitingIDs = Set(waiting.map(\.id))
+        let said = self.messages.filter { !waitingIDs.contains($0.id) }
+        let placed = ChatMessageQueue(released: [messageID]).transcript(said) + waiting
+        if placed.map(\.id) != self.messages.map(\.id) { self.replaceMessages(placed) }
+    }
+
     func removeCanceledOutboxMessage(_ messageID: UUID) {
         // A retained reader prefix must not restore an authoritatively canceled row.
         self.readerHistoryDeletionRevision &+= 1
         self.replaceMessages(self.messages.filter { $0.id != messageID })
+        guard self.newChatDraft?.key == self.sessionKey, self.newChatDraft?.settingsApplied == true else { return }
+        let first = self.messages.first { $0.role == "user" }
+        self.newChatDraft?.settingsApplied = first != nil
+        self.newChatDraft?.title = first.flatMap {
+            NewChatDraft.title(
+                text: $0.content.compactMap(\.text).joined(separator: "\n"),
+                attachmentName: $0.content.compactMap(\.fileName).first)
+        }
     }
 
     func handleOutboxChange(_ change: OpenClawChatOutboxChange) {
+        if case .newChatQueued = change { return }
         // Invalidates every command snapshot that started loading before the
         // store mutation, including snapshots owned by another view model.
         self.outboxPresentationGeneration &+= 1
         switch change {
+        case .newChatQueued:
+            break
         case let .canceled(_, commandID):
+            self.flushOutboxIfNeeded()
             // The initiating view owns its async result so canonical proof
             // observed before that continuation can still preserve the row.
             // Other views have no local cancellation task and apply the event.
