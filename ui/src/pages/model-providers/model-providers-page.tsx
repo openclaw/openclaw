@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, Errored, lazy, Loading, onSettled, Show } from "solid-js";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { ApplicationProvider, useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -301,6 +302,7 @@ export function ModelProvidersContent(props: {
     setup?: () => ModelSetupViewProps;
     summary?: JSX.Element;
     dialogs?: () => JSX.Element;
+    retrySetup?: () => void;
   }) => (
     <ModelProvidersPageShell
       firstRun={props.firstRun}
@@ -314,7 +316,7 @@ export function ModelProvidersContent(props: {
           providerDetailsReady={showProviderDetails()}
           accountRecovery={<Recovery />}
           firstRunSetup={
-            page.summary
+            props.firstRun
               ? { summary: page.summary, resultsBelow: resultsBelow() === true }
               : undefined
           }
@@ -331,7 +333,9 @@ export function ModelProvidersContent(props: {
             );
           }}
           freeProvider={freeStart()}
-          aiAlreadyFound={props.firstRun && !firstRunState().detected ? undefined : aiFound()}
+          aiAlreadyFound={
+            props.firstRun && !firstRunState().detected && !page.retrySetup ? undefined : aiFound()
+          }
           onStartFree={() => {
             const free = freeStart();
             if (free && canConnect()) {
@@ -429,27 +433,57 @@ export function ModelProvidersContent(props: {
             </DeferredPane>
           </Show>
           <DeferredPane>
-            <Show when={page.setup} fallback={<Discovery />}>
-              {(setup) => (
-                <>
-                  <Show when={props.controller.discovery.busy}>
-                    <Catalog setup={setup()()} />
-                  </Show>
-                  {page.dialogs?.()}
-                </>
-              )}
+            <Show when={props.firstRun} fallback={<Discovery />}>
+              <Show when={props.controller.discovery.busy}>
+                <Catalog setup={page.setup?.()} retrySetup={page.retrySetup} />
+              </Show>
+              {page.dialogs?.()}
             </Show>
           </DeferredPane>
         </ModelDialogHost>
       }
     />
   );
-  return (
-    <Show when={props.firstRun} fallback={<Content />}>
-      <Errored fallback={() => <Content />}>
+  const FirstRun = () => {
+    const [owner, setOwner] = createSignal<{
+      setup: () => ModelSetupViewProps;
+      dialogs: () => JSX.Element;
+    }>();
+    const [retrySetup, setRetrySetup] = createSignal<() => void>();
+    const summary = (
+      <Errored
+        fallback={(_, retry) => {
+          onSettled(() => {
+            setRetrySetup(() => retry);
+            return () => setRetrySetup(undefined);
+          });
+          return (
+            <Show when={!props.controller.discovery.busy}>
+              <div class="model-setup__results--below">
+                <InlineAlert tone="warning" role="alert">
+                  <p>{t("modelProviders.catalog.localUnavailable")}</p>
+                  <button
+                    class="btn btn--sm"
+                    aria-label={t("modelProviders.actionNamed", {
+                      action: t("common.retry"),
+                      name: t("modelProviders.catalog.localModels"),
+                    })}
+                    onClick={() => retry()}
+                  >
+                    {t("common.retry")}
+                  </button>
+                </InlineAlert>
+              </div>
+            </Show>
+          );
+        }}
+      >
         <Loading>
           <FirstRunProviderSetup
-            content={Content}
+            onReady={(page) => {
+              setOwner(page);
+              return () => setOwner(undefined);
+            }}
             discoveryOpen={props.controller.discovery.busy}
             agentLabel={discoveryData().agentLabel}
             credentialChoices={discoveryData().credentialChoices}
@@ -465,6 +499,19 @@ export function ModelProvidersContent(props: {
           />
         </Loading>
       </Errored>
+    );
+    return (
+      <Content
+        summary={summary}
+        setup={owner()?.setup}
+        dialogs={owner()?.dialogs}
+        retrySetup={retrySetup()}
+      />
+    );
+  };
+  return (
+    <Show when={props.firstRun} fallback={<Content />}>
+      <FirstRun />
     </Show>
   );
 }

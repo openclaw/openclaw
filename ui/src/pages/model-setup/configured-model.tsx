@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { Show, createMemo } from "solid-js";
 import type { SystemAgentSetupDetectResult } from "../../api/types.ts";
 import { Icon } from "../../components/solid/icon.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsSectionHeader } from "../../components/solid/settings-ui.tsx";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -9,6 +10,54 @@ import { activationTargetId, type ModelSetupActivationState } from "./state.ts";
 import type { ModelSetupViewProps } from "./view-types.ts";
 
 registerModelSetupEnglish();
+
+export function ActivationNotices(props: ModelSetupViewProps) {
+  return (
+    <>
+      {props.canAdmin && !props.gatewayTooOld
+        ? renderActivationFeedback(props.activation, props.onFeedback)
+        : undefined}
+      {props.verify.phase === "checking" ? (
+        <div class="model-setup__testing" role="status">
+          {t("modelSetup.testing")}
+        </div>
+      ) : props.verify.phase === "failed" ? (
+        renderModelSetupFailure(props.verify.status, props.verify.error)
+      ) : undefined}
+      {props.refreshWarning ? (
+        <InlineAlert tone="warning" role="alert">
+          {props.refreshWarning}
+        </InlineAlert>
+      ) : undefined}
+      <Show
+        when={Boolean(
+          props.activationUnresolved &&
+          !props.actionsDisabled &&
+          props.activation.phase !== "success",
+        )}
+      >
+        <div class="model-setup__recovery">
+          <p>{t("modelSetup.recovery.unknown")}</p>
+          <Show
+            when={
+              props.page.phase === "ready" &&
+              Boolean(props.page.result.configuredModel || props.page.result.setupModel) &&
+              props.canVerify &&
+              props.onUseCurrentModel !== undefined
+            }
+          >
+            <button type="button" class="btn primary" onClick={() => props.onUseCurrentModel?.()}>
+              {t("modelSetup.recovery.useCurrent")}
+            </button>
+          </Show>
+          <button type="button" class="btn" onClick={() => props.onDetect()}>
+            {t("modelSetup.checkAgain")}
+          </button>
+        </div>
+      </Show>
+    </>
+  );
+}
 
 export function ConfiguredUtilityModel(
   props: ModelSetupViewProps & { result: SystemAgentSetupDetectResult },
@@ -89,7 +138,7 @@ const FAILURE_KEYS: Record<string, string> = {
   unknown: "unknown",
 };
 
-export function renderModelSetupFailure(
+function renderModelSetupFailure(
   status: string,
   error: string,
   ref?: (element: HTMLDivElement) => void,
@@ -108,7 +157,7 @@ export function renderModelSetupFailure(
   );
 }
 
-export function renderActivationFeedback(
+function renderActivationFeedback(
   activation: ModelSetupActivationState,
   ref?: (element: HTMLDivElement) => void,
 ) {
