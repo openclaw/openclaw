@@ -800,7 +800,7 @@ function installControlUiMockGateway(
   };
   let configRevision = 0;
   let configFixture = scenario.methodResponses["config.get"];
-  const rawFileOnLoad = hasRawConfig(configFixture);
+  const rawFileOnLoad = hasRawConfig(configFixture) ? configFixture : null;
   let configState: MockConfigSnapshot | null = null;
   try {
     const raw = window.sessionStorage.getItem(configStateKey);
@@ -809,21 +809,19 @@ function installControlUiMockGateway(
       configRevision = stored.revision;
       if (!isConfigScript(configFixture)) {
         configState = readMockSnapshot(stored.snapshot, true);
-        // A restricted reply can name the saved revision or an older one. Neither
-        // changes which configured file the saved edits belong to across reloads.
-        if (isLimitedView(configFixture)) {
+        if (projectsConfigFile(configFixture, stored.fixture)) {
           configFixture = stored.fixture;
         }
       }
     }
   } catch {}
 
-  function replaceMockSnapshot(snapshot: MockConfigSnapshot | null) {
+  function persistMockConfig(snapshot: MockConfigSnapshot | null = configState) {
     configState = snapshot;
     try {
       window.sessionStorage.setItem(
         configStateKey,
-        JSON.stringify({ snapshot, revision: configRevision, fixture: snapshot && configFixture }),
+        JSON.stringify({ snapshot, revision: configRevision, fixture: configFixture }),
       );
     } catch {}
   }
@@ -845,19 +843,37 @@ function installControlUiMockGateway(
     return readMockSnapshot(value, versionedConfig);
   }
 
-  function isLimitedView(view: unknown) {
+  function isLimitedView(view: unknown, file: unknown = configFixture) {
     return (
       isRecord(view) &&
       view.raw === null &&
       view.parsed === null &&
       view.valid !== false &&
       view.exists !== false &&
-      hasRawConfig(configState)
+      (hasRawConfig(file) || hasRawConfig(configState))
+    );
+  }
+
+  function projectsConfigFile(view: unknown, file: unknown) {
+    if (isLimitedView(view, file)) {
+      return true;
+    }
+    const hash = configHash(view);
+    return (
+      hasRawConfig(file) &&
+      isRecord(view) &&
+      !hasOwn(view, "raw") &&
+      hash !== null &&
+      (hash === configHash(file) || hash === configState?.hash)
     );
   }
 
   function selectConfigFixture(next: unknown) {
-    if (isLimitedView(next) || (rawFileOnLoad && (!configHash(next) || !fullSaveFixture(next)))) {
+    if (projectsConfigFile(next, configFixture)) {
+      persistMockConfig();
+      return;
+    }
+    if (rawFileOnLoad && (!configHash(next) || !fullSaveFixture(next))) {
       return;
     }
     const nextFileHash = configuredFileHash(next);
@@ -866,7 +882,7 @@ function installControlUiMockGateway(
       : preferenceFixtures.sameValue(configFixture, next);
     configFixture = next;
     if (!sameConfiguredFile) {
-      replaceMockSnapshot(null);
+      persistMockConfig(null);
     }
   }
 
@@ -935,7 +951,7 @@ function installControlUiMockGateway(
     };
     delete saved.applyFailed;
     delete saved.writeError;
-    replaceMockSnapshot(saved);
+    persistMockConfig(saved);
     return saved;
   }
 
@@ -1441,7 +1457,7 @@ function installControlUiMockGateway(
     );
     if (changes.length === 0) {
       if (!configHash(seed)) {
-        replaceMockSnapshot(snapshot);
+        persistMockConfig(snapshot);
       }
       return { ok: true, noop: true, changedPaths: [], config: snapshot.config };
     }
@@ -1485,8 +1501,6 @@ function installControlUiMockGateway(
           };
         }
         const configured = scripted ?? responseFixtures.select(method, params);
-        // A refused save must leave the base hash available for retry. A test
-        // modeling a lost reply can resolve a deferred write after disconnect.
         if (fixtureRejected(configured.value)) {
           return configured.value;
         }
@@ -1519,10 +1533,10 @@ function installControlUiMockGateway(
         return configured.value;
       }
       const scripted = isConfigScript(scenario.methodResponses[method]);
-      if (scripted && configured.found) {
-        selectConfigFixture(configured.value);
+      const view = configured.found ? configured.value : rawFileOnLoad;
+      if (scripted && (configured.found || rawFileOnLoad)) {
+        selectConfigFixture(view);
       }
-      const view = configured.value;
       if (isLimitedView(view)) {
         return view;
       }
