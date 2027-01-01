@@ -358,14 +358,16 @@ describe("collectDevicePairingHealthFindings", () => {
     });
   });
 
-  it.each(["local", "local:0123abcd", "wss://other.example"])(
-    "skips device auth owned by another Gateway (%s) and still checks plain roles",
+  it.each(["local", "local:0123abcd", "wss://other.example", null])(
+    "skips foreign or undecodable scoped auth (%s) and still checks plain roles",
     async (gateway) => {
       await withApprovedOperatorPairing(async ({ identity: { deviceId } }) => {
+        const gatewayComponent =
+          gateway === null ? "A" : Buffer.from(gateway).toString("base64url");
         for (const role of ["operator", "node"]) {
           await seedDeviceAuthToken({
             deviceId,
-            role: `v2.${Buffer.from(gateway).toString("base64url")}.${Buffer.from(role).toString("base64url")}`,
+            role: `v2.${gatewayComponent}.${Buffer.from(role).toString("base64url")}`,
             token: `scoped-${role}-token`,
             scopes: [],
           });

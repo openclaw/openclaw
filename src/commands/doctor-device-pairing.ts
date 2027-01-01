@@ -37,6 +37,7 @@ import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { shortenHomeInString } from "../utils.js";
 
 const DEVICE_PAIRING_CHECK_ID = "core/doctor/device-pairing";
+const GATEWAY_SCOPED_ROLE_KEY = /^v2\.[\w-]+\.[\w-]+$/;
 
 type GatewayListedPairedDevice = Omit<PairedDevice, "tokens" | "approvedScopes"> & {
   tokens?: DeviceAuthTokenSummary[];
@@ -338,7 +339,11 @@ async function collectLocalDeviceAuthFindings(
   for (const entry of localTokens) {
     const decoded = decodeClientNativeTokenRole(entry.role);
     const role = decoded.role.trim();
-    if (!role || (decoded.gateway !== null && decoded.gateway !== gateway)) {
+    if (
+      !role ||
+      (decoded.gateway === null && GATEWAY_SCOPED_ROLE_KEY.test(role)) ||
+      (decoded.gateway !== null && decoded.gateway !== gateway)
+    ) {
       continue;
     }
     const finding = {
