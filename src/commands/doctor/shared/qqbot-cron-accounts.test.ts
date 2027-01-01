@@ -99,6 +99,7 @@ it("keeps the previous default bot only for automations that relied on it", asyn
           sendText: async () => ({ channel: "qqbot", messageId: "fixture" }),
           resolveTarget: ({ to: target }) => ({ ok: true, to: target ?? other }),
         },
+        messaging: { targetPrefixes: ["qqbot"] },
       });
       plugin.config.defaultAccountId = () => defaultAccount;
       setActivePluginRegistry(createTargetsTestRegistry([plugin]));
@@ -114,7 +115,7 @@ it("keeps the previous default bot only for automations that relied on it", asyn
       return bots;
     };
     const botsBefore = await chosenBots("work");
-    expect(botsBefore).toContain("unnamed: work");
+    expect(botsBefore).toEqual(expect.arrayContaining(["unnamed: work", "prefix-only: work"]));
     expect(await chosenBots("default")).not.toEqual(botsBefore);
     const owner = acquireGatewayStateOwner({ databasePath: openOpenClawStateDatabase().path });
     const maintenance = createOpenClawDatabaseMaintenanceScope({
@@ -130,7 +131,7 @@ it("keeps the previous default bot only for automations that relied on it", asyn
         expect(first.changes).toEqual([expect.stringContaining("on 4 automation(s)")]);
         const after = (await loadCronJobsStore(store)).jobs;
         expect(after).toEqual(
-          before.map((job) => ({ ...job, ...jobs.find(([id]) => id === job.id)?.[2] })),
+          before.map((job) => Object.assign({}, job, jobs.find(([id]) => id === job.id)?.[2])),
         );
         expect(await chosenBots("default")).toEqual(botsBefore);
         expect(await repair()).toEqual({ changes: [], warnings: [] });

@@ -5,7 +5,6 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { tryResolveCronJobEffectiveAgentId } from "../../../cron/agent-id.js";
 import { readCronDeliveryTargetContexts } from "../../../cron/isolated-agent/delivery-target-context.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import { resolveTargetPrefixedChannel } from "../../../infra/outbound/channel-target-prefix.js";
 import { resolveSessionDeliveryTarget } from "../../../infra/outbound/targets-session.js";
 import type { PluginDoctorCronChange } from "../../../plugins/doctor-contract-module.js";
 import { resolveFirstBoundAccountId } from "../../../routing/bound-account-read.js";
@@ -18,10 +17,12 @@ function usesDefaultAccount(
   primary: Record<string, unknown> | null,
 ): route is Record<string, unknown> {
   const to = normalizeOptionalString(route?.to);
-  const channel = normalizeOptionalString(route?.channel) ?? resolveTargetPrefixedChannel(to);
+  const channel = normalizeOptionalString(route?.channel) ?? "last";
+  const targetsQQBot =
+    channel === "qqbot" || (channel === "last" && to?.toLowerCase().startsWith("qqbot:"));
   const inheritsAccount = primary?.accountId && normalizeOptionalString(primary.to) === to;
   return Boolean(
-    to && channel === "qqbot" && route?.mode !== "webhook" && !route?.accountId && !inheritsAccount,
+    to && targetsQQBot && route?.mode !== "webhook" && !route?.accountId && !inheritsAccount,
   );
 }
 
