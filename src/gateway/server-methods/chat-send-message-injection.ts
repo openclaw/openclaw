@@ -77,7 +77,10 @@ import {
 } from "../chat-attachments.js";
 import { broadcastChatError, broadcastChatFinal } from "./chat-broadcast.js";
 import type { ChatSendDiagnostics } from "./chat-send-diagnostics.js";
-import { buildChatSendReplyInjectionText } from "./chat-send-reply-context.js";
+import {
+  buildChatSendReplyInjectionText,
+  type ChatSendReplyContextFields,
+} from "./chat-send-reply-context.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { isChatWindowClient, type prepareChatSendUserTurn } from "./chat-send-user-turn.js";
@@ -148,6 +151,7 @@ export function createChatSendMessageInjectionStarter(params: {
     ReplyBackendQueueMessageOptions["userTurnTranscriptRecorder"]
   >;
   replaceQuestion?: () => void;
+  replyContext?: Promise<ChatSendReplyContextFields>;
   logGateway: GatewayRequestContext["logGateway"];
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -222,6 +226,9 @@ export function createChatSendMessageInjectionStarter(params: {
       params.assertCurrent?.();
       assertRetryCurrent?.();
     };
+    if (input.steer && (await params.replyContext)?.answersAsyncQuestion) {
+      input.steer.allowPendingUserInputAnswer = false;
+    }
     if (!target || isInternalTextSlashCommandTurn) {
       return rejected(target ? "incompatible" : "target_ended");
     }
@@ -352,8 +359,10 @@ export function createChatSendMessageInjectionStarter(params: {
         );
       }
       const preparedJoin = join.kind === "prepared" ? join : undefined;
+      const allowPendingUserInputAnswer =
+        input.steer?.allowPendingUserInputAnswer ?? preparedJoin?.allowPendingUserInputAnswer;
       const replaceQuestion =
-        !followup && preparedJoin && preparedJoin.allowPendingUserInputAnswer !== false
+        !followup && preparedJoin && allowPendingUserInputAnswer !== false
           ? params.replaceQuestion
           : undefined;
       phase?.mark("detail.run_admission.steer_delivery");
@@ -460,10 +469,7 @@ export function createChatSendMessageInjectionStarter(params: {
           ...(ctx.ApprovalReviewerDeviceId
             ? { inputRequesterDeviceId: ctx.ApprovalReviewerDeviceId }
             : {}),
-          allowPendingUserInputAnswer: replaceQuestion
-            ? false
-            : (input.steer?.allowPendingUserInputAnswer ??
-              preparedJoin?.allowPendingUserInputAnswer),
+          allowPendingUserInputAnswer: replaceQuestion ? false : allowPendingUserInputAnswer,
           ...(replaceQuestion
             ? {
                 onQueueAccepted: (accepted: boolean) => {
