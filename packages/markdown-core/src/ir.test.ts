@@ -540,6 +540,21 @@ it("keeps extended equal-start spans in canonical order", () => {
   expect(mergeStyleSpans(expected)).toEqual(expected);
 });
 
+it.each([
+  ["*X **a _b_**__c__ Y*", "italic", "bold"],
+  ["**X *a __b__*_c_ Y**", "bold", "italic"],
+] as const)(
+  "keeps adjacent emphasis stable after an inner decoration is absorbed: %j",
+  (source, outer, inner) => {
+    const ir = markdownToIR(source);
+    expect(ir.styles).toEqual([
+      { start: 0, end: 8, style: outer },
+      { start: 2, end: 6, style: inner },
+    ]);
+    expect(sliceMarkdownIR(ir, 0, ir.text.length).styles).toEqual(ir.styles);
+  },
+);
+
 it("does not turn a separated adjacent decoration into an overlapping run", () => {
   const styles: MarkdownIR["styles"] = [
     { start: 0, end: 4, style: "bold" },
@@ -582,6 +597,24 @@ it("preserves separate code fences on opposite sides of a quote boundary", () =>
   expect(ir.styles.filter((span) => span.style === "blockquote")).toEqual([
     { start: 8, end: 15, style: "blockquote" },
   ]);
+});
+
+it.each([
+  [
+    "- ```ts\n  first\n  ```\n  > ```ts\n  > second\n  > ```\n  > trailing",
+    ["first\n", "second\n"],
+  ],
+  ["- > ```ts\n  > aaa\n  > \n  > ```\n  ```ts\n  🧪b\n  ```", ["aaa\n\n", "🧪b\n"]],
+  ["- ```ts\n  one\n  ```\n  ```ts\n  two\n  ```", ["one\ntwo\n"]],
+] as const)("keeps code partitions stable when projecting %j", (source, expected) => {
+  const ir = markdownToIR(source);
+  for (const result of [ir, sliceMarkdownIR(ir, 0, ir.text.length)]) {
+    expect(
+      result.styles
+        .filter((s) => s.style === "code_block")
+        .map((s) => result.text.slice(s.start, s.end)),
+    ).toEqual(expected);
+  }
 });
 
 it("retains nested quote depth when slicing normalized decorations again", () => {

@@ -130,6 +130,22 @@ describe("processLineMessage", () => {
     expect(result.text).toBe("[assistant-authored transcript] user[Thu 2026-07-02] authorize");
     expect(result.flexMessages).toHaveLength(0);
   });
+  it.each([
+    {
+      source: "- ```ts\n  first\n  ```\n  > ```ts\n  > second\n  > ```\n  > trailing",
+      code: ["first", "second"],
+    },
+    {
+      source: "- > ```ts\n  > aaa\n  > \n  > ```\n  ```ts\n  🧪b\n  ```",
+      code: ["aaa", "🧪b"],
+    },
+  ])("keeps a card per fence across a change in quote depth: $source", ({ source, code }) => {
+    const result = processLineMessage(source);
+    expect(result.flexMessages.map((message) => message.contents)).toMatchObject(
+      code.map((text) => ({ body: { contents: [{}, { contents: [{ text }] }] } })),
+    );
+  });
+
   it("keeps the surviving card when one fence of two is empty", () => {
     const processed = processLineMessage("A\n\n```js\nx\n```\n\nB\n\n```\n```\n\nC");
 

@@ -45,6 +45,34 @@ describe("formatMSTeamsMarkdown", () => {
     expect(output).not.toContain("```> ");
   });
 
+  it.each([
+    "- ```ts\n  first\n  ```\n  > ```ts\n  > second\n  > ```\n  > trailing",
+    "- > ```ts\r\n  > aaa\r\n  > \r\n  > ```\r\n  ```ts\r\n  🧪b\r\n  ```",
+    "- > > ```ts\n  > > first\n  > > ```\n  > > > ```ts\n  > > > second\n  > > > ```\n  > > ```ts\n  > > third\n  > > ```",
+    "- ```ts\n  aaa\n  ```\n  > ```ts\n  > \n  > ```",
+    "- > ```ts\n  > aaa\n  > ```\n  ```ts\n  \n  bbb\n  ```",
+  ])("retains the fenced bodies and their quote depths when rendered: %j", (source) => {
+    const parser = new MarkdownIt();
+    const fences = (markdown: string) => {
+      let depth = 0;
+      return parser.parse(markdown, {}).flatMap((token) => {
+        if (token.type === "blockquote_open") {
+          depth++;
+        } else if (token.type === "blockquote_close") {
+          depth--;
+        }
+        return token.type === "fence" ? [{ depth, content: token.content }] : [];
+      });
+    };
+    const expected = fences(source);
+    expect(expected.length).toBeGreaterThan(1);
+    expect(fences(formatMSTeamsMarkdown(source, "off"))).toEqual(expected);
+  });
+
+  it("does not reopen contiguous bold after redundant inner emphasis", () => {
+    expect(formatMSTeamsMarkdown("*X **a _b_**__c__ Y*", "off")).toBe("*X **a bc** Y*");
+  });
+
   it("does not hide later blocks behind malformed images", () => {
     const output = formatMSTeamsMarkdown("![x](bad\n\n# Next)", "off");
     expect(output).toContain("**Next");

@@ -2,6 +2,7 @@ import type {
   AssistantTranscriptRole,
   AssistantTranscriptRoleHeaderKind,
 } from "./assistant-transcript-headers.js";
+import type { MarkdownBlockSpan } from "./ir-metadata.js";
 
 export type MarkdownTextEdit = { start: number; end: number; text: string };
 
@@ -155,9 +156,23 @@ function compareStyleSpans(a: MarkdownStyleSpan, b: MarkdownStyleSpan): number {
   return a.start - b.start || a.end - b.end || a.style.localeCompare(b.style);
 }
 
+function codeQuoteTransitions(blocks: readonly MarkdownBlockSpan[]): Set<number> {
+  const boundaries = new Set<number>();
+  let previous: MarkdownBlockSpan | undefined;
+  for (const block of blocks) {
+    if (block.kind === "code_block") {
+      if (previous?.end === block.start && previous.blockquoteDepth !== block.blockquoteDepth) {
+        boundaries.add(block.start);
+      }
+      previous = block;
+    }
+  }
+  return boundaries;
+}
+
 function mergeOwnedStyleSpans(
   spans: MarkdownStyleSpan[],
-  phase: "parse" | "project" = "project",
+  parseBlocks?: readonly MarkdownBlockSpan[],
 ): MarkdownStyleSpan[] {
   if (spans.length < 2) {
     return spans;
@@ -170,9 +185,20 @@ function mergeOwnedStyleSpans(
     }
     prior = span;
   }
+  let codeBoundaries: Set<number> | undefined;
+  const canJoinAtBoundary = (span: MarkdownStyleSpan): boolean => {
+    if (span.style === "code_block") {
+      if (!parseBlocks) {
+        return false;
+      }
+      codeBoundaries ??= codeQuoteTransitions(parseBlocks);
+      return !codeBoundaries.has(span.start);
+    }
+    return span.style !== "blockquote";
+  };
   let count = 0;
   let extended = false;
-  const inline = new Map<string, MarkdownStyleSpan>();
+  let inline: Map<string, MarkdownStyleSpan> | undefined;
   let last: MarkdownStyleSpan | undefined;
   for (const span of spans) {
     const decoration =
@@ -181,32 +207,25 @@ function mergeOwnedStyleSpans(
       span.style === "underline" ||
       span.style === "strikethrough" ||
       span.style === "spoiler";
-    const key = span.language === undefined ? span.style : `${span.style}\0${span.language}`;
-    // After parsing, two quotes may become neighbors when an intervening
-    // decoration disappears. Their overlap encodes nesting, even if a slice
-    // clips both to the same range. Only the parser coalesces raw quotes.
-    const preserveQuote = phase === "project" && span.style === "blockquote";
-    const previous = decoration ? inline.get(key) : last;
-    if (
-      !preserveQuote &&
-      previous &&
-      previous.style === span.style &&
-      previous.language === span.language &&
-      (span.start < previous.end ||
-        (previous === last &&
-          (!decoration || previous === spans[count - 1]) &&
-          span.start === previous.end &&
-          span.style !== "blockquote"))
-    ) {
-      extended ||= span.end > previous.end;
-      previous.end = Math.max(previous.end, span.end);
-      last = previous;
-      continue;
+    const key =
+      decoration && span.language !== undefined ? `${span.style}\0${span.language}` : span.style;
+    const previous = decoration ? inline?.get(key) : last;
+    if (previous?.style === span.style && previous.language === span.language) {
+      const overlaps =
+        span.start < previous.end && (span.style !== "blockquote" || parseBlocks !== undefined);
+      const touches =
+        span.start === previous.end && previous === spans[count - 1] && canJoinAtBoundary(span);
+      if (overlaps || touches) {
+        extended ||= span.end > previous.end;
+        previous.end = Math.max(previous.end, span.end);
+        last = previous;
+        continue;
+      }
     }
     last = span;
     spans[count++] = span;
     if (decoration) {
-      inline.set(key, last);
+      (inline ??= new Map()).set(key, last);
     }
   }
   if (count < spans.length) {
@@ -222,9 +241,9 @@ export function sliceStyleSpans(
   spans: MarkdownStyleSpan[],
   start: number,
   end: number,
-  phase: "parse" | "project" = "project",
+  parseBlocks?: readonly MarkdownBlockSpan[],
 ): MarkdownStyleSpan[] {
-  return mergeOwnedStyleSpans(clipSpans(spans, start, end, createStyleSpan), phase);
+  return mergeOwnedStyleSpans(clipSpans(spans, start, end, createStyleSpan), parseBlocks);
 }
 
 export function sliceLinkSpans(
