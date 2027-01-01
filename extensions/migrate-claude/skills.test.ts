@@ -122,6 +122,35 @@ it("keeps the released name of a command when importing again", async () => {
   );
 });
 
+it.each([
+  { name: "claude-command-deploy", added: ["小组/deploy"] },
+  { name: "claude-command-团队-deploy", added: [] },
+])("keeps the edited $name and its disabled key across platforms", async ({ name, added }) => {
+  const { root } = await planImport({ commands: ["团队/deploy"] });
+  const target = path.join(root, "workspace", "skills", name);
+  const separator = path.sep === "/" ? "\\" : "/";
+  const edited = [
+    "---",
+    `name: ${name}`,
+    "---",
+    `<!-- Imported from Claude: user Claude command 团队${separator}deploy.md -->`,
+    "Local edit",
+  ].join("\n");
+  await fs.mkdir(target, { recursive: true });
+  await fs.writeFile(path.join(target, "SKILL.md"), edited);
+
+  const again = await planImport({ root, commands: added });
+  expect(again.items.find((item) => item.target === target)).toMatchObject({
+    id: `skill:${name}`,
+    details: { skillName: name },
+  });
+  expect(again.plan).toEqual([
+    `commands/团队/deploy.md -> ${name} conflict`,
+    ...(added.length ? ["commands/小组/deploy.md -> claude-command-小组-deploy planned"] : []),
+  ]);
+  expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toBe(edited);
+});
+
 it("keeps the non-English name of a command when the other command is gone", async () => {
   const first = await planImport({ commands: ["翻译", "总结"] });
   for (const item of first.items) {

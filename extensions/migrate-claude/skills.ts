@@ -45,7 +45,7 @@ function importMarker(sourceLabel: string): string {
 async function commandIdentity(
   skill: PlannedSkill,
   target: string,
-): Promise<"absent" | "match" | "other" | "ambiguous"> {
+): Promise<"absent" | "match" | "alternate" | "other" | "ambiguous"> {
   const file = await readRegularFile({ filePath: path.join(target, "SKILL.md") }).catch(
     () => undefined,
   );
@@ -54,6 +54,10 @@ async function commandIdentity(
   }
   if (file.buffer.includes(importMarker(skill.sourceLabel))) {
     return "match";
+  }
+  const alternate = skill.sourceLabel.replaceAll(path.sep, path.sep === "/" ? "\\" : "/");
+  if (alternate !== skill.sourceLabel && file.buffer.includes(importMarker(alternate))) {
+    return "alternate";
   }
   return /^<!-- Imported from Claude: (?:user|project) Claude command .+\.md -->$/mu.test(
     file.buffer.toString("utf8"),
@@ -159,8 +163,12 @@ export async function buildSkillItems(params: {
     }
     const unicodeTarget = path.join(params.targets.workspaceDir, "skills", skill.unicodeName);
     const unicode = await commandIdentity(skill, unicodeTarget);
+    if (released === "alternate" && unicode !== "match") {
+      continue;
+    }
     if (
       unicode === "match" ||
+      unicode === "alternate" ||
       (released !== "ambiguous" &&
         (unicode === "ambiguous" || (releasedCounts.get(skill.name) ?? 0) > 1))
     ) {
