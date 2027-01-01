@@ -16,23 +16,41 @@ import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.sessionColor
 import ai.openclaw.app.ui.design.sessionColorNames
+import android.text.format.DateFormat
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -46,27 +64,39 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
-internal enum class SessionSheet { Menu, More, Color, Rename, Folder, NewFolder, Snooze, Delete }
+internal enum class SessionSheet { Menu, More, Color, Rename, Folder, NewFolder, Snooze, SnoozeCustom, Delete }
 
 internal data class SessionActionTarget(
   val gatewayStableId: String?,
@@ -74,10 +104,16 @@ internal data class SessionActionTarget(
   val ownerAgentId: String?,
 )
 
+internal class SessionArchiveUndo(
+  val gatewayStableId: String?,
+  val restore: ChatSessionPatch,
+)
+
 @Stable
 internal class SessionActions(
+  private val scope: CoroutineScope,
   private val gatewayStableId: () -> String?,
-  private val patch: (ChatSessionPatch) -> Unit,
+  private val patch: suspend (ChatSessionPatch) -> Boolean,
   sheet: SessionSheet? = null,
   target: SessionActionTarget? = null,
 ) {
@@ -86,6 +122,8 @@ internal class SessionActions(
   var target by mutableStateOf(target)
     private set
   var captured by mutableStateOf<ChatSessionEntry?>(null)
+    private set
+  var undo by mutableStateOf<SessionArchiveUndo?>(null)
     private set
   private var trail by mutableStateOf(emptyList<SessionSheet>())
   val canGoBack: Boolean get() = trail.isNotEmpty()
@@ -100,7 +138,30 @@ internal class SessionActions(
   fun setArchived(
     session: ChatSessionEntry,
     archived: Boolean,
-  ) = patch(session.patch().copy(expectedSessionId = session.sessionId, archived = archived))
+  ) {
+    val gateway = gatewayStableId()
+    scope.launch {
+      if (gateway != gatewayStableId()) return@launch
+      val change = session.patch().copy(expectedSessionId = session.sessionId, archived = archived)
+      undo = null
+      if (patch(change) && archived && gateway == gatewayStableId()) undo = SessionArchiveUndo(gateway, change.copy(archived = false))
+    }
+  }
+
+  fun wake(session: ChatSessionEntry) = send(session.patch().copy(expectedSessionId = session.sessionId, clearSnooze = true))
+
+  fun restoreArchived(pending: SessionArchiveUndo) {
+    dismissUndo(pending)
+    if (pending.gatewayStableId == gatewayStableId()) send(pending.restore)
+  }
+
+  fun dismissUndo(pending: SessionArchiveUndo) {
+    if (undo === pending) undo = null
+  }
+
+  private fun send(change: ChatSessionPatch) {
+    scope.launch { patch(change) }
+  }
 
   fun show(next: SessionSheet) {
     sheet?.let { trail = trail + it }
@@ -122,7 +183,7 @@ internal class SessionActions(
   fun commit(change: ChatSessionPatch) {
     val owned = ownsGateway
     dismiss()
-    if (owned) patch(change)
+    if (owned) send(change)
   }
 
   private fun open(
@@ -142,7 +203,7 @@ internal fun ChatSessionEntry.patch(): ChatSessionPatch = ChatSessionPatch(key =
 internal fun rememberSessionActions(viewModel: MainViewModel): SessionActions {
   val scope = rememberCoroutineScope()
   val gateway = { viewModel.activeGatewayStableId.value }
-  val patch: (ChatSessionPatch) -> Unit = { change -> scope.launch { viewModel.patchChatSession(change) } }
+  val patch: suspend (ChatSessionPatch) -> Boolean = viewModel::patchChatSession
   val saver =
     Saver<SessionActions, ArrayList<String>>(
       save = { actions ->
@@ -152,13 +213,13 @@ internal fun rememberSessionActions(viewModel: MainViewModel): SessionActions {
       },
       restore = { saved ->
         if (saved.isEmpty()) {
-          SessionActions(gateway, patch)
+          SessionActions(scope, gateway, patch)
         } else {
-          SessionActions(gateway, patch, SessionSheet.valueOf(saved[0]), SessionActionTarget(saved[1].ifEmpty { null }, saved[2], saved[3].ifEmpty { null }))
+          SessionActions(scope, gateway, patch, SessionSheet.valueOf(saved[0]), SessionActionTarget(saved[1].ifEmpty { null }, saved[2], saved[3].ifEmpty { null }))
         }
       },
     )
-  return rememberSaveable(saver = saver) { SessionActions(gateway, patch) }
+  return rememberSaveable(saver = saver) { SessionActions(scope, gateway, patch) }
 }
 
 @Composable
@@ -167,6 +228,7 @@ internal fun SessionActionsHost(
   viewModel: MainViewModel,
   onOpenChat: () -> Unit,
 ) {
+  actions.undo?.let { SessionArchivedNotice(it, actions) }
   val sheet = actions.sheet ?: return
   val target = actions.target ?: return
   val sessions by viewModel.chatSessions.collectAsState()
@@ -182,6 +244,15 @@ internal fun SessionActionsHost(
   var name by rememberSaveable(sheet, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(initialName, TextRange(0, initialName.length))) }
   val trimmedName = name.text.trim()
   val nameValid = trimmedName.isNotEmpty() || (sheet == SessionSheet.Rename && !session.label.isNullOrBlank())
+  var wakeAt by rememberSaveable(sheet) { mutableStateOf("") }
+  val chosenWakeMs =
+    wakeAt.takeIf(String::isNotEmpty)?.let {
+      LocalDateTime
+        .parse(it)
+        .atZone(ZoneId.systemDefault())
+        .toInstant()
+        .toEpochMilli()
+    }
   val saveName = {
     if (sheet == SessionSheet.Rename) {
       actions.commit(session.patch().copy(label = trimmedName.takeIf(String::isNotEmpty), clearLabel = trimmedName.isEmpty()))
@@ -198,7 +269,7 @@ internal fun SessionActionsHost(
         SessionSheet.Rename -> nativeString("Rename chat")
         SessionSheet.Folder -> nativeString("Move to folder")
         SessionSheet.NewFolder -> nativeString("New folder")
-        SessionSheet.Snooze -> nativeString("Snooze until")
+        SessionSheet.Snooze, SessionSheet.SnoozeCustom -> nativeString("Snooze until")
         SessionSheet.Delete -> nativeString("Delete chat?")
       },
     onDismissRequest = actions::dismiss,
@@ -220,6 +291,18 @@ internal fun SessionActionsHost(
               },
             )
           }
+        }
+      } else if (sheet == SessionSheet.SnoozeCustom) {
+        {
+          ClawPrimaryButton(
+            nativeString("Snooze"),
+            enabled = chosenWakeMs != null && chosenWakeMs > System.currentTimeMillis(),
+            onClick = {
+              if (chosenWakeMs != null && chosenWakeMs > System.currentTimeMillis()) {
+                actions.commit(session.patch().copy(expectedSessionId = session.sessionId, snoozedUntil = chosenWakeMs))
+              }
+            },
+          )
         }
       } else {
         null
@@ -252,6 +335,10 @@ internal fun SessionActionsHost(
 
       SessionSheet.Snooze -> {
         SessionSnoozeRows(actions, session, sessionTitle)
+      }
+
+      SessionSheet.SnoozeCustom -> {
+        SessionWakeField(wakeAt.takeIf(String::isNotEmpty)?.let(LocalDateTime::parse)) { wakeAt = it.toString() }
       }
 
       SessionSheet.Delete -> {
@@ -474,6 +561,100 @@ private fun SessionSnoozeRows(
     val time = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(Instant.ofEpochMilli(preset.wakeAtMs).atZone(ZoneId.systemDefault()))
     ActionRow(preset.title, if (preset.id == "tomorrow") R.drawable.ic_symbol_wb_sunny else R.drawable.ic_symbol_schedule, detail = time) {
       actions.commit(session.patch().copy(expectedSessionId = session.sessionId, snoozedUntil = preset.wakeAtMs))
+    }
+  }
+  ActionRow(nativeString("Choose date and time"), R.drawable.ic_symbol_calendar_month) { actions.show(SessionSheet.SnoozeCustom) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SessionWakeField(
+  value: LocalDateTime?,
+  onValueChange: (LocalDateTime) -> Unit,
+) {
+  val today = remember { LocalDate.now() }
+  var pickingDate by rememberSaveable { mutableStateOf(false) }
+  var pickedDay by rememberSaveable { mutableStateOf<Long?>(null) }
+  val label = nativeString("Date and time")
+  val shape = RoundedCornerShape(14.dp)
+  Text(
+    text = value?.let { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT).format(it) } ?: label,
+    modifier =
+      Modifier
+        .padding(horizontal = 16.dp, vertical = 8.dp)
+        .fillMaxWidth()
+        .clip(shape)
+        .border(1.dp, ClawTheme.colors.border, shape)
+        .clickable(role = Role.Button, onClickLabel = label) { pickingDate = true }
+        .padding(horizontal = 16.dp, vertical = 12.dp),
+    style = ClawTheme.type.body,
+    color = if (value == null) ClawTheme.colors.textMuted else ClawTheme.colors.text,
+  )
+  if (pickingDate) {
+    val state =
+      rememberDatePickerState(
+        initialSelectedDateMillis = (value?.toLocalDate() ?: today).toEpochDay() * DAY_MS,
+        selectableDates =
+          object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long): Boolean = utcTimeMillis / DAY_MS >= today.toEpochDay()
+
+            override fun isSelectableYear(year: Int): Boolean = year >= today.year
+          },
+      )
+    DatePickerDialog(
+      onDismissRequest = { pickingDate = false },
+      confirmButton = {
+        ClawTextButton(nativeString("Next"), enabled = state.selectedDateMillis != null, onClick = {
+          pickedDay = state.selectedDateMillis?.div(DAY_MS)
+          pickingDate = false
+        })
+      },
+      dismissButton = { ClawTextButton(nativeString("Cancel"), onClick = { pickingDate = false }) },
+    ) { DatePicker(state) }
+  }
+  pickedDay?.let { day ->
+    val initial = value?.toLocalTime() ?: LocalTime.of(9, 0)
+    val state = rememberTimePickerState(initial.hour, initial.minute, DateFormat.is24HourFormat(LocalContext.current))
+    AppAlertDialog(
+      onDismissRequest = { pickedDay = null },
+      text = { TimePicker(state) },
+      confirmButton = {
+        ClawTextButton(nativeString("Done"), onClick = {
+          onValueChange(LocalDate.ofEpochDay(day).atTime(state.hour, state.minute))
+          pickedDay = null
+        })
+      },
+      dismissButton = { ClawTextButton(nativeString("Cancel"), onClick = { pickedDay = null }) },
+    )
+  }
+}
+
+private const val DAY_MS = 86_400_000L
+
+@Composable
+private fun SessionArchivedNotice(
+  pending: SessionArchiveUndo,
+  actions: SessionActions,
+) {
+  val accessibility = LocalAccessibilityManager.current
+  LaunchedEffect(pending) {
+    delay(accessibility?.calculateRecommendedTimeoutMillis(6_000L, containsIcons = false, containsText = true, containsControls = true) ?: 6_000L)
+    actions.dismissUndo(pending)
+  }
+  Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(start = 16.dp, end = 16.dp, bottom = 80.dp), contentAlignment = Alignment.BottomCenter) {
+    Surface(
+      modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+      shape = RoundedCornerShape(ClawTheme.radii.card),
+      color = ClawTheme.colors.text,
+      contentColor = ClawTheme.colors.canvas,
+      shadowElevation = 4.dp,
+    ) {
+      Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(nativeString("Session archived"), Modifier.weight(1f), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium))
+        TextButton(onClick = { actions.restoreArchived(pending) }, modifier = Modifier.heightIn(min = ClawTheme.spacing.touchTarget)) {
+          Text(nativeString("Undo"), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Bold), color = ClawTheme.colors.canvas)
+        }
+      }
     }
   }
 }

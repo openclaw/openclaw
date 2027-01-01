@@ -52,6 +52,7 @@ internal fun UnifiedChatShellScreen(
         chatUnobscured = chatUnobscured,
         tabletopPanes = tabletopPanes,
         features = features,
+        onOpenSessions = onOpenSessions,
       )
     }
   }
