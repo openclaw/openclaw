@@ -703,6 +703,8 @@ extension OpenClawChatViewModel {
                 errorText = String(localized: "Commands can’t include attachments.")
                 return false
             }
+            guard message.isEmpty || !self.isCreatingSession && self.canCreateSessionForImmediateSwitch()
+            else { return false }
             self.openingNewChatMessage = message
             if !message.isEmpty, !Self.isSlashCommandDraft(message), let target = self.replyTarget {
                 self.openingNewChatMessage = ChatReplyQuote.prepend(message: message, replyTarget: target)

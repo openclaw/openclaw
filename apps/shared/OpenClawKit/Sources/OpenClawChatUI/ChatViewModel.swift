@@ -1006,11 +1006,7 @@ public final class OpenClawChatViewModel {
         self.openingNewChatMessage = ""
         let composer = agentID != nil && self.canCarryNewChatDraft ? self.newChatComposer : nil
         guard !self.isCreatingSession,
-              composer != nil || self.canCreateSessionForImmediateSwitch()
-        else {
-            if !message.isEmpty, self.input.isEmpty { self.input = "/new " + message }
-            return false
-        }
+              composer != nil || self.canCreateSessionForImmediateSwitch() else { return false }
         let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID)?.lowercased()
             ?? self.selectedAgentID
         let key = self.generatedNewSessionKey(agentID: agentID)

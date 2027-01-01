@@ -134,8 +134,7 @@ extension ChatViewModelOutboxTests {
         #expect(await store.loadCommands().map(\.text) == [typed])
     }
 
-    @Test(arguments: ["", "Something newer"]) @MainActor
-    func `slash new gives its message back when no new chat can open`(typedLater: String) async throws {
+    @Test @MainActor func `slash new keeps its message and reply until a new chat can open`() async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
             try? databases.close()
@@ -144,20 +143,27 @@ extension ChatViewModelOutboxTests {
         let model = await makeOutboxViewModel(
             transport: OutboxTestTransport(healthy: false), outbox: store, transcriptCache: store)
         defer { model.detachTransport() }
-        let openChat = model.sessionKey
-        model.openNewChat = {}
+        var openedNewChats = 0
         var closedKeyboards = 0
-        model.input = "/new What does this mean?"
+        model.openNewChat = { openedNewChats += 1 }
+        model.setReplyTarget(messageID: UUID(), text: "Lake level: 18 meters.", senderLabel: "Molty")
+        let reply = model.replyTarget
+        let typed = "/new What does this mean?"
+        model.input = typed
+        model.beginAttachmentStaging()
+        await model.send(queueMode: nil, onLocalAcceptance: { closedKeyboards += 1 })?.value
+        #expect(model.input == typed)
+        #expect(reply != nil && model.replyTarget == reply)
+        #expect(openedNewChats == 0)
+        #expect(closedKeyboards == 0)
+        #expect(await store.loadCommands().isEmpty)
+
+        model.endAttachmentStaging()
         await model.send(queueMode: nil, onLocalAcceptance: { closedKeyboards += 1 })?.value
         #expect(model.input.isEmpty)
+        #expect(model.replyTarget == nil)
+        #expect(openedNewChats == 1)
         #expect(closedKeyboards == 1)
-
-        model.input = typedLater
-        model.isCreatingSession = true
-        #expect(!model.startNewChatDraft())
-        #expect(model.sessionKey == openChat)
-        #expect(model.input == (typedLater.isEmpty ? "/new What does this mean?" : typedLater))
-        #expect(await store.loadCommands().isEmpty)
     }
 
     @Test(arguments: [("/new", false), ("/new", true), ("/new:", true)], [false, true]) @MainActor
