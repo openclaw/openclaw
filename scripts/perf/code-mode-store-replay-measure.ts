@@ -81,22 +81,23 @@ async function measure(
     JSON.stringify({ syntheticReplay: true, revision: "0000000000", payload: "" }).length;
   assert(payloadBytes >= 0, "--value-bytes must fit the fixture envelope");
   const payload = "x".repeat(payloadBytes);
-  const expected = new Map<string, { value: unknown }>();
+  const expected = new Map<string, { value: unknown; networkContent: boolean }>();
   let sets = 0;
   for (let index = 0; index < entries; index++) {
     const deleted = selectedWrites === undefined ? index % 11 === 10 : index >= selectedWrites;
     const key = selectedWrites !== undefined && deleted ? "missing-key" : `key-${index % keys}`;
     const value = { syntheticReplay: true, revision: String(index).padStart(10, "0"), payload };
+    const networkContent = index % 3 === 0;
     await manager.appendCustomEntryAsync("openclaw.code-mode-store", {
       set: deleted ? {} : { [key]: value },
       delete: deleted ? [key] : [],
-      networkContent: deleted ? {} : { [key]: index % 3 === 0 },
+      networkContent: deleted ? {} : { [key]: networkContent },
     });
     if (deleted) {
       expected.delete(key);
     } else {
       sets++;
-      expected.set(key, { value });
+      expected.set(key, { value, networkContent });
     }
   }
 
@@ -133,12 +134,13 @@ async function measure(
       revision: String(entries + appended).padStart(10, "0"),
       payload,
     };
+    const networkContent = appended % 3 === 0;
     await manager.appendCustomEntryAsync("openclaw.code-mode-store", {
       set: { [key]: value },
       delete: [],
-      networkContent: { [key]: appended % 3 === 0 },
+      networkContent: { [key]: networkContent },
     });
-    expected.set(key, { value });
+    expected.set(key, { value, networkContent });
   }
 
   async function replay() {
@@ -156,7 +158,7 @@ async function measure(
     for (let index = 0; index < keys; index++) {
       const key = `key-${index}`;
       const result = await verified.cell.load(key);
-      assert.deepEqual(result, expected.get(key) ?? {});
+      assert.deepEqual(result, expected.get(key) ?? { networkContent: false });
       checksum.update(JSON.stringify([key, result]));
     }
   } finally {
@@ -210,7 +212,7 @@ async function measure(
     for (let index = 0; index < keys; index++) {
       const key = `key-${index}`;
       const result = await final.cell.load(key);
-      assert.deepEqual(result, expected.get(key) ?? {});
+      assert.deepEqual(result, expected.get(key) ?? { networkContent: false });
       finalChecksum.update(JSON.stringify([key, result]));
     }
   } finally {

@@ -67,7 +67,7 @@ type Reply = {
   zstdDecodedBytes?: number;
   allocatedBytes?: number;
 };
-type Projection = Map<string, { json: string }>;
+type Projection = Map<string, { json: string; networkContent: boolean }>;
 const cpuMs = (value: NodeJS.CpuUsage) => (value.user + value.system) / 1000;
 const storeDigest = (projection: Projection) =>
   hash("sha256", JSON.stringify([...projection]), "hex");
@@ -151,7 +151,10 @@ export async function measureCodeModeMaintenance(options: Options) {
     const result = new Map(facts.store?.incremental ? initial : undefined);
     for (const [key, write] of writes.get(null) ?? []) {
       if (write) {
-        result.set(key, { json: stringifyCodeModeJsonSafe(write.value) });
+        result.set(key, {
+          json: stringifyCodeModeJsonSafe(write.value),
+          networkContent: write.networkContent,
+        });
       } else {
         result.delete(key);
       }
@@ -433,7 +436,17 @@ async function runWorker() {
       return event;
     };
     const expectedDigestFor = (event: ReturnType<typeof storeEvent>) =>
-      storeDigest(new Map([["key", { json: JSON.stringify(event.data.set.key) }]]));
+      storeDigest(
+        new Map([
+          [
+            "key",
+            {
+              json: JSON.stringify(event.data.set.key),
+              networkContent: event.data.networkContent.key,
+            },
+          ],
+        ]),
+      );
     const matchesPerPeriod = options.history === "mixed-pairs" ? 2 : 1;
     const period = matchesPerPeriod * 7;
     const customEntries = Array.from({ length: options.events - 1 }, (_, i) =>
