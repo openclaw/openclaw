@@ -557,8 +557,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
 
   refreshSessionCatalogs = (): Promise<void> => refreshSessionCatalogData(this);
 
-  loadMoreSessionCatalog = (catalogId: string, action: "more" | "retry" = "more"): Promise<void> =>
-    loadMoreSessionCatalogData(this, catalogId, action);
+  loadMoreSessionCatalog = (
+    catalogId: string,
+    action: "more" | "retry" | readonly string[] = "more",
+  ): Promise<void> => loadMoreSessionCatalogData(this, catalogId, action);
 
   private resetChildSessionState(preserveOperatorContext = false): void {
     for (const query of this.childSessionQueries.values()) {

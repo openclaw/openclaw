@@ -82,6 +82,10 @@ export function sessionCatalogPageFailed(host: Pick<SessionCatalogHost, "error">
   );
 }
 
+export function sessionCatalogFailed(catalog: SessionCatalog): boolean {
+  return sessionCatalogPageFailed(catalog) || catalog.hosts.some(sessionCatalogPageFailed);
+}
+
 export function isNodeInventoryFailure(host: SessionCatalogHost): boolean {
   return (
     host.kind === "node" &&
@@ -229,7 +233,7 @@ export async function refetchExpandedSessionCatalogPages(params: {
             appendPage ??= createCatalogPageAppender(host.sessions);
             sessions = appendPage(pageHost.sessions);
             nextCursor = pageHost.nextCursor;
-            pageError = pageHost.error ?? page?.error;
+            pageError = pageHost.error ?? page?.error ?? pageError;
             if (nextCursor && requestedCursors.has(nextCursor)) {
               return preserveOnError(repeatedCatalogCursorError());
             }

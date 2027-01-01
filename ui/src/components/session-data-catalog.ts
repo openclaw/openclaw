@@ -28,6 +28,8 @@ import {
   isNodeInventoryFailure,
   preserveExpandedCatalogHost,
   refetchExpandedSessionCatalogPages,
+  sessionCatalogFailed,
+  sessionCatalogPageFailed,
   sessionCatalogRequestError,
 } from "./app-sidebar-session-catalog-state.ts";
 import {
@@ -451,24 +453,36 @@ export async function loadMoreSessionCatalog(
   if (!catalog) {
     return;
   }
-  const failed = selection === "retry" ? catalog.hosts.filter((host) => host.error) : [];
+  const retry = selection === "retry";
+  const failed = retry ? catalog.hosts.filter(sessionCatalogPageFailed) : [];
   if (failed.some(isNodeInventoryFailure)) {
     return owner.refreshSessionCatalogs();
   }
-  const initial = new Set(failed.filter((host) => !host.nextCursor));
+  const { lastPageCursors } = owner.sessionCatalogLive;
+  const initial = new Set(
+    failed.filter(
+      (host) =>
+        !host.nextCursor ||
+        lastPageCursors.get(sessionCatalogHostKey(catalogId, host.hostId)) !== host.nextCursor,
+    ),
+  );
   const selectedHostIds = typeof selection === "string" ? undefined : new Set(selection);
   const cursors = Object.fromEntries(
-    (failed.length ? failed : catalog.hosts).flatMap((host) =>
-      host.nextCursor && (!selectedHostIds || selectedHostIds.has(host.hostId))
+    catalog.hosts.flatMap((host) =>
+      host.nextCursor &&
+      (!retry ||
+        ((sessionCatalogPageFailed(catalog) || sessionCatalogPageFailed(host)) &&
+          lastPageCursors.get(sessionCatalogHostKey(catalogId, host.hostId)) ===
+            host.nextCursor)) &&
+      (!selectedHostIds || selectedHostIds.has(host.hostId))
         ? [[host.hostId, host.nextCursor] as const]
         : [],
     ),
   );
-  const retryFresh =
-    catalog.requiresFreshList && (catalog.error || catalog.hosts.some((host) => host.error));
+  const retryFresh = catalog.requiresFreshList && (retry || sessionCatalogFailed(catalog));
   const hostIds = [...initial].map((host) => host.hostId).concat(Object.keys(cursors));
   if (hostIds.length === 0 && !retryFresh) {
-    if (selection === "retry" && catalog.error) {
+    if (retry && sessionCatalogPageFailed(catalog)) {
       await owner.refreshSessionCatalogs();
     }
     return;
@@ -498,6 +512,12 @@ export async function loadMoreSessionCatalog(
     isCurrentSessionCatalogRequest(owner, client, generation) &&
     owner.sessionCatalogLive.refreshScope === scope;
   owner.loadingMoreSessionCatalogIds = new Set([...owner.loadingMoreSessionCatalogIds, catalogId]);
+  for (const [hostId, cursor] of Object.entries(cursors)) {
+    lastPageCursors.set(sessionCatalogHostKey(catalogId, hostId), cursor);
+  }
+  for (const host of initial) {
+    lastPageCursors.delete(sessionCatalogHostKey(catalogId, host.hostId));
+  }
   owner.requestSessionDataUpdate();
   try {
     let { catalogs } = await client.request<SessionsCatalogListResult>("sessions.catalog.list", {

@@ -21,6 +21,10 @@ import {
   formatSidebarTimestamp,
 } from "./app-sidebar-session-catalog-row.ts";
 import {
+  sessionCatalogFailed,
+  sessionCatalogPageFailed,
+} from "./app-sidebar-session-catalog-state.ts";
+import {
   catalogErrorMessages,
   type CatalogSessionMenuRequest,
   type CatalogRowControls,
@@ -429,9 +433,17 @@ export function renderSessionCatalogGroups(params: SessionCatalogGroupsParams) {
   const hasActiveRun = createMemo(() => activity().running);
   const hasUnread = createMemo(() => activity().unread);
   const hasBrandIcon = createMemo(() => hasProviderBrandIcon(readCatalog().id));
+  const availableHosts = createMemo(() =>
+    readCatalog()
+      .hosts.filter((host) => host.nextCursor && !host.pending && !sessionCatalogPageFailed(host))
+      .map((host) => host.hostId),
+  );
   const hasMore = createMemo(() => {
     const { hosts, visibleHosts } = readCatalog();
-    if (flat() || hosts.length !== 1) {
+    if (flat()) {
+      return availableHosts().length > 0;
+    }
+    if (hosts.length !== 1) {
       return hosts.some((host) => Boolean(host.nextCursor));
     }
     if (!hosts[0]?.nextCursor) {
@@ -453,10 +465,26 @@ export function renderSessionCatalogGroups(params: SessionCatalogGroupsParams) {
   const canCreateSession = createMemo(() => readCatalog().capabilities.startTerminal === true);
   const errorMessages = createMemo(() => catalogErrorMessages(readCatalog()));
   const hasError = createMemo(() => errorMessages().length > 0);
-  const retry = () =>
-    flat()
-      ? Boolean(readCatalog().error || readCatalog().hosts.some((host) => host.error))
-      : readCatalog().requiresFreshList && hasError();
+  const retry = () => {
+    const catalog = readCatalog();
+    return (
+      (flat() || catalog.requiresFreshList) &&
+      (sessionCatalogFailed(catalog) ||
+        (catalog.requiresFreshList &&
+          catalog.error &&
+          !catalog.hosts.some((host) => host.sessions.length || host.nextCursor)))
+    );
+  };
+  const partialNotice = createMemo(() => {
+    const catalog = readCatalog();
+    const messages = new Set<string>();
+    for (const source of [catalog, ...catalog.hosts]) {
+      if (source.error && !sessionCatalogPageFailed(source)) {
+        messages.add(formatUiError(source.error.message));
+      }
+    }
+    return [...messages].join("; ");
+  });
   const loadingMore = createMemo(() => {
     const catalog = readCatalog();
     return (
@@ -476,30 +504,44 @@ export function renderSessionCatalogGroups(params: SessionCatalogGroupsParams) {
       params.host.sessionOrganizer.sectionDrag(event, sectionId());
     }
   };
+  const continuationButton = (additional = false) => (
+    <button
+      type="button"
+      class="sidebar-session-catalog-load-more"
+      data-session-catalog-load-more={additional ? undefined : readCatalog().id}
+      disabled={loadingMore()}
+      aria-busy={loadingMore() ? "true" : "false"}
+      title={hasError() ? errorHelp() : undefined}
+      onClick={() =>
+        void params.host.sessionData.loadMoreSessionCatalog(
+          readCatalog().id,
+          !additional && retry() ? "retry" : flat() ? availableHosts() : "more",
+        )
+      }
+    >
+      {flat() ? `${readCatalog().label} · ` : undefined}
+      {!additional && loadingMore()
+        ? t("common.loading")
+        : !additional && retry()
+          ? t("common.retry")
+          : t("chat.selectors.loadMoreSessions")}
+    </button>
+  );
   const continuation = () => (
-    <Show when={hasMore() || retry() || (flat() && loadingMore())}>
-      <button
-        type="button"
-        class="sidebar-session-catalog-load-more"
-        data-session-catalog-load-more={readCatalog().id}
-        disabled={loadingMore()}
-        aria-busy={loadingMore() ? "true" : "false"}
-        title={hasError() ? errorHelp() : undefined}
-        onClick={() =>
-          void params.host.sessionData.loadMoreSessionCatalog(
-            readCatalog().id,
-            retry() ? "retry" : "more",
-          )
+    <>
+      <Show when={hasMore() || retry() || (flat() && loadingMore())}>{continuationButton()}</Show>
+      <Show
+        when={
+          flat() &&
+          retry() &&
+          hasMore() &&
+          !readCatalog().requiresFreshList &&
+          !sessionCatalogPageFailed(readCatalog())
         }
       >
-        {flat() ? `${readCatalog().label} · ` : undefined}
-        {loadingMore()
-          ? t("common.loading")
-          : retry()
-            ? t("common.retry")
-            : t("chat.selectors.loadMoreSessions")}
-      </button>
-    </Show>
+        {continuationButton(true)}
+      </Show>
+    </>
   );
   const grouped = () => (
     <div
@@ -648,6 +690,11 @@ export function renderSessionCatalogGroups(params: SessionCatalogGroupsParams) {
         <div class="sidebar-recent-sessions__list" role="list" aria-label={readCatalog().label}>
           {renderCatalogHosts(params, true)}
         </div>
+      </Show>
+      <Show when={partialNotice()}>
+        <span class="sidebar-session-empty-hint" role="status">
+          {readCatalog().label}: {partialNotice()}
+        </span>
       </Show>
       {continuation()}
     </Show>

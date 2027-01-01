@@ -74,6 +74,7 @@ function mergeSessionCatalogPage(params: {
     } = host;
     return {
       ...currentHost,
+      ...(!sessionCatalogPageFailed(host) && host.error ? { error: host.error } : {}),
       ...pageHostDetails,
       sessions: mergeCatalogSessionRows(host.sessions, sessions),
       ...(nextCursor ? { nextCursor } : {}),
@@ -92,7 +93,9 @@ function mergeSessionCatalogPage(params: {
       ...currentDetails,
       ...pageDetails,
       hosts,
-      ...(pageError || (page.pending && currentError) ? { error: pageError ?? currentError } : {}),
+      ...(pageError || (currentError && (page.pending || !sessionCatalogPageFailed(params.current)))
+        ? { error: pageError ?? currentError }
+        : {}),
     },
     advancedHostIds,
     repeatedHostIds,

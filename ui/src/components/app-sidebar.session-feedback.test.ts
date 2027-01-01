@@ -533,6 +533,166 @@ describe("sidebar session feedback", () => {
     expect(sidebar.querySelectorAll("[data-catalog-session-key]")).toHaveLength(1);
   });
 
+  it.each(["refresh", "append"])(
+    "retries the failed %s with two loaded pages and a third available",
+    async (operation) => {
+      const { sidebar, request, enableCatalog, reply } = await emptyCatalogFixture();
+      const first = matchingCatalog();
+      first.catalogs[0]!.hosts[0]!.nextCursor = "second";
+      first.catalogs[0]!.hosts[0]!.sessions[0]!.status = "running";
+      reply(async () => first);
+      enableCatalog();
+      await pageButton(sidebar, catalogMore);
+      sidebar.toggleRunningSessions();
+      await expectHint(sidebar);
+      const second = matchingCatalog();
+      second.catalogs[0]!.hosts[0]!.nextCursor = "third";
+      Object.assign(second.catalogs[0]!.hosts[0]!.sessions[0]!, {
+        threadId: "older",
+        name: "Older build",
+        status: "running",
+      });
+      reply(async () => second);
+      (await pageButton(sidebar, catalogMore)).click();
+      await vi.waitFor(() => expect(sidebar.textContent).toContain("Older build"));
+      reply(async () => catalogErrorPage("Temporarily unavailable"));
+      if (operation === "refresh") {
+        await sidebar.sessionData.refreshSessionCatalogs();
+      } else {
+        (await pageButton(sidebar, catalogMore)).click();
+      }
+      await vi.waitFor(() =>
+        expect(sidebar.querySelector(catalogMore)?.textContent).toContain("Retry"),
+      );
+      expect(sidebar.textContent).toContain("Catalog conversation");
+      expect(sidebar.textContent).toContain("Older build");
+      const refreshed = matchingCatalog();
+      refreshed.catalogs[0]!.hosts[0]!.nextCursor = "fresh-second";
+      const last = structuredClone(second);
+      delete last.catalogs[0]!.hosts[0]!.nextCursor;
+      last.catalogs[0]!.hosts[0]!.sessions[0]!.name = "Updated build";
+      request.mockClear();
+      reply(
+        operation === "refresh"
+          ? vi.fn().mockResolvedValueOnce(refreshed).mockResolvedValueOnce(last)
+          : async () => catalogPage([]),
+      );
+      (await pageButton(sidebar, catalogMore)).click();
+      await vi.waitFor(() => expect(sidebar.querySelector(catalogMore)).toBeNull());
+      const reads = request.mock.calls
+        .filter(([method]) => method === "sessions.catalog.list")
+        .map(([, params]) => asOptionalRecord(params)?.cursors);
+      if (operation === "refresh") {
+        expect(reads).toEqual([undefined, { "gateway:local": "fresh-second" }]);
+        expect(sidebar.textContent).not.toContain("Catalog conversation");
+        expect(sidebar.textContent).toContain("Updated build");
+      } else {
+        expect(reads).toEqual([{ "gateway:local": "third" }]);
+        expect(sidebar.textContent).toContain("Catalog conversation");
+        expect(sidebar.textContent).toContain("Older build");
+      }
+    },
+  );
+
+  it.each(["DISCOVERY_TRUNCATED", "FILTER_PARTIAL"])(
+    "keeps the %s explanation while paging a healthy host",
+    async (code) => {
+      const { sidebar, request, enableCatalog, reply } = await emptyCatalogFixture();
+      const first = matchingCatalog();
+      const hosts = first.catalogs[0]!.hosts;
+      hosts[0]!.nextCursor = "local-next";
+      const warning = "Some sessions were omitted. Search by exact ID.";
+      hosts.push({
+        ...hosts[0]!,
+        hostId: "node:remote",
+        kind: "node",
+        nextCursor: undefined,
+        sessions: [],
+        error: { code, message: warning },
+      });
+      reply(async () => first);
+      enableCatalog();
+      await pageButton(sidebar, catalogMore);
+      sidebar.toggleRunningSessions();
+      await expectHint(sidebar);
+      const more = await pageButton(sidebar, catalogMore);
+      expect(more.textContent).toContain("Show more");
+      expect(sidebar.textContent).toContain(warning);
+      const older = matchingCatalog();
+      Object.assign(older.catalogs[0]!.hosts[0]!.sessions[0]!, {
+        threadId: "older",
+        name: "Older build",
+        status: "running",
+      });
+      reply(async () => older);
+      more.click();
+      await vi.waitFor(() => expect(sidebar.textContent).toContain("Older build"));
+      expect(request).toHaveBeenCalledWith(
+        "sessions.catalog.list",
+        expect.objectContaining({
+          hostIds: ["gateway:local"],
+          cursors: { "gateway:local": "local-next" },
+        }),
+      );
+      expect(sidebar.textContent).toContain(warning);
+      expect(sidebar.querySelector(catalogMore)).toBeNull();
+    },
+  );
+
+  it("can page a healthy sibling before retrying an unavailable host at its failed cursor", async () => {
+    const { sidebar, request, enableCatalog, reply } = await emptyCatalogFixture();
+    const first = matchingCatalog();
+    const hosts = first.catalogs[0]!.hosts;
+    hosts[0]!.nextCursor = "local-next";
+    const remote = {
+      ...hosts[0]!,
+      hostId: "node:remote",
+      kind: "node" as const,
+      nextCursor: "remote-next",
+    };
+    hosts.push(remote);
+    reply(async () => first);
+    enableCatalog();
+    await pageButton(sidebar, catalogMore);
+    sidebar.toggleRunningSessions();
+    await expectHint(sidebar);
+    const page = catalogPage([], "local-last");
+    page.catalogs[0]!.hosts.push({
+      ...remote,
+      sessions: [],
+      error: { code: "UNAVAILABLE", message: "Remote page failed" },
+    });
+    reply(async () => page);
+    (await pageButton(sidebar, catalogMore)).click();
+    await vi.waitFor(() =>
+      expect(sidebar.querySelector(catalogMore)?.textContent).toContain("Retry"),
+    );
+    const more = Array.from(
+      sidebar.querySelectorAll<HTMLButtonElement>(".sidebar-session-catalog-load-more"),
+    ).find((button) => button.textContent?.includes("Show more"));
+    expect(more).toBeDefined();
+    const last = matchingCatalog();
+    Object.assign(last.catalogs[0]!.hosts[0]!.sessions[0]!, {
+      threadId: "last",
+      name: "Last local build",
+      status: "running",
+    });
+    request.mockClear();
+    reply(async () => last);
+    more!.click();
+    await vi.waitFor(() => expect(sidebar.textContent).toContain("Last local build"));
+    const recovered = catalogPage([]);
+    recovered.catalogs[0]!.hosts[0]!.hostId = remote.hostId;
+    reply(async () => recovered);
+    (await pageButton(sidebar, catalogMore)).click();
+    await vi.waitFor(() => expect(sidebar.querySelector(catalogMore)).toBeNull());
+    expect(
+      request.mock.calls
+        .filter(([method]) => method === "sessions.catalog.list")
+        .map(([, params]) => asOptionalRecord(params)?.cursors),
+    ).toEqual([{ "gateway:local": "local-last" }, { "node:remote": "remote-next" }]);
+  });
+
   it("retries the failed host without spending a healthy host's cursor", async () => {
     const { sidebar, request, enableCatalog, reply } = await emptyCatalogFixture();
     const first = matchingCatalog();

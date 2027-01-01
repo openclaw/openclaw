@@ -71,6 +71,7 @@ export class SessionCatalogLiveState {
   timer: ReturnType<typeof globalThis.setTimeout> | null = null;
   requestGeneration: number | null = null;
   refreshPending = false;
+  readonly lastPageCursors = new Map<string, string>();
   readonly discoveryPages = new Map<
     string,
     { headCursor: string; nextCursor: string; depth: number; cursors: Set<string> }
@@ -145,6 +146,7 @@ export class SessionCatalogLiveState {
     this.#latestProgressId = null;
     this.#requestChangedHostKeys.clear();
     this.refreshPending = false;
+    this.lastPageCursors.clear();
     this.discoveryPages.clear();
   }
 
@@ -221,6 +223,7 @@ export class SessionCatalogLiveState {
     this.#activationRefresh = null;
     this.requestGeneration = generation;
     this.refreshScope = {};
+    this.lastPageCursors.clear();
     this.#requestChangedHostKeys.clear();
     const progressId = generateUUID();
     this.#latestProgressId = progressId;
