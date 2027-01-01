@@ -658,7 +658,12 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
   ) {
     return unknown("missing-required-check-policy");
   }
-  if (snapshot.requiresConversationResolution && snapshot.reviewThreadsResolved !== true) {
+  if (
+    snapshot.requiresConversationResolution &&
+    (snapshot.reviewThreadsResolved !== true ||
+      !Number.isSafeInteger(snapshot.reviewThreadCount) ||
+      snapshot.reviewThreadCount < 0)
+  ) {
     return unknown("unverified-review-threads");
   }
   const merge = snapshot.mergeResults;

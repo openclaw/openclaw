@@ -63,6 +63,7 @@ function entry(number, ready = false) {
     lastCommentDeletedAt: 0,
     requiresConversationResolution: false,
     reviewThreadsResolved: true,
+    reviewThreadCount: 0,
     reviewThreads: [],
     changeRequestedAt: 0,
     runs: [],
@@ -1021,13 +1022,14 @@ describe("protected contributor capacity", () => {
     }
   }
   for (const source of ["ruleset", "classic"]) {
-    it(`requires every review thread resolved under ${source} policy`, async () => {
-      const h = harness(inventory(21, 1));
+    it(`requires resolved threads and verifiable priority under ${source} policy`, async () => {
+      const h = harness(inventory(31, 11));
       const s = h.state.get(1);
       s.reviewThreads = Array.from({ length: 101 }, (_, index) => ({
         id: `thread-${index}`,
         isResolved: index !== 100,
       }));
+      assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       if (source === "ruleset") {
         const request = h.github.request;
         h.github.request = async (route, params) => {
@@ -1061,10 +1063,32 @@ describe("protected contributor capacity", () => {
       }
       assert.equal((await h.read()).status, "restrict");
       s.reviewThreads.at(-1).isResolved = true;
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(h.writes, []);
+      const marker = s.comments[0];
+      const original = marker.body;
+      const reviewed = "2026-12-23T00:00:00Z";
+      marker.updated_at = reviewed;
+      marker.body = original
+        .replaceAll("2026-12-20T00:00:00Z", reviewed)
+        .replace(
+          "source_revision=" + "b".repeat(64) + " -->",
+          "source_revision=" + "b".repeat(64) + " handoff_since=2026-12-20T00:00:00Z -->",
+        );
+      assert.match((await h.read()).reason, /unverified-review-thread-priority/);
+      for (let number = 12; number <= 22; number++) {
+        h.state.get(number).pr.state = "closed";
+      }
+      assert.equal((await h.read()).status, "admit");
+      for (let number = 12; number <= 22; number++) {
+        h.state.get(number).pr.state = "open";
+      }
+      h.state.get(11).pr.state = "closed";
       assert.equal((await h.read()).status, "admit");
       s.reviewThreads.at(-1).isResolved = false;
       await h.run();
-      assert.deepEqual(closed(h), [21]);
+      assert.deepEqual(closed(h), [31]);
     });
   }
   for (const failure of ["unavailable", "partial", "wrong-head", "wrong-base"]) {

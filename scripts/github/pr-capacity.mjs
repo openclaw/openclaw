@@ -210,6 +210,17 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
             : quotaReadiness(snapshot, now),
         }))
       : [];
+  if (readiness.filter((item) => item.readiness.state === "ready").length > PROTECTED_PR_LIMIT) {
+    for (const item of readiness) {
+      if (
+        item.readiness.state === "ready" &&
+        item.snapshot.requiresConversationResolution &&
+        item.snapshot.reviewThreadCount > 0
+      ) {
+        item.readiness = { state: "unknown", reason: "unverified-review-thread-priority" };
+      }
+    }
+  }
   if (readiness.some((item) => item.readiness.state === "unknown")) {
     return {
       status:
@@ -540,7 +551,7 @@ async function requiredCapacityChecks(io, github, checksGithub, branch) {
   };
 }
 
-async function requiredReviewThreadsResolved(io, pr) {
+async function requiredReviewThreads(io, pr) {
   const cursors = new Set();
   const ids = new Set();
   let after = null;
@@ -588,7 +599,7 @@ async function requiredReviewThreadsResolved(io, pr) {
       if (ids.size !== total) {
         throw new Error("Incomplete review-thread inventory");
       }
-      return resolved;
+      return { resolved, count: ids.size };
     }
     after = threads.pageInfo.endCursor;
     if (!after) {
@@ -930,9 +941,11 @@ export async function readContributorCapacity({
             snapshot.baseUpToDate =
               !policy.strict || (await currentBaseIncluded(io, checksGithub, snapshot.pr));
             if (snapshot.baseUpToDate && quotaReadiness(snapshot, now).state !== "not-ready") {
-              snapshot.reviewThreadsResolved =
-                !policy.requiresConversationResolution ||
-                (await requiredReviewThreadsResolved(io, snapshot.pr));
+              const threads = policy.requiresConversationResolution
+                ? await requiredReviewThreads(io, snapshot.pr)
+                : { resolved: true, count: 0 };
+              snapshot.reviewThreadsResolved = threads.resolved;
+              snapshot.reviewThreadCount = threads.count;
             }
             if (snapshot.baseUpToDate && quotaReadiness(snapshot, now).state !== "not-ready") {
               snapshot.mergeResults = await capacityMergeResults(
