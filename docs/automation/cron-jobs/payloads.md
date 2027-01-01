@@ -122,7 +122,9 @@ Fast mode for isolated runs resolves from stored session `fastMode`, then `agent
 
 #### Local endpoint preflight
 
-Before an isolated run, OpenClaw checks that local providers are reachable. This covers `api: "ollama"` and `api: "openai-completions"` providers whose `baseUrl` is loopback, private-network, or `.local`, except those with [`localService`](/gateway/local-model-services) or those reached through a proxy. If `NO_PROXY` makes the connection direct, OpenClaw still checks it.
+Before an isolated run, OpenClaw checks TCP reachability to local providers' configured host and port. This covers `api: "ollama"` and `api: "openai-completions"` providers whose `baseUrl` is loopback, private-network, or `.local`, except those with [`localService`](/gateway/local-model-services) or those reached through a proxy. If `NO_PROXY` makes the connection direct, OpenClaw still checks it.
+
+The check sends no HTTP requests or provider credentials. A listening port passes even if TLS, HTTP, authentication, or model errors later fail inference.
 
 - The run is marked `skipped` only when every candidate in the fallback chain is unreachable.
 - Results are reused for 5 minutes across scheduled runs; **Run Now** checks again immediately.
@@ -157,7 +159,7 @@ With `payload.skipIfScratchEmpty: true`, scratch containing only blank text, com
 Command payloads run a process on the Gateway host without a model turn, record stdout/stderr in history, and support `announce`, `webhook`, and `none` delivery.
 
 <Note>
-Command payloads run outside agent `tools.exec` policy and approval prompts. For command jobs, on-exit jobs, and Gateway-hosted streams, you need `operator.admin` to create the job, change what runs, enable it, or run it manually. Verified owners with `operator.write` can still pause, rename, delete, or [transfer eligible jobs](/gateway/operator-scopes#automations). If your role requires a sandbox, you can save only a disabled draft; use an `agentTurn` job instead.
+Command payloads run outside agent `tools.exec` policy and approval prompts. For command jobs, on-exit jobs, and Gateway-hosted streams, you need `operator.admin` to create the job, change what runs, enable it, or run it manually. Verified owners with `operator.write` can still pause, rename, or delete them. An administrator can [take them over](/gateway/operator-scopes#automations). If your role requires a sandbox, you can save only a disabled draft; use an `agentTurn` job instead.
 
 When an agent-turn automation's exec needs approval, the run waits for a connected approval surface. **Always allow** grants later occurrences; see [Standing grants for automations](/tools/exec-approvals#standing-grants-for-automations).
 </Note>

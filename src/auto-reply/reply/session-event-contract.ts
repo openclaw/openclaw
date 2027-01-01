@@ -44,6 +44,7 @@ export type SessionEventOutcome = {
   executionStarted: boolean;
   previouslyCommitted?: true;
   delivered: boolean;
+  answered?: boolean;
   conversationResultCommitted?: true;
   summary?: string;
   nextCheckMs?: number;
@@ -122,6 +123,7 @@ export type ExecExitDelivery = Readonly<{
 }>;
 
 export type SessionEventOptions = {
+  visibleGatewayOwners?: readonly ReadonlySet<object>[];
   agentId: string;
   sessionKey: string;
   source:
@@ -153,6 +155,7 @@ export type SessionEventOptions = {
   groupParentId?: string;
   groupChannel?: string;
   restartReplyToId?: string;
+  restartTraceparent?: string;
   restartProgress?: {
     startTyping?: (
       params: RestartProgressTarget & { agentId: string; runId: string },
@@ -184,10 +187,14 @@ export type SessionEventOptions = {
     converted: boolean;
   };
   recoverQueuedInput?: SessionPendingInputRow;
+  recoveredInputProvenance?: InputProvenance;
+  isInputPaused?: () => boolean;
 };
 
 export type SessionEventSourcePolicy = Readonly<
-  Pick<SessionEventTarget, "toolsAllow" | "settings">
+  Pick<SessionEventTarget, "toolsAllow" | "settings"> & {
+    sender?: Omit<RequesterOrigin, "sessionKey">;
+  }
 >;
 
 export type ScheduledSessionAutomation = {
@@ -238,8 +245,10 @@ export type ScheduledSessionAutomation = {
 };
 
 export type SessionEventExecution = {
+  isInputPaused?: () => boolean;
   handoffLane?: ReplyRunLane;
   execCompletion?: true;
+  suppressErrorNotice?: boolean;
   privateParentCompletion?: true;
   replyOnExit?: true;
   execSourceRunId?: string;
@@ -248,6 +257,7 @@ export type SessionEventExecution = {
   scheduledOrigin?: true;
   producingRunModel?: ModelRef;
   requesterOrigin?: RequesterOrigin;
+  turnSender?: SessionEventSourcePolicy["sender"];
   requesterSteerEligible?: true;
   pinnedWidgetAuthoring?: true;
   onDelivered?: () => Promise<void>;
@@ -258,6 +268,7 @@ export type SessionEventExecution = {
   execRequestOwners?: readonly ExecRequestOwner[];
   deliver?: false;
   restartRequester?: { replyToId?: string };
+  restartTraceparent?: string;
   assertCurrent?: () => void;
   bindSessionCreation?: (operation: SessionEntryCreationOperation) => () => void;
   beforeStart?: () => Promise<void>;

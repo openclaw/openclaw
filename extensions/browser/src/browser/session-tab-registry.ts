@@ -5,7 +5,7 @@ import {
   type BrowserSessionTabAuthority,
 } from "../browser-runtime-state.js";
 import { BROWSER_TAB_UNREACHABLE_RETIRE_MS } from "./constants.js";
-import { BrowserControlUnavailableError } from "./errors.js";
+import { BrowserControlUnavailableError, isBrowserAttachUnavailableError } from "./errors.js";
 import {
   type CleanupKind,
   type CloseParams,
@@ -246,21 +246,19 @@ async function performVolatileCleanup(
         return outcome.status === "closed" ? 1 : 0;
       }
     } catch (error) {
+      const attachUnavailable = isBrowserAttachUnavailableError(error);
       if (
         tab.route.kind === "browser-control" &&
-        tab.route.baseUrl &&
-        error instanceof BrowserControlUnavailableError
+        (attachUnavailable ||
+          (tab.route.baseUrl && error instanceof BrowserControlUnavailableError))
       ) {
+        const reason = attachUnavailable ? error.message : "browser control unavailable";
         const current = resolveCurrent();
         if (current && now - current.lastUsedAt >= BROWSER_TAB_UNREACHABLE_RETIRE_MS) {
           deleteVolatileRegistrations([current]);
-          params.onWarn?.(
-            `retired unreachable tracked browser tab ${tab.targetId}: browser control unavailable`,
-          );
+          params.onWarn?.(`retired unreachable tracked browser tab ${tab.targetId}: ${reason}`);
         } else if (current) {
-          params.onWarn?.(
-            `deferred tracked browser tab ${tab.targetId}: browser control unavailable`,
-          );
+          params.onWarn?.(`deferred tracked browser tab ${tab.targetId}: ${reason}`);
         }
         return 0;
       }

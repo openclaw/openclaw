@@ -1,6 +1,8 @@
 import { raceWithTimeout } from "@openclaw/retry";
 import { controlUiWorkerActivationRetires } from "../build-info.ts";
+import { loadCurrentDeviceAuthToken } from "../lib/nodes/index.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { deriveDefaultGatewayUrl } from "./settings.ts";
 import { scheduleStaleChunkReload } from "./stale-chunk-reload.ts";
 
 declare global {
@@ -28,6 +30,7 @@ function probeWorker(worker: ServiceWorker, ports: MessagePort[] = []) {
   worker.postMessage(
     {
       type: "sw-version-probe",
+      signedIn: loadCurrentDeviceAuthToken(deriveDefaultGatewayUrl().pageUrl) !== null,
       offlinePrecache: {
         saveData: connection?.saveData === true,
         effectiveType: connection?.effectiveType,

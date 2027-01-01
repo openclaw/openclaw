@@ -333,6 +333,16 @@ describe("registered maintenance commands", () => {
     ["--lint --client-credentials --fix --non-interactive", "can only be combined", true],
     [`--lint --replace-model ${mapping}`, "--replace-model requires", true],
     ["--session-sqlite-agent main", "session SQLite options require --session-sqlite", false],
+    [
+      "--session-sqlite inspect --session-sqlite-agent main --session-sqlite-all-agents --json",
+      "--session-sqlite-all-agents cannot be combined with --session-sqlite-agent",
+      true,
+    ],
+    [
+      "--session-sqlite dry-run --session-sqlite-all-agents --session-sqlite-store /tmp/sessions.json",
+      "--session-sqlite-all-agents cannot be combined with --session-sqlite-store",
+      false,
+    ],
     ["--lint --post-upgrade --json", "operations are mutually exclusive", true],
     ["--session-sqlite inspect --github-issue --json", "--github-issue requires", true],
     ["--only b --json", "lint options require --lint", true],

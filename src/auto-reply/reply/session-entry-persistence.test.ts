@@ -134,3 +134,27 @@ it.each(["rotated", "deleted", "archived"] as const)("rejects %s sessions", asyn
   });
   expect(read()).toEqual(current);
 });
+
+it("saves a global chat for its own agent in a shared custom store", async () => {
+  const storePath = path.join(tempDirs.make(), "chats.json");
+  const scopes = ["main", "alpha"].map((agentId) => ({
+    agentId,
+    sessionKey: "global",
+    storePath,
+  }));
+  for (const scope of scopes) {
+    await sessions.replaceSessionEntry(scope, { ...baseEntry, sessionId: scope.agentId });
+  }
+  const initialEntry = { ...baseEntry, sessionId: "alpha" };
+  const result = await persistReplySessionEntry({
+    ...scopes[1]!,
+    initialEntry,
+    entry: { ...initialEntry, modelOverride: "picked", updatedAt: 250 },
+  });
+  expect(result.status).toBe("current");
+  expect(
+    scopes.map(
+      (scope) => sessions.loadSessionEntry({ ...scope, readConsistency: "latest" })?.modelOverride,
+    ),
+  ).toEqual([undefined, "picked"]);
+});

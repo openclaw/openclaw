@@ -650,9 +650,6 @@ describe("native app i18n inventory", () => {
       expect.arrayContaining([
         "QR Scanner Unavailable",
         "Open ${row.title}",
-        "Preview · $domain",
-        "Approval command copied",
-        "Save Profile",
         "Permission required",
         "Needs setup",
         "Talk failed: Realtime provider closed unexpectedly.",
@@ -736,7 +733,9 @@ describe("native app i18n inventory", () => {
               site.path.startsWith("apps/android/app/src/thirdParty/") ||
               site.path === "apps/android/wear/src/main/res/values/strings.xml" ||
               site.path ===
-                "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json",
+                "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json" ||
+              site.path ===
+                "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-operations.json",
           ),
         ),
     ).toBe(true);
@@ -753,7 +752,7 @@ describe("native app i18n inventory", () => {
               entry,
               (site) =>
                 site.path ===
-                "apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt",
+                "apps/android/app/src/main/java/ai/openclaw/app/ui/AppearanceSettingsScreen.kt",
             ),
         )
         .map((entry) => entry.source),
@@ -805,8 +804,8 @@ describe("native app i18n inventory", () => {
     expect(
       entries.some((entry) => entry.surface === "android" && entry.source === "Search OpenClaw"),
     ).toBe(true);
-    expectSourceAtSite("Message actions", (site) => site.path.endsWith("/ChatMessageActions.kt"));
-    expectSourceAtSite("Reply", (site) => site.path.endsWith("/ChatMessageActions.kt"));
+    expectSourceAtSite("Message actions", (site) => site.path.endsWith("/ChatActionMenu.kt"));
+    expectSourceAtSite("Reply", (site) => site.path.endsWith("/ChatActionMenu.kt"));
     expectSourceAtSite("Share message", (site) => site.path.endsWith("/ChatMessageActions.kt"));
     expectSourceAtSite(
       "Share Apple Health summaries with OpenClaw?",

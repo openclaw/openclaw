@@ -21,7 +21,6 @@ import { openLocalFileSafely, readLocalFileSafely } from "../infra/fs-safe.js";
 import { loadPendingSessionDeliveries } from "../infra/session-delivery-queue-storage.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { confirmCadMime, isCadDocumentMime, isCadFileName } from "../media/cad-media.js";
 import { WEBCHAT_LOCAL_MEDIA_MAX_BYTES } from "../media/configured-max-bytes.js";
 import type { OutboundMediaAccess } from "../media/load-options.js";
 import { readLocalMediaFile } from "../media/local-media-access.js";
@@ -1168,28 +1167,6 @@ export async function createManagedOutgoingMediaBlocks(params: {
             failureCode = "unsupported-format";
             throw new Error("Managed media attachment has an unsupported content type");
           }
-        } else if (
-          isCadDocumentMime(normalizedContentType) ||
-          ((!savedOriginalContentType || genericLocalHint) && isCadFileName(savedOriginal.path))
-        ) {
-          const documentMaxBytes = maxBytesForManagedMediaKind(
-            "document",
-            limits.maxBytes,
-            Boolean(localMediaPath),
-          );
-          assertManagedMediaByteLimit(savedOriginal.size, "document", label, documentMaxBytes);
-          params.abortSignal?.throwIfAborted();
-          const cadBytes = await readLocalMediaFile(
-            savedOriginal.path,
-            [path.dirname(savedOriginal.path)],
-            { maxBytes: documentMaxBytes },
-          );
-          params.abortSignal?.throwIfAborted();
-          savedOriginalContentType = confirmCadMime(savedOriginal.path, cadBytes);
-          if (!savedOriginalContentType) {
-            failureCode = "unsupported-format";
-            throw new Error("Managed media attachment has an unsupported content type");
-          }
         }
         if (!savedOriginalContentType) {
           throw new Error("Managed media attachment has no detectable content type");
@@ -1574,9 +1551,13 @@ export async function handleManagedOutgoingMediaHttpRequest(
               respondNotFound();
               return true;
             }
+            const sourceName = path.parse(responseFilename ?? "generated-image").name;
             return handleManagedImageThumbnailResponse(req, res, {
               thumbnail,
-              filename: responseFilename,
+              contentDisposition: buildManagedMediaContentDisposition(
+                `${sourceName}-thumbnail${thumbnail.extension}`,
+                thumbnail.mimeType,
+              ),
               cacheControl: immutableCacheControl,
             });
           }

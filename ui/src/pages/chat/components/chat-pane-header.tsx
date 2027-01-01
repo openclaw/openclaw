@@ -38,6 +38,7 @@ import {
   ChatSessionSharing,
   ChatSessionSharingPlaceholder,
 } from "./chat-session-sharing.solid.tsx";
+import { SideChatSwitcher } from "./side-chat-switcher.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
@@ -493,6 +494,7 @@ function ChatPaneHeaderChrome(
           </Show>
         </div>
         {}
+        <SideChatSwitcher model={!mobile() && props.sideChats ? props.sideChats : undefined} />
         <Show when={!props.mergedChrome && props.onClosePane}>
           <IconButton
             class="chat-pane__close"

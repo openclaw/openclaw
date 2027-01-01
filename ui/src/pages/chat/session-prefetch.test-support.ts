@@ -9,9 +9,11 @@ import {
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
 import { registerChatPane } from "./chat-pane-elements.ts";
+import { sessionActivityAt } from "./chat-transcript-metadata.ts";
 import { observeChatCache, type ChatMessageCache } from "./session-message-cache.ts";
 import { createSessionPrefetch } from "./session-prefetch.ts";
 import { clearStoredChatSnapshots } from "./session-snapshot-invalidation.ts";
+import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 import { SessionSnapshotStore } from "./session-snapshot-store.ts";
 
 export const PREFETCH_TEST_NOW = 1_000_000;
@@ -28,6 +30,8 @@ export type SessionPrefetchUpdate = {
   openSessionKeys: readonly string[];
   loadingSessionKeys?: readonly string[];
   hiddenConversationSessionKeys?: readonly string[];
+  pagePresented?: boolean;
+  neverOpenedSessionKeys?: readonly string[];
   rows: readonly GatewaySessionRow[] | null;
 };
 
@@ -42,14 +46,16 @@ export const prefetchState = (
   ...overrides,
 });
 
-export function prefetchHistoryRequest() {
-  return vi.fn(async (_method: string, params: unknown) =>
-    prefetchHistoryResult(prefetchSessionKeyFromCall([_method, params])),
-  );
+export function prefetchHistoryRequest(onRequest?: () => void) {
+  return vi.fn(async (_method: string, params: unknown) => {
+    onRequest?.();
+    return prefetchHistoryResult(prefetchSessionKeyFromCall([_method, params]));
+  });
 }
 
 export async function advanceSessionPrefetch(milliseconds = 1_000) {
   await vi.advanceTimersByTimeAsync(milliseconds);
+  await settleSessionPrefetch();
   await vi.dynamicImportSettled();
   await settleSessionPrefetch();
 }
@@ -102,6 +108,18 @@ export function createSessionPrefetchFixture() {
     openSessionKeys: [],
     rows: null,
   };
+  const seenRows = new Set<string>();
+  function seedOpened({ key, ...activity }: GatewaySessionRow): void {
+    const snapshotKey = resolveChatSnapshotKey(prefetchSnapshotHost, { sessionKey: key });
+    if (seenRows.has(key) || store.readSavedAt(snapshotKey) !== null) {
+      return;
+    }
+    seenRows.add(key);
+    const now = Date.now();
+    vi.setSystemTime(sessionActivityAt(activity));
+    store.markOpened(snapshotKey);
+    vi.setSystemTime(now);
+  }
   const connection = createGatewayConnectionLifecycle({ client: null, phase: "stopped" });
   const context = {
     agents: { state: { agentsList: null } },
@@ -130,7 +148,13 @@ export function createSessionPrefetchFixture() {
   let unmountPrefetch: () => void;
   function mountPrefetch(): void {
     unmountPrefetch = createRoot((dispose) => {
-      syncPrefetch = createSessionPrefetch(host, cache, store, () => context).sync;
+      syncPrefetch = createSessionPrefetch(
+        host,
+        cache,
+        store,
+        () => context,
+        () => current.pagePresented !== false,
+      ).sync;
       return dispose;
     });
   }
@@ -138,6 +162,9 @@ export function createSessionPrefetchFixture() {
 
   function updatePrefetch(update: SessionPrefetchUpdate): void {
     current = update;
+    update.rows
+      ?.filter(({ key }) => !update.neverOpenedSessionKeys?.includes(key))
+      .forEach(seedOpened);
     connection.transition({
       client: update.client,
       phase: update.client ? "connected" : "stopped",

@@ -211,6 +211,9 @@ export function formatAssistantErrorText(
   if (dataPolicyCopy) {
     return dataPolicyCopy;
   }
+  if (providerRuntimeFailureKind === "interrupted") {
+    return renderAssistantRequestFailureCopy(classifiedFacts);
+  }
   const runtimeCopy = RUNTIME_FAILURE_COPY[providerRuntimeFailureKind];
   if (runtimeCopy) {
     return runtimeCopy;

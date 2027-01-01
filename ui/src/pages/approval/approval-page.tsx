@@ -1,4 +1,5 @@
 import "../../styles/approval.css";
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   action,
@@ -21,6 +22,7 @@ import {
 } from "../../../../packages/gateway-protocol/src/approval-result-validators.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { describeUnsavedDecision } from "../../app/approval-records.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { loadSystemAgentApprovalEvidence } from "../../app/exec-approval.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
@@ -91,6 +93,7 @@ function createApprovalPage(
     canDecide: boolean | undefined;
     resolvingDecision: ApprovalDecision | null;
     requestError: ApprovalRequestError;
+    decisionError: string | null;
     resolutionOrigin: ResolutionOrigin;
   } = {
     approval: null,
@@ -103,6 +106,7 @@ function createApprovalPage(
     canDecide: undefined,
     resolvingDecision: null,
     requestError: null,
+    decisionError: null,
     resolutionOrigin: "observed",
   };
   let completion = Promise.withResolvers<void>();
@@ -138,6 +142,7 @@ function createApprovalPage(
     | undefined;
   let pollTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let boundApprovalId: string | undefined;
+  let unsavedReason: string | null = null;
   let heading: HTMLHeadingElement | undefined;
   let notify = () => {};
   const view = projectSource(state, {
@@ -177,6 +182,7 @@ function createApprovalPage(
       }
       state.resolvingDecision = null;
       state.requestError = id ? null : "unavailable";
+      state.decisionError = unsavedReason = null;
       state.resolutionOrigin = "observed";
       if (id && state.connected && clientOwner) {
         const generation = operationGeneration;
@@ -281,11 +287,15 @@ function createApprovalPage(
     }
     notify();
     try {
-      const result = await client.request<ApprovalGetResult>("approval.get", {
-        id,
-        includeParticipation: true,
-        includeReviewEvidence: state.approval?.id !== id || state.pluginReviewEvidence === null,
-      });
+      const result = await client.request<ApprovalGetResult>(
+        "approval.get",
+        {
+          id,
+          includeParticipation: true,
+          includeReviewEvidence: state.approval?.id !== id || state.pluginReviewEvidence === null,
+        },
+        ...(unsavedReason ? [{ timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS }] : []),
+      );
       if (!isCurrentOperation(client, generation, id)) {
         return;
       }
@@ -313,6 +323,8 @@ function createApprovalPage(
       state.requestError = null;
       state.canDecide = result.canDecide;
       state.approval = result.approval;
+      state.decisionError = unsavedReason ?? state.decisionError;
+      unsavedReason = null;
       if (!sameSystemAgentProposal) {
         state.systemAgentEvidence = null;
         state.systemAgentEvidenceUnavailable = false;
@@ -361,6 +373,7 @@ function createApprovalPage(
         activeLookup = undefined;
       }
       if (isCurrentOperation(client, generation, id)) {
+        state.resolvingDecision = null;
         completion.resolve();
         schedulePoll();
         notify();
@@ -402,6 +415,8 @@ function createApprovalPage(
     clearPollTimer();
     state.resolvingDecision = decision;
     state.requestError = null;
+    state.decisionError = t("execApproval.decisionUnconfirmed");
+    unsavedReason = describeUnsavedDecision();
     notify();
     const pending = applyDecision(client);
     await Promise.resolve();
@@ -438,7 +453,6 @@ function createApprovalPage(
           result.approval.presentation.kind !== kind ||
           !appliedDecisionMatches(result, decision)
         ) {
-          state.requestError = "connection";
           shouldRecoverCanonicalState = true;
         } else {
           state.approval = result.approval;
@@ -452,9 +466,10 @@ function createApprovalPage(
         if (!isCurrentDecision()) {
           return;
         }
-        state.requestError = isUnavailableApprovalError(error) ? "unavailable" : "connection";
+        unsavedReason = describeUnsavedDecision(error);
+        shouldRecoverCanonicalState = true;
       } finally {
-        if (isCurrentDecision()) {
+        if (isCurrentDecision() && !shouldRecoverCanonicalState) {
           state.resolvingDecision = null;
           schedulePoll();
           notify();

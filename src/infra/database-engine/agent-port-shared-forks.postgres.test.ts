@@ -17,11 +17,12 @@ import { messageEvent } from "../../config/sessions/transcript-message.test-supp
 import { withNewTranscriptStorage } from "../../config/sessions/transcript-storage-policy.js";
 import { logicalTranscriptRowsSql } from "../../config/sessions/transcript-v2-reads.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
-import { TRANSCRIPT_V2_MIN_READER } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../sqlite-transaction.js";
 import { agentPortProvider } from "./agent-port.js";
 import { materializeDatabasePort } from "./port.worker.js";
+
+const EXPECTED_V2_READER_FLOOR = 50;
 
 const configured = getEnvironmentData("openclaw.test.state.conformance.connection");
 const connection = typeof configured === "string" ? configured : undefined;
@@ -161,7 +162,7 @@ describe.skipIf(!connection)("agent database port with shared forks", () => {
       const [moved] = (
         await client.query("SELECT * FROM openclaw_schema_meta WHERE store = 'agent'")
       ).rows;
-      expect(Number(moved.min_reader ?? moved.version)).toBe(TRANSCRIPT_V2_MIN_READER);
+      expect(Number(moved.min_reader ?? moved.version)).toBe(EXPECTED_V2_READER_FLOOR);
 
       using returned = openNodeSqliteDatabase(":memory:");
       await materializeDatabasePort({
@@ -173,7 +174,7 @@ describe.skipIf(!connection)("agent database port with shared forks", () => {
       });
       expect(await snapshot(readSqlite(returned))).toEqual(before);
       const restored = returned.prepare("SELECT * FROM schema_meta").get();
-      expect(restored?.min_reader ?? restored?.schema_version).toBe(TRANSCRIPT_V2_MIN_READER);
+      expect(restored?.min_reader ?? restored?.schema_version).toBe(EXPECTED_V2_READER_FLOOR);
     }),
   );
 });

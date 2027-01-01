@@ -318,7 +318,7 @@ export function formatMemoryIndexRebuildGuidance(
     configuredProvider === "none"
       ? "Rebuilding uses keyword indexing only and does not call an embedding provider."
       : "Rebuilding may call the configured embedding provider and can incur provider cost.";
-  return `${command}. ${disclosure}`;
+  return `${command}. If this Gateway is running, it must be stopped first and started again afterward. ${disclosure}`;
 }
 
 export function resolveMemoryIndexSearchDiagnostic(
@@ -380,6 +380,36 @@ export function resolveMemorySearchStaleness(
     return resolveMemoryIndexSearchDiagnostic(diagnostic, status, agentId).staleness;
   }
   const reason = status.lastSyncError?.trim();
+  const warnings: string[] = [];
+  const actions: string[] = [];
+  for (const [field, kind] of [
+    ["unreadableMemoryFolders", "folder"],
+    ["unreadableMemoryFiles", "file"],
+  ] as const) {
+    const entries = status.custom?.[field];
+    const unreadable = Array.isArray(entries)
+      ? entries.flatMap((entry) => {
+          const source = asNullableRecord(entry);
+          return typeof source?.path === "string"
+            ? [
+                `"${source.path || "."}"${typeof source.code === "string" ? ` (${source.code})` : ""}`,
+              ]
+            : [];
+        })
+      : [];
+    if (unreadable.length) {
+      const plural = unreadable.length > 1;
+      warnings.push(
+        `Memory index is incomplete: memory ${kind}${plural ? "s" : ""} ${unreadable.join(", ")} cannot be read, so results from ${plural ? "them" : "it"} may be out of date or missing.`,
+      );
+      actions.push(
+        `Make the ${kind}${plural ? "s" : ""} readable or remove ${plural ? "them" : "it"} from the memory paths.`,
+      );
+    }
+  }
+  if (!reason && warnings.length) {
+    return { stale: true, warning: warnings.join(" "), action: actions.join(" ") };
+  }
   if (!reason) {
     return status.dirty
       ? {
