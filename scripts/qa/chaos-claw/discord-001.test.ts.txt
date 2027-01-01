@@ -59,10 +59,13 @@ function string(x: unknown): string {
 function snowflake(): string {
   return (300000000000000000n + BigInt(`0x${randomBytes(7).toString("hex")}`)).toString();
 }
-function response(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), {
+function response(body: unknown, status = 200, observe?: (wire: string, status: number) => void) {
+  const wire = JSON.stringify(body);
+  const result = new Response(wire, {
     status, headers: { "content-type": "application/json" },
   });
+  if (observe && typeof wire === "string") observe(wire, result.status);
+  return result;
 }
 function finalUserText(body: Obj): string {
   assert.ok(Array.isArray(body.messages));
@@ -85,6 +88,7 @@ it(TITLE, { timeout: 90_000, retry: 0 }, async ({ signal }) => {
   assert.equal(bind.attempt, "1");
 
   let stage = "setup";
+  let frozenDelivery: object | null = null;
   let fetches = 0, modelCalls = 0, badRest = false, badModel = false;
   try {
     await withOpenClawTestState({ label: "folio-discord-thread" }, async state => {
@@ -117,12 +121,67 @@ it(TITLE, { timeout: 90_000, retry: 0 }, async ({ signal }) => {
       const key = (id: string) => `channel:${id}`;
       const liveHold = () =>
         held !== undefined && !held.destroyed && !held.writableEnded && releaseAt === 0;
+      const deliveryFlags = {
+        getHeld: null as boolean | null,
+        postHeld: null as boolean | null,
+        target: null as boolean | null,
+        postShape: null as boolean | null,
+        body: null as boolean | null,
+        issuedId: null as boolean | null,
+        returnedId: null as boolean | null,
+        returnedChannel: null as boolean | null,
+        visible: null as boolean | null,
+        hasReceipt: null as boolean | null,
+        hasId: null as boolean | null,
+        messageIds: null as boolean | null,
+        primary: null as boolean | null,
+        platform: null as boolean | null,
+        parts: null as boolean | null,
+        receiptHeld: null as boolean | null,
+        zeroPatches: null as boolean | null,
+        zeroPatchCalls: null as boolean | null,
+        destinations: null as boolean | null,
+      };
+      let channelGets = 0;
+      let senderState: "not-called" | "pending" | "resolved" | "rejected" = "not-called";
+      let firstFailed: string | null = null;
+      const noteFailure = (label: string, err: unknown) => {
+        if (frozenDelivery === null && firstFailed === null && err instanceof assert.AssertionError) {
+          firstFailed = label;
+        }
+      };
+      const freezeDelivery = () => {
+        if (frozenDelivery !== null) return;
+        const gets = Math.min(2, channelGets), posts = Math.min(2, messagePosts.length);
+        const patchCount = Math.min(2, patches.length);
+        const patchCalls = Math.min(2, patchObserver.mock.calls.length);
+        const heldNow = liveHold();
+        const flags = { ...deliveryFlags };
+        const ordered: [string, boolean | null][] = [
+          ["channel-get", gets === 0 ? null : gets === 1], ["get-held", flags.getHeld],
+          ["reply-post", posts === 0 ? null : posts === 1], ["post-held", flags.postHeld],
+          ["destination", flags.target], ["body", flags.body], ["post-shape", flags.postShape],
+          ["issued-id", flags.issuedId], ["returned-id", flags.returnedId],
+          ["returned-channel", flags.returnedChannel], ["sender", senderState === "pending" || senderState === "not-called" ? null : senderState === "resolved"],
+          ["visible", flags.visible], ["receipt", flags.hasReceipt], ["message-id", flags.hasId],
+          ["message-ids", flags.messageIds], ["primary", flags.primary],
+          ["platform", flags.platform], ["parts", flags.parts],
+          ["held-at-receipt", flags.receiptHeld], ["zero-patches", flags.zeroPatches],
+          ["zero-patch-calls", flags.zeroPatchCalls], ["destinations", flags.destinations],
+          ["held-at-freeze", heldNow], ["patch-count", patchCount === 0],
+          ["patch-call-count", patchCalls === 0],
+        ];
+        frozenDelivery = {
+          firstFailed, firstUnobserved: ordered.find(([, value]) => value === null)?.[0] ?? "none",
+          sender: senderState, gets, posts, patches: patchCount, patchCalls, held: heldNow, flags,
+        };
+      };
       async function until(predicate: () => boolean) {
         const end = Date.now() + 25_000;
         while (!predicate()) {
           signal.throwIfAborted();
-          assert.ok(!badRest && !badModel, "unexpected transport request");
-          assert.ok(Date.now() < end, "required observation unavailable");
+          try { assert.ok(!badRest && !badModel, "unexpected transport request"); } catch (err) { noteFailure("transport-state", err); throw err; }
+          try { assert.ok(Date.now() < end, "required observation unavailable"); } catch (err) { noteFailure("observation-deadline", err); throw err; }
           await delay(5);
         }
       }
@@ -133,14 +192,14 @@ it(TITLE, { timeout: 90_000, retry: 0 }, async ({ signal }) => {
         fetches++;
         try {
           const u = new URL(input instanceof Request ? input.url : String(input));
-          assert.equal(u.origin, "https://discord.com");
-          assert.equal(u.search, "");
+          try { assert.equal(u.origin, "https://discord.com"); } catch (err) { noteFailure("rest-origin", err); throw err; }
+          try { assert.equal(u.search, ""); } catch (err) { noteFailure("rest-query", err); throw err; }
           const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
           const p = u.pathname;
           const at = next();
           const body = (): Obj => {
-            assert.equal(typeof init?.body, "string");
-            return object(JSON.parse(init!.body as string));
+            try { assert.equal(typeof init?.body, "string"); } catch (err) { noteFailure("rest-body-type", err); throw err; }
+            try { return object(JSON.parse(init!.body as string)); } catch (err) { noteFailure("rest-body-object", err); throw err; }
           };
 
           const postMatch = /^\/api\/v10\/channels\/(\d+)\/messages$/u.exec(p);
@@ -148,17 +207,17 @@ it(TITLE, { timeout: 90_000, retry: 0 }, async ({ signal }) => {
           if (method === "PATCH") patches.push(p);
 
           if (method === "GET" && p === `/api/v10/channels/${parent}/messages/${original}`) {
-            assert.equal(calls.length, 0);
+            try { assert.equal(calls.length, 0); } catch (err) { noteFailure("lookup-order", err); throw err; }
             calls.push({kind:"lookup",method,channel:tag(parent),source:tag(original),
               value:tag(originalMessage.content),returned:tag(originalMessage.id),at});
             return response(originalMessage); // Existing human message, no existing thread.
           }
           if (method === "POST" && p === `/api/v10/channels/${parent}/messages/${original}/threads`) {
-            assert.deepEqual(calls.map(x => x.kind), ["lookup"]);
+            try { assert.deepEqual(calls.map(x => x.kind), ["lookup"]); } catch (err) { noteFailure("create-order", err); throw err; }
             const b = body();
-            assert.deepEqual(b, {name:SOURCE, auto_archive_duration:60});
+            try { assert.deepEqual(b, {name:SOURCE, auto_archive_duration:60}); } catch (err) { noteFailure("create-body", err); throw err; }
             thread = originalMessage.id; // A thread created from a message shares its starter's ID.
-            assert.notEqual(thread, parent);
+            try { assert.notEqual(thread, parent); } catch (err) { noteFailure("create-identity", err); throw err; }
             const result = {id:thread, parent_id:parent, guild_id:guild, type:ChannelType.PublicThread, name:SOURCE};
             calls.push({kind:"create",method,channel:tag(parent),source:tag(original),
               value:tag(string(b.name)),returned:tag(result.id),at});
@@ -166,41 +225,57 @@ it(TITLE, { timeout: 90_000, retry: 0 }, async ({ signal }) => {
             return response(result, 201);
           }
           if (thread && method === "GET" && p === `/api/v10/channels/${thread}`) {
-            assert.ok(liveHold());
+            channelGets++;
+            deliveryFlags.getHeld = liveHold();
+            try { assert.ok(liveHold()); } catch (err) { noteFailure("get-held", err); throw err; }
             const result = {id:thread, parent_id:parent, guild_id:guild, type:ChannelType.PublicThread, name:SOURCE};
             calls.push({kind:"channel",method,channel:tag(thread),source:null,value:null,returned:tag(result.id),at});
             return response(result);
           }
           if (postMatch && method === "POST") {
-            assert.ok(liveHold());
-            assert.equal(postMatch[1], thread);
-            assert.equal(messagePosts.length, 1);
-            assert.equal(patches.length, 0);
+            deliveryFlags.postHeld = liveHold();
+            deliveryFlags.target = postMatch[1] === thread;
+            try { assert.ok(liveHold()); } catch (err) { noteFailure("post-held", err); throw err; }
+            try { assert.equal(postMatch[1], thread); } catch (err) { noteFailure("destination", err); throw err; }
+            try { assert.equal(messagePosts.length, 1); } catch (err) { noteFailure("post-count", err); throw err; }
+            try { assert.equal(patches.length, 0); } catch (err) { noteFailure("patch-already-seen", err); throw err; }
             const b = body();
-            assert.equal(b.content, REPLY);
-            assert.equal(b.message_reference, undefined);
-            assert.ok(b.components == null || (Array.isArray(b.components) && !b.components.length));
-            assert.ok(b.embeds == null || (Array.isArray(b.embeds) && !b.embeds.length));
+            try { assert.equal(b.content, REPLY); } catch (err) { noteFailure("body", err); if (err instanceof assert.AssertionError) deliveryFlags.body = false; throw err; }
+            deliveryFlags.body = true;
+            try { assert.equal(b.message_reference, undefined); } catch (err) { noteFailure("reply-reference", err); if (err instanceof assert.AssertionError) deliveryFlags.postShape = false; throw err; }
+            try { assert.ok(b.components == null || (Array.isArray(b.components) && !b.components.length)); } catch (err) { noteFailure("reply-components", err); if (err instanceof assert.AssertionError) deliveryFlags.postShape = false; throw err; }
+            try { assert.ok(b.embeds == null || (Array.isArray(b.embeds) && !b.embeds.length)); } catch (err) { noteFailure("reply-embeds", err); if (err instanceof assert.AssertionError) deliveryFlags.postShape = false; throw err; }
+            deliveryFlags.postShape = true;
             delivered = snowflake();
-            assert.ok(![parent, original, human, guild, thread].includes(delivered));
+            try { assert.ok(![parent, original, human, guild, thread].includes(delivered)); } catch (err) { noteFailure("issued-id", err); if (err instanceof assert.AssertionError) deliveryFlags.issuedId = false; throw err; }
+            deliveryFlags.issuedId = true;
             const result = {id:delivered, channel_id:postMatch[1], content:b.content};
             calls.push({kind:"message",method,channel:tag(result.channel_id),source:null,
               value:tag(string(b.content)),returned:tag(result.id),at});
             messageIssuedAt = next();
-            return response(result, 201);
+            return response(result, 201, (wire, status) => {
+              try {
+                const value: unknown = JSON.parse(wire);
+                if (status === 201 && value !== null && typeof value === "object") {
+                  const r = value as Record<string, unknown>;
+                  deliveryFlags.returnedId = r.id === delivered;
+                  deliveryFlags.returnedChannel = r.channel_id === thread;
+                }
+              } catch { /* Observation only; never change what the sender receives. */ }
+            });
           }
           if (method === "PATCH" && thread && p === `/api/v10/channels/${thread}`) {
-            assert.ok(receiptAt > 0 && releaseAt > receiptAt && releaseAt < at);
-            assert.equal(patches.length, 1);
-            assert.deepEqual(messagePosts, [thread]);
+            try { assert.ok(receiptAt > 0 && releaseAt > receiptAt && releaseAt < at); } catch (err) { noteFailure("patch-order", err); throw err; }
+            try { assert.equal(patches.length, 1); } catch (err) { noteFailure("rename-count", err); throw err; }
+            try { assert.deepEqual(messagePosts, [thread]); } catch (err) { noteFailure("rename-after-post", err); throw err; }
             const b = body();
-            assert.deepEqual(b, {name:GENERATED});
+            try { assert.deepEqual(b, {name:GENERATED}); } catch (err) { noteFailure("rename-body", err); throw err; }
             const result = {id:thread, parent_id:parent, guild_id:guild, type:ChannelType.PublicThread, name:b.name};
             calls.push({kind:"rename",method,channel:tag(thread),source:null,
               value:tag(string(b.name)),returned:tag(result.id),at});
             return response(result);
           }
-          assert.fail("unexpected Discord REST route");
+          try { assert.fail("unexpected Discord REST route"); } catch (err) { noteFailure("rest-route", err); throw err; }
         } catch (e) {
           badRest = true;
           throw e;
@@ -219,17 +294,17 @@ it(TITLE, { timeout: 90_000, retry: 0 }, async ({ signal }) => {
       try {
         await withServer((req, res) => {
           void (async () => {
-            assert.equal(++modelCalls, 1);
-            assert.equal(req.method, "POST");
-            assert.equal(req.url, "/v1/chat/completions");
+            try { assert.equal(++modelCalls, 1); } catch (err) { noteFailure("model-count", err); throw err; }
+            try { assert.equal(req.method, "POST"); } catch (err) { noteFailure("model-method", err); throw err; }
+            try { assert.equal(req.url, "/v1/chat/completions"); } catch (err) { noteFailure("model-route", err); throw err; }
             const b = object(JSON.parse(await readText(req)));
-            assert.equal(b.stream, true);
+            try { assert.equal(b.stream, true); } catch (err) { noteFailure("model-stream", err); throw err; }
             labelModel = string(b.model);
-            assert.equal(labelModel, MODEL);
+            try { assert.equal(labelModel, MODEL); } catch (err) { noteFailure("model-identity", err); throw err; }
             const source = object(JSON.parse(finalUserText(b)));
-            assert.deepEqual(source, {conversationLabelSource:LABEL_SOURCE});
+            try { assert.deepEqual(source, {conversationLabelSource:LABEL_SOURCE}); } catch (err) { noteFailure("model-source", err); throw err; }
             labelInput = string(source.conversationLabelSource);
-            assert.ok(threadIssuedAt > 0);
+            try { assert.ok(threadIssuedAt > 0); } catch (err) { noteFailure("model-order", err); throw err; }
             modelAt = next();
             held = res; // No headers, chunk, or title sent yet.
           })().catch(() => {
@@ -237,6 +312,7 @@ it(TITLE, { timeout: 90_000, retry: 0 }, async ({ signal }) => {
             res.destroy();
           });
         }, async baseUrl => {
+          try {
           assert.equal(new URL(baseUrl).hostname, "127.0.0.1");
           const cfg: OpenClawConfig = {
             session: {store:state.statePath("sessions.json")},
@@ -270,38 +346,54 @@ it(TITLE, { timeout: 90_000, retry: 0 }, async ({ signal }) => {
             replyToMode:"off", parentSessionKey:`agent:main:discord:channel:${parent}`,
           });
           planAt = next();
-          assert.ok(thread && plan.autoThreadContext);
-          assert.equal(plan.autoThreadContext.createdThreadId, thread);
-          assert.equal(plan.deliverTarget, key(thread));
-          assert.notEqual(plan.deliverTarget, key(parent));
+          try { assert.ok(thread && plan.autoThreadContext); } catch (err) { noteFailure("plan-thread", err); throw err; }
+          try { assert.equal(plan.autoThreadContext.createdThreadId, thread); } catch (err) { noteFailure("plan-thread-id", err); throw err; }
+          try { assert.equal(plan.deliverTarget, key(thread)); } catch (err) { noteFailure("plan-target", err); throw err; }
+          try { assert.notEqual(plan.deliverTarget, key(parent)); } catch (err) { noteFailure("plan-parent", err); throw err; }
 
           stage = "held-title";
           await until(() => liveHold());
-          assert.ok(!badModel && !badRest);
-          assert.equal(patchObserver.mock.calls.length, 0);
-          assert.deepEqual(messagePosts, []);
+          try { assert.ok(!badModel && !badRest); } catch (err) { noteFailure("held-transport", err); throw err; }
+          try { assert.equal(patchObserver.mock.calls.length, 0); } catch (err) { noteFailure("held-patch-calls", err); throw err; }
+          try { assert.deepEqual(messagePosts, []); } catch (err) { noteFailure("held-posts", err); throw err; }
 
           stage = "delivery";
+          senderState = "pending";
+          signal.addEventListener("abort", freezeDelivery, {once:true});
+          try {
           const deliveredReply = await deliverDiscordReply({
             cfg, token:placeholder, rest, replies:[{text:REPLY}],
             target:plan.deliverTarget, // The actual planner output, not a reconstructed destination.
             textLimit:2000, kind:"final",
           });
-          assert.equal(deliveredReply.visibleReplySent, true);
-          assert.ok("receipt" in deliveredReply && deliveredReply.receipt);
+          senderState = "resolved";
+          try { assert.equal(deliveredReply.visibleReplySent, true); } catch (err) { noteFailure("visible", err); if (err instanceof assert.AssertionError) deliveryFlags.visible = false; throw err; }
+          deliveryFlags.visible = true;
+          try { assert.ok("receipt" in deliveredReply && deliveredReply.receipt); } catch (err) { noteFailure("receipt", err); if (err instanceof assert.AssertionError) deliveryFlags.hasReceipt = false; throw err; }
+          deliveryFlags.hasReceipt = true;
           const receipt = deliveredReply.receipt;
-          assert.ok(delivered);
-          assert.deepEqual(deliveredReply.messageIds, [delivered]);
-          assert.equal(receipt.primaryPlatformMessageId, delivered);
-          assert.deepEqual(receipt.platformMessageIds, [delivered]);
-          assert.deepEqual(receipt.parts.map(part => part.platformMessageId), [delivered]);
+          try { assert.ok(delivered); } catch (err) { noteFailure("message-id", err); if (err instanceof assert.AssertionError) deliveryFlags.hasId = false; throw err; }
+          deliveryFlags.hasId = true;
+          try { assert.deepEqual(deliveredReply.messageIds, [delivered]); } catch (err) { noteFailure("message-ids", err); if (err instanceof assert.AssertionError) deliveryFlags.messageIds = false; throw err; }
+          deliveryFlags.messageIds = true;
+          try { assert.equal(receipt.primaryPlatformMessageId, delivered); } catch (err) { noteFailure("primary", err); if (err instanceof assert.AssertionError) deliveryFlags.primary = false; throw err; }
+          deliveryFlags.primary = true;
+          try { assert.deepEqual(receipt.platformMessageIds, [delivered]); } catch (err) { noteFailure("platform", err); if (err instanceof assert.AssertionError) deliveryFlags.platform = false; throw err; }
+          deliveryFlags.platform = true;
+          try { assert.deepEqual(receipt.parts.map(part => part.platformMessageId), [delivered]); } catch (err) { noteFailure("parts", err); if (err instanceof assert.AssertionError) deliveryFlags.parts = false; throw err; }
+          deliveryFlags.parts = true;
           const zeroBefore = patches.length;
           const heldAtReceipt = liveHold();
-          assert.equal(heldAtReceipt, true);
-          assert.equal(zeroBefore, 0);
-          assert.equal(patchObserver.mock.calls.length, 0);
-          assert.deepEqual(messagePosts, [thread]);
+          try { assert.equal(heldAtReceipt, true); } catch (err) { noteFailure("held-at-receipt", err); if (err instanceof assert.AssertionError) deliveryFlags.receiptHeld = false; throw err; }
+          deliveryFlags.receiptHeld = true;
+          try { assert.equal(zeroBefore, 0); } catch (err) { noteFailure("zero-patches", err); if (err instanceof assert.AssertionError) deliveryFlags.zeroPatches = false; throw err; }
+          deliveryFlags.zeroPatches = true;
+          try { assert.equal(patchObserver.mock.calls.length, 0); } catch (err) { noteFailure("zero-patch-calls", err); if (err instanceof assert.AssertionError) deliveryFlags.zeroPatchCalls = false; throw err; }
+          deliveryFlags.zeroPatchCalls = true;
+          try { assert.deepEqual(messagePosts, [thread]); } catch (err) { noteFailure("destinations", err); if (err instanceof assert.AssertionError) deliveryFlags.destinations = false; throw err; }
+          deliveryFlags.destinations = true;
           receiptAt = next();
+          freezeDelivery();
 
           stage = "title-release";
           const answer = held;
@@ -356,6 +448,16 @@ it(TITLE, { timeout: 90_000, retry: 0 }, async ({ signal }) => {
           await writeFile("/evidence/case.tmp", data, {flag:"wx"});
           await rename("/evidence/case.tmp", "/evidence/case.json");
           stage = "complete";
+          } catch (err) {
+            if (senderState === "pending") senderState = "rejected";
+            throw err;
+          } finally {
+            freezeDelivery();
+            signal.removeEventListener("abort", freezeDelivery);
+          }
+          } finally {
+            if (firstFailed !== null || senderState !== "not-called") freezeDelivery();
+          }
         });
       } finally {
         patchObserver.mockRestore();
@@ -366,7 +468,7 @@ it(TITLE, { timeout: 90_000, retry: 0 }, async ({ signal }) => {
       }
     });
   } finally {
-    const diag = JSON.stringify({...bind,stage});
+    const diag = JSON.stringify({...bind,stage,delivery:frozenDelivery});
     assert.ok(Buffer.byteLength(diag) <= 1024);
     await writeFile("/evidence/diagnostic.json", diag, {flag:"wx"});
   }

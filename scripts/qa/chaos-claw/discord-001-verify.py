@@ -2,12 +2,12 @@
 import hashlib,json,os,re,stat,sys,time
 from pathlib import Path
 PROFILE="discord-001"
-PARENT="35c49f46e792492ac275bebd2bf9285f16629c37"
+PARENT="98e59131e8f8edd0c664f6206459c8b8576991e0"
 PRODUCT="49217f7f8a7f92176d84cec989fb96b956acc6a6"
 TREE="baf10afcafa261cd74af3e53e2efcbca1852cfa6"
 SUITE="extensions/discord/src/monitor/threading.discord-001.test.ts"
 TITLE="delivers the reply to the new thread before its generated title arrives"
-PRIOR=dict(run="53099824314",attempt=1,head=PARENT,authorization="164430095348",authorizationStep=2,authorizationOutcome="failure",trial="164430149966",trialOutcome="skipped",totalJobs=54,skippedJobs=53,artifacts=0,outcome="authorization-stop")
+PRIOR=dict(run="53102498276",attempt=1,head=PARENT,authorization="164438386360",trial="164440981796",totalJobs=53,skippedJobs=51,artifact="18386368613",zipBytes=642,zipSha256="d6721e0c24613935f48b545978dd5dd7bc276c8e956d8f40a15821b6b119c36d",receiptSha256="d659f795a9d6856bf34660a9a95f527ae4c2b3fe658b16d2ea1b4826891d5bd5",outcome="inconclusive",push=dict(run="53101700781",head="59a1dd5f99411c346d63647427dc567ecff69a12",jobs=0,artifacts=0),previous=dict(run="53099824314",attempt=1,head="35c49f46e792492ac275bebd2bf9285f16629c37",authorization="164430095348",authorizationStep=2,authorizationOutcome="failure",trial="164430149966",trialOutcome="skipped",totalJobs=54,skippedJobs=53,artifacts=0,outcome="authorization-stop"))
 def need(value):
     if not value: raise ValueError("missing observation")
 def keys(data,names):need(type(data) is dict and set(data)==set(names.split()))
@@ -133,9 +133,45 @@ def main():
     result["boundary"]=stage
     try:
         d=read(out/"diagnostic.json",1024);bound(d)
-        keys(d,"validation product tree run attempt stage")
+        keys(d,"validation product tree run attempt stage delivery")
         need(d["stage"] in ("setup","plan","held-title","delivery","title-release","rename","complete"))
-        result["diagnostic"]={"stage":d["stage"]}
+        x=d["delivery"]
+        if x is None:
+            need(d["stage"] in ("setup","plan","held-title"))
+        else:
+            need(d["stage"] in ("setup","plan","held-title","delivery","title-release","rename","complete"))
+            keys(x,"firstFailed firstUnobserved sender gets posts patches patchCalls held flags")
+            need(x["sender"] in ("not-called","pending","resolved","rejected"))
+            need(all(type(x[k]) is int and 0<=x[k]<=2 for k in ("gets","posts","patches","patchCalls")))
+            need(type(x["held"]) is bool)
+            f=x["flags"]
+            keys(f,"getHeld postHeld target postShape body issuedId returnedId returnedChannel visible hasReceipt hasId messageIds primary platform parts receiptHeld zeroPatches zeroPatchCalls destinations")
+            need(all(value is None or type(value) is bool for value in f.values()))
+            checks=(
+                ("channel-get",None if x["gets"]==0 else x["gets"]==1),("get-held",f["getHeld"]),
+                ("reply-post",None if x["posts"]==0 else x["posts"]==1),("post-held",f["postHeld"]),
+                ("destination",f["target"]),("body",f["body"]),("post-shape",f["postShape"]),
+                ("issued-id",f["issuedId"]),("returned-id",f["returnedId"]),
+                ("returned-channel",f["returnedChannel"]),("sender",None if x["sender"] in ("not-called","pending") else x["sender"]=="resolved"),
+                ("visible",f["visible"]),("receipt",f["hasReceipt"]),("message-id",f["hasId"]),
+                ("message-ids",f["messageIds"]),("primary",f["primary"]),
+                ("platform",f["platform"]),("parts",f["parts"]),
+                ("held-at-receipt",f["receiptHeld"]),("zero-patches",f["zeroPatches"]),
+                ("zero-patch-calls",f["zeroPatchCalls"]),("destinations",f["destinations"]),
+                ("held-at-freeze",x["held"]),("patch-count",x["patches"]==0),
+                ("patch-call-count",x["patchCalls"]==0),
+            )
+            need(x["firstFailed"] is None or x["firstFailed"] in ('rest-origin', 'rest-query', 'rest-body-type', 'rest-body-object', 'lookup-order', 'create-order', 'create-body', 'create-identity', 'get-held', 'post-held', 'destination', 'post-count', 'patch-already-seen', 'body', 'reply-reference', 'reply-components', 'reply-embeds', 'issued-id', 'patch-order', 'rename-count', 'rename-after-post', 'rename-body', 'rest-route', 'transport-state', 'observation-deadline', 'model-count', 'model-method', 'model-route', 'model-stream', 'model-identity', 'model-source', 'model-order', 'plan-thread', 'plan-thread-id', 'plan-target', 'plan-parent', 'held-transport', 'held-patch-calls', 'held-posts', 'visible', 'receipt', 'message-id', 'message-ids', 'primary', 'platform', 'parts', 'held-at-receipt', 'zero-patches', 'zero-patch-calls', 'destinations'))
+            need(x["firstUnobserved"]==next((name for name,value in checks if value is None),"none"))
+            if d["stage"] in ("setup","plan","held-title"):
+                need(x["sender"]=="not-called" and x["firstFailed"] is not None)
+            if x["gets"]==0:
+                need(f["getHeld"] is None)
+            if x["posts"]==0:
+                need(all(f[k] is None for k in ("postHeld","target","body","postShape","issuedId","returnedId","returnedChannel")))
+            if x["sender"]!="resolved":
+                need(all(f[k] is None for k in ("visible","hasReceipt","hasId","messageIds","primary","platform","parts","receiptHeld","zeroPatches","zeroPatchCalls","destinations")))
+        result["diagnostic"]={"stage":d["stage"],"delivery":x}
     except errors:pass
     def encode():return (json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
     payload=encode()
