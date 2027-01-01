@@ -17,7 +17,7 @@ import {
   type Accessor,
 } from "solid-js";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
-import { extractChatSourcePreviews } from "../../../lib/chat/source-previews.ts";
+import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import {
   agentRunFrameActiveStatusParts,
@@ -47,7 +47,7 @@ import { WorkGroupSummary } from "./chat-work-group-summary.tsx";
 import "../../../styles/chat/source-previews.css";
 
 const ChatSourcePreviews = lazy(() => import("./chat-source-previews.tsx"), {
-  export: "ChatSourcePreviews",
+  export: "AnswerSourcePreviews",
 });
 
 type AgentRunFrameOptions = {
@@ -278,22 +278,24 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
         )
         .at(0) ?? null);
   const replyGroups = source.detachedGroups ? [...source.detachedGroups, ...groups] : groups;
-  const sourcePreviews = actionOwner
-    ? extractChatSourcePreviews({
-        groups: replyGroups,
-        answer: actionOwner.message,
-        runId: frame.runId,
-        basePath: opts.basePath,
-        sessionPublicOrigin: opts.sessionPublicOrigin,
-      })
-    : [];
+  const hasWebSources =
+    actionOwner &&
+    replyGroups.some((group) =>
+      group.messages.some(
+        ({ message }) =>
+          message !== actionOwner.message &&
+          extractToolCardsCached(message).some(
+            (card) => card.name === "web_search" || card.name === "web_fetch",
+          ),
+      ),
+    );
   return {
     shell,
     actionOwner,
     frameReplyLine,
     bodyParts,
     firstBubbleKey,
-    sourcePreviews,
+    hasWebSources,
     replyGroups,
     resumes: agentRunFrameResumes(source),
   };
@@ -306,10 +308,14 @@ function FrameOutcome(props: FrameProps & { state: ReturnType<typeof prepareFram
       <Show when={props.frame.outcome.kind !== "active" && last()}>
         <McpConnectCards groups={props.state.replyGroups} />
       </Show>
-      <Show when={props.state.sourcePreviews.length > 0}>
+      <Show when={props.state.hasWebSources}>
         <ChatLazyBoundary>
           <ChatSourcePreviews
-            sources={props.state.sourcePreviews}
+            groups={props.state.replyGroups}
+            answer={props.state.actionOwner?.message}
+            runId={props.frame.runId}
+            basePath={props.options.basePath}
+            sessionPublicOrigin={props.options.sessionPublicOrigin}
             fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
           />
         </ChatLazyBoundary>
