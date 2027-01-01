@@ -3922,7 +3922,7 @@ describe("handleSendChat", () => {
         chatAttachments: attachments,
         ...(kind === "file" || kind === "offline command" ? { chatReplyTarget: replyTarget } : {}),
       });
-      if (kind === "file") {
+      if (kind === "file" || kind === "offline command") {
         host.chatMessages = [{ role: "user", content: message }];
         host.chatMessage = "Unsent draft";
         await handleChatInputHistoryKey(host, {
@@ -3948,9 +3948,15 @@ describe("handleSendChat", () => {
       if (kind === "file" || kind === "offline command") {
         expect(host.chatReplyTarget).toEqual(replyTarget);
       }
-      if (kind === "file") {
+      if (kind === "file" || kind === "offline command") {
         expect(host.chatRunId).toBeNull();
         expect(chatDraftForPersistence(host).chatMessage).toBe("Unsent draft");
+        await handleChatInputHistoryKey(host, {
+          key: "ArrowDown",
+          selectionStart: message.length,
+          selectionEnd: message.length,
+        });
+        expect(host.chatMessage).toBe("Unsent draft");
       }
     },
   );
