@@ -5,11 +5,6 @@ import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
-import {
-  holdA2aCommandWait,
-  releaseA2aCommandWait,
-  reportA2aCommandWaitError,
-} from "./command-wait.js";
 import { filterA2aReplyPayload } from "./reply-payload.js";
 import type { A2aTaskStore } from "./task-store.js";
 import type { ResolvedA2aChannelAccount } from "./types.js";
@@ -73,8 +68,6 @@ export async function dispatchA2aInbound(params: {
     await params.store.reject(params.taskId, "A2A peer was blocked by channel ingress policy");
     return;
   }
-
-  await releaseA2aCommandWait(route.sessionKey);
 
   const timestamp = Date.now();
   const target = `a2a:${params.peerName}`;
@@ -162,9 +155,6 @@ export async function dispatchA2aInbound(params: {
     activeRuns.set(route.sessionKey, run);
   }
   let queuedAsFollowup = false;
-  let runId: string | undefined;
-  let waitingReply: { text: string | undefined } | undefined;
-  const canWait = !params.account.config.peers?.[params.peerName]?.url;
   let runStarted = false;
   let runFailed = false;
   let runCompleted = false;
@@ -179,11 +169,7 @@ export async function dispatchA2aInbound(params: {
         deliver: async (payload, info) => {
           if (info.kind === "final" && !completionRetained) {
             run.finals.push(payload);
-            if (canWait && runId) {
-              waitingReply ??= { text: payload.text };
-            } else {
-              await params.store.complete(params.taskId, payload.text);
-            }
+            await params.store.complete(params.taskId, payload.text);
           }
         },
         onError: (error) => {
@@ -201,9 +187,8 @@ export async function dispatchA2aInbound(params: {
           : {}),
         sourceReplyDeliveryMode: "automatic",
         onQueuedFollowupReplyBatch: deliverQueuedReply,
-        onPreparedAgentRunStart: (start) => {
+        onPreparedAgentRunStart: () => {
           runStarted = true;
-          runId = start.runId;
           activeRuns.set(route.sessionKey, run);
         },
         onAgentRunTerminalOutcome: (outcome) => {
@@ -248,21 +233,7 @@ export async function dispatchA2aInbound(params: {
         activeRuns.delete(route.sessionKey);
       }
     } else if (!dispatch.dispatchResult.deferredToActiveRun) {
-      if (canWait && runId && !runFailed && run.steered.length === 0) {
-        void holdA2aCommandWait({
-          sessionKey: route.sessionKey,
-          runId,
-          task: {
-            store: params.store,
-            taskId: params.taskId,
-            peerName: params.peerName,
-            accountId: params.account.accountId,
-            waitingText: waitingReply?.text,
-          },
-        }).catch(reportA2aCommandWaitError);
-      } else {
-        await params.store.complete(params.taskId, waitingReply?.text);
-      }
+      await params.store.complete(params.taskId, undefined);
     }
   } catch (error) {
     if (!completionRetained) {

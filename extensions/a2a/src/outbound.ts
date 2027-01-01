@@ -8,7 +8,6 @@ import {
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { z } from "zod";
 import { resolveA2aChannelAccount } from "./accounts.js";
-import { answerA2aCommandWait } from "./command-wait.js";
 
 const A2A_OUTBOUND_TIMEOUT_MS = 30_000;
 
@@ -35,7 +34,6 @@ export async function sendA2aChannelText(params: {
   accountId?: string | null;
   to: string;
   text: string;
-  sessionKey?: string;
   assertDirectAdapterHandoff?: () => void;
 }): Promise<{ to: string; messageId: string }> {
   const account = resolveA2aChannelAccount({
@@ -45,23 +43,10 @@ export async function sendA2aChannelText(params: {
   const peerName = params.to.replace(/^a2a:/i, "").trim();
   const peer = account.config.peers?.[peerName];
   if (!peer?.url) {
-    const noUrl = () =>
-      new PlatformMessageNotDispatchedError(
-        `peer ${peerName} has no url configured for outbound A2A`,
-        { cause: undefined, retryable: false },
-      );
-    const answered = await answerA2aCommandWait({
-      sessionKey: params.sessionKey,
-      accountId: account.accountId,
-      peerName,
-      text: params.text,
-    }).catch(() => {
-      throw noUrl();
-    });
-    if (answered) {
-      return { to: params.to, messageId: randomUUID() };
-    }
-    throw noUrl();
+    throw new PlatformMessageNotDispatchedError(
+      `peer ${peerName} has no url configured for outbound A2A`,
+      { cause: undefined, retryable: false },
+    );
   }
   if (account.unresolvedOutboundPeers.includes(peerName)) {
     throw new PlatformMessageNotDispatchedError(
