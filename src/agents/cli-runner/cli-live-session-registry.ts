@@ -126,12 +126,16 @@ function slotLimit(context: PreparedCliRunContext, foreground: boolean): number 
   return !foreground && total > BASE_LIVE_SESSIONS ? total - 1 : total;
 }
 
-function refuseBusyStartIfConfigured(context: PreparedCliRunContext, foreground: boolean): void {
+function refuseBusyStartIfConfigured(
+  context: PreparedCliRunContext,
+  foreground: boolean,
+  queued = false,
+): void {
   if (!context.params.config?.agents?.defaults?.cliLiveSessionFailFast) {
     return;
   }
   const limit = slotLimit(context, foreground);
-  let occupied = occupiedSlots();
+  let occupied = occupiedSlots() - (queued ? activeRetirementCount() : 0);
   if (occupied < limit) {
     return;
   }
@@ -139,6 +143,9 @@ function refuseBusyStartIfConfigured(context: PreparedCliRunContext, foreground:
     if (isIdleCandidate(record) && --occupied < limit) {
       return;
     }
+  }
+  if (unconfirmedExits.size && !recheckTimer) {
+    void recheckUnconfirmedExits().catch(logCleanupFailure);
   }
   throw createSessionLimitError(context);
 }
@@ -300,6 +307,7 @@ function admitWaitingStarts(): void {
       const result = tryReserveSlot(next.context, next.signal, next.foreground);
       if (result !== "reserved") {
         if (result === "capacity") {
+          refuseBusyStartIfConfigured(next.context, next.foreground, true);
           makeRoomForWaiters(eligible);
         }
         scheduleRecheck();
@@ -362,7 +370,6 @@ async function waitForAdmission(
       entry.cleanupScope ??= captureAgentCleanupScope();
       await wait(() => Promise.race([entry.ready.promise, restartCliLiveSession(context, signal)]));
       entry.cleanupScope = undefined;
-      refuseBusyStartIfConfigured(context, foreground);
     }
     await wait(() => {
       admitWaitingStarts();
