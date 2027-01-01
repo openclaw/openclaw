@@ -475,17 +475,21 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(JSON.stringify(config)).not.toContain("clientSecretFile");
   });
 
-  it("keeps the channel on for accounts.work when the root's clientSecret and file are empty", () => {
-    const work = { appId: "3", clientSecret: "synthetic" };
-    const { qqbot } = migrateChannel({
-      enabled: true,
-      clientSecret: "",
-      clientSecretFile: "",
-      accounts: { work },
-    });
-    expect(qqbot).toMatchObject({ enabled: true, clientSecret: "", accounts: { work } });
-    expect(qqbot).not.toHaveProperty("clientSecretFile");
-  });
+  it.each([{ clientSecret: "" }, {}])(
+    "keeps the channel on for accounts.work when the root has %j and an empty secret file",
+    (secret) => {
+      const work = { appId: "3", clientSecret: "synthetic" };
+      const { config, qqbot } = migrateChannel({
+        enabled: true,
+        ...secret,
+        clientSecretFile: "",
+        accounts: { work },
+      });
+      expect(qqbot).toMatchObject({ enabled: true, ...secret, accounts: { work } });
+      expect(qqbot).not.toHaveProperty("clientSecretFile");
+      expect(migrate(config).changes).toEqual([]);
+    },
+  );
 
   it("keeps the owner's accounts.work list when only the root still has an old field", () => {
     installed.load = () => ({ "openclaw-qqbot": {} });
@@ -795,6 +799,22 @@ describe("Tencent QQBot 2.0 config migrations", () => {
       enabled: true,
       accounts: { "main-bot": { ...expected, enabled: false }, work },
     });
+  });
+
+  it.each([
+    [["Main-Bot"], "main-bot-2"],
+    [["main bot", "MAIN-BOT-2"], "main-bot-3"],
+    [["work"], "main-bot"],
+  ])("gives a moved main bot its own name next to %j", (names, expected) => {
+    const named = Object.fromEntries(names.map((name) => [name, { ...groupsOff, appId: "3" }]));
+    const { config, qqbot } = migrateChannel({
+      appId: "2",
+      clientSecret: "synthetic",
+      accounts: { default: { enabled: false }, ...named },
+    });
+    expect(Object.keys(getRecord(qqbot?.accounts) ?? {})).toEqual([...names, expected]);
+    expect(qqbot).toHaveProperty(["accounts", expected, "appId"], "2");
+    expect(migrate(config).changes).toEqual([]);
   });
 
   it.each([
