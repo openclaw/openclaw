@@ -105,6 +105,18 @@ it("keeps a typed URL editable after Backspace until the first space", async () 
     .toBe("example.org/ac");
 });
 
+it("detects a web scheme joined by deletion in a rich draft", async () => {
+  const f = fixture("$clawhub https:/x/example.org");
+  await expect.poll(f.chip).not.toBeNull();
+  focusComposerInput(f.input);
+  const at = f.input.value.indexOf("x/") + 1;
+  selectComposerInput(f.input, at, at);
+  await userEvent.keyboard("{Backspace}{End} ");
+  await expect
+    .poll(() => f.surface.querySelector(".chat-composer-web-link")?.textContent)
+    .toBe("example.org");
+});
+
 it("reveals the URL under the cursor without expanding an earlier chip", async () => {
   const f = fixture("https://example.org ");
   const chips = () => f.surface.querySelectorAll(".chat-composer-web-link");

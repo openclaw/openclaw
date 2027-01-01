@@ -4,6 +4,10 @@ import { findMarkdownLinkSourceSpans } from "../../../../../packages/markdown-co
 import { findMarkdownCodeSpans } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { createIconElement } from "../../../components/markdown-icon.ts";
 import { matchMarkdownWebLinks } from "../../../components/markdown.ts";
+import { listen } from "../../../lib/reactive/listener.ts";
+
+const webScheme = /https?:\/\//iu;
+const schemeOverlap = "https://".length - 1;
 
 class WebLinkChip extends WidgetType {
   constructor(
@@ -24,7 +28,7 @@ class WebLinkChip extends WidgetType {
     chip.title = this.raw;
     chip.setAttribute("aria-label", this.raw);
     chip.append(createIconElement("globe", chip.ownerDocument), this.label);
-    chip.addEventListener("click", () => {
+    listen(chip, "click", () => {
       const anchor = view.posAtDOM(chip) + this.raw.length;
       view.dispatch({ selection: { anchor }, userEvent: "select.webLink", scrollIntoView: true });
       view.focus();
@@ -34,7 +38,7 @@ class WebLinkChip extends WidgetType {
 }
 
 export function webLinkDecorations(text: string, editingAt?: number) {
-  if (!/https?:\/\//iu.test(text)) {
+  if (!webScheme.test(text)) {
     return null;
   }
   const excluded = [...findMarkdownCodeSpans(text), ...findMarkdownLinkSourceSpans(text)];
@@ -72,6 +76,17 @@ export function webLinkDecorations(text: string, editingAt?: number) {
 export const composerWebLinkExtension = StateField.define<ReturnType<typeof webLinkDecorations>>({
   create: (state) => webLinkDecorations(state.doc.toString()),
   update(previous, tr) {
+    if (!previous && tr.docChanged) {
+      let found = false;
+      tr.changes.iterChangedRanges((_from, _to, start, end) => {
+        found ||= webScheme.test(
+          tr.newDoc.sliceString(Math.max(0, start - schemeOverlap), end + schemeOverlap),
+        );
+      });
+      if (!found) {
+        return null;
+      }
+    }
     const { head } = tr.newSelection.main;
     const reveal = tr.isUserEvent("select.webLink");
     if (!tr.docChanged && !reveal) {
