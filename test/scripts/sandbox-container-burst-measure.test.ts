@@ -141,6 +141,14 @@ exec "$@"
   };
 }
 
+function expectPairRemoved(root: string) {
+  const lines = readFileSync(path.join(root, "log"), "utf8").trim().split("\n");
+  expect(lines.filter((row) => row.startsWith("create "))).toHaveLength(2);
+  expect(lines.filter((row) => row.startsWith("rm ")).toSorted()).toEqual(
+    [1, 2].map((n) => "rm -f " + String(n).padStart(64, "0")),
+  );
+}
+
 function run(args: string[], fail = "", output?: number) {
   const f = fixture(args, fail);
   const { root } = f;
@@ -291,15 +299,60 @@ describe.runIf(Boolean(bun))("rootless Podman burst", () => {
       expect(child.exitCode, stderr).toBe(1);
       expect(stderr).toContain(reason === "interrupt" ? "Received SIGINT" : "EPIPE");
       expect(stderr).toContain("FAILED (exit 1)");
-      const lines = readFileSync(log, "utf8").trim().split("\n");
-      expect(lines.filter((row) => row.startsWith("create "))).toHaveLength(2);
-      expect(lines.filter((row) => row.startsWith("rm -f ")).toSorted()).toEqual(
-        [1, 2].map((n) => "rm -f " + String(n).padStart(64, "0")),
-      );
+      expectPairRemoved(f.root);
     } finally {
       if (reader >= 0) {
         closeSync(reader);
       }
+    }
+  });
+
+  it("cleans up before a paused terminal resumes output", async () => {
+    const { spawn: openTerminal } = await import("@lydell/node-pty");
+    const f = fixture(["--samples", "1", "--limits", "2"]);
+    const log = path.join(f.root, "log");
+    const terminal = openTerminal(
+      "/bin/sh",
+      [
+        "-c",
+        'set -eu; exec 2>"$ROOT/err"; /usr/bin/stty ixon -ixany -echo; echo ready; read answer; exec "$@"',
+        "sh",
+        f.bun,
+        ...f.args,
+      ],
+      { cwd: f.root, env: f.env },
+    );
+    let output = "";
+    let code: number | undefined;
+    const data = terminal.onData((chunk) => {
+      output += chunk;
+    });
+    const closed = new Promise<void>((resolve) => {
+      terminal.onExit(({ exitCode }) => {
+        code = exitCode;
+        resolve();
+      });
+    });
+    try {
+      await expect.poll(() => output).toContain("ready");
+      terminal.write("\x13\n");
+      await expect
+        .poll(() => existsSync(log) && readFileSync(log, "utf8").includes("inspect "), {
+          timeout: 4000,
+        })
+        .toBe(true);
+      expect(code).toBeUndefined();
+      terminal.kill("SIGINT");
+      await expect.poll(() => code, { timeout: 4000 }).toBe(1);
+      expect(output.trim()).toBe("ready");
+      expect(readFileSync(path.join(f.root, "err"), "utf8")).toContain("Received SIGINT");
+      expectPairRemoved(f.root);
+    } finally {
+      if (code === undefined) {
+        terminal.kill("SIGKILL");
+      }
+      await closed;
+      data.dispose();
     }
   });
 
@@ -339,13 +392,7 @@ describe.runIf(Boolean(bun))("rootless Podman burst", () => {
     expect(stdout).toBe("");
     expect(stderr).toContain("Received SIGINT");
     expect(stderr).toContain("FAILED (exit 1)");
-    expect(
-      readFileSync(path.join(f.root, "log"), "utf8")
-        .trim()
-        .split("\n")
-        .filter((row) => row.startsWith("rm "))
-        .toSorted(),
-    ).toEqual([1, 2].map((n) => "rm -f " + String(n).padStart(64, "0")));
+    expectPairRemoved(f.root);
   });
 
   it.each(["create", "inspect", "id"])(

@@ -76,7 +76,7 @@ This workload leaves out the agent database, JavaScript allocation, template
 preparation, registry admission, setup commands and full-Gateway contention.
 The last `--limits` list replaces earlier lists. Each sample is written before
 the next sample starts. A failed write stops the run with a nonzero exit code.
-Ctrl-C stops admission even when a pipe reader stops consuming output. Running
+Ctrl-C stops admission even when a pipe or terminal stops reading output. Running
 commands use separate process groups so the driver can collect in-flight container
 IDs before cleanup. Discard an incomplete final line if the run is interrupted.
 

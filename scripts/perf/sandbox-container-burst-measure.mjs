@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { fstatSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, statSync, writeFile, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
@@ -139,21 +139,12 @@ async function measure() {
     process.on(signal, () => stop.abort(new Error(`Received ${signal}`)));
   }
 
-  const output = fstatSync(1);
-  const piped = output.isFIFO() || output.isSocket();
-  if (piped) {
-    process.stdout.on("error", (error) => stop.abort(error));
-  }
   async function writeSample(line) {
     stop.signal.throwIfAborted();
-    if (!piped) {
-      writeFileSync(1, line);
-      return;
-    }
     await new Promise((resolve) => {
       const done = () => resolve();
       stop.signal.addEventListener("abort", done, { once: true });
-      process.stdout.write(line, (error) => {
+      writeFile(1, line, (error) => {
         stop.signal.removeEventListener("abort", done);
         if (error) {
           stop.abort(error);
