@@ -453,7 +453,6 @@ it.each([undefined, true] as const)(
       await expect(resolution).rejects.toThrow(/local resolution also failed/i);
     }
     const failure = await resolution.catch((error: unknown) => error);
-    // Plugin SDK callers of this resolver keep receiving a plain Error.
     expect(failure).toMatchObject({ name: "Error", constructor: Error });
     expect(Object.keys(failure as Error)).toEqual([]);
     expect(readCommandSecretFailure(failure)).toEqual({

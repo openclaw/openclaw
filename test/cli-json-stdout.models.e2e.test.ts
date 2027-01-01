@@ -249,7 +249,6 @@ it.each([
     });
     const result = runIsolatedCli(home, args, {
       inheritEnvironment: false,
-      // A Gateway on the default port must not answer or supply the key.
       source: [
         'import net from "node:net";',
         'net.Socket.prototype.connect = function () { throw new Error("AUTOQA_NETWORK_FORBIDDEN"); };',

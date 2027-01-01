@@ -4,7 +4,6 @@ type CommandSecretFailure = {
   reason: string;
 };
 
-// Kept beside the error: the resolver is also a plugin SDK export, whose callers get a plain Error.
 const commandSecretFailures = new WeakMap<Error, CommandSecretFailure>();
 
 export function createCommandSecretError(
