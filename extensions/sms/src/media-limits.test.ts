@@ -20,7 +20,8 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { saveResponseMedia } from "openclaw/plugin-sdk/media-runtime";
 import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
-import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
+import { copyReplyPayloadMetadata, type ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
+import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -251,7 +252,9 @@ describe("SMS replies with attachments", () => {
   async function receiveText(kind: "block" | "final", ...replies: ReplyPayload[]) {
     const { channel } = createPluginRuntimeMock();
     const replyResolver: ReplyResolver = async (_ctx, options) => {
-      const answers = Array.from(replies, (reply) => ({ ...reply, replyToId: messageSid }));
+      const answers = Array.from(replies, (reply) =>
+        copyReplyPayloadMetadata(reply, { ...reply, replyToId: messageSid }),
+      );
       if (kind === "final") {
         return answers;
       }
@@ -375,6 +378,61 @@ describe("SMS replies with attachments", () => {
 
       expect(sent()).toEqual([[text, 0]]);
     });
+  });
+
+  describe("as the final of an embedded run", () => {
+    let activeWriterRunId: string;
+    const final = (mediaUrl: string) =>
+      setReplyPayloadMetadata(
+        { text, mediaUrl },
+        {
+          sessionWriterDeliveryAuthority: {
+            agentId: "main",
+            sessionKey,
+            expectedSessionId: "first",
+            expectedWriterRunId: "run-one",
+            readCurrentSession: () => ({ sessionId: "first", activeWriterRunId, updatedAt: 1 }),
+          },
+        },
+      );
+    const outcomes = () => sendSmsViaTwilio.mock.settledResults.map(({ type }) => type);
+    beforeEach(() => {
+      activeWriterRunId = "run-one";
+    });
+
+    it("sends the text, then the picture", async () => {
+      await receiveText("final", final(files.fits));
+
+      expect(outcomes()).toEqual(["fulfilled", "fulfilled"]);
+      expect(sent()).toEqual([
+        [text, 0],
+        [undefined, 1],
+      ]);
+    });
+
+    it.each(["fits", "tooBig"] as const)(
+      "sends neither picture nor notice after another run takes over (%s)",
+      async (file) => {
+        const send = sendSmsViaTwilio.getMockImplementation()!;
+        sendSmsViaTwilio.mockImplementationOnce(async (params) => {
+          const result = await send(params);
+          activeWriterRunId = "run-two";
+          return result;
+        });
+        await receiveText("final", final(files[file]));
+
+        expect(outcomes()).toEqual([
+          "fulfilled",
+          ...(file === "fits" ? ["rejected"] : []),
+          "rejected",
+        ]);
+        expect(sent()[0]).toEqual([text, 0]);
+        expect((await Promise.all(Array.from(stored, (entries) => entries()))).flat()).toEqual([]);
+        if (file === "fits") {
+          expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("took over"));
+        }
+      },
+    );
   });
 
   it.each([

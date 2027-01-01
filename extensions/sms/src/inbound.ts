@@ -265,9 +265,13 @@ export async function dispatchSmsInboundEvent(params: {
               durable: () => ({
                 to: from,
               }),
-              deliver: async (payload) =>
+              deliver: async (payload, { assertPlatformSendAuthorized: assertWriter }) =>
                 await sendSmsReply(
-                  { account: params.account, to: from },
+                  {
+                    account: params.account,
+                    to: from,
+                    onPlatformSendDispatch: assertWriter && (async () => assertWriter()),
+                  },
                   {
                     text: payload.text,
                     mediaUrls: resolveSendableOutboundReplyParts(payload).mediaUrls,

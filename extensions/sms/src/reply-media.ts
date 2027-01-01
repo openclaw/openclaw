@@ -49,7 +49,8 @@ function describeFailure(error: unknown, expired: boolean): Failure {
   const code = codes.find((value) => typeof value === "string");
   const name = code ?? (error instanceof Error ? error.name : "unknown");
   if (error instanceof PlatformMessageNotDispatchedError) {
-    return [NOT_SENT, expired ? `it took longer than timeouts["${DEADLINE}"] allows` : name];
+    const reason = error.retryable ? name : "another run took over the session";
+    return [NOT_SENT, expired ? `it took longer than timeouts["${DEADLINE}"] allows` : reason];
   }
   const status = Object(error).httpStatus;
   return status >= 400 && status < 500
@@ -58,14 +59,19 @@ function describeFailure(error: unknown, expired: boolean): Failure {
 }
 
 export async function sendSmsReply(
-  target: { account: ResolvedSmsAccount; to: string },
+  target: {
+    account: ResolvedSmsAccount;
+    to: string;
+    onPlatformSendDispatch?: () => Promise<void>;
+  },
   reply: { text?: string; mediaUrls: readonly string[] },
   context: { cfg: OpenClawConfig; agentId: string; sessionKey: string },
   warn: (message: string) => void,
 ) {
   const readSession = () =>
     getSessionEntryAsync(context).then((e) => `${e?.sessionId} ${e?.lifecycleRevision}`);
-  const session = reply.mediaUrls.length > 0 ? readSession() : undefined;
+  const session =
+    reply.mediaUrls.length > 0 && !target.onPlatformSendDispatch ? readSession() : undefined;
   session?.catch(() => undefined);
   const text = toSmsPlainText(reply.text ?? "") && reply.text;
   let visibleReplySent = Boolean(text);
@@ -85,7 +91,7 @@ export async function sendSmsReply(
       };
       const attempt = await prepareSmsMediaAttempt({ ...target, ...media, text: "", signal });
       cleanup = attempt.cleanupHostedMedia;
-      if ((await readSession()) !== (await session)) {
+      if (session && (await readSession()) !== (await session)) {
         await cleanup();
         warn("SMS reply attachment held back: the session changed");
         return { visibleReplySent };
@@ -93,7 +99,10 @@ export async function sendSmsReply(
       await sendPreparedSmsMediaAttempt({
         ...target,
         attempt,
-        onPlatformSendDispatch: async () => signal.throwIfAborted(),
+        onPlatformSendDispatch: async () => {
+          await target.onPlatformSendDispatch?.();
+          signal.throwIfAborted();
+        },
       });
       visibleReplySent = true;
     } catch (error) {

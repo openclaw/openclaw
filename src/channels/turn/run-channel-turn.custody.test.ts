@@ -8,6 +8,7 @@ import { createDirectPendingFinalCustody } from "./direct-delivery-custody.js";
 import { dispatchRoutedChannelTurn } from "./lifecycle.js";
 import { createCtx } from "./run-channel-turn.delivery.test-helpers.js";
 import type {
+  ChannelCoreManagedTurnDeliveryAdapter as CoreDelivery,
   ChannelProviderOwnedMessageSendingDeliveryAdapter as ProviderDelivery,
   ChannelTurnDeliveryAdapter,
 } from "./types.js";
@@ -139,6 +140,44 @@ it.each(["raw", "prepared"] as const)(
     expect(platformSend).not.toHaveBeenCalled();
     expect(raw).toHaveBeenCalledTimes(operation === "raw" ? 1 : 0);
     expect(prepared).toHaveBeenCalledTimes(operation === "prepared" ? 1 : 0);
+  },
+);
+
+it.each(["raw", "prepared"] as const)(
+  "gives a %s deliver callback the writer check",
+  async (kind) => {
+    dispatchCore.mockImplementationOnce(dispatchPayload(createPayload(true), kind === "prepared"));
+    currentEntry = currentWriter;
+    const deliver = vi.fn<CoreDelivery["deliver"]>(async (_payload, info) => {
+      info.assertPlatformSendAuthorized?.();
+      currentEntry = replacementWriter;
+      info.assertPlatformSendAuthorized?.();
+      return { visibleReplySent: true };
+    });
+    await expect(
+      dispatch({ deliver, deliverPrepared: (plan, info) => deliver(plan.payload, info) }),
+    ).rejects.toBeInstanceOf(SendRejected);
+    expect(deliver).toHaveBeenCalledOnce();
+  },
+);
+
+it("leaves a deliver callback that ignores the writer check unchanged", async () => {
+  dispatchCore.mockImplementationOnce(dispatchPayload(createPayload(true)));
+  currentEntry = currentWriter;
+  const deliver = vi.fn(async (_payload: ReplyPayload) => {
+    currentEntry = replacementWriter;
+    return { visibleReplySent: true };
+  });
+  await expect(dispatch({ deliver })).resolves.toMatchObject({ dispatched: true });
+});
+
+it.each([false, true])(
+  "omits the writer check from a reply without a writer (pending final: %s)",
+  async (pendingFinal) => {
+    dispatchCore.mockImplementationOnce(dispatchPayload(createPayload(false, pendingFinal)));
+    const deliver = vi.fn<CoreDelivery["deliver"]>(async () => ({ visibleReplySent: true }));
+    await dispatch({ deliver });
+    expect(deliver.mock.calls[0]?.[1]).toEqual({ kind: "final" });
   },
 );
 
