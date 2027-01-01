@@ -18,6 +18,7 @@ import { getGroupThreadParticipant } from "../group-thread-context.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  isReplyPayloadStatusNotice,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
@@ -166,14 +167,17 @@ export function attachReplyDispatchUndeliveredFallback(
 function buildReplyDispatchRuntimeInfo(
   payload: ReplyPayload,
   kind: ReplyDispatchKind,
-  runId?: string,
+  options?: ReplyDispatcherOptions,
 ): ReplyDispatchRuntimeInfo {
   const { assistantMessageIndex, commandReply, hostNotice, queueAdmissionNotice } =
     getReplyPayloadMetadata(payload) ?? {};
+  const omitRunId =
+    commandReply || hostNotice || queueAdmissionNotice || isReplyPayloadStatusNotice(payload);
+  const runId = omitRunId ? undefined : options?.getRunId?.();
   const participant = getGroupThreadParticipant();
   return {
     kind,
-    ...(runId && !commandReply && !hostNotice && !queueAdmissionNotice ? { runId } : {}),
+    ...(runId ? { runId } : {}),
     ...(assistantMessageIndex !== undefined ? { assistantMessageIndex } : {}),
     ...(participant ? { participant } : {}),
   };
@@ -510,7 +514,7 @@ export function createReplyDispatcher(
     const dispatchInfo = buildReplyDispatchRuntimeInfo(
       normalizedInput.kind === "prepared" ? normalizedInput.plan.payload : normalizedInput.payload,
       kind,
-      completeCalled ? undefined : options.getRunId?.(),
+      completeCalled ? undefined : options,
     );
     queuedCounts[kind] += 1;
     pendingState.pending += 1;

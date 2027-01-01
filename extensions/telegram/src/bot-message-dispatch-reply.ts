@@ -407,7 +407,6 @@ async function deliverReplyWithNormalization(
   if (info.kind === "final" && effectivePayload.isStatusNotice === true) {
     await turn.materializeAnswerLaneBeforeRotation();
     const result = await sendPayload(turn, effectivePayload, {
-      runId: info.runId,
       durable: true,
       onPlatformSendDispatch: info.onPlatformSendDispatch,
       assertPlatformSendAuthorized: info.assertPlatformSendAuthorized,
@@ -498,7 +497,7 @@ async function deliverReplyWithNormalization(
       info.kind === "block" &&
       effectivePayload.isCompactionNotice === true
     ) {
-      const delivery = await sendPayload(turn, effectivePayload, { runId: info.runId });
+      const delivery = await sendPayload(turn, effectivePayload);
       return toTelegramReplyDeliveryResult(turn, delivery.visibleReplySent);
     }
     const ownedByQueuedRotation = isQueuedAnswerBlock(

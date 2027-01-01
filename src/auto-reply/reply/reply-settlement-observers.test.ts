@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { getTotalPendingReplies } from "./dispatcher-registry.js";
 import { captureReplyDispatchDeliveryOutcome, createReplyDispatcher } from "./reply-dispatcher.js";
 
@@ -89,6 +90,24 @@ describe("reply settlement observer isolation", () => {
     expect(deliver).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledExactlyOnceWith(observerFailure, { kind: "final" });
     expect(getTotalPendingReplies()).toBe(initialPending);
+  });
+
+  it("delivers a command reply without consulting a throwing run lookup", async () => {
+    const deliver = vi.fn(async () => {});
+    const onIdle = vi.fn();
+    const dispatcher = createReplyDispatcher({
+      deliver,
+      getRunId: () => {
+        throw new Error("unexpected run lookup");
+      },
+      onIdle,
+    });
+    const reply = setReplyPayloadMetadata({ text: "Status" }, { commandReply: true });
+    expect(() => dispatcher.sendFinalReply(reply)).not.toThrow();
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+    expect(deliver).toHaveBeenCalledOnce();
+    expect(onIdle).toHaveBeenCalledOnce();
   });
 
   it("counts nothing when the run lookup throws", () => {

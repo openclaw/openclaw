@@ -149,6 +149,26 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     },
   );
 
+  it("omits the run on a compaction notice but keeps it on the answer", async () => {
+    const sent = vi.fn();
+    installHook({ hookName: "message_sent", handler: sent });
+    await produce(
+      async ({ dispatcher, replyOptions }) => {
+        replyOptions?.onPreparedAgentRunStart?.({ runId: "active", transcriptStart: null });
+        dispatcher.sendBlockReply({ text: "Compacted", isCompactionNotice: true });
+        dispatcher.sendFinalReply({ text: "Answer" });
+        return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+      },
+      { mode: "progress" },
+    );
+    expect(sentTexts()).toEqual(["Compacted", "Answer"]);
+    expect(sent.mock.calls.map(([event]) => event.content)).toEqual(["Compacted", "Answer"]);
+    for (const value of sent.mock.calls[0]!) {
+      expect(value).not.toHaveProperty("runId");
+    }
+    expect(sent.mock.calls[1]!.map((value) => value.runId)).toEqual(["active", "active"]);
+  });
+
   it("preserves accumulated ACP answer chunks when a final status notice follows", async () => {
     const first = "First ACP answer chunk with enough text for a preview. ";
     const second = "Second ACP answer chunk completes the answer.";
