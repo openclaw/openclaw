@@ -34,9 +34,6 @@ async function loadModelProvidersRouteData(
   const provider = search.get("provider")?.trim() ?? "";
   const pluginId = connect ? search.get("plugin")?.trim() || undefined : undefined;
   const firstRun = modelProvidersFirstRun(options.location.search);
-  if (firstRun) {
-    void import("../model-setup/model-setup-page.tsx").catch(() => undefined);
-  }
   const gateway = context.gateway;
   const gatewaySnapshot = gateway.snapshot;
   const selection = firstRun ? context.agentSelection : context.settingsAgentSelection;

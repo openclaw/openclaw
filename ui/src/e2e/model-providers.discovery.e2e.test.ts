@@ -321,6 +321,18 @@ suite.define(() => {
         const module = controlUiE2eBuiltModuleRequest(
           "ui/src/pages/model-setup/model-setup-page.tsx",
         );
+        const catalogModule = controlUiE2eBuiltModuleRequest(
+          "ui/src/pages/model-providers/provider-catalog.tsx",
+        );
+        const fetched: string[] = [];
+        page.on("request", (request) => {
+          if (catalogModule.test(request.url())) {
+            fetched.push("catalog");
+          }
+          if (module.test(request.url())) {
+            fetched.push("setup");
+          }
+        });
         const failSetup = Promise.withResolvers<void>();
         await page.route(module, async (route) => {
           await failSetup.promise;
@@ -339,11 +351,16 @@ suite.define(() => {
         });
         await page.goto(suite.server.baseUrl + "settings/model-providers");
         const discover = page.locator("[data-models-add-provider]");
+        await discover.waitFor();
+        expect(fetched).toEqual([]);
+        expect(await gateway.getRequests(rpc.detect)).toHaveLength(0);
+        expect(await gateway.getRequests("openclaw.setup.options")).toHaveLength(0);
         await discover.click();
         const account = page.locator('[data-models-catalog-provider="account:openai"] button');
         await account.waitFor();
         await settleCatalog(page);
         expect(await account.isEnabled()).toBe(true);
+        await expect.poll(() => fetched.toSorted()).toEqual(["catalog", "setup"]);
         const beforeFailure = await account.boundingBox();
         expect(beforeFailure).not.toBeNull();
         failSetup.resolve();

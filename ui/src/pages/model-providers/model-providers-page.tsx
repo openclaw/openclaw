@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, Errored, lazy, Loading, onSettled, Show } from "solid-js";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
@@ -7,19 +7,14 @@ import { ApplicationProvider, useApplication } from "../../lib/reactive/context.
 import { t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { ModelDialogHost } from "../model-setup/model-dialog.tsx";
-import {
-  createModelSetup,
-  type ModelSetupFirstRunState,
-} from "../model-setup/model-setup-owner.ts";
+import type { ModelSetupFirstRunState } from "../model-setup/model-setup-owner.ts";
 import type { ModelSetupViewProps } from "../model-setup/view-types.ts";
-import { FirstRunSummary, ModelSetupView } from "../model-setup/view.tsx";
 import { ModelSetupWizard } from "../model-setup/wizard-view-solid.tsx";
 import { modelCatalogRef } from "./data.ts";
 import type { HowToStartAnswer } from "./how-to-start.tsx";
 import { buildLoginProviders, findFreeStart } from "./login-providers.ts";
 import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
-import { ProviderCatalog } from "./provider-catalog.tsx";
 import type { ModelProvidersRouteData } from "./route.ts";
 import { isProviderUsable, providerSignInRejected } from "./view-status.tsx";
 import {
@@ -27,6 +22,11 @@ import {
   ModelProviders,
   renderModelProvidersPageShell as ModelProvidersPageShell,
 } from "./view.tsx";
+
+const ProviderCatalog = lazy(() => import("./provider-catalog.tsx"), { export: "ProviderCatalog" });
+const FirstRunProviderSetup = lazy(() => import("../model-setup/view.tsx"), {
+  export: "FirstRunProviderSetup",
+});
 
 export function ModelProvidersContent(props: {
   controller: ModelProvidersOwner;
@@ -74,7 +74,7 @@ export function ModelProvidersContent(props: {
     return initialLoadComplete || !snapshot.props.connected;
   });
   const Recovery = () => <ModelProviderAccountRecovery controller={props.controller.login} />;
-  const keyWizard = () => props.controller.keyWizard.viewProps({ mode: "activate" });
+  const keyWizard = () => props.controller.keyWizard().viewProps({ mode: "activate" });
   const Login = () => (
     <ModelProviderLoginView
       controller={props.controller.login}
@@ -90,10 +90,13 @@ export function ModelProvidersContent(props: {
     cards().flatMap((card) => card.configKeys.concat(card.id)),
   );
   const catalogDiscovering = createMemo(() => current().props.catalogDiscovering);
-  const discoveryData = createMemo(() => ({
-    ...current().discovery,
-    firstRun: props.firstRun === true,
-  }));
+  const discoveryData = createMemo(
+    () => ({
+      ...current().discovery,
+      firstRun: props.firstRun === true,
+    }),
+    { lazy: true },
+  );
   const InstalledAgents = () =>
     props.controller.installedAgents.render(
       cards,
@@ -110,35 +113,61 @@ export function ModelProvidersContent(props: {
             [card.id, ...card.credentialProviderIds].map(canonicalModelAuthProviderId),
           ),
       ),
+    { lazy: true },
   );
   const Catalog = (data: { setup: ModelSetupViewProps | undefined; retrySetup?: () => void }) => (
-    <ProviderCatalog
-      providers={catalogProviders()}
-      connected={connectedProviders()}
-      method={catalogMethod()}
-      inventory={current().props}
-      onBack={catalogMethod() ? () => props.controller.discovery.close() : undefined}
-      agentLabel={discoveryData().agentLabel}
-      setup={data.setup}
-      retrySetup={current().discovery.browseOnly ? undefined : data.retrySetup}
-      active={!props.controller.login.busy && !current().props.addProviderOpen}
-      disabled={!current().props.canMutate || firstRunState().unresolved}
-      providerQuery={current().props.providerQuery}
-      searchRef={(element) => {
-        catalogSearch = element;
-        current().props.catalogSearchRef(element);
-      }}
-      onClose={() => props.controller.discovery.close()}
-      onConnect={(group, trigger) => {
-        const { login } = props.controller;
-        if (canConnect()) {
-          login.setReturnFocusTarget(trigger);
-          if (!login.enter(group)) {
-            void login.open(group.authProviders, { select: group.id, returnTarget: trigger });
-          }
-        }
-      }}
-    />
+    <Errored
+      fallback={(_, retry) => (
+        <div class="oc-dialog model-setup-wizard" role="alert">
+          <div class="oc-dialog__body">{t("modelProviders.requestFailed")}</div>
+          <openclaw-modal-actions class="oc-dialog__footer">
+            <button class="btn" onClick={() => props.controller.discovery.close()}>
+              {t("common.close")}
+            </button>
+            <button
+              class="btn primary"
+              aria-label={t("modelProviders.actionNamed", {
+                action: t("common.retry"),
+                name: t("modelProviders.catalog.title"),
+              })}
+              onClick={() => retry()}
+            >
+              {t("common.retry")}
+            </button>
+          </openclaw-modal-actions>
+        </div>
+      )}
+    >
+      <Loading fallback={<p role="status">{t("common.loading")}</p>}>
+        <ProviderCatalog
+          providers={catalogProviders()}
+          connected={connectedProviders()}
+          method={catalogMethod()}
+          inventory={current().props}
+          onBack={catalogMethod() ? () => props.controller.discovery.close() : undefined}
+          agentLabel={discoveryData().agentLabel}
+          setup={data.setup}
+          retrySetup={current().discovery.browseOnly ? undefined : data.retrySetup}
+          active={!props.controller.login.busy && !current().props.addProviderOpen}
+          disabled={!current().props.canMutate || firstRunState().unresolved}
+          providerQuery={current().props.providerQuery}
+          searchRef={(element) => {
+            catalogSearch = element;
+            current().props.catalogSearchRef(element);
+          }}
+          onClose={() => props.controller.discovery.close()}
+          onConnect={(group, trigger) => {
+            const { login } = props.controller;
+            if (canConnect()) {
+              login.setReturnFocusTarget(trigger);
+              if (!login.enter(group)) {
+                void login.open(group.authProviders, { select: group.id, returnTarget: trigger });
+              }
+            }
+          }}
+        />
+      </Loading>
+    </Errored>
   );
   const Discovery = () =>
     props.controller.discovery.render(discoveryData, (setup, retrySetup) => (
@@ -156,13 +185,16 @@ export function ModelProvidersContent(props: {
     detected: false,
     candidates: [],
   });
-  const resultsBelow = createMemo<boolean | undefined>((placed) => {
-    if (placed !== undefined) {
-      return placed;
-    }
-    const view = current().props;
-    return showProviderDetails() && !view.loading ? !firstRunState().detected : undefined;
-  });
+  const resultsBelow = createMemo<boolean | undefined>(
+    (placed) => {
+      if (placed !== undefined) {
+        return placed;
+      }
+      const view = current().props;
+      return showProviderDetails() && !view.loading ? !firstRunState().detected : undefined;
+    },
+    { lazy: true },
+  );
   const agentFailuresOnly = createMemo(() => {
     const failures = current().cards.filter((card) => card.catalogStatus === "unavailable");
     return (
@@ -170,11 +202,13 @@ export function ModelProvidersContent(props: {
       failures.every((card) => props.controller.installedAgents.owns(card.id))
     );
   });
-  const catalogProviders = createMemo(() =>
-    buildLoginProviders({
-      authStatus: props.controller.mutations.authStatus(),
-      allowQuickApiKey: true,
-    }),
+  const catalogProviders = createMemo(
+    () =>
+      buildLoginProviders({
+        authStatus: props.controller.mutations.authStatus(),
+        allowQuickApiKey: true,
+      }),
+    { lazy: true },
   );
   const freeStart = createMemo(() => {
     const choice = findFreeStart(props.controller.mutations.authStatus());
@@ -189,6 +223,7 @@ export function ModelProvidersContent(props: {
     current().props.canMutate && !props.controller.login.busy && !firstRunState().unresolved;
   const connectableProviders = createMemo(
     () => new Set(catalogProviders().flatMap((group) => group.authProviders)),
+    { lazy: true },
   );
   const agentModel = createMemo(() => {
     const view = current().props;
@@ -301,7 +336,7 @@ export function ModelProvidersContent(props: {
             )}
           </Show>
           <Show
-            when={keyWizard().state.phase === "idle"}
+            when={!current().props.addProviderOpen || keyWizard().state.phase === "idle"}
             fallback={
               <ModelSetupWizard
                 {...keyWizard()}
@@ -342,63 +377,27 @@ export function ModelProvidersContent(props: {
       }
     />
   );
-  const FirstRunContent = () => {
-    let host!: HTMLElement;
-    const owner = createModelSetup(
-      {
-        routeData: { firstRun: true },
-        get host() {
-          return host;
-        },
-        get discoveryOpen() {
-          return props.controller.discovery.busy;
-        },
-        get agentLabel() {
-          return discoveryData().agentLabel;
-        },
-        get credentialChoices() {
-          return discoveryData().credentialChoices;
-        },
-        get resultsBelow() {
-          return resultsBelow() === true;
-        },
-        onFirstRunState: setFirstRunState,
-        onClose: () => {
-          if (props.controller.discovery.busy) {
-            props.controller.discovery.close();
-          } else {
-            current().props.onRefresh();
-          }
-        },
-      },
-      useApplication(),
-    );
-    const setup = createMemo(owner.view);
-    return (
-      <openclaw-model-setup-page
-        ref={(element) => {
-          host = element;
-        }}
-      >
-        <Content
-          setup={setup}
-          summary={<FirstRunSummary {...setup()} />}
-          dialogs={() => (
-            <ModelSetupView
-              {...setup()}
-              discoveryOpen={false}
-              showSummary={false}
-              wizardBusy={owner.wizardSaving()}
-              revision={owner.revision}
-            />
-          )}
-        />
-      </openclaw-model-setup-page>
-    );
-  };
   return (
     <Show when={props.firstRun} fallback={<Content />}>
-      <FirstRunContent />
+      <Errored fallback={() => <Content />}>
+        <Loading>
+          <FirstRunProviderSetup
+            content={Content}
+            discoveryOpen={props.controller.discovery.busy}
+            agentLabel={discoveryData().agentLabel}
+            credentialChoices={discoveryData().credentialChoices}
+            resultsBelow={resultsBelow() === true}
+            onFirstRunState={setFirstRunState}
+            onClose={() => {
+              if (props.controller.discovery.busy) {
+                props.controller.discovery.close();
+              } else {
+                current().props.onRefresh();
+              }
+            }}
+          />
+        </Loading>
+      </Errored>
     </Show>
   );
 }

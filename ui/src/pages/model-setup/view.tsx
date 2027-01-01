@@ -10,6 +10,7 @@ import {
   SettingsSectionHeader,
 } from "../../components/solid/settings-ui.tsx";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
+import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import "../../styles/model-setup.css";
 import type { JSX } from "../../types/solid-elements.js";
@@ -21,6 +22,7 @@ import {
 } from "./configured-model.tsx";
 import { ModelDialog } from "./model-dialog.tsx";
 import { renderProviderIcon } from "./model-setup-icon-loader.tsx";
+import { createModelSetup, type ModelSetupPageProps } from "./model-setup-owner.ts";
 import { formatModelSetupError } from "./model-setup-task-result.ts";
 import { listModelSetupPrepareOptions, type ModelSetupPrepareOption } from "./prepare-options.ts";
 import { manualProviderName, ManualProviderPicker } from "./provider-picker.tsx";
@@ -441,7 +443,64 @@ export function ActivationNotices(props: ModelSetupViewProps) {
   );
 }
 
-export function FirstRunSummary(props: ModelSetupViewProps) {
+export function FirstRunProviderSetup(
+  props: Omit<ModelSetupPageProps, "routeData" | "onSetup"> & {
+    content: (page: {
+      setup: () => ModelSetupViewProps;
+      summary: JSX.Element;
+      dialogs: () => JSX.Element;
+    }) => JSX.Element;
+  },
+) {
+  let host!: HTMLElement;
+  const owner = createModelSetup(
+    {
+      routeData: { firstRun: true },
+      get host() {
+        return host;
+      },
+      get discoveryOpen() {
+        return props.discoveryOpen;
+      },
+      get agentLabel() {
+        return props.agentLabel;
+      },
+      get credentialChoices() {
+        return props.credentialChoices;
+      },
+      get resultsBelow() {
+        return props.resultsBelow;
+      },
+      onFirstRunState: (state) => props.onFirstRunState?.(state),
+      onClose: () => props.onClose?.(),
+    },
+    useApplication(),
+  );
+  const setup = createMemo(owner.view);
+  return (
+    <openclaw-model-setup-page
+      ref={(element) => {
+        host = element;
+      }}
+    >
+      <props.content
+        setup={setup}
+        summary={<FirstRunSummary {...setup()} />}
+        dialogs={() => (
+          <ModelSetupView
+            {...setup()}
+            discoveryOpen={false}
+            showSummary={false}
+            wizardBusy={owner.wizardSaving()}
+            revision={owner.revision}
+          />
+        )}
+      />
+    </openclaw-model-setup-page>
+  );
+}
+
+function FirstRunSummary(props: ModelSetupViewProps) {
   const result = () => (props.page.phase === "ready" ? props.page.result : undefined);
   const candidatesEntry = createMemo(
     () => (props.canAdmin && !props.gatewayTooOld ? result() : undefined),
