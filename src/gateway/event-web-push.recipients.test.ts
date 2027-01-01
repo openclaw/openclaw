@@ -262,9 +262,8 @@ it("settles an in-flight question only on original browsers that retain access",
   firstSend.resolve(
     subscriptions.map((subscription) => ({
       subscriptionId: subscription.subscriptionId,
-      endpoint: subscription.endpoint,
       ok: !["rejected", "uncertain"].includes(subscription.deviceId),
-      ...(subscription.deviceId === "rejected" ? { statusCode: 410 } : {}),
+      statusCode: subscription.deviceId === "rejected" ? 410 : undefined,
     })),
   );
   await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2));
