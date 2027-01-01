@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -95,6 +96,8 @@ internal fun ChatApprovalCard(
       )
       ClawRow(
         title = approval.reviewText(),
+        titleFontFamily = if (approval.kind == GatewayApprovalKind.Exec) FontFamily.Monospace else null,
+        titleMaxLines = 4,
         detail = listOfNotNull(commandApprovalHost(approval, gatewayName), agentName).joinToString(" · "),
         icon = symbol(R.drawable.ic_symbol_terminal),
         horizontalPadding = 0.dp,
