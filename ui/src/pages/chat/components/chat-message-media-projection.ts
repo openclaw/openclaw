@@ -14,6 +14,7 @@ import {
   labelForMediaPath,
 } from "../../../lib/media-file-extension.ts";
 import { isCrossOriginHttpSource } from "./chat-attachment-href.ts";
+import { isCanonicalInboundMediaSource } from "./chat-message-local-media.ts";
 import type {
   AttachmentItem,
   AssistantAttachmentItem,
@@ -107,18 +108,18 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
   };
   const layout = asNonArrayRecord(asNonArrayRecord(record["__openclaw"]).mediaImageLayout);
   const slots = Array.isArray(layout.slots) ? layout.slots.map(asNonArrayRecord) : [];
-  const factIndexes = slots.length > 0 ? new Set(slots.map((slot) => slot.factIndex)) : undefined;
+  const described: unknown[] = Array.isArray(layout.suppressedFactIndexes)
+    ? layout.suppressedFactIndexes
+    : [];
+  const indexes = [...slots.map((slot) => slot.factIndex), ...described];
+  const factIndexes = new Set(indexes);
   const validLayout =
-    factIndexes !== undefined &&
-    !(Array.isArray(layout.suppressedFactIndexes) && layout.suppressedFactIndexes.length > 0) &&
-    slots.every(
-      (slot) =>
-        (slot.kind === "inline" || slot.kind === "offloaded") &&
-        typeof slot.factIndex === "number" &&
-        Number.isSafeInteger(slot.factIndex) &&
-        slot.factIndex >= 0,
+    slots.length > 0 &&
+    slots.every((slot) => slot.kind === "inline" || slot.kind === "offloaded") &&
+    indexes.every(
+      (index) => typeof index === "number" && Number.isSafeInteger(index) && index >= 0,
     ) &&
-    factIndexes.size === slots.length;
+    factIndexes.size === indexes.length;
   const inlineSlots = validLayout ? slots.filter((slot) => slot.kind === "inline") : [];
   let inlineIndex = 0;
 
@@ -185,14 +186,11 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
       const url = preferData
         ? (dataUrl ?? (svg ? undefined : sourceUrl))
         : ((svg ? undefined : sourceUrl) ?? dataUrl);
+      const image = { ...metadata, ...(typeof factIndex === "number" ? { factIndex } : {}) };
       if (url !== undefined) {
-        appendImageBlock(blockImages, {
-          ...metadata,
-          url,
-          ...(typeof factIndex === "number" ? { factIndex } : {}),
-        });
-      } else if (metadata.artifactId) {
-        appendImageBlock(blockImages, { ...metadata, artifactId: metadata.artifactId });
+        appendImageBlock(blockImages, { ...image, url });
+      } else if (image.artifactId) {
+        appendImageBlock(blockImages, { ...image, artifactId: image.artifactId });
       }
     }
     images.push(...blockImages);
@@ -216,10 +214,20 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
     height,
     factIndex,
   } of readTranscriptMediaEntries(message)) {
-    if (width !== undefined && height !== undefined) {
+    const hasDimensions = width !== undefined && height !== undefined;
+    if (hasDimensions || validLayout) {
       for (const image of images) {
         const matches = validLayout ? image.factIndex === factIndex : image.url === mediaPath;
-        if (matches && ((image.width ?? 0) <= 0 || (image.height ?? 0) <= 0)) {
+        if (!matches) {
+          continue;
+        }
+        if (validLayout) {
+          image.fileName ??= fileName;
+          if (image.url === undefined && isCanonicalInboundMediaSource(mediaPath)) {
+            image.inboundOriginal = mediaPath;
+          }
+        }
+        if (hasDimensions && ((image.width ?? 0) <= 0 || (image.height ?? 0) <= 0)) {
           Object.assign(image, { width, height });
         }
       }
@@ -273,6 +281,14 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
         supplementalAttachments.push(projected);
       }
     }
+  }
+  if (
+    validLayout &&
+    described.length > 0 &&
+    record.role === "user" &&
+    images.every((image) => image.factIndex !== undefined)
+  ) {
+    images.sort((a, b) => (a.factIndex ?? 0) - (b.factIndex ?? 0));
   }
   return {
     images,

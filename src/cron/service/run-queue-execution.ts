@@ -45,6 +45,7 @@ import { noticeExposureThroughMs, preparesCronSessionEvents } from "./timer-sess
 export type CronLaunchContext = {
   job: CronQueuedRun["job"];
   receipt: CronQueuedRun["runReceipt"];
+  releasedRetryAtMs?: number;
   context: OpenClawStateWorkerContext;
   options: RunOptions;
   generation: number;
@@ -207,9 +208,6 @@ export async function launchCronRun(
     : (options.onExit?.payload?.(structuredClone(entry.job)) ??
       options.payload ??
       executionJob.payload);
-  if (options.payload) {
-    delete executionJob.operatorSource;
-  }
   if (options.delivery) {
     const configured = executionJob.delivery;
     executionJob.delivery = {
@@ -385,6 +383,7 @@ export async function launchCronRun(
                 onExitWatcherCompletion: options.onExit !== undefined,
                 scheduleOwnershipAtMs:
                   options.scheduleOwnershipAtMs ?? entry.runReceipt.startedAtMs,
+                releasedRetryAtMs: pending.releasedRetryAtMs,
                 runId: options.runId,
                 terminalTracker: options.runId ? options.terminalTracker : undefined,
               },

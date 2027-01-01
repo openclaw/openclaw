@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { onInternalSessionTranscriptUpdate } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
   createMockPluginRegistry,
   initializeGlobalHookRunner,
@@ -17,7 +18,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
-import * as transcriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
+import { createSessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,7 +28,10 @@ import { createAttemptParams } from "./agentsapi-attempt.test-helpers.js";
 import type { AgentsApiBinding } from "./agentsapi-bindings.js";
 import { AgentsApiClient, type AgentsApiItem } from "./agentsapi-client.js";
 import { AgentsApiMessageProjection } from "./agentsapi-messages.js";
-import { recordAgentsApiNativeToolTranscript } from "./agentsapi-transcript.js";
+import {
+  recordAgentsApiNativeHistory,
+  recordAgentsApiNativeToolTranscript,
+} from "./agentsapi-transcript.js";
 import { createHostedSession, createTurn } from "./agentsapi.test-support.js";
 
 const { createSession, registerRun } = vi.hoisted(() => ({
@@ -191,20 +195,94 @@ it("rejects unexpected remote functions before Gateway execution when forwarding
   expect(close).toHaveBeenCalledOnce();
 });
 
+const savedAnswer = expect.objectContaining({
+  role: "assistant",
+  content: [{ type: "text", text: answerText }],
+  idempotencyKey: `${replyKey}:answer-fixture:answer`,
+});
+
 describe("Agents API completed reply settlement", () => {
+  it("preserves native tool ownership when another run reconciles prior turns", async () => {
+    const fixture = await createAttempt();
+    allowFollowup();
+    const command: AgentsApiItem = {
+      id: "native-command",
+      type: "command_execution",
+      turn_id: completedTurn.id,
+      status: "completed",
+      command: "printf replay-proof",
+      cwd: "/workspace",
+      exit_code: 0,
+      output: "replay-proof",
+    };
+    createSession.mockImplementationOnce((options) =>
+      completedSession(options, completedTurn, completedItem, { items: [command, completedItem] }),
+    );
+    readItems.mockResolvedValue([command, completedItem]);
+    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+    const nativeRows = (await fixture.messages()).filter(isNativeCommand);
+    expect(nativeRows).toHaveLength(2);
+    expect(nativeRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ role: "assistant", __openclaw: { runId: "run-fixture" } }),
+        expect.objectContaining({
+          role: "toolResult",
+          __openclaw: expect.objectContaining({ runId: "run-fixture" }),
+        }),
+      ]),
+    );
+    fixture.completeNext("next-openclaw-run", "Follow-up completed.", [
+      { turn: completedTurn, items: [command, completedItem] },
+    ]);
+    const result = await fixture.run();
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.assistantTexts).toEqual(["Follow-up completed."]);
+    const messages = await fixture.messages();
+    expect(messages.filter(isNativeCommand)).toEqual(nativeRows);
+    expect(messages.at(-1)).toMatchObject({ __openclaw: { runId: "next-openclaw-run" } });
+  });
+
+  it("keeps a stopped command's first saved result when a later turn reads it back", async () => {
+    const fixture = await createAttempt();
+    const command: AgentsApiItem = {
+      id: "command-stopped",
+      type: "command_execution",
+      turn_id: completedTurn.id,
+      status: "incomplete",
+      command: "sleep 60",
+      cwd: "/workspace",
+    };
+    const save = async (options: { enclosingStatus?: string; capturedOutput?: string }) => {
+      await recordAgentsApiNativeToolTranscript(
+        fixture.params,
+        createSessionTurnHistory(fixture.target),
+        "session-fixture",
+        completedTurn.id,
+        command,
+        () => {},
+        Date.now,
+        options,
+      );
+      return await fixture.messages();
+    };
+    const saved = await save({ capturedOutput: "partial output" });
+    expect(saved).toHaveLength(2);
+    expect(await save({ enclosingStatus: "cancelled" })).toEqual(saved);
+  });
+
   it.each([
     [false, 0],
     [false, 1],
     [true, 0],
     [true, 1],
   ])(
-    "preserves native tool ownership when another run reconciles prior turns (scheduled: %s, exit: %s)",
+    "applies scheduled visibility to native tool rows and the reply (scheduled: %s, exit: %s)",
     async (scheduled, exitCode) => {
       const fixture = await createAttempt();
+      allowFollowup();
       if (scheduled) {
         fixture.params.inputProvenance = { kind: "internal_system", sourceTool: "cron_execution" };
       }
-      allowFollowup();
       const command: AgentsApiItem = {
         id: "native-command",
         type: "command_execution",
@@ -222,67 +300,211 @@ describe("Agents API completed reply settlement", () => {
       );
       readItems.mockResolvedValue([command, completedItem]);
       expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
-      const nativeRows = (await fixture.messages()).filter(isNativeCommand);
+      const messages = await fixture.messages();
+      const nativeRows = messages.filter(isNativeCommand);
       expect(nativeRows).toHaveLength(2);
-      expect(nativeRows).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ role: "assistant", __openclaw: { runId: "run-fixture" } }),
-          expect.objectContaining({
-            role: "toolResult",
-            __openclaw: expect.objectContaining({ runId: "run-fixture" }),
-          }),
-        ]),
-      );
       const invocation = nativeRows.find((message) => message.role === "assistant")!;
       const toolResult = nativeRows.find((message) => message.role === "toolResult")!;
       expect(Reflect.get(invocation, "display") === false).toBe(scheduled);
       expect(toolResult).toMatchObject({ isError: exitCode !== 0 });
       expect(Reflect.get(toolResult, "display") === false).toBe(scheduled && exitCode === 0);
-      fixture.params.inputProvenance = undefined;
-      fixture.completeNext("next-openclaw-run", "Follow-up completed.", [
-        { turn: completedTurn, items: [command, completedItem] },
-      ]);
-      const result = await fixture.run();
-      expect(result.terminal).toEqual({ kind: "ok" });
-      expect(result.assistantTexts).toEqual(["Follow-up completed."]);
-      const messages = await fixture.messages();
-      expect(messages.filter(isNativeCommand)).toEqual(nativeRows);
-      expect(messages.at(-1)).toMatchObject({ __openclaw: { runId: "next-openclaw-run" } });
-      await expect(
-        recordAgentsApiNativeToolTranscript(
-          fixture.params,
-          "session-fixture",
-          completedTurn.id,
-          { ...command, command: "different command" },
-          () => {},
-          Date.now,
-          { historical: true },
-        ),
-      ).rejects.toThrow("conflicts with the admitted message");
+      const replies = messages.filter(
+        (message) =>
+          message.role === "assistant" &&
+          message.content.some((block) => block.type === "text" && block.text === answerText),
+      );
+      expect(replies.length).toBeGreaterThan(0);
+      for (const reply of replies) {
+        expect(Reflect.get(reply, "display") === false).toBe(scheduled);
+      }
     },
   );
+
+  it("keeps historical native tool rows visible during a scheduled run", async () => {
+    const fixture = await createAttempt();
+    fixture.params.inputProvenance = { kind: "internal_system", sourceTool: "cron_execution" };
+    const command: AgentsApiItem = {
+      id: "history-command",
+      type: "command_execution",
+      turn_id: completedTurn.id,
+      status: "completed",
+      command: "printf history-proof",
+      cwd: "/workspace",
+      exit_code: 0,
+      output: "history-proof",
+    };
+    await recordAgentsApiNativeHistory(
+      fixture.params,
+      createSessionTurnHistory(fixture.target),
+      "session-fixture",
+      [{ turn: completedTurn, items: [command] }],
+      () => {},
+    );
+    const rows = (await fixture.messages()).filter(
+      (message) =>
+        "idempotencyKey" in message && String(message.idempotencyKey).includes("history-command"),
+    );
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(Reflect.get(row, "display") === false).toBe(false);
+    }
+  });
+
+  it("saves a silent command after a reconnect once the saved record confirms it", async () => {
+    const fixture = await createAttempt();
+    const projection = new AgentsApiMessageProjection(
+      fixture.params,
+      createSessionTurnHistory(fixture.target),
+      "session-fixture",
+      () => {},
+      () => {},
+    );
+    const command: AgentsApiItem = {
+      id: "command-silent",
+      type: "command_execution",
+      turn_id: completedTurn.id,
+      status: "in_progress",
+      command: "sleep 60",
+      cwd: "/workspace",
+      output: null,
+    };
+    await projection.reconcile({ ...completedTurn, status: "in_progress" }, [command]);
+    await projection.observe({
+      type: "agent.session.turn.item.done",
+      item: { ...command, status: "completed", exit_code: 0 },
+    });
+    await projection.reconcile({ ...completedTurn, status: "in_progress" }, [
+      { ...command, status: "completed", exit_code: 0 },
+    ]);
+    expect((await fixture.messages()).at(-1)).toMatchObject({ role: "toolResult" });
+  });
+
+  it("saves the whole output after a reconnect when the finished event carries none", async () => {
+    const fixture = await createAttempt();
+    const projection = new AgentsApiMessageProjection(
+      fixture.params,
+      createSessionTurnHistory(fixture.target),
+      "session-fixture",
+      () => {},
+      () => {},
+    );
+    const command: AgentsApiItem = {
+      id: "command-recovered",
+      type: "command_execution",
+      turn_id: completedTurn.id,
+      status: "in_progress",
+      command: "build",
+      cwd: "/workspace",
+      output: "building",
+    };
+    await projection.reconcile({ ...completedTurn, status: "in_progress" }, [command]);
+    await projection.observe({
+      type: "agent.session.turn.item.done",
+      item: { ...command, status: "completed", exit_code: 0, output: undefined },
+    });
+    await projection.reconcile(completedTurn, [
+      { ...command, status: "completed", exit_code: 0, output: "building\nsuccess" },
+    ]);
+    const results = (await fixture.messages()).filter(({ role }) => role === "toolResult");
+    expect(results).toMatchObject([{ content: [{ type: "text", text: "building\nsuccess" }] }]);
+  });
+
+  it("saves output that only arrived after a reconnect", async () => {
+    const fixture = await createAttempt();
+    const projection = new AgentsApiMessageProjection(
+      fixture.params,
+      createSessionTurnHistory(fixture.target),
+      "session-fixture",
+      () => {},
+      () => {},
+    );
+    const command: AgentsApiItem = {
+      id: "command-late-output",
+      type: "command_execution",
+      turn_id: completedTurn.id,
+      status: "in_progress",
+      command: "build",
+      cwd: "/workspace",
+      output: null,
+    };
+    await projection.reconcile({ ...completedTurn, status: "in_progress" }, [command]);
+    await projection.observe({
+      type: "agent.output.command_execution_output.delta",
+      turn_id: completedTurn.id,
+      item_id: command.id,
+      delta: "success",
+    });
+    await projection.observe({
+      type: "agent.session.turn.item.done",
+      item: { ...command, status: "completed", exit_code: 0 },
+    });
+    await projection.reconcile(completedTurn, [
+      { ...command, status: "completed", exit_code: 0, output: "building\nsuccess" },
+    ]);
+    const results = (await fixture.messages()).filter(({ role }) => role === "toolResult");
+    expect(results).toMatchObject([{ content: [{ type: "text", text: "building\nsuccess" }] }]);
+  });
+
+  it("keeps a message sent during the save below the finished command", async () => {
+    const fixture = await createAttempt();
+    const history = createSessionTurnHistory(fixture.target);
+    let savedBeforeMessage: Promise<string[]> | undefined;
+    const projection = new AgentsApiMessageProjection(
+      fixture.params,
+      {
+        ...history,
+        append: (...args) => {
+          const saved = history.append(...args);
+          savedBeforeMessage ??= new Promise((resolve, reject) => {
+            history
+              .user(async () => resolve((await fixture.messages()).map(({ role }) => role)))
+              .catch(reject);
+          });
+          return saved;
+        },
+      },
+      "session-fixture",
+      () => {},
+      () => {},
+    );
+    await projection.observe({
+      type: "agent.session.turn.item.done",
+      item: {
+        id: "command-pair",
+        type: "command_execution",
+        turn_id: completedTurn.id,
+        status: "completed",
+        command: "build",
+        cwd: "/workspace",
+        exit_code: 0,
+        output: "success",
+      },
+    });
+    expect((await savedBeforeMessage)?.slice(-2)).toEqual(["assistant", "toolResult"]);
+  });
 
   it("publishes exact committed item identities without acquiring a newer preview", async () => {
     const fixture = await createAttempt();
     const events = vi.fn<NonNullable<AgentHarnessAttemptParamsV2["onAgentEvent"]>>();
+    const history = createSessionTurnHistory({ ...fixture.target, runId: fixture.params.runId });
+    const appending = createDeferred<void>();
+    const release = createDeferred<void>();
     const projection = new AgentsApiMessageProjection(
       fixture.params,
+      {
+        ...history,
+        append: async (...args) => {
+          appending.resolve();
+          await release.promise;
+          return history.append(...args);
+        },
+      },
       "session-fixture",
       events,
       () => {},
     );
-    const append = transcriptRuntime.appendSessionTranscriptMessageByIdentityStrict;
-    const appending = createDeferred<void>();
-    const release = createDeferred<void>();
-    vi.spyOn(
-      transcriptRuntime,
-      "appendSessionTranscriptMessageByIdentityStrict",
-    ).mockImplementation(async (params) => {
-      appending.resolve();
-      await release.promise;
-      return append(params);
-    });
-    const publish = vi.spyOn(transcriptRuntime, "publishSessionTranscriptUpdateByIdentity");
+    const publish = vi.fn<Parameters<typeof onInternalSessionTranscriptUpdate>[0]>();
+    const unsubscribe = onInternalSessionTranscriptUpdate(publish);
     const completion = projection.commit(completedTurn, [completedItem]);
     try {
       await appending.promise;
@@ -309,16 +531,23 @@ describe("Agents API completed reply settlement", () => {
       const saved = manager.getBranch().find((entry) => entry.type === "message");
       assert(saved?.type === "message");
       expect(saved.message).toMatchObject({ __openclaw: { runId: fixture.params.runId } });
-      expect(publish).toHaveBeenCalledExactlyOnceWith({
-        ...fixture.target,
-        update: {
-          message: saved.message,
-          messageId: saved.id,
-          anchor: expect.objectContaining({ entryId: saved.id, displaySeq: 1 }),
-          runId: fixture.params.runId,
-          assistantItemIds: [`${replyKey}:answer-fixture`, `${replyKey}:reply`],
-        },
-      });
+      expect(publish.mock.calls).toEqual([
+        [
+          expect.objectContaining({
+            message: saved.message,
+            messageId: saved.id,
+            anchor: expect.objectContaining({ entryId: saved.id, displaySeq: 1 }),
+            assistantItemIds: [`${replyKey}:answer-fixture`],
+          }),
+        ],
+        [
+          expect.objectContaining({
+            message: expect.objectContaining({ openclawDisplayContent: [], stopReason: "stop" }),
+            runId: fixture.params.runId,
+            assistantItemIds: [`${replyKey}:answer-fixture`, `${replyKey}:reply`],
+          }),
+        ],
+      ]);
       expect(events.mock.lastCall?.[0]).toMatchObject({
         stream: "assistant",
         data: {
@@ -327,6 +556,7 @@ describe("Agents API completed reply settlement", () => {
         },
       });
     } finally {
+      unsubscribe();
       release.resolve();
       await completion;
     }
@@ -355,10 +585,10 @@ describe("Agents API completed reply settlement", () => {
           : { kind: "failed", source: "prompt", error: failure },
       );
       const persisted = await fixture.messages();
+      expect(persisted).toEqual([savedAnswer]);
       if (interruption !== "current") {
         expect(result.assistantTexts).toEqual([]);
         expect(fixture.onPartialReply).not.toHaveBeenCalled();
-        expect(persisted).toEqual([]);
         return;
       }
       expect(result).toMatchObject({
@@ -372,7 +602,6 @@ describe("Agents API completed reply settlement", () => {
         },
       });
       expect(fixture.onPartialReply).toHaveBeenCalledExactlyOnceWith({ text: answerText });
-      expect(persisted).toEqual([result.currentAttemptCompletedAssistant]);
       expect(result.messagesSnapshot).toEqual(persisted);
       expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: true, replaySafe: false });
     },
@@ -486,10 +715,7 @@ it.for(["same run", "new run", "reset binding", "cancelled", "revoked"] as const
       expect.objectContaining({ currentUserMessage: promptText }),
       expect.anything(),
     );
-    expect(retried.messagesSnapshot).toEqual([
-      ...admittedHistory,
-      retried.currentAttemptCompletedAssistant,
-    ]);
+    expect(retried.messagesSnapshot).toEqual([...admittedHistory, savedAnswer]);
 
     fixture.completeNext("next-user-run");
     fixture.params.prompt = "Start the next request.";

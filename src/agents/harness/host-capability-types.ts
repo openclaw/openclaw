@@ -80,12 +80,13 @@ export type AgentHarnessHostCapabilities = Readonly<{
         assertCurrent: () => void;
         signal?: AbortSignal;
         modelPolicyRequired?: boolean;
+        modelPolicyConfigured?: boolean;
         sourceIdentity?: object;
         bindModelExecution?: AgentHarnessModelExecutionBinder;
         release: () => void;
       }>
     | undefined;
-  reportOutputTokens?: (outputTokens: number) => void;
+  reportOutputTokens?: (outputTokens: number, totalTokens?: number) => void;
   annotateCurrentUserTurn?: (
     annotation: import("../../sessions/user-turn-transcript.types.js").UserTurnTranscriptAnnotation,
   ) => Promise<void>;
@@ -153,7 +154,7 @@ export type AgentHarnessHostCapabilities = Readonly<{
   ) => Promise<Readonly<Record<"TMPDIR" | "TMP" | "TEMP", string>>>;
   activeComputerContext?: () => string;
   bindToolSurface: (tools: AnyAgentTool[], options?: Readonly<{ cwd?: string }>) => AnyAgentTool[];
-  /** @deprecated Await createToolSurfaceAsync for worker-backed exec policy. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await createToolSurfaceAsync for worker-backed exec policy. Removal is pending until published plugins have migrated. */
   createToolSurface?: (
     options: AgentHarnessToolSurfaceOptions,
     bindingOptions?: AgentHarnessToolSurfaceBindingOptions,

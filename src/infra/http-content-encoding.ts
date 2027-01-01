@@ -30,7 +30,7 @@ export function resolveHttpContentEncodings(
   }
 
   const wildcardQuality = qualities.get("*");
-  const identityQuality = qualities.get("identity") ?? (wildcardQuality === 0 ? 0 : 1);
+  const identityQuality = qualities.get("identity") ?? wildcardQuality ?? Number.MIN_VALUE;
   const qualityFor = (name: HttpRepresentationEncoding) =>
     name === "identity" ? identityQuality : (qualities.get(name) ?? wildcardQuality ?? 0);
   const encodings: HttpRepresentationEncoding[] = ["br", "gzip", "identity"];

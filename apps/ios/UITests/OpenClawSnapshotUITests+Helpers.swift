@@ -482,10 +482,8 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(working.waitForNonExistence(timeout: 5))
     }
 
-    func dismissChatKeyboardThroughTranscript(in app: XCUIApplication) throws {
-        // Typing can move historical replies off-screen; tap visible text without activating an action.
-        let transcript = try self.chatTranscript(in: app)
-        let actionQueries = [transcript.buttons, transcript.links]
+    func visibleChatTranscriptFrame(_ transcript: XCUIElement, in app: XCUIApplication) -> CGRect {
+        let frame = transcript.frame
         // The header and the composer float over the transcript, and XCUI still reports text under
         // them as hittable: tap only text between them, where a tap reaches the transcript.
         let headerControls = ["RootTabs.Sidebar.Show", "chat-agent-identity"]
@@ -493,14 +491,25 @@ extension OpenClawSnapshotUITests {
         let headerBottom = headerControls
             .filter(\.exists)
             .map(\.frame.maxY)
-            .max() ?? transcript.frame.minY
+            .max() ?? frame.minY
         let composer = app.descendants(matching: .any)["chat-composer-surface"].firstMatch
-        let composerTop = composer.exists ? composer.frame.minY : transcript.frame.maxY
+        let composerTop = composer.exists ? composer.frame.minY : frame.maxY
+        return frame.intersection(CGRect(
+            x: frame.minX,
+            y: headerBottom,
+            width: frame.width,
+            height: max(0, composerTop - headerBottom)))
+    }
+
+    func dismissChatKeyboardThroughTranscript(in app: XCUIApplication) throws {
+        // Typing can move historical replies off-screen; tap visible text without activating an action.
+        let transcript = try self.chatTranscript(in: app)
+        let actionQueries = [transcript.buttons, transcript.links]
+        let visibleFrame = self.visibleChatTranscriptFrame(transcript, in: app)
         let dismissalText = try XCTUnwrap(
             transcript.staticTexts.allElementsBoundByIndex.first { candidate in
                 guard candidate.isHittable,
-                      candidate.frame.minY >= headerBottom,
-                      candidate.frame.maxY <= composerTop,
+                      visibleFrame.contains(candidate.frame),
                       !candidate.buttons.firstMatch.exists,
                       !candidate.links.firstMatch.exists
                 else {

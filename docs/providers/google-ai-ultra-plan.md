@@ -99,6 +99,14 @@ Larger reasoning models use it faster. Other Gemini models, such as
 `google/gemini-4-argon`, show as unavailable without a Gemini API key. See [Google (Gemini)](/providers/google) and
 [Thinking](/tools/thinking).
 
+## Switch Google accounts
+
+Find your profile ID with `openclaw models status`. In a private Gemini chat,
+send `/model @google:work` with your ID to keep the model and switch accounts.
+During automatic fallback, choose both with
+`/model google/gemini-4-neon@google:work -s`. Check `/status` for the selected
+plan's monthly allowance. A Gemini API key has no plan allowance.
+
 ## Plan and Gemini API key together
 
 | Feature                                                | Plan sign-in        | Gemini API key                 |

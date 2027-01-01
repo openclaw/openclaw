@@ -1,4 +1,5 @@
 import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
+import { isAgentRunPendingAdmission } from "../../../infra/agent-run-capacity-wait.js";
 import { throwIfSettledRejected } from "../../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
@@ -48,7 +49,11 @@ const subagentKillRuntimeLoader = createLazyImportLoader(
 export async function mutateSubagentRunForKill(
   params: SubagentRunKillParams,
   captureExecution: () => ReturnType<typeof captureSubagentExecution>,
-  stopAcceptance: { accepted: boolean; queuedOnly?: boolean },
+  stopAcceptance: {
+    accepted: boolean;
+    queuedOnly?: boolean;
+    reconcileAdmission?: () => Promise<SubagentRunKillResult>;
+  },
   captureCleanup: (capture: ReturnType<typeof captureSessionControllerStop>) => void,
 ): Promise<SubagentRunKillResult> {
   const { stateContext, limitClaim, limitSettlement } = params;
@@ -125,6 +130,7 @@ export async function mutateSubagentRunForKill(
     return { killed: false, superseded: true };
   }
   if (resolveSubagentKillTargetState(initial)) {
+    params.onInterrupted?.();
     const retired: SubagentRunKillResult = params.suppressTaskDelivery
       ? await limitSettlement(killSettlement.retireObligations, {
           killed: false,
@@ -189,6 +195,7 @@ export async function mutateSubagentRunForKill(
         const claim = await claimSubagentRunKill({
           runId: selected.runId,
           expected: params.entry,
+          batch: isAgentRunPendingAdmission(selected.runId) ? undefined : params.retirementBatch,
           sessionId,
           sessionLifecycleRevision,
           suppressTaskDelivery: params.suppressTaskDelivery,
@@ -385,6 +392,7 @@ export async function mutateSubagentRunForKill(
           killSettlement.assertClaimCurrent();
           acceptance.accept(owned.interrupt(createAgentRunDirectAbortError("subagent-kill")));
         }
+        params.onInterrupted?.();
         const drained = await observeWait(
           "admission-drain",
           acceptance.drain(
@@ -411,6 +419,7 @@ export async function mutateSubagentRunForKill(
           }
         }),
       ).then((results) => throwIfSettledRejected(results, "Subagent admission cleanup failed"));
+      params.onInterrupted?.();
       const released = await observeWait(
         "admission-drain",
         acceptance.drain(interruption, () => stopAcceptance.accepted),
@@ -446,7 +455,27 @@ export async function mutateSubagentRunForKill(
         case "declined":
           return { killed: false, declined: true as const };
         case "busy":
-          return stillActive();
+          if (!stopAcceptance.accepted || !killClaim) {
+            return stillActive();
+          }
+          stopAcceptance.reconcileAdmission = async () => {
+            assertState();
+            const terminal = targetState();
+            if (
+              acceptance.admissionReleased &&
+              !capturedRuntimeRefused() &&
+              killSettlement.isCurrent() &&
+              isKilledSubagentTarget(terminal)
+            ) {
+              await markKilledBestEffort();
+              return limitSettlement(killSettlement.retireObligations, {
+                killed: true,
+                targetState: terminal,
+              });
+            }
+            return stillActive();
+          };
+          return { killed: false };
       }
       let readFailure: { error: unknown } | undefined;
       try {

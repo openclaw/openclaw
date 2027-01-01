@@ -28,6 +28,10 @@ When a turn ends, waiting messages from people run before background results, su
 subagent and command output. They keep the order they were sent in. After five messages
 from people in a row, the oldest waiting entry that can start gets the next turn.
 
+In the Control UI and native apps, the turn also counts as running while the agent waits
+for its subagents or for a command result it promised to report. With `followup` or
+`collect`, your message waits for that answer. With `steer` or `interrupt`, it does not.
+
 A `/followup` message keeps its place in the queue, so a normal message you send later
 can run before it.
 
@@ -184,6 +188,7 @@ The chat shows where a message came from when it was not the Web UI, for example
 | [Swarm](/tools/swarm) collectors | `tools.swarm.maxConcurrent`               | `32` per group                          |
 
 - `maxChildrenPerAgent`, `maxChildrenPerGroup`, and `maxTotalPerGroup` limit how many children can exist. They are separate from these limits.
+- Spoken requests from phone calls, meetings and most Talk sessions share their own pool, also sized by `agents.defaults.maxConcurrent`, so they don't wait for text turns in other chats. Requests in one chat still run one at a time. Text and speech together can run up to twice the limit. Requests on a [CLI backend](/gateway/cli-backends) use that backend's own queue.
 - Cron jobs and heartbeats use their own capacity, so slow background work does not block replies.
 - [Codex-native subagents](/plugins/codex-harness) use Codex's own scheduler.
 - Foreground work can overtake normal work by up to 15 seconds and background work by up to 30 seconds. Running turns are never interrupted for priority.

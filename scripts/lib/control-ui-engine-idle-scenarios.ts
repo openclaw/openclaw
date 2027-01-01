@@ -80,10 +80,10 @@ export async function readEngineIdleState(page: Page) {
       route: location.pathname,
       nodes: document.querySelectorAll("*").length,
       running: [...document.querySelectorAll<HTMLElement>(".sidebar-recent-session")]
-        .filter((row) => row.querySelector(".session-glyph__ring, .session-glyph__trace-run"))
+        .filter((row) => row.querySelector(".session-glyph__ring, .session-glyph__trace"))
         .map((row) => {
           const ring = row.querySelector<HTMLElement>(
-            ".session-glyph__ring, .session-glyph__trace-run",
+            ".session-glyph__ring, .session-glyph__trace",
           )!;
           const bounds = ring.getBoundingClientRect();
           const port = row.closest(".sidebar-shell__body")?.getBoundingClientRect();
@@ -95,7 +95,9 @@ export async function readEngineIdleState(page: Page) {
               bounds.top < (port?.bottom ?? innerHeight) &&
               bounds.right > 0 &&
               bounds.left < innerWidth,
-            animation: getComputedStyle(ring).animationName,
+            animation: getComputedStyle(
+              ring.querySelector(".session-glyph__trace-run > svg") ?? ring,
+            ).animationName,
             clock: Boolean(row.querySelector("openclaw-elapsed-time")),
           };
         }),

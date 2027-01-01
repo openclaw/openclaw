@@ -13,6 +13,7 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import type { InputProvenance } from "../sessions/input-provenance.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { prepareUserProfileIdentity } from "../state/user-profile-list.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
@@ -28,13 +29,26 @@ import {
 import { isGatewayUiAdmin } from "./operator-scopes.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 
+export function isRecoverableChatInput(
+  provenance: InputProvenance | undefined,
+  entry: SessionEntry | undefined,
+): boolean {
+  return (
+    !provenance ||
+    provenance.kind === "external_user" ||
+    (provenance.kind === "inter_session" && entry?.createdIndependently === true)
+  );
+}
+
 export function captureChatRunRecoveryStart(params: {
   runId: string;
   sessionKey: string;
   entry: SessionEntry | undefined;
   authority: AdmittedRunOperatorAuthority | undefined;
   permissionCeiling?: QueuedOperatorRecoverySource["permissionCeiling"];
+  inputProvenance?: InputProvenance;
   originatingChannel: string | undefined;
+  sourcePolicy?: unknown;
   memoryImport?: unknown;
 }) {
   if (params.originatingChannel !== INTERNAL_MESSAGE_CHANNEL) {
@@ -52,13 +66,17 @@ export function captureChatRunRecoveryStart(params: {
     return undefined;
   }
   const admittedSource = captureOrdinaryOperatorRecoverySource(params.authority);
-  return admittedSource?.kind === "gateway"
+  const recoverable =
+    admittedSource?.kind === "gateway" ||
+    (params.inputProvenance?.kind === "inter_session" && admittedSource?.kind !== "unavailable");
+  return admittedSource && recoverable
     ? {
         resumeAfterRestart: createRestartResumeMarker({
           sourceRunId: params.runId,
           admittedSource: params.permissionCeiling
             ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
             : admittedSource,
+          sourcePolicy: params.sourcePolicy,
           ...(memoryImport && { memoryImport }),
         }),
       }

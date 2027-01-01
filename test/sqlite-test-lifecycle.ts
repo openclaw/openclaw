@@ -2,6 +2,7 @@ import path from "node:path";
 import { normalizeModuleId, type EvaluatedModuleNode } from "vite/module-runner";
 import { vi } from "vitest";
 import { nativeSdkTestGraph } from "./native-sdk-test-graph.ts";
+import { releaseSqliteWorkerKeepalive } from "./setup-removed-databases.ts";
 import {
   describeSqliteTestCloses,
   sqliteTestAgentResources,
@@ -138,6 +139,7 @@ export async function drainSqliteTestSingletons(
   onError: (phase: string, error: unknown) => void,
   canRetireSource?: (key: symbol) => boolean,
 ): Promise<void> {
+  await releaseSqliteWorkerKeepalive().catch((error: unknown) => onError("warm workers", error));
   const resets = (globalThis as Record<PropertyKey, unknown>)[resetKey] as
     | Map<symbol, SingletonReset>
     | undefined;

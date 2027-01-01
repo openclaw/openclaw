@@ -1,3 +1,5 @@
+import type { UserTurnTranscriptAdmissionReceipt } from "../../../sessions/user-turn-transcript.types.js";
+import type { ServedAccount, ServedRoute } from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentRuntimePlan } from "../../runtime-plan/types.js";
 import { log } from "../logger.js";
 import { outsideExecutionCapacity } from "./execution-capacity.js";
@@ -9,6 +11,10 @@ export type MemoryCheckpointContext = {
   authProfileId?: string;
   authProfileIdSource: "auto" | "user";
   contextTokenBudget: number;
+  preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
+  onlyAccount?: ServedAccount;
+  reuseChatPrompt?: boolean;
+  servedSpeed?: ServedRoute;
   signal?: AbortSignal;
 };
 
@@ -30,27 +36,53 @@ export function buildAttemptMemoryCheckpoint(
     modelId: string;
     abortSignal?: AbortSignal;
     runtimePlan?: Pick<AgentRuntimePlan, "auth">;
+    userTurnTranscriptRecorder?: {
+      getAdmissionReceipt: () => UserTurnTranscriptAdmissionReceipt | undefined;
+    };
   },
   contextTokenBudget: number,
   attemptSignal?: AbortSignal,
-): (() => Promise<string>) | undefined {
+  readSpeed?: () => ServedRoute["fastMode"],
+): ((route?: ServedRoute, reuseChatPrompt?: boolean) => Promise<string>) | undefined {
   const checkpoint = attempt.beforeRecoveryCompaction;
   if (!checkpoint) {
     return undefined;
   }
   const forwardedAuthProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
-  return async () =>
-    await checkpoint({
+  return async (route, reuseChatPrompt) => {
+    const servedSpeed =
+      route ??
+      (readSpeed && {
+        provider: attempt.provider,
+        model: attempt.modelId,
+        fastMode: readSpeed(),
+      });
+    return await checkpoint({
       sessionId: attempt.sessionId,
-      provider: attempt.provider,
-      model: attempt.modelId,
-      ...(forwardedAuthProfileId ? { authProfileId: forwardedAuthProfileId } : {}),
-      authProfileIdSource: attempt.runtimePlan?.auth.forwardedAuthProfileSource ?? "auto",
-      contextTokenBudget,
+      ...(servedSpeed ? { servedSpeed } : {}),
+      ...(reuseChatPrompt ? { reuseChatPrompt } : {}),
+      ...(route
+        ? {
+            provider: route.provider,
+            model: route.model,
+            authProfileId: route.authProfileId,
+            authProfileIdSource: route.authProfileId ? "user" : "auto",
+            contextTokenBudget: Number.POSITIVE_INFINITY,
+            preflightAdmission: attempt.userTurnTranscriptRecorder?.getAdmissionReceipt(),
+            onlyAccount: { authProfileId: route.authProfileId, keyHash: route.keyHash },
+          }
+        : {
+            provider: attempt.provider,
+            model: attempt.modelId,
+            ...(forwardedAuthProfileId ? { authProfileId: forwardedAuthProfileId } : {}),
+            authProfileIdSource: attempt.runtimePlan?.auth.forwardedAuthProfileSource ?? "auto",
+            contextTokenBudget,
+          }),
       ...((attemptSignal ?? attempt.abortSignal)
         ? { signal: attemptSignal ?? attempt.abortSignal }
         : {}),
     });
+  };
 }
 
 export async function runCompactionMemoryCheckpoint(params: {

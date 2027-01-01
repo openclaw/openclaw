@@ -274,7 +274,7 @@ function createStandardNativeApprovalRouting(
   };
 }
 
-/** @deprecated Use createApproverRestrictedNativeApprovalCapabilityAsync with awaited account eligibility. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use createApproverRestrictedNativeApprovalCapabilityAsync with awaited account eligibility. Removal is pending until published plugins have migrated. */
 export function createApproverRestrictedNativeApprovalCapability(
   params: ApproverRestrictedNativeApprovalCommonParams & ApproverRestrictedNativeApprovalFlatParams,
 ): ChannelApprovalCapability {
@@ -507,7 +507,7 @@ export function splitChannelApprovalCapability(capability: ChannelApprovalCapabi
   };
 }
 
-/** @deprecated Use createApproverRestrictedNativeApprovalCapabilityFromForwardingRoutesAsync for worker-owned session reads. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use createApproverRestrictedNativeApprovalCapabilityFromForwardingRoutesAsync for worker-owned session reads. Removal is pending until published plugins have migrated. */
 export function createApproverRestrictedNativeApprovalCapabilityFromForwardingRoutes(
   params: ApproverRestrictedNativeApprovalCommonParams &
     ApproverRestrictedNativeApprovalRoutedParams,
