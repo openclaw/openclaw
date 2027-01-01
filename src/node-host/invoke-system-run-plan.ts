@@ -328,7 +328,8 @@ function inputOption(
       ((name === "touch" || name === "truncate") && (key === "-r" || key === "--reference"));
     const takesValue =
       file ||
-      (name === "sort" && SAFE_BIN_PROFILES.sort?.allowedValueFlags?.has(key)) ||
+      (name === "sort" &&
+        (key === "--sort" || SAFE_BIN_PROFILES.sort?.allowedValueFlags?.has(key))) ||
       (name === "install" &&
         (process.platform === "darwin"
           ? ["-B", "-f", "-g", "-h", "-l", "-m", "-o", "-T"]

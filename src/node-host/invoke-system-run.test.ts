@@ -4954,10 +4954,16 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       }
       requireApprovalPlan(await prepare(sort, "-k", "1", "-o", output, "/dev/null"));
       requireApprovalPlan(await prepare(sort, `--output=${output}`, "/dev/null"));
+      requireApprovalPlan(await prepare(sort, "--sort=numeric", "/dev/null"));
+      requireApprovalPlan(await prepare(sort, "--sort", "numeric", "/dev/null"));
       for (const args of [
         [sort, "-o", "output", "/dev/null"],
         [sort, "-rooutput", "/dev/null"],
         [sort, "--output=output", "/dev/null"],
+        [sort, "--sort", "numeric", "-o", "output", "/dev/null"],
+        [sort, "--sort=numeric", "input"],
+        [sort, "--sort"],
+        [sort, "--sort-other=numeric", "/dev/null"],
         [install, truncate, "output"],
         [install, "-m640", truncate, output, "second"],
         process.platform === "darwin"
