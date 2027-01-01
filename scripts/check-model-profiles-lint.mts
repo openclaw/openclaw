@@ -137,10 +137,9 @@ function collect(sources: Map<string, string>) {
     const blobs = source.match(blob)?.length ?? 0;
     if (file.endsWith(".generated.ts")) {
       const serialized = source.replaceAll('\\"', '"').replaceAll("\\n", "\n");
-      const lists =
-        serialized.match(
-          /\bmetadata["']?\s*:\s*(?:\{[^{}]*?|(?:\n[ \t]+[^\n]*)*?\n[ \t]+)\bsources["']?\s*:/gu,
-        )?.length ?? 0;
+      const lists = /\bmetadata["']?\s*:/u.test(serialized)
+        ? (serialized.match(/\bsources["']?\s*:/gu)?.length ?? 0)
+        : 0;
       add("no-sources-in-generated-runtime", lists + blobs);
       continue;
     }

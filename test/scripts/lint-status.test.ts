@@ -61,6 +61,11 @@ async function prepareScripts() {
   );
   writeAt(
     root,
+    "scripts/check-model-profiles-lint.mts",
+    "export function main() { return Number(process.env.FIXTURE_MODEL_PROFILES_EXIT || 0); }\n",
+  );
+  writeAt(
+    root,
     "scripts/check-control-ui-controllers.mts",
     "export function main() { return Number(process.env.FIXTURE_CONTROLLER_GUARD_EXIT || 0); }\n",
   );
@@ -183,6 +188,7 @@ process.stderr.write = (chunk, ...args) => {
     OPENCLAW_LINT_TOOL: "oxlint",
     FIXTURE_CONTROLLER_GUARD_EXIT: phase === "controllers" && mode === "nonzero" ? "7" : "0",
     FIXTURE_COMMENTS_EXIT: phase === "comments" && mode === "nonzero" ? "7" : "0",
+    FIXTURE_MODEL_PROFILES_EXIT: phase === "profiles" && mode === "nonzero" ? "7" : "0",
     OPENCLAW_OXLINT_SHARDS_SERIAL: "1",
   };
   for (const key of [
@@ -406,7 +412,7 @@ describe.skipIf(process.platform === "win32")("lint failure reporting boundary",
     { entry: "run-oxlint-shards.mts", mode: "nonzero", code: 7, claim: true },
     { mode: "success", code: 0, allPhases: true, claim: true },
     { mode: "signal", code: 143, claim: true },
-    ...["comments", "controllers", "i18n", "oxlint"].map((phase): Scenario => ({
+    ...["comments", "profiles", "controllers", "i18n", "oxlint"].map((phase): Scenario => ({
       mode: "nonzero",
       code: 7,
       phase,
