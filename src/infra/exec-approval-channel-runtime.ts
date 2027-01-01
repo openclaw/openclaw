@@ -179,6 +179,7 @@ export function createExecApprovalChannelRuntime<
         decision: "deny",
         resolvedBy: null,
         ts: nowMs(),
+        request: entry.value.request.request,
         terminalStatus: "expired",
       } as TResolved);
     await adapter.finalizeResolved({

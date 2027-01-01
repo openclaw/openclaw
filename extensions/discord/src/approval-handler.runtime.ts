@@ -50,6 +50,7 @@ export { buildExecApprovalCustomId };
 type PendingApproval = {
   discordMessageId: string;
   discordChannelId: string;
+  surface: "origin" | "approver-dm";
 };
 type DiscordPendingDelivery = {
   body: ReturnType<typeof stripUndefinedFields>;
@@ -362,6 +363,7 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
       return {
         discordMessageId: message.id,
         discordChannelId: preparedTarget.discordChannelId,
+        surface: plannedTarget.surface,
       };
     },
     updateEntry: async ({ cfg, accountId, context, entry, payload }) => {
@@ -372,9 +374,10 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
       const container = payload as APIContainerComponent;
       const { token } = resolved.context;
       const { discordChannelId, discordMessageId } = entry;
-      const operations = resolved.context.config.cleanupAfterResolve
-        ? ["delete", "update"]
-        : ["update"];
+      const operations =
+        resolved.context.config.cleanupAfterResolve && entry.surface === "approver-dm"
+          ? ["delete", "update"]
+          : ["update"];
       for (const operation of operations) {
         try {
           const { rest, request: discordRequest } = createDiscordClient({

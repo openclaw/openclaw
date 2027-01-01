@@ -100,27 +100,73 @@ describe("discordApprovalNativeRuntime", () => {
   });
 
   it.each([
-    { phase: "resolved", cleanup: true, deleteStatus: 204, editStatus: 200, methods: ["DELETE"] },
     {
       phase: "resolved",
+      surface: "approver-dm",
+      cleanup: true,
+      deleteStatus: 204,
+      editStatus: 200,
+      methods: ["DELETE"],
+    },
+    {
+      phase: "resolved",
+      surface: "approver-dm",
       cleanup: true,
       deleteStatus: 404,
       editStatus: 200,
       methods: ["DELETE", "PATCH"],
     },
-    { phase: "expired", cleanup: true, deleteStatus: 204, editStatus: 200, methods: ["DELETE"] },
     {
       phase: "expired",
+      surface: "approver-dm",
+      cleanup: true,
+      deleteStatus: 204,
+      editStatus: 200,
+      methods: ["DELETE"],
+    },
+    {
+      phase: "expired",
+      surface: "approver-dm",
       cleanup: true,
       deleteStatus: 404,
       editStatus: 200,
       methods: ["DELETE", "PATCH"],
     },
-    { phase: "resolved", cleanup: false, deleteStatus: 204, editStatus: 403, methods: ["PATCH"] },
-    { phase: "expired", cleanup: false, deleteStatus: 204, editStatus: 403, methods: ["PATCH"] },
+    {
+      phase: "resolved",
+      surface: "origin",
+      cleanup: true,
+      deleteStatus: 204,
+      editStatus: 200,
+      methods: ["PATCH"],
+    },
+    {
+      phase: "expired",
+      surface: "origin",
+      cleanup: true,
+      deleteStatus: 204,
+      editStatus: 200,
+      methods: ["PATCH"],
+    },
+    {
+      phase: "resolved",
+      surface: "approver-dm",
+      cleanup: false,
+      deleteStatus: 204,
+      editStatus: 403,
+      methods: ["PATCH"],
+    },
+    {
+      phase: "expired",
+      surface: "approver-dm",
+      cleanup: false,
+      deleteStatus: 204,
+      editStatus: 403,
+      methods: ["PATCH"],
+    },
   ] as const)(
-    "finalizes $phase approvals with cleanup=$cleanup and DELETE=$deleteStatus/PATCH=$editStatus",
-    async ({ phase, cleanup, deleteStatus, editStatus, methods }) => {
+    "finalizes $phase approvals on the $surface surface with cleanup=$cleanup and DELETE=$deleteStatus/PATCH=$editStatus",
+    async ({ phase, surface, cleanup, deleteStatus, editStatus, methods }) => {
       const container = { type: 17, components: [{ type: 10, content: "Approved" }] };
       const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
         const status = init?.method === "DELETE" ? deleteStatus : editStatus;
@@ -135,7 +181,7 @@ describe("discordApprovalNativeRuntime", () => {
             context: { token: "discord-token", config: { cleanupAfterResolve: cleanup } },
             request: request("approval-1", { command: "hostname" }),
             approvalKind: "exec",
-            entry: { discordChannelId: "123", discordMessageId: "456" },
+            entry: { discordChannelId: "123", discordMessageId: "456", surface },
             payload: container,
             phase,
           }),
