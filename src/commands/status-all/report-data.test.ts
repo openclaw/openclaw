@@ -335,6 +335,8 @@ describe("statusAllCommand report data", () => {
   });
 
   it("keeps an explicit default profile in the config diagnostics fix line", async () => {
+    const profile = await import("../../cli/profile.js");
+    using _ = vi.spyOn(profile, "getSelectedCliProfile").mockReturnValue("default");
     const output = await withEnvAsync(
       { OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined },
       async () =>

@@ -78,6 +78,8 @@ describe("offerInvalidConfigRecovery", () => {
   });
 
   it("keeps an explicit default profile in the printed repair command", async () => {
+    const profile = await import("./profile.js");
+    using _ = vi.spyOn(profile, "getSelectedCliProfile").mockReturnValue("default");
     const runtime = createTestRuntime();
     mocks.isInteractive.mockReturnValue(false);
     await withEnvAsync(

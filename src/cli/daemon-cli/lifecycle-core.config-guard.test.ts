@@ -122,6 +122,8 @@ it("restarts the recorded service and warns without repairing from invalid confi
 });
 
 it("keeps an explicit default profile in the service config repair warning", async () => {
+  const profile = await import("../profile.js");
+  using _ = vi.spyOn(profile, "getSelectedCliProfile").mockReturnValue("default");
   setInvalidConfig("agents.defaults.pdfModel");
 
   await withEnvAsync(

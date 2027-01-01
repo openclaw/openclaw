@@ -261,16 +261,18 @@ export async function ensureConfigReady(params: {
     { renderConfigValidationIssueLines },
     { colorize, isRich, theme },
     { shortenHomePath },
-    { formatRecoveryCommand },
     { isPluginPackagingRuntimeOutputInvalidConfigSnapshot },
     { findJsonRootSuffix },
-    { formatConfigSourceRepairHint, formatPluginPackagingRuntimeOutputRecoveryHint },
+    {
+      formatConfigRecoveryCommand,
+      formatConfigSourceRepairHint,
+      formatPluginPackagingRuntimeOutputRecoveryHint,
+    },
   ] = await Promise.all([
     import("../../config/issue-format.js"),
     import("../../config/issue-location.js"),
     import("../../../packages/terminal-core/src/theme.js"),
     import("../../utils.js"),
-    import("../command-format.js"),
     import("../../config/recovery-policy.js"),
     import("../../config/io.recovery.js"),
     import("../config-recovery-hints.js"),
@@ -336,12 +338,12 @@ export async function ensureConfigReady(params: {
         ? (await import("../../config/config-write-guard.js")).createConfigMutationError({
             configPath: snapshot.path,
           }).message
-        : (manualRepairHint ?? commandText(formatRecoveryCommand("openclaw doctor --fix")));
+        : (manualRepairHint ?? commandText(formatConfigRecoveryCommand("openclaw doctor --fix")));
     report(`${muted("Fix:")} ${fixHint}`);
   }
   if (!isReadOnlyConfig) {
     report(
-      `${muted("Inspect:")} ${commandText(formatRecoveryCommand("openclaw config validate"))}`,
+      `${muted("Inspect:")} ${commandText(formatConfigRecoveryCommand("openclaw config validate"))}`,
     );
   }
   if (

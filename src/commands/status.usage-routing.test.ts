@@ -425,6 +425,8 @@ describe("status commands", () => {
   );
 
   it("keeps an explicit default profile in status config diagnostics", async () => {
+    const profile = await import("../cli/profile.js");
+    using _ = vi.spyOn(profile, "getSelectedCliProfile").mockReturnValue("default");
     vi.stubEnv("OPENCLAW_PROFILE", "default");
     vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     setScan({ configDiagnostics: diagnostics, gatewayReachable: true });
