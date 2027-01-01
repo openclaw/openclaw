@@ -704,7 +704,7 @@
     {"surface":"operation","key":"plugin.deepinfra.speech-synthesis","unit":"ms","fallback":120000,"locations":["extensions/deepinfra/speech-provider.ts:48"]},
     {"surface":"operation","key":"plugin.deepinfra.video-generation","unit":"ms","fallback":"sentinel: 0 (caller-defined behavior)","locations":["extensions/deepinfra/video-generation-provider.ts:149"]},
     {"surface":"operation","key":"plugin.deepinfra.video-http","unit":"ms","fallback":60000,"locations":["extensions/deepinfra/video-generation-provider.ts:154"]},
-    {"surface":"operation","key":"plugin.diagnostics-otel.provider-shutdown","unit":"ms","fallback":3000,"locations":["extensions/diagnostics-otel/src/service.ts:244"]},
+    {"surface":"operation","key":"plugin.diagnostics-otel.provider-shutdown","unit":"ms","fallback":3000,"locations":["extensions/diagnostics-otel/src/service.ts:245"]},
     {"surface":"operation","key":"plugin.diffs.browser-action","unit":"ms","fallback":"sentinel: 0 (caller-defined behavior)","locations":["extensions/diffs/src/browser.runtime.ts:63"]},
     {"surface":"operation","key":"plugin.diffs.browser-launch","unit":"ms","fallback":"sentinel: 0 (caller-defined behavior)","locations":["extensions/diffs/src/browser.runtime.ts:337"]},
     {"surface":"operation","key":"plugin.diffs.viewer-ready","unit":"ms","fallback":10000,"locations":["extensions/diffs/src/browser.runtime.ts:129"]},
