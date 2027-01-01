@@ -73,3 +73,15 @@ export function parseDurationMs(raw: string, opts?: DurationMsParseOptions): num
 
   return roundSafeDurationMs(raw, scaledMs);
 }
+
+export function tryParsePositiveDurationMs(
+  raw: string,
+  opts: DurationMsParseOptions,
+): number | undefined {
+  try {
+    const ms = parseDurationMs(raw, opts);
+    return ms > 0 ? ms : undefined;
+  } catch {
+    return undefined;
+  }
+}

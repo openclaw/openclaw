@@ -478,6 +478,107 @@ it.each([
   );
 });
 
+it.each(["typed message", "parent joins", "later Gateway task"] as const)(
+  "reports a finished child's new answer only to whoever asked (%s)",
+  async (kind) => {
+    const task = "Finish the original child task before anyone writes to this chat.";
+    const typed = "Check the retained item again from this chat.";
+    const typedAnswer = "The retained item is still blocked.";
+    const joinPrompt = "Ask the running child to include the owner.";
+    const guidance = "Include the owner in your answer.";
+    const joinedAnswer = "The retained item is blocked and Sam owns it.";
+    const laterTask = "Run the second Gateway task in this child.";
+    const laterAnswer = "The second Gateway task is done.";
+    const spawned = createDeferred<ChildReceipt>();
+    const typedStarted = createDeferred();
+    const releaseTyped = createDeferred();
+    const parentBodies: string[] = [];
+    const label = `subagent-typed-${kind.replaceAll(" ", "-").toLowerCase()}`;
+    const parentRunId = `${label}-parent`;
+    let joined = false;
+    const handle: ModelHandler = async (body, _request, response, sequence) => {
+      const { spawn, reply, tool } = modelActions(response, sequence);
+      if (!body.includes(parentPrompt)) {
+        if (body.includes(laterTask)) {
+          return reply(laterAnswer);
+        }
+        if (body.includes(guidance)) {
+          return reply(joinedAnswer);
+        }
+        if (body.includes(typed)) {
+          typedStarted.resolve();
+          await releaseTyped.promise;
+          return reply(typedAnswer);
+        }
+        return body.includes(task) ? reply("The original child task is done.") : false;
+      }
+      parentBodies.push(body);
+      if (parentBodies.length === 1) {
+        return spawn(task);
+      }
+      const [child] = spawnReceipts(body);
+      if (!child) {
+        throw new Error("Parent did not retain the child spawn receipt");
+      }
+      spawned.resolve(child);
+      if (body.includes(joinPrompt) && !joined) {
+        joined = true;
+        return tool("sessions_send", { sessionKey: child.sessionKey, message: guidance });
+      }
+      return reply("The parent has handled this turn.");
+    };
+    const parentSaw = (answer: string) => parentBodies.some((body) => body.includes(answer));
+
+    await withProof({ handle, release: releaseTyped.resolve }, label, async (client) => {
+      await startParentTurn(client, parentRunId);
+      const child = await spawned.promise;
+      await waitForAgent(client, parentRunId);
+      await waitForAgent(client, child.runId);
+      await waitForRun(child.runId, (row) => row.delivery?.status === "delivered");
+      const send = (method: "agent" | "chat.send", sessionKey: string, message: string) =>
+        client.request<{ runId: string }>(method, {
+          sessionKey,
+          message,
+          idempotencyKey: `${label}-${message.length}`,
+          deliver: false,
+        });
+      const followup = await send("chat.send", child.sessionKey, typed);
+      await typedStarted.promise;
+      if (kind === "parent joins") {
+        const join = await send("chat.send", `agent:main:${parentRunId}`, joinPrompt);
+        await waitForAgent(client, join.runId);
+        expect(parentBodies.at(-1)).toContain("steered");
+      }
+      releaseTyped.resolve();
+      await waitForAgent(client, followup.runId);
+      await waitForRun(
+        followup.runId,
+        (row) =>
+          row.execution.status === "terminal" &&
+          ["delivered", "not_required"].includes(row.delivery?.status ?? ""),
+      );
+      const historyOf = async (sessionKey: string) => {
+        const history = await client.request<{ messages: unknown[] }>("chat.history", {
+          sessionKey,
+        });
+        return JSON.stringify(history.messages);
+      };
+      const answer = kind === "parent joins" ? joinedAnswer : typedAnswer;
+      expect(await historyOf(child.sessionKey)).toContain(answer);
+      expect(parentSaw(answer)).toBe(kind === "parent joins");
+      if (kind !== "parent joins") {
+        expect(await historyOf(`agent:main:${parentRunId}`)).not.toContain(answer);
+      }
+      if (kind === "later Gateway task") {
+        const later = await send("agent", child.sessionKey, laterTask);
+        await waitForAgent(client, later.runId);
+        await waitForRun(later.runId, (row) => row.delivery?.status === "delivered");
+        expect(parentSaw(laterAnswer)).toBe(true);
+      }
+    });
+  },
+);
+
 it.each(["active", "paused", "delete", "stop"] as const)(
   "delivers exactly one successor after retiring an %s source",
   async (kind) => {

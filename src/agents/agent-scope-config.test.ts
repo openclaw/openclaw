@@ -21,6 +21,7 @@ import {
   listAgentEntriesWithSource as entriesWithSource,
   listAgentIds,
   resolveConfiguredAgentId as configuredAgent,
+  resolveConfiguredAgentIdSelector,
   resolveAgentConfig as agentConfig,
   resolveAgentOperationAgentId as operationAgent,
   resolveAgentWorkspaceDir,
@@ -259,8 +260,15 @@ describe("agent roster resolution", () => {
     };
     const config = { agents: { ownership: "explicit" as const, entries } };
 
-    expect(agentConfig(config, "main")?.name).toBe("Primary");
-    expect(unrelatedEntry).not.toHaveBeenCalled();
+    const rosterEntries = vi.spyOn(agentRoster, "listAgentEntriesWithSource");
+    try {
+      expect(agentConfig(config, "main")?.name).toBe("Primary");
+      expect(resolveConfiguredAgentIdSelector(config, "main")).toBe("main");
+      expect(unrelatedEntry).not.toHaveBeenCalled();
+      expect(rosterEntries).not.toHaveBeenCalled();
+    } finally {
+      rosterEntries.mockRestore();
+    }
   });
 
   it("prepares one published fleet roster per generation", () => {

@@ -180,7 +180,7 @@ suite.define(() => {
           });
           await waitForTranscriptScrollIdle(thread);
           const box = (await thread.boundingBox())!;
-          const column = (await thread.locator(".chat-virtual-sizer").boundingBox())!;
+          const column = (await thread.locator(".chat-thread-inner").boundingBox())!;
           const footer = await page
             .locator(".chat-pane-cache__pane--active .chat-footer")
             .boundingBox();
@@ -445,15 +445,13 @@ suite.define(() => {
                 continue;
               }
               const box = row.getBoundingClientRect();
-              const clipped = style.clip.startsWith("rect");
-              const bottom = clipped ? box.top + Number(row.dataset.rowSize) : box.bottom;
               const selector = "p, li, pre, tr, h1, h2, h3, h4, .chat-tool-row";
               for (const block of row.querySelectorAll(selector)) {
                 const rect = block.getBoundingClientRect();
                 let visible =
                   rect.height > 0 &&
                   rect.bottom > Math.max(view.top, box.top) &&
-                  rect.top < Math.min(view.bottom, bottom);
+                  rect.top < Math.min(view.bottom, box.bottom);
                 if (visible && rect.bottom > footerTop) {
                   visible = false;
                   const texts = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
@@ -466,7 +464,7 @@ suite.define(() => {
                         const left = Math.max(view.left, box.left, textRect.left);
                         const right = Math.min(view.right, box.right, textRect.right);
                         const top = Math.max(view.top, box.top, textRect.top);
-                        const end = Math.min(view.bottom, bottom, textRect.bottom);
+                        const end = Math.min(view.bottom, box.bottom, textRect.bottom);
                         if (right <= left || end <= top) {
                           return false;
                         }

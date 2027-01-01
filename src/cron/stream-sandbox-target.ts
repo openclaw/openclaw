@@ -1,8 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  decodeQueuedOperatorRecoverySource,
-  type QueuedOperatorRecoverySource,
-} from "../gateway/operator-run-recovery-source.codec.js";
 
 export type CronStreamSandboxTarget = {
   version: 1;
@@ -18,7 +14,6 @@ export type CronStreamSandboxTarget = {
   containerWorkdir: string;
   workspaceSource?: "managed-worktree";
   configLabel: string;
-  operatorSource: QueuedOperatorRecoverySource;
 };
 
 const TARGET_FIELDS = new Set([
@@ -65,17 +60,6 @@ export function parseCronStreamSandboxTarget(value: unknown): CronStreamSandboxT
   ) {
     return undefined;
   }
-  let operatorSource: QueuedOperatorRecoverySource;
-  try {
-    operatorSource = decodeQueuedOperatorRecoverySource(
-      value.operatorSource === undefined
-        ? { kind: "unavailable", reason: "no-source" }
-        : value.operatorSource,
-    );
-  } catch {
-    return undefined;
-  }
-
   return {
     version: 1,
     backendId: "docker",
@@ -92,6 +76,5 @@ export function parseCronStreamSandboxTarget(value: unknown): CronStreamSandboxT
     containerWorkdir: value.containerWorkdir,
     ...(value.workspaceSource !== undefined ? { workspaceSource: value.workspaceSource } : {}),
     configLabel: value.configLabel,
-    operatorSource,
   };
 }

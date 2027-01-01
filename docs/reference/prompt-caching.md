@@ -23,6 +23,7 @@ OpenClaw fixes the tool list and definitions at the first request of a session, 
 
 - Limits such as `toolsAllow`, group `tools`, and `toolsBySender` refuse calls instead of removing tools.
 - MCP servers and tools that appear later reach the model as an added prompt update.
+- Pairing or removing a compatible Android device can add or remove the Android UI control tool on normal turns without resetting the session. Cached side requests keep their original tool list and still check device availability at invocation.
 - An invited participant sees the owner's tool list. Calls outside the participant's limits are refused. Code Mode is the exception: under its default `node` executor, participants see a different list, so switching between people loses the cache.
 - An isolated cron run, and a [phone notification](/platforms/android#notification-forwarding) under Tool Search or Code Mode, starts its own list with only the allowed tools. `/btw` and Side chat reuse the session's list.
 
@@ -45,7 +46,7 @@ New sessions on the same agent, OpenAI route, and credential can reuse the syste
 
 ## Warm compaction requests
 
-Automatic compaction sends its summary request as the session's next normal request, so it reads the cached history. On routes without caching it costs ordinary input. Manual `/compact` and overflow recovery send a separate request. See [Compaction](/concepts/compaction#when-compaction-runs).
+Automatic compaction sends its summary request as the session's next normal request, so it reads the cached history. On routes without caching it costs ordinary input. Manual `/compact` and overflow recovery use a background summary when there is one that fits the current settings. Without one, `/compact` can read the cached history while the cache is warm, if the last prompt was at least 50,000 tokens and the route supports [keep-warm](#idle-keep-warm). In all other cases, and for `/compact` with focus text, OpenClaw sends the history in a separate request. See [Compaction](/concepts/compaction#when-compaction-runs).
 
 ## Idle keep-warm
 
@@ -79,18 +80,26 @@ Idle summaries are on by default. Turn them off in the Control UI under **Settin
 }
 ```
 
-When a session with a last prompt of at least 150,000 tokens stays idle, OpenClaw writes a summary while the cache is still warm. It also runs the session's [memory flush](/concepts/compaction#memory-flush).
+When a session with a last prompt of at least 150,000 tokens stays idle, OpenClaw writes a summary while the cache is still warm. It also runs the session's [memory flush](/concepts/compaction#memory-flush). In direct chats with a memory plugin that has its own provider, such as Knowledge, the flush waits until you return: it runs after the reply and reads the summary and recent messages.
 
 At your next message:
 
 - **The cache has expired:** OpenClaw compacts the session with that summary and logs `Idle compaction applied`. The Control UI marks that turn `Idle compacted` with the size before and after.
 - **The cache is still warm:** OpenClaw keeps the summary and uses the full history. The summary is used later if the session reaches its compaction limit.
 
-If no summary is available, a large session that returns after its cache expired can get a shorter [context handoff view](/concepts/model-failover#history-after-a-switch) instead of its full history, with the same `Idle compacted` mark. The full transcript is kept, and the model can still look up earlier messages.
+If no summary is ready after the cache expired, the [utility model](/gateway/config-agents/models#utility-model) writes one before the reply, so the first reply takes longer. This needs a utility model, or one of its fallbacks, on the session's own provider and account, other than the session's model and with room for the history. The history never goes to another provider for this.
+
+If that is not possible or fails, a session of that size returns with a shorter [context handoff view](/concepts/model-failover#history-after-a-switch) instead of its full history, with the same `Idle compacted` mark. A history that is already short enough, or that shortening would barely reduce, is still sent whole. How the last reply ended does not matter: a stopped, failed, or silent reply, or a session waiting on subagents, gets the same view. The full transcript is kept, and the model can still look up earlier messages.
+
+Automations and subagents get this view too when they can use `sessions_history`. Subagents without it, and subagents started with a copy of their parent's history, send their full history. Claude CLI, Codex, and ACP agents manage the history of a session they resume themselves.
 
 ### Summary before the limit
 
-When a reply leaves a session within 60,000 tokens of its [compaction limit](/concepts/compaction#when-compaction-runs) (15% of the window if that is smaller), OpenClaw writes the summary in the background. The same routes and minimum prompt size as keep-warm apply, and the same settings turn it off.
+When a turn leaves a session within 60,000 tokens of its [compaction limit](/concepts/compaction#when-compaction-runs) (15% of the window if that is smaller), OpenClaw writes the summary in the background. This includes turns that wait for helpers and turns without a visible reply. A long turn starts it between two tool calls once it gets that close. If you stop that turn, OpenClaw stops the summary too, but the provider can still charge for it.
+
+A session can also need compaction because its stored history is large, for example from saved reasoning or images, while it still has room for tokens. OpenClaw compacts at 80% of 16 MiB or 10,000 entries, and starts the background summary once a request finds the history at 70%. If the recent messages alone take up more than half of that limit, OpenClaw compacts in front of the request instead.
+
+The same routes and minimum prompt size as keep-warm apply, and the same settings turn it off.
 
 - **Below the limit:** requests keep sending the full history, so the cache stays useful.
 - **At the limit:** OpenClaw compacts with that summary and keeps the messages sent after it. If the summary is still being written, the request waits for it. If it failed, OpenClaw compacts as usual.
@@ -99,7 +108,7 @@ When a reply leaves a session within 60,000 tokens of its [compaction limit](/co
 
 ### When background summaries are off
 
-Background summaries are off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine). While a memory plugin with its own provider, such as Knowledge, is active, direct chats write no summary while idle. A summary written before the limit can still be used, after the plugin saves its notes.
+Background summaries are off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine).
 
 <a id="worker-turns" />
 
@@ -185,7 +194,7 @@ Caching works by default on Model Studio and DashScope endpoints, with `"short"`
 
 ### OpenAI (direct API)
 
-Caching is automatic on supported models. OpenClaw also sends a `prompt_cache_key` that helps OpenAI find the cached prompt.
+Caching is automatic on supported models. OpenClaw sends a `prompt_cache_key` on direct requests and on GPT Responses routes discovered at the default [ClawRouter](/providers/clawrouter) endpoint. ClawRouter sends the lifetime only when the catalog lists the OpenAI Platform API as the only eligible product. Subscription, mixed, and unannotated routes send only the key. Selecting a lifetime does not enable idle refreshes on ClawRouter.
 
 | `cacheRetention` | Effect                                                                                                   |
 | ---------------- | -------------------------------------------------------------------------------------------------------- |

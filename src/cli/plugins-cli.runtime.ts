@@ -411,7 +411,7 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
 
       const healthyMessage =
         "Plugin discovery, module loading, compatibility, and configuration checks passed. " +
-        'Run "openclaw health" to check the running Gateway, including runtime quarantines and fallbacks.';
+        `Run "${formatRecoveryCommand("openclaw health")}" to check the running Gateway, including runtime quarantines and fallbacks.`;
       if (!hasInstallTreeIssues && pluginConfigWarnings.size === 0 && compatibility.length === 0) {
         return healthyMessage;
       }

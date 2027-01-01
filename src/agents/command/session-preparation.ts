@@ -25,7 +25,10 @@ import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { isCronSessionKey, isSubagentSessionKey } from "../../routing/session-key.js";
-import { isSubagentCoordinationInputProvenance } from "../../sessions/input-provenance.js";
+import {
+  isSubagentCoordinationInputProvenance,
+  readHiddenWakeSource,
+} from "../../sessions/input-provenance.js";
 import { ensureSessionDiffBaseline } from "../../sessions/session-diff-baseline.js";
 import { recordSessionHumanDirectMessage } from "../../sessions/session-state-events.js";
 import { resolveEffectiveAgentSkillFilter } from "../../skills/discovery/agent-filter.js";
@@ -103,6 +106,7 @@ export async function prepareEmbeddedSessionState(params: {
       agentId: params.sessionAgentId,
       lifecycleGeneration: params.lifecycleGeneration,
       verboseLevel: resolvedVerboseLevel,
+      wakeSource: readHiddenWakeSource(params.opts.inputProvenance),
       isControlUiVisible: !params.suppressVisibleSessionEffects && !privateConversationWork,
       ...(privateConversationWork ? { projectSessionMessages: false } : {}),
       projectSessionActive: !params.suppressVisibleSessionEffects && !privateConversationWork,

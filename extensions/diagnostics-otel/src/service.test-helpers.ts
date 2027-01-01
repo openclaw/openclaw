@@ -94,7 +94,14 @@ type OtelConfig = NonNullable<
 >;
 export type OtelContextFlags = Pick<
   OtelConfig,
-  "traces" | "metrics" | "logs" | "protocol" | "logsExporter" | "captureContent" | "flushIntervalMs"
+  | "traces"
+  | "metrics"
+  | "logs"
+  | "protocol"
+  | "logsExporter"
+  | "captureContent"
+  | "captureModelServerAddress"
+  | "flushIntervalMs"
 >;
 
 type StartOtelServiceOptions = OtelContextFlags & {

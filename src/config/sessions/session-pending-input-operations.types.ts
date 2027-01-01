@@ -58,6 +58,7 @@ export type PendingInputMutation =
   | (PendingInputSettlementIdentity & {
       kind: "stage";
       expected: PendingInputSnapshot;
+      recordingLeaf?: string | null;
       trackCompletion: boolean;
       inputId: string;
       messageJson: string;
@@ -71,6 +72,7 @@ export type PendingInputMutation =
   | (PendingInputSettlementIdentity & {
       kind: "finish";
       inputId: string;
+      replayGeneration?: string;
       disposition: "cancelled" | "interrupted";
       endCause: SessionPendingInputEndCause;
       legacyOwedOutput?: { expectedLifecycleRevision: string | null };

@@ -20,13 +20,13 @@ import { resolveSessionChannelModelOverride } from "../../channels/model-overrid
 import { type OpenClawConfig, getRuntimeConfig } from "../../config/config.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { resolveCronSessionWorkspaceOwnershipError } from "../../cron/run-authority.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
-import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
 import { hasStagedMediaFacts, isWorkspaceMediaCandidate } from "../../media/media-facts.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -219,8 +219,6 @@ async function resolveReplyFromConfig(
     );
     const optsWithSkillFilter =
       mergedSkillFilter !== undefined ? { ...opts, skillFilter: mergedSkillFilter } : opts;
-    let extractedFileImages: ExtractedFileImage[] | undefined;
-    let enableLocalPathSelfServe: ApplyMediaUnderstandingResult["enableLocalPathSelfServe"];
     const agentCfg = cfg.agents?.defaults;
     const agentEntry = resolveAgentConfig(cfg, agentId);
     const configuredThinkingDefault =
@@ -416,8 +414,9 @@ async function resolveReplyFromConfig(
     assertReplyPreprocessingActive(optsWithSkillFilter?.abortSignal);
     const utilityModelSelectionLocked = isModelSelectionLocked(preprocessingState?.sessionEntry);
 
+    let mediaResult: ApplyMediaUnderstandingResult | undefined;
     if (mediaUnderstandingRequested) {
-      const mediaResult = await traceGetReplyPhase("reply.apply_media_understanding", () =>
+      mediaResult = await traceGetReplyPhase("reply.apply_media_understanding", () =>
         applyMediaUnderstandingIfNeeded({
           ctx: finalized,
           recordAudioApiKeyFailures:
@@ -428,18 +427,19 @@ async function resolveReplyFromConfig(
           restrictToConfiguredAudio: utilityModelSelectionLocked,
         }),
       );
-      extractedFileImages = mediaResult?.extractedFileImages;
-      enableLocalPathSelfServe = mediaResult?.enableLocalPathSelfServe;
     }
+    const { extractedFileImages, enableLocalPathSelfServe, renderMediaBody } = mediaResult ?? {};
     let selectPreparedLinks: ((edited: string) => string) | undefined;
     if (linkUnderstandingRequested && !utilityModelSelectionLocked) {
       await traceGetReplyPhase("reply.apply_link_understanding", () =>
         applyLinkUnderstandingIfNeeded({
-          onPreparedLinks: optsWithSkillFilter?.turnAdoptionLifecycle?.readQueuedEdit
-            ? (select) => {
-                selectPreparedLinks = select;
-              }
-            : undefined,
+          onPreparedLinks:
+            optsWithSkillFilter?.turnAdoptionLifecycle?.readQueuedEdit ||
+            optsWithSkillFilter?.turnAdoptionLifecycle?.queuedMessage
+              ? (select) => {
+                  selectPreparedLinks = select;
+                }
+              : undefined,
           ctx: finalized,
           cfg,
           signal: optsWithSkillFilter?.abortSignal,
@@ -773,6 +773,7 @@ async function resolveReplyFromConfig(
         previousSessionResetMessages,
         sessionScope,
         isGroup,
+        renderMediaBody,
         opts: withExtractedFileImages(resolvedOpts, extractedFileImages),
         typing,
         defaultActivation: () => defaultActivation,
@@ -920,10 +921,7 @@ async function resolveReplyFromConfig(
         throw new Error(ownershipError);
       }
       if (worktreeEntry.worktree) {
-        await scheduledAutomation.occurrence.admitRequester({
-          agentId,
-          operatorAuthority: preparedReplyOpts?.operatorAuthority,
-        });
+        await scheduledAutomation.occurrence.admitRequester({ agentId });
       }
     }
     if (sessionKey && worktreeEntry.worktree) {
@@ -1043,7 +1041,7 @@ async function resolveReplyFromConfig(
         sessionCtx,
         workspaceDir,
         stagedAttachmentCount: stagedAttachmentPaths.size,
-        spawnedBy: sessionEntry.spawnedBy,
+        spawnedBy: resolveSessionLimitSource(sessionEntry).sessionKey,
         senderIsOwner: command.senderIsOwner,
         modelProvider: runProvider,
         modelId: runModel,

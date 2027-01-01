@@ -225,6 +225,15 @@ describe("state-dir-gateway-check", () => {
     },
   );
 
+  it("keeps the selected profile in the service inspection command", async () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "lab");
+    serviceEnv({});
+    await expect(check()).resolves.toMatchObject({
+      kind: "warn",
+      message: expect.stringContaining("openclaw --profile lab gateway status --deep"),
+    });
+  });
+
   it.each(["error", "missing home"])(
     "warns without inferring paths or exposing %s",
     async (failure) => {

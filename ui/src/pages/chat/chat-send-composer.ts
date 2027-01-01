@@ -44,9 +44,21 @@ export function chatSubmitKey(
   ]);
 }
 
-export type ChatComposerRetention = "none" | "references" | "annotations" | "all" | "draft";
+export type ChatComposerRetention =
+  | "none"
+  | "references"
+  | "annotations"
+  | "all"
+  | "draft"
+  | { pastedText: "keep"; otherAttachments: ChatComposerRetention };
 
-function retainsAttachment(retention: ChatComposerRetention, attachment: ChatAttachment) {
+function retainsAttachment(retention: ChatComposerRetention, attachment: ChatAttachment): boolean {
+  if (typeof retention === "object") {
+    return (
+      isPastedTextAttachment(attachment) ||
+      retainsAttachment(retention.otherAttachments, attachment)
+    );
+  }
   if (retention === "draft") {
     return true;
   }
@@ -87,11 +99,13 @@ export function clearSubmittedComposerState(
     return {};
   }
   const previousRecall = clearSubmittedChatInput(host);
-  if (!previousRecall || sentReplyTarget) {
+  if (sentReplyTarget || (!previousRecall && retainAttachments !== "draft")) {
     host.chatReplyTarget = null;
   }
-  const consumed =
-    retainAttachments === "draft" ? [] : host.chatAttachments.filter(isPastedTextAttachment);
+  const consumed = host.chatAttachments.filter(
+    (attachment) =>
+      isPastedTextAttachment(attachment) && !retainsAttachment(retainAttachments, attachment),
+  );
   host.chatAttachments = host.chatAttachments.filter((attachment) =>
     retainsAttachment(retainAttachments, attachment),
   );
@@ -310,12 +324,12 @@ function canRestoreComposer(host: ChatHost, snapshot: PendingComposerSnapshot) {
   const restored = snapshot.previousRecall?.draft;
   return (
     snapshot.previousDraft !== undefined &&
+    (host.chatReplyTarget ?? null) === (snapshot.restoredReplyTarget ?? null) &&
     (restored
       ? !host.chatInputRecall &&
         host.chatMessage === restored.chatMessage &&
-        host.chatMentions === restored.chatMentions &&
-        (host.chatReplyTarget ?? null) === (snapshot.restoredReplyTarget ?? null)
-      : !host.chatMessage.trim() && !host.chatReplyTarget) &&
+        host.chatMentions === restored.chatMentions
+      : !host.chatMessage.trim()) &&
     (!host.chatGoalDraftMode || host.chatGoalDraftMode === snapshot.previousGoalDraftMode) &&
     (host.chatAttachments.length === 0 ||
       composerRetainsSubmittedAttachments(

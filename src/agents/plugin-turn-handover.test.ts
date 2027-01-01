@@ -216,6 +216,21 @@ describe("plugin turn handover", () => {
     },
   );
 
+  it("does not drop an earlier replacement when a later request is cancelled", () => {
+    const refresh = createAgentPluginRuntimeRefresh();
+    try {
+      refresh.run(() => {
+        const control = captureAgentPluginRuntimeRefresh();
+        control.bindConsumer(() => true);
+        control.request("reload", () => true);
+        control.request("reload", () => false);
+        expect(control.stopAtStep()).toBe(true);
+      });
+    } finally {
+      refresh.close();
+    }
+  });
+
   it("drops a handover whose reload was cancelled before the next step", async () => {
     const { registry, instance } = createRegistryWithInstance("swap", true);
     const control = createRetainedTurnControl(registry);

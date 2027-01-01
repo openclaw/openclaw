@@ -421,20 +421,29 @@ export function verifyStableMainCloseout(params) {
     }
   }
 
+  const resumed = params.recoverResumedActivation;
+  if (resumed && (params.allowFailedPublishRecovery || !params.publishRecovery)) {
+    errors.push("Resumed activation requires its own verified publication recovery.");
+  }
   if (
     params.publishRecovery &&
-    (!params.allowFailedPublishRecovery ||
-      params.publishRecovery.mode !== "split-publication-v1" ||
+    ((!resumed && !params.allowFailedPublishRecovery) ||
+      params.publishRecovery.mode !==
+        (resumed ? "resumed-activation-v1" : "split-publication-v1") ||
       params.publishRecovery.releaseTag !== params.tag ||
       params.publishRecovery.sourceSha !== params.releaseTagSha ||
-      params.publishRecovery.originalParent?.runId !== params.releasePublishRunId ||
+      (resumed ? params.publishRecovery.activation : params.publishRecovery.originalParent)
+        ?.runId !== params.releasePublishRunId ||
       params.publishRecovery.fullReleaseValidation?.runId !== params.fullReleaseValidationRunId ||
       params.publishRecovery.fullReleaseValidation?.runAttempt !== fullReleaseValidationRunAttempt)
   ) {
     errors.push("Verified publication recovery does not match the closeout identity.");
   }
   if (
-    params.existingManifest?.releasePublishRecovery?.mode === "split-publication-v1" &&
+    ((resumed && existingManifest) ||
+      ["split-publication-v1", "resumed-activation-v1"].includes(
+        params.existingManifest?.releasePublishRecovery?.mode,
+      )) &&
     JSON.stringify(params.publishRecovery) !==
       JSON.stringify(params.existingManifest.releasePublishRecovery)
   ) {
@@ -482,7 +491,7 @@ export function verifyStableMainCloseout(params) {
     releasePublishRunId: params.releasePublishRunId,
     ...(existingManifest
       ? copyOwnFields(existingManifest, "releasePublishRecovery")
-      : params.allowFailedPublishRecovery
+      : params.allowFailedPublishRecovery || resumed
         ? { releasePublishRecovery: params.publishRecovery ?? { npmDockerVerified: true } }
         : {}),
     rollbackDrill: {

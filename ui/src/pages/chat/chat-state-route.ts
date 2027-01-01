@@ -52,10 +52,9 @@ export function bindChatPageSession(
   }
 }
 
-export function canCreateChatSession(state: ChatPageHost, separateChatText?: string) {
+export function canCreateChatSession(state: ChatPageHost) {
   return (
-    (!state.chatLoading ||
-      (Boolean(separateChatText) && !isInitialChatHistoryUnavailable(state))) &&
+    !(state.chatLoading && isInitialChatHistoryUnavailable(state)) &&
     !state.chatSending &&
     !state.chatRunId &&
     state.chatStream === null &&

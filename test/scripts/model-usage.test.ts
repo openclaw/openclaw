@@ -295,22 +295,58 @@ describe("bundled model-usage helper", () => {
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("Failed to parse CodexBar JSON output:");
   });
-  it("rounds the underlying binary cost to cents", () => {
+  it("rounds binary costs to cents while keeping small nonzero amounts visible", () => {
     const result = run(
       ["--input", "-", "--mode", "all"],
       JSON.stringify({
         daily: [
           {
             modelBreakdowns: [
-              { modelName: "a", cost: 2.675 },
-              { modelName: "b", cost: 0.125 },
+              { modelName: "grouped", cost: 1234.56 },
+              { modelName: "below", cost: 2.675 },
+              { modelName: "even", cost: 0.125 },
+              { modelName: "cent", cost: 0.01 },
+              { modelName: "boundary", cost: 0.005 },
+              { modelName: "small", cost: 0.004987 },
+              { modelName: "tie", cost: 0.001005 },
+              { modelName: "tiny", cost: 0.000021234 },
+              { modelName: "zero", cost: 0 },
+              { modelName: "refund", cost: -0.000021234 },
             ],
           },
         ],
       }),
     );
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout.trim()).toBe("Provider: codex\nModels:\n- a: $2.67\n- b: $0.12");
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "Provider: codex",
+      "Models:",
+      "- grouped: $1,234.56",
+      "- below: $2.67",
+      "- even: $0.12",
+      "- cent: $0.01",
+      "- boundary: $0.01",
+      "- small: $0.00499",
+      "- tie: $0.00101",
+      "- tiny: $0.0000212",
+      "- zero: $0.00",
+      "- refund: $-0.0000212",
+    ]);
+  });
+  it("keeps a subcent total and distinguishes an unknown latest charge from zero", () => {
+    const result = run(
+      ["--input", "-", "--model", "demo"],
+      JSON.stringify({
+        daily: [
+          { date: "2026-04-01", modelBreakdowns: [{ modelName: "demo", cost: "2.1234e-5" }] },
+          { date: "2026-04-02", modelBreakdowns: [{ modelName: "demo", cost: null }] },
+        ],
+      }),
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(
+      "Total cost (rows): $0.0000212\nLatest day cost: — (2026-04-02)",
+    );
   });
   it.each([
     [["--input", "-"], '{"provider":"claude"}', 1, "Provider 'codex' not found"],

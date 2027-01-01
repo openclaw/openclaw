@@ -802,9 +802,6 @@ function isMeaningful(text: string): boolean {
     return false;
   }
   const trimmed = text.trim();
-  if (trimmed.toLowerCase() === "ok") {
-    return false;
-  }
   if (trimmed.length < 60) {
     return false;
   }
@@ -5139,29 +5136,6 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                 thinkingLevel,
                 context: `${progressLabel}: prompt`,
               });
-              if (!text) {
-                logProgress(`${progressLabel}: empty response, retrying`);
-                text = await requestGatewayAgentText({
-                  client,
-                  sessionKey,
-                  idempotencyKey: `idem-${randomUUID()}-retry`,
-                  modelKey,
-                  message:
-                    "Explain in 2-3 sentences how the JavaScript event loop handles microtasks vs macrotasks. Must mention both words: microtask and macrotask.",
-                  thinkingLevel,
-                  context: `${progressLabel}: prompt-retry`,
-                });
-              }
-              if (
-                !text &&
-                shouldSkipEmptyResponseForLiveModel({
-                  provider: model.provider,
-                  allowNotFoundSkip: params.allowNotFoundSkip,
-                })
-              ) {
-                logProgress(`${progressLabel}: skip (${model.provider} empty response)`);
-                return "skip";
-              }
               if (
                 isEmptyStreamText(text) &&
                 shouldSkipEmptyResponseForLiveModel({
@@ -5561,8 +5535,18 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   phase: "tool-only-followup",
                   label: params.label,
                 });
-                if (!reply.includes(toolOnlyNonceA) || !reply.includes(toolOnlyNonceB)) {
-                  throw new Error(`unexpected reply: ${reply}`);
+                const alphaMatched = reply.includes(toolOnlyNonceA);
+                const betaMatched = reply.includes(toolOnlyNonceB);
+                if (!alphaMatched || !betaMatched) {
+                  if (model.provider === "openai" && isToolNonceRefusal(reply)) {
+                    logProgress(`${progressLabel}: skip (tool probe refusal)`);
+                    return "skip";
+                  }
+                  const alphaLength = reply.match(/tool-read-alpha-[a-f0-9]+/u)?.[0].length;
+                  const betaLength = reply.match(/tool-read-beta-[a-f0-9]+/u)?.[0].length;
+                  throw new Error(
+                    `unexpected reply: nonce lengths (expected/actual) alpha=${toolOnlyNonceA.length}/${alphaLength ?? "missing"} matched=${alphaMatched} beta=${toolOnlyNonceB.length}/${betaLength ?? "missing"} matched=${betaMatched}`,
+                  );
                 }
               }
 

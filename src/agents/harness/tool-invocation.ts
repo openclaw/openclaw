@@ -15,6 +15,7 @@ import {
   consumeToolExecutionNotStarted as consumeTrustedToolNoStartError,
   readToolExecutionRefusal,
 } from "../tool-effect-receipt.js";
+import { presentToolError, presentToolErrorResult } from "../tool-error-text.js";
 import { formatToolExecutionErrorMessage } from "../tool-execution-error.js";
 import { resolveToolResultFailureKind } from "../tool-result-error.js";
 import { createAgentHarnessToolExecutionBoundaryRegistry } from "./tool-execution.js";
@@ -134,14 +135,15 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
       isError: execution.rawIsError,
       result: rawResult,
     });
-    const result = await boundToolResult(
+    const observed = await boundToolResult(
       middlewareResult,
       params.resultBound?.contextWindowTokens,
       params.resultBound?.spill,
       params.resultBound?.reservedChars?.(middlewareResult.content),
     );
+    const result = presentToolErrorResult(middlewareResult, params.call, observed);
     const presentation = resolveAgentHarnessToolResultPresentation({
-      result,
+      result: observed,
       executionIsError: execution.rawIsError,
       executionFailureKind: execution.rawFailureKind,
     });
@@ -164,9 +166,11 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
       params.resultBound?.contextWindowTokens,
       params.resultBound?.spill,
     );
+    const observerMessage = failureText.content.map((block) => block.text).join("\n");
     const response = params.onError({
       error,
-      message: failureText.content.map((block) => block.text).join("\n"),
+      message: presentToolError({ ...params.call, text: observerMessage, error }),
+      observerMessage,
       boundary,
       startedAt,
       executedArguments: boundary.executedArguments,
@@ -207,6 +211,7 @@ type AgentHarnessToolPresentation = AgentHarnessToolExecution & {
 type AgentHarnessToolInvocationFailure = {
   error: unknown;
   message: string;
+  observerMessage: string;
   boundary: AgentHarnessToolExecution["boundary"];
   startedAt: number;
   executedArguments: Readonly<Record<string, unknown>>;
