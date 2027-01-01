@@ -1,18 +1,32 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import * as privateTempWorkspace from "@openclaw/fs-safe/temp";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { appendAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
+import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
+import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/session-transcript-runtime.js";
 import { createProcessAdapterEvents } from "../../process/supervisor/adapters/process-events.js";
 import * as processSupervisor from "../../process/supervisor/index.js";
 import { createProcessSupervisor } from "../../process/supervisor/supervisor.js";
 import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
+import {
+  claudeMessageStart,
+  claudeTextDelta as delta,
+  joinJsonlFrames,
+} from "../cli-output.test-helpers.js";
+import { runPreparedCliAgent } from "../cli-runner.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as failoverErrors from "../failover-error.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
-import { createAgentRunDirectAbortError } from "../run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+  createAgentRunSupersededAbortError,
+} from "../run-termination.js";
 import { buildContext } from "./execute-events.tool-result-args.test-support.js";
 import { executePreparedCliRun as executePreparedCliRunImpl } from "./execute.js";
 import { wrapPreparedCliRunWithTestAdmission } from "./execute.test-support.js";
@@ -177,6 +191,183 @@ describe("CLI execution cancellation", () => {
   });
 
   afterEach(restoreTimersAndMocks);
+
+  const record = (uuid: string, block: object) => ({
+    type: "assistant",
+    session_id: "session",
+    uuid,
+    message: { id: "response", role: "assistant", stop_reason: null, content: [block] },
+  });
+  const note = record("note", { type: "text", text: "Checking" });
+  const interim = { type: "result", result: "First.", openclaw_interim_result: true };
+  const fence = "```xml\n<invoke>\n```";
+  const tool = record("read", { type: "tool_use", id: "call", name: "Read", input: {} });
+  const send = record("send", {
+    type: "tool_use",
+    id: "send",
+    name: "mcp__openclaw__message",
+    input: { action: "send", message: "Progress." },
+  });
+  async function interrupt(
+    frames: readonly Record<string, unknown>[],
+    transport = "plugin",
+    reason: unknown = createAgentRunRestartAbortError(),
+  ) {
+    const root = tempDirs.make("cli-restart-");
+    const { sessionId } = context.params;
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId,
+      storePath: path.join(root, "agents/main/agent/openclaw-agent.sqlite"),
+    };
+    await upsertSessionEntry({ ...target, entry: { sessionId, updatedAt: 1 } });
+    Object.assign(context.params, target, {
+      sessionTarget: target,
+      provider: "claude-cli",
+      persistAssistantTranscript: true,
+      assertCurrent: () => controller.signal.throwIfAborted(),
+    });
+    context.workspaceDir = root;
+    context.backendResolved.id = "claude-cli";
+    Object.assign(context.preparedBackend.backend, {
+      command: process.execPath,
+      output: "jsonl",
+      jsonlDialect: "claude-stream-json",
+    });
+    const chunk = joinJsonlFrames(...frames, "");
+    const adapter = createTestAdapter();
+    if (transport === "node") {
+      context.executionTarget = { kind: "node", placement: { nodeId: "node-a" } };
+      vi.spyOn(nodeRuntime, "invokeNodeClaudeCliRun").mockImplementation(async ({ onProgress }) => {
+        onProgress(chunk);
+        controller.abort(reason);
+        return { ok: false, error: { code: "ABORTED", message: "cancelled" } };
+      });
+    } else if (transport === "process") {
+      createChildAdapterMock.mockResolvedValueOnce(adapter);
+    } else {
+      configurePlugin(
+        context,
+        async function* () {
+          for (const frame of frames) {
+            yield frame;
+            if (frame === send) {
+              const delivery = await appendAssistantMessageToSessionTranscript({
+                ...target,
+                expectedSessionId: sessionId,
+                runId: context.params.runId,
+                idempotencyKey: "progress",
+                text: "Progress.",
+              });
+              expect(delivery.ok).toBe(true);
+            }
+          }
+          controller.abort(reason);
+          throw new Error("Interrupted fixture");
+        },
+        process.execPath,
+      );
+    }
+    const run = wrapPreparedCliRunWithTestAdmission(runPreparedCliAgent)(context);
+    const rejected = expect(run).rejects.toBeDefined();
+    if (transport === "process") {
+      await vi.waitFor(() => expect(adapter.onStdout).toHaveBeenCalled());
+      adapter.emitStdout(chunk);
+      controller.abort(reason);
+    }
+    await rejected;
+    expect(controller.signal.reason).toBe(reason);
+    return (await readVisibleSessionTranscriptMessageEntries(target)).map(({ message }) => message);
+  }
+  it("keeps the note before delivered progress on restart in an unbound chat", async () => {
+    const rows = await interrupt([note, send, claudeMessageStart("answer"), delta("Partial")]);
+    expect(rows).toMatchObject(
+      ["Checking", "Progress.", "Partial"].map((text) => ({ content: [{ text }] })),
+    );
+  });
+  it("does not save protocol alone on restart", async () => {
+    expect(await interrupt([delta('<invoke name="Read">')])).toEqual([]);
+  });
+  it("keeps the unsaved extension of a settled interim on restart", async () => {
+    const rows = await interrupt([note, { ...interim, result: "Checking the file." }]);
+    expect(rows).toMatchObject([
+      { stopReason: "stop", content: [{ text: "Checking" }] },
+      { stopReason: "aborted", content: [{ text: "the file." }] },
+    ]);
+  });
+  it("joins native fragments in the same unfinished reply on restart", async () => {
+    const next = record("next", { type: "text", text: " the file." });
+    const rows = await interrupt([delta("Checking"), note, delta(" the file."), next]);
+    expect(rows).toMatchObject([
+      {
+        stopReason: "aborted",
+        content: [{ text: "Checking the file." }],
+        __openclaw: { externalId: "next" },
+      },
+    ]);
+  });
+  it("keeps an identical tail after a tool on restart", async () => {
+    const rows = await interrupt([note, tool, claudeMessageStart("answer"), delta("Checking")]);
+    expect(rows).toMatchObject([
+      { stopReason: "stop", content: [{ text: "Checking" }] },
+      { stopReason: "aborted", content: [{ text: "Checking" }] },
+    ]);
+    expect(rows.at(-1)).not.toHaveProperty("__openclaw.externalId");
+  });
+  it.each(["process", "node", "plugin"])(
+    "saves only the unfinished reply on restart through %s",
+    async (transport) => {
+      const rows = await interrupt(
+        [note, tool, claudeMessageStart("answer"), delta("Partial")],
+        transport,
+      );
+      expect(rows).toMatchObject([
+        { content: [{ text: "Checking" }], stopReason: "stop", __openclaw: { externalId: "note" } },
+        { content: [{ text: "Partial" }], stopReason: "aborted" },
+      ]);
+    },
+  );
+  it.each([
+    ["result after interim", [interim, { type: "result", result: "Done." }], "First.\nDone."],
+    ["short native record", [delta("Checking the file."), note], "Checking the file."],
+    ["split reasoning", [delta("<think>private", 0), delta(" thought</think>Done.", 1)], "Done."],
+    ["fenced example", [delta("```xml\n", 0), delta("<invoke>\n```", 1)], fence],
+    ["partial after interim", [interim, delta("Next")], "First.\nNext"],
+    [
+      "unrecorded text before a tool",
+      [delta("Looking."), tool, claudeMessageStart("answer"), delta("Partial")],
+      "Looking.\nPartial",
+    ],
+    [
+      "completed native before result",
+      [note, { ...interim, result: "Checking" }, { type: "result", result: "Done." }],
+      "Done.",
+    ],
+    ["protocol suffix", [delta('Ready.\n<invoke name="Read">')], "Ready."],
+  ] as const)("keeps one visible answer on restart: %s", async (name, frames, text) => {
+    const rows = await interrupt(frames);
+    const previous =
+      name === "completed native before result"
+        ? [{ stopReason: "stop", content: [{ text: "Checking" }] }]
+        : [];
+    expect(rows).toMatchObject([
+      ...previous,
+      { role: "assistant", stopReason: "aborted", content: [{ text }] },
+    ]);
+    if (name === "short native record") {
+      expect(rows[0]).toMatchObject({
+        __openclaw: { externalId: "note", cliSessionId: "session" },
+      });
+    }
+  });
+  it.each([
+    createAgentRunDirectAbortError("user-stop"),
+    createAgentRunSupersededAbortError(),
+    new DOMException("deadline", "TimeoutError"),
+  ])("does not save an unfinished reply on %s", async (reason) => {
+    expect(await interrupt([delta("Partial")], "plugin", reason)).toEqual([]);
+  });
 
   it.each([true, false])(
     "marks only rejected protocol on interruption (protocol=%s)",

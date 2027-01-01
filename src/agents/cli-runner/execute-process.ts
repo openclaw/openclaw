@@ -335,6 +335,20 @@ export async function executeCliProcess(params: {
           params.events.assistantSource.nativeReplies?.delete(externalId);
           params.options?.onNativeReplyRejected?.(externalId);
         },
+        onPendingReply: (read) =>
+          params.options?.onPendingReply?.(() =>
+            params.toolTracking.shouldSuppressAssistantOutput()
+              ? []
+              : read().map(({ text, externalIds }) => ({
+                  text:
+                    text &&
+                    applyPluginTextReplacements(
+                      text,
+                      context.backendResolved.textTransforms?.output,
+                    ),
+                  externalIds,
+                })),
+          ),
         onNativeReplyPhase: params.options?.onNativeReplyPhase,
         onNativeRepliesSettled: params.options?.onNativeRepliesSettled,
         onNativeReply: (reply) => {

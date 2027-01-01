@@ -100,7 +100,7 @@ import {
 import { assertParticipationRuntime } from "./participation-ceiling.js";
 import { isRequiredReplyExpectation, resolveReplyExpectation } from "./reply-completion.js";
 import { resolveRunCensusTrigger } from "./run-census-trigger.js";
-import { isAgentRunDirectAbortReason } from "./run-termination.js";
+import { isAgentRunDirectAbortReason, readAgentRunAbortCause } from "./run-termination.js";
 import { resolveEffectiveSessionReadOnly } from "./session-permission-exec-mode.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -519,7 +519,7 @@ async function runPreparedCliAgentOwned(
         stopFallbackAfterToolEffects(error, refused);
         await persistStoppedFirstCliSession(error, refused, cliSessionIdToUse);
       }
-      await nativeReplies.persistFailed(error);
+      await nativeReplies.persistFailed(error, getCliMessagingDeliveryEvidence(error));
       throw error;
     });
     const report = context.memoryScribe?.formatReport(
@@ -535,6 +535,12 @@ async function runPreparedCliAgentOwned(
     try {
       params.assertCurrent?.();
     } catch (error) {
+      if (
+        !turnSideEffectsDisabled &&
+        readAgentRunAbortCause(params.abortSignal?.reason ?? error) === "restart"
+      ) {
+        await nativeReplies.persistFailed(error, output);
+      }
       await persistStoppedFirstCliSession(error, output, cliSessionIdToUse);
       throw error;
     }
