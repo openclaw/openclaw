@@ -334,6 +334,33 @@ test("a next try that could not be saved is saved again", async () => {
   ]);
 });
 
+test("a read error right after a failed turn does not lose the next try", async () => {
+  readsRowThenFails();
+  vi.mocked(owedStore.readPendingOwed)
+    .mockImplementationOnce(async (item) => ({ ...item, text: "a" }))
+    .mockRejectedValueOnce(new Error("read interrupted"));
+  owed("a");
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(mocks.enqueue.mock.calls.map(([, options]) => options.sourceTurnId)).toEqual([
+    "a",
+    "a:retry-1",
+  ]);
+});
+
+test("a turn that fails as a restart begins leaves its next try for the new Gateway", async () => {
+  readsRowThenFails();
+  const fails = mocks.enqueue.getMockImplementation()!;
+  mocks.enqueue.mockImplementation((...args) => {
+    gatewayWork.markGatewayRestartDraining();
+    return fails(...args);
+  });
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect(result.settled).resolves.toBe(false);
+  expect(mocks.enqueue).toHaveBeenCalledOnce();
+  expect([...rows.keys()]).toEqual(["a:retry-1"]);
+});
+
 test("Stop between two tries ends the result", async () => {
   readsRowThenFails();
   const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
