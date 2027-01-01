@@ -18,6 +18,12 @@ export const expectedSessionPlacement = (
   row: Parameters<typeof expectedPlacement>[0] & Pick<GatewaySessionRow, "archived">,
 ) => ({ ...expectedPlacement(row), expectedArchived: row.archived === true });
 
+export const keepsThreadOnGroupChange = (row: {
+  category?: string | null;
+  sidebarParentHidden?: boolean;
+  sidebarParentKey?: string;
+}) => Boolean(row.category && (row.sidebarParentKey || row.sidebarParentHidden));
+
 export const isPlacementExpectation = (field: string) =>
   field === "expectedSidebarRoot" ||
   field === "expectedSidebarParentKey" ||

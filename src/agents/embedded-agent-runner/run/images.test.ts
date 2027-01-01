@@ -26,6 +26,7 @@ import type { AgentMessage } from "../../runtime/index.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { createHostSandboxFsBridge } from "../../test-helpers/host-sandbox-fs-bridge.js";
 import { createUnsafeMountedSandbox } from "../../test-helpers/unsafe-mounted-sandbox.js";
+import { registerAgentWorkspaceAccess } from "../../workspace-access.js";
 import { log } from "../logger.js";
 import { describedImageUnderstanding } from "./image-description.test-support.js";
 import {
@@ -757,6 +758,54 @@ describe("admitted media references", () => {
     });
     expect(result.images[0]).toMatchObject(image());
   });
+  it.each([
+    { source: "sandbox copy", sandboxRead: true },
+    { source: "managed URI", sandboxRead: false },
+    { source: "Gateway remote cache", sandboxRead: false },
+  ])(
+    "loads a staged $source with turn attachment preparation bound",
+    async ({ source, sandboxRead }) => {
+      const sandbox = sandboxAt(tempDirs.make("openclaw-native-image-bound-"));
+      const read = vi.spyOn(sandbox.bridge, "readFile");
+      const relative = "media/inbound/telegram-photo.png";
+      const stateDir = tempDirs.make("openclaw-native-image-state-");
+      setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
+      let location: { path?: string; workspaceDir?: string } = {};
+      if (source === "sandbox copy") {
+        await writeImage(sandbox.root, relative);
+        location = { path: relative };
+      } else if (source === "Gateway remote cache") {
+        const workspaceDir = path.join(stateDir, "media", "remote-cache", "session");
+        location = { path: await writeImage(workspaceDir, "input-photo.png"), workspaceDir };
+      } else {
+        await writeImage(stateDir, relative);
+      }
+      const release = registerAgentWorkspaceAccess(sandbox.root, {
+        bridge: sandbox.bridge,
+        prepareTurnAttachments: async () => undefined,
+      });
+      try {
+        const result = await loadImages({
+          prompt: "",
+          media: [
+            {
+              ...location,
+              url: "media://inbound/telegram-photo.png",
+              staged: true,
+              contentType: "image/png",
+            },
+          ],
+          workspaceDir: sandbox.root,
+          workspaceOnly: true,
+          sandbox,
+        });
+        expect(result).toMatchObject({ images: [image()], failedMediaCount: 0 });
+        expect(read.mock.calls.length > 0).toBe(sandboxRead);
+      } finally {
+        release();
+      }
+    },
+  );
   it.each([false, true])(
     "rejects encoded traversal claim-check facts (sandbox=%s)",
     async (sandboxed) => {

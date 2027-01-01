@@ -32,7 +32,7 @@ import {
 } from "./clawhub-bootstrap-artifact.mjs";
 import { collectPublishableCorePackages } from "./npm-core-release-packages.mjs";
 import { resolveNpmJsonEntries } from "./npm-json-output.mts";
-import { npmRegistryReadbackDeadline } from "./npm-publish-plan.mjs";
+import { classifyNpmDistTagVersion, npmRegistryReadbackDeadline } from "./npm-publish-plan.mjs";
 import { collectClawHubPublishablePluginPackages } from "./plugin-clawhub-release.ts";
 import {
   collectPublishablePluginPackages,
@@ -879,7 +879,12 @@ function createNpmBetaFloorError(errors: readonly string[]): Error {
   );
 }
 
-async function verifyNpmPackage(packageName: string, version: string, distTag: string) {
+async function verifyNpmPackage(
+  packageName: string,
+  version: string,
+  distTag: string,
+  role?: "core-companion",
+) {
   const raw = await runNpmViewWithRetry([
     "view",
     `${packageName}@${version}`,
@@ -895,7 +900,11 @@ async function verifyNpmPackage(packageName: string, version: string, distTag: s
       `${packageName}: expected npm version ${version}, got ${fields.version ?? "<missing>"}.`,
     );
   }
-  if (fields.distTagVersion !== version) {
+  const superseded =
+    role === "core-companion" &&
+    distTag === "extended-stable" &&
+    classifyNpmDistTagVersion(fields.distTagVersion, version) === "ahead";
+  if (fields.distTagVersion !== version && !superseded) {
     throw new Error(
       `${packageName}: npm dist-tag ${distTag} points to ${fields.distTagVersion ?? "<missing>"}, expected ${version}.`,
     );
@@ -1791,11 +1800,11 @@ export async function verifyBetaRelease(
     const openclawNpm = await verifyNpmPackage("openclaw", args.version, args.distTag);
     diagnostic.observeNpmPublication({ stage: "coreNpm" });
     const corePackages = collectPublishableCorePackages(rootDir);
-    const checkBetaFloor = args.distTag !== "latest";
+    const checkBetaFloor = args.distTag !== "latest" && args.distTag !== "extended-stable";
     for (const name of ["openclaw", ...corePackages.map((pkg) => pkg.name)]) {
       if (!checkBetaFloor) {
         if (name !== "openclaw") {
-          await verifyNpmPackage(name, args.version, args.distTag);
+          await verifyNpmPackage(name, args.version, args.distTag, "core-companion");
         }
         continue;
       }

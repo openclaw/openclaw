@@ -36,6 +36,7 @@ import {
   createSessionCatalogRequestNodeSnapshot,
   listSessionCatalogProvider,
   resolveProviderCreateTarget,
+  resolveSessionCatalogProvider,
 } from "./session-catalog-provider-access.js";
 import { readAuthorizedSessionCatalog } from "./session-catalog-read.js";
 import { catalogError, respondMissingSessionCatalog } from "./session-catalog-result.js";
@@ -51,12 +52,6 @@ import type {
   RespondFn,
 } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
-
-export function resolveSessionCatalogProvider(
-  catalogId: string,
-): SessionCatalogProvider | undefined {
-  return catalogRegistrationSnapshot().providers.find((candidate) => candidate.id === catalogId);
-}
 
 type SessionCatalogCreateTargetResolution =
   | { ok: true; target: SessionCatalogCreateTarget & { pluginOwnerId: string } }

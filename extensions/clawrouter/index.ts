@@ -69,14 +69,16 @@ const UPSTREAM_SPEND_CODES = new Set([
   "project_spend_limit_exceeded",
 ]);
 
+function stripRetryTiming(message: string): string {
+  return message.replace(/; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i, "");
+}
+
 function isUpstreamSpendDenial(code: string | undefined, message: string): boolean {
   if (code && code !== "429" && code !== "rate_limit_error") {
     return UPSTREAM_SPEND_CODES.has(code);
   }
   try {
-    const envelope = message
-      .replace(/^429(?:\s+|:\s*)/, "")
-      .replace(/; Retry-After: (?:\d+(?:\.\d+)?|Infinity) seconds$/, "");
+    const envelope = stripRetryTiming(message).replace(/^429(?:\s+|:\s*)/, "");
     const body = readRecord(JSON.parse(envelope));
     const error = readRecord(body?.error);
     if (typeof error?.code === "string") {
@@ -407,15 +409,22 @@ export default defineSingleProviderPluginEntry({
           return undefined;
         }
         if (status === 402 || status === 403) {
-          const routeCode = status === 402 ? "provider_budget_exhausted" : "model_not_allowed";
-          if (code === routeCode) {
+          const routeCodes =
+            status === 402
+              ? ["provider_budget_exhausted"]
+              : ["model_not_allowed", "oauth_not_allowed_for_organization"];
+          if (code && routeCodes.includes(code)) {
             return "route_unavailable";
           }
           if (code === undefined || code === String(status)) {
             try {
-              const prefix = status === 402 ? /^402(?:\s+|:\s*)/ : /^403:\s*/;
-              const body = readRecord(JSON.parse(errorMessage.replace(prefix, "")));
-              if (readRecord(body?.error)?.code === routeCode) {
+              const prefix = status === 402 ? /^402(?:\s+|:\s*)/ : /^403(?:\s+|:\s*)/;
+              const body = readRecord(
+                JSON.parse(stripRetryTiming(errorMessage).replace(prefix, "")),
+              );
+              const error = readRecord(body?.error);
+              const errorCode = error?.code ?? readRecord(error?.details)?.error_code;
+              if (typeof errorCode === "string" && routeCodes.includes(errorCode)) {
                 return "route_unavailable";
               }
             } catch {}
@@ -426,6 +435,42 @@ export default defineSingleProviderPluginEntry({
           : undefined;
       },
       manifestAuth: {
+        async selectModel(ctx, apiKey) {
+          const progress = ctx.prompter.progress(
+            "Loading models available to your ClawRouter key…",
+          );
+          const catalog = await buildClawRouterProviderConfig({
+            apiKey,
+            discoveryApiKey: apiKey,
+            baseUrl: configuredBaseUrl(ctx.config),
+            signal: ctx.signal,
+          })
+            .catch(() => undefined)
+            .finally(() => progress.stop());
+          ctx.signal?.throwIfAborted();
+          ctx.assertCurrent?.();
+          if (!catalog) {
+            return {
+              error:
+                "Could not load ClawRouter models. Check the connection and key, then retry or choose another provider.",
+            };
+          }
+          const options = catalog.models
+            .filter(
+              (model) =>
+                model.inference?.chat !== false && model.inference?.chatEvidence !== "unlikely",
+            )
+            .map(({ id }) => ({ value: `${PROVIDER_ID}/${id}`, label: id }));
+          if (!options.length) {
+            return {
+              error:
+                "This ClawRouter key has no available chat models. Use a key with chat access or choose another provider.",
+            };
+          }
+          return options.length === 1
+            ? options[0]!.value
+            : await ctx.prompter.select({ message: "ClawRouter model", searchable: true, options });
+        },
         hint: "Credential-scoped access to approved models and budgets",
         noteTitle: "ClawRouter",
         noteMessage: [

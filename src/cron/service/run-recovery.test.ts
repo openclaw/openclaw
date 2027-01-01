@@ -471,7 +471,7 @@ describe("worker-owned startup recovery", () => {
     expect(store.receiptStatus(manual.receiptId)).toMatchObject({ status: "interrupted" });
     expect(recovered).toMatchObject({
       enabled: false,
-      state: { lastDeliveryStatus: "unknown", forcePreservedNextRunAtMs: retryAtMs },
+      state: { lastDeliveryStatus: "not-requested", forcePreservedNextRunAtMs: retryAtMs },
     });
     expect(recovered?.state.nextRunAtMs).toBeUndefined();
 
