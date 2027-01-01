@@ -56,13 +56,13 @@ it.each(["durable", "incognito"])(
       const expectValue = (binding: ReturnType<typeof bind>, key: string, value: unknown) =>
         expect(binding.cell().load(key)).resolves.toMatchObject({ value });
       const expectMissing = (binding: ReturnType<typeof bind>, key: string) =>
-        expect(binding.cell().load(key)).resolves.toEqual({});
+        expect(binding.cell().load(key)).resolves.toEqual({ networkContent: false });
       let restoreRead = () => {};
       try {
         const manager = await SessionManager.openAsync(scope, dir);
         const initial = bind(manager);
         const first = initial.cell();
-        await first.save("old", { retained: true });
+        await first.save("old", { retained: true }, true);
         await first.commit();
         const old = manager.getLeafId()!;
         close(initial.owner);
@@ -93,9 +93,9 @@ it.each(["durable", "incognito"])(
         } finally {
           gate.release();
         }
-        await expect(read).resolves.toEqual({ value: { retained: true } });
+        await expect(read).resolves.toEqual({ value: { retained: true }, networkContent: true });
         const next = resumed.cell();
-        await next.save("current", "visible");
+        await next.save("current", "visible", false);
         await next.commit();
         await expectValue(resumed, "current", "visible");
         await expectValue(resumed, "old", { retained: true });
@@ -107,7 +107,7 @@ it.each(["durable", "incognito"])(
         await expectValue(branched, "old", { retained: true });
         await expectMissing(branched, "current");
         const branchCell = branched.cell();
-        await branchCell.save("branch", "selected");
+        await branchCell.save("branch", "selected", false);
         await branchCell.commit();
         close(branched.owner);
         const kept = await selected.appendMessageAsync(makeUserMessage("Keep this turn", 11));
