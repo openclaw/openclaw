@@ -70,6 +70,7 @@ import {
   bindSteeredReplyCompletion,
   captureSteeredReplyPayloads,
   finishSteeredReplyCompletion,
+  flushSteeredReplyCompletion,
   recordSteeredReplyCompletion,
 } from "./steered-reply-completion.js";
 import { buildTestCtx } from "./test-ctx.js";
@@ -197,6 +198,7 @@ describe("dispatchReplyFromConfig owner settlement", () => {
     const execution = {
       onStarted() {},
       onTerminal() {},
+      onDeliverySubmitted: () => flushSteeredReplyCompletion(operation),
       onDelivered: () => finishSteeredReplyCompletion(operation),
     };
     const dispatcher = createReplyDispatcher({

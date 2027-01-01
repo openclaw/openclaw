@@ -139,6 +139,7 @@ import {
 } from "./session-event-terminal.js";
 import {
   finishSteeredReplyCompletion,
+  flushSteeredReplyCompletion,
   recordSteeredReplyCompletion,
 } from "./steered-reply-completion.js";
 
@@ -722,15 +723,22 @@ export function enqueueSessionEventForHost(
         !hasUnansweredSteeredUserInput(operation)),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
-  const finishJoinedReplies = (completion?: Parameters<typeof finishSteeredReplyCompletion>[1]) => {
+  const settleJoinedReplies = async (finish: () => Promise<void>) => {
     if (failure !== undefined) {
       recordSteeredReplyCompletion(operation, {
         kind: "failed",
         error: formatErrorMessage(failure),
       });
     }
-    return finishSteeredReplyCompletion(operation, completion);
+    try {
+      await finish();
+    } catch (error) {
+      failure ??= error instanceof Error ? error : String(error);
+      throw error;
+    }
   };
+  const finishJoinedReplies = (completion?: Parameters<typeof finishSteeredReplyCompletion>[1]) =>
+    settleJoinedReplies(() => finishSteeredReplyCompletion(operation, completion));
   const deliveredReplies: ReplyPayload[] = [];
   let attachReplyMedia: ((payloads: ReplyPayload[]) => Promise<void>) | undefined;
   const attachDeliveredMedia = async () => {
@@ -1060,13 +1068,10 @@ export function enqueueSessionEventForHost(
             : {}),
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,
+          onDeliverySubmitted: () =>
+            settleJoinedReplies(() => flushSteeredReplyCompletion(operation)),
           onDelivered: async () => {
-            try {
-              await finishJoinedReplies();
-            } catch (error) {
-              failure ??= error instanceof Error ? error : String(error);
-              throw error;
-            }
+            await finishJoinedReplies();
             await attachDeliveredMedia();
           },
           prepareInput: async (recorder, sourceSignal) => {

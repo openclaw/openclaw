@@ -331,6 +331,10 @@ describe("session event target custody", () => {
           }
           recordSteeredReplyCompletion(operation, { kind: "completed" });
           execution.onStarted("event-run");
+          if (mode === "direct-preparation") {
+            await execution.onDeliverySubmitted!();
+            expect(deliver).not.toHaveBeenCalled();
+          }
           if (mode === "queued") {
             execution.onFailed?.(cause);
             await replyOptions!.onQueuedFollowupReplyBatch!({

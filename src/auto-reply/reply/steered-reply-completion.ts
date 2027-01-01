@@ -221,6 +221,16 @@ export function captureSteeredReplyPayloads(
   };
 }
 
+export async function flushSteeredReplyCompletion(
+  operation: ReplyOperation | undefined,
+): Promise<void> {
+  await waitForSteeredDeliveries(
+    (read(operation)?.sources ?? [])
+      .filter(({ payloads }) => payloads.length > 0)
+      .map(({ run }) => finishSteeredReplyCompletion(operation, undefined, run)),
+  );
+}
+
 export async function finishSteeredReplyCompletion(
   operation: ReplyOperation | undefined,
   completion?: Completion,
