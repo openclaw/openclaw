@@ -87,7 +87,6 @@ export function runningSidebarCatalogs(
       const sessions = host.sessions.filter(
         (session) =>
           (!session.sessionKey || !projectedRows.has(session.sessionKey)) &&
-          !session.waitingForUserInput &&
           isCatalogSessionRunning(session),
       );
       return sessions.length ? [{ ...host, sessions }] : [];

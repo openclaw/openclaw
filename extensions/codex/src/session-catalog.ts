@@ -203,12 +203,6 @@ function catalogHostMapper(
             ...(name ? { name } : {}),
             ...(session.cwd ? { cwd: session.cwd } : {}),
             status: session.status,
-            ...(session.status === "active" &&
-            session.activeFlags?.some(
-              (flag) => flag === "waitingOnUserInput" || flag === "waitingOnApproval",
-            )
-              ? { waitingForUserInput: true }
-              : {}),
             ...(session.createdAt != null ? { createdAt: session.createdAt } : {}),
             ...(session.updatedAt != null ? { updatedAt: session.updatedAt } : {}),
             ...(session.recencyAt != null ? { recencyAt: session.recencyAt } : {}),

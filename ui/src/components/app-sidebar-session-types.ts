@@ -266,6 +266,9 @@ export function isSidebarRunWorking(
   session: SidebarRecentSession,
   active = session.isRunVisuallyActive ?? session.hasActiveRun,
 ): boolean {
+  if (session.yieldWaitReasons?.includes("background-command")) {
+    return true;
+  }
   return (
     active &&
     session.status !== "queued" &&

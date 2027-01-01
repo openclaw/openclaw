@@ -1779,6 +1779,40 @@ describe("sidebar projection memo", () => {
     expect(sessions.list).toHaveBeenCalledTimes(reads);
   });
 
+  it("tracks background commands independently of a turn, a question or leftover processes", async () => {
+    const chat = session("command", { hasActiveRun: false, backgroundProcessCount: 1 });
+    const child = session("worker", {
+      key: "agent:main:subagent:worker",
+      spawnedBy: key("parent"),
+      hasActiveRun: false,
+    });
+    const parent = session("parent", { childSessions: [child.key] });
+    const { sidebar, gateway, row, publish } = await mount([chat, parent, child]);
+    await update(sidebar, () => sidebar.toggleRunningSessions());
+    expect(row(chat.key)).toBeNull();
+    expect(row(parent.key)).toBeNull();
+    await update(sidebar, () =>
+      publish([
+        { ...chat, yieldWaitReasons: ["background-command"] },
+        parent,
+        { ...child, yieldWaitReasons: ["background-command"] },
+      ]),
+    );
+    expect(row(chat.key)).not.toBeNull();
+    expect(row(parent.key)).not.toBeNull();
+    expect(row(child.key)).toBeNull();
+    await update(sidebar, () => requestQuestion(gateway, chat.key));
+    expect(row(chat.key)).not.toBeNull();
+    await update(sidebar, () =>
+      publish([chat, parent, { ...child, yieldWaitReasons: ["message"] }]),
+    );
+    expect(row(chat.key)).toBeNull();
+    expect(row(parent.key)).toBeNull();
+    await update(sidebar, () => sidebar.toggleRunningSessions());
+    expect(row(chat.key)).not.toBeNull();
+    expect(row(parent.key)).not.toBeNull();
+  });
+
   it("removes a chat while it waits for an answer and restores it when work resumes", async () => {
     const target = session("ask", { hasActiveRun: true, status: "running" });
     const { sidebar, gateway, row } = await mount([target]);

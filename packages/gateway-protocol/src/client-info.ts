@@ -103,7 +103,6 @@ export const GATEWAY_CLIENT_CAPS = {
   RUN_TOOL_BINDINGS: "run-tool-bindings",
   ROSTER_MESSAGE_BODIES_OPTIONAL: "roster-message-bodies-optional",
   SECRET_STORE_OWNER: "secret-store-owner",
-  SESSION_CATALOG_USER_WAIT: "session-catalog-user-wait",
   SESSION_SCOPED_EVENTS: "session-scoped-events",
   SESSION_EDITOR_ATTACHMENT_WARNINGS: "session-editor-attachment-warnings",
   SESSION_EDITOR_INLINE_VIDEO: "session-editor-inline-video",

@@ -434,26 +434,27 @@ describe("sidebar session feedback", () => {
     await expectHint(sidebar);
   });
 
-  it("keeps the active catalog indicator but filters a standalone question until work resumes", async () => {
+  it("follows standalone catalog activity through idle and resumed work", async () => {
     const { sidebar, enableCatalog, reply } = await emptyCatalogFixture();
     const working = matchingCatalog();
     working.catalogs[0]!.hosts[0]!.sessions[0]!.status = "active";
-    const waiting = structuredClone(working);
-    waiting.catalogs[0]!.hosts[0]!.sessions[0]!.waitingForUserInput = true;
+    const idle = matchingCatalog();
+    idle.catalogs[0]!.hosts[0]!.sessions[0]!.status = "idle";
     const indicator = () =>
       sidebar.querySelector("[data-catalog-session-key].session-row-host--running");
     reply(async () => working);
     enableCatalog();
-    await vi.waitFor(() => expect(indicator()).not.toBeNull());
+    await vi.waitFor(() => expect(indicator()?.textContent).toContain("Catalog conversation"));
     sidebar.toggleRunningSessions();
     await settleLitElement(sidebar);
     expect(indicator()?.textContent).toContain("Catalog conversation");
-    reply(async () => waiting);
+    reply(async () => idle);
     await sidebar.sessionData.refreshSessionCatalogs();
     await vi.waitFor(() => expect(sidebar.textContent).toContain(hint));
     expect(sidebar.textContent).not.toContain("Catalog conversation");
     sidebar.toggleRunningSessions();
-    await vi.waitFor(() => expect(indicator()?.textContent).toContain("Catalog conversation"));
+    await vi.waitFor(() => expect(sidebar.textContent).toContain("Catalog conversation"));
+    expect(indicator()).toBeNull();
     sidebar.toggleRunningSessions();
     await vi.waitFor(() => expect(sidebar.textContent).toContain(hint));
     reply(async () => working);

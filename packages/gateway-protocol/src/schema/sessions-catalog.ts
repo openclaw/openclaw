@@ -101,7 +101,6 @@ export const SessionCatalogSessionSchema = closedObject({
   color: Type.Optional(Type.String()),
   cwd: Type.Optional(Type.String()),
   status: NonEmptyString,
-  waitingForUserInput: Type.Optional(Type.Boolean()),
   createdAt: Type.Optional(Type.Number()),
   updatedAt: Type.Optional(Type.Number()),
   recencyAt: Type.Optional(Type.Number()),

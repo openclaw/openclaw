@@ -155,10 +155,11 @@ for worker desktop setup.
 
 ## Sidebar navigation
 
-**Running sessions** hides queued chats and those awaiting answers or Codex
-approval. Select the pulse again to restore groups.
+**Running sessions** includes background commands, not chats simply queued or
+awaiting replies. Standalone CLI chats follow catalog activity, so Codex may stay
+visible pending approval or input. Toggle the pulse to restore groups.
 
-**Reset** in **Filter & sort** restores these defaults without changing the owner:
+**Filter & sort → Reset** keeps the owner:
 
 | Setting                  | Choices                               | Default        |
 | ------------------------ | ------------------------------------- | -------------- |

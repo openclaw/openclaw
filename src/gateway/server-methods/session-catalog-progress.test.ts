@@ -1,12 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
-import {
-  catalogHost,
-  catalogProvider as provider,
-  catalogSession,
-} from "./session-catalog.fixtures.test-support.js";
+import { catalogProvider as provider } from "./session-catalog.fixtures.test-support.js";
 import {
   call,
   hoisted,
@@ -17,44 +12,6 @@ import {
 
 describe("session catalog progress ownership", () => {
   beforeEach(resetSessionCatalogTestState);
-
-  it("sends user waits only to opted-in catalog readers in progress and final replies", async () => {
-    const active = catalogSession("waiting", { status: "active", canContinue: false });
-    const working = catalogSession("working", { status: "active", canContinue: false });
-    const host = catalogHost({ sessions: [{ ...active, waitingForUserInput: true }, working] });
-    hoisted.activeRegistry.sessionCatalogs = [
-      {
-        provider: provider("codex", {
-          list: async ({ onHost }) => {
-            onHost?.(host);
-            return [host];
-          },
-        }),
-      },
-    ];
-    for (const modern of [false, true]) {
-      const progressId = modern ? "modern" : "legacy";
-      const connect = gatewayConnect([]);
-      if (modern) {
-        connect.caps = [GATEWAY_CLIENT_CAPS.SESSION_CATALOG_USER_WAIT];
-      }
-      const broadcastToConnIds = vi.fn();
-      const reply = await call(
-        "sessions.catalog.list",
-        { progressId },
-        {},
-        { connId: progressId, connect },
-        { broadcastToConnIds },
-      );
-      const expected = modern
-        ? [{ ...active, waitingForUserInput: true }, working]
-        : [active, working];
-      expect(broadcastToConnIds.mock.calls[0]?.[1].catalog.hosts[0].sessions).toStrictEqual(
-        expected,
-      );
-      expect(reply.mock.calls[0]?.[1].catalogs[0].hosts[0].sessions).toStrictEqual(expected);
-    }
-  });
 
   it.each([false, true])(
     "streams hosts only to the requester and honors final withdrawal (withdrawn=%s)",
