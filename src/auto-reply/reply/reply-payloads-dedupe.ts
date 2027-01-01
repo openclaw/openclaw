@@ -157,6 +157,15 @@ export function filterMessagingToolMediaDuplicates(params: {
   return nextPayloads ?? payloads;
 }
 
+export async function omitUnchangedSentMedia(
+  payload: ReplyPayload,
+  sends: MessagingToolSend[],
+): Promise<ReplyPayload> {
+  const { messagingToolSentTargets } = await unchangedMedia({ messagingToolSentTargets: sends });
+  const sentMediaUrls = messagingToolSentTargets.flatMap((sent) => sent.mediaUrls ?? []);
+  return filterMessagingToolMediaDuplicates({ payloads: [payload], sentMediaUrls })[0] ?? payload;
+}
+
 export function hasEnabledDeliveryOperation(payload: ReplyPayload): boolean {
   const pin = payload.delivery?.pin;
   return pin === true || (typeof pin === "object" && pin.enabled);
