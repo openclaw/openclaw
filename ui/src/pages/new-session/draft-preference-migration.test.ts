@@ -328,53 +328,41 @@ describe("a preference write that waits while the catalog changes", () => {
     };
   }
 
-  it("skips an Effort level withdrawn before the profile arrives", async () => {
+  const withdrawn = { models: [model(fallback, "low")] };
+
+  it.each([
+    { name: "a complete list", replies: [withdrawn] },
+    {
+      name: "a later list with another provider pending",
+      replies: [withdrawn, { ...withdrawn, pendingProviders: ["other"] }],
+    },
+  ])("skips every queued Effort level withdrawn by $name", async ({ replies }) => {
     const saved = { thinkingLevel: "low" };
-    const draft = await open(saved, {
-      models: [model(fallback, "low", "xhigh")],
-      pendingProviders: ["late"],
-    });
-    draft.effort("xhigh");
-    await draft.publish({ models: [model(fallback, "low")] });
-    expect(draft.control.thinkingLevel).toBe("");
-    expect(await draft.settle()).toEqual(saved);
+    for (const adopted of [false, true]) {
+      const draft = await open(saved, {
+        models: [model(fallback, "low", "high", "xhigh")],
+        pendingProviders: ["late"],
+      });
+      draft.speed();
+      draft.effort("high");
+      draft.effort("xhigh");
+      if (adopted) {
+        await draft.adopt();
+      }
+      for (const reply of replies) {
+        await draft.publish(reply);
+      }
+      expect(await draft.settle()).toEqual({ ...saved, fastMode: true });
+    }
   });
 
-  it("skips every queued Effort level withdrawn after the profile arrives", async () => {
-    const saved = { thinkingLevel: "low" };
-    const draft = await open(saved, {
-      models: [model(fallback, "low", "high", "xhigh")],
-      pendingProviders: ["late"],
-    });
-    draft.speed();
-    draft.effort("high");
-    draft.effort("xhigh");
-    await draft.adopt();
-    await draft.publish({ models: [model(fallback, "low")] });
-    expect(draft.control.thinkingLevel).toBe("");
-    expect(await draft.settle()).toEqual({ ...saved, fastMode: true });
-  });
-
-  it("keeps a remembered model that returns before its removal is saved", async () => {
-    const saved = { model: "remembered/a", thinkingLevel: "high" };
-    const listed = [model(fallback, "low", "high")];
-    const draft = await open(saved, { models: listed, pendingProviders: ["remembered"] });
-    draft.speed();
-    await draft.adopt();
-    await draft.publish({ models: listed });
-    await draft.publish({ models: [...listed, model("remembered/a", "low", "high")] });
-    expect(await draft.settle()).toEqual({ ...saved, fastMode: true });
-  });
-
-  it("saves a confirmed removal that is still current", async () => {
-    const listed = [model(fallback, "low", "high")];
+  it("saves a queued Effort level that is still offered", async () => {
     const draft = await open(
-      { model: "remembered/a", thinkingLevel: "high" },
-      { models: listed, pendingProviders: ["remembered"] },
+      { thinkingLevel: "low" },
+      { models: [model(fallback, "low", "xhigh")], pendingProviders: ["late"] },
     );
-    draft.speed();
-    await draft.adopt();
-    await draft.publish({ models: listed });
-    expect(await draft.settle()).toEqual({ fastMode: true });
+    draft.effort("xhigh");
+    await draft.publish({ models: [model(fallback, "low", "xhigh")] });
+    expect(await draft.settle()).toEqual({ thinkingLevel: "xhigh" });
   });
 });

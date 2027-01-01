@@ -34,6 +34,7 @@ import {
   reconcilePreference,
   type ModelSelectionChange,
   type NewSessionModelLoadOptions,
+  type SavedModelMatch,
 } from "./model-selection.ts";
 import {
   reconcileDraftModelSelection,
@@ -74,7 +75,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   private draftAccount:
     | (Pick<UserModelAccount, "authProfileId" | "provider"> & { model: string })
     | undefined;
-  private savedPreference: NewSessionPreference | null | undefined;
   private pendingPreference: NewSessionPreference | null | undefined;
   private pendingAgent: GatewayAgentRow | undefined;
   private pendingContext: ApplicationContext | undefined;
@@ -134,13 +134,11 @@ export class NewSessionModelControl extends NewSessionModelSelection {
           if (this.ownsMetadata()) {
             this.assignMetadataCatalog(result);
             this.metadataState.accountSelection = result.accountSelection;
-            if (!this.draftAccount) {
-              this.repairSavedPreference();
-              if (this.pendingSelectionGeneration === this.selectionGeneration) {
-                this.restorePreference();
-              } else if (!this.selected && this.canRepairPreference()) {
-                this.reconcileEffortEdit(this.reconcileOptions());
-              }
+            if (
+              !this.draftAccount &&
+              this.pendingSelectionGeneration === this.selectionGeneration
+            ) {
+              this.restorePreference();
             }
             this.initialModelPending = false;
             if (!this.draftAccount && result.modelSelectionPolicy?.restricted && this.selected) {
@@ -388,7 +386,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     const previousScope = this.metadataScope;
     const boundScope = this.bindMetadataSubscription(client, scope);
     const rebound = boundScope !== previousScope;
-    this.savedPreference = options.preference;
     this.pendingPreference = this.preferenceForDraft(options.preference, {
       policy: this.modelDefaultsPolicy,
       initialModel: this.initialModel,
@@ -410,7 +407,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         !this.draftAccount &&
         this.pendingSelectionGeneration === this.selectionGeneration
       ) {
-        this.repairSavedPreference();
         this.restorePreference();
       }
       this.restoringPreference = false;
@@ -539,10 +535,14 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       !policy?.restricted && this.initialModel === this.pendingPreference?.model
         ? this.initialModel
         : undefined;
-    const changed = this.restoreModelPreference(this.pendingPreference, {
-      ...this.reconcileOptions(),
-      linkedModel,
-    });
+    const changed = this.restoreModelPreference(
+      this.pendingPreference,
+      { ...this.reconcileOptions(), linkedModel },
+      !linkedModel &&
+        this.catalogConfirmed() &&
+        this.modelDefaultsPolicy !== "configured" &&
+        this.modelDefaultsPolicy !== null,
+    );
     if (changed) {
       this.notify();
     }
@@ -557,56 +557,29 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     };
   }
 
-  private repairSavedPreference() {
-    const { agentId, savedPreference } = this;
-    if (savedPreference && !this.initialModel) {
-      this.repairPreference(savedPreference, () =>
-        this.agentId === agentId && this.canRepairPreference()
-          ? this.reconcileOptions()
-          : undefined,
-      );
-    }
-  }
-
   private catalogConfirmed(): boolean {
-    const { status, displayOnly, refreshFailed, pendingProviders, modelSelectionPolicy } =
-      this.metadataState;
-    return (
-      status === "ready" &&
-      !displayOnly &&
-      !this.draftAccount &&
-      !refreshFailed &&
-      !pendingProviders?.length &&
-      !modelSelectionPolicy?.restricted
-    );
+    const { refreshFailed, pendingProviders, modelSelectionPolicy } = this.metadataState;
+    return !refreshFailed && !pendingProviders?.length && !modelSelectionPolicy?.restricted;
   }
 
-  private canRepairPreference(): boolean {
-    return (
-      this.catalogConfirmed() &&
-      this.modelDefaultsPolicy !== "configured" &&
-      this.modelDefaultsPolicy !== null
-    );
-  }
-
-  protected matchSavedModel(thinkingLevel: string) {
-    const { agentId, selected, catalog } = this;
-    const agentRuntime = this.agentRuntime ?? "";
-    const confirmed = this.canRepairPreference();
-    const target = { model: selected, agentRuntime: this.agentRuntime, thinkingLevel };
-    return (saved: NewSessionPreference | null | undefined) => {
-      if (
-        this.agentId === agentId &&
-        this.catalogConfirmed() &&
-        reconcilePreference(target, this.reconcileOptions()).thinkingLevel !== thinkingLevel
-      ) {
-        return false;
+  protected matchSavedModel(thinkingLevel: string): SavedModelMatch {
+    const { agentId, selected, agentRuntime, catalog } = this;
+    const confirmed = this.metadataState.status === "ready" && this.catalogConfirmed();
+    return (saved) => {
+      if (this.agentId === agentId && this.metadataState.hasSnapshot && !this.draftAccount) {
+        const offered = reconcilePreference(
+          { model: selected, agentRuntime, thinkingLevel },
+          this.reconcileOptions(),
+        );
+        if (offered.model === selected && offered.thinkingLevel !== thinkingLevel) {
+          return false;
+        }
       }
       if (!saved?.model || !selected) {
         return (saved?.model ?? "") === selected;
       }
       return (
-        (saved.agentRuntime ?? "") === agentRuntime &&
+        (saved.agentRuntime ?? "") === (agentRuntime ?? "") &&
         (saved.model === selected ||
           (confirmed && reconcilePreference(saved, { catalog }).model === selected))
       );
