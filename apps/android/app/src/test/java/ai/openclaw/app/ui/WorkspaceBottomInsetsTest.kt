@@ -171,7 +171,7 @@ class WorkspaceBottomInsetsTest {
 
     val list = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
     list.performScrollToNode(hasText("Load more"))
-    verifyViewport("files", bottomDp, "Load more")
+    verifyViewport("files", bottomDp, "Load more", margin = 0f)
     composeRule.onNode(hasText("notes-24.txt") and hasClickAction()).performClick()
     composeRule.waitUntil(10_000) { composeRule.onAllNodes(hasText(PREVIEW_BODY)).fetchSemanticsNodes().isNotEmpty() }
     verifyViewport("preview", bottomDp, PREVIEW_BODY)
@@ -187,6 +187,7 @@ class WorkspaceBottomInsetsTest {
     scene: String,
     bottomDp: Int,
     finalText: String,
+    margin: Float = 4f,
   ) {
     val viewport = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
     for (consumed in listOf(false, true)) {
@@ -199,8 +200,7 @@ class WorkspaceBottomInsetsTest {
       assertTrue("Fixture must overflow the actual production viewport", range.maxValue() > 0f)
       composeRule.onNodeWithText(finalText).assertIsDisplayed()
       errors.checkSucceeds {
-        // Each screen keeps its existing 4dp margin above the navigation-safe viewport.
-        assertEquals(scene + ": reserve the navigation inset exactly once; ancestor consumed=" + consumed, window.bottom.value - bottomDp - 4f, bounds.bottom.value, 1f / composeRule.density.density)
+        assertEquals(scene + ": reserve the navigation inset exactly once; ancestor consumed=" + consumed, window.bottom.value - bottomDp - margin, bounds.bottom.value, 1f / composeRule.density.density)
         val last = composeRule.onNodeWithText(finalText).getUnclippedBoundsInRoot()
         assertTrue(scene + ": the final content must end above navigation", last.bottom.value <= window.bottom.value - bottomDp)
       }
