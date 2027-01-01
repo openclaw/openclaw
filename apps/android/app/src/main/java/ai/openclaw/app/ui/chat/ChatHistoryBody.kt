@@ -17,6 +17,7 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatTranscriptAnchorState
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.MessageSpeechState
+import ai.openclaw.app.chat.pendingConnectorSignIns
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.GatewayMediaKind
@@ -128,6 +129,7 @@ internal fun ChatMessageList(
   sessionKey: String,
   mainSessionKey: String,
   fullMessageOwner: ChatComposerOwner,
+  agentName: String,
   selectionGeneration: Long,
   gatewayCatalogRevision: Long,
   prepareFullMessageRead: (ChatMessage) -> ChatController.FullMessageRead?,
@@ -166,6 +168,7 @@ internal fun ChatMessageList(
   onOpenDesktop: (ChatQuestionPrompt) -> Unit,
   onStarterPrompt: (String) -> Unit,
   onReplyMessage: (String) -> Unit,
+  onQuoteText: (String) -> Unit,
   sessionActionsEnabled: Boolean,
   onRewindMessage: (String) -> Unit,
   onForkMessage: (String) -> Unit,
@@ -174,6 +177,7 @@ internal fun ChatMessageList(
   inlineMediaPlaybackBlocked: Boolean,
   resolveInlineWidgetResource: suspend (String, ChatWidgetResource?) -> ChatWidgetResource?,
   inboundMediaBasePath: String?,
+  embedScriptsAllowed: Boolean,
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   loadOutboxImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
@@ -181,6 +185,8 @@ internal fun ChatMessageList(
   tabletopPanes: TabletopPaneBounds?,
   features: List<DisplayFeature>,
   conversationStatus: @Composable () -> Unit,
+  nodePermissionRetryEnabled: Boolean = false,
+  onRetryNodePermission: (String) -> Unit = {},
   browser: @Composable (Dp) -> Unit,
   detailsExpanded: Boolean,
   header: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
@@ -218,8 +224,9 @@ internal fun ChatMessageList(
     fullMessageOwner,
     stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
   ) { mutableStateOf(emptySet()) }
+  val connectorSignIns = remember(messages) { pendingConnectorSignIns(messages) }
   val timeline =
-    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
+    remember(history, connectorSignIns, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -228,6 +235,7 @@ internal fun ChatMessageList(
           outboxItems = outboxItems,
           recoveryOutboxItems = recoveryOutboxItems,
           questions = questions,
+          connectorSignIns = connectorSignIns,
           expandedWorkKeys = expandedWorkKeys,
           activeRunId = activeRunId,
           subagentRunning = subagentRunning && !gatewayOffline && healthOk,
@@ -263,7 +271,7 @@ internal fun ChatMessageList(
         val first = listState.firstVisibleItemIndex - if (historyPaging.hasNewer) 1 else 0
         val oldest = layout.visibleItemsInfo.lastOrNull()
         val overlapsPaging = historyPaging.hasOlder && oldest?.key == "history-older" && oldest.offset < layout.viewportStartOffset + jumpHeight
-        layout.viewportSize.height >= jumpHeight + readerLineHeight && !overlapsPaging && timeline.items.getOrNull(first) !is ChatTimelineItem.QuestionPrompt
+        layout.viewportSize.height >= jumpHeight + readerLineHeight && !overlapsPaging && timeline.items.getOrNull(first).let { it !is ChatTimelineItem.QuestionPrompt && it !is ChatTimelineItem.ConnectorSignIn }
       }
     }
   val floatJump = onJumpToLatest != null && !detailsExpanded && canFloatJump
@@ -275,6 +283,7 @@ internal fun ChatMessageList(
     with(density) {
       maxOf(ClawTheme.spacing.touchTarget.roundToPx(), readerLineHeight).toDp()
     }
+  val endPull = rememberChatEndPull(readerScroll.listState, enabled = timeline.items.isNotEmpty() && !historyPaging.hasNewer && !historyLoading)
   ChatPaneLayout(
     tabletopPanes = tabletopPanes,
     features = features,
@@ -287,18 +296,18 @@ internal fun ChatMessageList(
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
     transcript = { dockGap ->
-      CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation) {
+      val readers = remember(fullMessageOwner, readerScroll.navigation) { ChatReaders(onQuoteText, readerScroll.navigation::pause) }
+      CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation, LocalChatReaders provides readers) {
+        readers.Sheet()
         ChatMessageDisclosure(
           messages = messages,
           owner = fullMessageOwner,
           selectionGeneration = selectionGeneration,
           catalogRevision = gatewayCatalogRevision,
           prepareRead = prepareFullMessageRead,
-        ) { visibleContent, disclosure ->
-          val codeReaderFor =
-            key(fullMessageOwner, selectionGeneration, sessionKey) {
-              rememberChatCodeReaderForRow(messages, reply, fullMessageOwner, activeRunCount, visibleContent)
-            }
+        ) { openFullMessage, loadedMessage ->
+          // Only replies already behind the newest one at opening fold, so nothing collapses while it is being read.
+          val foldBefore = remember(fullMessageOwner, messages.any { it.role == "assistant" }) { messages.lastOrNull { it.role == "assistant" }?.timestampMs }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize()) {
             LazyColumn(
               modifier =
@@ -322,6 +331,7 @@ internal fun ChatMessageList(
                       if (down.position.y >= size.height + hiddenTop) down.consume()
                     }
                   }.nestedScroll(readerScroll.nestedScrollConnection)
+                  .then(endPull.modifier)
                   .onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
               state = readerScroll.listState,
               reverseLayout = true,
@@ -340,16 +350,16 @@ internal fun ChatMessageList(
                 ChatReaderItem(chatTimelineItemKey(item)) {
                   when (item) {
                     is ChatTimelineItem.Message -> {
+                      val longReply = item.message.role == "assistant" && isLongChatReply(item.message.content)
                       val messageBubble: @Composable () -> Unit = {
                         ChatBubble(
-                          codeReaders = codeReaderFor(item),
                           messageId = item.message.id,
                           entryId = item.message.entryId,
                           role = item.message.role,
                           live = false,
-                          content = visibleContent(item.message).filter { it.toolActivity == null },
-                          timestampMs = item.message.timestampMs,
-                          metadata = chatMessageMetadata(item.message),
+                          content = item.message.content.filter { it.toolActivity == null },
+                          agentName = agentName,
+                          details = chatMessageDetails(item.message),
                           interrupted = item.message.interrupted,
                           reactions = messageReactions[item.message.entryId].orEmpty(),
                           reactionViewerId = reactionViewerId,
@@ -361,22 +371,37 @@ internal fun ChatMessageList(
                           speechState = speechState,
                           onToggleListen = onToggleListen,
                           inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
+                          embedScriptsAllowed = embedScriptsAllowed,
                           inlineWidgetResolverReady = healthOk,
                           resolveInlineWidgetResource = resolveInlineWidgetResource,
                           loadImageArtifact = loadImageArtifact,
                           loadMediaArtifact = loadMediaArtifact,
                           inboundMediaBasePath = inboundMediaBasePath,
                           senderLabel = item.message.senderLabel,
-                          disclosure = { disclosure(item.message) },
+                          onReadFull = { openFullMessage(item.message) }.takeIf { item.message.canReadFullMessage || longReply },
+                          fullContent = if (item.message.canReadFullMessage) loadedMessage(item.message) else item.message.content,
+                          truncated = item.message.canReadFullMessage,
+                          folded = (item.message.canReadFullMessage || longReply) && (item.message.timestampMs ?: Long.MAX_VALUE) < (foldBefore ?: Long.MIN_VALUE),
                         )
                       }
                       key(fullMessageOwner, selectionGeneration) {
+                        val sentMessage: @Composable () -> Unit =
+                          if (item.message.submittedContext.isEmpty()) {
+                            messageBubble
+                          } else {
+                            {
+                              Column {
+                                ChatSubmittedContextCard(item.message.submittedContext)
+                                messageBubble()
+                              }
+                            }
+                          }
                         val answer = sideAnswers[item.message.id]
                         if (answer == null) {
-                          messageBubble()
+                          sentMessage()
                         } else {
                           Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            messageBubble()
+                            sentMessage()
                             val label = nativeString("Side answer")
                             ChatBubbleContainer(
                               user = false,
@@ -429,6 +454,10 @@ internal fun ChatMessageList(
                       ChatQuestionCard(prompt = item.prompt, onDraftChanged = onQuestionDraftChanged, onSubmit = onResolveQuestion, onSkip = onSkipQuestion, onOpenDesktop = onOpenDesktop)
                     }
 
+                    is ChatTimelineItem.ConnectorSignIn -> {
+                      ChatConnectorSignInCard(item.request)
+                    }
+
                     is ChatTimelineItem.WorkedSummary -> {
                       ChatWorkedSummary(item) {
                         expandedWorkKeys = if (item.expanded) expandedWorkKeys - item.key else expandedWorkKeys + item.key
@@ -437,6 +466,10 @@ internal fun ChatMessageList(
 
                     is ChatTimelineItem.TurnRecapSummary -> {
                       ChatTurnRecapRow(item.recap)
+                    }
+
+                    is ChatTimelineItem.NodePermission -> {
+                      ChatNodePermissionNotice(item.permission, nodePermissionRetryEnabled, onRetryNodePermission)
                     }
 
                     is ChatTimelineItem.SystemNotice -> {
@@ -449,13 +482,11 @@ internal fun ChatMessageList(
 
                     is ChatTimelineItem.StreamingAssistant -> {
                       ChatBubble(
-                        codeReaders = codeReaderFor(item),
                         messageId = null,
                         entryId = null,
                         role = "assistant",
                         live = true,
                         content = listOf(ChatMessageContent(text = item.text)),
-                        timestampMs = null,
                         onReplyMessage = onReplyMessage,
                         sessionActionsEnabled = false,
                         onRewindMessage = onRewindMessage,
@@ -463,6 +494,7 @@ internal fun ChatMessageList(
                         speechState = null,
                         onToggleListen = onToggleListen,
                         inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
+                        embedScriptsAllowed = embedScriptsAllowed,
                         inlineWidgetResolverReady = healthOk,
                         resolveInlineWidgetResource = resolveInlineWidgetResource,
                         loadImageArtifact = loadImageArtifact,
@@ -512,6 +544,7 @@ internal fun ChatMessageList(
                 modifier = Modifier.padding(start = 8.dp, top = 8.dp, end = 8.dp, bottom = 12.dp - dockGap),
               )
             }
+            ChatEndPullIndicator(endPull, Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp - dockGap))
             if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
               val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline)
               if (empty != EmptyChatState.GatewayOffline || showRecovery) {
