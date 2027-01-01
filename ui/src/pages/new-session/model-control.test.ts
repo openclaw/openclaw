@@ -1276,6 +1276,7 @@ describe("Effort edits and the remembered model", () => {
   const failed = { models: [fallback], refreshFailed: true };
   const complete = { models: [fallback, remembered] };
   const removed = { models: [fallback] };
+  const fastDefault = (supportsFastMode: boolean) => ({ ...fallback, supportsFastMode });
   const rememberedHigh = { model: "remembered/a", thinkingLevel: "high" };
 
   function remember(saved: NewSessionPreference, policy: "last-used" | "configured" = "last-used") {
@@ -1283,19 +1284,21 @@ describe("Effort edits and the remembered model", () => {
     state.context.config.current.newSessionModelDefaults = policy;
     const store = { main: { ...saved } } as Record<string, NewSessionPreference>;
     let agentId = "main";
+    const writes = { fail: false };
     const control = managed.make(
       () => undefined,
       (patch, matchesSaved) => {
-        if (!matchesSaved || matchesSaved(store[agentId])) {
+        if (!writes.fail && (!matchesSaved || matchesSaved(store[agentId]))) {
           store[agentId] = { ...store[agentId], ...patch };
         }
       },
     );
-    const load = (id = agentId) => {
+    const load = (id = agentId, initialModel?: string) => {
       agentId = id;
       control.load(state.context, id, true, {
         agent: { ...agent, id },
         preference: { ...store[id] },
+        initialModel,
       });
     };
     const props = () =>
@@ -1303,12 +1306,13 @@ describe("Effort edits and the remembered model", () => {
     return {
       control,
       store,
+      writes,
       load,
       effort: (level: string) => props().onThinkingSelect?.(level, props().sessionKey),
       speed: (value: "on" | "off") => props().onFastModeSelect?.(value, props().sessionKey),
-      open: async (result: object) => {
+      open: async (result: object, initialModel?: string) => {
         state.request.mockResolvedValue(result);
-        load();
+        load(agentId, initialModel);
         await control.metadataRead;
       },
       reconnect: async (result: object) => {
@@ -1406,14 +1410,64 @@ describe("Effort edits and the remembered model", () => {
       { model: "", thinkingLevel: "" },
     ],
     [
-      "settles a removed model after a Speed change",
+      "keeps Speed picked on the Default that replaces a removed model",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open({ ...partial, models: [fastDefault(true)] });
+        draft.speed("on");
+        await draft.publish({ models: [fastDefault(true)] });
+      },
+      { model: "", thinkingLevel: "", fastMode: true },
+    ],
+    [
+      "drops picked Speed that the confirmed Default does not support",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open({ ...partial, models: [fastDefault(true)] });
+        draft.speed("on");
+        await draft.publish({ models: [fastDefault(false)] });
+      },
+      { model: "", thinkingLevel: "", fastMode: undefined },
+    ],
+    [
+      "drops the Speed of a removed model",
+      { ...rememberedHigh, fastMode: true },
+      async (draft) => {
+        await draft.open({ models: [fastDefault(true)] });
+      },
+      { model: "", thinkingLevel: "", fastMode: undefined },
+    ],
+    [
+      "keeps Speed saved elsewhere before the removal is confirmed",
       rememberedHigh,
       async (draft) => {
         await draft.open(partial);
-        draft.speed("on");
+        draft.store.main = { ...rememberedHigh, fastMode: true };
         await draft.publish(removed);
       },
-      { model: "", thinkingLevel: "" },
+      { ...rememberedHigh, fastMode: true },
+    ],
+    [
+      "keeps both when a link opens the remembered model",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(removed, "remembered/a");
+        expect(draft.control.selected).toBe("remembered/a");
+      },
+      rememberedHigh,
+    ],
+    [
+      "settles a removed model on the next refresh after a failed save",
+      rememberedHigh,
+      async (draft) => {
+        draft.writes.fail = true;
+        await draft.open(removed);
+        expect(draft.store.main).toEqual(rememberedHigh);
+        draft.writes.fail = false;
+        await draft.publish(removed);
+        draft.effort("low");
+      },
+      { model: "", thinkingLevel: "low" },
     ],
     [
       "keeps a Default saved elsewhere when the removal is confirmed",
@@ -1522,10 +1576,11 @@ describe("Effort edits and the remembered model", () => {
       "keeps cleared Speed through recovery",
       { ...rememberedHigh, fastMode: true },
       async (draft) => {
-        await draft.open(partial);
+        const fast = { models: [fastDefault(true), { ...remembered, supportsFastMode: true }] };
+        await draft.open({ ...partial, models: [fastDefault(true)] });
         draft.speed("off");
-        await draft.publish(complete);
-        await draft.publish(partial);
+        await draft.publish(fast);
+        await draft.publish({ ...partial, models: [fastDefault(true)] });
         expect(draft.control.fastMode).toBe(false);
       },
       { ...rememberedHigh, fastMode: false },

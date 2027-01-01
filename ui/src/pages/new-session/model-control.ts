@@ -563,8 +563,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   private repairSavedPreference() {
-    if (this.savedPreference && this.canRepairPreference()) {
-      this.savedPreference = this.repairPreference(this.savedPreference, this.reconcileOptions());
+    if (this.savedPreference && !this.initialModel && this.canRepairPreference()) {
+      this.repairPreference(this.savedPreference, this.reconcileOptions());
     }
   }
 

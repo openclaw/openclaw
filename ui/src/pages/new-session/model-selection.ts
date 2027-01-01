@@ -321,30 +321,33 @@ export abstract class NewSessionModelSelection {
   protected repairPreference(
     saved: NewSessionPreference,
     options: Parameters<typeof reconcilePreference>[1],
-  ): NewSessionPreference {
+  ) {
     const { model, agentRuntime, thinkingLevel, fastMode, repaired } = reconcilePreference(
       saved,
       options,
     );
     if (!repaired) {
-      return saved;
+      return;
     }
-    const patch = {
-      model,
-      ...(saved.agentRuntime ? { agentRuntime: agentRuntime ?? "" } : {}),
-      thinkingLevel,
-      fastMode,
-    };
+    const removed = Boolean(saved.model && !model);
+    const { fastModeSelected } = this;
+    const keepsSpeed =
+      fastModeSelected &&
+      reconcilePreference({ model, agentRuntime, fastMode: this.fastMode }, options).fastMode ===
+        this.fastMode;
     this.onSelectionChange(
-      patch,
+      {
+        model,
+        ...(saved.agentRuntime ? { agentRuntime: agentRuntime ?? "" } : {}),
+        thinkingLevel,
+        ...(keepsSpeed ? {} : { fastMode }),
+      },
       (current) =>
         (current?.model ?? "") === (saved.model ?? "") &&
         (current?.agentRuntime ?? "") === (saved.agentRuntime ?? "") &&
-        (Boolean(saved.model && !model) ||
-          ((current?.thinkingLevel ?? "") === (saved.thinkingLevel ?? "") &&
-            current?.fastMode === saved.fastMode)),
+        (removed || (current?.thinkingLevel ?? "") === (saved.thinkingLevel ?? "")) &&
+        (fastModeSelected || current?.fastMode === saved.fastMode),
     );
-    return { ...saved, ...patch };
   }
 
   protected selectModelIntent(
