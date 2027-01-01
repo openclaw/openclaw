@@ -219,7 +219,7 @@ export function createToolAndSystemRecorders(
       if (evt.failureKind) {
         attrs["openclaw.failureKind"] = evt.failureKind;
       }
-      if (evt.source !== "cron-command") {
+      if (!isInternalDiagnosticEventMetadata(metadata)) {
         runtime.execProcessDurationHistogram.record(evt.durationMs, attrs);
       }
       if (!runtime.tracesEnabled) {

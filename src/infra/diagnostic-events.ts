@@ -521,7 +521,6 @@ export type DiagnosticSkillUsedEvent = DiagnosticSessionEvent & {
 
 type DiagnosticExecProcessCompletedEvent = DiagnosticBaseEvent & {
   type: "exec.process.completed";
-  source?: "cron-command";
   sessionKey?: string;
   target: "host" | "sandbox";
   mode: "child" | "pty";
@@ -1380,7 +1379,11 @@ function emitDiagnosticEventWithTrust(
   if (queued) {
     scheduleAsyncDiagnosticDrain(state);
   } else if (interested) {
-    dispatchDiagnosticEvent(state, enriched, metadata, privateData, { hostPluginId, cronJob });
+    dispatchDiagnosticEvent(state, enriched, metadata, privateData, {
+      hostPluginId,
+      cronJob,
+      otelListenersOnly: options.otelListenersOnly,
+    });
   }
 }
 
@@ -1438,6 +1441,12 @@ export function emitDiagnosticEvent(event: DiagnosticEventInput) {
 
 export function emitDiagnosticEventWithTrustedTraceContext(event: DiagnosticEventInput) {
   emitDiagnosticEventWithTrust(event, false, { trustedTraceContext: true });
+}
+
+export function emitCronCommandTrace(
+  event: Extract<DiagnosticEventInput, { type: "exec.process.completed" }>,
+) {
+  emitDiagnosticEventWithTrust(event, false, { internal: true, otelListenersOnly: true });
 }
 
 export function emitInternalDiagnosticEvent(

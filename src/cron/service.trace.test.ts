@@ -2,7 +2,12 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { startLocalOtlpReceiver } from "../../test/e2e/qa-lab/runtime/otel-test-support.js";
-import { waitForDiagnosticEventsDrained } from "../infra/diagnostic-events.js";
+import {
+  emitDiagnosticEventWithTrustedTraceContext,
+  onDiagnosticEvent,
+  onInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
 import { runWithBackgroundCompletionTrace } from "../infra/diagnostic-trace-propagation.js";
 import { logMessageDispatchStarted, logMessageProcessed } from "../logging/diagnostic.js";
 import type {
@@ -25,6 +30,31 @@ it("exports each command and script tool under its own cron attempt", async () =
       createDiagnosticsOtelService: () => OpenClawPluginService;
     }>({ pluginId: "diagnostics-otel", artifactBasename: "runtime-api.ts" });
     await using cleanup = new AsyncDisposableStack();
+    const sdkExec: number[] = [];
+    const internalExec: number[] = [];
+    cleanup.defer(
+      onDiagnosticEvent((event) => {
+        if (event.type === "exec.process.completed") {
+          sdkExec.push(event.durationMs);
+        }
+      }),
+    );
+    cleanup.defer(
+      onInternalDiagnosticEvent((event) => {
+        if (event.type === "exec.process.completed") {
+          internalExec.push(event.durationMs);
+        }
+      }),
+    );
+    emitDiagnosticEventWithTrustedTraceContext({
+      type: "exec.process.completed",
+      target: "host",
+      mode: "child",
+      outcome: "completed",
+      durationMs: 17,
+      commandLength: 8,
+    });
+    await waitForDiagnosticEventsDrained();
     const receiver = startLocalOtlpReceiver(["private-command", "private-name"]);
     const port = await receiver.listen();
     cleanup.defer(() => receiver.close());
@@ -206,6 +236,8 @@ it("exports each command and script tool under its own cron attempt", async () =
       await service.stop?.(ctx);
     }
     const spans = receiver.capturedSpans;
+    expect.soft(sdkExec).toEqual([17]);
+    expect.soft(internalExec).toEqual([17]);
     const metrics = receiver.capturedMetrics.map((metric) => metric.name);
     expect(metrics).toContain("openclaw.tool.execution.duration_ms");
     expect(metrics).not.toContain("openclaw.exec.duration_ms");

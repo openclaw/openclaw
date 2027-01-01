@@ -1,7 +1,7 @@
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
-import { emitDiagnosticEventWithTrustedTraceContext } from "../infra/diagnostic-events.js";
+import { emitCronCommandTrace } from "../infra/diagnostic-events.js";
 import { getCronExecutionTrace } from "../infra/diagnostic-trace-propagation.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import { resolveShellCommandLaunch } from "../infra/node-shell.js";
@@ -264,9 +264,8 @@ export async function runCronCommandJob(params: {
     releaseCustody?.(failure);
     if (trace) {
       const result = produced.result;
-      emitDiagnosticEventWithTrustedTraceContext({
+      emitCronCommandTrace({
         type: "exec.process.completed",
-        source: "cron-command",
         trace,
         target: "host",
         mode: "child",
