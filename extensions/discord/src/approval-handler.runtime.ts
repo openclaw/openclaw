@@ -12,8 +12,8 @@ import {
   type ExpiredApprovalView,
   type ResolvedApprovalView,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
+import { loginApprovalDisplay } from "openclaw/plugin-sdk/approval-reaction-runtime";
 import {
-  loginApprovalDisplay,
   resolveExecApprovalReviewUrl,
   truncateExecApprovalCommand,
   type ExecApprovalActionDescriptor,

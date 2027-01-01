@@ -6,7 +6,7 @@ import type {
   PendingApprovalView,
   ResolvedApprovalView,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
-import { loginApprovalDisplay } from "openclaw/plugin-sdk/approval-reply-runtime";
+import { loginApprovalDisplay } from "openclaw/plugin-sdk/approval-reaction-runtime";
 import {
   formatApprovalDecisionLabel,
   formatChannelApprovalResolvedLabel,

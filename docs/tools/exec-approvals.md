@@ -12,17 +12,13 @@ title: "Exec approvals"
 sidebarTitle: "Exec approvals"
 ---
 
-Exec approvals control which shell commands an agent may run on a real host: the Gateway or a node. A
-command runs only when your policy, the allowlist, and (if needed) your approval agree. Tool policy and
-[elevated mode](/tools/elevated) apply in addition.
-
-For an overview of the modes, see [Permission modes](/tools/permission-modes).
+Exec approvals control shell commands on the Gateway and nodes. Commands must satisfy host policy,
+allowlist requirements, tool policy, [elevated mode](/tools/elevated), and any required approval.
 
 <Note>
-There are two policies: `tools.exec.*` in the OpenClaw config, and the approvals document on the host that
-runs the command. The **stricter** one wins. For example, `ask: "always"` on the host keeps prompting even if
-the config says `ask: "on-miss"`. The one exception is a full-permission Gateway session; see
-[Permission modes](/tools/permission-modes).
+The stricter of `tools.exec.*` and the host approvals document wins, except in
+[full-permission Gateway sessions](/tools/permission-modes). Host `ask: "always"` still prompts
+with `ask: "on-miss"` in config.
 </Note>
 
 ## Who can review session approvals
@@ -155,17 +151,18 @@ mix them with `mode` in one exec object: config writes are rejected. In a deploy
 
 ### Permanent exec grants (`allowAlways`)
 
-Set `allowAlways: false` in the approvals document to offer only **Allow once** and **Deny**:
+Set `allowAlways: false` to offer only **Allow once** and **Deny**.
 
 ```json
 { "defaults": { "allowAlways": false } }
 ```
 
-Merge this into your existing approvals document. `openclaw approvals set` replaces the whole document.
+Merge this into your approvals document. `openclaw approvals set` replaces the approvals document.
 
-The default is `true`. OpenClaw uses the first of `agents.<id>.allowAlways`, `agents["*"].allowAlways`, and
-`defaults.allowAlways`. The setting also covers automation grants, but not MCP tool grants. Existing grants stay until
-you revoke them. The Windows companion's own rules are separate.
+OpenClaw checks `agents.<id>.allowAlways`, `agents["*"].allowAlways`, then `defaults.allowAlways`.
+The first value wins (default `true`).
+This also covers automation grants. MCP grants and Windows companion rules are separate.
+Disabling permanent approvals doesn't revoke grants.
 
 ### `exec.ask`
 
@@ -517,36 +514,47 @@ grant in its native config; remove that separately.
 
 ## Standing grants for automations
 
-For Gateway cron jobs, connect a reviewer via Control UI, macOS, iOS, Android, or an API client
-with `approvals` or `exec-approvals`. The TUI and chat channels don't receive these requests.
-Without a reviewer, OpenClaw denies execution. Devices can't prompt during automation.
+Older script approvals don't cover login startup. Prepare before upgrading.
 
-Rerun the unchanged job. **Always allow** saves that job's exact command.
+<Steps>
+  <Step title="Find and pause affected schedules">
+    `openclaw approvals grants list --limit 500` can omit grants and truncate commands.
+    Cross-check `openclaw automations list --all` and `openclaw automations show <id>`.
+    Pause with `openclaw automations disable <id>`.
+  </Step>
+  <Step title="Connect a reviewer on the updated Gateway">
+    Use Control UI, Android, iOS, macOS, or an API client with `approvals` or `exec-approvals`.
+    Chat and TUI can't review these requests.
+  </Step>
+  <Step title="Resume before reviewing">
+    With your reviewer ready, safely resume the unchanged automation using `openclaw automations enable <id>`.
+    Review startup during the next eligible run. **Always allow** saves this automation's exact command.
+    For variations, review an eligible executable rule separately.
+  </Step>
+</Steps>
+
+Avoid extra runs. [Manual runs](/cli/cron#manual-runs) have real effects and triggers can skip them.
+Pausing preserves grants. Grants saved while disabled don't carry over when enabled.
 
 ### What a grant covers, and when it stops
 
-A grant stops working when:
+Scheduled runs can reuse grants silently. Forced noninteractive mode can block saved direct commands.
+Devices can't prompt during automation. Requests without reviewers fail.
+Heredocs, mutable direct scripts, and strict inline evaluation need fresh approval.
 
-- the job is deleted or its definition changes, even if you change it back
-- the command, working directory, or environment changes in any way
-- you revoke it, or it expires
-
-Pausing keeps the grant. Heredocs, mutable direct scripts, and strict inline evaluation require fresh approval.
-Review login startup before saving. Earlier script permissions don't cover it.
+Deleting the automation or changing its definition invalidates grants. Undoing edits won’t restore them.
+Command, working directory, and environment must match.
 
 ### Grant lifetime
 
-Grants last **until you revoke them** by default.
-
-- `tools.exec.grantExpiryDays` (unset) sets the lifetime of **future** grants.
-- To set it for one grant, use `openclaw approvals resolve <id> allow-always --expires-in-days <n>`, or `grantExpiresInDays`
-  on `approval.resolve` / `exec.approval.resolve`.
+Grants last until revoked unless you set `tools.exec.grantExpiryDays` (future grants only).
+For individual grants, use `openclaw approvals resolve <id> allow-always --expires-in-days <n>`
+or `grantExpiresInDays` on `approval.resolve` / `exec.approval.resolve`.
 
 ### Listing and revoking
 
-- **Control UI**: Settings → Approvals lists grants. Choose Revoke.
-- **CLI**: `openclaw approvals grants list` and `openclaw approvals grants revoke <grant-id>`. A run that is already starting
-  may still finish.
+Choose **Revoke** in Control UI → Settings → Approvals or run `openclaw approvals grants revoke <grant-id>`.
+A run already starting may finish.
 
 ## Auto-allow skill CLIs
 

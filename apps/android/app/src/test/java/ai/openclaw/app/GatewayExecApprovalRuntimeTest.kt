@@ -295,23 +295,35 @@ class GatewayExecApprovalRuntimeTest {
             }
             if (resolved) unifiedGet("denied", "deny") else unifiedGet("pending", null)
           }
+
           "approval.resolve" -> {
             resolved = true
             awaitCancellation()
           }
-          else -> null
+
+          else -> {
+            null
+          }
         }
       }
       invokeApprovalEvent(runtime, "exec.approval.requested", """{"id":"approval-1"}""")
-      gateway.await { runtime.execApprovalInbox.value.approvals.isNotEmpty() }
-      val offer = runtime.execApprovalInbox.value.approvals.single()
+      gateway.await {
+        runtime.execApprovalInbox.value.approvals
+          .isNotEmpty()
+      }
+      val offer =
+        runtime.execApprovalInbox.value.approvals
+          .single()
       assertEquals(verbatimText("echo ok"), offer.commandText)
       assertTrue("allow-once" in offer.localDecisions)
       runtime.resolveExecApproval(offer.id, "deny")
       gateway.request("approval.resolve")
       gateway.clock.advanceTimeBy(15_000)
       gateway.await { runtime.execApprovalInbox.value.notice != null }
-      assertTrue(runtime.execApprovalInbox.value.approvals.isEmpty())
+      assertTrue(
+        runtime.execApprovalInbox.value.approvals
+          .isEmpty(),
+      )
       assertEquals(
         listOf("approval.get", "approval.get", "approval.resolve", "approval.get", "approval.get"),
         approvalRequests(gateway).map { it.method },
@@ -328,18 +340,30 @@ class GatewayExecApprovalRuntimeTest {
       gateway.respond = { request ->
         when (request.method) {
           "approval.get" -> {
-            val id = request.params.getValue("id").jsonPrimitive.content
+            val id =
+              request.params
+                .getValue("id")
+                .jsonPrimitive.content
             unifiedGet("pending", null, id)
               .replace("\"warningText\":null", "\"warningText\":$warning")
               .replaceFirst("{", """{"reviewEvidence":"${paths.getValue(id)}",""")
           }
-          "approval.resolve" -> unifiedResolve(applied = true, status = "allowed", decision = "allow-once")
-          else -> null
+
+          "approval.resolve" -> {
+            unifiedResolve(applied = true, status = "allowed", decision = "allow-once")
+          }
+
+          else -> {
+            null
+          }
         }
       }
       for (id in paths.keys) {
         invokeApprovalEvent(runtime, "exec.approval.requested", """{"id":"$id"}""")
-        waitUntil { runtime.execApprovalInbox.value.approvals.any { it.id == id } }
+        waitUntil {
+          runtime.execApprovalInbox.value.approvals
+            .any { it.id == id }
+        }
       }
       val offers = runtime.execApprovalInbox.value.approvals
       assertEquals(paths, offers.associate { it.id to it.cwd })
@@ -348,7 +372,12 @@ class GatewayExecApprovalRuntimeTest {
       assertTrue("allow-once" in offer.localDecisions)
       runtime.resolveExecApproval(offer.id, "allow-once", offer)
       waitUntil { runtime.execApprovalInbox.value.approvals.size == 1 }
-      assertEquals("/work/prod", runtime.execApprovalInbox.value.approvals.single().cwd)
+      assertEquals(
+        "/work/prod",
+        runtime.execApprovalInbox.value.approvals
+          .single()
+          .cwd,
+      )
       assertEquals(listOf("approval.get", "approval.get", "approval.resolve"), approvalRequests(gateway).map { it.method })
       val params = gateway.request("approval.resolve").params
       assertEquals(offer.id, params.getValue("id").jsonPrimitive.content)
@@ -362,18 +391,24 @@ class GatewayExecApprovalRuntimeTest {
       val runtime = gateway.runtime
       val warning = JsonPrimitive(LOGIN_REVIEW_WARNING)
       val pending = unifiedGet("pending", null).replace("\"warningText\":null", "\"warningText\":$warning")
-      val replies = listOf(
-        pending,
-        pending.replaceFirst("{", """{"reviewEvidence":"  ","""),
-        pending.replaceFirst("{", """{"reviewEvidence":"/work/…[truncated]","""),
-        pending.replaceFirst("{", """{"canDecide":false,"reviewEvidence":"/work/private","""),
-      )
+      val replies =
+        listOf(
+          pending,
+          pending.replaceFirst("{", """{"reviewEvidence":"  ","""),
+          pending.replaceFirst("{", """{"reviewEvidence":"/work/…[truncated]","""),
+          pending.replaceFirst("{", """{"canDecide":false,"reviewEvidence":"/work/private","""),
+        )
       for (reply in replies) {
         gateway.respond = { request -> if (request.method == "approval.get") reply else null }
         seedApprovals(runtime, emptyList())
         invokeApprovalEvent(runtime, "exec.approval.requested", """{"id":"approval-1"}""")
-        waitUntil { runtime.execApprovalInbox.value.approvals.isNotEmpty() }
-        val offer = runtime.execApprovalInbox.value.approvals.single()
+        waitUntil {
+          runtime.execApprovalInbox.value.approvals
+            .isNotEmpty()
+        }
+        val offer =
+          runtime.execApprovalInbox.value.approvals
+            .single()
         assertNull(offer.cwd)
         assertEquals(listOf("deny"), offer.localDecisions)
       }
@@ -388,10 +423,11 @@ class GatewayExecApprovalRuntimeTest {
       val warning = JsonPrimitive(LOGIN_REVIEW_WARNING)
       val automation = "Nightly \$DATE"
       val scope = """{"kind":"standing-grant","automation":"$automation","command":"echo ok","expiresInDays":7}"""
-      val details = legacyGet().replace(
-        "\"id\":\"approval-1\",",
-        """"id":"approval-1","warningText":$warning,"loginOperation":"${"a".repeat(64)}","cwd":"/work/report dev ","scope":$scope,""",
-      )
+      val details =
+        legacyGet().replace(
+          "\"id\":\"approval-1\",",
+          """"id":"approval-1","warningText":$warning,"loginOperation":"${"a".repeat(64)}","cwd":"/work/report dev ","scope":$scope,""",
+        )
       gateway.respond = { request ->
         when (request.method) {
           "exec.approval.list" -> """[{"id":"approval-1","createdAtMs":100,"expiresAtMs":4000000000000}]"""
@@ -401,19 +437,45 @@ class GatewayExecApprovalRuntimeTest {
         }
       }
       runtime.refreshExecApprovals()
-      waitUntil { runtime.execApprovalInbox.value.approvals.isNotEmpty() }
-      val offer = runtime.execApprovalInbox.value.approvals.single()
+      waitUntil {
+        runtime.execApprovalInbox.value.approvals
+          .isNotEmpty()
+      }
+      val offer =
+        runtime.execApprovalInbox.value.approvals
+          .single()
       assertEquals("/work/report dev ", offer.cwd)
-      assertTrue(ai.openclaw.app.ui.execApprovalMetadata(offer).contains("\"/work/report dev \""))
+      assertTrue(
+        ai.openclaw.app.ui
+          .execApprovalMetadata(offer)
+          .contains("\"/work/report dev \""),
+      )
       assertEquals("Job “$automation” · Standing grant term: 7 days (revocable)", offer.scope?.jobSummary?.resolveNativeText())
       assertEquals("Always allow runs this exact command for \"$automation\" without asking, for 7 days (revocable)", offer.scope?.summary?.resolveNativeText())
       assertNull(parseLegacyGatewayExecApprovalGetPayload(details.replace(automation, " "), Json, offer.id, 100))
       val unlimited = parseLegacyGatewayExecApprovalGetPayload(details.replace(",\"expiresInDays\":7", ""), Json, offer.id, 100)
-      assertEquals("Job “$automation” · Standing grant term: until revoked", unlimited?.summary?.scope?.jobSummary?.resolveNativeText())
+      assertEquals(
+        "Job “$automation” · Standing grant term: until revoked",
+        unlimited
+          ?.summary
+          ?.scope
+          ?.jobSummary
+          ?.resolveNativeText(),
+      )
       runtime.resolveExecApproval(offer.id, "allow-once", offer)
-      waitUntil { runtime.execApprovalInbox.value.approvals.isEmpty() }
+      waitUntil {
+        runtime.execApprovalInbox.value.approvals
+          .isEmpty()
+      }
       assertEquals(listOf("exec.approval.list", "exec.approval.get", "exec.approval.resolve"), approvalRequests(gateway).map { it.method })
-      assertEquals("dynamic-login", gateway.request("exec.approval.resolve").params["reviewedOperation"]?.jsonPrimitive?.content)
+      assertEquals(
+        "dynamic-login",
+        gateway
+          .request("exec.approval.resolve")
+          .params["reviewedOperation"]
+          ?.jsonPrimitive
+          ?.content,
+      )
     }
 
   @Test
@@ -427,7 +489,9 @@ class GatewayExecApprovalRuntimeTest {
       assertEquals(login.allowedDecisions, login.copy(nodeId = null, warningText = null).localDecisions)
       val gateway = createGateway(approvals = listOf(login))
       val runtime = gateway.runtime
-      val offer = runtime.execApprovalInbox.value.approvals.single()
+      val offer =
+        runtime.execApprovalInbox.value.approvals
+          .single()
       gateway.respond = { request ->
         if (request.method == "approval.resolve") unifiedResolve(applied = true, status = "allowed", decision = "allow-once") else null
       }
@@ -436,9 +500,17 @@ class GatewayExecApprovalRuntimeTest {
       runtime.resolveExecApproval(offer.id, "allow-once", offer.copy(cwd = "/work/prod"))
       runtime.resolveExecApproval(offer.id, "allow-once", offer.copy(warningText = "A separate warning"))
       runtime.resolveExecApproval(offer.id, "allow-once", offer)
-      waitUntil { runtime.execApprovalInbox.value.approvals.isEmpty() }
+      waitUntil {
+        runtime.execApprovalInbox.value.approvals
+          .isEmpty()
+      }
       val response = approvalRequests(gateway).single()
-      assertEquals("dynamic-login", response.params.getValue("reviewedOperation").jsonPrimitive.content)
+      assertEquals(
+        "dynamic-login",
+        response.params
+          .getValue("reviewedOperation")
+          .jsonPrimitive.content,
+      )
       assertFalse(offer.copy(warningText = "Review the whole login operation.").reviewsLogin())
       assertFalse(offer.copy(warningText = LOGIN_REVIEW_WARNING.substringBeforeLast("\n\n")).reviewsLogin())
       assertFalse(offer.copy(warningText = LOGIN_REVIEW_WARNING.dropLast(1)).reviewsLogin())

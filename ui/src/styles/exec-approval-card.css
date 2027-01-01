@@ -112,6 +112,7 @@
 
 .exec-approval-warning--request {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .exec-approval-warning {
@@ -430,18 +431,20 @@
   min-width: 0;
   flex-shrink: 0;
   padding: 12px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
   background: var(--composer-attached-surface, var(--chat-composer-surface, var(--card)));
   border-color: var(--chat-composer-hairline, var(--border));
   border-radius: 22px;
   font-family: var(--font-body);
 }
 
+.exec-approval-card--mobile,
 .exec-approval-card.exec-approval-card--login {
-  max-block-size: 8.5rem;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.exec-approval-card.exec-approval-card--login {
+  max-block-size: 8.5rem;
 
   > * {
     flex-shrink: 0;

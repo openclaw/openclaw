@@ -8729,6 +8729,7 @@ class NodeRuntime internal constructor(
   ): GatewayExecApprovalSnapshot {
     val method = methodsSnapshot.approvalRpcFamily.method("get")
     val canonical = methodsSnapshot.approvalRpcFamily == GatewayApprovalRpcFamily.Canonical
+
     suspend fun read(includeReviewEvidence: Boolean) =
       requestGatewayApprovalData(
         gatewayScope = gatewayScope,
@@ -8812,9 +8813,15 @@ class NodeRuntime internal constructor(
     val pendingWrite = registeredWrite
     if (!scopeCurrent || pendingWrite == null) return
     try {
-      val resolution = submitExecApprovalResolution(
-        gatewayScope, methodsSnapshot, id, decision, pendingWrite.kind, reviewed?.reviewsLogin() == true,
-      )
+      val resolution =
+        submitExecApprovalResolution(
+          gatewayScope,
+          methodsSnapshot,
+          id,
+          decision,
+          pendingWrite.kind,
+          reviewed?.reviewsLogin() == true,
+        )
       markExecApprovalWriteRequestFinished(pendingWrite)
       publishGatewayApprovalData(gatewayScope, methodsSnapshot) {
         synchronized(execApprovalsStateLock) {

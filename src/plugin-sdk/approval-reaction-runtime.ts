@@ -26,6 +26,8 @@ import {
 import type { ChannelApprovalCapability } from "./channel-contract.js";
 import { isApprovalNotFoundError } from "./error-runtime.js";
 import type { ReplyPayload } from "./reply-payload.js";
+export { loginApprovalDisplay };
+export { LOGIN_STARTUP_WARNING } from "../infra/exec-approvals-core.js";
 export { shouldSuppressLocalNativeExecApprovalPrompt } from "./approval-native-helpers.js";
 export {
   approvalReactionDecisionSetsMatch,

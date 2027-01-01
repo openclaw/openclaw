@@ -210,7 +210,10 @@ internal fun selectGatewayApprovalRpcFamily(methods: Set<String>): GatewayApprov
   return GatewayApprovalRpcFamily.Unavailable
 }
 
-internal fun buildGatewayExecApprovalGetParams(id: String, includeReviewEvidence: Boolean = false): JsonObject =
+internal fun buildGatewayExecApprovalGetParams(
+  id: String,
+  includeReviewEvidence: Boolean = false,
+): JsonObject =
   buildJsonObject {
     put("id", id)
     if (includeReviewEvidence) put("includeReviewEvidence", true)
@@ -225,11 +228,9 @@ internal const val LOGIN_REVIEW_WARNING =
     "$LOGIN_REVIEW_CHOICE lets this agent repeat the exact command on this host without asking again, even " +
     "if what runs at startup changes."
 
-private fun isLoginNotice(text: String?): Boolean =
-  text == LOGIN_REVIEW_WARNING || text?.startsWith("$LOGIN_REVIEW_WARNING\n") == true
+private fun isLoginNotice(text: String?): Boolean = text == LOGIN_REVIEW_WARNING || text?.startsWith("$LOGIN_REVIEW_WARNING\n") == true
 
-internal fun GatewayExecApprovalSummary.hasLoginNotice(): Boolean =
-  kind == GatewayApprovalKind.Exec && isLoginNotice(warningText)
+internal fun GatewayExecApprovalSummary.hasLoginNotice(): Boolean = kind == GatewayApprovalKind.Exec && isLoginNotice(warningText)
 
 internal fun GatewayExecApprovalSummary.reviewsLogin(): Boolean =
   hasLoginNotice() &&

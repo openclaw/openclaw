@@ -15,16 +15,11 @@ import ai.openclaw.app.GatewayCronJobDetailState
 import ai.openclaw.app.GatewayCronJobSummary
 import ai.openclaw.app.GatewayExecApprovalNotice
 import ai.openclaw.app.GatewayExecApprovalSummary
-import ai.openclaw.app.LOGIN_REVIEW_CHOICE
-import ai.openclaw.app.displayWarning
-import ai.openclaw.app.hasLoginNotice
-import ai.openclaw.app.localDecisions
-import ai.openclaw.app.missingLoginTarget
-import ai.openclaw.app.reviewsLogin
 import ai.openclaw.app.GatewaySummaryState
 import ai.openclaw.app.GatewayTalkSetupReadiness
 import ai.openclaw.app.GatewayTalkSetupState
 import ai.openclaw.app.GatewayUsageProviderSummary
+import ai.openclaw.app.LOGIN_REVIEW_CHOICE
 import ai.openclaw.app.LocationMode
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NotificationPackageFilterMode
@@ -38,6 +33,7 @@ import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.currentAppLanguage
 import ai.openclaw.app.currentSystemLanguageTag
+import ai.openclaw.app.displayWarning
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.GatewayProxySaveResult
@@ -45,6 +41,7 @@ import ai.openclaw.app.gateway.browserOrigin
 import ai.openclaw.app.gatewayExecApprovalTextForDisplay
 import ai.openclaw.app.gatewayTalkSetupDescription
 import ai.openclaw.app.gatewayTalkSetupStatusText
+import ai.openclaw.app.hasLoginNotice
 import ai.openclaw.app.hasPermission
 import ai.openclaw.app.hasPhotoReadPermission
 import ai.openclaw.app.i18n.NativeText
@@ -53,11 +50,14 @@ import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.isReady
 import ai.openclaw.app.loadAndroidLicenseNotices
+import ai.openclaw.app.localDecisions
 import ai.openclaw.app.locationModeAfterBackgroundSettings
 import ai.openclaw.app.manualGatewayEndpoint
+import ai.openclaw.app.missingLoginTarget
 import ai.openclaw.app.node.DeviceNotificationListenerService
 import ai.openclaw.app.photoReadPermissionsForRequest
 import ai.openclaw.app.reconcileRestoredAction
+import ai.openclaw.app.reviewsLogin
 import ai.openclaw.app.setAppLanguage
 import ai.openclaw.app.ui.chat.isOnDeviceDictationAvailable
 import ai.openclaw.app.ui.chat.questionCountdown
@@ -2946,7 +2946,10 @@ private fun ApprovalCountdown(
 }
 
 @Composable
-private fun ExecApprovalContext(approval: GatewayExecApprovalSummary, offersAlways: Boolean) {
+private fun ExecApprovalContext(
+  approval: GatewayExecApprovalSummary,
+  offersAlways: Boolean,
+) {
   approval.scope?.let { scope ->
     val summary = if (approval.hasLoginNotice() && !offersAlways) scope.jobSummary ?: scope.summary else scope.summary
     Text(text = summary.resolveNativeTextResource(), style = ClawTheme.type.body, color = ClawTheme.colors.text)
@@ -2956,13 +2959,14 @@ private fun ExecApprovalContext(approval: GatewayExecApprovalSummary, offersAlwa
   }
   approval.externalResolutionLabel?.let { Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted) }
   approval.displayWarning(offersAlways)?.let { warningText ->
-    val warning = buildAnnotatedString {
-      append(warningText)
-      if (offersAlways && approval.reviewsLogin()) {
-        val start = warningText.indexOf(LOGIN_REVIEW_CHOICE)
-        addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, start + LOGIN_REVIEW_CHOICE.length)
+    val warning =
+      buildAnnotatedString {
+        append(warningText)
+        if (offersAlways && approval.reviewsLogin()) {
+          val start = warningText.indexOf(LOGIN_REVIEW_CHOICE)
+          addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, start + LOGIN_REVIEW_CHOICE.length)
+        }
       }
-    }
     Text(text = warning, style = ClawTheme.type.body, color = ClawTheme.colors.warning)
   }
   approval.errorText?.let { errorText ->
@@ -3311,6 +3315,7 @@ private fun approvalSubtitle(
 
 private fun execApprovalSource(approval: GatewayExecApprovalSummary): String {
   if (approval.missingLoginTarget) return nativeString("Destination unavailable. Review this request in the Control UI.")
+
   fun displayId(id: String) = if (approval.reviewsLogin()) id else id.take(8)
   val target =
     when (approval.host) {

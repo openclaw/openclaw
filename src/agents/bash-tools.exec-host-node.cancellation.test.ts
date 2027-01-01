@@ -28,7 +28,7 @@ vi.mock("./tools/nodes-utils.js", () => ({
     {
       nodeId: "node-1",
       connected: true,
-      platform: process.platform,
+      platform: nodePlatform,
       commands: ["system.run", "system.run.prepare"],
     },
   ],
@@ -49,6 +49,8 @@ function createPolicy(security: ExecSecurity, ask: ExecAsk): NodeApprovalPolicy 
   };
 }
 
+const autoReviewPlatform = process.platform === "win32" ? "win32" : "darwin";
+let nodePlatform: string;
 let executable: string;
 let workdir: string;
 let nodePolicy: PreparedRunExecPolicy;
@@ -81,6 +83,7 @@ describe("node-host dispatch cancellation", () => {
   });
 
   beforeEach(() => {
+    nodePlatform = autoReviewPlatform;
     controller = new AbortController();
     reviewer = vi.fn<ExecAutoReviewer>(async () => ({
       decision: "allow-once",
@@ -127,6 +130,7 @@ describe("node-host dispatch cancellation", () => {
   ] as const)(
     "never dispatches %s/%s after cancellation during final policy",
     async (security, ask, autoReview) => {
+      nodePlatform = autoReview ? autoReviewPlatform : process.platform;
       const reason = new Error("cancelled during final node dispatch policy");
       const policy = createPolicy(security, ask);
       const checkpoint = createDeferred<NodeApprovalPolicy>();
@@ -159,6 +163,20 @@ describe("node-host dispatch cancellation", () => {
       }
     },
   );
+
+  it("refuses unreviewed Linux login startup before auto-review or dispatch", async () => {
+    nodePlatform = "linux";
+    policySpy.mockResolvedValue(createPolicy("allowlist", "on-miss"));
+    await expect(
+      executeNodeHostCommand(
+        createRequest({ security: "allowlist", ask: "on-miss", autoReview: true }),
+      ),
+    ).rejects.toThrow("Update the node and reconnect");
+    expect(reviewer).not.toHaveBeenCalled();
+    expect(
+      callGatewayToolMock.mock.calls.some(([, , params]) => params?.command === "system.run"),
+    ).toBe(false);
+  });
 
   it("forwards cancellation without removing auto-reviewed execution scopes", async () => {
     policySpy.mockResolvedValue(createPolicy("allowlist", "on-miss"));

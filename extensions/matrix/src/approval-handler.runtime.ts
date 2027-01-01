@@ -188,8 +188,9 @@ function buildPendingApprovalContent(params: {
   nowMs: number;
 }): PendingApprovalContent {
   const req =
-    params.view.approvalKind === "exec"
-      ? (params.request as ExecApprovalRequest).request
+    params.view.approvalKind === "exec" &&
+    ("loginOperation" in params.request.request || "systemRunPlan" in params.request.request)
+      ? params.request.request
       : undefined;
   const loginOperation = req?.loginOperation ?? req?.systemRunPlan?.loginOperation;
   const choices = params.view.actions.map((action) => action.decision);

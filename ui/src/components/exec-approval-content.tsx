@@ -1,4 +1,5 @@
 import { Show, createMemo, createUniqueId, onSettled } from "solid-js";
+import type { PluginApprovalPresentationScope } from "../../../packages/gateway-protocol/src/schema/approvals.ts";
 import { formatApprovalDisplayPath } from "../../../src/infra/approval-display-paths.ts";
 import {
   displayLoginDirectory as formatLoginDirectory,
@@ -7,7 +8,6 @@ import {
   hasLoginApprovalWarning,
 } from "../../../src/infra/exec-approvals-core.ts";
 import { normalizeCommandSpans } from "../../../src/shared/exec-approval-command-spans.ts";
-import { approvalHostLabel, summarizeApprovalScopeLabel } from "../app/approval-presentation.ts";
 import type {
   ApprovalTurnActor,
   ExecApprovalRequest,
@@ -20,6 +20,60 @@ import { PluginApprovalArguments } from "./plugin-approval-arguments.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { Popover } from "./solid/popover.tsx";
 import { useScrollState } from "./solid/scroll-state.ts";
+
+export function summarizeApprovalScopeLabel(
+  scope: PluginApprovalPresentationScope,
+  offersAlways = true,
+): string {
+  switch (scope.kind) {
+    case "standing-grant":
+      return scope.expiresInDays !== undefined
+        ? t(
+            offersAlways
+              ? "execApproval.scope.standingGrantDays"
+              : "execApproval.scope.jobTermDays",
+            {
+              automation: scope.automation,
+              count: String(scope.expiresInDays),
+            },
+          )
+        : t(offersAlways ? "execApproval.scope.standingGrant" : "execApproval.scope.jobTerm", {
+            automation: scope.automation,
+          });
+    case "message-send":
+      return t("execApproval.scope.messageSend", {
+        count: String(scope.recipientCount),
+        target: scope.target,
+      });
+    case "payment":
+      return t("execApproval.scope.payment", {
+        amount: scope.amount,
+        currency: scope.currency,
+        target: scope.target,
+      });
+    case "external-post":
+      return t("execApproval.scope.externalPost", { target: scope.target });
+    case "participant-session-grant":
+      return t("execApproval.scope.participantSessionGrant", {
+        participant: scope.participant,
+        tool: scope.tool,
+      });
+  }
+  return scope satisfies never;
+}
+
+export function approvalHostLabel(host: string | null | undefined): string | undefined {
+  switch (host) {
+    case "gateway":
+      return t("execApproval.labels.thisComputer");
+    case "node":
+      return t("execApproval.labels.node");
+    case "sandbox":
+      return t("execApproval.labels.sandbox");
+    default:
+      return host ?? undefined;
+  }
+}
 
 export function renderApprovalWarning(text: string | null | undefined, offersAlways: boolean) {
   if (!text || !offersAlways || !hasCompleteLoginApprovalWarning(text)) {

@@ -1,20 +1,17 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import {
+  EXEC_APPROVAL_TRUNCATION_MARKER,
+  EXEC_APPROVAL_WARNING_OVERSIZED_MARKER,
+} from "./exec-approvals-core.js";
+
+export { EXEC_APPROVAL_WARNING_OVERSIZED_MARKER };
+
 const EXEC_APPROVAL_INVISIBLE_CHAR_REGEX =
   /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\u115F\u1160\u3164\uFFA0]/gu;
 export const EXEC_APPROVAL_MAX_INPUT = 256 * 1024;
 const EXEC_APPROVAL_MAX_OUTPUT = 16 * 1024;
-const EXEC_APPROVAL_TRUNCATION_MARKER = "…[truncated]";
 const EXEC_APPROVAL_OVERSIZED_MARKER =
   "[exec approval command exceeds display size limit; full text suppressed]";
-export const EXEC_APPROVAL_WARNING_OVERSIZED_MARKER =
-  "[exec approval warning exceeds display size limit; full text suppressed]";
-
-export function isIncompleteExecApprovalWarning(text: string): boolean {
-  return (
-    text.includes(EXEC_APPROVAL_TRUNCATION_MARKER) ||
-    text.includes(EXEC_APPROVAL_WARNING_OVERSIZED_MARKER)
-  );
-}
 
 function escapeApprovalCodePoint(char: string): string {
   return `\\u{${char.codePointAt(0)?.toString(16).toUpperCase() ?? "FFFD"}}`;

@@ -28,6 +28,16 @@ import {
 } from "./translator.prompt-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 
+function matchesApprovalPrompt(
+  pending: AcpPendingPrompt | undefined,
+  sessionKey: string | null | undefined,
+  runId: string | null | undefined,
+) {
+  return (
+    pending && pending.sessionKey === sessionKey && (!runId || pending.idempotencyKey === runId)
+  );
+}
+
 export class AcpTranslatorAgentEvents {
   constructor(
     private readonly connection: Pick<AgentContext, "request">,
@@ -335,10 +345,8 @@ export class AcpTranslatorAgentEvents {
     let match: AcpPendingPrompt | undefined;
     for (const pending of this.pendingPrompts.values()) {
       if (
-        pending.sessionKey !== params.sessionKey ||
-        (runId
-          ? pending.idempotencyKey !== runId
-          : toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute")
+        !matchesApprovalPrompt(pending, params.sessionKey, runId) ||
+        (!runId && toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute")
       ) {
         continue;
       }
@@ -375,8 +383,11 @@ export class AcpTranslatorAgentEvents {
       if (
         details?.loginOperation &&
         canReviewLogin(details, relay.approvalId) &&
-        details.sessionKey === this.pendingPrompts.get(relay.sessionId)?.sessionKey &&
-        (!details.runId || details.runId === relay.runId) &&
+        matchesApprovalPrompt(
+          this.pendingPrompts.get(relay.sessionId),
+          details.sessionKey,
+          details.runId,
+        ) &&
         (!approvalEvent.loginOperation || approvalEvent.loginOperation === details.loginOperation)
       ) {
         relay.review = { ...details };

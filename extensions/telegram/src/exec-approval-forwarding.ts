@@ -1,5 +1,5 @@
+import { LOGIN_STARTUP_WARNING } from "openclaw/plugin-sdk/approval-reaction-runtime";
 import {
-  LOGIN_STARTUP_WARNING,
   buildTypedExecApprovalPendingReplyPayload,
   resolveExecApprovalRequestAllowedDecisions,
   resolveExecApprovalCommandDisplay,

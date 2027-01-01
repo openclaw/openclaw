@@ -136,15 +136,15 @@ async function prepareLoginRule(params: {
   const { argv, cwd, env } = params;
   const command = argv[2];
   if (argv.length !== 3 || argv[0] !== "/bin/sh" || argv[1] !== "-lc" || !command) {
-    return;
+    return undefined;
   }
   const [invoked] = command.split(" ", 1);
   if (!invoked || !path.isAbsolute(invoked)) {
-    return;
+    return undefined;
   }
   const canonical = await resolveExecutableRealPath(invoked);
   if (!canonical) {
-    return;
+    return undefined;
   }
   const rules = params.allowlist.filter(
     (rule) =>
@@ -154,15 +154,15 @@ async function prepareLoginRule(params: {
       !isGeneratedHashedArgPattern(rule.argPattern),
   );
   if (!rules.length) {
-    return;
+    return undefined;
   }
   const plan = await planShellAuthorization({ command, cwd, env, platform: process.platform });
   if (!plan.ok || plan.groups.length !== 1 || plan.groups[0]?.candidates.length !== 1) {
-    return;
+    return undefined;
   }
   const candidate = plan.groups[0].candidates[0];
   if (!candidate?.allowAlways || candidate.trustMode !== "executable") {
-    return;
+    return undefined;
   }
   const { argv: words, resolution } = candidate.sourceSegment;
   const execution = resolution?.execution;
@@ -180,7 +180,7 @@ async function prepareLoginRule(params: {
     words.join(" ") !== command ||
     !words.every((word) => /^[a-zA-Z0-9_./@%:,+=-]+$/u.test(word))
   ) {
-    return;
+    return undefined;
   }
   const bindingFor = (entry: ExecAllowlistEntry) =>
     sha256Hex(
@@ -196,7 +196,7 @@ async function prepareLoginRule(params: {
     );
   const select = async (allowlist: ExecAllowlistEntry[]) => {
     if (!allowlist.length) {
-      return;
+      return undefined;
     }
     const evaluated = await evaluateAuthorizationPlan({
       plan,
@@ -221,7 +221,7 @@ async function prepareLoginRule(params: {
   );
   const entry = active ?? (await select(rules));
   if (!entry?.id) {
-    return;
+    return undefined;
   }
   return {
     entry,
@@ -541,7 +541,7 @@ async function loginScriptArgv(command: string, cwd: string) {
     !isPosixScriptShell(argv[0] ?? "") ||
     !hasLiteralShellWords({ raw: command, argv })
   ) {
-    return;
+    return undefined;
   }
   const target = await resolveSystemRunMutableFileOperandTarget({ argv, cwd, shellCommand: null });
   return target.ok && target.argvIndex !== null ? argv : undefined;

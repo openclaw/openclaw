@@ -3,14 +3,8 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { For, Show, createMemo, createSignal, createUniqueId, onSettled } from "solid-js";
 import type { GatewaySessionRow } from "../api/types.ts";
-import {
-  approvalHostLabel,
-  approvalReviewPath,
-  compactApprovalCommand,
-  formatApprovalDecisionShortcut,
-  grantsForSession,
-  summarizeApprovalScopeLabel,
-} from "../app/approval-presentation.ts";
+import { CONTROL_UI_DOCUMENT_ROUTE_PATHS, normalizeBasePath } from "../app-route-paths.ts";
+import { compactApprovalCommand, grantsForSession } from "../app/approval-presentation.ts";
 import {
   canDecideApproval,
   missingLoginTarget,
@@ -20,7 +14,11 @@ import {
 } from "../app/exec-approval.ts";
 import { registerApprovalsEnglish } from "../i18n/locales/en-approvals.ts";
 import { formatCountdown } from "../lib/format.ts";
-import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
+import {
+  formatKeyboardShortcutParts,
+  isApplePlatform,
+  KEYBOARD_SHORTCUT_COMBOS,
+} from "../lib/keyboard-shortcut-contract.ts";
 import { useOptionalApplication } from "../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
@@ -35,6 +33,8 @@ import {
 } from "./approval-countdown.tsx";
 import { createApprovalDecisionPresentation } from "./approval-decision-presentation.ts";
 import {
+  approvalHostLabel,
+  summarizeApprovalScopeLabel,
   ApprovalTurnLabel,
   displayLoginDirectory,
   ExecApprovalBody,
@@ -50,6 +50,33 @@ import { Icon } from "./solid/icon.tsx";
 import { KeyboardShortcut } from "./solid/kbd.tsx";
 
 registerEnglishCatalog(registerApprovalsEnglish);
+
+function approvalReviewPath(
+  approval: Pick<ExecApprovalRequest, "id" | "urlPath">,
+  basePath = "",
+): string {
+  return (
+    approval.urlPath ??
+    `${normalizeBasePath(basePath)}${CONTROL_UI_DOCUMENT_ROUTE_PATHS.approval}/${encodeURIComponent(approval.id)}`
+  );
+}
+
+function formatApprovalDecisionShortcut(decision: ExecApprovalDecision) {
+  if (!isApplePlatform()) {
+    const combo =
+      decision === "allow-once"
+        ? KEYBOARD_SHORTCUT_COMBOS.modifiedEnter
+        : decision === "allow-always"
+          ? KEYBOARD_SHORTCUT_COMBOS.approveAlways
+          : KEYBOARD_SHORTCUT_COMBOS.denyApproval;
+    return formatKeyboardShortcutParts(combo, false).join("");
+  }
+  return decision === "allow-once"
+    ? "Ctrl/Cmd+Enter"
+    : decision === "allow-always"
+      ? "Ctrl/Cmd+Shift+Enter"
+      : "Ctrl/Cmd+D";
+}
 
 declare module "@solidjs/web" {
   namespace JSX {
@@ -332,10 +359,7 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
           </Show>
           <Show when={approval().request.warningText}>
             {(warning) => (
-              <div
-                class="sidebar-approval-row__message sidebar-approval-row__message--warning"
-                role="note"
-              >
+              <div class="sidebar-approval-row__message exec-approval-warning--request" role="note">
                 {approval().kind === "exec"
                   ? renderApprovalWarning(warning(), offersAlways())
                   : warning()}

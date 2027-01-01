@@ -122,7 +122,7 @@ describe("openclaw-exec-approval", () => {
       expect(onDecision).toHaveBeenLastCalledWith(shown, "allow-once");
       const changed = { ...shown, request: { ...shown.request, command: "echo changed" } };
       await renderApproval(changed, { onDecision });
-      await flush();
+      flush();
       decide();
       expect(onDecision).toHaveBeenLastCalledWith(changed, "allow-once");
     },
@@ -151,7 +151,7 @@ describe("openclaw-exec-approval", () => {
       await renderApproval(
         createExecRequest({ request: { ...request, allowedDecisions: [...allowedDecisions] } }),
       );
-      await flush();
+      flush();
       const always = allowedDecisions.some((decision) => decision === "allow-always");
       expect(modal.querySelector(".exec-approval-warning")?.textContent).toBe(
         (always ? LOGIN_APPROVAL_WARNING : startup) + "\nExtra warning",

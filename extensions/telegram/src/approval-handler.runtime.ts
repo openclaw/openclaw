@@ -151,7 +151,11 @@ function buildPendingPayload(params: {
     };
   }
   const execView = params.view.approvalKind === "exec" ? params.view : undefined;
-  const request = execView ? (params.request as ExecApprovalRequest).request : undefined;
+  const request =
+    execView &&
+    ("loginOperation" in params.request.request || "systemRunPlan" in params.request.request)
+      ? params.request.request
+      : undefined;
   const loginOperation = request?.loginOperation ?? request?.systemRunPlan?.loginOperation;
   const payload =
     params.approvalKind === "plugin"

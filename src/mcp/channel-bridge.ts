@@ -42,6 +42,17 @@ type PendingWaiter = {
   settle: (event: QueueEvent | null) => void;
 };
 
+function loginApprovalReference(
+  loginOperation: unknown,
+  request?: { sessionKey?: unknown; runId?: unknown },
+) {
+  return {
+    loginOperation,
+    sessionKey: request?.sessionKey ?? undefined,
+    runId: request?.runId ?? undefined,
+  };
+}
+
 type PendingApprovalEntry = {
   approval: PendingApproval;
   review?: ExecApprovalLookup;
@@ -328,10 +339,8 @@ export class OpenClawChannelBridge {
       !details ||
       this.pendingApprovals.get(id) !== entry ||
       !canReviewLogin(details, id) ||
-      request.loginOperation !== details.loginOperation ||
       approval.expiresAtMs !== details.expiresAtMs ||
-      (request.sessionKey ?? null) !== (details.sessionKey ?? null) ||
-      (request.runId ?? null) !== (details.runId ?? null)
+      !isDeepStrictEqual(request, loginApprovalReference(details.loginOperation, details))
     ) {
       return {
         ...approval,
@@ -632,7 +641,7 @@ export class OpenClawChannelBridge {
                 id: raw.id,
                 createdAtMs: raw.createdAtMs,
                 expiresAtMs: raw.expiresAtMs,
-                request: { loginOperation, sessionKey: request?.sessionKey, runId: request?.runId },
+                request: loginApprovalReference(loginOperation, request),
               }
             : raw;
         this.trackApproval(kind, payload);

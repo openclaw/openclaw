@@ -1397,8 +1397,15 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       );
       const command = ["/bin/sh", "-l", script];
       const request = { command, cwd, security: "allowlist", ask: "on-miss" } as const;
-      expectOk((await runLocal({ ...request, approvalDecision: "allow-always" })).sendInvokeResult);
-      expect(runArgv((await runLocal(request)).runCommand)).toEqual(request.command);
+      const first = await runLocal({ ...request, approvalDecision: "allow-always" });
+      expectOk(first.sendInvokeResult);
+      expect(runArgv(first.runCommand)).toEqual(command);
+      expect(runArgv((await runLocal(request)).runCommand)).toEqual(command);
+      const alias = path.join(cwd, "sh");
+      fs.symlinkSync("/bin/sh", alias);
+      const renamed = await runLocal({ ...request, command: [alias, "-l", script] });
+      expect(renamed.runCommand).not.toHaveBeenCalled();
+      expectError(renamed.sendInvokeResult, "login");
       fs.writeFileSync(script, "echo replacement\n");
       const changed = await runLocal(request);
       expect(changed.runCommand).not.toHaveBeenCalled();

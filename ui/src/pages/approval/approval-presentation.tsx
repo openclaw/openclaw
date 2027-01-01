@@ -9,13 +9,11 @@ import {
   escapeApprovalReviewJson,
   escapeApprovalReviewText,
 } from "../../../../src/infra/exec-approval-text-sanitize.ts";
-import {
-  approvalHostLabel,
-  grantsForSession,
-  summarizeApprovalScopeLabel,
-} from "../../app/approval-presentation.ts";
+import { grantsForSession } from "../../app/approval-presentation.ts";
 import { requiresLoginReview } from "../../app/exec-approval.ts";
 import {
+  approvalHostLabel,
+  summarizeApprovalScopeLabel,
   displayLoginDirectory,
   renderApprovalWarning,
 } from "../../components/exec-approval-content.tsx";

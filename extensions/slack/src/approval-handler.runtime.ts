@@ -15,9 +15,9 @@ import {
   type ResolvedApprovalView,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
 import { buildChannelApprovalNativeTargetKey } from "openclaw/plugin-sdk/approval-native-runtime";
+import { loginApprovalDisplay } from "openclaw/plugin-sdk/approval-reaction-runtime";
 import {
   buildApprovalPresentationFromActionDescriptors,
-  loginApprovalDisplay,
   resolveExecApprovalReviewUrl,
   truncateExecApprovalCommand,
 } from "openclaw/plugin-sdk/approval-reply-runtime";

@@ -8,9 +8,11 @@ import type {
 import type { ExecApprovalRequestParams } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
 import type { CommandExplanationSummary } from "./command-analysis/explain.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
-import { isIncompleteExecApprovalWarning } from "./exec-approval-text-sanitize.js";
 import type { ExecAllowlistEntry, McpToolGrant } from "./exec-approvals.types.js";
 
+export const EXEC_APPROVAL_TRUNCATION_MARKER = "…[truncated]";
+export const EXEC_APPROVAL_WARNING_OVERSIZED_MARKER =
+  "[exec approval warning exceeds display size limit; full text suppressed]";
 export const LOGIN_STARTUP_WARNING =
   "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.";
 export const LOGIN_APPROVAL_WARNING =
@@ -212,7 +214,7 @@ export type ExecApprovalRequestPayload = {
 function completeApprovalText(value: string | null | undefined) {
   return Boolean(
     value?.trim() &&
-    !value.endsWith("…[truncated]") &&
+    !value.endsWith(EXEC_APPROVAL_TRUNCATION_MARKER) &&
     !value.startsWith("[exec approval command exceeds display size limit;"),
   );
 }
@@ -234,7 +236,12 @@ export function displayLoginWarning(text: string, offersAlways: boolean): string
 }
 
 export function hasCompleteLoginApprovalWarning(value: string | null | undefined): boolean {
-  return value != null && hasLoginApprovalWarning(value) && !isIncompleteExecApprovalWarning(value);
+  return (
+    value != null &&
+    hasLoginApprovalWarning(value) &&
+    !value.includes(EXEC_APPROVAL_TRUNCATION_MARKER) &&
+    !value.includes(EXEC_APPROVAL_WARNING_OVERSIZED_MARKER)
+  );
 }
 
 export const LOGIN_WARNING_INCOMPLETE =
