@@ -71,17 +71,19 @@ it("uses current search settings for each delegated Claude search", async ({ onT
       available.mockRestore();
     });
     await replaceSessionEntry(target, entry);
-    await expect(search()).resolves.toMatchObject({
-      ok: true,
-      result: { details: { kind: "results", provider: "claude-cli", results: [{ url }] } },
-    });
-    expect(native).toHaveBeenCalledWith(
-      expect.objectContaining({
-        model: "claude-sonnet-4-6",
-        authProfileId: "anthropic:research",
-        prompt: expect.stringMatching(/^Call WebSearch\b.*\n\{"query":"river survey"\}$/u),
-      }),
-    );
+    for (const objective of [undefined, "Find government sources"]) {
+      await expect(search({}, objective ? { objective } : {})).resolves.toMatchObject({
+        ok: true,
+        result: { details: { kind: "results", provider: "claude-cli", results: [{ url }] } },
+      });
+      expect(native).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          model: "claude-sonnet-4-6",
+          authProfileId: "anthropic:research",
+          prompt: expect.stringMatching(/^Call WebSearch\b.*\n\{"query":"river survey"\}$/u),
+        }),
+      );
+    }
     await expect(search({}, { freshness: "day" })).resolves.toMatchObject({
       ok: false,
       status: 400,
@@ -122,7 +124,7 @@ it("uses current search settings for each delegated Claude search", async ({ onT
     await expect(search({}, {}, child)).resolves.toMatchObject(brave);
     available.mockReturnValue([]);
     await expect(search({}, {}, child)).resolves.toMatchObject({ ok: false });
-    expect(native).toHaveBeenCalledTimes(1);
+    expect(native).toHaveBeenCalledTimes(2);
     expect(managed).toHaveBeenCalledTimes(5);
   });
 });
