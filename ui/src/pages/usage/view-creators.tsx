@@ -401,9 +401,21 @@ export function UsageCreators(props: UsageCreatorsProps) {
                     <td>{group().sessionCount}</td>
                   </Show>
                 </tr>
-                <Show when={expandedKey() === group().key && !props.modelScope}>
+                <Show
+                  when={
+                    expandedKey() === group().key &&
+                    props.breakdown?.status !== "suspended" &&
+                    !props.modelScope
+                  }
+                >
                   {(_expanded) => {
                     let cell!: HTMLTableCellElement;
+                    onSettled(() => {
+                      const more = moreSummary?.parentElement;
+                      if (more instanceof HTMLDetailsElement && more.contains(cell)) {
+                        more.open = true;
+                      }
+                    });
                     createResizeObserver(
                       () => (props.breakdown?.rows ? [cell] : []),
                       ([entry]) => {

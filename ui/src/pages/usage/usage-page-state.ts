@@ -157,17 +157,19 @@ export function createUsagePage(context: ApplicationContext) {
     primaryLoading: usageLoading,
   });
 
-  function canLoadCreatorBreakdown() {
-    return Boolean(
-      !filters.selectedDays.length &&
-      !usageSelectedSessions.length &&
-      gateway.connected &&
-      usageSnapshot?.connectionEpoch === connectionEpoch &&
-      usageSnapshot.result &&
-      !usageSnapshot.result.partial &&
-      (!usageSnapshot.result.cacheStatus || usageSnapshot.result.cacheStatus.status === "fresh") &&
-      isCurrentQuery(usageSnapshot.query, "ranking"),
-    );
+  function breakdownAvailability() {
+    if (
+      filters.selectedDays.length ||
+      usageSelectedSessions.length ||
+      !gateway.connected ||
+      usageSnapshot?.connectionEpoch !== connectionEpoch ||
+      !usageSnapshot.result ||
+      !isCurrentQuery(usageSnapshot.query, "ranking")
+    ) {
+      return "unavailable";
+    }
+    const { partial, cacheStatus } = usageSnapshot.result;
+    return partial || (cacheStatus && cacheStatus.status !== "fresh") ? "incomplete" : "ready";
   }
 
   const creatorBreakdown = createCreatorBreakdown(notify, {
@@ -177,8 +179,16 @@ export function createUsagePage(context: ApplicationContext) {
     freshness: () => rankingFreshness,
     onAccessLoss: applyUsageError,
     currentTotal: ({ key, query }) => {
-      if (creatorModels.read() || !canLoadCreatorBreakdown() || !isCurrentQuery(query, "ranking")) {
+      const availability = breakdownAvailability();
+      if (
+        creatorModels.read() ||
+        availability === "unavailable" ||
+        !isCurrentQuery(query, "ranking")
+      ) {
         return undefined;
+      }
+      if (availability === "incomplete") {
+        return "incomplete";
       }
       const groups = usageSnapshot?.result?.aggregates.byCreator;
       if (groups?.length === 1 && filters.creatorKey === null) {
@@ -758,7 +768,8 @@ export function createUsagePage(context: ApplicationContext) {
         },
         display: {
           onCreatorModelChange: (model: CreatorModel | undefined) => creatorModels.select(model),
-          onToggleCreatorBreakdown: canLoadCreatorBreakdown() ? creatorBreakdown.toggle : undefined,
+          onToggleCreatorBreakdown:
+            breakdownAvailability() === "ready" ? creatorBreakdown.toggle : undefined,
           onExportJson: () => void usageExportRequest.run("json"),
           onExportCsv: (format: "sessions-csv" | "daily-csv") =>
             void usageExportRequest.run(format),

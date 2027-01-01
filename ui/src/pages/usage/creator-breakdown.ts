@@ -58,13 +58,13 @@ export function createCreatorBreakdown(
     client: () => GatewayBrowserClient | null;
     canRead: () => boolean;
     currentQuery: () => SessionUsageQuery;
-    currentTotal: (target: Target) => number | undefined;
+    currentTotal: (target: Target) => number | "incomplete" | undefined;
     freshness: () => number;
     onAccessLoss: (error: unknown) => void;
   },
 ) {
   let target: Target | undefined;
-  let value: Outcome = { status: "loading" };
+  let value: Outcome | { status: "suspended" } = { status: "loading" };
   const request = createPageRequest(notify, {
     task: async (requested: Target, { signal }) => {
       const result = await requestSessionUsage(
@@ -107,18 +107,27 @@ export function createCreatorBreakdown(
       return;
     }
     const total = inputs.currentTotal(target);
-    if (target.client !== inputs.client() || !total || total <= 0) {
+    if (target.client !== inputs.client() || total === undefined) {
+      close();
+      return;
+    }
+    if (total === "incomplete") {
+      request.cancel();
+      value = { status: "suspended" };
+      return;
+    }
+    if (!(total > 0)) {
       close();
       return;
     }
     const freshness = inputs.freshness();
-    if (target.freshness !== freshness || target.total !== total) {
+    if (value.status === "suspended" || target.freshness !== freshness || target.total !== total) {
       load({ ...target, query: inputs.currentQuery(), total, freshness });
     }
   }
   function retry() {
     reconcile();
-    if (target && !request.pending) {
+    if (target && value.status !== "suspended" && !request.pending) {
       load(target);
     } else {
       notify();

@@ -860,6 +860,47 @@ it("does not offer a breakdown on a partial report", async () => {
   expect(page.querySelector(".usage-creators-table")).not.toBeNull();
 });
 
+it.each(["ready", "pending"] as const)(
+  "resumes a %s creator breakdown after an incomplete overview recovers",
+  async (state) => {
+    const { page, actions, reads } = await fixture();
+    page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+    const original = reads[1]!;
+    if (state === "ready") {
+      actions.accepted();
+      await waitForSolid(() =>
+        expect(texts(page.element, ".usage-creator-models li")).toEqual(["Atlas 91 · 100%"]),
+      );
+    }
+    actions.publish();
+    await waitForSolid(() => expect(reads).toHaveLength(3));
+    actions.incomplete();
+    await waitForSolid(() => expect(page.read().data.partialNotice).toBe(partial.message));
+    if (state === "pending") {
+      expect(original.signal?.aborted).toBe(true);
+      original.settled = true;
+      original.reply.resolve(report(original.params));
+      await page.updateComplete;
+    }
+    expect(page.querySelector(".usage-creator-tokens")).toBeNull();
+    expect(page.querySelector(".usage-creator-models")).toBeNull();
+    expect(reads).toHaveLength(3);
+    actions.refresh();
+    await waitForSolid(() => expect(reads).toHaveLength(4));
+    actions.updated();
+    await waitForSolid(() => expect(page.usageLoading).toBe(false));
+    expect(reads).toHaveLength(5);
+    expect(reads[4]!.params.creatorKey).toBe("0");
+    expect(page.querySelector(".usage-creator-tokens")?.getAttribute("aria-expanded")).toBe("true");
+    expect(page.querySelector(".usage-creator-models")?.textContent).not.toContain("%");
+    actions.updated();
+    await waitForSolid(() =>
+      expect(texts(page.element, ".usage-creator-models li")).toEqual(["Atlas 189 · 100%"]),
+    );
+    expect(reads).toHaveLength(5);
+  },
+);
+
 it("ignores an unknown model row with zero tokens", async () => {
   const rows = [
     session("Avery", [["cloud", 100, "Atlas"]]),
@@ -1083,6 +1124,40 @@ it.each(["closed", "summary", "button"] as const)(
     expect(summary).not.toBeNull();
     expect(document.activeElement === summary).toBe(true);
     expect(page.querySelector<HTMLDetailsElement>(moreSelector)?.open).toBe(open);
+  },
+);
+
+it.each(["moved", "omitted"] as const)(
+  "keeps the recovered ninth creator visible after a partial ranking (%s)",
+  async (scenario) => {
+    const { page, actions, reads } = await fixture();
+    const omitted = scenario === "omitted";
+    if (omitted) {
+      page.querySelector<HTMLDetailsElement>(moreSelector)!.open = true;
+    }
+    page.querySelectorAll<HTMLButtonElement>(".usage-creator-tokens")[omitted ? 8 : 7]!.click();
+    actions.accepted();
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+    const rows = omitted
+      ? entries.slice(0, 8)
+      : [...entries.slice(0, 8), session("8", [["cloud", 200, "Atlas"]])];
+    actions.refresh();
+    await waitForSolid(() => expect(reads).toHaveLength(3));
+    reads[2]!.settled = true;
+    reads[2]!.reply.resolve({ ...report(reads[2]!.params, rows), partial });
+    await waitForSolid(() => expect(page.read().data.partialNotice).toBe(partial.message));
+    expect(page.querySelector(".usage-creator-models")).toBeNull();
+    actions.refresh();
+    await waitForSolid(() => expect(reads).toHaveLength(4));
+    reads[3]!.settled = true;
+    reads[3]!.reply.resolve(report(reads[3]!.params, omitted ? entries : rows));
+    await waitForSolid(() => expect(reads).toHaveLength(5));
+    expect(reads[4]!.params.creatorKey).toBe(omitted ? "8" : "7");
+    actions.accepted();
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+    const detail = page.querySelector(".usage-creator-models")!;
+    expect(detail.textContent).toContain("Atlas 91 · 100%");
+    expect(detail.closest("details:not([open])") === null).toBe(true);
   },
 );
 
