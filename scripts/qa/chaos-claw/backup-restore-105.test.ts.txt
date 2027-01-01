@@ -1,0 +1,200 @@
+// src/commands/backup-restore.backup-restore-105.test.ts
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import * as fs from "node:fs/promises";
+import path from "node:path";
+import { gzipSync } from "node:zlib";
+import { it } from "vitest";
+import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
+import { withIsolatedBackupState } from "../infra/backup-create.test-support.js";
+import { backupRestoreCommand } from "./backup-restore.js";
+import { encodeTarEntry } from "./backup-tar.test-support.js";
+import { createTestRuntime } from "./test-runtime-config-helpers.js";
+
+const PRODUCT = "0c5b79ecece149ea162ff80d4b38a95709bcd3c3";
+const TREE = "dd0bb343f1ffb73f5d37e8954a0bd30e39b7c3d1";
+const ROOT = "2026-08-12T00-00-00.000Z-openclaw-backup";
+const SOURCE = "/tmp/openclaw.json"; // Synthetic archive metadata; never opened.
+const PAYLOAD_PATH = buildBackupArchivePath(ROOT, SOURCE);
+const MANIFEST_PATH = `${ROOT}/manifest.json`;
+const INVALID = Buffer.from("{not-json}\n", "utf8");
+const PAYLOAD = Buffer.from("{}\n", "utf8");
+
+// Same schema and asset layout as backup-restore.test.ts:56–95.
+// Producer metadata is fixed synthetic data so the independent checker can
+// reconstruct every expected byte, including the trailing newline.
+const VALID = Buffer.from(JSON.stringify({
+  schemaVersion: 1,
+  createdAt: "2026-08-12T00:00:00.000Z",
+  archiveRoot: ROOT,
+  runtimeVersion: "test",
+  platform: "linux",
+  nodeVersion: "v24.0.0",
+  assets: [{ kind: "config", sourcePath: SOURCE, archivePath: PAYLOAD_PATH }],
+}) + "\n", "utf8");
+
+type Stage = "setup" | "invalid" | "control" | "readback" | "complete";
+
+function requireFact(value: unknown): asserts value {
+  if (!value) throw new Error("Observation unavailable");
+}
+
+function safeFailure(stage: Stage) {
+  const error = new Error(`Backup restore observation unavailable at ${stage}`);
+  error.stack = ""; // Never forward the command's exception, cause, stack, or paths.
+  return error;
+}
+
+function bindings() {
+  const {
+    CASE_HEAD: validation, CASE_PRODUCT: product, CASE_TREE: tree,
+    CASE_RUN: run, CASE_ATTEMPT: attempt,
+  } = process.env;
+  requireFact(validation && /^[0-9a-f]{40}$/u.test(validation));
+  requireFact(product === PRODUCT && tree === TREE);
+  requireFact(run && /^[1-9]\d{0,18}$/u.test(run) && attempt === "1");
+  return { validation, product, tree, run, attempt };
+}
+
+function bytes(data: Buffer) {
+  return { length: data.length, sha256: createHash("sha256").update(data).digest("hex") };
+}
+
+async function publish(file: string, value: unknown, cap: number) {
+  const json = JSON.stringify(value);
+  requireFact(Buffer.byteLength(json, "utf8") <= cap);
+  await fs.writeFile(file, json, { flag: "wx" });
+}
+
+async function regularFile(file: string) {
+  requireFact((await fs.lstat(file)).isFile());
+  return fs.readFile(file);
+}
+
+it("rejects an invalid backup manifest without changing the existing empty target",
+  { timeout: 90_000, retry: 0 }, async () => {
+    let stage: Stage = "setup";
+    let bind: ReturnType<typeof bindings> | undefined;
+    try {
+      bind = bindings();
+      const observation = await withIsolatedBackupState(
+        { layout: "state-only", scenario: "minimal", prefix: "folio-restore-" },
+        async state => {
+          const work = await fs.realpath(state.root);
+          const live = await fs.realpath(state.stateDir);
+          const badTarget = path.join(work, "invalid-target");
+          const goodTarget = path.join(work, "control-target");
+
+          for (const target of [badTarget, goodTarget]) {
+            await fs.mkdir(target, { mode: 0o700 });
+            const resolved = await fs.realpath(target);
+            requireFact(path.dirname(resolved) === work && path.dirname(live) === work);
+            requireFact(resolved !== live && (await fs.lstat(target)).isDirectory());
+          }
+
+          // The payload header, payload bytes, and tar terminator are shared.
+          // Only the manifest member differs. Both entries are ordinary files.
+          const tail = Buffer.concat([
+            encodeTarEntry({ path: PAYLOAD_PATH, type: "File", contents: PAYLOAD }),
+            Buffer.alloc(1024),
+          ]);
+          async function archive(name: string, manifest: Buffer) {
+            const data = gzipSync(Buffer.concat([
+              encodeTarEntry({ path: MANIFEST_PATH, type: "File", contents: manifest }),
+              tail,
+            ]));
+            const file = path.join(work, name);
+            await fs.writeFile(file, data, { flag: "wx", mode: 0o600 });
+            requireFact((await regularFile(file)).equals(data));
+            return fs.realpath(file);
+          }
+
+          const badArchive = await archive("invalid.tar.gz", INVALID);
+          const goodArchive = await archive("control.tar.gz", VALID);
+          const restore = (archive: string, target: string) =>
+            backupRestoreCommand(createTestRuntime(), { archive, target });
+
+          stage = "invalid";
+          // Keep the original directory open across rejection. A missing or
+          // replacement directory cannot qualify merely by having zero entries.
+          const handle = await fs.open(badTarget, constants.O_RDONLY | constants.O_DIRECTORY);
+          try {
+            const original = await handle.stat({ bigint: true });
+            const sameOriginal = async () => {
+              const s = await fs.lstat(badTarget, { bigint: true });
+              return original.isDirectory() && s.isDirectory() &&
+                s.dev === original.dev && s.ino === original.ino;
+            };
+            requireFact(await sameOriginal());
+            const before = (await fs.readdir(badTarget)).length;
+            requireFact(before === 0);
+
+            // Only the rejection handler of the actual command can produce this
+            // observation. Compare the full path-bearing message in memory only.
+            // backup-verify.ts:542–547,704–719 replaces the parser's error;
+            // backup-restore.ts:302–337 awaits verification before extraction.
+            const rejection = await restore(badArchive, badTarget).then(
+              () => null,
+              (err: unknown) => {
+                const plain = err instanceof Error && err.constructor === Error;
+                return {
+                  classLabel: plain ? "Error" : "other",
+                  exactMessage: plain && err.message ===
+                    `Backup archive verification failed: ${badArchive}. Backup manifest is not valid JSON.`,
+                  causeAbsent: plain && !("cause" in err),
+                };
+              },
+            );
+            const after = (await fs.readdir(badTarget)).length;
+            const sameDirectory = await sameOriginal();
+            requireFact(rejection !== null && rejection.classLabel === "Error" &&
+              rejection.exactMessage && rejection.causeAbsent);
+            requireFact(after === 0 && sameDirectory);
+
+            stage = "control";
+            const sibling = await fs.lstat(goodTarget, { bigint: true });
+            const distinctTarget = sibling.isDirectory() &&
+              (sibling.dev !== original.dev || sibling.ino !== original.ino);
+            const controlBefore = (await fs.readdir(goodTarget)).length;
+            requireFact(distinctTarget && controlBefore === 0);
+            const result = await restore(goodArchive, goodTarget);
+            const returnedTarget = result.targetPath === goodTarget;
+            requireFact(result.ok === true && returnedTarget && result.archivePath === goodArchive);
+            requireFact(result.archiveRoot === ROOT && result.assetCount === 1 && result.entryCount === 2);
+
+            stage = "readback";
+            const manifest = await regularFile(path.join(result.targetPath, MANIFEST_PATH));
+            const payload = await regularFile(path.join(result.targetPath, PAYLOAD_PATH));
+            const manifestMatched = manifest.equals(VALID);
+            const payloadMatched = payload.equals(PAYLOAD);
+            requireFact(manifestMatched && payloadMatched);
+
+            return {
+              version: 1,
+              invalid: { manifest: bytes(INVALID), ...rejection, before, after, sameDirectory },
+              control: {
+                before: controlBefore, distinctTarget, returnedTarget, ok: result.ok,
+                assets: result.assetCount, entries: result.entryCount,
+                manifest: bytes(manifest), payload: bytes(payload), manifestMatched, payloadMatched,
+              },
+            };
+          } finally {
+            await handle.close();
+          }
+        },
+      );
+      // Publish only after the isolated fixture has also completed cleanup.
+      await publish("/evidence/observation.json", { ...bind, observation }, 5500);
+      stage = "complete";
+    } catch {
+      throw safeFailure(stage);
+    } finally {
+      if (bind) {
+        try {
+          await publish("/evidence/diagnostic.json", { ...bind, stage }, 1024);
+        } catch {
+          throw safeFailure(stage);
+        }
+      }
+    }
+  });
