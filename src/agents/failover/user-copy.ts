@@ -85,13 +85,11 @@ export function renderFailoverErrorUserCopy(
   if (requested?.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE) {
     return renderFailoverCodeUserCopy(requested.code, requested.reason, requested.cliSessionBusy);
   }
-  return described
-    ? renderFailoverCodeUserCopy(described.code, described.reason, described.cliSessionBusy)
-    : renderFailoverCodeUserCopy(
-        getFailoverErrorCode(error),
-        failover?.reason,
-        isCliSessionBusy(error),
-      );
+  return renderFailoverCodeUserCopy(
+    described ? described.code : getFailoverErrorCode(error),
+    described ? described.reason : failover?.reason,
+    !requested && (described ? described.cliSessionBusy : isCliSessionBusy(error)),
+  );
 }
 
 export function renderFailoverCodeUserCopy(

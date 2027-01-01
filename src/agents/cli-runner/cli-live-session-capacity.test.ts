@@ -299,37 +299,47 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
     },
   );
 
-  it("limits a final CLI slot refusal to that attempt after an earlier provider failure", () => {
-    const primary = { provider: "primary", model: "first" };
-    const fallback = { provider: "claude-cli", model: "second" };
-    const code = "cli_live_session_limit";
-    let failure: unknown;
-    try {
-      throwFallbackFailureSummary({
-        label: "models",
-        candidates: [
-          { ...primary, routeOrigin: "requested", routeResolution: "raw" },
-          { ...fallback, routeOrigin: "configured-fallback", routeResolution: "raw" },
-        ],
-        attempts: [
-          { ...primary, status: 503, error: "Server failed after accepting the prompt" },
-          { ...fallback, reason: "overloaded", code, error: "No available slot" },
-        ],
-        lastError: new FailoverError("No available slot", {
-          ...fallback,
-          reason: "overloaded",
-          code,
-        }),
-        formatAttempt: (attempt) => attempt.error,
-      });
-    } catch (error) {
-      failure = error;
-    }
-    const message = lifecycleError(failure);
-    expect(message).toContain("No session slot opened in time for this CLI attempt");
-    expect(message).toContain("Check for earlier results");
-    expect(message).not.toContain("did not receive your message");
-  });
+  it.each([false, true])(
+    "limits a final CLI slot refusal to that attempt after an earlier provider failure (busy: %s)",
+    (busy) => {
+      const primary = { provider: "primary", model: "first" };
+      const fallback = { provider: "claude-cli", model: "second" };
+      const code = "cli_live_session_limit";
+      let failure: unknown;
+      try {
+        throwFallbackFailureSummary({
+          label: "models",
+          candidates: [
+            { ...primary, routeOrigin: "requested", routeResolution: "raw" },
+            { ...fallback, routeOrigin: "configured-fallback", routeResolution: "raw" },
+          ],
+          attempts: [
+            { ...primary, status: 503, error: "Server failed after accepting the prompt" },
+            {
+              ...fallback,
+              reason: "overloaded",
+              code,
+              error: "No available slot",
+              ...(busy && { cliSessionBusy: true }),
+            },
+          ],
+          lastError: new FailoverError("No available slot", {
+            ...fallback,
+            reason: "overloaded",
+            code,
+          }),
+          formatAttempt: (attempt) => attempt.error,
+        });
+      } catch (error) {
+        failure = error;
+      }
+      const message = lifecycleError(failure);
+      expect(message).not.toContain("All CLI sessions are busy.");
+      expect(message).toContain("No session slot opened in time for this CLI attempt");
+      expect(message).toContain("Check for earlier results");
+      expect(message).not.toContain("did not receive your message");
+    },
+  );
 
   it("explains a previous process cleanup timeout without blaming another chat or the saved login", async () => {
     const failure = new FailoverError("Previous process cleanup timed out", {
