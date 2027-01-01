@@ -272,6 +272,76 @@ describe("OpenClawChannelBridge", () => {
     expectDrained(subject);
   });
 
+  test("refuses new Claude permission requests past the pending limit", async () => {
+    const notification = vi.fn(async () => undefined);
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    subject.server = { server: { notification } };
+    await subject.handleClaudePermissionRequest(permissionRequest);
+    for (let index = 1; index < 1_000; index += 1) {
+      await subject.handleClaudePermissionRequest({
+        ...permissionRequest,
+        requestId: `req-${index}`,
+      });
+    }
+    expect(subject.pendingClaudePermissions.size).toBe(1_000);
+    expect(subject.queue).toHaveLength(1_000);
+
+    await subject.handleClaudePermissionRequest({ ...permissionRequest, requestId: "zzzzz" });
+
+    expect(subject.pendingClaudePermissions.size).toBe(1_000);
+    expect(subject.pendingClaudePermissions.has("zzzzz")).toBe(false);
+    expect(subject.queue).toHaveLength(1_000);
+    expect(
+      subject.queue.every(
+        (event) =>
+          event.type !== "claude_permission_request" ||
+          subject.pendingClaudePermissions.has(event.requestId),
+      ),
+    ).toBe(true);
+    expect(writeSpy.mock.calls.map(([chunk]) => String(chunk))).toEqual([
+      "openclaw mcp: not forwarding Claude permission request zzzzz to chat: 1000 requests already pending; answer it in Claude's local terminal prompt\n",
+    ]);
+
+    await subject.handleClaudePermissionRequest(permissionRequest);
+    expect(subject.pendingClaudePermissions.size).toBe(1_000);
+    expect(writeSpy).toHaveBeenCalledTimes(1);
+
+    await subject.handleSessionMessageEvent({
+      sessionKey: "agent:main:telegram:group:-100123",
+      senderIsOwner: true,
+      message: { role: "user", content: [{ type: "text", text: "yes zzzzz" }] },
+    });
+    expect(notification).not.toHaveBeenCalled();
+    await subject.handleSessionMessageEvent(permissionReply());
+    expect(notification).toHaveBeenCalledTimes(1);
+    expect(subject.pendingClaudePermissions.size).toBe(999);
+
+    await subject.handleClaudePermissionRequest({ ...permissionRequest, requestId: "zzzzz" });
+    expect(subject.pendingClaudePermissions.has("zzzzz")).toBe(true);
+    expect(subject.pendingClaudePermissions.size).toBe(1_000);
+
+    await subject.close();
+    expectDrained(subject);
+  });
+
+  test("expired pending permissions do not block admission at the limit", async () => {
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    for (let index = 0; index < 1_000; index += 1) {
+      await subject.handleClaudePermissionRequest({
+        ...permissionRequest,
+        requestId: `req-${index}`,
+      });
+    }
+    expect(subject.pendingClaudePermissions.size).toBe(1_000);
+    vi.setSystemTime(ONE_HOUR_MS + ONE_MINUTE_MS);
+
+    await subject.handleClaudePermissionRequest({ ...permissionRequest, requestId: "zzzzz" });
+
+    expect(subject.pendingClaudePermissions.has("zzzzz")).toBe(true);
+    expect(subject.pendingClaudePermissions.size).toBe(1);
+    expect(writeSpy).not.toHaveBeenCalled();
+  });
+
   test("a rejected gateway event includes error detail with verbose on", async () => {
     subject = makeBridge(true);
     const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
