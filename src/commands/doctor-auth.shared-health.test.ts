@@ -135,7 +135,7 @@ describe("Doctor shared auth health", () => {
 
   it.each([
     [undefined, undefined, "openclaw"],
-    [undefined, "demo", "openclaw"],
+    [undefined, "demo", "openclaw --container demo"],
     ["work", undefined, "openclaw --profile work"],
     ["default", undefined, "openclaw --profile default"],
   ])("keeps account inspection scoped (%s, %s)", async (profile, hint, cli) => {
