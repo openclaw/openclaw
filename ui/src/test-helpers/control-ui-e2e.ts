@@ -818,13 +818,51 @@ function installControlUiMockGateway(
     } catch {}
   }
 
+  function mockConfigSource(snapshot: MockConfigSnapshot) {
+    return (
+      snapshot.sourceConfig ?? snapshot.resolved ?? parseMockConfig(snapshot.raw, snapshot.config)
+    );
+  }
+
+  // A fixture can include defaults that never appeared in the authored config.
+  // Replace authored values, including deletions, without saving those defaults.
+  function projectMockConfig(before: unknown, after: unknown, effective: unknown): unknown {
+    if (!isRecord(effective) || (after !== undefined && !isRecord(after))) {
+      return after;
+    }
+    const previous = isRecord(before) ? before : {};
+    const projected = { ...effective, ...after };
+    for (const [key, value] of Object.entries(effective)) {
+      if (!hasOwn(previous, key) && !(after && hasOwn(after, key))) {
+        continue;
+      }
+      const next = projectMockConfig(previous[key], after?.[key], value);
+      if (next === undefined) {
+        delete projected[key];
+      } else {
+        projected[key] = next;
+      }
+    }
+    return after === undefined && Object.keys(projected).length === 0 ? undefined : projected;
+  }
+
   function writeMockConfig(
     snapshot: MockConfigSnapshot,
     method: "config.set" | "config.apply" | "config.patch",
+    config: Record<string, unknown>,
+    raw = JSON.stringify(config),
   ) {
     const hash = `mock-config-hash-${++configRevision}`;
+    const before = mockConfigSource(snapshot);
     const saved = {
       ...snapshot,
+      raw,
+      config: projectMockConfig(before, config, snapshot.config),
+      ...(isRecord(snapshot.sourceConfig) ? { sourceConfig: config } : {}),
+      ...(isRecord(snapshot.resolved) ? { resolved: config } : {}),
+      ...(isRecord(snapshot.runtimeConfig)
+        ? { runtimeConfig: projectMockConfig(before, config, snapshot.runtimeConfig) }
+        : {}),
       valid: true,
       issues: [],
       hash,
@@ -1302,38 +1340,27 @@ function installControlUiMockGateway(
     if (!snapshot) {
       return undefined;
     }
-    const source =
-      snapshot.sourceConfig ?? snapshot.resolved ?? parseMockConfig(snapshot.raw, snapshot.config);
+    const source = mockConfigSource(snapshot);
     if (!isRecord(source)) {
       return undefined;
     }
+    const ui = isRecord(source.ui) ? source.ui : {};
+    const before = isRecord(ui.prefs) ? ui.prefs : {};
     const changes = patch.ui.prefs;
-    function withPreferences(config: Record<string, unknown>) {
-      const ui = isRecord(config.ui) ? config.ui : {};
-      const before = isRecord(ui.prefs) ? ui.prefs : {};
-      const prefs = { ...before, ...changes };
-      for (const [key, value] of Object.entries(changes)) {
-        if (value === null) {
-          delete prefs[key];
-        }
+    const prefs = { ...before, ...changes };
+    for (const [key, value] of Object.entries(changes)) {
+      if (value === null) {
+        delete prefs[key];
       }
-      return preferenceFixtures.sameValue(before, prefs)
-        ? config
-        : { ...config, ui: { ...ui, prefs } };
     }
-    const config = withPreferences(source);
-    if (config === source) {
-      configState = snapshot;
+    if (preferenceFixtures.sameValue(before, prefs)) {
+      if (!configState) {
+        replaceMockSnapshot(snapshot);
+      }
       return { ok: true, noop: true, changedPaths: [], config: snapshot.config };
     }
-    const next: MockConfigSnapshot = { ...snapshot, raw: JSON.stringify(config) };
-    for (const key of ["config", "sourceConfig", "resolved", "runtimeConfig"] as const) {
-      const value = snapshot[key];
-      if (isRecord(value)) {
-        next[key] = withPreferences(value);
-      }
-    }
-    const { hash } = writeMockConfig(next, "config.patch");
+    const config = { ...source, ui: { ...ui, prefs } };
+    const { hash } = writeMockConfig(snapshot, "config.patch", config);
     return { ok: true, config, hash };
   }
 
@@ -1368,22 +1395,13 @@ function installControlUiMockGateway(
             __mockError: { code: "INVALID_REQUEST", message: "Expected a config object in raw" },
           };
         }
-        const saved = writeMockConfig(
-          {
-            ...configState,
-            raw,
-            config,
-            ...(isRecord(configState.sourceConfig) ? { sourceConfig: config } : {}),
-            ...(isRecord(configState.resolved) ? { resolved: config } : {}),
-          },
-          method,
-        );
+        const saved = writeMockConfig(configState, method, config, raw);
         return {
           ...configuredAck,
           ok: true,
           path: saved.path,
           hash: saved.hash,
-          config: saved.config,
+          config,
         };
       }
     }

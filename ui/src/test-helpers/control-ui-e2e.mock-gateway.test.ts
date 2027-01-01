@@ -475,9 +475,10 @@ it("refreshes an unchanged preference without creating a write for a parsed seed
   gatewayPage,
 }) => {
   const config = { ui: { prefs: { themeMode: "dark" } } };
-  gatewayPage.execute(
-    createControlUiMockGatewayInitScript({ methodResponses: { "config.get": { config } } }),
-  );
+  const script = createControlUiMockGatewayInitScript({
+    methodResponses: { "config.get": { config } },
+  });
+  gatewayPage.execute(script);
   const { request } = gatewayPage.connect();
   await flushMockTimers();
   const repeat = await request("repeat", "config.patch", { raw: JSON.stringify(config) });
@@ -486,6 +487,52 @@ it("refreshes an unchanged preference without creating a write for a parsed seed
     config,
     hash: "mock-config-hash-0",
   });
+  gatewayPage.execute(script);
+  const reloaded = gatewayPage.connect();
+  await flushMockTimers();
+  const after = await reloaded.request("after", "config.get", {});
+  expect(after).toMatchObject({ config, hash: "mock-config-hash-0" });
+  expect(
+    await reloaded.request("save", "config.set", { baseHash: after.hash, raw: "{}" }),
+  ).toMatchObject({ ok: true, hash: "mock-config-hash-1" });
+});
+
+it("projects replaced preferences without losing runtime defaults", async ({ gatewayPage }) => {
+  const defaults = { models: { mode: "merge" }, ui: { prefs: { chatShowThinking: true } } };
+  const snapshot = { config: defaults, sourceConfig: {}, runtimeConfig: defaults };
+  const script = createControlUiMockGatewayInitScript({
+    methodResponses: { "config.get": snapshot },
+  });
+  gatewayPage.execute(script);
+  const { request } = gatewayPage.connect();
+  await flushMockTimers();
+  const saved = await request("save", "config.patch", {
+    raw: JSON.stringify({ ui: { prefs: { themeMode: "dark" } } }),
+  });
+  const replacement = { ui: { prefs: { themeMode: "light" } } };
+  const updated = await request("update", "config.set", {
+    baseHash: saved.hash,
+    raw: JSON.stringify(replacement),
+  });
+  expect(updated).toEqual({ ok: true, hash: "mock-config-hash-2", config: replacement });
+  const effective = {
+    ...defaults,
+    ui: { prefs: { ...defaults.ui.prefs, themeMode: "light" } },
+  };
+  const pending = await request("pending", "config.get", {});
+  expect(pending.config).toEqual(effective);
+  expect(pending.runtimeConfig).toEqual(effective);
+  expect(pending.appliedConfigHash).toBe(saved.hash);
+  const applied = await request("apply", "config.apply", { baseHash: updated.hash, raw: "{}" });
+  expect(applied).toEqual({ ok: true, hash: "mock-config-hash-3", config: {} });
+  gatewayPage.execute(script);
+  const reloaded = gatewayPage.connect();
+  await flushMockTimers();
+  const refreshed = await reloaded.request("applied", "config.get", {});
+  expect(refreshed.config).toEqual(defaults);
+  expect(refreshed.runtimeConfig).toEqual(defaults);
+  expect(refreshed.sourceConfig).toEqual({});
+  expect(refreshed.appliedConfigHash).toBe(applied.hash);
 });
 
 it.for(["config.set", "config.apply", "replacement"] as const)(
