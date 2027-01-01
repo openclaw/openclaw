@@ -998,9 +998,9 @@ export function createSessionsHistoryTool(opts?: {
                 limit === 1 &&
                 pageLimit === 1 &&
                 maxChars === 64_000 &&
-                pageOffset !== undefined
+                reportedOffset !== undefined
               ) {
-                opts?.recoveryExhausted?.(displayKey, pageOffset);
+                opts?.recoveryExhausted?.(displayKey, reportedOffset);
               }
               return jsonResult(read ? Object.assign(read, payload) : payload);
             };
