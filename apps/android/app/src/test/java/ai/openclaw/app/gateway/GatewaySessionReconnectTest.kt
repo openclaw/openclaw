@@ -52,6 +52,7 @@ import okio.Buffer
 import okio.ByteString
 import okio.ForwardingSource
 import okio.Socket
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -518,7 +519,13 @@ class GatewaySessionReconnectTest {
 
   @Test
   @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
-  fun quietRecoveryUsesRotatedBrowserCookieWithoutClearingTheSession() =
+  fun quietRecoveryUsesRotatedBrowserCookieWithoutClearingTheSession() = assertQuietProxyRecovery(basicProxy = false)
+
+  @Test
+  @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
+  fun quietRecoveryUsesBasicProxyAuthorization() = assertQuietProxyRecovery(basicProxy = true)
+
+  private fun assertQuietProxyRecovery(basicProxy: Boolean) =
     runBlocking {
       val tls = gatewayTlsTestFixture()
       val roots =
@@ -534,6 +541,9 @@ class GatewaySessionReconnectTest {
       val activity = CompletableDeferred<Unit>()
       val quietSent = CompletableDeferred<Unit>()
       val cookie = AtomicReference<String?>("session=initial")
+      val basic = okhttp3.Credentials.basic("synthetic", "proxy")
+      val videoPath = "/api/chat/media/outgoing/main/22222222-2222-4222-8222-222222222222/full?mediaTicket=synthetic-ticket"
+      val videoBytes = ByteArray(32_768) { (it % 251).toByte() }
       val rotated = AtomicBoolean()
       var monitor: Job? = null
       val server =
@@ -541,15 +551,20 @@ class GatewaySessionReconnectTest {
           when (method) {
             "connect" -> socket.send(connectResponseFrame(id, methods = setOf("health.ping")))
             "health.ping" -> quietSent.complete(Unit)
+            "artifacts.download" -> socket.send("""{"type":"res","id":"$id","ok":true,"payload":{"artifact":{"id":"synthetic-video","type":"video","mimeType":"video/mp4","download":{"mode":"url"}},"url":"$videoPath"}}""")
           }
         }
       val normal = server.server.dispatcher
       server.server.dispatcher =
         object : Dispatcher() {
           override fun dispatch(request: RecordedRequest): MockResponse {
-            val supplied = request.getHeader("Cookie").orEmpty()
+            if (request.path == videoPath) {
+              assertEquals(cookie.get(), request.getHeader("Cookie"))
+              return MockResponse().setHeader("Content-Type", "video/mp4").setBody(Buffer().write(videoBytes))
+            }
+            val supplied = request.getHeader(if (basicProxy) "Authorization" else "Cookie").orEmpty()
             upgrades.trySend(supplied).getOrThrow()
-            if (rotated.get() && supplied != "session=rotated") {
+            if (rotated.get() && supplied != (if (basicProxy) basic else "session=rotated")) {
               return MockResponse()
                 .setResponseCode(401)
                 .addHeader("Content-Type", "text/html")
@@ -559,12 +574,16 @@ class GatewaySessionReconnectTest {
           }
         }
       val authorization =
-        BrowserSessionAuthorization(
-          server.server.url("/"),
-          { cookie.get() },
-          { true },
-          { _, values -> if (values.any { "Max-Age=0" in it }) cookie.set(null) },
-        )
+        if (basicProxy) {
+          GatewayBasicProxyAuthorization(GatewayEndpoint.manual("localhost", server.port, true), GatewayProxyCredentials("synthetic", "proxy"), isCurrent = { true })
+        } else {
+          BrowserSessionAuthorization(
+            server.server.url("/"),
+            { cookie.get() },
+            { true },
+            { _, values -> if (values.any { "Max-Age=0" in it }) cookie.set(null) },
+          )
+        }
       val harness =
         createReconnectHarness(
           lifecycleDispatcher = dispatcher,
@@ -579,26 +598,60 @@ class GatewaySessionReconnectTest {
         dispatcher.advanceRegisteredTimeBy(delay)
       }
       try {
-        connectSession(harness.session, server.port, role = "operator", scopes = listOf("operator.read"), tls = GatewayTlsParams(expectedFingerprint = tls.fingerprint))
+        connectSession(harness.session, server.port, role = "operator", scopes = listOf("operator.read"), tls = GatewayTlsParams(expectedFingerprint = tls.fingerprint, requireSystemTrust = basicProxy))
         withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connected.receive() }
-        assertEquals("session=initial", withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { upgrades.receive() })
+        assertEquals(if (basicProxy) basic else "session=initial", withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { upgrades.receive() })
         server.sockets.first().send("""{"type":"event","event":"activity-observed","payload":{}}""")
         withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { activity.await() }
+        var afterDownloadDelayMs: Long? = null
+        if (!basicProxy) {
+          val stream = harness.session.loadMediaArtifact(null, "main", "main", "synthetic-video", GatewayMediaKind.Video) as GatewayLoadedMedia.Streaming
+          val request =
+            Request
+              .Builder()
+              .url(stream.url)
+              .apply { stream.headers.forEach { (name, value) -> header(name, value) } }
+              .build()
+          stream.client.newCall(request).execute().use { response ->
+            assertEquals(200, response.code)
+            assertTrue(response.body.source().request(1))
+            monitor = launch(dispatcher) { harness.session.monitorActiveReplyConnection() }
+            repeat(3) { advanceDelay() }
+            afterDownloadDelayMs = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextDelayRegistration() }
+            assertFalse("An active video body must not trigger quiet probes", quietSent.isCompleted)
+            assertArrayEquals(videoBytes, response.body.bytes())
+          }
+        }
         cookie.set("session=rotated")
         rotated.set(true)
-        monitor = launch(dispatcher) { harness.session.monitorActiveReplyConnection() }
-        advanceDelay()
+        if (monitor == null) monitor = launch(dispatcher) { harness.session.monitorActiveReplyConnection() }
+        val nextDelay = afterDownloadDelayMs
+        if (nextDelay == null) {
+          advanceDelay()
+        } else {
+          ShadowSystemClock.advanceBy(Duration.ofMillis(nextDelay))
+          dispatcher.advanceRegisteredTimeBy(nextDelay)
+        }
         withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { quietSent.await() }
         advanceDelay()
-        assertEquals("The comparison must use the live browser cookie", "session=rotated", withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { upgrades.receive() })
+        assertEquals("The comparison must use current proxy authorization", if (basicProxy) basic else "session=rotated", withTimeoutOrNull(LIFECYCLE_TEST_TIMEOUT_MS) { upgrades.receive() })
         val probe = readField<Job>(readField<Any>(harness.session, "currentConnection"), "networkRestoreProbe")
         advanceDelay()
         withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) {
           probe.join()
-          dispatcher.advanceNextTimeout()
-          connected.receive()
+          val reconnected = async { connected.receive() }
+          val retry = async { dispatcher.advanceNextTimeout() }
+          try {
+            select<Unit> {
+              reconnected.onAwait { }
+              retry.onAwait { reconnected.await() }
+            }
+          } finally {
+            retry.cancelAndJoin()
+            reconnected.cancelAndJoin()
+          }
         }
-        assertEquals("session=rotated", withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { upgrades.receive() })
+        assertEquals(if (basicProxy) basic else "session=rotated", withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { upgrades.receive() })
         assertEquals("session=rotated", cookie.get())
         assertTrue(harness.session.isReady())
       } finally {

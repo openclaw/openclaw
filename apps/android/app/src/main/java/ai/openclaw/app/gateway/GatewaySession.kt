@@ -1757,7 +1757,7 @@ class GatewaySession(
         if (onlyIfQuiet &&
           (
             "health.ping" !in advertisedMethods || !socketActivity.transportReadObserved ||
-              quietCheckDelayMs() > 0 || pending.isNotEmpty()
+              quietCheckDelayMs() > 0 || pending.isNotEmpty() || ingressCalls.isNotEmpty()
           )
         ) {
           return@synchronized null
@@ -1810,11 +1810,11 @@ class GatewaySession(
       receivedBefore: Long,
     ) {
       val upgrade =
-        socket
-          ?.request()
-          ?.newBuilder()
-          ?.tag(GatewaySocketActivity::class.java, null)
-          ?.build() ?: return
+        buildGatewayWebSocketUpgradeRequest(
+          endpoint = target.endpoint,
+          tls = target.tls,
+          customHeadersProvider = customHeadersProvider,
+        )
       delay(PROBE_REPLY_GRACE_MS)
       if (socketActivity.readProgress != receivedBefore || pending.keys.any { it != id }) return
       val dialedAtMs = SystemClock.elapsedRealtime()
@@ -1832,7 +1832,7 @@ class GatewaySession(
         synchronized(pendingLock) {
           context.ensureActive()
           if (isReady() && currentConnection === this && pending[id]?.isCompleted != true &&
-            pending.keys.all { it == id } && socketActivity.readProgress == receivedBefore &&
+            pending.keys.all { it == id } && ingressCalls.isEmpty() && socketActivity.readProgress == receivedBefore &&
             (socket?.queueSize() ?: 0L) == 0L
           ) {
             closeQuietly()
