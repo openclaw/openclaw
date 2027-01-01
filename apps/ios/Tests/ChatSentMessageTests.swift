@@ -198,9 +198,96 @@ struct ChatSentMessageTests {
             canRead: { _ in true })
         await model.settle(sent, sentAt: 1_795_640_001_000, access: access)
         #expect(model.recipient(of: sent).sentTitle == title)
+        #expect((model.recipient(of: sent).link == nil) == (title == "Chat deleted"))
         #expect(reads == ["\(Self.target) r1"])
         await model.settle(sent, sentAt: 1_795_640_001_000, access: access)
         #expect(reads.count == (["Queued message", "Message not sent"].contains(title) ? 2 : 1))
+    }
+
+    enum Resend: CaseIterable {
+        case delivered, unchecked, noChat, resentElsewhere, answerLost, refused, refusedUnchecked
+    }
+
+    @Test(arguments: Resend.allCases)
+    func `Send again checks the other chat and sends at most once`(_ kind: Resend) async throws {
+        let receipt = #"{"status":"error","notSent":true,"runId":"r1","error":"The chat is full."}"#
+        let (transcript, model) = try await self.transcript(
+            [Self.call("s1"), Self.result("s1", receipt, failed: true), Self.answer])
+        defer { model.detachTransport() }
+        let sent = try #require(Self.sent(transcript).first)
+        var reads = 0
+        var resent = false
+        var messages: [OpenClawSentMessageResender.Message] = []
+        var refresh: (() async -> Void)?
+        let access = OpenClawForwardedSessionAccess(
+            generation: 1,
+            readSend: { _, _ in
+                reads += 1
+                let read = reads
+                await Task.yield()
+                if kind == .unchecked, read == 2 { return nil }
+                if kind == .noChat, read == 2 { return Data(#"{"messages":[],"inputReceipts":[]}"#.utf8) }
+                if kind == .refusedUnchecked, read == 3 { return nil }
+                if kind == .resentElsewhere, read == 2 { resent = true }
+                let inputs = resent ? #"{"runId":"r1:resend","state":"pending"}"# : ""
+                return Data(#"{"inputReceipts":[\#(inputs)],"sessionId":"s9","sessionCreatedAt":1}"#.utf8)
+            },
+            resender: OpenClawSentMessageResender(isAllowed: { true }, send: {
+                messages.append($0)
+                if kind == .refused {
+                    await refresh?()
+                    #expect(!model.canResend(sent))
+                }
+                if kind != .refused, kind != .refusedUnchecked { resent = true }
+                if kind != .delivered { throw URLError(.timedOut) }
+            }),
+            canRead: { _ in true })
+        refresh = { await model.settle(sent, sentAt: 1_795_640_001_000, access: access) }
+        #expect(!model.canResend(sent))
+        await refresh?()
+        #expect(model.canResend(sent))
+        let taps = (0..<2).map { _ in
+            Task { await model.resend(sent, sentAt: 1_795_640_001_000, access: access) }
+        }
+        for tap in taps {
+            await tap.value
+        }
+
+        let isSent = ![.unchecked, .noChat, .resentElsewhere].contains(kind)
+        #expect(messages.map(\.runID) == (isSent ? ["r1:resend"] : []))
+        #expect(messages.allSatisfy {
+            $0.sessionKey == Self.target && $0.sessionID == "s9" && $0.text == "Pick the toast fix"
+        })
+        let isOpen = [.unchecked, .noChat, .refused, .refusedUnchecked].contains(kind)
+        #expect(model.recipient(of: sent).sentTitle == (isOpen ? "Message not sent" : "Queued message"))
+        #expect(model.canResend(sent) == isOpen)
+        #expect((model.errorText != nil) == isOpen)
+        guard isOpen else { return }
+        await model.resend(sent, sentAt: 1_795_640_001_000, access: access)
+        #expect(messages.map(\.runID) == Array(repeating: "r1:resend", count: isSent ? 2 : 1))
+    }
+
+    @Test(arguments: [
+        ("/new", true, #","sessionId":"s9","sessionCreatedAt":1"#),
+        ("Pick the toast fix", false, #","sessionId":"s9","sessionCreatedAt":1"#),
+        ("Pick the toast fix", true, ""),
+    ])
+    func `Send again is not offered for a command, without the right to send or for an unread chat`(
+        text: String, isAllowed: Bool, chat: String) async throws
+    {
+        let receipt = #"{"status":"error","notSent":true,"runId":"r1","error":"The chat is full."}"#
+        let (transcript, model) = try await self.transcript([
+            Self.call("s1", "sessions_send", #"{"sessionKey":"\#(Self.target)","message":"\#(text)"}"#),
+            Self.result("s1", receipt, failed: true), Self.answer,
+        ])
+        defer { model.detachTransport() }
+        let sent = try #require(Self.sent(transcript).first)
+        await model.settle(sent, sentAt: nil, access: OpenClawForwardedSessionAccess(
+            generation: 1,
+            readSend: { _, _ in Data(#"{"inputReceipts":[]\#(chat)}"#.utf8) },
+            resender: OpenClawSentMessageResender(isAllowed: { isAllowed }, send: { _ in }),
+            canRead: { _ in true }))
+        #expect(!model.canResend(sent))
     }
 
     @Test(arguments: ["main", "research"])

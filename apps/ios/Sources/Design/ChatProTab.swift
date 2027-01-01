@@ -667,6 +667,7 @@ struct ChatProTab: View {
             generation: self.appModel.operatorAuthorityGeneration,
             missing: self.$unavailableSessionLinks,
             readSend: { await self.appModel.readSentMessage(sessionKey: $0, runID: $1) },
+            resender: self.appModel.sentMessageResender,
             read: { try await self.appModel.readLinkedSession($0, model: model) })
     }
 
