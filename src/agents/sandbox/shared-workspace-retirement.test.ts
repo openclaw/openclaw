@@ -1165,6 +1165,16 @@ it("checks its own stream orphans on the selected Docker daemon", async () => {
     prepare(),
     /stream inspection unavailable.*owned-stream.*no matching registry owner.*second-owned-stream.*no matching registry owner/su,
   );
+  failRefresh = true;
+  inventoryCount = 0;
+  const failedCleanupAndRefresh = await expectSandboxWorkspaceRecovery(
+    prepare(),
+    /stream inspection unavailable.*Docker inventory refresh unavailable/su,
+  );
+  const uncertain = administratorMessage(failedCleanupAndRefresh);
+  expect(uncertain).toContain(`owned-stream (${id}) was found without a matching registry owner`);
+  expect(uncertain).not.toContain(`owned-stream (${id}) needs recovery`);
+  failRefresh = false;
   await removeBrowserRegistryEntry("old-browser-shared");
   listed = false;
   await expect(prepare()).resolves.toBeDefined();
@@ -1206,6 +1216,7 @@ it.each([
   "missing",
   "browser",
   "cleanup failure",
+  "partial cleanup",
   "other registered parent",
   "workspace settlement",
 ] as const)(
@@ -1227,6 +1238,7 @@ it.each([
     const otherAttempt = "00000000-0000-4000-8000-000000000002";
     const otherName = "other-registered-shared";
     const other = scenario === "other registered parent";
+    const partial = scenario === "partial cleanup";
     if (other) {
       await updateRegistry({ ...legacy(), containerName: otherName });
       const reservation = await store.reserve(
@@ -1255,6 +1267,8 @@ it.each([
       }),
     );
     let childRunning = true;
+    let secondRunning = partial;
+    let refuseSecond = partial;
     let refuseRemoval = scenario === "cleanup failure";
     listed = scenario !== "missing";
     const removed: string[] = [];
@@ -1273,8 +1287,8 @@ it.each([
           listed && `${id}\t${name}\t${hash}`,
           childRunning && `${childId}\t${childName}\tlegacy\t${scope}\t${id}`,
           other && `${otherParent}\t${otherName}\t${hash}`,
-          other &&
-            `${otherChild}\topenclaw-stream-${otherAttempt}\tlegacy\t${scope}\t${otherParent}`,
+          (other || secondRunning) &&
+            `${otherChild}\topenclaw-stream-${otherAttempt}\tlegacy\t${scope}\t${other ? otherParent : id}`,
           `${"e".repeat(64)}\tforeign-stream\tlegacy\t${"f".repeat(64)}\t${"0".repeat(64)}`,
         ];
         return result(rows.filter(Boolean).join("\n"));
@@ -1289,8 +1303,11 @@ it.each([
         return result(`${id} false false`);
       }
       if (args[0] === "inspect" && (inspected === childId || inspected === otherChild)) {
-        if (inspected === childId && !childRunning) {
-          return { code: 1, stdout: "", stderr: `No such container: ${childId}` };
+        if (
+          (inspected === childId && !childRunning) ||
+          (inspected === otherChild && !other && !secondRunning)
+        ) {
+          return { code: 1, stdout: "", stderr: `No such container: ${inspected}` };
         }
         const selectedAttempt = inspected === childId ? attempt : otherAttempt;
         return result(
@@ -1300,7 +1317,8 @@ it.each([
             Config: {
               Labels: {
                 "openclaw.persistentExecAttempt": selectedAttempt,
-                "openclaw.persistentExecParentId": inspected === childId ? id : otherParent,
+                "openclaw.persistentExecParentId":
+                  inspected === childId || partial ? id : otherParent,
                 "openclaw.streamStore": scope,
               },
             },
@@ -1315,6 +1333,8 @@ it.each([
           listed = false;
         } else if (inspected === childId) {
           childRunning = refuseRemoval;
+        } else if (partial && inspected === otherChild) {
+          secondRunning = refuseSecond;
         } else {
           throw new Error("Unexpected container removal");
         }
@@ -1346,6 +1366,23 @@ it.each([
       );
       return runtime;
     };
+    if (partial) {
+      const failure = await expectSandboxWorkspaceRecovery(
+        prepare(),
+        /Original Docker stream container still exists/u,
+      );
+      const message = administratorMessage(failure);
+      expect(removed).toEqual([childId, otherChild]);
+      expect(message).toContain(
+        `openclaw-stream-${otherAttempt} (${otherChild}) has no matching registry owner`,
+      );
+      expect(message).not.toContain(childName);
+      expect(message).not.toContain(childId);
+      expect(childRunning).toBe(false);
+      expect(secondRunning).toBe(true);
+      refuseSecond = false;
+      removed.length = 0;
+    }
     if (refuseRemoval) {
       const failed = await run();
       expect(failed.exit).toHaveBeenCalledWith(1);
@@ -1358,7 +1395,9 @@ it.each([
     const runtime = await run();
     expect(runtime.error.mock.calls).toEqual([]);
     expect(runtime.exit).not.toHaveBeenCalledWith(1);
-    expect(removed).toEqual(scenario === "missing" ? [childId] : [childId, id]);
+    expect(removed).toEqual(
+      scenario === "missing" ? [childId] : [partial ? otherChild : childId, id],
+    );
     expect(childRunning).toBe(false);
     if (browser) {
       expect((await readBrowserRegistry()).entries).toEqual([]);

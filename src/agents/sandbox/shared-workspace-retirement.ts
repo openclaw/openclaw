@@ -829,9 +829,8 @@ export async function retireLegacySharedSandboxes(
       !(isDocker && unpinned.some(({ entry }) => entry.containerName === row.name)) &&
       (sharedNames.has(row.name) || additionalNames.has(row.name) || ownedStream(row));
     const streams = listed.filter((row) => unregistered(row) && matchesStreamStore(row));
-    const stream = streams[0];
     if (
-      stream &&
+      streams.length &&
       selected.target.globalArgs[0] === "--host" &&
       selected.target.globalArgs[1]?.startsWith("unix:///")
     ) {
@@ -847,7 +846,7 @@ export async function retireLegacySharedSandboxes(
       } catch (error) {
         retainFailure(
           new Error(
-            `Previous shared sandbox ${stream.name} (${stream.id}) needs recovery. Stop the Gateway and restore the original Docker daemon. Preserve needed runtime files and retire this stream before retrying. ${String(error)}\n\n${previousWorkspaceWarning}`,
+            `Could not retire all previous shared Docker streams. Check the original Docker daemon and retry. Stop the Gateway before manually retiring a stream. ${error instanceof Error ? error.message : String(error)}`,
             { cause: error },
           ),
         );
