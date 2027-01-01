@@ -55,6 +55,7 @@ internal fun ChatAddSheet(
   onBrowseGallery: () -> Unit,
   onPickFile: () -> Unit,
   onLocation: (String) -> Unit,
+  onOpenSkills: () -> Unit,
   onOpenConnectors: (() -> Unit)?,
   connectorsAllowed: Int?,
   onOpenBranches: (() -> Unit)?,
@@ -77,7 +78,8 @@ internal fun ChatAddSheet(
       AddRow(R.drawable.ic_symbol_photo_library, nativeString("Photos and videos")) { if (admit()) onBrowseGallery() }
       AddRow(R.drawable.ic_symbol_folder_open, nativeString("Files")) { if (admit()) onPickFile() }
       AddRow(R.drawable.ic_symbol_location_on, nativeString("Location")) { if (admit()) locating = true }
-      if (onOpenConnectors != null || onOpenBranches != null) HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), color = ClawTheme.colors.border)
+      HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), color = ClawTheme.colors.border)
+      AddRow(R.drawable.ic_symbol_code, nativeString("Use a skill")) { if (admit()) onOpenSkills() }
       onOpenConnectors?.let { open ->
         AddRow(R.drawable.ic_symbol_extension, nativeString("Connectors"), connectorsAllowed?.let { nativeString("\$count allowed", it) }) { if (admit()) open() }
       }

@@ -610,6 +610,7 @@ data class ChatCommandEntry(
   val category: String? = null,
   val textAliases: List<String> = emptyList(),
   val acceptsArgs: Boolean = false,
+  val isSkill: Boolean = false,
 )
 
 /**
