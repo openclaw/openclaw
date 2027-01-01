@@ -188,8 +188,8 @@ Failure notification routes resolve in this order:
 
 | Setting                               | Effect                                                                                                  |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `job.failureAlert: false`             | Disables execution and required-delivery failure alerts for the job                                     |
-| `cron.failureAlert.enabled: false`    | Disables inherited notifications; a per-job `failureAlert` object re-enables the job                    |
+| `job.failureAlert: false`             | Disables start, execution and required-delivery failure alerts. Renewal reminders still arrive.         |
+| `cron.failureAlert.enabled: false`    | Disables inherited alerts, not renewal reminders. A job’s `failureAlert` object re-enables alerts.      |
 | `failureAlert` object (job or global) | Activates and tunes the policy even without an existing route                                           |
 | `failureAlert.after`                  | Consecutive-failure threshold                                                                           |
 | `failureAlert.cooldownMs`             | Cooldown between alerts for changed failures (default 1 hour)                                           |

@@ -6,6 +6,8 @@ import {
   errorShape,
   type ErrorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import {
   getCommandSenderAuthority,
   withCommandSenderAuthority,
@@ -72,6 +74,21 @@ export async function authorizeAuthenticatedProfileForMethod(params: {
   return params.client?.authenticatedUserProfile?.profileId.trim()
     ? sessionProfileError()
     : authenticatedProfileUnavailableError();
+}
+
+export function captureOperatorRequesterOrigin(
+  profile: GatewayClient["authenticatedUserProfile"],
+  source: Pick<Parameters<typeof captureRequesterOrigin>[0], "sessionKey" | "agentAccountId">,
+) {
+  return profile && profile.profileId !== GATEWAY_OWNER_PROFILE_ID
+    ? captureRequesterOrigin({
+        ...source,
+        messageProvider: INTERNAL_MESSAGE_CHANNEL,
+        operatorProfileId: profile.profileId,
+        senderId: profile.profileId,
+        senderName: profile.displayName,
+      })
+    : undefined;
 }
 
 export function gatewayClientSenderFields(client: GatewayClient | null): {
