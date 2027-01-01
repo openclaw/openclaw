@@ -1,4 +1,4 @@
-import { workflowAttemptMatches } from "./actions-attempt.mjs";
+import { ActionsJobInventory, workflowAttemptMatches } from "./actions-attempt.mjs";
 import {
   admissionKey,
   BARNACLE,
@@ -921,8 +921,13 @@ async function completeCapacityGates(snapshot, io, checksGithub) {
       return;
     }
     if (!snapshot.requiredCheckJobs.has(key)) {
+      const inventory = new ActionsJobInventory();
       const jobs = await io.pages(
-        checksGithub.rest.actions.listJobsForWorkflowRunAttempt,
+        async (params) => {
+          const response = await checksGithub.rest.actions.listJobsForWorkflowRunAttempt(params);
+          inventory.addPage(response.data);
+          return response;
+        },
         { run_id: run.id, attempt_number: attempt },
         "jobs",
         "checks",

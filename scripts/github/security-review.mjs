@@ -2,6 +2,7 @@
 
 import { appendFile } from "node:fs/promises";
 import {
+  ActionsJobInventory,
   canRetainOmittedActionsJob,
   verifiedActionsAttempt,
   workflowAttemptMatches,
@@ -342,9 +343,8 @@ async function ciState(review) {
     try {
       let attemptRun = run;
       for (;;) {
-        const jobs = [];
-        const jobIds = new Set();
-        let total;
+        const inventory = new ActionsJobInventory();
+        const jobs = inventory.jobs;
         for (let perPage = 100, page = 1; ; page += 1) {
           let result;
           try {
@@ -360,21 +360,16 @@ async function ciState(review) {
             page = 2 * page - 2;
             continue;
           }
-          if (
-            !Array.isArray(result?.jobs) ||
-            !Number.isSafeInteger(result.total_count) ||
-            result.total_count < 0 ||
-            (total !== undefined && total !== result.total_count)
-          ) {
-            throw new GitHubCiEvidenceError("CI returned an inconsistent job inventory.");
+          let complete;
+          try {
+            complete = inventory.addPage(result);
+          } catch (error) {
+            throw new GitHubCiEvidenceError("CI returned an invalid job inventory.", {
+              cause: error,
+            });
           }
-          total = result.total_count;
           let newerAttempt = attemptRun.run_attempt;
           for (const job of result.jobs) {
-            if (!Number.isSafeInteger(job?.id) || job.id <= 0 || jobIds.has(job.id)) {
-              throw new GitHubCiEvidenceError("CI returned an invalid or repeated job identity.");
-            }
-            jobIds.add(job.id);
             if (
               job?.run_id === run.id &&
               job.head_sha === run.head_sha &&
@@ -391,11 +386,10 @@ async function ciState(review) {
               run_attempt: newerAttempt,
             });
           }
-          jobs.push(...result.jobs);
-          if (jobs.length === total) {
+          if (complete) {
             break;
           }
-          if (jobs.length > total || result.jobs.length === 0 || page >= 100) {
+          if (page >= 100) {
             throw new GitHubCiEvidenceError("CI did not return the complete job inventory.");
           }
         }
@@ -439,6 +433,9 @@ async function ciState(review) {
         attemptRun = previous;
       }
     } catch (error) {
+      if (error instanceof SyntaxError || error?.cause instanceof SyntaxError) {
+        throw new GitHubCiEvidenceError("CI returned undecodable evidence.", { cause: error });
+      }
       if (
         error instanceof GitHubCiEvidenceError ||
         error instanceof GitHubRateLimitError ||

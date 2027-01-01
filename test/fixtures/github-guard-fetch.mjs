@@ -87,6 +87,9 @@ globalThis.fetch = async (url, options = {}) => {
       headers: value.headers,
     });
   }
+  if (typeof value?.rawBody === "string") {
+    return new Response(value.rawBody, { status: 200 });
+  }
   recordStatus();
   if (method === "GET" && publishedComments.has(parsed.pathname) && Array.isArray(value)) {
     value = [...value, publishedComments.get(parsed.pathname)];

@@ -2105,6 +2105,8 @@ describe("combined security review entry point", () => {
       "excess-jobs",
       "missing-job-id",
       "negative-total",
+      "invalid-json",
+      "empty-json",
     ].flatMap((fault) => [2, 3].map((attempt) => `${fault}-${attempt}`)),
     "wrong-attempt",
     "wrong-head",
@@ -2144,6 +2146,9 @@ describe("combined security review entry point", () => {
         return complete;
       }
       const job = complete.jobs[0];
+      if (fault.startsWith("invalid-json") || fault.startsWith("empty-json")) {
+        return { rawBody: fault.startsWith("empty-json") ? "" : '{"jobs":[' };
+      }
       if (fault.startsWith("repeated-page")) {
         const page = Array.from({ length: 100 }, (_, index) => ({ ...job, id: 100 + index }));
         return {
@@ -2195,6 +2200,9 @@ describe("combined security review entry point", () => {
               ],
             }
           : jobs,
+      ...(fault.startsWith("invalid-json") || fault.startsWith("empty-json")
+        ? { [checksPath]: checks, [gatePath]: { ...gate, run_attempt: 3 } }
+        : {}),
       ...(fault === "pending-security" ? { [rolePath]: { role_name: "read" } } : {}),
     };
     const result = evaluate(routes);

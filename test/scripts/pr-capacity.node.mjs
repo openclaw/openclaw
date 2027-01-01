@@ -5200,6 +5200,9 @@ describe("protected contributor capacity", () => {
         let incomplete = false;
         let invalidConclusionAt = 0;
         let joblessAttempt = 0;
+        let inventoryAttempt = 0;
+        let inventoryFault;
+        let inventoryJob;
         let omittedConclusion;
         h.github.rest.actions.listJobsForWorkflowRunAttempt = async (params) => {
           const response = await read(params);
@@ -5232,6 +5235,26 @@ describe("protected contributor capacity", () => {
             response.data.jobs = [];
           }
           response.data.total_count = response.data.jobs.length;
+          if (params.attempt_number === inventoryAttempt) {
+            if (params.page === 1) {
+              inventoryJob = response.data.jobs[0];
+            }
+            const job = inventoryJob;
+            if (inventoryFault === "missing-id") {
+              delete job.id;
+            } else if (inventoryFault === "excess-jobs") {
+              response.data.total_count = 0;
+            } else if (inventoryFault === "negative-total") {
+              response.data.total_count = -1;
+            } else {
+              response.data.jobs =
+                params.page === 1
+                  ? Array.from({ length: 100 }, (_, index) => ({ ...job, id: 90000 + index }))
+                  : [{ ...job, id: inventoryFault === "repeated-page" ? 90000 : 90100 }];
+              response.data.total_count =
+                inventoryFault === "changing-total" && params.page === 1 ? 102 : 101;
+            }
+          }
           return response;
         };
         assert.equal((await h.read()).status, primary ? "restrict" : "reconcile");
@@ -5358,6 +5381,25 @@ describe("protected contributor capacity", () => {
         }
         joblessAttempt = 0;
         run.conclusion = conclusion;
+        for (const attempt of [3, 2]) {
+          inventoryAttempt = attempt;
+          for (const fault of [
+            "repeated-page",
+            "changing-total",
+            "missing-id",
+            "excess-jobs",
+            "negative-total",
+          ]) {
+            inventoryFault = fault;
+            assert.equal((await h.read()).status, "reconcile", `inventory ${attempt}: ${fault}`);
+            await h.run();
+            assert.deepEqual(closed(h), []);
+            assert.ok(!h.writes.some((write) => write.body?.includes(" admitted -->")));
+          }
+          inventoryFault = "complete";
+          assert.equal((await h.read()).status, "admit", `complete inventory ${attempt}`);
+        }
+        inventoryAttempt = 0;
         assert.equal((await h.read()).status, "admit");
         assert.ok(attempts.includes(2) && attempts.includes(1));
         assert.ok(workflowAttempts.includes(2) && workflowAttempts.includes(1));

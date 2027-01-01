@@ -59,3 +59,35 @@ export function verifiedActionsAttempt(check, run, jobs) {
     job.conclusion === check.conclusion
   );
 }
+
+export class ActionsJobInventory {
+  jobs = [];
+  ids = new Set();
+  total;
+
+  addPage(data) {
+    if (
+      !Array.isArray(data?.jobs) ||
+      !Number.isSafeInteger(data.total_count) ||
+      data.total_count < 0 ||
+      (this.total !== undefined && this.total !== data.total_count)
+    ) {
+      throw new Error("CI returned an inconsistent job inventory.");
+    }
+    this.total = data.total_count;
+    for (const job of data.jobs) {
+      if (!Number.isSafeInteger(job?.id) || job.id <= 0 || this.ids.has(job.id)) {
+        throw new Error("CI returned an invalid or repeated job identity.");
+      }
+      this.ids.add(job.id);
+    }
+    this.jobs.push(...data.jobs);
+    if (
+      this.jobs.length > this.total ||
+      (data.jobs.length === 0 && this.jobs.length !== this.total)
+    ) {
+      throw new Error("CI did not return the complete job inventory.");
+    }
+    return this.jobs.length === this.total;
+  }
+}
