@@ -368,6 +368,11 @@ describe("a preference write that waits while the catalog changes", () => {
     { name: "still means the same model", reply: remembered(), effort: "low" },
     { name: "means another model", reply: remembered("other/a"), effort: "high" },
     {
+      name: "may still fit a model of a pending provider",
+      reply: { ...remembered(), pendingProviders: ["other"] },
+      effort: "high",
+    },
+    {
       name: "fits two models",
       reply: { models: [...remembered().models, ...remembered("other/a").models.slice(1)] },
       effort: "high",

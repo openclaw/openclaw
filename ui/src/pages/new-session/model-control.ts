@@ -571,11 +571,19 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       : undefined;
   }
 
+  private confirmedCatalog() {
+    const { status, hasSnapshot } = this.metadataState;
+    return status === "ready" && hasSnapshot && !this.draftAccount && this.catalogConfirmed()
+      ? this.catalog
+      : undefined;
+  }
+
   protected patchSavedEffort(thinkingLevel: string): SavedModelPatch {
-    const { agentId, selected, agentRuntime, catalog } = this;
-    const confirmed = this.metadataState.status === "ready" && this.catalogConfirmed();
+    const { agentId, selected, agentRuntime } = this;
+    const editedCatalog = this.confirmedCatalog();
     return (saved) => {
       const current = this.currentOptions(agentId);
+      const catalog = this.agentId === agentId ? this.confirmedCatalog() : editedCatalog;
       const offered =
         current && reconcilePreference({ model: selected, agentRuntime, thinkingLevel }, current);
       if (offered?.model === selected && offered.thinkingLevel !== thinkingLevel) {
@@ -585,9 +593,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         saved?.model && selected
           ? (saved.agentRuntime ?? "") === (agentRuntime ?? "") &&
             (saved.model === selected ||
-              (confirmed &&
-                reconcilePreference(saved, { catalog: current?.catalog ?? catalog }).model ===
-                  selected))
+              (catalog && reconcilePreference(saved, { catalog }).model === selected))
           : (saved?.model ?? "") === selected;
       return sameModel ? { thinkingLevel } : undefined;
     };
