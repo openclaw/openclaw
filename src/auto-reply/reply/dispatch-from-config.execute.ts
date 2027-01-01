@@ -550,7 +550,13 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
         2_048,
       );
     }
+    const answered =
+      !failedAgentRun && state.getDispatchReplyOperation()?.sourceReplyDelivered === true;
     failDispatchReplyOperation(error, "failed");
+    if (answered) {
+      await state.markObservedReplyDelivery();
+      return undefined;
+    }
     if (!didDeliverVisiblePartialReply) {
       return adopted &&
         isRequiredReplyExpectation(state.replyOperationRunState.replyCompletion?.expectation) &&
