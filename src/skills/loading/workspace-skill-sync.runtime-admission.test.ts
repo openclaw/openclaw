@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { configureFsSafeNative, getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn, withinTest } from "../../../test/helpers/promise.js";
 import {
   remapExplicitSkillSelectionPath,
   resolveSandboxSkillRuntimeInputs,
@@ -13,7 +13,12 @@ import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.t
 import { retainSandboxContainerUsage } from "../../agents/sandbox/container-usage.js";
 import * as persistent from "../../agents/sandbox/persistent-exec.js";
 import { acquireSandboxRuntimeUse } from "../../agents/sandbox/registry-lifecycle.js";
-import { removeRegistryEntry, updateRegistry } from "../../agents/sandbox/registry.js";
+import {
+  readRegistryEntry,
+  removeRegistryEntry,
+  updateRegistry,
+  withSandboxRegistryEntryLock,
+} from "../../agents/sandbox/registry.js";
 import { useSandboxRegistryState } from "../../agents/sandbox/registry.test-support.js";
 import { retireUnusedSandboxSkillGenerations } from "../../agents/sandbox/skill-runtime-retirement.js";
 import * as runtimeAdmission from "../../agents/sandbox/skill-runtime.js";
@@ -620,32 +625,43 @@ it("preserves an unowned retirement until each registered guest qualifies its ow
 describe("registered guests upgrading a released workspace", () => {
   useSandboxRegistryState("sandbox-released-peers-");
 
-  it.each(["upgrade", "removed", "unseen", "independent"] as const)(
-    "keeps the verified predecessor for an idle registered peer until %s",
-    async (mode) => {
+  it.for(["upgrade", "removed", "unseen", "independent", "shared-rw", "joining"] as const)(
+    "retires a released helper only for its registered consumers (%s)",
+    async (mode, { signal }) => {
       const f = await createFixture();
       const { helper, revision, readPath } = await seedReleased(f);
       const a = guest("a-shared");
       const b = guest("b-shared");
-      const workspaceDir = mode === "independent" ? f.workspace : f.target;
+      const materialized = mode === "independent" || mode === "shared-rw";
+      const workspaceDir = materialized ? f.workspace : f.target;
       const scopeKey = "shared";
-      for (const backend of [a, b]) {
-        await updateRegistry({
+      const register = (backend: SandboxBackendHandle) =>
+        updateRegistry({
           containerName: backend.runtimeId,
           backendId: backend.id,
           sessionKey: backend === b && mode === "independent" ? "other" : scopeKey,
-          workspaceDir,
+          workspaceDir:
+            backend === b && mode === "shared-rw" ? path.join(f.workspace, "other") : workspaceDir,
           image: "fixture",
           createdAtMs: 1,
           lastUsedAtMs: 1,
         });
+      await register(a);
+      if (mode !== "joining") {
+        await register(b);
       }
-      vi.spyOn(persistent, "hasSandboxPersistentExecCustody").mockResolvedValue(false);
+      const custody = vi
+        .spyOn(persistent, "hasSandboxPersistentExecCustody")
+        .mockResolvedValue(false);
       using use = await acquireSandboxRuntimeUse({ workspaceDir, scopeKey });
       using lifetime = new DisposableStack();
       const setupUse = lifetime.adopt(retainSandboxContainerUsage(scopeKey), (release) =>
         release(),
       );
+      if (mode === "independent") {
+        lifetime.adopt(retainSandboxContainerUsage("other"), (release) => release());
+      }
+      let joining = mode === "joining";
       const select = (backend: SandboxBackendHandle) => {
         f.selection.contextKey = (backend === a ? "a" : "b").repeat(64);
         f.selection.backend = backend;
@@ -659,11 +675,15 @@ describe("registered guests upgrading a released workspace", () => {
         await retireUnusedSandboxSkillGenerations({
           workspaceDir,
           targetWorkspaceDir: f.target,
-          materializedScopeKey: mode === "independent" ? scopeKey : undefined,
+          materializedScopeKey: materialized ? scopeKey : undefined,
           qualified,
           setupUse,
           assertCurrent: () => {},
           retire: async (run) => {
+            if (joining) {
+              joining = false;
+              await register(b);
+            }
             await use.retireUnused(async (current) => {
               await run(current);
               retired();
@@ -677,8 +697,13 @@ describe("registered guests upgrading a released workspace", () => {
       f.admission.mockResolvedValue({ ...installed, container: a.runtimeId });
       const [active] = await f.sync();
       expect(active?.sourceRevision).toBe(f.revision);
-      await retire();
-      if (mode !== "independent") {
+      if (mode === "independent") {
+        const busy = await readRegistryEntry(b.runtimeId);
+        expect(busy).not.toBeNull();
+        await withSandboxRegistryEntryLock(busy!, () => withinTest(retire(), signal));
+        expect(custody.mock.calls).toEqual([[{ containerName: a.runtimeId }]]);
+      } else {
+        await retire();
         await fs.access(helper);
         select(b);
         f.selection.backend = undefined;
