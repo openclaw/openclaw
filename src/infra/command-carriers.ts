@@ -159,6 +159,7 @@ function resolveEnvSplitPayload(
   assignmentKeys: string[];
   uncertainCwd: boolean;
   pythonInspect?: boolean;
+  literal: boolean;
 } | null {
   const innerArgv = splitShellArgs(payload);
   if (!innerArgv || innerArgv.length === 0) {
@@ -170,6 +171,7 @@ function resolveEnvSplitPayload(
   return {
     argv: prelude ? (prelude.splitArgv ?? innerEnvArgv.slice(prelude.commandIndex)) : carriedArgv,
     assignmentKeys: prelude?.assignmentKeys ?? [],
+    literal: !prelude?.splitArgv && !/["'\\$#]|[^\S \t]/u.test(payload),
     pythonInspect,
     uncertainCwd,
   };
@@ -179,6 +181,7 @@ type ParsedEnvInvocationPrelude = {
   assignmentKeys: string[];
   commandIndex: number;
   splitArgv?: string[];
+  literalSplit?: boolean;
   usesModifiers: boolean;
 };
 
@@ -284,6 +287,7 @@ export function inspectEnvInvocation(
             assignmentKeys: [...assignmentKeys, ...split.assignmentKeys],
             commandIndex: trailingIndex,
             splitArgv: split.argv,
+            literalSplit: split.literal,
             usesModifiers,
           },
         };

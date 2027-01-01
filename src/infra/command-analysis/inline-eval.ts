@@ -287,7 +287,7 @@ const INTERPRETER_ALLOWLIST_NAMES = new Set(
   ),
 );
 
-function interpreterNameVariants(value: string): readonly string[] {
+export function interpreterNameVariants(value: string): readonly string[] {
   const stripped = value.replace(VERSION_SUFFIX_PATTERN, "");
   return stripped === value || stripped.length < 2 ? [value] : [value, stripped];
 }

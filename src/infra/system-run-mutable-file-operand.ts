@@ -6,9 +6,13 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { isNodeRuntime, resolveRuntimeScriptPosition } from "../daemon/runtime-binary.js";
 import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
-import { resolveProgramFile } from "./command-analysis/inline-eval.js";
-import { detectInlineEvalArgv } from "./command-analysis/risks.js";
-import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.js";
+import { interpreterNameVariants, resolveProgramFile } from "./command-analysis/inline-eval.js";
+import { detectCarriedShellBuiltinArgv, detectInlineEvalArgv } from "./command-analysis/risks.js";
+import {
+  inspectEnvInvocation,
+  isEnvAssignmentToken,
+  SOURCE_EXECUTABLES,
+} from "./command-carriers.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { hasBlockingRisk } from "./exec-authorization-risks.js";
@@ -87,6 +91,7 @@ function readTrimmedArgToken(argv: readonly string[], index: number): string {
 export function unwrapArgvForMutableOperand(argv: string[]): {
   argv: string[];
   baseIndex: number;
+  splitTail: number;
   opaqueMultiplexerSeen: boolean;
   uncertainCwd: boolean;
   unboundLauncher: boolean;
@@ -97,6 +102,8 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
 } {
   let current = argv;
   let baseIndex = 0;
+  let splitTail = 0;
+  let ambiguousSplit = false;
   let opaqueMultiplexerSeen = false;
   let uncertainCwd = false;
   let unboundLauncher = false;
@@ -115,6 +122,10 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
       const { prelude } = invocation;
       if (!prelude) {
         break;
+      }
+      if (prelude.splitArgv) {
+        ambiguousSplit ||= !prelude.literalSplit || splitTail !== 0;
+        splitTail = baseIndex + prelude.commandIndex;
       }
       next = prelude.splitArgv ?? current.slice(prelude.commandIndex);
       if (prelude.usesModifiers) {
@@ -154,12 +165,14 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
   return {
     argv: current,
     baseIndex,
+    splitTail,
     opaqueMultiplexerSeen,
     uncertainCwd,
     changedLookup,
     pythonInspect,
     unboundLauncher:
       ambiguousUtility ||
+      ambiguousSplit ||
       ((unboundLauncher || unboundPosix) && isPosixScriptShell(current[0] ?? "")) ||
       ((unboundLauncher || unboundPowerShell) && powerShell?.kind === "file"),
     powerShell,
@@ -192,7 +205,13 @@ export function resolveMutableShellStep(command: string[]) {
   }
   const target = unwrapArgvForMutableOperand(policyArgv);
   const executable = normalizeExecutableToken(target.argv[0] ?? "");
-  return { ...target, executable, policyArgv, blockedCommand };
+  const raw = target.argv[0] ?? "";
+  const carried = detectCarriedShellBuiltinArgv(target.argv);
+  if (raw === "eval" || carried?.kind === "eval") {
+    blockedCommand = "unbound";
+  }
+  const source = SOURCE_EXECUTABLES.has(raw) || carried?.kind === "source";
+  return { ...target, executable, policyArgv, blockedCommand, source };
 }
 
 async function resolveOptionFilteredFileOperandIndex(params: {
@@ -429,6 +448,30 @@ function resolvePythonInvocation(argv: string[], pythonInspect = false) {
   return { script: stdin ? null : index, terminal: stdin || interactive || inspect };
 }
 
+export function isLuaRuntime(executable: string): boolean {
+  return interpreterNameVariants(normalizeExecutableToken(executable)).includes("lua");
+}
+
+function resolveLuaInvocation(argv: string[]) {
+  const options: string[] = [];
+  const index = resolveOptionFilteredPositionalIndex({
+    argv,
+    startIndex: 1,
+    options,
+    optionsWithValue: LUA_VALUE_OPTIONS,
+  });
+  const stdin = index !== null && argv[index] === "-" && argv[index - 1] !== "--";
+  return {
+    script: stdin ? null : index,
+    terminal:
+      options.includes("-i") ||
+      stdin ||
+      (index === null &&
+        !options.includes("-v") &&
+        !options.some((option) => option.startsWith("-e"))),
+  };
+}
+
 export function interpreterReadsTerminalInput(
   argv: string[],
   executable: string,
@@ -446,21 +489,8 @@ export function interpreterReadsTerminalInput(
   if (PYTHON_EXECUTABLE.test(executable)) {
     return resolvePythonInvocation(argv, pythonInspect).terminal;
   }
-  if (/^lua(?:\d+(?:\.\d+)*)?$/u.test(executable)) {
-    const options: string[] = [];
-    const index = resolveOptionFilteredPositionalIndex({
-      argv,
-      startIndex: 1,
-      options,
-      optionsWithValue: LUA_VALUE_OPTIONS,
-    });
-    return (
-      options.includes("-i") ||
-      (index !== null && argv[index] === "-") ||
-      (index === null &&
-        !options.includes("-v") &&
-        !options.some((option) => option.startsWith("-e")))
-    );
+  if (isLuaRuntime(executable)) {
+    return resolveLuaInvocation(argv).terminal;
   }
   if (!isInterpreterLikeSafeBin(executable)) {
     return false;
@@ -539,6 +569,10 @@ async function resolveMutableFileOperandIndex(
     const { script } = resolvePythonInvocation(unwrapped.argv);
     return typeof script === "number" ? unwrapped.baseIndex + script : script;
   }
+  if (isLuaRuntime(executable)) {
+    const { script } = resolveLuaInvocation(unwrapped.argv);
+    return script === null ? null : unwrapped.baseIndex + script;
+  }
   if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
     const operand = unwrapped.argv[1];
     if (operand !== undefined && !operand.startsWith("-")) {
@@ -592,7 +626,7 @@ async function hasUnboundShellScript(command: string, cwd: string | undefined): 
   const blocked = hasBlockingRisk(parsed);
   for (const step of [...parsed.topLevelCommands, ...parsed.nestedCommands]) {
     const target = resolveMutableShellStep(step.argv);
-    if (target.blockedCommand === "unbound" || target.unboundLauncher) {
+    if (target.blockedCommand === "unbound" || target.source || target.unboundLauncher) {
       return true;
     }
     if (!isPosixScriptShell(target.executable)) {
@@ -919,7 +953,11 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     if (program === "search") {
       return PROGRAM_SEARCH_DENIED;
     }
-    if (typeof program === "string" || unwrapped.opaqueMultiplexerSeen) {
+    if (
+      typeof program === "string" ||
+      unwrapped.opaqueMultiplexerSeen ||
+      unwrapped.baseIndex + program.index < unwrapped.splitTail
+    ) {
       return {
         ok: false,
         message: "SYSTEM_RUN_DENIED: approval requires a single verifiable program file",
@@ -928,7 +966,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
   }
   const argvIndex = await resolveMutableFileOperandIndex(params.argv, params.cwd, unwrapped);
-  if (argvIndex === "unbound") {
+  if (argvIndex === "unbound" || (argvIndex !== null && argvIndex < unwrapped.splitTail)) {
     return { ...UNBOUND_INTERPRETER, unboundScript: true };
   }
   if (argvIndex === null) {

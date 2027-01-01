@@ -43,6 +43,7 @@ import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
 import {
   APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
   interpreterReadsTerminalInput,
+  isLuaRuntime,
   isSystemRunCommandTextBoundInterpreterInvocation,
   PROGRAM_SEARCH_DENIED,
   UNBOUND_INTERPRETER,
@@ -656,7 +657,7 @@ async function loginScriptArgv(command: string, cwd: string) {
   const argv = splitShellArgs(command, { rejectShellSyntax: true });
   if (
     !argv?.length ||
-    !isPosixScriptShell(argv[0] ?? "") ||
+    (!isPosixScriptShell(argv[0] ?? "") && !isLuaRuntime(argv[0] ?? "")) ||
     !hasLiteralShellWords({ raw: command, argv })
   ) {
     return undefined;
@@ -998,7 +999,7 @@ async function prepareMutableFileBindingsForArgv(params: {
           return UNBOUND_DISPATCH;
         }
         const executable = target.argv[0] ?? "";
-        if (executable === "." || executable === "source") {
+        if (target.source) {
           return UNBOUND_SOURCE;
         }
         const nestedCommand = extractShellWrapperInlineCommand(target.argv);
@@ -1016,7 +1017,16 @@ async function prepareMutableFileBindingsForArgv(params: {
         ) {
           return { ok: false, message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE };
         }
-        const { policyArgv } = target;
+        if (
+          target.splitTail &&
+          (target.uncertainCwd ||
+            target.unboundLauncher ||
+            target.launchers.length !== 1 ||
+            step.firstExpansion !== undefined)
+        ) {
+          return UNBOUND_DISPATCH;
+        }
+        const policyArgv = target.splitTail ? target.argv : target.policyArgv;
         const offset = step.argv.length - policyArgv.length;
         const file = await resolveMutableFileOperandSnapshot({
           argv: policyArgv,
@@ -1131,7 +1141,7 @@ async function prepareMutableFileBindingsForSegments(params: {
         message: "SYSTEM_RUN_DENIED: approval cannot safely bind shell startup environment",
       };
     }
-    if (executable === "." || executable === "source") {
+    if (step?.source || executable === "." || executable === "source") {
       return UNBOUND_SOURCE;
     }
     if (SHELL_CWD_MUTATORS.has(executable) && index < segments.length - 1) {

@@ -685,6 +685,27 @@ describe("hardenApprovedExecutionPaths", () => {
       expect((await prepare(`/bin/sh ${script} two`))?.active).toBe(true);
       expect((await prepare(`/bin/sh ${alias} two`))?.active).toBe(false);
       expect((await prepare(`/bin/sh -e ${script} two`))?.active).toBe(false);
+
+      const lua = path.join(tmp, "lua5.4");
+      writeFakeRuntimeBin(tmp, "lua5.4");
+      const luaRule: ExecAllowlistEntry = { id: "lua", pattern: fs.realpathSync(lua) };
+      allowlist.push(luaRule);
+      writeFiles(tmp, [
+        ["report.lua", "print(1)"],
+        ["other.lua", "print(2)"],
+      ]);
+      const enrolled = await prepare(`${lua} report.lua one`);
+      if (!enrolled) {
+        throw new Error("missing Lua preview");
+      }
+      luaRule.loginStartup = { binding: enrolled.binding };
+      expect(await prepare(`${lua} report.lua other.lua`)).toMatchObject({
+        active: true,
+        scriptPath: fs.realpathSync(path.join(tmp, "report.lua")),
+      });
+      expect((await prepare(`${lua} other.lua one`))?.active).toBe(false);
+      fs.writeFileSync(path.join(tmp, "report.lua"), "print(3)");
+      expect((await prepare(`${lua} report.lua one`))?.active).toBe(false);
     },
   );
 
@@ -717,6 +738,26 @@ describe("hardenApprovedExecutionPaths", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "only returns a raw argument index for a separately supplied script",
+    async () => {
+      const { tmp } = makeScriptFixture("env-split-");
+      const file = path.join(tmp, "report.py");
+      fs.writeFileSync(file, "print(1)");
+      const env = ["/usr/bin/env", "-S"];
+      const embedded = [...env, "/usr/bin/python3 report.py a b"];
+      expect(
+        await resolveMutableFileOperandSnapshot({ argv: embedded, cwd: tmp, shellCommand: null }),
+      ).toMatchObject({ ok: false });
+      await expectSnapshotRejectsRewrite(
+        [...env, "/usr/bin/python3 -u", "report.py"],
+        tmp,
+        file,
+        3,
+      );
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "never uses a first script to cover an unresolved nested script",
     async () => {
       const { tmp } = makeScriptFixture("login-chain-");
@@ -731,11 +772,23 @@ describe("hardenApprovedExecutionPaths", () => {
           cwd: tmp,
         });
       };
-      expect((await prepare('/bin/sh -c "python3 second.py"')).ok).toBe(false);
-      for (const next of ["source ./second.py", ". ./second.py", "command . ./second.py"]) {
+      for (const next of [
+        '/bin/sh -c "python3 second.py"',
+        "source ./second.py",
+        ". ./second.py",
+        "command . ./second.py",
+        "eval . ./second.py",
+        "command eval . ./second.py",
+        '/bin/sh -c "eval . ./second.py"',
+      ]) {
         expect((await prepare(next)).ok, next).toBe(false);
       }
-      for (const next of ["python3 second.py", "command /usr/bin/python3 second.py"]) {
+      for (const next of [
+        "python3 second.py",
+        "command /usr/bin/python3 second.py",
+        'command /usr/bin/env -S "/usr/bin/python3 second.py a b"',
+        '/usr/bin/env --split-string="/usr/bin/python3 -u" second.py',
+      ]) {
         fs.writeFileSync(second, "print(2)");
         const before = await prepare(next);
         requireSuccess(before);

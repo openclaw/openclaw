@@ -1522,6 +1522,27 @@ describe("mutable file operand binding", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "binds the Lua program independently of expression, library and data arguments",
+    async () => {
+      await withTempDir("lua-operand-", async (dir) => {
+        const cwd = fs.realpathSync(dir);
+        for (const name of ["math", "a=1", "report.lua", "input", "-"]) {
+          fs.writeFileSync(path.join(cwd, name), "print(1)");
+        }
+        for (const [runtime, args, file] of [
+          ["lua", "-e a=1 -l math report.lua input", "report.lua"],
+          ["lua-5.4", "-lmath -ea=1 -- report.lua -i", "report.lua"],
+          ["lua5.4", "-- -", "-"],
+        ] as const) {
+          const argv = [runtime, ...args.split(" ")];
+          const binding = await bind({ kind: "argv", argv }, cwd);
+          expect(scriptPaths(binding)).toEqual([path.join(cwd, file)]);
+        }
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "checks the whole login chain before binding a script in the initial directory",
     async () => {
       await withTempDir("login-location-", async (dir) => {
@@ -1531,6 +1552,7 @@ describe("mutable file operand binding", () => {
         const second = path.join(cwd, "other", "report.py");
         fs.writeFileSync(first, "print(1)");
         fs.writeFileSync(second, "print(2)");
+        fs.writeFileSync(`${second}_copy`, "print(4)");
         const login = (text: string) => ({ kind: "shell" as const, text: `/bin/sh -lc '${text}'` });
         for (const payload of [
           "cd other && python3 report.py",
@@ -1541,6 +1563,9 @@ describe("mutable file operand binding", () => {
           "python3 report.py && source ./other/report.py",
           "python3 report.py && . ./other/report.py",
           "python3 report.py && builtin source ./other/report.py",
+          "python3 report.py && LANG=C command -- eval . ./other/report.py",
+          'python3 report.py && /usr/bin/env -S "/usr/bin/python3 other/report.py\\_copy"',
+          'cd other && command /usr/bin/env -S "/usr/bin/python3 report.py 1 2"',
           'python3 report.py && /bin/sh -c "python3 other/report.py"',
         ]) {
           const command = login(payload);
@@ -1548,14 +1573,19 @@ describe("mutable file operand binding", () => {
             false,
           );
         }
-        const binding = await bind(
-          login("python3 report.py && command -- /usr/bin/python3 -u other/report.py"),
-          cwd,
-        );
-        expect(scriptPaths(binding)).toEqual([first, second]);
-        await expectRevalidation(binding, cwd);
-        fs.writeFileSync(second, "print(3)");
-        await expectRevalidation(binding, cwd, false);
+        for (const next of [
+          "command -- /usr/bin/python3 -u other/report.py",
+          'command /usr/bin/env -S "/usr/bin/python3 other/report.py 1 2"',
+          '/usr/bin/env --split-string="/usr/bin/python3 other/report.py"',
+          '/usr/bin/env -S "/usr/bin/python3 other/report.py (data)"',
+        ]) {
+          fs.writeFileSync(second, "print(2)");
+          const binding = await bind(login(`python3 report.py && ${next}`), cwd);
+          expect(scriptPaths(binding)).toEqual([first, second]);
+          await expectRevalidation(binding, cwd);
+          fs.writeFileSync(second, "print(3)");
+          await expectRevalidation(binding, cwd, false);
+        }
       });
     },
   );
