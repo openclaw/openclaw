@@ -426,6 +426,42 @@ export default defineSingleProviderPluginEntry({
           : undefined;
       },
       manifestAuth: {
+        async selectModel(ctx, apiKey) {
+          const progress = ctx.prompter.progress(
+            "Loading models available to your ClawRouter key…",
+          );
+          const catalog = await buildClawRouterProviderConfig({
+            apiKey,
+            discoveryApiKey: apiKey,
+            baseUrl: configuredBaseUrl(ctx.config),
+            signal: ctx.signal,
+          })
+            .catch(() => undefined)
+            .finally(() => progress.stop());
+          ctx.signal?.throwIfAborted();
+          ctx.assertCurrent?.();
+          if (!catalog) {
+            return {
+              error:
+                "Could not load ClawRouter models. Check the connection and key, then retry or choose another provider.",
+            };
+          }
+          const options = catalog.models
+            .filter(
+              (model) =>
+                model.inference?.chat !== false && model.inference?.chatEvidence !== "unlikely",
+            )
+            .map(({ id }) => ({ value: `${PROVIDER_ID}/${id}`, label: id }));
+          if (!options.length) {
+            return {
+              error:
+                "This ClawRouter key has no available chat models. Use a key with chat access or choose another provider.",
+            };
+          }
+          return options.length === 1
+            ? options[0]!.value
+            : await ctx.prompter.select({ message: "ClawRouter model", searchable: true, options });
+        },
         hint: "Credential-scoped access to approved models and budgets",
         noteTitle: "ClawRouter",
         noteMessage: [

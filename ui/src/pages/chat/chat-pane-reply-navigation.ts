@@ -118,11 +118,29 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     this.activeReplyNavigation = navigation;
     this.replyNavigationSessionKey = sessionKey;
     this.replyNavigationId = messageId;
-    const current = () =>
-      this.activeReplyNavigation === navigation &&
-      this.state === state &&
-      areUiSessionKeysEquivalent(state.sessionKey, sessionKey) &&
-      state.currentSessionId === currentSessionId;
+    const current = (destination?: URL) => {
+      if (
+        this.activeReplyNavigation !== navigation ||
+        this.state !== state ||
+        !areUiSessionKeysEquivalent(state.sessionKey, sessionKey) ||
+        state.currentSessionId !== currentSessionId
+      ) {
+        return false;
+      }
+      if (!destination) {
+        return true;
+      }
+      const match = this.context.router.getState().matches[0];
+      const data = asOptionalRecord(match?.data);
+      return (
+        match?.location.pathname === destination.pathname &&
+        match.location.search === destination.search &&
+        match.routeId === this.routeFace &&
+        data?.kind === "session" &&
+        typeof data.sessionKey === "string" &&
+        areUiSessionKeysEquivalent(data.sessionKey, sessionKey)
+      );
+    };
     try {
       const { revealOriginalMessage } = await retryControlUiImport(
         () => import("./reveal-original-message.ts"),

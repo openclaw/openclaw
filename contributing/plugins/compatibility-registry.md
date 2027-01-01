@@ -90,12 +90,12 @@ Once the owner approves a window, replace that gate with the final compatibility
 day in `removeAfter`. Beta releases do not satisfy the shipped replacement or
 deprecation requirement.
 
-Deprecated synchronous SQLite-backed Plugin SDK members remain compatible
-through **December 31, 2026** (`removeAfter: 2026-12-31`). Removal ships in the
-**first January 2027 stable release**, without an SDK major. The next stable
-release announces this window with actionable warnings and the
+Deprecated synchronous SQLite-backed Plugin SDK members are `removal-pending`.
+**December 31, 2026** (`removeAfter: 2026-12-31`) is their review date. They stay
+until a published-plugin artifact sweep confirms migration. Plugins get actionable
+warnings and the
 [complete async migration guide](https://docs.openclaw.ai/plugins/sdk-migration/sqlite-async).
-This preparation removes no public member. Existing asynchronous APIs, prepared
+Existing asynchronous APIs, prepared
 SQL-free overloads, worker-local SQLite primitives, and explicit offline
 maintenance contracts remain supported.
 

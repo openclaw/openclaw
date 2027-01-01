@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionsDiffResult } from "../../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { SessionWorkspaceListResult } from "../../../api/types.ts";
+import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
+import { gatewayRequestError } from "../../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { createGatewayBrowserClientFixture } from "../chat-application-context.test-support.ts";
 import { createSessionCapabilityFixture } from "../chat-session-capability.test-support.ts";
@@ -21,6 +23,7 @@ import {
   loadSessionWorkspaceDirectory,
   retainSessionWorkspaceArtifacts,
   refreshSessionWorkspaceState,
+  sessionWorkspaceForHost,
 } from "./chat-session-workspace-state.ts";
 import { textFile } from "./chat-session-workspace.test-support.ts";
 import {
@@ -128,6 +131,148 @@ it.each([
     search: searching ? "inventory" : "",
     agentId: "main",
   });
+});
+
+it.each([
+  "file",
+  "refresh",
+  "missing",
+  "unknown",
+  "wrong-path",
+  "repository",
+  "retained",
+  "deleted",
+  "oversized",
+  "unavailable",
+  "directory",
+] as const)("reveals only an existing off-page file (%s)", async (status) => {
+  const { state, resolve, props, settled, reload, listFiles, listing } = await fixture();
+  const workspace = getSessionWorkspace(state);
+  const retained = status === "retained" || status === "deleted";
+  const folder = status === "repository" || retained ? "" : "./@team";
+  const target = folder ? `${folder}/last.md` : retained ? "@report.md" : "./@report.md";
+  workspace.browserPath = folder ? "@team" : "";
+  workspace.pendingReveal = target.replace(/^\.\//, "");
+  const remote = status === "unknown" || status === "wrong-path";
+  const refreshFails = status === "refresh";
+  const rooted = status === "file" || refreshFails || status === "missing" || remote;
+  const page: SessionWorkspaceListResult = {
+    ...listing,
+    root: rooted ? "/workspace" : undefined,
+    browser: { path: folder, entries: [], truncated: true },
+  };
+  if (retained) {
+    page.gitCheckout = true;
+    page.files = [
+      workspaceFile(target, "modified", { workspacePath: target, missing: status === "deleted" }),
+    ];
+  }
+  if (status === "directory") {
+    page.browser = {
+      path: folder,
+      entries: [{ name: "last.md", path: target, kind: "directory" }],
+    };
+  }
+  const path = `/workspace/${target}`;
+  const statFiles = vi.fn().mockResolvedValue({
+    files: [{ path, status: remote ? "unknown" : refreshFails ? "file" : status }],
+  });
+  const getFile = vi.fn().mockResolvedValue({
+    file: textFile(workspace.pendingReveal, "last", {
+      workspacePath: status === "wrong-path" ? "other.md" : target,
+    }),
+  });
+  if (status === "oversized" || status === "unavailable") {
+    getFile.mockRejectedValue(
+      gatewayRequestError("INVALID_REQUEST", status, {
+        details: {
+          type: status === "oversized" ? "session_file_too_large" : "session_file_not_found",
+          path: target.slice(2),
+        },
+      }),
+    );
+  }
+  state.sessions = createSessionCapabilityFixture({ listFiles, statFiles, getFile });
+  const interrupted = status === "unknown" || status === "repository";
+  if (interrupted) {
+    let published = props();
+    const unsubscribe = sessionWorkspaceForHost(state).subscribe(() => {
+      published = props();
+    });
+    const lookup = rooted ? statFiles : getFile;
+    lookup.mockImplementationOnce(async () => {
+      unsubscribe();
+      expect(published.list?.browser).toEqual(page.browser);
+      expect(published.loading).toBe(false);
+      expect(published.activeId).toBeNull();
+      throw new Error("Reconnect the device and try again.");
+    });
+    listFiles.mockResolvedValue(page);
+  }
+  if (status === "file" || refreshFails) {
+    statFiles.mockImplementationOnce(async () => {
+      if (refreshFails) {
+        listFiles.mockRejectedValueOnce(new Error("Folder refresh failed"));
+      }
+      refreshSessionWorkspaceState(state, true);
+      return { files: [{ path, status: "missing" }] };
+    });
+    listFiles.mockResolvedValue(page);
+  }
+  reload();
+  resolve(page);
+  await workspace.readResult;
+  if (refreshFails) {
+    await workspace.readResult;
+    expect(props().error).toContain("Folder refresh failed");
+    listFiles.mockResolvedValueOnce({
+      ...page,
+      browser: {
+        path: folder,
+        truncated: true,
+        entries: [{ name: "new.md", path: `${folder}/new.md`, kind: "file" }],
+      },
+    });
+    props().onRetry();
+    await workspace.readResult;
+  }
+  if (interrupted) {
+    expect(props().error).toContain("Reconnect the device");
+    expect(props().list?.browser).toEqual(page.browser);
+    expect(props().activeId).toBeNull();
+    const listings = listFiles.mock.calls.length;
+    props().onRetry();
+    await workspace.readResult;
+    expect(listFiles).toHaveBeenCalledTimes(listings);
+  }
+  createSessionWorkspaceProps(state, { expanded: true });
+  await settled();
+  expect(props().error).toBeNull();
+  if (status === "directory" || status === "deleted") {
+    expect(props().list?.browser).toEqual(page.browser);
+    expect(props().activeId).toBeNull();
+    expect(props().list?.revealPath).toBeUndefined();
+    expect(getFile).not.toHaveBeenCalled();
+    return;
+  }
+  const absent = status === "missing" || status === "unavailable" || status === "wrong-path";
+  expect(props().list?.browser?.entries.map((entry) => entry.path)).toEqual(
+    absent ? [] : refreshFails ? [`${folder}/new.md`, target] : [target],
+  );
+  expect(props().activeId).toBe(
+    absent ? null : sessionWorkspaceFileKey(state.sessionKey, page.root, target),
+  );
+  expect(props().browserPath).toBe(folder);
+  if (rooted) {
+    expect(statFiles).toHaveBeenCalledWith(state.sessionKey, [{ path }], { agentId: "main" });
+  }
+  if (!rooted || remote) {
+    expect(getFile).toHaveBeenCalledWith(state.sessionKey, rooted ? path : target, {
+      agentId: "main",
+    });
+  } else {
+    expect(getFile).not.toHaveBeenCalled();
+  }
 });
 
 it.each([false, true])("retains selection across absent rows (reopen=%s)", async (reopen) => {
@@ -632,6 +777,17 @@ it("keeps accepted Changes totals through a same-workspace refresh, never across
   stale.resolve(totals(1));
   await staleLoad;
   expect(diff()?.uncommitted?.additions).toBe(4700);
+  const changed = gatewayRequestError("UNAVAILABLE", "Session workspace changed", {
+    retryable: true,
+  });
+  request.mockRejectedValueOnce(changed).mockResolvedValueOnce(totals(4701));
+  await expect(diff()?.load({ scope: "all" })).resolves.toMatchObject({ additions: 4701 });
+  request.mockRejectedValueOnce(changed).mockRejectedValueOnce(changed);
+  await expect(diff()?.load({ scope: "all" })).rejects.toBe(changed);
+  request.mockClear().mockRejectedValueOnce(changed);
+  const previous = diff()?.load({ scope: "all" });
   state.sessionKey = "agent:main:other";
+  await expect(previous).rejects.toBe(changed);
+  expect(request).toHaveBeenCalledTimes(1);
   expect(diff()?.uncommitted).toBeUndefined();
 });

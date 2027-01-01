@@ -27,6 +27,7 @@ import {
 } from "./chat-message-markdown-view.tsx";
 import {
   isOwnSenderGroup,
+  ownChannelProfile,
   isSourceOnlyUserGroup,
   resolveMessageGroupSenderLabel,
 } from "./chat-message-sender.ts";
@@ -92,14 +93,16 @@ export function prepareMessageGroupFrame(
   const showAvatar =
     normalizedRole !== "user" || Boolean(group.sender || group.senderLabel?.trim());
   const assistantName = opts.assistantName ?? t("chat.messages.agentName");
-  const isOwnGroup = isOwnSenderGroup(group, opts.userId);
+  const isOwnGroup = isOwnSenderGroup(group, opts);
   const isPeerGroup =
     normalizedRole === "user" && Boolean(opts.userId && group.sender) && !isOwnGroup;
   const forwardedSource = hasForwardedSource(group);
   const isForwarded = normalizedRole === "assistant" && forwardedSource;
-  const replyLine = opts.frameContent
+  const reply = opts.frameContent
     ? (opts.frameReplyLine ?? NO_REPLY_LINE)
-    : resolveGroupReplyLine(group, opts.resolveReplyPreview);
+    : resolveGroupReplyLine(group, opts.resolveReplyPreview, group.messages, opts);
+  const author = ownChannelProfile(reply.sender, opts);
+  const replyLine = author ? { ...reply, sender: author, name: author.name } : reply;
   const ownIdentity =
     group.sender?.identity ??
     (normalizedRole === "assistant"
@@ -118,7 +121,10 @@ export function prepareMessageGroupFrame(
     !isForwarded &&
     !sourceOnly &&
     showAvatar &&
-    (normalizedRole !== "user" || !isOwnGroup || opts.showOwnSenderName !== false);
+    (normalizedRole !== "user" ||
+      !isOwnGroup ||
+      ownIdentity?.type === "observation" ||
+      opts.showOwnSenderName !== false);
   const visibleSources = group.sourceClients?.filter((source) => {
     const kind = gatewayClientKind(source);
     return kind !== "web" && kind !== "app";

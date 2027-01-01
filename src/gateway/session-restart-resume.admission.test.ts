@@ -72,7 +72,7 @@ import {
 } from "../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
-import { readUserProfileIdentity } from "../state/user-profile-list.js";
+import { readUserProfileId } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -645,6 +645,31 @@ it.each([
   ).toEqual(custody === "matching" ? { ...marker, operatorSource: recordedRestartSource } : marker);
 });
 
+it.each([
+  ["its own run", "child", true],
+  ["an unnamed run", undefined, true],
+  ["another run", "other", false],
+])("keeps a helper's tool list for a saved turn of %s", (_label, sourceRunId, limited) => {
+  const marker = {
+    sourceRunId,
+    operatorSource: recordedRestartSource,
+    sourcePolicy: { sender: { senderId: "111" }, toolsAllow: ["exec"] },
+  };
+  const { marker: resolved } = resolveStartupRestartMarker(
+    { sessionId: "child-session", updatedAt: 1, status: "killed", resumeAfterRestart: marker },
+    true,
+    {
+      retained: createSubagentRunRecord({ runId: "child", toolsAllow: [] }),
+      parked: undefined,
+      skip: "subagent",
+      windows: undefined,
+    },
+  );
+  expect(resolved).toEqual(
+    limited ? { ...marker, sourcePolicy: { sender: { senderId: "111" }, toolsAllow: [] } } : marker,
+  );
+});
+
 it("records one refusal and ends a yielded run whose requester was not saved", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = restartConfig();
@@ -1210,7 +1235,7 @@ it.each(["current", "revoked", "replaced"] as const)(
             return grant;
           });
           await expect(restart(fixture.assertCurrent)).rejects.toThrow("Recovery claim retired");
-          expect(readUserProfileIdentity(person.id)).toBeUndefined();
+          expect(readUserProfileId(person.id)).toBeUndefined();
           await restart();
         } else {
           await expect(restart()).rejects.toThrow();

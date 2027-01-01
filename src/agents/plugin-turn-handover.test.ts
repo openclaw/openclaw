@@ -4,11 +4,13 @@ import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import {
+  bindPluginRuntimeRefreshPending,
+  checkPluginRuntimeRefreshPending,
   captureAgentPluginRuntimeRefresh,
   createAgentPluginRuntimeRefresh,
 } from "./plugin-runtime-refresh.js";
 import { captureTurnHandoverRequest } from "./plugin-turn-handover.js";
-import { retainRuntimePluginWork } from "./runtime-plugin-work.js";
+import { createRuntimePluginWork, retainRuntimePluginWork } from "./runtime-plugin-work.js";
 
 function addPlugin(registry: PluginRegistry, id: string, turnHandover = false) {
   const record = createPluginRecord({ id });
@@ -38,6 +40,25 @@ const settle = () =>
   });
 
 describe("plugin turn handover", () => {
+  it("preserves the legacy callback while host-bound settlement uses its private checkpoint", () => {
+    const legacy = vi.fn(() => true);
+    expect(checkPluginRuntimeRefreshPending(legacy, false)).toBe(true);
+    expect(legacy).toHaveBeenCalledExactlyOnceWith();
+    const refresh = createAgentPluginRuntimeRefresh();
+    try {
+      refresh.run(() => {
+        const control = captureAgentPluginRuntimeRefresh();
+        control.bindConsumer(() => true);
+        control.request("reload", () => true);
+        const pending = bindPluginRuntimeRefreshPending(control);
+        expect(checkPluginRuntimeRefreshPending(pending, false)).toBe(false);
+        expect(pending()).toBe(true);
+        expect(control.continuesAfterAttempt()).toBe(true);
+      });
+    } finally {
+      refresh.close();
+    }
+  });
   it("tells held work when a reload reserves its plugin, and stops after release", () => {
     const { registry, instance } = createRegistryWithInstance();
     const requested = vi.fn();
@@ -52,13 +73,19 @@ describe("plugin turn handover", () => {
   });
 
   it("tells work retained while a reload is already pending", async () => {
-    const { registry, instance } = createRegistryWithInstance();
+    const { instance } = createRegistryWithInstance();
     instance.reserveReplacement();
     const requested = vi.fn();
-    retainRuntimePluginWork([registry], "unknown", requested);
+    const work = createRuntimePluginWork("unknown", requested);
+    work.retain(instance);
 
     await settle();
     expect(requested).toHaveBeenCalledWith("swap", expect.any(Function));
+    requested.mock.calls[0]![1]();
+    work.retain(instance);
+    await settle();
+    expect(requested).toHaveBeenCalledTimes(2);
+    work.release();
   });
 
   it("releases only the work count of a hold that yields", () => {
@@ -215,6 +242,21 @@ describe("plugin turn handover", () => {
       expect(control.continuesAfterAttempt()).toBe(order === "after");
     },
   );
+
+  it("does not drop an earlier replacement when a later request is cancelled", () => {
+    const refresh = createAgentPluginRuntimeRefresh();
+    try {
+      refresh.run(() => {
+        const control = captureAgentPluginRuntimeRefresh();
+        control.bindConsumer(() => true);
+        control.request("reload", () => true);
+        control.request("reload", () => false);
+        expect(control.stopAtStep()).toBe(true);
+      });
+    } finally {
+      refresh.close();
+    }
+  });
 
   it("drops a handover whose reload was cancelled before the next step", async () => {
     const { registry, instance } = createRegistryWithInstance("swap", true);

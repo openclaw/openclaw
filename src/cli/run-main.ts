@@ -688,7 +688,10 @@ async function runCliWithPreparedOutputMode(
       return;
     }
     const { enableConsoleCapture } = await import("../logging/console.js");
-    enableConsoleCapture();
+    enableConsoleCapture({
+      surviveFullDisk:
+        isGatewayRunInvocationArgv(originalArgv) && !originalInvocation.hasHelpOrVersion,
+    });
     consoleCaptureInstalled = true;
   };
   const configureStartupTraces = async () => {

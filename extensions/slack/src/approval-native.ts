@@ -71,13 +71,24 @@ function shouldConsiderSlackNativeForwardingSuppression(
   return turnSourceChannel === "slack";
 }
 
+function slackOriginTargetsMatch(a: SlackOriginTarget, b: SlackOriginTarget): boolean {
+  if (slackTargetsMatch(a, b)) {
+    return true;
+  }
+  const hasThread = (target: SlackOriginTarget) => String(target.threadId ?? "").trim() !== "";
+  return (
+    hasThread(a) !== hasThread(b) &&
+    slackTargetsMatch({ ...a, threadId: undefined }, { ...b, threadId: undefined })
+  );
+}
+
 const resolveSlackOriginTarget = createChannelNativeOriginTargetResolverAsync({
   channel: "slack",
   shouldHandleRequest: shouldHandleSlackNativeApprovalRequest,
   resolveTurnSourceTarget: resolveTurnSourceSlackOriginTarget,
   resolveSessionTarget: resolveSessionSlackOriginTarget,
   normalizeTargetForMatch: normalizeSlackOriginTarget,
-  targetsMatch: slackTargetsMatch,
+  targetsMatch: slackOriginTargetsMatch,
   resolveFallbackTarget: resolveSlackFallbackOriginTarget,
 });
 

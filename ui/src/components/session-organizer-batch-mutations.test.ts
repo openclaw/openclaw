@@ -32,6 +32,7 @@ import {
 import { patchSessionRows } from "./session-organizer-batch-mutations.ts";
 import {
   archiveSessionWithUndo,
+  assignSessionCategory,
   createSessionGroup,
   deleteSession,
   deleteSessionGroup,
@@ -50,7 +51,7 @@ function filingTarget(row: SidebarRecentSession) {
     expectedSidebarRoot: row.sidebarRoot === true,
     expectedSidebarParentKey: row.sidebarParentKey ?? null,
     expectedArchived: false,
-    expectedCategory: null,
+    expectedCategory: row.category ?? null,
   };
 }
 
@@ -120,8 +121,10 @@ describe("patchSessionRows", () => {
         makeRow(0, { pinnable: false, isChild: false, hasSidebarParent: false }),
         makeRow(1, { pinnable: false, isChild: true, sidebarParentKey: "agent:main:previous" }),
         makeRow(4, { pinnable: false, isChild: true, sidebarParentKey: "agent:main:other" }),
+        makeRow(6, { category: "Planning", isChild: true }),
         makeRow(2, { key: "agent:main:subagent:hidden", pinnable: false, isChild: false }),
         makeRow(3, { pinnable: true, sidebarRoot: true, isChild: false }),
+        makeRow(5, { category: "Planning", isChild: true, sidebarParentKey: "agent:main:parent" }),
       ];
       if (action === "create") {
         h.host.knownSessionGroups = () => ["Projects"];
@@ -134,12 +137,29 @@ describe("patchSessionRows", () => {
       expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
         { targets: [sessionTarget(rows[0]!)], patch: { category: "Projects" } },
         {
-          targets: rows.slice(1, 3).map(filingTarget),
+          targets: rows.slice(1, 4).map(filingTarget),
           patch: { category: "Projects", sidebarRoot: true },
         },
-        { targets: rows.slice(3).map(sessionTarget), patch: { category: "Projects" } },
+        { targets: rows.slice(4).map(sessionTarget), patch: { category: "Projects" } },
       ]);
       expect(h.publishSessionMutationError).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([null, "Projects"])(
+    "keeps the saved thread when a grouped chat changes to %s",
+    async (category) => {
+      const h = createHarness();
+      h.host.knownSessionGroups = () => ["Projects"];
+      const row = makeRow(1, {
+        category: "Planning",
+        isChild: true,
+        sidebarParentKey: "agent:main:parent",
+      });
+      await expect(assignSessionCategory(h.host, row, category, h.scope)).resolves.toBe(
+        "completed",
+      );
+      expect(h.patch).toHaveBeenCalledExactlyOnceWith(row.key, { category }, expect.anything());
     },
   );
 
@@ -533,6 +553,51 @@ describe("session organizer destructive confirmations", () => {
     document.body.replaceChildren();
     restoreDialogPolyfill();
   });
+
+  it.each(["one chat", "several chats"] as const)(
+    "shows only the lost-connection message when it ends the pause for %s",
+    async (selection) => {
+      const h = createHarness({
+        ...destructiveHarness,
+        methods: [...destructiveHarness.methods, "cron.list", "cron.update"],
+      });
+      const job = {
+        id: "backup",
+        name: "Nightly backup",
+        enabled: true,
+        canManage: true,
+        sessionRelation: "source",
+        configRevision: "reviewed",
+        schedule: { kind: "every", everyMs: 86_400_000 },
+        state: {},
+      };
+      h.request.mockImplementation(async (method) => {
+        if (method === "cron.list") {
+          return { jobs: [job], total: 1, hasMore: false };
+        }
+        Object.assign(h.scope.gateway.snapshot, { phase: "reconnecting" });
+        h.retireScope();
+        throw new Error("connection closed");
+      });
+      const pending =
+        selection === "one chat"
+          ? h.remove()
+          : deleteSessionsBatch(h.host, [sessionRow(0), sessionRow(1)], h.scope);
+      answerConfirmDialog(await waitForConfirmDialogActions(), "confirm");
+      await pending;
+      expect(vi.mocked(showToast).mock.calls).toEqual([
+        [
+          {
+            severity: "warning",
+            message: expect.stringContaining("because the connection was lost"),
+            durationMs: null,
+          },
+        ],
+      ]);
+      expect(h.deleteOne).not.toHaveBeenCalled();
+      expect(h.deleteMany).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps a preservation notice when optimistic navigation unmounts the initiating header", async () => {
     const h = createHarness(destructiveHarness);
