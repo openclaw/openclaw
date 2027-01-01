@@ -265,7 +265,10 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
   } satisfies Partial<RunEmbeddedAgentInternalParams>;
 }
 
-export function buildReplyRunStateParams(run: FollowupRun["run"]) {
+export function buildReplyRunStateParams(
+  run: FollowupRun["run"],
+  messageThreadId = run.messageThreadId,
+) {
   const sourceDelivery = run.scheduledAutomation?.sourceDelivery;
   return {
     sessionFile: run.sessionFile,
@@ -282,7 +285,7 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     requesterOrigin: run.requesterOrigin,
     operatorProfileId: run.operatorProfileId,
     conversationId: run.conversationId,
-    ...(run.messageThreadId !== undefined ? { messageThreadId: run.messageThreadId } : {}),
+    ...(messageThreadId !== undefined ? { messageThreadId } : {}),
     // Both runners can end a turn on a confirmed send. A cron delivery may have more steps.
     ...(sourceDelivery
       ? { messageToolFinalByDefault: sourceDelivery.messageTool.finalByDefault }
