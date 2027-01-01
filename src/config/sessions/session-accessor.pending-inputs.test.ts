@@ -393,7 +393,11 @@ it("commits deferred chat recovery only with the approved transcript row", async
   expect(await recorder.stageApproved?.({ runId, recoverySource, assertCurrent: () => {} })).toBe(
     true,
   );
-  const resumeAfterRestart = { sourceRunId: runId, admittedSource: recoverySource };
+  const resumeAfterRestart = {
+    sourceRunId: runId,
+    admittedSource: recoverySource,
+    sourcePolicy: { toolsAllow: ["read"], sender: { senderId: "guest" } },
+  };
   bindDeferredUserTurnAdmission(recorder, { sessionLifecyclePatch: { resumeAfterRestart } });
   expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toBeUndefined();
   const approved = recorder.getPendingInputMessage?.();
