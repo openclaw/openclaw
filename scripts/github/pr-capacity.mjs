@@ -219,17 +219,6 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
             : quotaReadiness(snapshot, now),
         }))
       : [];
-  if (readiness.filter((item) => item.readiness.state === "ready").length > PROTECTED_PR_LIMIT) {
-    for (const item of readiness) {
-      if (
-        item.readiness.state === "ready" &&
-        item.snapshot.requiresConversationResolution &&
-        item.snapshot.reviewThreadCount > 0
-      ) {
-        item.readiness = { state: "unknown", reason: "unverified-review-thread-priority" };
-      }
-    }
-  }
   if (readiness.some((item) => item.readiness.state === "unknown")) {
     return {
       status:
@@ -249,10 +238,16 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
       (a, b) =>
         a.readiness.since - b.readiness.since || a.snapshot.pr.number - b.snapshot.pr.number,
     );
-  const protectedNumbers = ready
-    .slice(0, PROTECTED_PR_LIMIT)
-    .map((item) => item.snapshot.pr.number);
-  const active = snapshots.length - protectedNumbers.length;
+  const protectedCount = Math.min(ready.length, PROTECTED_PR_LIMIT);
+  const unknownPriority =
+    ready.length > PROTECTED_PR_LIMIT &&
+    ready.some(
+      (item) => item.snapshot.requiresConversationResolution && item.snapshot.reviewThreadCount > 0,
+    );
+  const protectedNumbers = unknownPriority
+    ? []
+    : ready.slice(0, protectedCount).map((item) => item.snapshot.pr.number);
+  const active = snapshots.length - protectedCount;
   const occupiedActive = snapshots.filter((snapshot) => {
     if (snapshot.pr.number === candidateNumber || protectedNumbers.includes(snapshot.pr.number)) {
       return false;
@@ -264,6 +259,22 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
     occupiedActive + (protectedNumbers.includes(candidateNumber) ? 0 : 1) <= ACTIVE_PR_LIMIT
       ? "admit"
       : "restrict";
+  if (unknownPriority && !admittedCapacity(candidate)) {
+    const occupiedReady = ready.filter(
+      ({ snapshot }) =>
+        snapshot === candidate || precedesCandidate(snapshot) || admittedCapacity(snapshot),
+    ).length;
+    const minimumActive = occupiedActive + 1 - Math.min(protectedCount, occupiedReady);
+    const maximumActive =
+      occupiedActive + 1 - Math.max(0, protectedCount - (ready.length - occupiedReady));
+    status =
+      maximumActive <= ACTIVE_PR_LIMIT
+        ? "admit"
+        : minimumActive > ACTIVE_PR_LIMIT
+          ? "restrict"
+          : "reconcile";
+  }
+  const rankingReconciliation = status === "reconcile";
   if (status === "restrict") {
     const original = snapshots.filter((snapshot) => {
       if (snapshot === candidate) {
@@ -310,14 +321,16 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
     status,
     ...(status === "reconcile"
       ? {
-          reason: protectionChanged
-            ? "Assignment, lock or temporary-label history may have protected this opening; the PR stays open and counted for reconciliation."
-            : "Original opening capacity could not be proven over the limit; the PR stays open and counted for reconciliation. No admission or exemption was granted.",
+          reason: rankingReconciliation
+            ? "Capacity reconciliation required: unverified-review-thread-priority can change admission; the PR stays open and counted."
+            : protectionChanged
+              ? "Assignment, lock or temporary-label history may have protected this opening; the PR stays open and counted for reconciliation."
+              : "Original opening capacity could not be proven over the limit; the PR stays open and counted for reconciliation. No admission or exemption was granted.",
         }
       : {}),
     open: snapshots.length,
     ready: ready.length,
-    protected: protectedNumbers.length,
+    protected: protectedCount,
     active,
     available: Math.max(0, ACTIVE_PR_LIMIT - active),
     protectedNumbers,

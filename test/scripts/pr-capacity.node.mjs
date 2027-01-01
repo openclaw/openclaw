@@ -1030,7 +1030,7 @@ describe("protected contributor capacity", () => {
     }
   }
   for (const source of ["ruleset", "classic"]) {
-    it(`requires resolved threads and verifiable priority under ${source} policy`, async () => {
+    it(`uses verified counts and decision-relevant thread priority under ${source} policy`, async () => {
       const h = harness(inventory(31, 11));
       const s = h.state.get(1);
       s.reviewThreads = Array.from({ length: 101 }, (_, index) => ({
@@ -1071,9 +1071,12 @@ describe("protected contributor capacity", () => {
       }
       assert.equal((await h.read()).status, "restrict");
       s.reviewThreads.at(-1).isResolved = true;
-      assert.equal((await h.read()).status, "reconcile");
-      await h.run();
-      assert.deepEqual(h.writes, []);
+      const excess = await h.read();
+      assert.equal(excess.status, "restrict");
+      assert.equal(excess.ready, 11);
+      assert.equal(excess.protected, 10);
+      assert.equal(excess.active, 21);
+      assert.deepEqual(excess.protectedNumbers, []);
       const marker = s.comments[0];
       const original = marker.body;
       const reviewed = "2026-12-23T00:00:00Z";
@@ -1084,7 +1087,24 @@ describe("protected contributor capacity", () => {
           "source_revision=" + "b".repeat(64) + " -->",
           "source_revision=" + "b".repeat(64) + " handoff_since=2026-12-20T00:00:00Z -->",
         );
-      assert.match((await h.read()).reason, /unverified-review-thread-priority/);
+      assert.equal((await h.read()).status, "restrict");
+      const laterReady = h.state.get(11);
+      laterReady.pr.created_at = laterReady.pr.updated_at = at(32);
+      const ambiguous = await h.read();
+      assert.equal(ambiguous.status, "reconcile");
+      assert.equal(ambiguous.protected, 10);
+      assert.equal(ambiguous.active, 21);
+      assert.match(ambiguous.reason, /unverified-review-thread-priority/);
+      await h.run();
+      assert.deepEqual(h.writes, []);
+      laterReady.pr.created_at = laterReady.pr.updated_at = at(11);
+      const laterActive = h.state.get(30);
+      laterActive.pr.created_at = laterActive.pr.updated_at = at(32);
+      const safeReplay = await h.read();
+      assert.equal(safeReplay.status, "admit");
+      assert.equal(safeReplay.active, 21);
+      laterActive.pr.created_at = laterActive.pr.updated_at = at(30);
+      assert.equal((await h.read()).status, "restrict");
       for (let number = 12; number <= 22; number++) {
         h.state.get(number).pr.state = "closed";
       }
@@ -1095,8 +1115,13 @@ describe("protected contributor capacity", () => {
       h.state.get(11).pr.state = "closed";
       assert.equal((await h.read()).status, "admit");
       s.reviewThreads.at(-1).isResolved = false;
+      assert.equal((await h.read()).status, "restrict");
+      s.reviewThreads.at(-1).isResolved = true;
+      assert.equal((await h.read()).status, "admit");
+      h.state.get(11).pr.state = "open";
       await h.run();
       assert.deepEqual(closed(h), [31]);
+      assert.match(h.state.get(31).comments.at(-1).body, /21\/20 active, 10\/10 protected/);
     });
   }
   for (const failure of ["unavailable", "partial", "wrong-head", "wrong-base"]) {
