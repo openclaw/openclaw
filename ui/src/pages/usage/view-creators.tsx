@@ -10,7 +10,7 @@ import { SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { presenceViewerLabel } from "../../lib/presence-users.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { CreatorModel } from "./creator-model.ts";
-import { formatPartialCost, formatUsageTokens } from "./metrics.ts";
+import { formatPartialCost, formatRate, formatUsageTokens } from "./metrics.ts";
 import type { UsageProps } from "./types.ts";
 import { UsageValuePicker, type UsageValueOption } from "./view-value-picker.tsx";
 
@@ -348,6 +348,24 @@ export function UsageCreators(props: UsageCreatorsProps) {
             { "usage-creators--scoped": Boolean(props.modelScope) },
           ]}
         >
+          <Show when={props.modelScope?.providers?.length}>
+            <ul
+              class="daily-chart-legend usage-creator-providers"
+              aria-label={t("usage.daily.byProvider")}
+            >
+              <For each={props.modelScope?.providers}>
+                {(entry) => (
+                  <li>
+                    {entry.provider}{" "}
+                    <b>
+                      {formatUsageTokens(entry.tokens)} ·{" "}
+                      {formatRate(entry.share, entry.share < 0.1 ? 1 : 0)}
+                    </b>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
           <Show when={ranking().length}>
             <CreatorTable rows={ranking().slice(0, 8)} />
           </Show>

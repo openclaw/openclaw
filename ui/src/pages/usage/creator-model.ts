@@ -21,6 +21,7 @@ type ComparisonOutcome =
       kind: "rows";
       rows: Array<{ key: string; tokens: number }>;
       groups: SessionsUsageResult["aggregates"]["byCreator"];
+      providers: ReturnType<typeof providerShares>;
     }
   | { kind: "unavailable" }
   | { kind: "partial" }
@@ -28,9 +29,46 @@ type ComparisonOutcome =
 
 type ComparisonEntry = ComparisonKey & { outcome: ComparisonOutcome };
 
-function outcome(result: SessionsUsageResult, model: CreatorModel): ComparisonOutcome {
+function providerShares(
+  aggregates: SessionsUsageResult["aggregates"],
+  rows: Array<{ tokens: number }>,
+  { model, query }: ComparisonKey,
+) {
+  if (!model.model || model.provider !== undefined) {
+    return [];
+  }
+  const providers = new Map<string, number>();
+  const add = (provider: string | undefined, tokens: number) => {
+    if (provider && provider !== "unknown" && tokens > 0) {
+      providers.set(provider, (providers.get(provider) ?? 0) + tokens);
+    }
+  };
+  if (query.selectedDays?.length) {
+    const days = new Set(query.selectedDays);
+    for (const entry of aggregates.modelDaily ?? []) {
+      if (entry.model === model.model && days.has(entry.date)) {
+        add(entry.provider, entry.tokens);
+      }
+    }
+  } else {
+    for (const entry of aggregates.byModel) {
+      if (entry.model === model.model) {
+        add(entry.provider, entry.totals.totalTokens);
+      }
+    }
+  }
+  const total = rows.reduce((sum, row) => sum + row.tokens, 0);
+  if (providers.size < 2 || [...providers.values()].reduce((sum, n) => sum + n, 0) !== total) {
+    return [];
+  }
+  return [...providers]
+    .toSorted((a, b) => b[1] - a[1])
+    .map(([provider, tokens]) => ({ provider, tokens, share: tokens / total }));
+}
+
+function outcome(result: SessionsUsageResult, key: ComparisonKey): ComparisonOutcome {
   const usage = result.overview?.creatorModelUsage;
-  if (!usage || !sameCreatorModel(usage, model)) {
+  if (!usage || !sameCreatorModel(usage, key.model)) {
     return { kind: "error" };
   }
   if (result.partial || (result.cacheStatus && result.cacheStatus.status !== "fresh")) {
@@ -40,7 +78,12 @@ function outcome(result: SessionsUsageResult, model: CreatorModel): ComparisonOu
     return { kind: "unavailable" };
   }
   return usage.rows
-    ? { kind: "rows", rows: usage.rows, groups: result.aggregates.byCreator }
+    ? {
+        kind: "rows",
+        rows: usage.rows,
+        groups: result.aggregates.byCreator,
+        providers: providerShares(result.aggregates, usage.rows, key),
+      }
     : { kind: "error" };
 }
 
@@ -62,7 +105,7 @@ export function createCreatorModelScope(
     if (inFlight) {
       entry = {
         ...inFlight,
-        outcome: result ? outcome(result, inFlight.model) : { kind: "error" },
+        outcome: result ? outcome(result, inFlight) : { kind: "error" },
       };
       inFlight = undefined;
     }
@@ -113,6 +156,7 @@ export function createCreatorModelScope(
         status: value.rows.length ? "ready" : "empty",
         rows: value.rows,
         groups: value.groups,
+        providers: value.providers,
         retry,
       } as const;
     }
