@@ -35,6 +35,24 @@ const formatOptions = JSON5.parse(readFileSync(new URL(".oxfmtrc.jsonc", root), 
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { selector: unknown }>} SelectorOnlyRegistration */
 /** @typedef {Extract<SelectorOnlyRegistration, { route: unknown }>} ExactChatSelector */
 
+const preSelectionChatConsumers = /** @type {const} */ ({
+  "anthropic-api-key-config": {
+    provider: "anthropic",
+    classId: "openclaw:anthropic-api-key-config",
+  },
+  "anthropic-modern-catalog": {
+    provider: "anthropic",
+    classId: "openclaw:anthropic-modern-output-limit",
+  },
+  "mantle-claude-transport": {
+    provider: "amazon-bedrock-mantle",
+    classId: "openclaw:mantle-claude-effort",
+    defaultThinkingLevels: ["low", "medium", "high"],
+  },
+});
+
+/** @typedef {typeof preSelectionChatConsumers[keyof typeof preSelectionChatConsumers]} PreSelectionChatAssociation */
+
 const museLevels = /** @type {const} */ (["minimal", "low", "medium", "high", "xhigh"]);
 const sparkStandardModels = /** @type {const} */ ([
   "muse-spark-1.3-contributor",
@@ -249,22 +267,12 @@ const profileSources = /** @type {const} */ ([
   [
     "ANTHROPIC_API_KEY",
     "extensions/anthropic/model-profiles/api-key-cache.yml",
-    {
-      provider: "anthropic",
-      classId: "openclaw:anthropic-api-key-config",
-      fallback: "cacheRetention",
-      pluginOnly: true,
-    },
+    { consumer: "anthropic-api-key-config" },
   ],
   [
     "ANTHROPIC_MODERN",
     "extensions/anthropic/model-profiles/modern-output-limit.yml",
-    {
-      provider: "anthropic",
-      classId: "openclaw:anthropic-modern-output-limit",
-      fallback: "defaultMaxOutputTokens",
-      pluginOnly: true,
-    },
+    { consumer: "anthropic-modern-catalog" },
   ],
   [
     "ANTHROPIC_OPUS_55",
@@ -359,12 +367,7 @@ const profileSources = /** @type {const} */ ([
   [
     "MANTLE_CLAUDE",
     "extensions/amazon-bedrock-mantle/model-profiles/claude-effort.yml",
-    {
-      provider: "amazon-bedrock-mantle",
-      classId: "openclaw:mantle-claude-effort",
-      defaultThinkingLevels: ["low", "medium", "high"],
-      pluginOnly: true,
-    },
+    { consumer: "mantle-claude-transport" },
   ],
   [
     "ANTHROPIC_HAIKU_55",
@@ -1154,9 +1157,10 @@ function projectAudioDefaults(association, behavior) {
 /**
  * @param {import("agentprofiles").AgentProfileV2Resource} profile
  * @param {import("agentprofiles").PreparedAgentProfileRegistryV2} prepared
- * @param {AudioDefaultsAssociation | ChatFallbackAssociation | ChatDefaultAssociation} association
+ * @param {AudioDefaultsAssociation | ChatFallbackAssociation | ChatDefaultAssociation | PreSelectionChatAssociation} association
+ * @param {boolean} allowInheritedDefaults
  */
-function resolvePluginLeaf(profile, prepared, association) {
+function resolvePluginProfile(profile, prepared, association, allowInheritedDefaults) {
   const { provider, classId } = association;
   const associationProviders = Array.isArray(provider) ? provider : [provider];
   const task = "task" in association ? association.task : "chat";
@@ -1190,10 +1194,8 @@ function resolvePluginLeaf(profile, prepared, association) {
       { fallbackProfileId: "openclaw/base", explicit: { profileId, source: "defaults-explicit" } },
     );
     if (
-      !isDeepStrictEqual(
-        resolved.ancestry.map((entry) => entry.profileId),
-        ["openclaw/base", profileId],
-      ) ||
+      resolved.ancestry[0]?.profileId !== "openclaw/base" ||
+      (!allowInheritedDefaults && resolved.ancestry.length !== 2) ||
       resolved.requiredOwners.length ||
       resolved.ownerSections.some((section) => section.profileId !== "openclaw/base")
     ) {
@@ -1212,7 +1214,6 @@ function chatFallback(resolved, fallback) {
   const defaults = resolved.common?.behavior?.chat?.defaults;
   const retention = defaults?.cache?.retention;
   const level = defaults?.reasoning?.level;
-  const maxOutputTokens = defaults?.generation?.maxOutputTokens;
   const [path, suffix, value, expected] = /** @type {const} */ ({
     cacheRetention: [
       "/behavior/chat/defaults/cache/retention",
@@ -1226,12 +1227,6 @@ function chatFallback(resolved, fallback) {
       level,
       { behavior: { chat: { defaults: { reasoning: { level } } } } },
     ],
-    defaultMaxOutputTokens: [
-      "/behavior/chat/defaults/generation/maxOutputTokens",
-      "MAX_OUTPUT_TOKENS",
-      maxOutputTokens,
-      { behavior: { chat: { defaults: { generation: { maxOutputTokens } } } } },
-    ],
   })[fallback];
   const origin = resolved.origins[path];
   if (
@@ -1244,6 +1239,27 @@ function chatFallback(resolved, fallback) {
     throw new Error(`Unsupported profile fallback or non-leaf origin: ${resolved.profileId}`);
   }
   return { suffix, value };
+}
+
+/**
+ * @param {import("agentprofiles").AgentProfileV2Resolved} resolved
+ * @param {"anthropic-api-key-config" | "anthropic-modern-catalog"} consumer
+ */
+function anthropicPreSelectionDefaults(resolved, consumer) {
+  const defaults = resolved.common?.behavior?.chat?.defaults;
+  const retention = defaults?.cache?.retention;
+  const maxOutputTokens = defaults?.generation?.maxOutputTokens;
+  if (
+    consumer === "anthropic-api-key-config"
+      ? retention === undefined
+      : maxOutputTokens === undefined
+  ) {
+    throw new Error(`Missing profile default for ${consumer}: ${resolved.profileId}`);
+  }
+  return {
+    ...(retention !== undefined ? { cache: { retention } } : {}),
+    ...(maxOutputTokens !== undefined ? { generation: { maxOutputTokens } } : {}),
+  };
 }
 
 /**
@@ -1750,6 +1766,7 @@ export async function generateModelProfileModules(sources = profileSources, opti
 
   /** @type {Map<string, ProfileDefaultSource>} */
   const manifestDefaults = new Map();
+  const preSelectionRegistrations = new Set();
   const pluginProfiles = [];
   const hostProfiles = [base];
   const pluginAncestors = [];
@@ -1772,7 +1789,19 @@ export async function generateModelProfileModules(sources = profileSources, opti
       throw new Error(`Invalid profile defaults target: ${source}`);
     }
     if (manifestDefault && !("model" in manifestDefault)) {
-      const audio = "task" in manifestDefault;
+      if (
+        "consumer" in manifestDefault &&
+        !Object.hasOwn(preSelectionChatConsumers, manifestDefault.consumer)
+      ) {
+        throw new Error(`Invalid pre-selection profile consumer: ${source}`);
+      }
+      const consumer = "consumer" in manifestDefault ? manifestDefault.consumer : undefined;
+      const association =
+        "consumer" in manifestDefault
+          ? preSelectionChatConsumers[manifestDefault.consumer]
+          : manifestDefault;
+      const anthropicConsumer = consumer === "mantle-claude-transport" ? undefined : consumer;
+      const audio = "task" in association;
       const kind = audio ? "audio profile" : "profile fallback";
       const match = /^extensions\/([^/]+)\/model-profiles\/([^/]+)\.yml$/.exec(source);
       if (!match) {
@@ -1783,36 +1812,53 @@ export async function generateModelProfileModules(sources = profileSources, opti
       );
       // A plugin can own speech without offering a chat provider, or vice versa.
       const providers = audio
-        ? manifest.contracts?.[audioContract(manifestDefault)]
+        ? manifest.contracts?.[audioContract(association)]
         : manifest.providers;
-      const associationProviders = Array.isArray(manifestDefault.provider)
-        ? manifestDefault.provider
-        : [manifestDefault.provider];
+      const associationProviders = Array.isArray(association.provider)
+        ? association.provider
+        : [association.provider];
       if (
         manifest.id !== match[1] ||
+        (consumer !== undefined && association.provider !== match[1]) ||
         !Array.isArray(providers) ||
         associationProviders.length === 0 ||
         associationProviders.some((providerId) => !providers.includes(providerId))
       ) {
         throw new Error(`Invalid plugin ${kind} owner: ${source}`);
       }
-      const resolved = resolvePluginLeaf(profile, prepared, manifestDefault);
+      if (consumer !== undefined) {
+        if (preSelectionRegistrations.has(consumer)) {
+          throw new Error(`Duplicate pre-selection profile consumer ${consumer}: ${source}`);
+        }
+        preSelectionRegistrations.add(consumer);
+      }
+      const resolved = resolvePluginProfile(
+        profile,
+        prepared,
+        association,
+        anthropicConsumer !== undefined,
+      );
       const { suffix, value } = audio
-        ? { suffix: "DEFAULTS", value: audioDefaults(resolved, manifestDefault) }
-        : chatFallback(
-            resolved,
-            "fallback" in manifestDefault ? manifestDefault.fallback : "defaultThinkingLevel",
-          );
+        ? { suffix: "DEFAULTS", value: audioDefaults(resolved, association) }
+        : anthropicConsumer
+          ? {
+              suffix: "PROFILE_DEFAULTS",
+              value: anthropicPreSelectionDefaults(resolved, anthropicConsumer),
+            }
+          : chatFallback(
+              resolved,
+              "fallback" in association ? association.fallback : "defaultThinkingLevel",
+            );
       if (
-        "defaultThinkingLevels" in manifestDefault &&
-        !manifestDefault.defaultThinkingLevels.some((level) => level === value)
+        "defaultThinkingLevels" in association &&
+        !association.defaultThinkingLevels.some((level) => level === value)
       ) {
         throw new Error(
           `Unsupported default thinking level for ${resolved.profileId}: ${JSON.stringify(value)}`,
         );
       }
-      const byModel = "defaultThinkingLevels" in manifestDefault && "fallback" in manifestDefault;
-      if (!("defaultThinkingLevels" in manifestDefault) || manifestDefault.pluginOnly || byModel) {
+      const byModel = "defaultThinkingLevels" in association && "fallback" in association;
+      if (consumer || !("defaultThinkingLevels" in association) || byModel) {
         const target = hostScalar ? hostTarget : source.replace(/\.yml$/, ".generated.ts");
         if (outputs.has(target)) {
           throw new Error(`Duplicate model profile output ${target} from ${source}`);
@@ -1828,15 +1874,14 @@ export async function generateModelProfileModules(sources = profileSources, opti
             }
             return [selector.canonicalModelId, value];
           });
-          const levels = manifestDefault.defaultThinkingLevels
+          const levels = association.defaultThinkingLevels
             .map((level) => JSON.stringify(level))
             .join(" | ");
           declaration = `export const ${symbol}S: ReadonlyMap<string, ${levels}> = new Map(${JSON.stringify(modelDefaults)} as const);`;
         }
         outputs.set(target, await formatDefaultTable(target, [header, declaration, ""].join("\n")));
         // Config, transport and audio consumers run outside model selection.
-        // Publishing their scalar as a selectable chat profile would change routing.
-        if (audio || manifestDefault.pluginOnly) {
+        if (audio || consumer) {
           continue;
         }
       }
@@ -1868,8 +1913,6 @@ export async function generateModelProfileModules(sources = profileSources, opti
         `export ${declaration}`,
       ].join("\n"),
     );
-    // Host resources have no plugin binding. Only the full inventory can replace
-    // the plugin table. Plugin-only defaults have already returned.
     if (compileHostRegistry && !standaloneHostExportStems.has(exportStem)) {
       const symbol = `${exportStem}_MODEL_PROFILE`;
       pluginProfiles.push({ target: hostTarget, declaration });
