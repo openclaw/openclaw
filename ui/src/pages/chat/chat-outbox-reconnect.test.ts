@@ -109,11 +109,21 @@ async function saveOffline(leaf: string | null | undefined, ...messages: string[
   return prior.chatQueue;
 }
 
+function historyAt(leaf: string, sessionId = "original", hasActiveRun = false) {
+  return ({ sessionKey }: { sessionKey: string }) => {
+    const reply = idleChatHistory(sessionKey);
+    return {
+      ...reply,
+      sessionInfo: { ...reply.sessionInfo, sessionId, activeLeafEntryId: leaf, hasActiveRun },
+    };
+  };
+}
+
 function makeAnchoredHost(requestHandlers: Record<string, unknown>) {
   return makeChatHost({
     currentSessionId: "original",
     chatDisplayedLeafEntryId: "anchor",
-    requestHandlers,
+    requestHandlers: { "chat.history": historyAt("anchor"), ...requestHandlers },
   });
 }
 
@@ -162,9 +172,13 @@ async function saveOfflineRecording(recordingTarget?: ChatAttachment["recordingT
   return { prior, saved, attachments, content };
 }
 
-it.each(["anchor", "later"])(
-  "keeps an interrupted recording bound to its original version when reconnecting at %s",
-  async (leaf) => {
+it.each([
+  { shown: "anchor", leaf: "anchor" },
+  { shown: "later", leaf: "later" },
+  { shown: "anchor", leaf: "later" },
+])(
+  "keeps an interrupted recording bound to its original version (shown: $shown, Gateway: $leaf)",
+  async ({ shown, leaf }) => {
     const runId = crypto.randomUUID();
     const { saved, attachments, content } = await saveOfflineRecording({
       runId,
@@ -172,8 +186,11 @@ it.each(["anchor", "later"])(
       leaf: "anchor",
     });
     reloadChatDocumentStorage(attachments);
-    const host = makeAnchoredHost({ "chat.send": ack("ok") });
-    host.chatDisplayedLeafEntryId = leaf;
+    const host = makeAnchoredHost({
+      "chat.history": historyAt(leaf, "original", true),
+      "chat.send": ack("ok"),
+    });
+    host.chatDisplayedLeafEntryId = shown;
     await subscribeAndResume(host);
     if (leaf === "later") {
       expect(host.chatQueue[0]).toMatchObject({ savedRecording: "local", sendState: "failed" });
@@ -202,24 +219,14 @@ it.each(["anchor", "later"])(
       leaf: "anchor",
     });
     reloadChatDocumentStorage(attachments);
-    const history = vi.fn(({ sessionKey }: { sessionKey: string }) => {
-      const reply = idleChatHistory(sessionKey);
-      const own = sessionKey === prior.sessionKey;
-      return {
-        ...reply,
-        sessionInfo: {
-          ...reply.sessionInfo,
-          sessionId: own ? "original" : "another",
-          activeLeafEntryId: own ? leaf : "elsewhere",
-          hasActiveRun: true,
-        },
-      };
-    });
     const host = makeChatHost({
       sessionKey: second,
       currentSessionId: "another",
       requestHandlers: {
-        "chat.history": history,
+        "chat.history": ({ sessionKey }: { sessionKey: string }) =>
+          (sessionKey === prior.sessionKey
+            ? historyAt(leaf, "original", true)
+            : historyAt("elsewhere", "another", true))({ sessionKey }),
         "chat.send": ack("ok"),
       },
     });
