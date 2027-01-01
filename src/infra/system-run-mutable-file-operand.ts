@@ -90,6 +90,7 @@ const NODE_RUNTIME_VALUE_OPTIONS = new Set([
   "--heapsnapshot-near-heap-limit",
   "--heapsnapshot-signal",
   "--icu-data-dir",
+  "--input-type",
   "--inspect-port",
   "--inspect-publish-uid",
   "--localstorage-file",
@@ -436,6 +437,7 @@ function readNodeOptions(argv: string[], startIndex: number) {
       if (
         !value ||
         (!option.hasInlineValue && value.startsWith("-")) ||
+        (name === "--input-type" && !/^(?:module|commonjs)(?:-typescript)?$/u.test(value)) ||
         (name === "--stack-trace-limit" && !/^\d+$/u.test(value))
       ) {
         break;

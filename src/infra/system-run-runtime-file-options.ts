@@ -21,7 +21,7 @@ function hasListedOption(argv: string[], options: ReadonlySet<string>): boolean 
 export function resolveRuntimeFile(
   argv: string[],
   executable: string,
-): { index: number; file: string } | "diagnostic" | "unsafe" | null {
+): { index: number; file: string } | "diagnostic" | "multiple" | "unsafe" | null {
   if (executable === "bun") {
     return hasListedOption(argv, BUN_UNBINDABLE_APPROVAL_OPTIONS) ? "unsafe" : null;
   }
@@ -40,15 +40,21 @@ export function resolveRuntimeFile(
     if (token === "--") {
       break;
     }
-    if (token === "-") {
-      lint = false;
-      break;
-    }
-    if (!token.startsWith("-")) {
+    if (token === "-" || !token.startsWith("-")) {
+      if (lint && (entry || (index + 1 < argv.length && argv[index + 1] !== "--"))) {
+        return "multiple";
+      }
+      if (token === "-") {
+        lint = false;
+        break;
+      }
       return entry ?? (positional ? { index, file: token } : null);
     }
-    const option = token.replace(/^-[?CeHhilmnqsvw]+/u, "-");
-    lint ||= option === "--syntax-check" || (option === "-" && token.includes("l"));
+    const flags = /^-([?CeHhilmnqsvw]+)/u.exec(token)?.[1] ?? "";
+    const option = "-" + token.slice(1 + flags.length);
+    const long = option.startsWith("--");
+    const name = long ? parseInlineOptionToken(option).name : option.slice(0, 2);
+    lint ||= name === "--syntax-check" || flags.includes("l");
     if (
       option === "--help" ||
       option === "--usage" ||
@@ -62,8 +68,6 @@ export function resolveRuntimeFile(
       diagnostic = true;
       continue;
     }
-    const long = option.startsWith("--");
-    const name = long ? parseInlineOptionToken(option).name : option.slice(0, 2);
     if (["-c", "--php-ini", "-d", "--define", "-z", "--zend-extension"].includes(name)) {
       return "unsafe";
     }

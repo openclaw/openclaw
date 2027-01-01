@@ -1209,8 +1209,10 @@ describe("mutable file operand binding", () => {
           ],
           ["bash -lc 'node --no-warnings ./report.js ./input.txt >report.log'", "report.js"],
           ["bash -lc 'node --check ./report.js >lint.txt'", "report.js"],
+          ["bash -lc 'node --input-type=module --check ./report.js >lint.txt'", "report.js"],
           ["bash -lc 'node ./report.js --check >report.log'", "report.js"],
           ["bash -lc 'php -nl ./report.php >lint.txt'", "report.php"],
+          ["bash -lc 'php -nlf ./report.php >lint.txt'", "report.php"],
           ["bash -lc 'node --icu-data-dir=./icu ./report.js input.txt >out'", "report.js"],
           ["bash -lc 'node --icu-data-dir ./icu ./report.js input.txt >out'", "report.js"],
           ["bash -lc 'node24 ./report.js ./input.txt >out'", "report.js"],
@@ -1363,6 +1365,8 @@ describe("mutable file operand binding", () => {
           "php -n ./report.php --info",
           "php -n ./report.php -v",
           "php -n ./report.php -h",
+          "php -n ./report.php --syntax-check",
+          "php -nl ./report.php --",
         ]) {
           const line = `${invocation} input.txt`;
           for (const command of [
@@ -1686,6 +1690,10 @@ describe("mutable file operand binding", () => {
         "node --permission --allow-fs-read . --completion_bash",
         "node --trace-warnings --no-deprecation -v",
         "node --check - < report.js",
+        "node --check --input-type=module < report.js",
+        "node --input-type commonjs -c - < report.js",
+        "node24 --input_type module-typescript --check - < report.ts",
+        "node -c --input-type=commonjs-typescript < report.ts",
         "node -c < report.js",
         "node --no-check -c --no-warnings - < report.js",
         "php -m",
@@ -2280,6 +2288,8 @@ describe("mutable file operand binding", () => {
         "loaded.sh": "echo loaded\n",
         "loader.ts": "export {};\n",
         "app.ts": "console.log('app');\n",
+        "first.php": "<?php echo 1;",
+        "second.php": "<?php echo 2;",
         "sub/script.sh": "echo sub\n",
         "loader.js": "module.exports = {};\n",
         "payload.sh": "echo payload\n",
@@ -2307,6 +2317,7 @@ describe("mutable file operand binding", () => {
       const startup = cannotBind + "shell startup files";
       const environment = cannotBind + "shell startup environment";
       const runtime = cannotBind + "runtime code-loading or cwd options";
+      const multiple = "SYSTEM_RUN_DENIED: approval requires a single verifiable program file";
       const interpreter = cannotBind + "this interpreter/runtime command";
       const dispatch =
         cannotBind +
@@ -2343,10 +2354,23 @@ describe("mutable file operand binding", () => {
           [["php", "-d", "auto_prepend_file=loader.php", "app.php"], runtime],
           ["bash -lc 'php -n < app.php >out'", null],
           ["bash -lc 'php -nl - >out'", null],
+          ["bash -lc 'php -n -l first.php second.php >out'", multiple],
+          ["bash -lc 'php8.4 -n --syntax-check first.php -second.php >out'", multiple],
+          ["bash -lc 'php -nlf first.php second.php >out'", multiple],
+          ["bash -lc 'php -nl --file=first.php - >out'", multiple],
+          ["bash -lc 'php --syntax-check=1 first.php second.php >out'", multiple],
+          ["bash -lc 'php --file=first.php -l second.php >out'", multiple],
+          [["php", "-nl", "first.php", "second.php"], multiple],
           ["bash -lc 'node - < app.js >out'", interpreter],
           ["bash -lc 'node --title=--check - < app.js >out'", interpreter],
           ["bash -lc 'node --check --no-check - < app.js >out'", interpreter],
           ["bash -lc 'node --check --require loader.js - < app.js >out'", interpreter],
+          ["bash -lc 'node --check --input-type=invalid < app.js >out'", interpreter],
+          [
+            "bash -lc 'node --input-type module --check --import loader.js - < app.js >out'",
+            interpreter,
+          ],
+          ["bash -lc 'node --input-type=module --check --no-check - < app.js >out'", interpreter],
           ["bash -lc 'php -c input.ini app.php -- -c input.txt >out'", runtime],
           ["bash -lc 'php -ccustom.ini app.php >out'", runtime],
           ["bash -lc 'php8.4 -c input.ini -m >out'", runtime],
