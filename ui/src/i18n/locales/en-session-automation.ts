@@ -34,6 +34,7 @@ const enSessionAutomation = {
       "Only an administrator can pause {names}. Scheduled runs continue until then.",
     automationsUnchecked: "Couldn’t load this chat’s automations.",
     automationsTryAgain: "Try again",
+    automationsPauseUnknown: "Couldn’t confirm whether these automations are paused: {names}.",
     automationsPaused: "Automations paused.",
     automationsNotUpdated:
       "Some automations are off, but couldn’t be updated. Check them in Automations.",
