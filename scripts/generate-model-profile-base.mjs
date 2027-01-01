@@ -61,6 +61,7 @@ function exactEmbeddedChatSelector(provider, canonicalAndWireModelId) {
 }
 
 const openAIAstraClass = "openclaw:openai-gpt-6-astra";
+const openAIAstraProfileId = "openclaw/openai-gpt-6-astra";
 function listAstraCatalogWireModelIds() {
   const manifest =
     /** @type {{modelCatalog: {providers: {openai: {models: Array<{id: string}>}}}}} */ (
@@ -1658,6 +1659,11 @@ export async function generateModelProfileModules(
                 : undefined;
             if (!selector || !("classId" in selector) || selector.classId !== openAIAstraClass) {
               throw new Error(`Layered chat profile requires a supported class selector: ${id}`);
+            }
+            if (id !== openAIAstraProfileId) {
+              throw new Error(
+                `Layered Astra must retain public profile ID ${openAIAstraProfileId}: ${id}`,
+              );
             }
             layeredAstra = true;
             const { classes, modelIds } = profile.appliesTo ?? {};

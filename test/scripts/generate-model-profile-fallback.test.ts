@@ -355,7 +355,7 @@ async function compileGeneratedModule(source: string) {
   return "data:text/javascript;base64," + Buffer.from(code).toString("base64");
 }
 
-it("serializes shared class defaults for all catalog Astra Responses models", async () => {
+it("serializes automatic and named class defaults for all catalog Astra Responses models", async () => {
   const { recipe } = putLayeredInventory();
   const [wireModelId, canonicalModelId] = openaiModels;
   const exactSource = "extensions/openai/model-profiles/astra-exact-demo.yml";
@@ -445,20 +445,14 @@ it("serializes shared class defaults for all catalog Astra Responses models", as
         "[redacted]",
         classProfileId,
       ]);
-      for (const scope of selectionScopes) {
+      const namedProfiles = selectionScopes.map((scope) => {
         const explicit = resolveBuiltInModelProfile(route, { [scope]: classProfileId }, policy);
         expect(explicit.resolved.profileId).toBe(classProfileId);
         expect(explicit.resolved.selection.source).toBe(`${scope}-explicit`);
         expect(() =>
           resolveBuiltInModelProfile(route, { [scope]: familyProfileId }, policy),
         ).toThrow("Unknown profile: " + familyProfileId);
-      }
-      const effective = resolveExtraParams({
-        cfg: undefined,
-        provider: "openai",
-        modelId: id,
-        modelProfile: prepared,
-        profilePolicy: policy,
+        return explicit;
       });
       const model = attachModelProviderRuntimePluginHandle(
         makeProviderModelFixture<"openai-responses">({
@@ -473,40 +467,49 @@ it("serializes shared class defaults for all catalog Astra Responses models", as
           plugin: { id: "openai", label: "OpenAI", auth: [], ...hook },
         },
       );
-      const payloads: unknown[] = [];
-      const stream: StreamFn = async (candidate, messages, options) => {
-        if (candidate.api !== "openai-responses") {
-          throw new Error("Expected OpenAI Responses request");
-        }
-        const payload = buildOpenAIResponsesParams(model, messages, options);
-        const patched = await options?.onPayload?.(payload, candidate);
-        const { body } = await prepareModelRequestBody(options)(patched ?? payload);
-        payloads.push(JSON.parse(new TextDecoder().decode(body)));
-        return createAssistantMessageEventStream();
-      };
-      const agent = { streamFn: stream };
-      applyExtraParamsToAgent(
-        agent,
-        undefined,
-        "openai",
-        id,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        model,
-        undefined,
-        undefined,
-        { preparedExtraParams: effective },
-      );
-      await agent.streamFn(model, { messages: [] });
-      expect(payloads).toEqual([
-        expect.objectContaining({
-          model: id,
-          parallel_tool_calls: false,
-          text: expect.objectContaining({ verbosity: "low" }),
-        }),
-      ]);
+      for (const profile of [prepared, ...namedProfiles]) {
+        const effective = resolveExtraParams({
+          cfg: undefined,
+          provider: "openai",
+          modelId: id,
+          modelProfile: profile,
+          profilePolicy: policy,
+        });
+        const payloads: unknown[] = [];
+        const stream: StreamFn = async (candidate, messages, options) => {
+          if (candidate.api !== "openai-responses") {
+            throw new Error("Expected OpenAI Responses request");
+          }
+          const payload = buildOpenAIResponsesParams(model, messages, options);
+          const patched = await options?.onPayload?.(payload, candidate);
+          const { body } = await prepareModelRequestBody(options)(patched ?? payload);
+          payloads.push(JSON.parse(new TextDecoder().decode(body)));
+          return createAssistantMessageEventStream();
+        };
+        const agent = { streamFn: stream };
+        applyExtraParamsToAgent(
+          agent,
+          undefined,
+          "openai",
+          id,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          model,
+          undefined,
+          undefined,
+          { preparedExtraParams: effective },
+        );
+        await agent.streamFn(model, { messages: [] });
+        expect(payloads, `${id} / ${profile.resolved.selection.source}`).toEqual([
+          expect.objectContaining({
+            model: id,
+            parallel_tool_calls: false,
+            text: expect.objectContaining({ verbosity: "low" }),
+          }),
+        ]);
+      }
     }
 
     const crossRoute = { ...context, canonicalModelId, wireModelId };
@@ -662,21 +665,22 @@ it("rejects additional same-class bindings only when replacing Astra with a laye
     replacementPath,
     recipe[1][2],
   ] as const satisfies ProfileSource;
-  put(replacementPath, {
-    ...bound,
-    ...resource("astra-replacement"),
-  });
-  await expect(generateModelProfileModules([...recipe, replacement], options)).rejects.toThrow(
-    duplicateMessage,
-  );
-
+  put(replacementPath, bound);
   files.delete(new URL(classSource, root).href);
   await expect(
     generateModelProfileModules([recipe[0], originalParent, recipe[1], replacement], options),
-  ).rejects.toThrow(duplicateMessage);
+  ).rejects.toThrow("Duplicate profile: " + classProfileId);
   await expect(
     generateModelProfileModules([originalParent, recipe[1], alternative], options),
   ).resolves.toBeDefined();
+});
+
+it("rejects a sole layered replacement that renames the public Astra ID", async () => {
+  const { bound, recipe } = putLayeredInventory();
+  put(classSource, { ...bound, ...resource("astra-replacement") });
+  await expect(generateModelProfileModules(recipe, { compileHostRegistry: true })).rejects.toThrow(
+    `Layered Astra must retain public profile ID ${classProfileId}: openclaw/astra-replacement`,
+  );
 });
 
 it("rejects orphan ancestors and parents outside the host inventory", async () => {
