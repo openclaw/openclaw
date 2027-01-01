@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -52,6 +53,7 @@ internal fun ChatMarkdownTable(
 ) {
   val scroll = rememberScrollState()
   val readers = rememberChatReaders()
+  val latestRows by rememberUpdatedState(rows)
   ChatBlock {
     Layout(
       content = {
@@ -66,7 +68,7 @@ internal fun ChatMarkdownTable(
               .horizontalScroll(scroll)
               .padding(start = 5.dp, end = 20.dp),
         )
-        ChatMoreButton(nativeString("Show full table")) { readers.open { onDismiss -> ChatTableReader(rows, onDismiss) } }
+        ChatMoreButton(nativeString("Show full table")) { readers.open { onDismiss -> ChatTableReader(latestRows, onDismiss) } }
       },
     ) { (table, more), constraints ->
       val hidesColumns = table.maxIntrinsicWidth(Constraints.Infinity) > constraints.maxWidth
