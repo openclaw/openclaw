@@ -338,6 +338,7 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
   const entries = await listManagedImageRecordEntries({ stateDir });
   let pendingPreparedAttachmentIds: Set<string> | null | undefined;
   const retainedRead = prepareManagedImageRetentionRead({
+    propagateReadError: params?.scheduledSweep ? isWaitableMediaReadError : undefined,
     stateDir,
     assertCurrent: captureChannelReadScope()?.assertCurrent ?? (() => {}),
   });
@@ -440,9 +441,10 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
       }
       firstSession = false;
     }
-    let matches: Set<string> | false | null;
+    let matches: Set<string> | null;
+    let retained: Set<string> | null | undefined;
     try {
-      matches = await withManagedImageSessionRead<Set<string> | false>(
+      const selected = await withManagedImageSessionRead<Set<string> | false>(
         {
           cfg: getCleanupConfig(),
           agentId,
@@ -462,6 +464,26 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
           return index ?? false;
         },
       );
+      if (selected === false) {
+        continue;
+      }
+      matches = selected;
+      if (
+        !isIncognitoSessionKey(sessionKey) &&
+        Array.from(records.keys()).some((ref) => !selected?.has(ref))
+      ) {
+        retained = await retainedRead.read(
+          { agentId, sessionKey },
+          async (scope, assertCurrent) => {
+            const index = await readManagedOutgoingAttachmentIndex(scope, messageIds);
+            assertCurrent();
+            return index;
+          },
+        );
+        if (retained === null) {
+          continue;
+        }
+      }
     } catch (error) {
       if (!scheduled || !isWaitableMediaReadError(error)) {
         throw error;
@@ -475,29 +497,11 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
       );
       continue;
     }
-    if (matches === false) {
-      continue;
-    }
-    // Only consult retained stores for references missing from the selected history.
-    let retained: Set<string> | null | undefined;
     for (const [ref, record] of records) {
       if (matches?.has(ref)) {
         continue;
       }
-      if (!isIncognitoSessionKey(sessionKey)) {
-        if (retained === undefined) {
-          retained = await retainedRead.read(
-            { agentId, sessionKey },
-            async (scope, assertCurrent) => {
-              const index = await readManagedOutgoingAttachmentIndex(scope, messageIds);
-              assertCurrent();
-              return index;
-            },
-          );
-        }
-        if (retained === null) {
-          break;
-        }
+      if (retained) {
         retainedRead.assertCurrent();
       }
       if (!retained?.has(ref)) {
@@ -1277,7 +1281,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
               type: "text",
               text:
                 `[Image warning] ${label} exceeded gateway dimension/pixel limits and was resized from ` +
-                `${metadata.width}×${metadata.height} to ${resized.width}×${resized.height}.`,
+                `${metadata.width}脳${metadata.height} to ${resized.width}脳${resized.height}.`,
             };
           }
         }
@@ -1579,9 +1583,13 @@ export async function handleManagedOutgoingMediaHttpRequest(
               respondNotFound();
               return true;
             }
+            const sourceName = path.parse(responseFilename ?? "generated-image").name;
             return handleManagedImageThumbnailResponse(req, res, {
               thumbnail,
-              filename: responseFilename,
+              contentDisposition: buildManagedMediaContentDisposition(
+                `${sourceName}-thumbnail${thumbnail.extension}`,
+                thumbnail.mimeType,
+              ),
               cacheControl: immutableCacheControl,
             });
           }

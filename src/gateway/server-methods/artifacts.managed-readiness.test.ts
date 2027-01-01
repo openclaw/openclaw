@@ -199,7 +199,6 @@ it.for(["unchanged", "same-id reset", "relocated same-id session", "visibility r
         );
         const dispatched = Promise.allSettled([dispatch]);
         const response = dispatch.then(() => harness.awaitResponseFrame(requestId));
-        // Retain a rejection observer even if an earlier setup assertion aborts this case.
         void response.catch(() => {});
         let stopPublication = () => {};
         try {
@@ -211,7 +210,6 @@ it.for(["unchanged", "same-id reset", "relocated same-id session", "visibility r
           stopPublication = sessionChanges.subscribeFacts((publication) => {
             registered ||= isOpenClawAgentDatabaseRegistryChange(publication);
           });
-          // A normal opener publishes an actual new source, not a fabricated receipt or status.
           openOpenClawAgentDatabase({ agentId: scope.agentId, path: otherPath, env: state.env });
           expect(registered).toBe(true);
           afterMedia = true;

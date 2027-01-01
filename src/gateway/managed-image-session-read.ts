@@ -34,6 +34,7 @@ function managedImageReadEnv(stateDir: string) {
 
 /** A cleanup pass discovers older sources only when current history does not own a reference. */
 export function prepareManagedImageRetentionRead(params: {
+  propagateReadError?: (error: unknown) => boolean;
   stateDir: string;
   assertCurrent: () => void;
 }) {
@@ -71,8 +72,6 @@ export function prepareManagedImageRetentionRead(params: {
       const matches = new Set<string>();
       const visited = new Set<string>();
       for (const database of registry.result.entries) {
-        // A dormant registration can lag a completed migration. The worker validates
-        // the physical schema and identity before we accept an absence.
         let admitted = false;
         try {
           const candidate = captureSessionStoreReadCandidate(database.path);
@@ -94,7 +93,6 @@ export function prepareManagedImageRetentionRead(params: {
                 projection: "sharing",
                 env,
               });
-              // A missing physical database also returns no entries, without this proof.
               if (!exact.sharing) {
                 sourceUnavailable = true;
                 return null;
@@ -149,8 +147,10 @@ export function prepareManagedImageRetentionRead(params: {
           for (const match of found) {
             matches.add(match);
           }
-        } catch {
-          // Do not reopen an unverified source for every orphan in this sweep.
+        } catch (error) {
+          if (params.propagateReadError?.(error)) {
+            throw error;
+          }
           if (!admitted) {
             sourceUnavailable = true;
           }

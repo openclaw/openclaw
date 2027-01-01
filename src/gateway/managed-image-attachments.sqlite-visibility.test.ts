@@ -390,7 +390,6 @@ describe("managed attachment SQLite visibility", () => {
         ).length;
       const commitImage = async (storePath: string, name: string, cfg: OpenClawConfig) => {
         const sessionId = randomUUID();
-        // A fixed shared store's physical owner need not be the message's logical agent.
         openOpenClawAgentDatabase({ agentId: "main", path: storePath });
         const scope = { agentId, sessionKey, sessionId, storePath };
         expect(ensureSessionEntrySync(scope, { sessionId, updatedAt: Date.now() })).toBe(true);
@@ -485,7 +484,6 @@ describe("managed attachment SQLite visibility", () => {
         };
       };
 
-      // Both locators are genuinely custom and healthy, not missing/invalid/ambiguous controls.
       setRuntimeConfigSnapshot(configA);
       const a = await commitImage(storeA, "A", configA);
       await cleanup({ sessionKey });
@@ -505,11 +503,9 @@ describe("managed attachment SQLite visibility", () => {
       expect(a.messageId).not.toBe(b.messageId);
       expect(a.attachmentId).not.toBe(b.attachmentId);
       expect(await fsAsync.realpath(storeA)).not.toBe(await fsAsync.realpath(storeB));
-      // Retention must not make another physical store's media visible in the selected session.
       expect(await readManagedImageRecord(a.attachmentId, stateDir)).not.toBeNull();
       expect(await fsAsync.readFile(a.originalPath)).toEqual(a.originalBytes);
       expect(await a.artifact()).toBeNull();
-      // Run the actual destructive owner with ordinary options while healthy B is selected.
       await cleanup({ sessionKey });
       for (const f of [a, b]) {
         expect((await fsAsync.stat(f.scope.storePath)).isFile()).toBe(true);
@@ -528,8 +524,6 @@ describe("managed attachment SQLite visibility", () => {
       expect(await fsAsync.readFile(a.originalPath)).toEqual(a.originalBytes);
       expect(await a.artifact()).not.toBeNull();
 
-      // A real source deletion must still release its unreferenced media; retaining every
-      // record whenever another store is registered would hide the bug but leak originals.
       expect(
         await deleteSessionEntryLifecycle({
           agentId: a.scope.agentId,
@@ -551,7 +545,6 @@ describe("managed attachment SQLite visibility", () => {
       await closeOpenClawAgentDatabaseByPathAsync(storeA, "main");
       await fsAsync.rename(storeA, unavailableStoreA);
       try {
-        // A registry row without a readable database is uncertainty, not proof of absence.
         await cleanup({ sessionKey });
         expect(await readManagedImageRecord(a.attachmentId, stateDir)).not.toBeNull();
         expect(await fsAsync.readFile(a.originalPath)).toEqual(a.originalBytes);
@@ -606,7 +599,6 @@ describe("managed attachment SQLite visibility", () => {
     await expectRetained(first);
     await expectRetained(second);
 
-    // Only the physical file was migrated. Its registry entry still says N - 1.
     setVersion(OPENCLAW_AGENT_SCHEMA_VERSION);
     await cleanup();
     expect(attempts()).toBeGreaterThan(2);
@@ -641,6 +633,36 @@ describe("managed attachment SQLite visibility", () => {
       await expectRetained(oversized);
       expect(await readManagedImageRecord(orphan.attachmentId, stateDir)).toBeNull();
       expect(fs.existsSync(orphan.originalPath)).toBe(false);
+    },
+  );
+
+  it.each([true, false])(
+    "rechecks capacity after a retained-store refusal (full %s)",
+    async (full) => {
+      const { first, second } = await seedUnreferencedPair();
+      const orphan = await createAgedOrphan();
+      const capacityAvailable = Promise.resolve();
+      const recheckCapacity = vi.fn(() =>
+        full ? { message: "still full", capacityAvailable } : undefined,
+      );
+      using selected = vi.spyOn(managedSessionRead, "withManagedImageSessionRead");
+      using reads = vi.spyOn(historyWorkers, "withSessionHistoryWorkerDatabase");
+      reads.mockRejectedValueOnce(
+        new WorkerTaskError("queue full", "overloaded", { capacityAvailable, recheckCapacity }),
+      );
+      await cleanup({ scheduledSweep: { intervalMs: 1, signal: new AbortController().signal } });
+      expect(recheckCapacity).toHaveBeenCalledOnce();
+      expect(fs.existsSync(orphan)).toBe(false);
+      const blockedFirst = selected.mock.calls[0]?.[0].sessionKey === first.scope.sessionKey;
+      await expectRetained(blockedFirst ? first : second);
+      const other = blockedFirst ? second : first;
+      expect(selected).toHaveBeenCalledTimes(full ? 1 : 2);
+      if (full) {
+        await expectRetained(other);
+      } else {
+        expect(await readManagedImageRecord(other.attachmentId, stateDir)).toBeNull();
+        expect(fs.existsSync(other.originalPath)).toBe(false);
+      }
     },
   );
 

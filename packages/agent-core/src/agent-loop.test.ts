@@ -28,9 +28,11 @@ import {
   attachInternalToolResultAcknowledgement,
   attachInternalToolResultProvenance,
   getInternalToolResultProvenance,
+  setInternalBeforeNextModel,
 } from "./internal-hooks.js";
 import type { AssistantMessage, Context, Message } from "./llm.js";
 import { getAgentToolExecutionContext } from "./tool-execution-context.js";
+import { holdUserInterruption, ToolInterruptedByUser } from "./tool-interruption.js";
 import type {
   AgentContext,
   AgentEvent,
@@ -69,6 +71,67 @@ function captureTools(
 }
 
 describe("Agent lifecycle and continuation", () => {
+  it.each(["terminal", "text-continuation", "tool", "delivered"])(
+    "checks handover only when the loop continues: %s",
+    async (kind) => {
+      const message = makeAssistantMessage(
+        kind === "tool" || kind === "delivered"
+          ? [makeCall("read")]
+          : [{ type: "text", text: "answer" }],
+      );
+      message.endTurn = kind !== "text-continuation";
+      const stream = createAssistantMessageEventStream();
+      finishMessageStream(stream, message);
+      const streamFn = vi.fn(() => stream);
+      const agent = new Agent({
+        initialState: { model, tools: [makeTool("read")] },
+        streamFn,
+        afterToolCall: () => Promise.resolve({ terminate: kind === "delivered" }),
+      });
+      const stop = vi.fn(() => true);
+      setInternalBeforeNextModel(agent, stop);
+      await agent.prompt("answer");
+      expect(agent.state.errorMessage).toBeUndefined();
+      expect(streamFn).toHaveBeenCalledOnce();
+      expect(stop).toHaveBeenCalledTimes(kind === "terminal" || kind === "delivered" ? 0 : 1);
+    },
+  );
+
+  it.each(["getSteeringMessages", "getFollowUpMessages"] as const)(
+    "does not hand over for withdrawn input from %s",
+    async (queue) => {
+      const queued = user("withdrawn");
+      const take = vi.fn((): AgentMessage[] => []);
+      let cancelled = false;
+      const options = {
+        ...config,
+        [queue]: take,
+        consumeQueuedMessageCancellation: () => cancelled,
+      };
+      const stop = vi.fn(() => true);
+      setInternalBeforeNextModel(options, stop);
+      const streamFn = vi.fn(createTurnSequenceStream([[{ type: "text", text: "done" }]]));
+      const messages = await runAgentLoop(
+        [user()],
+        { systemPrompt: "", messages: [], tools: [] },
+        options,
+        (event) => {
+          if (event.type === "turn_end") {
+            take.mockReturnValueOnce([queued]);
+          }
+          if (event.type === "message_start" && event.message === queued) {
+            cancelled = true;
+          }
+        },
+        undefined,
+        streamFn,
+      );
+      expect(streamFn).toHaveBeenCalledOnce();
+      expect(stop).not.toHaveBeenCalled();
+      expect(messages).not.toContain(queued);
+    },
+  );
+
   it("persists and replays interruption guidance after Agent aborts a rejected run", async () => {
     const started = createDeferred();
     const agent = new Agent({
@@ -1464,6 +1527,41 @@ describe("steering waiting before a parallel batch", () => {
       { role: "toolResult", isError: false },
       steer,
       { role: "user", content: "later" },
+    ]);
+  });
+
+  it.each(["direct", "paused", "ready"] as const)("holds interruption (%s)", async (mode) => {
+    const call = { toolCallId: "exec", toolName: "exec" };
+    const tool = Object.assign(makeTool("exec"), { interruptible: true as const });
+    const seen: unknown[] = [];
+    tool.execute = async (_id, _args, signal) => {
+      const release = holdUserInterruption();
+      seen.push(agent.getToolInterruptionStatus(), agent.interruptTools());
+      agent.steer(steer);
+      const before = signal?.aborted;
+      release();
+      seen.push([before, agent.getToolInterruptionStatus(), signal?.aborted && signal.reason]);
+      return { content: [], details: {} };
+    };
+    if (mode !== "direct") {
+      attachInternalToolExecutionPreparer(tool, async ({ toolCallId, args, signal }) => {
+        const gate = createDeferred();
+        const run = () => tool.execute(toolCallId, {}, signal);
+        const paused = mode === "paused" ? gate.promise.then(run) : undefined;
+        const execute = (start?: () => void) => {
+          start?.();
+          gate.resolve();
+          return paused ?? run();
+        };
+        return { kind: "ready", args, execute, dispose: () => {} };
+      });
+    }
+    const { agent } = captureAgent([tool]);
+    await agent.prompt("run");
+    expect(seen).toEqual([
+      { interruptible: [], blocked: [call] },
+      { status: "blocked", tools: [call] },
+      [false, { interruptible: [call], blocked: [] }, expect.any(ToolInterruptedByUser)],
     ]);
   });
 

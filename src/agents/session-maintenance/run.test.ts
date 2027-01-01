@@ -2,6 +2,7 @@ import { setImmediate as drainContinuations } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { buildEmbeddedRunExecutionParams } from "../../auto-reply/reply/agent-runner-utils.js";
 import { createTestFollowupRun } from "../../auto-reply/reply/agent-runner.test-fixtures.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { PluginInvocationScope } from "../../plugins/plugin-invocation-scope.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
@@ -19,9 +20,17 @@ import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
+import { reserveSessionControllerSource } from "../../sessions/session-controller.mailbox.js";
+import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
+import { isSessionRunActive } from "../../sessions/session-controller.queries.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
+import {
+  owesIdleSummaryNotes,
+  persistAppliedIdleSummary,
+  readOwedNotesSource,
+} from "../prompt-cache-idle-summary-store.js";
 import { waitForSessionMaintenance } from "./coordinator.js";
 import { createSessionMaintenanceFollowup, scheduleSessionMaintenance } from "./run.js";
 import { blockFlush, expectEffects, memory, setup } from "./run.test-support.js";
@@ -109,6 +118,74 @@ it.each([false, true])(
         flush.release();
         await waitForSessionMaintenance(scope.sessionKey);
       }
+    }),
+);
+
+it.each(["during its turn", "after maintenance took the session"])(
+  "settles a wait for the finished run while maintenance continues (wait starts %s)",
+  (start) =>
+    withOpenClawTestState({ label: "maintenance-run-wait" }, async ({ env }) => {
+      const { scope, schedule } = await setup(env, "maintenance-run-wait");
+      const runId = "finished-run";
+      const waitForRun = () => waitForSessionRunEnd(scope.sessionId, 1_000, runId);
+      const controllerInput = reserveSessionControllerSource(scope.sessionKey, {
+        protocolRunId: runId,
+        policy: { mode: "followup" },
+      });
+      const flush = blockFlush();
+      try {
+        const early = await withSessionTurn({ ...scope, controllerInput }, async () => {
+          schedule();
+          return { settled: start === "during its turn" ? waitForRun() : undefined };
+        });
+        await flush.started;
+        await expect(early.settled ?? waitForRun()).resolves.toBe(true);
+        expect(isSessionRunActive(scope.sessionId)).toBe(true);
+      } finally {
+        flush.release();
+        await waitForSessionMaintenance(scope.sessionKey);
+      }
+      expectEffects(1);
+    }),
+);
+
+it.each([
+  { outcome: "completed", idle: true, kept: false },
+  { outcome: "failed", idle: true, kept: true },
+  { outcome: "failed", idle: false, kept: true },
+])(
+  "runs the notes an applied idle summary owes ($outcome, idle $idle)",
+  ({ outcome, idle, kept }) =>
+    withOpenClawTestState({ label: "maintenance-owed-notes" }, async ({ env }) => {
+      const { scope, schedule, request } = await setup(env, "maintenance-owed-notes");
+      request.prepared.cfg = { agents: { defaults: { compaction: { idle } } } };
+      const source = {
+        ...scope,
+        generation: "1",
+        entryId: "reply",
+        rawSeq: 2,
+        effectiveParentId: null,
+        activeMessagePosition: 1,
+      };
+      await persistAppliedIdleSummary({
+        source,
+        route: { provider: "test-provider", model: "test-model" },
+        expiresAt: 1,
+        endedAt: 1,
+        notesDue: "return",
+        row: scope,
+        result: { summary: "Summary", firstKeptEntryId: "reply", tokensBefore: 1 },
+      });
+      memory.runMemoryFlushIfNeeded.mockResolvedValueOnce({ outcome });
+      schedule();
+      await waitForSessionMaintenance(scope.sessionKey);
+      expect(memory.runMemoryFlushIfNeeded.mock.calls[0]?.[0]).toMatchObject({
+        compactionPending: true,
+        sessionEntry: { idleSummary: { applied: true, source: { entryId: "reply" } } },
+      });
+      const stored = await readSessionEntryReadOnlyInWorker(scope);
+      expect(readOwedNotesSource(stored) !== undefined).toBe(kept);
+      expect(owesIdleSummaryNotes(scope.agentId, scope.sessionKey)).toBe(kept);
     }),
 );
 

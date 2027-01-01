@@ -100,8 +100,9 @@ export async function createStreamCustodyFixture(
     },
     runAbortController: controller,
     prepared: {
+      providerRetry: SettingsManager.inMemory().getProviderRetrySettings(),
       sessionRuntime: {
-        agentSession: { activeSession, settingsManager: SettingsManager.inMemory() },
+        agentSession: { activeSession },
         sessionManager: manager,
         contextGuards: {
           observeRequestPressure: async () => ({

@@ -207,7 +207,7 @@ extension OpenClawChatViewModel {
         if self.pendingRuns.isEmpty { self.adoptRun(runId: runID, bufferedText: "") }
     }
 
-    func adoptRun(runId: String, bufferedText: String) {
+    func adoptRun(runId: String, bufferedText: String, replacing: Bool = false) {
         // A terminal ID stays retired until an authoritative session snapshot
         // explicitly removes it; late deltas/history cannot resurrect the run.
         guard self.liveRunStateByRunID[runId]?.terminal != true else { return }
@@ -235,7 +235,8 @@ extension OpenClawChatViewModel {
             armPendingRunOwner(runId: runId)
         }
         // Chat snapshots concatenate model turns; agent text owns the current item once observed.
-        guard self.liveRunStateByRunID[runId]?.hasAgentAssistantText != true else { return }
+        guard self.liveRunStateByRunID[runId]?.hasAgentAssistantText != true ||
+            (replacing && bufferedText.isEmpty) else { return }
         if showingCache, let stream = self.cliAssistantStream, stream.runID == runId,
            bufferedText.hasPrefix(stream.sealedPrefix)
         {

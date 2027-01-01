@@ -191,7 +191,7 @@ struct ChatHistoryDividerRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(self.accessibilityLabel)
-        case .compaction, .reset:
+        case .compaction, .idleCompaction, .reset:
             #if os(iOS)
             ChatSystemRules(spacing: 12, thickness: 0.5) {
                 Text(self.caption)
@@ -295,6 +295,7 @@ extension ChatColumnLayout {
 /// What the transcript attaches to a user bubble: its long-press menu, its reactions pill, and
 /// where it is on its way to the Gateway.
 struct ChatUserBubbleAccessories {
+    let message: OpenClawChatMessage
     let confirmRewind: @MainActor () -> Void
     let menu: (Binding<Bool>) -> AnyView
     let reactions: () -> AnyView?
@@ -325,7 +326,7 @@ private struct ChatUserBubbleDecorations<Bubble: View>: View {
                 max(0, self.column.columnWidth - self.bubbleWidth)) : 0
         let drop = isReady ? ChatUIConstants.userFooterSpacing : 0
         let edge: Edge.Set = self.peer == nil ? .leading : .trailing
-        self.bubble
+        let decorated = self.bubble
             .background {
                 if reactions != nil {
                     Color.clear
@@ -354,7 +355,7 @@ private struct ChatUserBubbleDecorations<Bubble: View>: View {
                     drop: drop,
                     pill: isReady ? self.pill : .zero,
                     mirrored: self.peer != nil))
-            .modifier(ChatUserBubbleMenu(accessories: self.accessories))
+        ChatUserBubbleMenu(source: decorated, accessories: self.accessories)
             .padding(edge, -reach)
             .padding(.bottom, -drop)
             .onChange(of: reactions != nil) { _, hasReactions in
@@ -366,23 +367,25 @@ private struct ChatUserBubbleDecorations<Bubble: View>: View {
     }
 }
 
-private struct ChatUserBubbleMenu: ViewModifier {
+private struct ChatUserBubbleMenu<Source: View>: View {
+    let source: Source
     let accessories: ChatUserBubbleAccessories
     @State private var isConfirmingRewind = false
 
-    func body(content: Content) -> some View {
-        content
-            .chatActionContextMenu { self.accessories.menu(self.$isConfirmingRewind) }
-            .confirmationDialog(
-                "Rewind to before this message?",
-                isPresented: self.$isConfirmingRewind,
-                titleVisibility: .visible)
-            {
-                Button("Rewind", role: .destructive, action: self.accessories.confirmRewind)
-            } message: {
-                Text("It returns to the composer. Later messages leave this chat.")
-                    .font(OpenClawChatTypography.body)
-            }
+    var body: some View {
+        ChatMessageMenuSource(source: self.source, message: self.accessories.message) {
+            self.accessories.menu(self.$isConfirmingRewind)
+        }
+        .confirmationDialog(
+            "Rewind to before this message?",
+            isPresented: self.$isConfirmingRewind,
+            titleVisibility: .visible)
+        {
+            Button("Rewind", role: .destructive, action: self.accessories.confirmRewind)
+        } message: {
+            Text("It returns to the composer. Later messages leave this chat.")
+                .font(OpenClawChatTypography.body)
+        }
     }
 }
 #endif
@@ -515,6 +518,7 @@ struct ChatGatewayResources: Equatable {
         OpenClawChatMediaKind,
         OpenClawChatPlaybackMode?) async throws -> OpenClawChatLoadedMedia?
 
+    var loadProfileAvatar: @MainActor @Sendable (String, String) async -> CGImage? = { _, _ in nil }
     var loadImageThumbnail: @MainActor @Sendable (String) async throws -> OpenClawChatMediaData? = { _ in nil }
 
     var allowsYouTubePlayback: @MainActor @Sendable () async -> Bool = { false }
@@ -1225,7 +1229,7 @@ extension ChatMessageBubble {
                 self.assistantText(prose, color: color)
                     .environment(\.openClawChatFragmentCodeOffsets, offsets[index])
             case let .plugin(id, name):
-                self.pluginTile?(id, name)
+                self.pluginTile?.content(id, name)
             case let .attachments(range):
                 let carousel = self.message.role.lowercased() == "assistant" && range.count > 1 &&
                     self.message.content[range].allSatisfy { AttachmentRow.rendersImage($0, sentPhotos: false) }
@@ -1474,9 +1478,7 @@ extension ChatMessageBubble {
         let group = self.userAttachmentGroup
         if let accessories = self.userBubbleAccessories {
             if hasBubble {
-                group
-                    .contentShape(.contextMenuPreview, shape)
-                    .modifier(ChatUserBubbleMenu(accessories: accessories))
+                ChatUserBubbleMenu(source: group.contentShape(.contextMenuPreview, shape), accessories: accessories)
             } else {
                 ChatUserBubbleDecorations(bubble: group, shape: shape, accessories: accessories)
             }

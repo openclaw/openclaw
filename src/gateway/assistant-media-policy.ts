@@ -93,7 +93,7 @@ export function assertAssistantMediaPolicyCurrent(
 
 type AssistantMediaReader = Pick<
   AuthorizedControlUiReadRequest,
-  "authMethod" | "operatorScopes" | "openclawIdPrincipal"
+  "authMethod" | "operatorScopes" | "openclawIdPrincipal" | "connectionBound"
 > & {
   profileId?: string;
   pairedDeviceAccess?: PairedDeviceAccessReference;
@@ -268,6 +268,7 @@ function resolvePreparedAssistantMediaPolicy(
           operatorScopes: params.requestAuth.operatorScopes,
           pairedDeviceAccess: params.requestAuth.pairedDeviceAccess,
           openclawIdPrincipal: params.requestAuth.openclawIdPrincipal,
+          ...(params.requestAuth.connectionBound ? { connectionBound: true as const } : {}),
           ...(params.requestAuth.authenticatedUserProfile
             ? { profileId: params.requestAuth.authenticatedUserProfile.profileId }
             : {}),
@@ -501,7 +502,7 @@ export function createAssistantMediaTicket(
   nowMs = Date.now(),
 ) {
   const now = asDateTimestampMs(nowMs);
-  if (now === undefined) {
+  if (now === undefined || payloadFields.reader.connectionBound) {
     return {};
   }
   const exp = asDateTimestampMs(now + CONTROL_UI_ASSISTANT_MEDIA_TICKET_TTL_MS);

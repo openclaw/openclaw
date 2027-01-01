@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agents/agent-tools.before-tool-call.js";
@@ -18,8 +18,10 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { createChatSendLateFollowupDisposition } from "../../gateway/server-methods/chat-send-late-followup.js";
 import { createChatSendLateReplyFinalizer } from "../../gateway/server-methods/chat-send-source-finalization.js";
+import * as transcriptInject from "../../gateway/server-methods/chat-transcript-inject.js";
 import { createGatewayRequestContext } from "../../gateway/server-request-context.js";
 import { makeContextParams } from "../../gateway/server-request-context.test-support.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-error.js";
 import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
 import { SESSION_WATCHDOG_QUIET_TOOL_MS } from "../../sessions/session-controller.watchdog-state.js";
 import { resetSessionControllerStateForTest } from "../../sessions/session-lifecycle-admission.test-support.js";
@@ -125,6 +127,8 @@ async function createStalledRun(
     queuedFollowupReplyDisposition?: FollowupRun["queuedFollowupReplyDisposition"];
     originatingChannel?: string;
     skillLibraryAuthoring?: FollowupRun["run"]["skillLibraryAuthoring"];
+    sourceReplyDeliveryMode?: FollowupRun["run"]["sourceReplyDeliveryMode"];
+    onObservedReplyDelivery?: () => Promise<void> | void;
   } = {},
 ): Promise<StalledRun> {
   const followupRun = createTestFollowupRun({
@@ -138,6 +142,7 @@ async function createStalledRun(
   followupRun.operatorAuthority = options.operatorAuthority;
   followupRun.queuedFollowupReplyDisposition = options.queuedFollowupReplyDisposition;
   followupRun.run.skillLibraryAuthoring = options.skillLibraryAuthoring;
+  followupRun.run.sourceReplyDeliveryMode = options.sourceReplyDeliveryMode;
   followupRun.images = [{ type: "image", data: "aW1n", mimeType: "image/png" }];
   followupRun.transcriptPrompt = "what is good at the hotel restaurant?";
   const transcriptTarget = createSqliteTranscriptTarget({
@@ -177,6 +182,7 @@ async function createStalledRun(
       replyOperation: operation,
       opts: {
         [REPLY_OPERATION_RUN_STATE]: runState,
+        onObservedReplyDelivery: options.onObservedReplyDelivery,
       },
       sessionCtx: {
         Provider: "telegram",
@@ -273,6 +279,64 @@ describe("runReplyAgent stalled turn continuation", () => {
     resetSessionControllerStateForTest();
     await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
+  });
+
+  it.each([
+    { mode: "automatic", message: "settlement failed", delivered: true },
+    { mode: "automatic", message: "database is locked", delivered: true },
+    { mode: "message_tool_only", message: "settlement failed", delivered: true },
+    { mode: "automatic", message: "settlement failed", delivered: false },
+    { mode: "message_tool_only", message: "settlement failed", delivered: false },
+  ] as const)(
+    "sends a failure notice after a late error only without a delivered answer ($mode, $message, delivered=$delivered)",
+    async ({ mode, message, delivered }) => {
+      const onObservedReplyDelivery = vi.fn();
+      const error = new Error(message);
+      executeAgentTurnMock.mockImplementationOnce(
+        async ({ replyOperation }: Parameters<typeof AgentRunnerExecution.executeAgentTurn>[0]) => {
+          if (delivered) {
+            replyOperation?.markSourceReplyDelivered();
+          }
+          throw error;
+        },
+      );
+      const stalled = await createStalledRun({
+        sourceReplyDeliveryMode: mode,
+        onObservedReplyDelivery,
+      });
+      const reply = await stalled.run;
+      if (delivered) {
+        expect(reply).toBeUndefined();
+      } else {
+        expect(reply).toMatchObject({ isError: true });
+      }
+      expect(onObservedReplyDelivery).toHaveBeenCalledTimes(delivered ? 1 : 0);
+      expect(stalled.operation.result).toEqual({
+        kind: "failed",
+        code: "run_failed",
+        cause: error,
+      });
+      await settleStalledOwner(stalled);
+    },
+  );
+
+  it("finishes a late error after a delivered answer when the delivery callback fails", async () => {
+    executeAgentTurnMock.mockImplementationOnce(
+      async ({ replyOperation }: Parameters<typeof AgentRunnerExecution.executeAgentTurn>[0]) => {
+        replyOperation?.markSourceReplyDelivered();
+        throw new Error("settlement failed");
+      },
+    );
+    const onObservedReplyDelivery = vi.fn(async () => {
+      throw new Error("progress card failed");
+    });
+    const stalled = await createStalledRun({
+      sourceReplyDeliveryMode: "automatic",
+      onObservedReplyDelivery,
+    });
+    expect(await stalled.run).toBeUndefined();
+    expect(onObservedReplyDelivery).toHaveBeenCalledOnce();
+    await settleStalledOwner(stalled);
   });
 
   it("settles a real Code Mode bridge that never replies at the quiet-tool bound and drains newer input", async () => {
@@ -543,6 +607,13 @@ describe("runReplyAgent stalled turn continuation", () => {
       errorMessage: `${STALLED_NOTICE} Stopped, but a reply could not be saved to history. Copy any visible text before leaving this chat.`,
     },
     {
+      name: "stalls while the disk is full",
+      stop: (operation: ReplyOperation) => operation.abortForStall(),
+      diskFull: true,
+      saved: ["Half an answer", STALLED_NOTICE],
+      errorMessage: STALLED_NOTICE,
+    },
+    {
       name: "runs out of time",
       stop: async (operation: ReplyOperation) => {
         operation.watchdog.attachAttempt({ assertCurrent() {} }).setExecutionDeadline(Date.now());
@@ -590,6 +661,18 @@ describe("runReplyAgent stalled turn continuation", () => {
         sessionId: replacement.sessionId,
         updatedAt: 1,
       });
+      let diskFull = testCase.diskFull === true;
+      const append = transcriptInject.appendInjectedAssistantMessageToTranscript;
+      const appendSpy = vi
+        .spyOn(transcriptInject, "appendInjectedAssistantMessageToTranscript")
+        .mockImplementation(async (params) => {
+          if (!diskFull) {
+            return await append(params);
+          }
+          const cause = new SqliteWorkerError("database or disk is full", "outcome-unknown");
+          return { ok: false, error: cause.message, cause };
+        });
+      onTestFinished(() => appendSpy.mockRestore());
       executeAgentTurnMock.mockImplementationOnce(async ({ replyOperation, opts }) => {
         context.chatRunState.updateBuffer(opts.runId, { itemId: "live", text: "Half an answer" });
         await testCase.stop(replyOperation);
@@ -637,7 +720,11 @@ describe("runReplyAgent stalled turn continuation", () => {
             ? (row.message.openclawDisplayContent ?? []).map(({ text }) => text)
             : [];
         });
-      expect(await readSaved(stalled.transcriptTarget)).toEqual(testCase.saved);
+      diskFull = false;
+      await vi.waitFor(
+        async () => expect(await readSaved(stalled.transcriptTarget)).toEqual(testCase.saved),
+        { timeout: 10_000 },
+      );
       expect(await readSaved(replacement)).toEqual([]);
     },
   );
