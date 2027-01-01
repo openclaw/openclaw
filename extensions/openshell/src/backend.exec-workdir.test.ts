@@ -754,7 +754,7 @@ it.each(["same handle", "another handle"])(
   },
 );
 
-it.each(["mirror", "remote"] as const)(
+it.skipIf(process.platform === "win32").each(["mirror", "remote"] as const)(
   "qualifies %s skills without publishing a workspace first",
   async (mode) => {
     const skillsWorkspaceDir = await createWorkspace("runtime-skills");
@@ -767,16 +767,17 @@ it.each(["mirror", "remote"] as const)(
     });
     const transport = backend.skillRuntimeTransport!;
     expect(transport).toBeDefined();
-    sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand, stdin }) =>
-      sshResult(
-        String(remoteCommand).includes("ls -A") ? "1\n" : stdin === "printf ready" ? "ready" : "",
-      ),
-    );
+    const guest = await createWorkspace("probe-guest");
+    const lastGood = ".openclaw/sandbox-skills/skills/demo/SKILL.md";
+    await writeFiles(guest, { [lastGood]: "keep me" });
+    sdkMocks.remoteRoot = guest;
+    sdkMocks.remoteAgentRoot = await createWorkspace("probe-agent");
+    resetOpenShellBackendMocks();
     await transport.prepare();
     const reply = await transport.runCommand({ script: "exec /bin/sh -s", stdin: "printf ready" });
     expect(reply.stdout.toString()).toBe("ready");
     expect(seedUploadCalls()).toHaveLength(0);
-    expect(sshCalls("rm -rf")).toHaveLength(0);
+    expect(await fs.readFile(path.join(guest, lastGood), "utf8")).toBe("keep me");
     expect(sshCalls("exec /bin/sh -s")).toHaveLength(1);
     await writeFiles(skillsWorkspaceDir, { "skills/demo/helper.mjs": "current" });
     await withExec(backend, () => {

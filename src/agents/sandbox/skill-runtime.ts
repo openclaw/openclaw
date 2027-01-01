@@ -67,7 +67,7 @@ export function bindSandboxSkillRuntimeOwner(
 function remoteRuntimeOwner(backend: SandboxBackendHandle): SandboxSkillRuntimeOwner | undefined {
   const transport = backend.skillRuntimeTransport;
   if (!transport) {
-    return;
+    return undefined;
   }
   return {
     prepareRuntime: transport.prepare,
@@ -337,7 +337,7 @@ export async function admitSandboxSkillRuntime(params: {
       ? { kind: "installed", container: backend.runtimeId, ...installed }
       : {
           kind: "pending",
-          reason: `Provide ${INSTALLED_RUNTIME} on the remote host for non-interactive sandbox commands, then resume a sandboxed turn.`,
+          reason: `Provide ${INSTALLED_RUNTIME} on the remote host for non-interactive ${backend.id === "ssh" ? "SSH" : backend.id} commands, then resume a sandboxed turn.`,
         };
   }
   owner.assertCurrent();
