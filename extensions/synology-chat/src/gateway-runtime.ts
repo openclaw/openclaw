@@ -1,10 +1,14 @@
 import { DEFAULT_ACCOUNT_ID, type OpenClawConfig } from "openclaw/plugin-sdk/account-resolution";
+import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-roots";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
+import { resolveOutboundMediaUrls, type ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { buildAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { registerPluginHttpRoute } from "openclaw/plugin-sdk/webhook-ingress";
 import { listAccountIds, resolveAccount } from "./accounts.js";
 import { sendMessage } from "./client.js";
 import { resolveSynologyPublicWebhookRouteKey } from "./hosted-media-route.js";
 import { getSynologyRuntime } from "./runtime.js";
+import { sendSynologyAttachment } from "./send-media.js";
 import type { ResolvedSynologyChatAccount } from "./types.js";
 import {
   createWebhookHandler,
@@ -14,6 +18,8 @@ import {
 import { createSynologyIngressMonitor } from "./webhook-ingress.js";
 
 const CHANNEL_ID = "synology-chat";
+const ATTACHMENT_FAILURE_NOTICE =
+  "⚠️ One or more files may not have arrived. The Gateway log has the reason.";
 
 type SynologyGatewayLog = {
   info?: (message: string) => void;
@@ -192,6 +198,39 @@ export function validateSynologyGatewayAccountStartup(params: {
   return { ok: true };
 }
 
+async function deliverSynologyReply(
+  params: Omit<Parameters<typeof sendSynologyAttachment>[0], "mediaUrl" | "caption"> & {
+    payload: ReplyPayload;
+    log?: WebhookHandlerDeps["log"];
+  },
+) {
+  const { payload, log, ...target } = params;
+  const sendText = async (text: string) =>
+    Boolean(
+      await sendMessage(
+        target.account.incomingUrl,
+        text,
+        target.to,
+        target.account.allowInsecureSsl,
+      ),
+    );
+  let visibleReplySent = payload.text ? await sendText(payload.text) : false;
+  let attachmentFailed = false;
+  for (const mediaUrl of resolveOutboundMediaUrls(payload)) {
+    try {
+      await sendSynologyAttachment({ ...target, mediaUrl });
+      visibleReplySent = true;
+    } catch (error) {
+      attachmentFailed = true;
+      log?.error?.(`Reply attachment failed for ${target.to}`, error);
+    }
+  }
+  if (attachmentFailed && (await sendText(ATTACHMENT_FAILURE_NOTICE))) {
+    visibleReplySent = true;
+  }
+  return { visibleReplySent };
+}
+
 export async function registerSynologyWebhookRoute(params: {
   cfg: OpenClawConfig;
   account: ResolvedSynologyChatAccount;
@@ -313,18 +352,15 @@ export async function registerSynologyWebhookRoute(params: {
                     durable: () => ({
                       to: sendUserId,
                     }),
-                    deliver: async (payload) => {
-                      const text = payload.text;
-                      const visibleReplySent = text
-                        ? await sendMessage(
-                            account.incomingUrl,
-                            text,
-                            sendUserId,
-                            account.allowInsecureSsl,
-                          )
-                        : false;
-                      return { visibleReplySent: Boolean(visibleReplySent) };
-                    },
+                    deliver: async (payload) =>
+                      await deliverSynologyReply({
+                        account,
+                        to: sendUserId,
+                        payload,
+                        log: logAdapter,
+                        mediaAccess: resolveOutboundMediaAccessForConfig(currentCfg),
+                        mediaLocalRoots: getAgentScopedMediaLocalRoots(currentCfg, route.agentId),
+                      }),
                   },
                   dispatcherOptions: {
                     onReplyStart: () => {

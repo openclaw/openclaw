@@ -39,7 +39,7 @@ import {
   sanitizeAssistantVisibleText,
 } from "openclaw/plugin-sdk/text-chunking";
 import { listAccountIds, resolveAccount } from "./accounts.js";
-import { SYNOLOGY_CHAT_TEXT_CHUNK_LIMIT, sendHostedFileUrl, sendMessage } from "./client.js";
+import { SYNOLOGY_CHAT_TEXT_CHUNK_LIMIT, sendMessage } from "./client.js";
 import {
   SYNOLOGY_CHAT_ALLOWLIST_GUIDANCE,
   SynologyChatChannelConfigSchema,
@@ -51,8 +51,8 @@ import {
   validateSynologyGatewayAccountStartup,
 } from "./gateway-runtime.js";
 import { resolveSynologyHostedMediaRoute } from "./hosted-media-route.js";
-import { prepareSynologyHostedMedia } from "./outbound-media.js";
 import { collectSynologyChatSecurityAuditFindings } from "./security-audit.js";
+import { sendSynologyAttachment } from "./send-media.js";
 import { synologyChatSetupContract, synologyChatSetupWizard } from "./setup-surface.js";
 import type { ResolvedSynologyChatAccount } from "./types.js";
 
@@ -238,43 +238,12 @@ async function sendSynologyChatText(ctx: Omit<ChannelMessageSendTextContext, "on
 
 async function sendSynologyChatMedia(ctx: SynologyMediaContext & { mediaUrl: string }) {
   const account = resolveAccount(ctx.cfg ?? {}, ctx.accountId);
-  const incomingUrl = requireIncomingUrl(account);
-  const prepared = await prepareSynologyHostedMedia({
-    account,
-    mediaUrl: ctx.mediaUrl,
-    mediaAccess: ctx.mediaAccess,
-    mediaLocalRoots: ctx.mediaLocalRoots,
-    mediaReadFile: ctx.mediaReadFile,
-  });
+  requireIncomingUrl(account);
   const [caption, ...overflow] = chunkTextForOutbound(
     ctx.text ?? "",
     SYNOLOGY_CHAT_TEXT_CHUNK_LIMIT,
   );
-  const dispatch = ctx.onPlatformSendDispatch;
-  const sendResult = await sendHostedFileUrl(
-    incomingUrl,
-    prepared.url,
-    ctx.to,
-    account.allowInsecureSsl,
-    dispatch,
-    caption,
-  ).catch(async (error: unknown) => {
-    await Promise.allSettled([prepared.cleanup()]);
-    throw error;
-  });
-  if (sendResult.status === "not-dispatched") {
-    await prepared.cleanup();
-    throw new Error(
-      "Synology Chat attachment request did not start. Retry, and check incomingUrl if it fails again.",
-    );
-  }
-  if (sendResult.status === "rejected") {
-    await prepared.cleanup();
-    throw new Error("Synology Chat rejected the attachment request");
-  }
-  if (sendResult.status === "indeterminate") {
-    throw new Error("Synology Chat attachment request acceptance could not be confirmed");
-  }
+  const sendResult = await sendSynologyAttachment({ ...ctx, account, caption });
   const result = createSynologyChatSendResult({
     chatId: ctx.to,
     kind: "media",

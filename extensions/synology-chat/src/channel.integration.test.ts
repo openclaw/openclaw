@@ -11,6 +11,8 @@ import {
   synologyIngressStopMock,
   tryHandleSynologyHostedMediaRequestMock,
 } from "./channel.test-mocks.js";
+import { sendHostedFileUrl, sendMessage } from "./client.js";
+import { prepareSynologyHostedMedia } from "./outbound-media.js";
 import { makeFormBody, makeReq, makeRes } from "./test-http-utils.js";
 import type { SynologyChatChannelConfig } from "./types.js";
 
@@ -304,6 +306,48 @@ describe("Synology channel wiring integration", () => {
         turnAdoptionLifecycle: expect.objectContaining({ admission: "exclusive" }),
       }),
     );
+    await stop();
+  });
+
+  it.each([
+    { name: "text and files", text: "Both files.", missing: [], sent: ["chart", "map"] },
+    { name: "a file alone", text: undefined, missing: ["map"], sent: ["chart"] },
+    { name: "text when a file fails", text: "Both files.", missing: ["chart"], sent: ["map"] },
+    { name: "text when every file fails", text: "Hi.", missing: ["chart", "map"], sent: [] },
+  ])("delivers $name from an agent reply", async ({ text, missing, sent }) => {
+    const capability = (file: string) =>
+      `https://gateway.example.com/${file}` as Awaited<
+        ReturnType<typeof prepareSynologyHostedMedia>
+      >["url"];
+    vi.mocked(prepareSynologyHostedMedia).mockImplementation(async ({ mediaUrl }) => {
+      if (missing.some((file) => file === mediaUrl)) {
+        throw new Error(`${mediaUrl} is unavailable`);
+      }
+      return { url: capability(mediaUrl), cleanup: vi.fn(async () => undefined) };
+    });
+    let outcome: unknown;
+    dispatchReplyWithBufferedBlockDispatcher.mockImplementationOnce(async (params) => {
+      const { dispatcherOptions } = params as {
+        dispatcherOptions: { deliver: (payload: object) => Promise<unknown> };
+      };
+      outcome = await dispatcherOptions.deliver({ text, mediaUrls: ["chart", "map"] });
+      return { counts: {} };
+    });
+    const { ctx, stop } = startAccount(config());
+    await post(routeAt(), { token: "valid-token", post_id: "post-files" });
+
+    const texts = vi.mocked(sendMessage).mock.calls.map((call) => call[1]);
+    expect(texts).toEqual([
+      ...(text ? [text] : []),
+      ...(missing.length > 0 ? [expect.stringContaining("may not have arrived")] : []),
+    ]);
+    expect(
+      vi.mocked(sendHostedFileUrl).mock.calls.map(([url, file, user]) => [url, file, user]),
+    ).toEqual(sent.map((file) => ["https://nas.example.com/incoming", capability(file), "123"]));
+    expect(outcome).toEqual({ visibleReplySent: true });
+    for (const file of missing) {
+      expect(ctx.log.error).toHaveBeenCalledWith(expect.stringContaining(`${file} is unavailable`));
+    }
     await stop();
   });
 
