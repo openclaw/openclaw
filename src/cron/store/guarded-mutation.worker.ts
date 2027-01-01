@@ -32,6 +32,7 @@ import {
   CRON_QUEUED_JOB_REMOVED,
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../execution-error-constants.js";
+import { eligibleRetirementTime } from "../retired-jobs.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { isRecurringTimeSchedule } from "../service/jobs-scheduling.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
@@ -45,6 +46,7 @@ import {
   activateCronRunReceiptInDatabase,
   findActiveCronRunReceiptInDatabase,
   finishCronRunReceiptInDatabase,
+  listActiveCronRunReceiptJobIdsInDatabase,
 } from "./run-receipt-store.js";
 import { retireCronRunTriggerStateInDatabase } from "./run-receipt-trigger-state.js";
 import { prepareCronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
@@ -355,7 +357,25 @@ export function mutateCronJobsInWorker(
             expectedCurrent !== undefined &&
             input.jobMutation.kind !== "remove" &&
             restoreLegacyTimedEnds(db, input.storeKey, [expectedCurrent]);
-          const plan = planCronJobMutation(previous, input.jobMutation, {
+          let mutation = input.jobMutation;
+          if (mutation.kind === "remove" && mutation.retiredThroughMs !== undefined) {
+            const cutoff = mutation.retiredThroughMs;
+            const proposed = new Set(mutation.ids);
+            const active = listActiveCronRunReceiptJobIdsInDatabase(db, input.storeKey);
+            const ids = previous.jobs
+              .filter((job) => {
+                const retiredAtMs = eligibleRetirementTime(job);
+                return (
+                  proposed.has(job.id) &&
+                  !active.has(job.id) &&
+                  retiredAtMs !== undefined &&
+                  retiredAtMs <= cutoff
+                );
+              })
+              .map((job) => job.id);
+            mutation = { ...mutation, ids };
+          }
+          const plan = planCronJobMutation(previous, mutation, {
             ...scheduler?.config,
             nowMs: input.snapshot.nowMs,
             requireCreatorChannels: createCronCreatorChannelGuard(

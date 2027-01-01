@@ -134,6 +134,7 @@ export async function withSecurityReviewRecovery(evaluate, { checkCurrent } = {}
 const approvalCommands = new Set([
   "/allow-security-sensitive-change",
   "/allow-dependencies-change",
+  "/allow-schema-floor-change",
 ]);
 
 export function parseApprovalCommands(body) {
@@ -151,6 +152,7 @@ export async function readSecurityReviewHistory(api, owner, repo, head) {
     "openclaw/ci-gate",
     "openclaw/security-sensitive-review",
     "openclaw/dependency-review",
+    "openclaw/schema-floor-review",
   ]);
   const statuses = await api.paginate(`/repos/${owner}/${repo}/commits/${head}/statuses`);
   const numbers = new Set();
@@ -507,6 +509,22 @@ export function createGitHubApi(token, options = {}) {
   };
   return {
     request,
+    graphql: async (query, variables) => {
+      const result = await request("/graphql", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ query, variables }),
+      });
+      if (Array.isArray(result.errors) && result.errors.length > 0) {
+        const error = new Error(
+          result.errors.map((entry) => entry.message ?? "GraphQL error").join("; "),
+        );
+        error.errors = result.errors;
+        error.data = result.data;
+        throw error;
+      }
+      return result.data;
+    },
     paginate: async (path) => {
       const items = [];
       for (let page = 1; ; page += 1) {

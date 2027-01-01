@@ -83,6 +83,7 @@ const historicalFixtureInputs = [
 ] as const;
 
 export const vitestDeclaredInputs = [
+  ["test/scripts/whisper-transcribe.test.ts", "skills/openai-whisper-api/scripts/transcribe.sh"],
   ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/find-sessions.sh"],
   ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/wait-for-text.sh"],
   ["src/hooks/install.test.ts", "test/fixtures/hooks-install/tar-evil-id.tar"],
@@ -93,6 +94,12 @@ export const vitestDeclaredInputs = [
     "src/agents/cli-output-reasoning.test.ts",
     "test/fixtures/cli/claude-2.1-thinking-progress.jsonl",
   ],
+  ...[
+    ".github/actions/prepare-posix-git-owner/action.yml",
+    ".github/actions/prepare-posix-git-owner/owner.mts",
+    ".github/actions/prepare-posix-git-owner/stage.sh",
+    "test/scripts/fixtures/posix-git-owner.sh",
+  ].map((input) => ["test/scripts/bounded-git-bootstrap.test.ts", input] as const),
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime-modules.ts"],
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime.ts"],
   ["test/scripts/ci-git-owner-auth.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
@@ -129,6 +136,16 @@ export const vitestDeclaredInputs = [
     "scripts/validate-release-publish-approval.mjs",
   ],
   ["test/scripts/release-candidate-dispatch.test.ts", "scripts/release-candidate-checklist.mts"],
+  ...[
+    "scripts/perf/sandbox-container-burst-measure.mjs",
+    "scripts/perf/sandbox-podman-measure.mjs",
+    "test/scripts/sandbox-container-burst-pty.mjs",
+  ].map((input) => ["test/scripts/sandbox-container-burst-measure.test.ts", input] as const),
+  ...[
+    "scripts/perf/sandbox-tmpfs-retention-measure.mjs",
+    "scripts/perf/fixture-path.mts",
+    "scripts/perf/sandbox-podman-measure.mjs",
+  ].map((input) => ["test/scripts/sandbox-tmpfs-retention-measure.test.ts", input] as const),
   [
     "test/scripts/upgrade-survivor-candidate-identity.test.ts",
     "scripts/e2e/lib/upgrade-survivor/run.sh",

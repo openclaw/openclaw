@@ -26,6 +26,7 @@ type PluginHttpRouteRegistrationLease = Pick<PluginRuntimeCapabilityLease, "isAc
 type LegacyListener = NonNullable<PluginHttpRouteRegistration["legacyListeners"]>[number];
 type RouteOwner = {
   entry: PluginHttpRouteRegistration;
+  kind: "path" | "webhook-targets";
   registry: PluginRegistry;
   removeRoute: () => void;
   holders: Map<() => void, LegacyListener | undefined>;
@@ -239,7 +240,7 @@ export function withPluginHttpRouteRegistry<T>(
   return pluginHttpRouteRegistryScope.run({ registry: new WeakRef(registry), leases }, run);
 }
 
-export function registerPluginHttpRoute(params: {
+type PluginHttpRouteParams = {
   path?: string | null;
   fallbackPath?: string | null;
   handler: PluginHttpRouteRegistration["handler"];
@@ -255,7 +256,23 @@ export function registerPluginHttpRoute(params: {
   accountId?: string;
   log?: (message: string) => void;
   registry?: PluginRegistry;
-}): () => void {
+};
+
+export function isPlainPluginHttpRoute(route: PluginHttpRouteRegistration): boolean {
+  return (
+    !route.legacyListeners?.length &&
+    routeOwners.get(route)?.kind !== "webhook-targets" &&
+    route.source !== "webhook" &&
+    !route.source?.endsWith("-webhook") &&
+    route.path.startsWith("/") &&
+    !/[?#]|:\/\//.test(route.path)
+  );
+}
+
+export function registerPluginHttpRoute(
+  params: PluginHttpRouteParams,
+  kind: RouteOwner["kind"] = "path",
+): () => void {
   const scope = pluginHttpRouteRegistryScope.getStore();
   const instance =
     pluginInstanceInvocation.getStore()?.instance ?? pluginInstanceState.values.get(params.handler);
@@ -398,6 +415,7 @@ export function registerPluginHttpRoute(params: {
 
   const successor: RouteOwner = {
     entry,
+    kind,
     registry,
     removeRoute: replacePluginHttpRoutes(registry, entry, canonicalMatches),
     holders: new Map(),

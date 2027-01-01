@@ -724,15 +724,21 @@ describe("ComposerDictationOwner", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(request).not.toHaveBeenCalled();
 
-    void controller.finishActive();
+    const upload = createDeferred();
+    request.mockReturnValueOnce(upload.promise);
+    const finished = controller.finishActive();
     window.dispatchEvent(new Event("blur"));
     document.dispatchEvent(new Event("visibilitychange"));
     expect(controller).toMatchObject({ finalizing: false, locksComposer: false });
     expect(stopTrack).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(onCommit).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(1);
+    upload.resolve();
+    await waitForFast(() => expectClosed());
     transcript("next words");
     emit({ type: "close", reason: "completed" });
-    await waitForFast(() => expectClosed());
+    await finished;
     expectAppended();
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "talk.session.appendAudio",

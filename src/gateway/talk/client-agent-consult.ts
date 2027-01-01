@@ -14,6 +14,7 @@ import {
   GatewayDrainingError,
   tryBeginGatewayIndependentRootWorkAdmission,
 } from "../../process/gateway-work-admission.js";
+import { CommandLane } from "../../process/lanes.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import {
   captureSessionTarget,
@@ -261,7 +262,7 @@ export function createTalkClientAgentConsultRunner(params: {
           sessionKey: canonicalKey,
           storePath,
           messageProvider: "webchat",
-          lane: "talk",
+          lane: CommandLane.Talk,
           runIdPrefix: params.runIdPrefix ?? "talk-realtime-consult",
           args: parsedArgs,
           transcript: params.initialItems,

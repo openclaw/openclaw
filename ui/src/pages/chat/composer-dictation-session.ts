@@ -535,10 +535,15 @@ export class ComposerDictationSession {
         }
       });
     }
-    if (!this.discarded) {
-      await this.appendChain;
+    this.pauseFinalDrain?.();
+    try {
+      if (!this.discarded) {
+        await this.appendChain;
+      }
+      await this.closeRemote();
+    } finally {
+      this.resumeFinalDrain?.();
     }
-    await this.closeRemote();
   }
 
   markGatewayDisconnected(): boolean {
@@ -624,7 +629,6 @@ export class ComposerDictationSession {
     }
     const discard = this.discarded && !(this.preserveRecovery && this.recoveryRecordingId);
     if (!this.closeRequest || (discard && !this.closeRequest.discard)) {
-      this.pauseFinalDrain?.();
       const promise = this.client
         .request(
           "talk.session.close",
@@ -632,8 +636,7 @@ export class ComposerDictationSession {
           { timeoutMs: null },
         )
         .then(() => undefined)
-        .catch(() => undefined)
-        .finally(() => this.resumeFinalDrain?.());
+        .catch(() => undefined);
       this.closeRequest = { discard, promise };
     }
     return this.closeRequest.promise;

@@ -25,6 +25,7 @@ export function createCronCompletionDeliveryFence(params: {
   activeJobMarker?: CronActiveJobMarker;
   signal: AbortSignal;
   settlingRestart?: true;
+  onAttempt?: () => void;
 }): CronCompletionDeliveryFence {
   const { state, handle, activeJobMarker, signal } = params;
   const context = captureOpenClawStateWorkerContext();
@@ -96,6 +97,7 @@ export function createCronCompletionDeliveryFence(params: {
     },
     async beforeAttempt() {
       assertCurrent();
+      params.onAttempt?.();
       let committed = false;
       try {
         await runCronRuntimeMutation({

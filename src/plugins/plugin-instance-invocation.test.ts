@@ -1,4 +1,10 @@
+import { setTimeout } from "node:timers/promises";
 import { expect, it, onTestFinished, vi } from "vitest";
+import {
+  createMainThreadStallMonitor,
+  getMainThreadTaskName,
+  runWithMainThreadTask,
+} from "../infra/main-thread-stall.js";
 import { waitUntilAbort } from "../plugin-sdk/channel-lifecycle.core.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
@@ -56,6 +62,23 @@ it.each(["ordinary", "consumer"] as const)(
     expect(calls).toBe(1);
   },
 );
+
+it("names the plugin instead of the Gateway task that loaded it", async () => {
+  let now = 0;
+  const monitor = createMainThreadStallMonitor(() => now);
+  onTestFinished(() => monitor.stop());
+  const instance = createOwnedTestInstance("synthetic-poller");
+  await runWithMainThreadTask("scheduler:config", () =>
+    instance.run(async () => {
+      now += 300;
+      await setTimeout(1);
+      expect(getMainThreadTaskName()).toBe("plugin:synthetic-poller");
+    }),
+  );
+  expect(monitor.drain().stalls).toMatchObject([
+    { task: "plugin:synthetic-poller", elapsedMs: 300 },
+  ]);
+});
 
 it("keeps abort cleanup in its admitted call while the instance is quiesced", async () => {
   const { instance, record, registry } = createOwnedInstance("abort-cleanup");

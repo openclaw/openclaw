@@ -132,10 +132,7 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
     };
   };
   const prediction = createComposerPrediction(readPredictionSource);
-  const questionPanel = createComposerQuestionPanel(
-    () => props.questions,
-    () => props.getTranscriptElement,
-  );
+  const questionPanel = createComposerQuestionPanel(() => props.questions);
   const streaming = createMemo(() => currentProps.stream !== null);
   const context = createMemo(() => {
     draftState();

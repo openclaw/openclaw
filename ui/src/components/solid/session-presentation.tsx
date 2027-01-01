@@ -121,15 +121,75 @@ export function SessionGlyph(props: {
             />
           }
         >
-          <svg
+          <span
             class={["session-glyph__trace", { "session-glyph__trace--queued": props.queued }]}
-            viewBox="-16 -11 32 22"
             role="img"
             aria-label={label()}
           >
-            <path class="session-glyph__trace-track" d={PAIR_TRACE_PATH} />
-            <path class="session-glyph__trace-run" d={PAIR_TRACE_PATH} pathLength="100" />
-          </svg>
+            <svg viewBox="-16 -11 32 22" aria-hidden="true">
+              <path class="session-glyph__trace-track" d={PAIR_TRACE_PATH} />
+              <Show when={props.queued}>
+                <path
+                  class="session-glyph__trace-run"
+                  d={PAIR_TRACE_PATH}
+                  pathLength="100"
+                  stroke-dasharray="42 58"
+                  stroke-linecap="round"
+                />
+              </Show>
+            </svg>
+            <Show when={!props.queued}>
+              <span class="session-glyph__trace-run" style="left:16px;top:0">
+                <svg
+                  viewBox="-11 -11 22 22"
+                  style="margin:0 0 0 -7px;rotate:-113.578deg;animation-delay:-0.8647s"
+                >
+                  <circle
+                    r="10"
+                    pathLength="360"
+                    stroke-dasharray="190.8 169.2"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </span>
+              <span class="session-glyph__trace-run" style="left:16px;top:11px">
+                <svg viewBox="-11 -11 22 22" style="margin:-11px 0 0 -7px;animation-delay:-0.3647s">
+                  <circle
+                    r="10"
+                    pathLength="360"
+                    stroke-dasharray="190.8 169.2"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </span>
+              <span class="session-glyph__trace-run" style="left:0;top:11px">
+                <svg
+                  viewBox="-11 -11 22 22"
+                  style="margin:-11px 0 0 1px;rotate:66.422deg;animation-delay:-1.8647s"
+                >
+                  <circle
+                    r="10"
+                    pathLength="360"
+                    stroke-dasharray="190.8 169.2"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </span>
+              <span class="session-glyph__trace-run" style="left:0;top:0">
+                <svg
+                  viewBox="-11 -11 22 22"
+                  style="margin:0 0 0 1px;rotate:180deg;animation-delay:-1.3647s"
+                >
+                  <circle
+                    r="10"
+                    pathLength="360"
+                    stroke-dasharray="190.8 169.2"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </span>
+            </Show>
+          </span>
         </Show>
       </Show>
       {props.badge}

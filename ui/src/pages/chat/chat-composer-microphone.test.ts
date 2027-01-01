@@ -628,6 +628,23 @@ it.each(["split", "realtime", "draft"])("renews aged Talk on idle return: %s", a
   await v.refocus(6);
 });
 
+it("keeps confirmed Talk when a deferred talk.config refresh fails", async () => {
+  const v = await scopedVoice().mount();
+  await vi.dynamicImportSettled();
+  v.draw({ draft: "Notes" });
+  freeze(30_001);
+  await focus();
+  const ready = catalogClient(true, true).request;
+  v.request.mockImplementation(async (method) => {
+    if (method === "talk.config") {
+      throw new Error("Offline");
+    }
+    return ready(method);
+  });
+  v.draw({ draft: "" });
+  await v.check(1, 4, vi.dynamicImportSettled());
+});
+
 it("does not offer expired Talk while checking another chat for the same agent", async () => {
   const v = await scopedVoice().mount();
   await v.check(1, 2);

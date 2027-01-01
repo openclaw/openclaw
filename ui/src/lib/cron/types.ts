@@ -27,10 +27,10 @@ export type CronFormState = {
   name: string;
   description: string;
   agentId: string;
-  ownerProfileId: string;
   sessionKey: string;
   clearAgent: boolean;
   enabled: boolean;
+  lifetime?: CronJob["lifetime"];
   deleteAfterRun: boolean;
   scheduleKind: CronJob["schedule"]["kind"];
   eventServer: string;
@@ -83,6 +83,7 @@ export type CronFormState = {
   failureAlertAccountId: string;
   failureAlertThreadId: CronDelivery["threadId"] | undefined;
   timeoutSeconds: string;
+  tokenBudget: string;
 };
 
 export type CronFieldKey =
@@ -104,6 +105,7 @@ export type CronFieldKey =
   | "payloadModel"
   | "payloadThinking"
   | "timeoutSeconds"
+  | "tokenBudget"
   | "deliveryMode"
   | "deliveryDirectPolicy"
   | "deliveryTo"
@@ -142,11 +144,8 @@ export type CronJobsState<Row = CronJob> = {
 export type CronState<Row = CronJob> = CronJobsState<Row> & {
   canRefreshRuns?: () => boolean;
   canExecuteJob?: (job: CronJob) => boolean;
+  ownerName?: (id: string | undefined) => string | undefined;
   cronEditingDisplayName?: boolean;
-  cronTransferConflict?: {
-    job: CronJob;
-    status: "current" | "unavailable" | "missing";
-  };
   cronStatus: CronStatus | null;
   cronScopedTotal: number | null;
   cronScopedNextWakeAtMs: number | null;
@@ -156,6 +155,7 @@ export type CronState<Row = CronJob> = CronJobsState<Row> & {
   cronNotice: string | null;
   cronForm: CronFormState;
   cronFormEdited: boolean;
+  cronDraftConflict: string | null;
   cronCreateOpen: boolean;
   cronFieldErrors: CronFieldErrors;
   cronEditingJob: CronJob | null;

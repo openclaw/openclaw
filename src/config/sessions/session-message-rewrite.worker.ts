@@ -1,5 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+} from "../../infra/kysely-sync.js";
 import type { SqliteWorkerBackend } from "../../infra/sqlite-worker-contract.js";
 import {
   readSessionTranscriptRunId,
@@ -62,6 +65,10 @@ import type {
   TranscriptMessageAppendResult,
 } from "./session-accessor.types.js";
 import {
+  readSessionActorTransactionState,
+  writableSessionActorMap,
+} from "./session-actor-transaction.js";
+import {
   readSessionActorRewriteFacts,
   type SessionActorRewriteFacts,
 } from "./session-actor-transcript-publication.worker.js";
@@ -82,6 +89,7 @@ import { readSessionPendingInputAuthorityFacts } from "./session-pending-input-a
 import type { SessionSourcePredicate } from "./session-source-authority.js";
 import { readSessionSourceValidation } from "./session-source-predicate.worker.js";
 import type { SessionStoreReadCustody } from "./session-store-read-candidates.js";
+import { createSessionTranscriptActiveFactsInserter } from "./session-transcript-active-facts.js";
 import type { SessionColdMetadataWorkerResult } from "./session-transcript-inventory.types.js";
 import type {
   SessionMessageRewriteSelection,
@@ -94,7 +102,11 @@ import type {
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import { sameExactTranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
-import { transcriptEventJsonSql } from "./transcript-payload.js";
+import {
+  transcriptEventJsonSql,
+  transcriptSerializedBytes,
+  type TranscriptPayloadRecord,
+} from "./transcript-payload.js";
 
 export type SessionMessageRewriteOperations = {
   "session.transcript.lock.cold": {
@@ -480,6 +492,7 @@ export function applySessionTranscriptCorrection(
   const candidate: SessionTranscriptCorrectionCommitted = {
     kind: "session-transcript-correction",
     generation: null,
+    projectionNeedsReconcile: false,
   };
   if (
     current.generation !== input.version.generation ||
@@ -500,6 +513,9 @@ export function applySessionTranscriptCorrection(
   });
   const generation = rewriteSqliteTranscriptEventRowsInTransaction(database, input.scope, rows, {
     previousGeneration: current.generation,
+    onProjectionReconcileNeeded: () => {
+      candidate.projectionNeedsReconcile = true;
+    },
   });
   assertLockedTranscriptWriteAllowed(database, input.scope, input.fence);
   candidate.generation = generation ?? current.generation;
@@ -629,6 +645,44 @@ export function commitSessionMessageRewrite(
   );
 }
 
+function projectConfirmedRecording(
+  database: OpenClawAgentDatabase,
+  sessionId: string,
+  seq: number,
+  eventJson: string,
+  payload: TranscriptPayloadRecord,
+) {
+  const updated = executeSqliteQuerySync(
+    database.db,
+    getSessionKysely(database.db)
+      .updateTable("session_transcript_active_events")
+      .set({ context_eligible: 1 })
+      .where("session_id", "=", sessionId)
+      .where("event_seq", "=", seq),
+  );
+  const serializedBytes = transcriptSerializedBytes(database.db, eventJson);
+  if (updated.numAffectedRows === 1n) {
+    createSessionTranscriptActiveFactsInserter(
+      database.db,
+      sessionId,
+    )([{ eventSeq: seq, contextEligible: 1, facts: { serializedBytes, payload } }]);
+  }
+  const transcript = readSessionActorTransactionState(database, { sessionId })?.transcript;
+  if (transcript) {
+    const active = transcript.active.get(seq);
+    if (active) {
+      transcript.active = writableSessionActorMap(transcript.active);
+      transcript.active.set(seq, { ...active, context_eligible: 1 });
+    }
+    transcript.contextMetadata = undefined;
+    transcript.payloads = writableSessionActorMap(transcript.payloads);
+    transcript.payloads.set(seq, {
+      event: JSON.parse(eventJson),
+      serializedBytes,
+    });
+  }
+}
+
 export function applySessionMessageRewrite<T>(
   input: SessionMessageRewriteInput,
   { writeTransaction }: AgentWorkerOperationContext,
@@ -651,7 +705,11 @@ export function applySessionMessageRewrite<T>(
       const checkedGeneration = assertMessageRewriteAllowed(input, database, facts);
       const current = "expected" in input ? input.expected : prepareMessageRewrite(input, database);
       if (!current) {
-        return publish(database, { kind: "session-message-rewrite", result: null }, null);
+        return publish(
+          database,
+          { kind: "session-message-rewrite", result: null, projectionNeedsReconcile: false },
+          null,
+        );
       }
       const message =
         "message" in input
@@ -659,6 +717,7 @@ export function applySessionMessageRewrite<T>(
           : prepareModelPromptProjection(current.event.message, input.modelPromptProjection);
       const changed = message !== undefined;
       let generation: string | undefined;
+      let projectionNeedsReconcile = false;
       if (changed) {
         try {
           generation = rewriteSqliteTranscriptEventRowsInTransaction(
@@ -672,9 +731,14 @@ export function applySessionMessageRewrite<T>(
               },
             ],
             {
+              confirmRecording: (seq, eventJson, payload) =>
+                projectConfirmedRecording(database, input.scope.sessionId, seq, eventJson, payload),
               projectionCurrent: facts !== undefined,
               touchMutation: options.touchMutation,
               previousGeneration: checkedGeneration,
+              onProjectionReconcileNeeded: () => {
+                projectionNeedsReconcile = true;
+              },
             },
           );
         } catch (error) {
@@ -688,6 +752,7 @@ export function applySessionMessageRewrite<T>(
         checkedGeneration ?? readTranscriptGenerationInTransaction(database, input.scope.sessionId);
       const candidate: SessionMessageRewriteCommitted = {
         kind: "session-message-rewrite",
+        projectionNeedsReconcile,
         result:
           generation &&
           (changed ||
