@@ -23,6 +23,7 @@ import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.j
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
 import { findMissingSkillFiles } from "../discovery/missing-files.js";
+import { bumpSkillsSnapshotVersion } from "../runtime/refresh-state.js";
 import { captureWarningLogger } from "./loading.test-support.js";
 import { readPluginSkill, resolvePluginSkillRoots } from "./plugin-skills.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
@@ -427,7 +428,7 @@ describe("resolvePluginSkillRoots", () => {
     }
   });
   it.each(["agents", "custom", "configured-root"])(
-    "keeps directory-equivalent name precedence in %s",
+    "keeps root precedence and directory winners in %s",
     async (directoryRoot) => {
       const agents = path.join(f.p, "agents");
       const primary = path.join(agents, "z-reviewer");
@@ -441,7 +442,6 @@ describe("resolvePluginSkillRoots", () => {
       if (root) {
         await fs.writeFile(path.join(agents, "root-only.txt"), "Root companion.\n");
       }
-      const expected = root ? "Secondary" : "Primary";
       const plugin = makePlugin(f.p, {
         format: "bundle",
         bundleFormat: "claude",
@@ -453,7 +453,10 @@ describe("resolvePluginSkillRoots", () => {
         if (flat) {
           await fs.rm(primary, { recursive: true });
           await fs.writeFile(path.join(agents, "z-reviewer.md"), body);
+          bumpSkillsSnapshotVersion({ workspaceDir: f.w, reason: "watch" });
         }
+        const secondaryWins = root || (flat && directoryRoot === "agents");
+        const expected = secondaryWins ? "Secondary" : "Primary";
         for (const maxSkillsLoadedPerSource of [1, 2]) {
           const entries = loadWorkspaceSkills(f.w, {
             pluginSkillsDir: f.m,
@@ -469,13 +472,13 @@ describe("resolvePluginSkillRoots", () => {
             description: expected,
           });
           const preview = await readPluginSkill(plugin, "reviewer");
-          expect(preview.entryPath).toBe(root ? "SKILL.md" : "z-reviewer.md");
+          expect(preview.entryPath).toBe(secondaryWins ? "SKILL.md" : "z-reviewer.md");
           const expectedFiles = [
             {
-              path: root ? "SKILL.md" : "z-reviewer.md",
-              sizeBytes: Buffer.byteLength(root ? secondary : body),
+              path: secondaryWins ? "SKILL.md" : "z-reviewer.md",
+              sizeBytes: Buffer.byteLength(secondaryWins ? secondary : body),
               status: "ready",
-              content: root ? secondary : body,
+              content: secondaryWins ? secondary : body,
             },
             ...(root
               ? [

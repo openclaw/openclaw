@@ -434,6 +434,8 @@ export function selectPluginEntries(
   const strongestFirst = files.toSorted(
     (a, b) =>
       b.sourceOrder - a.sourceOrder ||
+      Number(isDirectorySkillInstruction(b.filePath)) -
+        Number(isDirectorySkillInstruction(a.filePath)) ||
       comparePluginSkillDirNames(b.linkName ?? "", a.linkName ?? "") ||
       (a.linkName === undefined ? b.discoveryIndex - a.discoveryIndex : 0) ||
       Number("entry" in b) - Number("entry" in a) ||
