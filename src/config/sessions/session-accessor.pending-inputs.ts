@@ -870,7 +870,8 @@ async function stagePreparedPendingInput(
             originSourceJson:
               existing?.origin_source_json ??
               (options.scriptWakeOrigin ? JSON.stringify(options.scriptWakeOrigin) : undefined) ??
-              (options.recoverySource && options.recoverySource.kind !== "unavailable"
+              (options.recoverySource &&
+              (options.recoverySource.kind !== "unavailable" || options.recoverySource.ownerRelay)
                 ? JSON.stringify(origin.decodeQueuedOperatorRecoverySource(options.recoverySource))
                 : undefined),
           },

@@ -1479,3 +1479,110 @@ it("publishes a retained human mention once as its freshly admitted queued princ
     await inbox.dispose();
   }
 });
+
+it.each(["unchanged", "reset", "deleted", "revoked", "disabled", "stopped", "consumed"])(
+  "recovers a queued owner relay only with its original access: %s",
+  async (mode) => {
+    const created = await createFixture();
+    await using fixture = created.fixture;
+    const runId = "owner-queued";
+    const key = mode === "deleted" ? "agent:main:deleted" : fixture.scope.sessionKey;
+    fixture.context.isSessionOrchestrator = () => mode !== "disabled";
+    const turn = await userTurn.prepareAgentRunUserTurn({
+      request: { message: fixture.params.message, idempotencyKey: runId, deliver: false },
+      client: {
+        ...fixture.client,
+        internal: {
+          ...fixture.client.internal,
+          agentToolCaller: {
+            agentId: "main",
+            sessionKey: key,
+            workerMessageOwner: created.profile.id,
+            senderPermissionMode: "read-only",
+          },
+        },
+      },
+      context: fixture.context,
+      cfg: getRuntimeConfig(),
+      admittedOperatorAuthority: created.source.sourceAuthority,
+      admittedSessionId: fixture.scope.sessionId,
+      sessionEntry: created.source.entry,
+      resolvedSessionKey: fixture.scope.sessionKey,
+      activeSessionAgentId: fixture.scope.agentId,
+      inputProvenance: { kind: "external_user", sourceTool: "sessions_send" },
+      message: fixture.params.message,
+      effectiveTranscriptInputText: fixture.params.message,
+      runId,
+      images: [],
+      offloadedRefs: [],
+      senderIsOwner: true,
+      suppressVisibleSessionEffects: false,
+      requestedPromptPersistenceSuppression: false,
+      canUseInternalRuntimeHandoff: false,
+      onUserTurnMediaPersisted() {},
+      assertCurrent() {},
+    });
+    if (mode === "consumed") {
+      await turn.recorder!.persistApproved();
+    }
+    await userTurn.releasePreparedAgentRunUserTurn(
+      turn,
+      "interrupted",
+      AbortSignal.abort(createAgentRunRestartAbortError()),
+    );
+    const inputId = (await listSessionPendingInputs(fixture.scope)).items.find(
+      (item) => item.runId === runId,
+    )?.id;
+    const retained = await retireOriginalInputs(fixture);
+    if (mode !== "consumed") {
+      expect(inputId).toBeDefined();
+    }
+    if (mode === "stopped") {
+      openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
+        .db.prepare(
+          "UPDATE session_pending_inputs SET state='cancelled', end_cause='user-stop' WHERE input_id=?",
+        )
+        .run(inputId);
+      expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+        { id: inputId, endCause: "user-stop" },
+      ]);
+    }
+    if (mode === "revoked") {
+      persistDevices(resolveStateDir(), [], "both");
+    }
+    if (mode === "reset") {
+      await patchSessionEntryCore(retained.target, () => ({ sessionStartedAt: Date.now() + 1 }));
+    }
+    fixture.context.loadReplyDispatchRuntime = (params) =>
+      loadRunReplyDispatchRuntime({ ...params, config: getRuntimeConfig() });
+    let executions = 0;
+    agentCommandMock.mockClear().mockImplementation(async (input) => {
+      executions++;
+      expect(input.message).toBe(fixture.params.message);
+      expect(input.inputProvenance).toMatchObject({
+        kind: "external_user",
+        sourceTool: "sessions_send",
+      });
+      await input.userTurnTranscriptRecorder?.persistApproved();
+      return { payloads: [{ text: "done" }], meta: {} };
+    });
+    await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+    await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+    expect(executions, JSON.stringify(vi.mocked(fixture.context.logGateway.warn).mock.calls)).toBe(
+      mode === "unchanged" ? 1 : 0,
+    );
+    if (mode === "unchanged" || mode === "consumed") {
+      expect((await listSessionPendingInputs(fixture.scope)).items).toEqual([]);
+    } else {
+      expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+        { id: inputId, state: "cancelled" },
+      ]);
+      if (mode === "revoked" || mode === "disabled") {
+        const notices = (await loadSessionTranscriptEvents(retained.target)).filter((e) =>
+          JSON.stringify(e).includes('"restart-undelivered-send"'),
+        );
+        expect(notices).toMatchObject([{ display: true }]);
+      }
+    }
+  },
+);

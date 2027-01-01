@@ -39,6 +39,7 @@ import { readGatewayRequestAdmission } from "../operator-admission.js";
 import {
   captureChatRunRecoveryStart,
   captureOrdinaryOperatorRecoverySource,
+  captureOwnerRelaySource,
   isRecoverableChatInput,
 } from "../operator-run-recovery-source.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
@@ -432,7 +433,13 @@ export async function handleChatSendWithStorage(
         userTurnRecorder.stageApproved?.({
           ...pendingAdmission,
           recoverySource: client?.internal?.agentToolCaller?.workerMessageOwner
-            ? undefined
+            ? systemInputProvenance?.kind === "external_user" &&
+              systemInputProvenance.sourceTool === "sessions_send"
+              ? captureOwnerRelaySource(
+                  admission.operatorAuthority,
+                  client.internal.agentToolCaller,
+                )
+              : undefined
             : captureOrdinaryOperatorRecoverySource(admission.operatorAuthority),
         }),
       );

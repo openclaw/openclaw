@@ -25,7 +25,10 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readAgentSelfHeldRefusal } from "../../gateway/agent-turn/agent-admission-refusal.js";
 import type { McpCurrentConversationOrigin } from "../../gateway/mcp-grant-store.js";
-import { captureOrdinaryOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
+import {
+  captureOrdinaryOperatorRecoverySource,
+  captureOwnerRelaySource,
+} from "../../gateway/operator-run-recovery-source.js";
 import { runWithInProcessGatewaySessionMutation } from "../../gateway/server-plugin-in-process-dispatch.js";
 import type { GatewaySessionStoreTarget } from "../../gateway/session-utils-store.types.js";
 import { isGatewayTransportError } from "../../gateway/transport-error.js";
@@ -547,7 +550,12 @@ export async function trySessionsSendActiveRunDelivery(
       });
       const recoverySource = access
         ? undefined
-        : captureOrdinaryOperatorRecoverySource(selection.operatorAuthority);
+        : params.workerMessageOwner && caller
+          ? captureOwnerRelaySource(selection.operatorAuthority, {
+              ...caller,
+              senderPermissionMode: params.senderPermissionMode,
+            })
+          : captureOrdinaryOperatorRecoverySource(selection.operatorAuthority);
       const stored = createDeferredCore<boolean>();
       const steerTarget = () =>
         steerSessionControllerOperation({
@@ -607,6 +615,10 @@ export async function trySessionsSendActiveRunDelivery(
                           sourceTool: "sessions_send",
                         }
                       : inputProvenance,
+                    ...(params.workerMessageOwner &&
+                      caller && {
+                        ownerRelay: { agentId: caller.agentId, sessionKey: caller.sessionKey },
+                      }),
                     turnStopped: !restarted,
                     unconfirmed,
                     sourceAgentId: caller?.agentId,

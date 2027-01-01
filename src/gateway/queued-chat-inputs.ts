@@ -110,14 +110,16 @@ export async function noticeUndeliveredSend(
     acceptedAt: number;
     turnStopped?: boolean;
     unconfirmed?: boolean;
+    ownerRelay?: { agentId: string; sessionKey: string };
   },
   assertCurrent?: () => void,
 ) {
   const { provenance } = send;
-  const sourceSessionKey = provenance?.sourceSessionKey;
-  // An owner's request relayed through sessions_send is external_user and is not this chat's send.
+  const sourceSessionKey = send.ownerRelay?.sessionKey ?? provenance?.sourceSessionKey;
+  // The private recorded route is separate from the visible user identity.
   if (
-    provenance?.kind !== "inter_session" ||
+    (provenance?.kind !== "inter_session" &&
+      !(provenance?.kind === "external_user" && send.ownerRelay)) ||
     provenance.sourceTool !== "sessions_send" ||
     !sourceSessionKey
   ) {
@@ -130,7 +132,11 @@ export async function noticeUndeliveredSend(
       : target.sessionKey;
   const sending = await readSendingSession(
     context,
-    { sourceSessionKey, sourceAgentId: send.sourceAgentId, acceptedAt: send.acceptedAt },
+    {
+      sourceSessionKey,
+      sourceAgentId: send.ownerRelay?.agentId ?? send.sourceAgentId,
+      acceptedAt: send.acceptedAt,
+    },
     assertCurrent,
   );
   if (!sending) {
@@ -162,9 +168,11 @@ export async function noticeUndeliveredSend(
                 content: send.unconfirmed
                   ? `A message from this chat (runId ${send.runId}) may not have been delivered because the Gateway restarted. Check with the recipient before sending it again.`
                   : `OpenClaw did not deliver a message this chat sent to ${recipientKey} (runId ${send.runId}), because ${send.turnStopped ? "the running turn did not read it" : "the Gateway restarted before it ran"}. Send it again if it is still needed.`,
-                display: false,
+                display: Boolean(send.ownerRelay),
                 details: {
-                  source: UNDELIVERED_SEND_NOTICE_SOURCE,
+                  source: send.ownerRelay
+                    ? "owner-undelivered-send"
+                    : UNDELIVERED_SEND_NOTICE_SOURCE,
                   inputId: send.inputId,
                   runId: send.inputId,
                 },
@@ -198,12 +206,32 @@ export async function deliverUnreadSend(
       throw new Error("The sender's sign-in was not saved with the message.");
     }
     const message = parseSessionPendingInputMessage(row.message_json);
-    await recoverSessionSend(context, target, row, message, undefined, assertCurrent);
+    if (readOwnerRelay(row)) {
+      const deferred = await continueSessionQueuedInputs(context, target, {
+        signal: new AbortController().signal,
+        assertCurrent,
+        ownsInput: (other) => other.run_id !== runId,
+      });
+      if (deferred) throw deferred.error;
+    } else await recoverSessionSend(context, target, row, message, undefined, assertCurrent);
     return true;
   } catch (error) {
     context.logGateway.warn(`Unread message ${runId} was not delivered: ${String(error)}`);
     await failQueuedInput(context, target, row, assertCurrent, "failed");
     return false;
+  }
+}
+
+function readOwnerRelay(row: SessionPendingInputRow) {
+  if (!row.origin_source_json) {
+    return undefined;
+  }
+  try {
+    const source = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json));
+    return "ownerRelay" in source ? source.ownerRelay : undefined;
+  } catch {
+    // Bad recovery data must never supply a notification destination.
+    return undefined;
   }
 }
 
@@ -218,11 +246,17 @@ async function failQueuedInput(
   // Other causes can follow a started dispatch or a stop, where "not delivered" may be untrue.
   if (endCause === "restart-unrecoverable" || endCause === "revoked") {
     const message = parseSessionPendingInputMessage(row.message_json);
+    const relay =
+      message.provenance?.kind === "external_user" &&
+      message.provenance.sourceTool === "sessions_send"
+        ? readOwnerRelay(row)
+        : undefined;
     await noticeUndeliveredSend(
       context,
       target,
       {
         provenance: message.provenance,
+        ownerRelay: relay,
         sourceAgentId: readSendingAgentId(message, target),
         inputId: row.input_id,
         runId: row.run_id,
@@ -647,6 +681,27 @@ export async function continueSessionQueuedInputs(
       }
       // A person's message never waits for older command results: each of those can take a turn.
       const source = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json));
+      // These are ordinary user turns. Keep the original queue position and
+      // run ID instead of sending a new background event after the restart.
+      const relay = "ownerRelay" in source ? source.ownerRelay : undefined;
+      if (relay) {
+        if (
+          message.provenance?.kind !== "external_user" ||
+          message.provenance.sourceTool !== "sessions_send" ||
+          !context.isSessionOrchestrator?.(relay.agentId) ||
+          !(await readSendingSession(
+            context,
+            {
+              sourceSessionKey: relay.sessionKey,
+              sourceAgentId: relay.agentId,
+              acceptedAt: row.accepted_at,
+            },
+            assertCurrent,
+          ))
+        ) {
+          throw new Error("The original sending chat is no longer authorized.");
+        }
+      }
       const agentRequest = "agentRequest" in source ? source.agentRequest : undefined;
       admitted = await restoreGatewayQueuedOperatorRecovery({
         agentId: target.agentId,
@@ -658,8 +713,18 @@ export async function continueSessionQueuedInputs(
       if (authority.profileId !== sender.id) {
         throw new Error("Queued input operator source does not match its sender.");
       }
+      if (relay && (!authority.grant.owner || authority.participationCeiling)) {
+        throw new Error("The original owner can no longer send this request.");
+      }
       const profile = getResidentUserProfileDisplay(authority.profileId);
       const client = createSyntheticPluginRuntimeClient({
+        ...(relay && {
+          agentToolCaller: {
+            ...relay,
+            workerMessageOwner: authority.profileId,
+            senderPermissionMode: source.permissionCeiling,
+          },
+        }),
         authenticatedUserProfile: admitted.authenticatedUserProfile,
         operatorRoleActor: { kind: "operator", profileId: authority.profileId },
         operatorRunAuthority: authority,
@@ -667,6 +732,7 @@ export async function continueSessionQueuedInputs(
       });
       const agentReplay = agentRequest && {
         ...agentRequest,
+        ...(relay && { inputProvenance: message.provenance }),
         agentId: target.agentId,
         sessionKey: target.sessionKey,
         sessionId: target.sessionId,
@@ -757,12 +823,17 @@ export async function continueSessionQueuedInputs(
                   ? { suppressCommandInterpretation: true }
                   : {}),
                 ...(message["__openclaw"]?.widgetPrompt === true ? { widgetPrompt: true } : {}),
+                ...(relay && {
+                  systemInputProvenance: message.provenance,
+                  suppressCommandInterpretation: true,
+                }),
                 queueMode: "followup",
               },
               {
                 context,
                 client,
                 signal: options.signal,
+                expectFinal: Boolean(relay),
                 onExecution: (pending) => {
                   execution = pending;
                 },
