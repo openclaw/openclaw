@@ -875,11 +875,20 @@ class ChatControllerCommandControlsTest {
   @Test
   fun openingChatSavesItsFirstReadOnlyWithoutTimestamps() =
     runTest {
-      for ((times, expected) in listOf("" to 1, ""","createdAt":1""" to 0, ""","lastReadAt":1""" to 0)) {
+      val cases =
+        listOf(
+          Triple("", "operator.write", 1),
+          Triple(""","createdAt":1""", "operator.write", 0),
+          Triple(""","lastReadAt":1""", "operator.write", 0),
+          Triple("", "operator.read", 0),
+          Triple(""","sharingRole":"viewer"""", "operator.write", 0),
+        )
+      for ((fields, scope, expected) in cases) {
         val (controller, requests) =
           chatControllerTestSetup {
-            respond("sessions.list", """{"sessions":[{"key":"main","unread":false,"lastActivityAt":20$times}]}""")
+            respond("sessions.list", """{"sessions":[{"key":"main","unread":false,"lastActivityAt":20$fields}]}""")
           }
+        controller.setReactionAccess(ChatReactionAccess(role = "operator", scopes = setOf(scope)))
 
         controller.refreshSessions()
         advanceUntilIdle()
@@ -888,7 +897,7 @@ class ChatControllerCommandControlsTest {
         controller.refreshSessions()
         advanceUntilIdle()
 
-        assertEquals(times, expected, requests.count { it.first == "sessions.patch" })
+        assertEquals("$fields $scope", expected, requests.count { it.first == "sessions.patch" })
       }
     }
 
