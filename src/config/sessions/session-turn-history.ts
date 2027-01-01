@@ -32,7 +32,10 @@ export type SessionTurnHistory = {
       | { onlyUnsaved?: undefined; prepare: (message: T) => T | undefined }
     ),
   ) => Promise<TranscriptMessageAppendResult<AgentMessage>[]>;
-  /** Runs a user message's own save after everything queued before it. */
+  /**
+   * Runs a user message's own save after everything queued before it.
+   * While the save waits, `persist` runs again, so it must be safe to repeat.
+   */
   user: (persist: () => Promise<unknown>) => Promise<void>;
 };
 
@@ -141,7 +144,7 @@ export function createSessionTurnHistory(
       }),
     user: (persist) =>
       enqueue(async () => {
-        await persist();
+        await saveWhenStorageAllows(persist, signal);
       }),
   };
 }

@@ -20,18 +20,24 @@ export function assertCanonicalCronDeliveryMode(delivery: unknown): void {
   }
 }
 
-export function deliveryToJson(delivery: CronDelivery): Record<string, unknown> {
+export function deliveryToJson(
+  delivery: CronDelivery,
+  failureDeliveryIntent?: string,
+): Record<string, unknown> {
   const failureDestination = delivery.failureDestination;
   if (!failureDestination) {
     return { ...delivery };
   }
   return {
     ...delivery,
-    failureDestination: Object.fromEntries(
-      FAILURE_DESTINATION_FIELDS.filter((field) => Object.hasOwn(failureDestination, field)).map(
-        (field) => [field, failureDestination[field] ?? null],
+    failureDestination: {
+      ...Object.fromEntries(
+        FAILURE_DESTINATION_FIELDS.filter((field) => Object.hasOwn(failureDestination, field)).map(
+          (field) => [field, failureDestination[field] ?? null],
+        ),
       ),
-    ),
+      ...(failureDeliveryIntent ? { failureDeliveryIntent } : {}),
+    },
   };
 }
 
@@ -54,6 +60,18 @@ function deliveryFromJson(value: unknown): CronDelivery | undefined {
 }
 
 export function decodeCronJobConfig(jobJson: Record<string, unknown>): Record<string, unknown> {
-  const delivery = deliveryFromJson(jobJson.delivery);
-  return delivery ? { ...jobJson, delivery } : jobJson;
+  const { failureDeliveryIntent: _untrusted, ...job } = jobJson;
+  const delivery = deliveryFromJson(job.delivery);
+  const destination = isRecord(job.delivery) ? job.delivery.failureDestination : undefined;
+  const intent = isRecord(destination) ? destination.failureDeliveryIntent : undefined;
+  return {
+    ...job,
+    ...(delivery ? { delivery } : {}),
+    ...(typeof intent === "string" &&
+    /^sha256:[\w-]{43}$/.test(intent) &&
+    job.declarationKey &&
+    delivery?.failureDestination?.mode === "announce"
+      ? { failureDeliveryIntent: intent }
+      : {}),
+  };
 }
