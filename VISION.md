@@ -83,6 +83,21 @@ The setup wizard offers optional anonymous feature statistics, with no selected 
 Requests to ClawHub carry a source label by default: a plugin install, and a plugin search from the Control UI, names the OpenClaw surface it started from, such as `openclaw-cli` or `openclaw-control-ui`. The label is a fixed value with no user, device, session, or conversation identifier, and `CLAWHUB_DISABLE_TELEMETRY=1` removes it.
 See [Usage telemetry and update checks](https://docs.openclaw.ai/gateway/telemetry).
 
+## Third-party hosting and model provider docs
+
+OpenClaw docs explain how to run OpenClaw, not where to buy hosting or model access.
+Keep shared instructions vendor-neutral. Providers should publish their own deployment guides.
+
+We decline new vendor-specific guides, provider listings, and one-click deployment templates or links by default.
+We make exceptions only for:
+
+- Self-managed deployments on established infrastructure providers the OpenClaw Foundation (OCF) has explicitly selected for documentation.
+- Instructions needed to use an integration OpenClaw implements and maintains. Compatibility with a supported API alone does not qualify.
+- Guides OCF has explicitly approved for providers with an established relationship with the project. Each guide needs a named owner who will retest the setup as the service changes.
+
+Existing listings are neither endorsements nor precedents for adding others.
+Corrections to existing guides, listings, templates, and links are welcome. Adding another service to an existing page still counts as a new listing.
+
 ## Plugins & Memory
 
 OpenClaw has an extensive plugin API.
@@ -154,6 +169,7 @@ It is widely known, fast to iterate in, and easy to read, modify, and extend.
 - New core skills when they can live on [ClawHub](https://clawhub.ai/)
 - Full-doc translation sets for all docs (deferred; we plan AI-generated translations later)
 - Vendor-specific service integrations in core; use plugins or companion projects
+- New third-party hosting and model provider guides, listings, or one-click deployment templates or links outside the [documentation exceptions](#third-party-hosting-and-model-provider-docs)
 - Cloud-based sandbox providers as OpenClaw plugins; implement provider support in [Crabbox](https://github.com/openclaw/crabbox) instead
 - Wrapper channels around already supported channels without a clear capability or security gap
 - MCP work that duplicates existing MCP, ACPX, plugin, or ClawHub paths without a clear product or security gap

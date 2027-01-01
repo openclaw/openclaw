@@ -4165,6 +4165,15 @@ jobs:
             sudo -n apt-get install -y --no-install-recommends strace
           fi
 
+      - name: Install 7-Zip for the Mantis evidence test
+        if: matrix.requires_7zip == true && runner.os == 'Linux'
+        run: |
+          if [[ ! -x /usr/lib/7zip/7z ]]; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends 7zip
+          fi
+          test -x /usr/lib/7zip/7z
+
       - name: Prepare Docker sandbox image
         if: matrix.requires_sandbox_image == true && runner.os == 'Linux'
         shell: bash
@@ -6287,7 +6296,6 @@ jobs:
             test_args=(
               -only-testing:OpenClawTests
               -only-testing:OpenClawLogicTests/WatchVoiceTurnTrackerTests
-              '-skip-testing:OpenClawTests/ChatBlockReaderTests/`an open diagram finishes without its row`(code:isDrawn:)'
               '-skip-testing:OpenClawTests/ChatWidgetScreenRegistryTests/`third provisional row evicts oldest and leaving chat releases remaining pages`()'
               -skip-testing:OpenClawTests/ESPSetupGatewayPreviewTests
               -skip-testing:OpenClawTests/ESPSetupSessionTests

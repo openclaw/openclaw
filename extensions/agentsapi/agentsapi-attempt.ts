@@ -21,6 +21,7 @@ import {
   type EmbeddedRunAttemptResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
+import { createSessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createAgentsApiAttemptHooks } from "./agentsapi-attempt-hooks.js";
 import type { AgentsApiBinding } from "./agentsapi-bindings.js";
@@ -102,6 +103,13 @@ export async function runAgentsApiAttempt(
         },
       }
     : params;
+  const historyTarget = {
+    ...target,
+    config: params.config,
+    source: assertProjectionCurrent,
+    signal: controller.signal,
+  };
+  const turnHistory = createSessionTurnHistory({ ...historyTarget, runId: params.runId });
   let timeout: AgentHarnessAttemptTimeout | undefined;
   let firstProgressDeadline:
     | ReturnType<typeof createAgentHarnessAttemptDeadlineController>
@@ -209,7 +217,9 @@ export async function runAgentsApiAttempt(
       await native.queueMessage(
         buildCurrentInboundPrompt({ context: options?.currentInboundContext, prompt: text }),
         async () => {
-          await options?.userTurnTranscriptRecorder?.persistApproved();
+          await turnHistory.user(async () =>
+            options?.userTurnTranscriptRecorder?.persistApproved(),
+          );
         },
       );
       options?.userTurnTranscriptRecorder?.markSentToProvider?.();
@@ -242,8 +252,12 @@ export async function runAgentsApiAttempt(
     );
     const environment = resolveAgentsApiEnvironment(pluginConfig, params.workspaceDir);
     const surface = pluginConfig.forwarding.gatewayTools
-      ? await buildAgentsApiToolSurface(runParams, controller.signal, assertCurrent, (cleanup) =>
-          toolCleanups.push(cleanup),
+      ? await buildAgentsApiToolSurface(
+          runParams,
+          turnHistory,
+          controller.signal,
+          assertCurrent,
+          (cleanup) => toolCleanups.push(cleanup),
         )
       : undefined;
     toolSurface = surface;
@@ -401,6 +415,7 @@ export async function runAgentsApiAttempt(
     }
     projection = new AgentsApiMessageProjection(
       projectionSettlement.params,
+      turnHistory,
       remoteSessionId,
       async (event) => {
         assertCurrent();
@@ -420,9 +435,16 @@ export async function runAgentsApiAttempt(
       onReconcile: (turn, items) =>
         projection!.reconcile(turn, items, { presentation: !finalizingProjection }),
       onUsageError: (error) => logFailure("Agents API token accounting unavailable", error),
-      onTranscriptOrderingGap: () => projection!.reportTranscriptOrderingGap(),
+      onPriorHistoryError: (error) =>
+        logFailure("Agents API earlier work was not read back", error),
       onReconcileHistory: (entries) =>
-        recordAgentsApiNativeHistory(runParams, remoteSessionId!, entries, assertProjectionCurrent),
+        recordAgentsApiNativeHistory(
+          runParams,
+          createSessionTurnHistory(historyTarget),
+          remoteSessionId!,
+          entries,
+          assertProjectionCurrent,
+        ),
       executeFunction: async (call) => {
         assertCurrent();
         if (!surface) {

@@ -282,5 +282,5 @@ export function prepareOpenClawModelProfiles(
     }
   }
 
-  return resolveOpenClawModelProfile;
+  return Object.assign(resolveOpenClawModelProfile, { prepared });
 }

@@ -104,6 +104,7 @@ describe("shared memory idle gateway (400k)", () => {
         expect(body).toContain("[m:1 User] First question");
         expect(body?.split("First question")).toHaveLength(2);
       }
+      expect(notesBodies.at(-1)).toContain("lasting-fact-from-history");
       expect(compactions(key)).toBe(1);
       expect(stored(key)?.idleSummary).toBeUndefined();
       requests.length = 0;
@@ -578,6 +579,7 @@ describe("late return with a utility model (400k)", () => {
     });
 
     await until(() => expect(requests).toEqual(["summary", "answer", "notes"]));
+    expect(notesBodies[0]).toContain("lasting-fact-from-history");
     await waitForSessionMaintenance(key);
     expect(stored(key)?.idleSummary).toBeUndefined();
     requests.length = 0;
@@ -650,5 +652,16 @@ describe("late return with a utility model (400k)", () => {
     expect(answers.at(-1)).toContain("Earlier messages omitted.");
     expect(stored(key)?.idleSummary?.source.entryId).toBe(owed);
     expect(compactions(key)).toBe(1);
+  }, 180_000);
+
+  it("does not ask for lasting facts when memory notes are off", async () => {
+    const key = "agent:main:late-return-no-notes";
+    fx.memoryNotes = false;
+    await leaveForTwoHours(key);
+    fx.summaries = "write";
+    await send(key, "Asked two hours later", 20_000);
+    expect(summaryModels()).toEqual([OTHER_MODEL]);
+    expect(summaryBodies[0]).not.toContain("## Lasting facts");
+    expect(answers[0]).toContain("carried-by-checkpoint");
   }, 180_000);
 });

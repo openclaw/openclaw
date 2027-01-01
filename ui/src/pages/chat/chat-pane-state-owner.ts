@@ -219,6 +219,12 @@ export abstract class ChatPaneStateOwner {
     this.chatState.addCleanup(
       this.context.overlays?.subscribe((snapshot) => {
         if (this.state) {
+          const queue = this.state.chatSessionApprovalQueue;
+          const settledId = snapshot.settledApprovalId;
+          if (queue?.some(({ id }) => id === settledId)) {
+            this.state.chatSessionApprovalQueue = queue.filter(({ id }) => id !== settledId);
+            chatRunPresentation(this.state).publish();
+          }
           this.reconcileWaitingApprovalSnapshot(snapshot.approvalQueue);
         }
       }) ?? (() => {}),
@@ -452,6 +458,7 @@ export abstract class ChatPaneStateOwner {
   ) => void = undefined;
   viewport?: {
     readonly narrow?: boolean;
+    readonly shownSessionKeys?: readonly string[];
     readonly mergedChrome?: boolean;
     readonly onOpenSplitView?: () => void;
     readonly navDrawerOpen?: boolean;

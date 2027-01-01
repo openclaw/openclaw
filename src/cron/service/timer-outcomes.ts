@@ -348,7 +348,7 @@ export function applyJobResult(
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       if (!opts.replay) {
-        const notice = cronNotificationJob(job);
+        const notice = cronNotificationJob(job, result);
         const { agentId, sessionKey } = resolveCronNotificationQueueOwner(notice, "auto-disabled");
         opts.deferredNotifications.push({
           kind: "auto-disabled",
@@ -421,7 +421,7 @@ export function applyJobResult(
       opts.deferredNotifications.push({
         kind: "auto-disabled",
         skipRepairAfterPost: true,
-        job: cronNotificationJob(job),
+        job: cronNotificationJob(job, runFailed ? result : undefined),
         text: `Automation "${job.name || job.id}" is ${finished ? "finished and now off" : "now off"}. Its last run in Automations says why.\nTo start it again, ask here or turn it back on in Automations.`,
       });
     } else if (permanentFailure && (isPluginCommandCronJob(job) || (ownerRefused && !canRecover))) {
@@ -894,7 +894,7 @@ export function applyOutcomeToAuthoritativeJob(
           wasEnabled &&
           !isJobEnabled(job) &&
           (job.schedule.kind === "at" || job.state.oneShotEnded === true),
-        runAtMs: result.startedAt,
+        result,
         deferredNotifications: opts.deferredNotifications,
       });
     }

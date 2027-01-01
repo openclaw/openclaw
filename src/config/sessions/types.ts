@@ -350,6 +350,8 @@ type SessionEntryCore = SessionEntryProvenance &
     suppressErrorNotice?: boolean;
     abortCutoffMessageSid?: string;
     abortCutoffTimestamp?: number;
+    queuePausedAt?: number;
+    queueOrder?: string[];
     chatType?: SessionChatType;
     contextWindow?: string;
     thinkingLevel?: string;
