@@ -809,6 +809,11 @@ function installControlUiMockGateway(
       configRevision = stored.revision;
       if (!isConfigScript(configFixture)) {
         configState = readMockSnapshot(stored.snapshot, true);
+        // A restricted reply can name the saved revision or an older one. Neither
+        // changes which configured file the saved edits belong to across reloads.
+        if (isLimitedView(configFixture)) {
+          configFixture = stored.fixture;
+        }
       }
     }
   } catch {}
@@ -818,7 +823,7 @@ function installControlUiMockGateway(
     try {
       window.sessionStorage.setItem(
         configStateKey,
-        JSON.stringify({ snapshot, revision: configRevision }),
+        JSON.stringify({ snapshot, revision: configRevision, fixture: snapshot && configFixture }),
       );
     } catch {}
   }
@@ -840,8 +845,19 @@ function installControlUiMockGateway(
     return readMockSnapshot(value, versionedConfig);
   }
 
+  function isLimitedView(view: unknown) {
+    return (
+      isRecord(view) &&
+      view.raw === null &&
+      view.parsed === null &&
+      view.valid !== false &&
+      view.exists !== false &&
+      hasRawConfig(configState)
+    );
+  }
+
   function selectConfigFixture(next: unknown) {
-    if (rawFileOnLoad && (!configHash(next) || !fullSaveFixture(next))) {
+    if (isLimitedView(next) || (rawFileOnLoad && (!configHash(next) || !fullSaveFixture(next)))) {
       return;
     }
     const nextFileHash = configuredFileHash(next);
@@ -1469,6 +1485,8 @@ function installControlUiMockGateway(
           };
         }
         const configured = scripted ?? responseFixtures.select(method, params);
+        // A refused save must leave the base hash available for retry. A test
+        // modeling a lost reply can resolve a deferred write after disconnect.
         if (fixtureRejected(configured.value)) {
           return configured.value;
         }
@@ -1505,14 +1523,7 @@ function installControlUiMockGateway(
         selectConfigFixture(configured.value);
       }
       const view = configured.value;
-      if (
-        isRecord(view) &&
-        view.raw === null &&
-        view.parsed === null &&
-        view.valid !== false &&
-        view.exists !== false &&
-        hasRawConfig(configState)
-      ) {
+      if (isLimitedView(view)) {
         return view;
       }
       if (scripted && !rawFileOnLoad) {
