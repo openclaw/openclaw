@@ -144,6 +144,11 @@ broader limits.
   job was created and when it runs. An action that needs approval is declined.
 - **Access loss:** a changed account or runtime, revoked app, narrower policy, or
   unavailable inventory stops app actions and reports how to restore access.
+- **Per-person limits:** when the owner's
+  [per-person tool limits](/gateway/config-tools/tool-policy#tools.toolsbysender),
+  including agent and room rules, turn off Codex apps in their own chats, their
+  automations run without Codex apps from the next run. Removing the limits
+  restores the apps without reauthorizing.
 - **`toolsAllow`:** a finite list must match the creator's available tools. If an
   app tool name cannot be carried, the create or edit is rejected and names the
   entry. Remove the entry only if the job works without that tool.

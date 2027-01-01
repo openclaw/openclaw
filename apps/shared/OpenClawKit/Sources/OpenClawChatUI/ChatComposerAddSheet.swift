@@ -114,7 +114,8 @@ struct ChatComposerAddSheet: View {
         let rows = live.rows
         let supported = self.viewModel.supportsComposerCapabilities
         // An initial read can return before the Gateway has a route. Its empty rows aren't a settled catalog.
-        let loading = supported && (rows == nil || (live.loading &&
+        // A chat whose session doesn't exist yet has no catalog to wait for.
+        let loading = supported && !self.viewModel.isAwaitingSessionOpen && (rows == nil || (live.loading &&
                 rows?.settings == false && live.catalog.loadFailureMessage == nil))
         let showsSkills = rows?.skills == true
         let showsConnectors = rows?.connectors == true
@@ -284,7 +285,9 @@ struct ChatComposerAddSheet: View {
         .task(id: self.library.refreshID) { await self.library.refresh() }
         .task(id: live.ownerID) {
             // After a failed load, opening the sheet is the "Try again".
-            await self.viewModel.loadComposerCapabilities(force: self.viewModel.composerCapabilityErrorMessage != nil)
+            await self.viewModel.loadComposerCapabilities(
+                force: self.viewModel.composerCapabilityErrorMessage != nil ||
+                    self.viewModel.composerCapabilityState.missedChanges)
         }
         .onAppear {
             self.viewModel.loadSlashCommandsIfNeeded()
@@ -928,12 +931,18 @@ private struct ChatComposerSkillSwitchesPage: View {
                                     .foregroundStyle(.secondary)
                                     .lineLimit(2)
                             }
+                            if skill.learned, catalog.learnedSkillArchiveAvailable {
+                                Text("Learned skill — archive in Workshop to hide")
+                                    .font(OpenClawChatTypography.settingsFootnote)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .tint(OpenClawChatTheme.switchOn)
                     .disabled(
-                        !catalog.toolOverrideMutationAvailable || self.viewModel.composerCapabilityMutationDisabled)
-                    .accessibilityHint(self.viewModel.composerSkillStatusMessage(skill) ?? "")
+                        skill.learned || !catalog.toolOverrideMutationAvailable ||
+                            self.viewModel.composerCapabilityMutationDisabled)
+                    .accessibilityHint(skill.learned ? "" : self.viewModel.composerSkillStatusMessage(skill) ?? "")
                     .accessibilityIdentifier("chat-composer-skill-switch-\(skill.key)")
                 }
             } footer: {

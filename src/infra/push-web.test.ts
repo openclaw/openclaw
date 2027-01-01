@@ -45,6 +45,7 @@ import {
   prepareWebPushNotificationSender,
   registerWebPushSubscription,
   resolveVapidKeys,
+  deleteWebPushSubscriptionsOfPeers,
 } from "./push-web.js";
 import { runSqliteReadOperationSync } from "./sqlite-schema-facts.js";
 import { createSqliteWorkerOperationAdmission } from "./sqlite-worker-operation-admission.js";
@@ -554,6 +555,25 @@ describe("subscription CRUD", () => {
     expect(await findBound(endpoint)).not.toHaveProperty("openclawIdPrincipal");
   });
 
+  it("deletes only the subscriptions of the OpenClaw ID devices that ended", async () => {
+    const principalOf = (key: string) => ({
+      kind: "owner" as const,
+      peerKey: `iroh:${key.repeat(32)}`,
+      authority: { v: 2 as const, clawId: "studio", generation: "g1", grantId: "owner-1" },
+    });
+    const register = (name: string, key?: string) =>
+      registerSubscription(pushUrl(name), {
+        binding: { ...browserBinding, ...(key ? { openclawIdPrincipal: principalOf(key) } : {}) },
+      });
+    await register("ended", "ab");
+    await register("kept", "cd");
+    await register("local");
+    await deleteWebPushSubscriptionsOfPeers([principalOf("ab").peerKey], tmpDir);
+    expect((await listSubscriptions()).map((entry) => entry.endpoint).toSorted()).toEqual(
+      ["kept", "local"].map(pushUrl).toSorted(),
+    );
+  });
+
   it("preserves unrelated concurrent registrations", async () => {
     const endpoints = ["a", "b", "c"].map(pushUrl);
     await Promise.all(endpoints.map((url) => registerSubscription(url)));
@@ -793,6 +813,19 @@ describe("sending", () => {
     } finally {
       reads.restore();
     }
+  });
+
+  it("closes idle pooled push connections instead of replaying a failed send", async () => {
+    const selected = await registerSubscription("https://push.example.com/idle");
+    const send = await prepareWebPushNotificationSender(tmpDir);
+    sendNotification.mockRejectedValueOnce(
+      Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+    );
+    const [result] = await send({ subscriptions: [selected], payload: { title: "Idle" } });
+    expect(result).toMatchObject({ ok: false, subscriptionId: selected.subscriptionId });
+    expect(sendNotification).toHaveBeenCalledOnce();
+    const options = sendNotification.mock.calls[0]?.[2] as { agent?: https.Agent } | undefined;
+    expect(options?.agent?.options).toMatchObject({ keepAlive: true, timeout: 15_000 });
   });
 
   it("sends a bounded high-urgency notification only to selected subscriptions", async () => {

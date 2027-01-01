@@ -49,6 +49,8 @@ The Gateway watches `~/.openclaw/openclaw.json` and its `$include` files and aut
 
 ### What hot-applies vs what needs a restart
 
+Changes to `timeouts` require a Gateway restart.
+
 In `hybrid` mode, the Gateway restarts itself when one of these settings changes:
 
 | Category            | Settings that restart the Gateway                                                                                                                                       |
@@ -67,7 +69,7 @@ These settings apply without a Gateway restart:
 | Environment         | Other `env.vars.*` and `env.<KEY>` settings                                                                                                                                                                                                                                                                                                                                                       |
 | Automation          | `hooks`, `cron`                                                                                                                                                                                                                                                                                                                                                                                   |
 | Sessions and tools  | `session`, `messages`, `tools` (except `tools.gatewayPolicy`), `skills`, `mcp` (except Apps listener settings), `audio`, `talk`, `tts`, `memory.citations`, `memory.search`, `attachments.ttlHours`, `transcripts.enabled`, `transcripts.autoStart`                                                                                                                                               |
-| Plugins             | `plugins.entries.*`, `plugins.allow`, `plugins.deny`, `plugins.enabled`, `plugins.slots`, `plugins.load`, `plugins.installs`                                                                                                                                                                                                                                                                      |
+| Plugins             | `plugins.entries.*`, `plugins.allow`, `plugins.deny`, `plugins.enabled`, `plugins.slots`, `plugins.load`                                                                                                                                                                                                                                                                                          |
 | Secrets, approvals  | `secrets` (except `secrets.egressProxy`), `approvals.exec`, `approvals.plugin`, `security.installPolicy`, `security.audit.suppressions`                                                                                                                                                                                                                                                           |
 | UI and logs         | `ui`, `surfaces`, `logging`, `diagnostics.enabled`, `diagnostics.flags`, `diagnostics.cacheTrace.enabled`, `diagnostics.otel` when its plugin is loaded                                                                                                                                                                                                                                           |
 | Updates             | `update.checkOnStart`, `update.channel`, `update.auto.enabled`, `update.auto.schedule`, `telemetry.enabled`, `telemetry.consentedAt`                                                                                                                                                                                                                                                              |
@@ -85,6 +87,7 @@ In a `config.patch` or `config.apply` response, `sentinel.payload.stats.requires
 
 - [Inbound debounce settings](/concepts/messages#inbound-debouncing) apply to the next inbound message.
 - Manually stopped accounts stay stopped until you start them.
+- For channels that support account-scoped reloads, removing a named account stops only that account and clears its runtime state without waiting for unrelated Gateway requests; sibling accounts stay connected. Changes to shared settings or `accounts.default` still reload the whole channel.
 - While a channel or plugin reloads, its webhook routes return `503` with `Retry-After: 1`. Senders must retry.
 
 ### Models, agents, and sessions
@@ -119,7 +122,7 @@ In a `config.patch` or `config.apply` response, `sentinel.payload.stats.requires
 ### Gateway access and credentials
 
 - After a role, proxy, identity scope, or Tailscale change, clients may have to reconnect. Their running work continues.
-- Narrowing a role or identity grant disconnects the affected people and applies from their next message or run. Removing an identity from the proxy allowlist or disabling its sign-in method does the same.
+- Narrowing a role or identity grant disconnects the affected people and applies from their next message or run. Without roles, their existing automations [keep their access](/automation/cron-jobs/how-it-works#who-a-job-runs-as). Removing an identity from the proxy allowlist or disabling its sign-in method does the same.
 - Rotating `gateway.auth.token` or `gateway.auth.password` applies live only when the auth mode stays the same. For SecretRef credentials, set `gateway.auth.mode` explicitly. Clients that used the old secret must reconnect, but their running work continues. If the secret leaked, [stop running work](/gateway/security/network-exposure#stop-running-work) you don't recognize. Browser device tokens created with the old secret are revoked. Independently paired devices stay connected.
 - Rate-limit changes keep recorded failures, so a lower limit can lock a client out at once. Removing `gateway.auth.rateLimit` restores the defaults.
 - Replaced TLS certificate files are picked up without a restart. Changed TLS settings and paths need one. See [Gateway TLS](/gateway/config-gateway#gateway-tls).

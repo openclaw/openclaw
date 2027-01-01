@@ -151,7 +151,6 @@ export function createSidebarSessionWindow(
   const rebuild = () => {
     const scroller = scroll.element();
     const anchor = scroller && anchorAt(scroller.scrollTop - margin);
-    const offset = anchor ? scroller.scrollTop - margin - anchor.top : 0;
     let top = 0;
     positions = current.map((input, index) => {
       const known = measured.get(input.row.key);
@@ -162,8 +161,12 @@ export function createSidebarSessionWindow(
     });
     totalHeight = top;
     const next = anchor && positions.find((item) => item.row.key === anchor.row.key);
-    if (scroller && next && next.top !== anchor?.top) {
-      scroller.scrollTop = margin + next.top + offset;
+    const settle = scroll.pointerHold()?.settle;
+    const shift = anchor && next && next.top - anchor.top;
+    if (settle) {
+      settle();
+    } else if (scroller && shift) {
+      scroller.scrollTop += shift;
     }
     publish();
   };

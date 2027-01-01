@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
+import bunPin from "../../../scripts/lib/openclaw-bun.json" with { type: "json" };
 import { createFixtureLifetime } from "../../../test/helpers/fixture-lifetime.js";
 import {
   awaitGateBeforeSettlement,
@@ -43,12 +44,17 @@ import {
   observeAcknowledgedUpdate,
   prepareLocalWorkspaceArchiveFixture,
   prepareSandboxCheckpointFixture,
+  proveBackgroundReuseCheck,
+  proveMissingSkillFolderWaitsForReuseCheck,
+  proveSetupInputsAreCheckedFirst,
   proveHostAdmittedBuildInputs,
   proveIncrementalWorkspaceEdits,
+  proveReuseCheckSurvivesEndedTurn,
   proveSandboxMutationCheckpoints,
   proveSharedSandboxCheckpoints,
   proveStagedInputCheckpointOwnership,
   proveWorkerOwnedIncrementalWorkspace,
+  proveLosslessRemovalKeepsPendingIntegration,
   proveWorkerOwnedArchive,
 } from "./local-workspace-incremental.test-support.js";
 import {
@@ -80,6 +86,7 @@ import {
   proveWorkspaceWaitAttribution,
   proveWorkspaceIncarnationRecovery,
   proveWarmWorkspaceConflictRecovery,
+  proveWarmWorkspaceProbeConflict,
   proveWarmWorkspaceReuse,
   proveWarmWorkspaceReuseFailure,
 } from "./local-workspace-reuse.test-support.js";
@@ -128,6 +135,9 @@ const archiveFixture = (provisionedPaths: string[] = []) =>
 const treePaths = (tree: string) => git(repo, "ls-tree", "-r", "--name-only", tree);
 
 it("keeps archive preparation worker-owned and lossless", () => proveWorkerOwnedArchive(owner));
+
+it("retains a worktree with a pending integration during lossless removal", () =>
+  proveLosslessRemovalKeepsPendingIntegration(owner));
 
 it("keeps projection-free settlement independent of runtime config", async () => {
   await archiveFixture();
@@ -178,7 +188,22 @@ it.each(["canonical", "projection"] as const)(
   (target) => proveRejectedWorkspaceCheckpoint(owner, target),
 );
 
+it("opens a reused workspace before its check and shows host edits to the first command", () =>
+  proveBackgroundReuseCheck(owner));
+
+it("checks a reused workspace first when a file that setup or the prompt reads differs", () =>
+  proveSetupInputsAreCheckedFirst(owner));
+
+it("waits for the check when a reused workspace has no skill folder yet", () =>
+  proveMissingSkillFolderWaitsForReuseCheck(owner));
+
+it("runs a new turn's own workspace check when the turn it joined has ended", () =>
+  proveReuseCheckSurvivesEndedTurn(owner));
+
 it("reuses warm workspaces and reconciles edits", () => proveWarmWorkspaceReuse(owner));
+
+it("preserves conflicts introduced after a warm reuse probe", () =>
+  proveWarmWorkspaceProbeConflict(owner));
 
 it("cleans checkout files with the enclosing projection staging directory", async () => {
   const remove = vi.spyOn(nativeWorktreeFilesystem, "remove");
@@ -978,6 +1003,60 @@ it("doubles the wait after failed scheduled expiry checks up to a day and checks
   expect((await scheduled()).snapshotsPruned).toBe(1);
   expect(await readProjection()).toBeUndefined();
 });
+
+const bunCache = `.cache/openclaw-bun/${bunPin.tag}`;
+
+it.each([
+  { left: "the Bun cache", pruned: true },
+  { left: "an edited file", file: "source.txt" },
+  { left: "an ignored file", file: ".env.local" },
+  { left: "a file in ignored dist", file: "dist/notes.md" },
+  { left: "a backup in the Bun cache", file: `${bunCache}/manifest.json.backup` },
+  { left: "another Bun cache folder", file: ".cache/openclaw-bun/openclaw-v1-notes/manifest.json" },
+  { left: "a Bun cache Git does not ignore", rules: "" },
+  { left: "the Bun cache beside a saved ignored file", accepted: true, pruned: true },
+])(
+  "expires a retired sandbox only when nothing but the Bun cache is unsaved: $left",
+  async ({ file, accepted, pruned, rules = "dist\n.cache/\n" }) => {
+    const { service, registry, retentionMs } = await archiveFixture();
+    await writeText(canonical, ".gitignore", `*.local\n${rules}`);
+    const projection = await prepare();
+    if (accepted) {
+      await writeText(projection, "guest.local", "accepted\n");
+      await synchronize();
+    }
+    await service.remove({ id: owner.worktree.id, reason: "retention" });
+    expect(Boolean((await readProjection())?.pending_ref)).toBe(Boolean(accepted));
+    await finishRetiredCheckoutForExpiryFixture(owner.worktree);
+    await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
+      removedAt: Date.now() - retentionMs - 1,
+    });
+    for (const name of [
+      `${bunCache}/SHA256SUMS`,
+      `${bunCache}/${bunPin.artifacts["linux-x64"].asset}`,
+      file ?? "",
+    ]) {
+      if (name) {
+        await fs.mkdir(path.dirname(path.join(projection, name)), { recursive: true });
+        await writeText(projection, name, "unsaved\n");
+      }
+    }
+
+    const result = await service.collectArtifacts({});
+
+    if (pruned) {
+      expect(result).toMatchObject({ failedCount: 0, snapshotsPruned: 1 });
+      await expectMissing(projection);
+      return;
+    }
+    expect(result).toMatchObject({
+      failedCount: 1,
+      snapshotsPruned: 0,
+      issues: [expect.objectContaining({ reason: expect.stringContaining("unaccepted edits") })],
+    });
+    await expectText(projection, file ?? `${bunCache}/SHA256SUMS`, "unsaved\n");
+  },
+);
 
 it.each([
   "legacy decoder",

@@ -67,6 +67,11 @@ reported instead of showing local skills.
 
 By default, skills are installed into the agent's workspace `skills/` directory.
 
+Pass `--json` before or after `install` for `ok`, `slug`, `targetDir`, and `version`
+(ClawHub) or `source` (Git or local). Failures return `{ ok: false, error }` and exit 1.
+JSON mode writes audit notices to stderr, skips interactive prompts, keeps blocked
+verdicts terminal, and follows the non-interactive install-policy warning rules.
+
 | Source                            | What it installs                                                                                   |
 | --------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `@owner/<slug>`                   | A ClawHub skill.                                                                                   |
@@ -89,7 +94,7 @@ skill into its own folder first. npm packages and zip files are not supported.
 
 `--as` sets the name you use in chat, slash commands, and agent allowlists. Skills
 installed with `--as` by an older version keep the name from their `SKILL.md`, even when
-you reinstall them. If another skill in the same directory has that name, rerun the
+you reinstall them, unless the skill already uses the `--as` name. If another skill in the same directory has that name, rerun the
 install with `--as <slug> --force` to separate them, then add the new name to any agent
 allowlist that needs it. To rename one that has no conflict, remove its directory and
 install it again.
@@ -183,6 +188,9 @@ Lint checks relative Markdown links, `{baseDir}/`, `./`, and `../` paths, starti
 in the skill's folder. End a folder link with `/`, as in `[examples](assets/)`. It
 skips code blocks, external URLs, and anchor-only links. A bare path without `./`
 is usually not checked.
+For a raw `.md` path ending in a heading slug, such as `./guide.md#setup`, lint
+looks for the literal filename first, then checks `./guide.md`. Other raw paths
+with `#`, such as `./guide#v2.md`, are checked as written.
 
 The Control UI Skills page shows **Missing files** for the same problems, and
 **Fix in chat** opens an unsent repair request.

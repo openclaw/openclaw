@@ -117,6 +117,13 @@ runFakeCodexAppServer({
     "thread/read": ({ params, sendResult }) => {
       sendResult({ thread: threads.get(params.threadId).thread });
     },
+    "thread/turns/list": ({ params, sendResult }) => {
+      const turns = [...threads.get(params.threadId).thread.turns];
+      if (params.sortDirection !== "asc") {
+        turns.reverse();
+      }
+      sendResult({ data: turns.slice(0, params.limit ?? turns.length), nextCursor: null });
+    },
     "thread/unsubscribe": ({ sendResult }) => {
       // Native unsubscribe removes the listener; its loaded thread survives the
       // 30-minute idle-unload delay, including a completed systemError state.

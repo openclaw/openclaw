@@ -2,9 +2,12 @@ import "../../config/sessions/session-accessor.sqlite-replacement-publication.te
 import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
+import { saveSubagentRegistryToSqlite } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptMessage,
+  patchSessionEntryCore,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { applySessionEntryExactReplacements } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
@@ -17,6 +20,13 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { gatewayWithRole } from "../operator-role.test-support.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import * as artifactReads from "../session-transcript-readers.js";
+import {
+  historyPayload,
+  historyRpc,
+  seedHistorySession,
+  withHistoryState,
+} from "./chat-history-fixture.test-support.js";
+import * as historyInputs from "./chat-history-pending-inputs.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import {
   disposeSessionReadContexts,
@@ -29,6 +39,49 @@ const { getReplacementPublicationDelivery } =
 const delivery = getReplacementPublicationDelivery();
 
 afterEach(() => vi.restoreAllMocks());
+
+it("opens idle history when only the subagent registry reports completion", () =>
+  withOpenClawTestState(
+    { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
+    async () => {
+      setRuntimeConfigSnapshot({});
+      const scope = await seedHistorySession("subagent:idle", { lastRunId: "run-1" });
+      await appendTranscriptMessage(scope, { message: { role: "user", content: "Hello" } });
+      const run = createSubagentRunRecord({
+        runId: "run-1",
+        childSessionKey: scope.sessionKey,
+        endedAt: Date.now(),
+        outcome: { status: "ok" },
+      });
+      saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
+      const rpc = historyRpc(await createHistoryReadContext(), scope.sessionKey);
+      const page = historyPayload(await rpc("chat.history"));
+      expect(page).toMatchObject({
+        messages: [{ content: "Hello" }],
+        sessionInfo: { hasActiveRun: false, status: "done" },
+      });
+      expect(historyPayload(await rpc("chat.history", { cursor: page.deltaCursor })).kind).toBe(
+        "delta",
+      );
+    },
+  ));
+
+it("retries once when the stored run finishes after the queue read", () =>
+  withHistoryState(async () => {
+    setRuntimeConfigSnapshot({});
+    const scope = await seedHistorySession("finishing", { lastRunId: "run-1" });
+    const read = historyInputs.readChatHistoryPendingInputs;
+    const reads = vi
+      .spyOn(historyInputs, "readChatHistoryPendingInputs")
+      .mockImplementationOnce(async (...args) => {
+        const snapshot = await read(...args);
+        await patchSessionEntryCore(scope, () => ({ status: "done" }));
+        return snapshot;
+      });
+    const rpc = historyRpc(await createHistoryReadContext(), scope.sessionKey);
+    expect(historyPayload(await rpc("chat.history")).sessionInfo).toMatchObject({ status: "done" });
+    expect(reads).toHaveBeenCalledTimes(2);
+  }));
 
 it.for(["chat.history", "artifacts.list"] as const)(
   "serves a member's %s while a run lifecycle write is still publishing",

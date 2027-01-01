@@ -55,10 +55,11 @@ it("keeps the yield definition unchanged when sibling tools appear or disappear"
   }
 });
 
-it.each([false, true])(
+it.each([undefined, false, true])(
   "names only executable conversation routes (thread targets: %s)",
   (allowThreadTargets) => {
     const source = tool("sessions_send", describeSessionsSendTool({ allowThreadTargets }));
+    expect(source.description.includes("Thread chats rejected")).toBe(!allowThreadTargets);
     expectGuidance(
       describeFirst(source, ["conversations_list", "conversations_send"]).description,
       ["conversations_list", "conversations_send"],

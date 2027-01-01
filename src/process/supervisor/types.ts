@@ -21,6 +21,7 @@ export type ProcessRunActivity = {
   readonly deadlineAtMs?: number;
   readonly resultSettled: boolean;
   readonly lastOutputAtMs: number;
+  readonly escalateCancellation?: () => boolean;
 };
 
 export type RunExit = {
@@ -147,7 +148,7 @@ export type SpawnInput =
       argv0?: string;
       exactEnv?: true;
       windowsVerbatimArguments?: boolean;
-      input?: string;
+      input?: string | (() => Promise<string>);
       prepareInput?: () => void | Promise<void>;
       onInputSubmitted?: () => void;
       prepareTargetSpawn?: () => void | Promise<void>;

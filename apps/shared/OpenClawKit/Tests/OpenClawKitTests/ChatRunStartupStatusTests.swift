@@ -23,6 +23,11 @@ struct ChatRunStartupTests {
         #expect(ChatRunStartup.state(phase: "something_new", retry: nil) == nil)
     }
 
+    @Test func `worktree base preparation shows workspace progress before the model starts`() {
+        #expect(ChatRunStartup.state(phase: "preparing_worktree_base", retry: nil)
+            == .status("Preparing workspace…", retrying: false))
+    }
+
     @Test func `a replayed older status does not come back after the run moved on`() {
         let waiting = self.status("Waiting for a response…", seq: 3)
         // Newer status replaces older; an older or unsequenced one is ignored.
@@ -286,6 +291,20 @@ struct ChatRunStartupTransportTests {
             for: model.beginHistoryRequest(),
             preservingOptimisticLocalMessages: true,
             decodedMessages: []))
+    }
+
+    @Test func `opening a chat mid-reply keeps what woke it`() throws {
+        let model = self.model()
+        defer { model.clearPendingRuns() }
+        let events = #"""
+        [{"runId":"r","seq":1,"ts":1000,"stream":"lifecycle",
+          "data":{"phase":"start","continuation":{"source":"exec"}}}]
+        """#
+        try self.replay(events, model: model)
+        let wake = try #require(model.liveWake)
+        #expect(wake.runID == "r" && wake.source == "exec" && wake.at == 1000)
+        try self.replay(events, model: model)
+        #expect(model.liveWake == wake)
     }
 
     @Test func `history restores startup and orders replayed output before retry`() throws {

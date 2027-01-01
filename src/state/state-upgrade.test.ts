@@ -431,6 +431,27 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each(["locke
   },
 );
 
+it.each([false, true])(
+  "keeps retired plugin files aside at Gateway start, with broken database=%s",
+  (broken) =>
+    withOpenClawTestState({ label: "retired-plugin-files" }, async (state) => {
+      await state.writeConfig({ plugins: { allow: ["device-pair"] } });
+      const source = state.statePath("device-pair-notify.json");
+      fs.writeFileSync(source, "{}");
+      await state.writeText("tui/last-session.json", "{}");
+      if (broken) {
+        await state.writeText("state/openclaw.sqlite", "broken database ".repeat(512));
+        await expect(upgradeStateOnGatewayStart(state.env, () => true)).rejects.toThrow();
+        expect(fs.readFileSync(source, "utf8")).toBe("{}");
+      } else {
+        await upgradeStateOnGatewayStart(state.env, () => true);
+        expect(fs.existsSync(source)).toBe(false);
+        const kept = state.statePath("retired-before-july-2026", "device-pair-notify.json");
+        expect(fs.readFileSync(kept, "utf8")).toBe("{}");
+      }
+    }),
+);
+
 it("keeps cron and legacy migration independent of a failed retirement backup", async () => {
   await withOpenClawTestState({ label: "legacy-retirement-backup" }, async (state) => {
     const cfg = {

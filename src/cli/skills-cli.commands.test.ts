@@ -200,7 +200,9 @@ describe("skills cli commands", () => {
       await fs.mkdir(path.dirname(installed), { recursive: true });
       await fs.symlink(skillDir, installed, "junction");
       await fs.writeFile(path.join(path.dirname(installed), "installed.md"), "");
+      await fs.writeFile(path.join(skillDir, "guide"), "");
       await fs.writeFile(path.join(skillDir, "guide#v2.md"), "");
+      await fs.writeFile(path.join(skillDir, "guide.md"), "# Guide\n\n## Setup\n");
       await fs.mkdir(path.join(skillDir, "directory.md"));
       await fs.mkdir(path.join(peer, "scripts"), { recursive: true });
       await fs.mkdir(path.join(workspace, "src"));
@@ -226,6 +228,10 @@ describe("skills cli commands", () => {
           "![icon][assets]",
           "",
           "[assets]: directory.md/",
+          "",
+          "See [setup](./guide.md#setup), `./guide.md#setup`, and `{baseDir}/guide.md#setup`.",
+          "Also see `./missing.md#setup`.",
+          "Read `{baseDir}/guide#v3.md` and `./guide.md#v2.md`.",
         ].join("\r\n"),
       );
       await expectFailure(["lint", "--agent", "reader", "--json"]);
@@ -242,6 +248,9 @@ describe("skills cli commands", () => {
           { skill: "sample", file, line: 13, target: "gone/" },
           { skill: "sample", file, line: 13, target: "SKILL.md/" },
           { skill: "sample", file, line: 16, target: "directory.md/" },
+          { skill: "sample", file, line: 19, target: "./missing.md#setup" },
+          { skill: "sample", file, line: 20, target: "{baseDir}/guide#v3.md" },
+          { skill: "sample", file, line: 20, target: "./guide.md#v2.md" },
         ],
       });
     });
@@ -261,11 +270,21 @@ describe("skills cli commands", () => {
 
   it.each([
     ["install skills-sh/invalid", "Invalid skills.sh skill reference: skills-sh/invalid", false],
+    ["install . --global --agent main --json", "Use either --global or --agent, not both.", true],
+    ["install . --json", "source install disabled in test", true],
+    ["install blocked --json", "Blocked", true, 1],
     ["update", "Provide a skill slug or use --all.", false],
     ["update --json", "Provide a skill slug or use --all.", true],
     ["update calendar --all --json", "Use either a skill slug or --all.", true],
     ["verify weather --global --agent main", "Use either --global or --agent, not both.", true],
-  ])("preserves terminal failures for %s", async (argv, message, json) => {
+  ])("preserves terminal failures for %s", async (argv, message, json, installs = 0) => {
+    setTty(true);
+    mocks.install.mockResolvedValue({
+      ok: false,
+      code: "clawhub_download_blocked",
+      warning: "Audit",
+      error: "Blocked",
+    });
     const exit = new ExitError(1);
     await runtime.exit.withImplementation(
       () => {
@@ -278,7 +297,8 @@ describe("skills cli commands", () => {
     expect(stdout).toEqual(
       json ? [JSON.stringify({ ok: false, error: { type: "cli_error", message } }, null, 2)] : [],
     );
-    expectUnused(mocks.install, mocks.update, mocks.verify, mocks.target);
+    expectUnused(mocks.gateway, mocks.update, mocks.verify, mocks.target);
+    expect(mocks.install).toHaveBeenCalledTimes(installs);
   });
 
   beforeEach(() => {
@@ -351,6 +371,29 @@ describe("skills cli commands", () => {
     expectUnused(mocks.install, mocks.sourceInstall);
   });
   it.each([
+    ["./local-skill", ""],
+    ["@owner/calendar", "   "],
+  ])("rejects a blank --version before a forced install of %s", async (spec, version) => {
+    await expectFailure(
+      ["install", spec, "--version", version, "--force"],
+      "--version must not be blank",
+    );
+    expectUnused(mocks.install, mocks.sourceInstall);
+  });
+  it.each([
+    ["@owner/calendar", "--version", ""],
+    ["@owner/calendar", "--version", "   "],
+    ["@owner/calendar", "--tag", ""],
+    ["@owner/calendar", "--tag", "   "],
+  ])("rejects a blank %s %s before verifying a skill", async (slug, flag, value) => {
+    const expected =
+      flag === "--version" ? "--version must not be blank" : "--tag must not be blank";
+    await expectFailure(["verify", slug, flag, value]);
+    expect(stdout.join("\n")).toContain(expected);
+    expectUnused(mocks.target, mocks.verify);
+  });
+
+  it.each([
     ["git:owner/tools", "git"],
     [".", "path"],
     ["..", "path"],
@@ -377,6 +420,24 @@ describe("skills cli commands", () => {
       expect.stringContaining("Skill files changed, but local Gateway refresh failed:"),
     );
     expect(runtime.exit).not.toHaveBeenCalled();
+  });
+  it("reports local and ClawHub installs as JSON without prompting", async () => {
+    setTty(true);
+    const local = { slug: "tools", source: "path", targetDir: "/tmp/workspace/skills/tools" };
+    mocks.sourceInstall.mockResolvedValue(local);
+    await run("--json install . --as tools");
+    expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({ ok: true, ...local });
+    expect(mocks.sourceInstall.mock.calls[0]?.[0]).not.toHaveProperty("onInstallPolicyWarning");
+
+    runtime.writeJson.mockClear();
+    mocks.install.mockResolvedValue(installedCalendar());
+    await run("install calendar --json");
+    expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith(installedCalendar());
+    const call = mocks.install.mock.calls[0]?.[0];
+    expect(call?.confirmInstall).toBeUndefined();
+    call?.logger?.info("Audit notice");
+    expect(runtime.log).toHaveBeenCalledWith("Audit notice");
+    expect(runtime.error).not.toHaveBeenCalled();
   });
   it("keeps a local install from refreshing a configured remote Gateway", async () => {
     mocks.config.mockReturnValue({ gateway: { mode: "remote" } });
@@ -663,7 +724,7 @@ describe("skills cli commands", () => {
       await fs.mkdir(path.dirname(databasePath), { recursive: true });
       {
         using database = new DatabaseSync(databasePath);
-        database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+        database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`);
       }
       const before = await fs.readFile(databasePath);
       const { readBestEffortConfig } =

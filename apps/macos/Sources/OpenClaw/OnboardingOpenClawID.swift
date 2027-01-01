@@ -103,6 +103,7 @@ enum OnboardingOpenClawIDStep: Equatable {
 enum OnboardingOpenClawIDProblem: Equatable {
     case clawOffline(claw: String)
     case denied(claw: String)
+    case deviceLimit(claw: String)
     case expired(claw: String)
     case kitInvalid(claw: String)
     case notInvited(account: String)
