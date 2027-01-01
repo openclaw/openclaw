@@ -71,7 +71,7 @@ describe("PhoneSheet", () => {
     expect(handle.overlay.open).toBe(false);
   });
 
-  it("closes when the browser never reports the end of the slide", async () => {
+  it("closes and reopens in place when the browser loses track of the slide", async () => {
     const { view, handle, surface, part } = mountSheet();
     await userEvent.click(view.getByRole("button", { name: "Filters" }));
     await phase(surface, "open");
@@ -82,9 +82,14 @@ describe("PhoneSheet", () => {
       Object.defineProperty(animation, "finished", { value: new Promise(() => {}) });
       return animation;
     });
+    vi.spyOn(panel, "getAnimations").mockReturnValue([]);
     expect(handle.hide()).toBe(true);
     await phase(surface, "hidden");
     expect(handle.overlay.open).toBe(false);
+
+    await userEvent.click(view.getByRole("button", { name: "Filters" }));
+    await phase(surface, "open");
+    await vi.waitFor(() => expect(getComputedStyle(panel).transform).toBe("none"));
   });
 
   it("ignores a hide while closed, so the next opening stays open", async () => {
