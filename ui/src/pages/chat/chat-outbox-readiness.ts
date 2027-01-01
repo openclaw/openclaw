@@ -456,6 +456,9 @@ export async function reconcileStoredChatOutboxHead(
     if (backgroundRetryLeaf !== undefined && (emptyRetry || !chatOutboxRequiresIdle(item))) {
       return { status: "send", item: current, backgroundRetryLeaf };
     }
+    if (row && !chatOutboxRequiresIdle(item)) {
+      return { status: "send", item: current };
+    }
     if (!row || row.hasActiveRun === true || isSessionTurnOpen(row)) {
       return "blocked";
     }
