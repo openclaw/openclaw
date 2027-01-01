@@ -3,11 +3,9 @@ import {
   asFiniteNumberInRange,
   asPositiveSafeInteger as normalizePositiveInteger,
 } from "@openclaw/normalization-core/number-coercion";
-import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
+import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 
-// Chat and the Gateway decode the same stored metadata. File extension inference
-// belongs to the server and would pull Node's path module into the browser.
 export type MediaFact = {
   path?: string;
   url?: string;
@@ -44,9 +42,7 @@ export function readPersistedMediaFactInputs(
   message: object,
 ): Array<MediaFactInput | null> | undefined {
   const metadata = asNonArrayRecord(asNonArrayRecord(message)["__openclaw"]);
-  return Array.isArray(metadata.media)
-    ? (metadata.media as Array<MediaFactInput | null>)
-    : undefined;
+  return Array.isArray(metadata.media) ? metadata.media : undefined;
 }
 
 export function isGenericBinaryMediaContentType(contentType?: string | null): boolean {
@@ -69,7 +65,8 @@ export function normalizeMediaFact<TInput extends MediaFactInput>(
   index: number,
   defaults: MediaFactDefaults<TInput> = {},
 ): MediaFact {
-  const input = asNonArrayRecord(media) as TInput;
+  const entry = isRecord(media) ? media : undefined;
+  const input: MediaFactInput = entry ?? {};
   const workspaceDir = normalizeOptionalString(input.workspaceDir) ?? defaults.workspaceDir;
   const contentType = normalizeOptionalString(input.contentType);
   const durationMs = normalizePositiveInteger(input.durationMs);
@@ -92,7 +89,9 @@ export function normalizeMediaFact<TInput extends MediaFactInput>(
     ...(input.nativeAudio === true ? { nativeAudio: true as const } : {}),
     ...(input.audioUpload === true ? { audioUpload: true as const } : {}),
     ...(input.audioCaption ? { audioCaption: normalizeOptionalString(input.audioCaption) } : {}),
-    transcribed: input.transcribed === true || defaults.transcribed?.(input, index) === true,
+    transcribed:
+      input.transcribed === true ||
+      (entry !== undefined && defaults.transcribed?.(entry, index) === true),
     messageId: normalizeOptionalString(input.messageId) ?? defaults.messageId,
     ...(input.source === "quote" ? { source: "quote" } : {}),
     ...(workspaceDir ? { workspaceDir } : {}),

@@ -34,7 +34,6 @@ it("bundles Chat attachment metadata without Node built-ins", async () => {
           if (isBuiltin(id)) {
             builtins.add(id);
           }
-          // Isolate the media edges of each UI entry, then follow all their dependencies.
           if (importer && entries.includes(importer)) {
             const source = normalizePath(id);
             if (!source.includes("/packages/media-core/src/") && !source.includes("/src/media/")) {
