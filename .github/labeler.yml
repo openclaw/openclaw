@@ -791,6 +791,12 @@
       - any-glob-to-any-file:
           - "extensions/novita/**"
           - "docs/providers/novita.md"
+"extensions: orvado":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "extensions/orvado/**"
+          - "docs/providers/orvado.md"
+          - "docs/plugins/reference/orvado.md"
 "extensions: qianfan":
   - changed-files:
       - any-glob-to-any-file:

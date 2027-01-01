@@ -127,7 +127,7 @@ Browser, Canvas, Diffs, and the memory family preserve the approved shapes from 
 
 FaceTime reuses the existing [Voice Call phone glyph](voice-call/assets/activity.svg) byte-for-byte for its realtime voice carrier.
 
-Teams Meetings and Slack Huddles use the same video-camera glyph, not the Microsoft Teams or Slack logos. Kie uses a monochrome trace of the [official Kie header mark](https://kie.ai/logo-icon.webp).
+Teams Meetings and Slack Huddles use the same video-camera glyph, not the Microsoft Teams or Slack logos. Kie uses a monochrome trace of the [official Kie header mark](https://kie.ai/logo-icon.webp). Orvado combines the six petals of the [official Orvado mark](https://orvado.dev/) into a single `currentColor` path.
 
 OpenClaw ID remote access reuses the existing [Visitor Access people glyph](visitor-access/assets/activity.svg) byte-for-byte for access management.
 

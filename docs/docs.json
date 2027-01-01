@@ -3084,6 +3084,7 @@
                       "providers/litellm",
                       "providers/neon",
                       "providers/openrouter",
+                      "providers/orvado",
                       "providers/requesty",
                       "providers/vercel-ai-gateway"
                     ]

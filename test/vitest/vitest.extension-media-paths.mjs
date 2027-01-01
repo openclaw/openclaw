@@ -5,6 +5,7 @@ export const mediaExtensionTestRoots = [
   "extensions/fal",
   "extensions/image-generation-core",
   "extensions/kie",
+  "extensions/orvado",
   "extensions/pixverse",
   "extensions/runway",
   "extensions/talk-voice",

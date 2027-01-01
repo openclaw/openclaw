@@ -10,6 +10,7 @@ export const DEFAULT_LIVE_VIDEO_MODELS: Record<string, string> = {
   minimax: "minimax/MiniMax-Hailuo-2.3",
   novita: "novita/wan2.6-t2v",
   openrouter: "openrouter/google/veo-3.1-fast",
+  orvado: "orvado/kling-4.0",
   pixverse: "pixverse/v6",
   qwen: "qwen/wan2.6-t2v",
   runway: "runway/gen4.5",
@@ -19,7 +20,7 @@ export const DEFAULT_LIVE_VIDEO_MODELS: Record<string, string> = {
   zai: "zai/cogvideox-3",
 };
 
-const NO_BUFFER_VIDEO_TO_VIDEO_PROVIDERS = new Set(["alibaba", "google", "qwen", "xai"]);
+const NO_BUFFER_VIDEO_TO_VIDEO_PROVIDERS = new Set(["alibaba", "google", "orvado", "qwen", "xai"]);
 
 type LiveVideoModel = { providerId: string; modelRef: string };
 
@@ -33,7 +34,7 @@ export function resolveLiveVideoResolution(
   ) {
     return "768P";
   }
-  if (["novita", "openrouter", "alibaba", "qwen"].includes(providerId)) {
+  if (["novita", "openrouter", "orvado", "alibaba", "qwen"].includes(providerId)) {
     return "720P";
   }
   if (providerId === "google") {
@@ -55,7 +56,7 @@ export function canRunBufferBackedVideoToVideoLiveLane(params: LiveVideoModel): 
 
 export function canRunBufferBackedImageToVideoLiveLane(params: LiveVideoModel): boolean {
   const providerId = normalizeLowercaseStringOrEmpty(params.providerId);
-  if (providerId === "vydra") {
+  if (providerId === "vydra" || providerId === "orvado") {
     return false;
   }
   if (providerId === "alibaba" || providerId === "qwen") {

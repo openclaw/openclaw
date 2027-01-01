@@ -101,6 +101,7 @@ Run `openclaw infer video providers` to see providers on this host.
 | `minimax-portal` | [minimax](/plugins/reference/minimax)       | Included in OpenClaw                                            |
 | `novita`         | [novita](/plugins/reference/novita)         | [Install separately](/plugins/reference/novita#distribution)    |
 | `openrouter`     | [openrouter](/plugins/reference/openrouter) | Included in OpenClaw                                            |
+| `orvado`         | [orvado](/plugins/reference/orvado)         | Included in OpenClaw                                            |
 | `pixverse`       | [pixverse](/plugins/reference/pixverse)     | [Install separately](/plugins/reference/pixverse#distribution)  |
 | `qwen`           | [qwen](/plugins/reference/qwen)             | [Install separately](/plugins/reference/qwen#distribution)      |
 | `runway`         | [runway](/plugins/reference/runway)         | Included in OpenClaw                                            |

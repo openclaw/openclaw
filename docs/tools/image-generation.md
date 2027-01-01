@@ -132,6 +132,7 @@ Run `openclaw infer image providers` to see providers on this host.
 | `minimax-portal`    | [minimax](/plugins/reference/minimax)                     | Included in OpenClaw                                            |
 | `openai`            | [openai](/plugins/reference/openai)                       | Included in OpenClaw                                            |
 | `openrouter`        | [openrouter](/plugins/reference/openrouter)               | Included in OpenClaw                                            |
+| `orvado`            | [orvado](/plugins/reference/orvado)                       | Included in OpenClaw                                            |
 | `vydra`             | [vydra](/plugins/reference/vydra)                         | [Install separately](/plugins/reference/vydra#distribution)     |
 | `xai`               | [xai](/plugins/reference/xai)                             | Included in OpenClaw                                            |
 

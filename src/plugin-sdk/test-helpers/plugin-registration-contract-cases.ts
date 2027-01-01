@@ -162,6 +162,12 @@ export const pluginRegistrationContractCases = {
     musicGenerationProviderIds: ["openrouter"],
     videoGenerationProviderIds: ["openrouter"],
   },
+  orvado: {
+    pluginId: "orvado",
+    providerIds: ["orvado"],
+    imageGenerationProviderIds: ["orvado"],
+    videoGenerationProviderIds: ["orvado"],
+  },
   parallel: {
     pluginId: "parallel",
     webSearchProviderIds: ["parallel", "parallel-free"],

@@ -73,6 +73,7 @@ export default {
   opencode: "OpenCode Zen",
   "opencode-go": "OpenCode Go",
   openrouter: "OpenRouter",
+  orvado: "Orvado",
   parallel: "Parallel",
   particle: "Particle",
   "perplexity-decisions": "Perplexity",

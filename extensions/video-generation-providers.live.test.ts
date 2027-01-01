@@ -50,6 +50,7 @@ import kiePlugin from "./kie/index.js";
 import minimaxPlugin from "./minimax/index.js";
 import novitaPlugin from "./novita/index.js";
 import openrouterPlugin from "./openrouter/index.js";
+import orvadoPlugin from "./orvado/index.js";
 import pixversePlugin from "./pixverse/index.js";
 import qwenPlugin from "./qwen/index.js";
 import runwayPlugin from "./runway/index.js";
@@ -133,6 +134,12 @@ const CASES: LiveProviderCase[] = [
     pluginId: "openrouter",
     pluginName: "OpenRouter Provider",
     providerId: "openrouter",
+  },
+  {
+    plugin: orvadoPlugin,
+    pluginId: "orvado",
+    pluginName: "Orvado Provider",
+    providerId: "orvado",
   },
   {
     plugin: pixversePlugin,

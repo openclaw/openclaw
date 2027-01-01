@@ -12,6 +12,7 @@ describe("video-generation live-test helpers", () => {
     ["minimax", "minimax/MiniMax-Hailuo-2.3", "768P"],
     ["novita", "novita/wan2.6-t2v", "720P"],
     ["novita", "novita/minimax-hailuo-2.3-t2v", "768P"],
+    ["orvado", "orvado/kling-4.0", "720P"],
     ["pixverse", "pixverse/v6", "540P"],
     ["google", "google/gemini-omni-1.2-flash", "360P"],
   ] as const)("uses a supported %s live resolution", (providerId, modelRef, expected) => {
@@ -25,6 +26,7 @@ describe("video-generation live-test helpers", () => {
       ["runway", "runway/gen4.5", false],
       ["alibaba", "alibaba/wan2.6-r2v", false],
       ["qwen", "qwen/wan2.6-r2v", false],
+      ["orvado", "orvado/seedance-2.6", false],
       ["xai", "xai/grok-imagine-video", false],
     ] as const) {
       expect(canRunBufferBackedVideoToVideoLiveLane({ providerId, modelRef }), modelRef).toBe(
@@ -43,6 +45,7 @@ describe("video-generation live-test helpers", () => {
       ["alibaba", "alibaba/wan2.6-r2v", false],
       ["qwen", "qwen/wan2.6-r2v-flash", false],
       ["vydra", "vydra/veo3", false],
+      ["orvado", "orvado/kling-4.0", false],
       ["together", "together/Wan-AI/wan2.7-t2v", false],
       ["together", "together/Wan-AI/wan2.7-i2v", true],
     ] as const) {
