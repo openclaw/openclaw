@@ -224,11 +224,6 @@ it("names what it could not repair", async () => {
   await withOpenClawTestState({ label: "qqbot-cron-unresolved" }, async (state) => {
     const cfg: OpenClawConfig = {
       agents: { entries: { main: {} } },
-      cron: {
-        delivery: { channel: "qqbot", to },
-        failureAlert: { channel: "qqbot", to, accountId: "default" },
-        agents: { main: { failureAlert: { channel: "qqbot", to } } },
-      },
     };
     const store = state.statePath("cron", "jobs.json");
     await saveCronJobsStore(store, {
@@ -238,11 +233,7 @@ it("names what it could not repair", async () => {
     const before = await loadCronJobsStore(store);
     const result = await repairQQBotCronAccounts({ cfg, accountId: "work", env: state.env });
     expect(result.changes).toEqual([]);
-    expect(result.warnings).toEqual([
-      expect.stringMatching(
-        /"work".*in: cron\.delivery, cron\.agents\.main\.failureAlert, saved automations \(/u,
-      ),
-    ]);
+    expect(result.warnings).toEqual([expect.stringMatching(/"work".*in: saved automations \(/u)]);
     expect(await loadCronJobsStore(store)).toEqual(before);
   });
 });

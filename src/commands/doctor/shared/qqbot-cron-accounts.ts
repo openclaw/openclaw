@@ -18,31 +18,7 @@ import { getOpenClawDatabaseMaintenanceScope } from "../../../state/openclaw-sta
 import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
 import { readCronStoreSelectionForDoctor } from "../cron/default-store-selection.js";
 import { inspectCronJobsForDoctor, repairCronJobsForDoctor } from "../cron/store-repair.js";
-
-function namesQQBot(channel: string | undefined, to: string): boolean {
-  return channel === "qqbot" || ((channel ?? "last") === "last" && /^\s*qqbot:/iu.test(to));
-}
-
-function listUnnamedCronDefaults(cfg: OpenClawConfig): string[] {
-  const cron = getRecord(cfg.cron);
-  const scopes = ["agents", "creators"].flatMap((group) =>
-    Object.entries(getRecord(cron?.[group]) ?? {}).map(
-      ([id, value]) => [`cron.${group}.${id}`, value] as const,
-    ),
-  );
-  return [["cron", cron] as const, ...scopes].flatMap(([path, scope]) =>
-    ["delivery", "failureAlert"].flatMap((field) => {
-      const route = getRecord(getRecord(scope)?.[field]);
-      const to = normalizeOptionalString(route?.to);
-      const unnamed =
-        to &&
-        namesQQBot(normalizeOptionalString(route?.channel), to) &&
-        route?.mode !== "webhook" &&
-        !route?.accountId;
-      return unnamed ? [`${path}.${field}`] : [];
-    }),
-  );
-}
+import { namesQQBot } from "./legacy-config-migrations.qqbot-account.js";
 
 async function usesDefaultAccount(
   cfg: OpenClawConfig,
@@ -124,7 +100,7 @@ export async function repairQQBotCronAccounts(params: {
   const env = params.env ?? process.env;
   const changes: string[] = [];
   const warnings: string[] = [];
-  const unresolved = listUnnamedCronDefaults(cfg);
+  const unresolved: string[] = [];
   try {
     const selection = requireCronStoreSelection(await readCronStoreSelectionForDoctor(cfg, env));
     const inventory = await inspectCronJobsForDoctor({ env });
