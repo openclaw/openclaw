@@ -363,7 +363,7 @@ export async function readInstalledSkill(
   name: string,
   signal?: AbortSignal,
   relativePath?: string,
-  options?: { readCallable?: boolean },
+  canReadFile?: (filePath: string) => boolean,
 ): Promise<SkillInstructionResult> {
   signal?.throwIfAborted();
   const skill = skills.find((entry) => entry.name === name);
@@ -383,11 +383,9 @@ export async function readInstalledSkill(
       throw new ToolInputError("relativePath must stay inside the skill directory.");
     }
     if (!skill.resourceRoot) {
-      const companionPath = options?.readCallable
-        ? resolveSkillCompanionReadPath(skill, relativePath)
-        : undefined;
+      const companionPath = resolveSkillCompanionReadPath(skill, relativePath);
       throw new ToolInputError(
-        companionPath
+        companionPath && canReadFile?.(companionPath)
           ? `This placement is instruction-only; omit relativePath, or call read(${JSON.stringify({ path: companionPath })}).`
           : "This placement is instruction-only; omit relativePath.",
       );

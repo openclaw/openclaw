@@ -68,6 +68,15 @@ export function formatSkillInstructionsForModel(
   return { text: render(low), whole: false };
 }
 
+type ReadScope = (filePath: string) => boolean;
+const sandboxReadScopes = new WeakMap<AgentToolAvailabilityBinding, ReadScope>();
+
+export function bindSandboxReadScope(tool: AnyAgentTool, scope: ReadScope) {
+  const binding = { prepare() {} };
+  sandboxReadScopes.set(binding, scope);
+  bindAgentToolAvailability(tool, binding);
+}
+
 const skillReadCapabilities = new WeakMap<
   AgentToolAvailabilityBinding,
   { supportsRelativePath: boolean; hasFileReadableCompanions: boolean }
@@ -87,18 +96,27 @@ export function createInstalledSkillTools(
   }
   const budget = resolveToolResultBudget(options?.modelContextWindowTokens);
   let readTool: object | undefined;
+  let readScope: ReadScope | undefined;
   const isReadCallable = () => readTool !== undefined && isAgentToolExecutionAvailable(readTool);
+  const canReadFile = (filePath: string) => isReadCallable() && (readScope?.(filePath) ?? true);
+  const capabilities = {
+    supportsRelativePath: skills.some((skill) => skill.resourceRoot !== undefined),
+    hasFileReadableCompanions: false,
+  };
   const readerBinding: AgentToolAvailabilityBinding = {
     prepare(_tool, callableTools) {
       readTool = callableTools.get("read");
+      const binding = readTool && getAgentToolAvailabilityBinding(readTool);
+      readScope = binding && sandboxReadScopes.get(binding);
+      capabilities.hasFileReadableCompanions = skills.some(
+        (skill) =>
+          !skill.resourceRoot &&
+          hasFileReadableSkillCompanions(skill) &&
+          canReadFile(skill.location),
+      );
     },
   };
-  skillReadCapabilities.set(readerBinding, {
-    supportsRelativePath: skills.some((skill) => skill.resourceRoot !== undefined),
-    hasFileReadableCompanions: skills.some(
-      (skill) => skill.resourceRoot === undefined && hasFileReadableSkillCompanions(skill),
-    ),
-  });
+  skillReadCapabilities.set(readerBinding, capabilities);
   let readAuthority: object | undefined;
   return [
     bindAgentToolAvailability<AnyAgentTool>(
@@ -148,14 +166,17 @@ export function createInstalledSkillTools(
             required: params.relativePath !== undefined || params.relative_path !== undefined,
             trim: false,
           });
-          const readCallable = isReadCallable();
-          const instructions = await readInstalledSkill(skills, name, signal, relativePath, {
-            readCallable,
-          });
+          const instructions = await readInstalledSkill(
+            skills,
+            name,
+            signal,
+            relativePath,
+            canReadFile,
+          );
           const { text, whole } = formatSkillInstructionsForModel(
             instructions,
             budget,
-            readCallable,
+            isReadCallable(),
           );
           const result = {
             content: [{ type: "text" as const, text }],

@@ -23,7 +23,7 @@ import {
   gateAgentToolExecution,
   markAgentToolExecutionUnavailable,
 } from "./agent-tool-availability.js";
-import { createOpenClawCodingTools } from "./agent-tools.js";
+import { createOpenClawCodingTools, createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import { resolveCodeModeSkills } from "./code-mode-skills.js";
 import {
   applyCodeModeCatalog,
@@ -34,11 +34,15 @@ import {
 import { createCatalogCodeModeHarness, resetCodeModeTestState } from "./code-mode.test-support.js";
 import { bindHostSkillCatalog } from "./harness/host-skills.js";
 import { prepareInstalledSkillCatalog } from "./installed-skill-runtime.js";
+import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
+import { buildSandboxFsMounts, resolveSandboxFsPathWithMounts } from "./sandbox/fs-paths.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
+import { createSandboxFsBridgeFromResolver } from "./test-helpers/host-sandbox-fs-bridge.js";
 import { formatToolExecutionGatedMessage } from "./tool-policy-shared.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
+import type { AnyAgentTool } from "./tools/common.js";
 import { createCronTool } from "./tools/cron-tool.js";
 import { createInstalledSkillTools } from "./tools/installed-skill-tools.js";
 import { createProgressCardTool } from "./tools/progress-card-tool.js";
@@ -602,8 +606,8 @@ it("scopes companion-read prompt guidance and refusals to supported placements a
   const setup = (
     discoverySkills: ReturnType<typeof makeSkill>[],
     sandbox?: ReturnType<typeof createSandboxTestContext>,
+    readTool: AnyAgentTool = createStubTool("read"),
   ) => {
-    const readTool = createStubTool("read");
     const catalog = prepareInstalledSkillCatalog({
       snapshot: {
         prompt: "",
@@ -635,6 +639,70 @@ it("scopes companion-read prompt guidance and refusals to supported placements a
   const sandboxed = setup([sandboxSkill], createSandboxTestContext());
   const nodeOnly = setup([nodeSkill]);
   const neutralRefusal = /^Error: This placement is instruction-only; omit relativePath\.(?:\n|$)/;
+
+  await fs.mkdir(path.join(dir, "skills/demo"), { recursive: true });
+  await fs.writeFile(path.join(dir, "skills/demo/notes.md"), "Mounted notes");
+  const sandbox = createSandboxTestContext({
+    overrides: {
+      workspaceDir: dir,
+      agentWorkspaceDir: dir,
+      sessionKey: "agent:main:invited",
+      containerWorkdir: "/agent",
+      workspaceAccess: "ro",
+    },
+    dockerOverrides: { workdir: "/agent" },
+  });
+  const mounts = buildSandboxFsMounts(sandbox);
+  sandbox.fsBridge = createSandboxFsBridgeFromResolver(
+    (filePath, cwd = dir) =>
+      resolveSandboxFsPathWithMounts({
+        filePath,
+        cwd,
+        defaultWorkspaceRoot: dir,
+        defaultContainerRoot: sandbox.containerWorkdir,
+        mounts,
+      }),
+    mounts,
+  );
+  const mounted = makeSkill("demo", "/openclaw/skills/demo/SKILL.md");
+  const request = 'return await skills.read("demo", "notes.md");';
+  const recovery = 'read({"path":"/openclaw/skills/demo/notes.md"})';
+  for (const participant of [false, true]) {
+    const reader = createOpenClawCodingToolsInternal({
+      config: {},
+      sandbox,
+      workspaceDir: dir,
+      requireWorkspaceOnly: true,
+      ...(participant &&
+        prepareParticipationTestRun({
+          kind: "send",
+          profileId: "guest",
+          sessionKey: sandbox.sessionKey,
+          permission: "workspace",
+        })),
+    }).find((tool) => tool.name === "read")!;
+    const guarded = setup([mounted], sandbox, reader);
+    const result = await guarded.complete(request);
+    const followUp = await guarded.complete(`return await ${recovery};`);
+    if (participant) {
+      expect(followUp).toMatchObject({
+        status: "failed",
+        error: expect.stringContaining("Path escapes sandbox root"),
+      });
+      expect(guarded.render()).not.toContain("use `read`");
+      expect(result).toMatchObject({
+        status: "failed",
+        error: expect.stringMatching(neutralRefusal),
+      });
+    } else {
+      expect(guarded.render()).toContain("use `read`");
+      expect(result).toMatchObject({ status: "failed", error: expect.stringContaining(recovery) });
+      expect(followUp).toMatchObject({
+        status: "completed",
+        value: { kind: "text", content: "Mounted notes" },
+      });
+    }
+  }
 
   expect(local.render()).toContain("await skills.read(name, relativePath)");
   const sandboxPrompt = sandboxed.render();
