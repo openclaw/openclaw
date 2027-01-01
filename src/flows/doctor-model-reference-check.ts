@@ -7,6 +7,7 @@ import {
   isUtilityModelNotOffered,
   UTILITY_MODEL_NOT_OFFERED_NOTE,
 } from "../commands/models/list.status-utility.js";
+import { resolveConfigPath } from "../config/paths.js";
 import { hasActiveGatewayExecCredential } from "./doctor-gateway-exec-credential.js";
 import type { HealthCheck, HealthFinding } from "./health-checks.js";
 
@@ -22,6 +23,20 @@ export const modelReferenceCheck: HealthCheck = {
       ctx.allowExecSecretRefs !== true &&
       (await hasActiveGatewayExecCredential({ cfg: ctx.cfg, env: ctx.env }));
     const catalog = catalogSkipped ? undefined : await readModelCatalog(ctx.cfg);
+    const env = ctx.env ?? process.env;
+    const hasCustomConfig =
+      env.OPENCLAW_PROFILE &&
+      (env.OPENCLAW_CONFIG_PATH || env.OPENCLAW_STATE_DIR) &&
+      resolveConfigPath(env) !==
+        resolveConfigPath({
+          ...env,
+          OPENCLAW_CONFIG_PATH: undefined,
+          OPENCLAW_STATE_DIR: undefined,
+        });
+    const repairCommand = formatRecoveryCommand(
+      "openclaw doctor --fix",
+      hasCustomConfig ? { OPENCLAW_CONTAINER_HINT: env.OPENCLAW_CONTAINER_HINT } : env,
+    );
     const findings = inspectConfiguredModelReferences({
       cfg: ctx.cfg,
       env: ctx.env,
@@ -32,7 +47,7 @@ export const modelReferenceCheck: HealthCheck = {
         ? {
             message: `Configured model "${inspection.ref}" is a legacy reference. Doctor can migrate it to "${migrationTarget}".`,
             requirement: `full model reference "${migrationTarget}"`,
-            fixHint: `Run \`${formatRecoveryCommand("openclaw doctor --fix", ctx.env)}\` to migrate this model reference to "${migrationTarget}".`,
+            fixHint: `Run \`${repairCommand}\` to migrate this model reference to "${migrationTarget}".`,
           }
         : undefined;
       const unknownProvider = inspection.status === "unknown-provider";
