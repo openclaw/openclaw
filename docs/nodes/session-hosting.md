@@ -102,11 +102,13 @@ openclaw gateway call sessions.describe --params '{"key":"<session-key>"}'
 
 If `session.placement.state` is `failed`, check `session.placement.recoveryError` and follow [placement troubleshooting](/gateway/cloud-workers/troubleshooting) before retrying.
 
-Wait for `placement.state` in the dispatch response or `session.placement.state` in the description to show `active`. Then send the first message with [the same session key](/cli/agent).
+Wait for `placement.state` in the dispatch response or `session.placement.state` in the description to show `active`. Then [send the first message](/cli/gateway/query) with the same session key.
 
 ```bash
-openclaw agent --session-key '<session-key>' --message "List the files in this workspace."
+openclaw gateway call sessions.send --params '{"key":"<session-key>","message":"List the files in this workspace."}'
 ```
+
+`started` means the Gateway accepted the message. The reply arrives later.
 
 ### Tools on hosted turns
 
