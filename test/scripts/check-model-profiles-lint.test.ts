@@ -138,6 +138,32 @@ it("credits local selector results alongside parsed YAML", () => {
   check(0);
 });
 
+it("checks both comparison operands across assertion imports without excusing literal mirrors", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/comparison-model-profile.test.ts";
+  const imports = `import assert from 'node:assert/strict';
+    import { deepStrictEqual as compare } from 'node:assert';
+    import { expect as verify } from 'vitest';
+    import { select } from './model-profile-selection.js';`;
+  write(
+    file,
+    `${imports}
+    it('observes the selector', () => assert.equal(select().level, parseYaml(input).spec.level));
+    it('reverses operands', () => compare(parseYaml(input).spec, select()));
+    it('uses a matcher', () => verify(parseYaml(input).spec.level).toBe(select().level));
+    it('checks a predicate', () => assert(select().level === parseYaml(input).spec.level));`,
+  );
+  check(0);
+  write(
+    file,
+    `${imports}
+    it('copies YAML', () => assert.equal(parseYaml(input).spec.level, 'high'));
+    it('copies classes', () => compare(['openclaw:demo'], ['openclaw:demo']));
+    it('copies literals', () => verify(['openclaw:demo']).toEqual(['openclaw:demo']));`,
+  );
+  expect(check(1)).toContain("comparison-model-profile.test.ts: 3 > 0");
+});
+
 it("follows namespace imports through a local profile selector", () => {
   const { write, check } = repo();
   write(
@@ -331,6 +357,24 @@ it("preserves sparse debt on prune but counts real working-tree deletions", () =
   expect(check(1)).toContain("--prune");
   check(0, "--prune");
   expect(read(baseline)).not.toContain(allowance);
+});
+
+it("reads a sparse baseline from the index but rejects a real baseline deletion", () => {
+  const { write, check, git, commit, file } = repo();
+  write(family, chat + behavior);
+  write(baseline, "profile-leaf-count-ratchet extensions/demo/model-profiles\t1\n");
+  commit();
+  git("sparse-checkout", "set", "--cone", "extensions");
+  expect(fs.existsSync(file(baseline))).toBe(false);
+  check(0);
+  check(0, "--staged");
+  check(0, "--prune");
+  expect(fs.existsSync(file(baseline))).toBe(false);
+  write(family, chat + "spec: {}");
+  expect(check(1)).toContain("[no-empty-profile-spec]");
+  git("sparse-checkout", "disable");
+  fs.rmSync(file(baseline));
+  expect(check(1)).toContain(baseline);
 });
 
 it("counts inherited chat scope across the staged chain and respects narrower tasks", () => {

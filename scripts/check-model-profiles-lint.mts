@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parse } from "@babel/parser";
 import traverse, { type NodePath, type Scope } from "@babel/traverse";
-import { traverseFast, type Node } from "@babel/types";
+import { traverseFast, type CallExpression, type Node } from "@babel/types";
 import { parse as parseYaml } from "yaml";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { intersectProfileScopes } from "./lib/model-profile-scope.mjs";
@@ -348,6 +348,35 @@ function mirrorTests(file: string, source: string) {
     });
     return ids;
   }
+  function comparison(assertion: NodePath<CallExpression>) {
+    const { node, scope, parentPath } = assertion;
+    const callee = originOf(node.callee, scope);
+    if (callee.type !== "Identifier") {
+      return undefined;
+    }
+    const binding = scope.getBinding(callee.name)?.path;
+    const declaration = binding?.parentPath;
+    const moduleName = declaration?.isImportDeclaration() ? declaration.node.source.value : "";
+    if (
+      /^(?:node:)?assert(?:\/strict)?$/u.test(moduleName) ||
+      (!binding && callee.name === "assert")
+    ) {
+      return node.arguments.slice(0, 2);
+    }
+    const imported = binding?.isImportSpecifier() ? binding.node.imported : callee;
+    if (
+      imported.type === "Identifier" &&
+      imported.name === "expect" &&
+      node.callee.type === "Identifier"
+    ) {
+      const matcher = parentPath.parentPath;
+      return [
+        ...node.arguments.slice(0, 1),
+        ...(matcher?.isCallExpression() ? matcher.node.arguments : []),
+      ];
+    }
+    return undefined;
+  }
   traverse(ast, {
     CallExpression(test) {
       if (!/^(?:it|test)(?:\.|$)/u.test(text(test.node.callee))) {
@@ -365,13 +394,14 @@ function mirrorTests(file: string, source: string) {
       const exposed = new Set<Node>();
       callback.traverse({
         CallExpression(assertion) {
-          const { node: call, scope, parentPath } = assertion;
+          const { node: call, scope } = assertion;
           const name = text(call.callee);
           if (parsesProfile(name, call)) {
             readsYaml = true;
             return;
           }
-          if (name !== "expect") {
+          const operands = comparison(assertion);
+          if (!operands) {
             if (call.callee.type === "MemberExpression") {
               const receiver = call.callee.object;
               if (receiver.type === "Identifier" && !scope.getBinding(receiver.name)) {
@@ -387,12 +417,14 @@ function mirrorTests(file: string, source: string) {
             }
             return;
           }
-          const actual = call.arguments[0];
+          const [actual, ...expected] = operands;
           if (!actual) {
             return;
           }
+          observesResult ||= expected.some((value) =>
+            usesProfile(value, scope, "result", assertion),
+          );
           const origin = originOf(actual, scope);
-          const matcher = parentPath.parentPath?.node;
           const parsed =
             origin.type === "CallExpression" && parsesProfile(text(origin.callee), origin);
           const profileField = /\.(?:spec|metadata|appliesTo)\b/u.test(text(actual));
@@ -401,11 +433,11 @@ function mirrorTests(file: string, source: string) {
             observesResult ||= usesProfile(actual, scope, "result", assertion);
           } else if (parsed || profileField) {
             readsYaml = true;
-          } else if (matcher?.type === "CallExpression") {
+          } else {
             const actualIds = classIds(origin);
             if (
               actualIds.size &&
-              matcher.arguments.some(
+              expected.some(
                 (arg) => isLiteralData(arg) && [...classIds(arg)].some((id) => actualIds.has(id)),
               )
             ) {
@@ -573,6 +605,7 @@ function readCounts(root: string, staged: boolean, ref?: string) {
         ...(staged ? [] : ["-t", "--others", "--exclude-standard"]),
         "--",
         ...inputs,
+        baselinePath,
       ];
   const sparse = new Set<string>();
   const files = execFileSync("git", args, {
@@ -595,7 +628,7 @@ function readCounts(root: string, staged: boolean, ref?: string) {
       /(?:^|\/)model-profiles\/[^/]+\.yml$|profile.*\.(?:generated|test)\.ts$/u.test(file),
     );
   if (staged || ref) {
-    return collect(loadRatchetSources(root, files, ref));
+    return { counts: collect(loadRatchetSources(root, files, ref)), indexedBaseline: true };
   }
   const sources = new Map<string, string>();
   const omitted: string[] = [];
@@ -607,7 +640,10 @@ function readCounts(root: string, staged: boolean, ref?: string) {
       omitted.push(file);
     }
   }
-  return collect(new Map([...sources, ...loadRatchetSources(root, omitted)]));
+  return {
+    counts: collect(new Map([...sources, ...loadRatchetSources(root, omitted)])),
+    indexedBaseline: sparse.has(baselinePath) && !fs.existsSync(path.join(root, baselinePath)),
+  };
 }
 
 function findings(title: string, deltas: RatchetCountDelta[]) {
@@ -640,12 +676,12 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
     const reference =
       ref &&
       (loadRatchetReference(root, ref, baselinePath, parseBaseline) ??
-        readCounts(root, false, ref));
-    const current = readCounts(root, args.staged);
+        readCounts(root, false, ref).counts);
+    const { counts: current, indexedBaseline } = readCounts(root, args.staged);
     const baseline =
-      args.prune && reference && !fs.existsSync(path.join(root, baselinePath))
+      args.prune && !indexedBaseline && reference && !fs.existsSync(path.join(root, baselinePath))
         ? reference
-        : loadRatchetSnapshot(root, baselinePath, args.staged, parseBaseline);
+        : loadRatchetSnapshot(root, baselinePath, indexedBaseline, parseBaseline);
     if (ref && reference) {
       for (const { from, to } of listRatchetRenames(root, ref, args.staged, inputs, "exact")) {
         if (path.posix.dirname(from) !== path.posix.dirname(to)) {
@@ -680,7 +716,8 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
     ) {
       return 1;
     }
-    if (args.prune) {
+    if (args.prune && (!indexedBaseline || delta.decreased.length)) {
+      fs.mkdirSync(path.dirname(path.join(root, baselinePath)), { recursive: true });
       const rows = [...current.keys()].toSorted().map((key) => `${key}\t${current.get(key)}`);
       fs.writeFileSync(
         path.join(root, baselinePath),
