@@ -516,8 +516,22 @@ it("selects only a matching released helper until the guest can run its replacem
   expect(updated?.sourceRevision).toBe(f.revision);
   expect(await fs.readFile(updated!.readPath, "utf8")).toContain("'/usr/bin/node'");
   f.admission.mockResolvedValue({ kind: "pending", reason: "Runtime unavailable." });
+  expect(await f.sync()).toEqual([]);
+  expect(f.pending).toHaveBeenCalledWith("Runtime unavailable.", "demo");
+  const probe = vi
+    .fn<SandboxBackendHandle["runShellCommand"]>()
+    .mockResolvedValueOnce({ code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) })
+    .mockResolvedValue({ code: 0, stdout: Buffer.from("ready"), stderr: Buffer.alloc(0) });
+  runtimeAdmission.bindSandboxSkillRuntimeOwner(f.selection.backend, { runRuntimeProbe: probe });
+  f.pending.mockClear();
+  expect(await f.sync()).toEqual([]);
+  expect(f.pending).toHaveBeenCalledWith("Runtime unavailable.", "demo");
+  expect(await fs.readFile(helper)).toEqual(released);
+  await fs.access(updated!.readPath);
+  f.pending.mockClear();
   expect(await f.sync()).toEqual([original]);
   expect(f.pending).not.toHaveBeenCalled();
+  expect(probe).toHaveBeenCalledTimes(2);
   await fs.access(updated!.readPath);
   f.config.skills!.allowBundled = [];
   expect(await f.sync()).toEqual([]);
@@ -787,13 +801,19 @@ it("keeps the last committed selection of each stopped context through idle reti
   await fs.access(contextB!.readPath);
   const qualified = await f.qualify();
   expect(qualified.map((row) => row.contextKey)).toEqual([f.selection.contextKey]);
-  const retire = () =>
+  const retire = (controller?: AbortController) =>
     retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
       qualified,
+      signal: controller?.signal,
       assertCurrent: () => {},
-      retire: async (run) => run(() => {}),
+      retire: async (run) => {
+        controller?.abort(new Error("cancel active retirement"));
+        await run(() => {});
+      },
     });
+  await expect(retire(new AbortController())).rejects.toThrow("cancel active retirement");
+  await fs.access(contextB!.readPath);
   const helper = path.join(path.dirname(latestB!.readPath), "helper.mjs");
   const content = await fs.readFile(helper);
   await fs.rm(helper);

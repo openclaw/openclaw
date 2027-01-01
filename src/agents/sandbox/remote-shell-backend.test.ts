@@ -570,17 +570,36 @@ it.runIf(process.platform === "linux" || process.platform === "darwin")(
     const dispose = vi.spyOn(session, "dispose");
     const upload = vi.spyOn(session, "uploadDirectory");
     const runCommand = vi.spyOn(session, "runCommand");
-    const backend = await createBackend(root, async () => session);
+    const cfg = sandboxConfig(root);
+    cfg.docker.env = { PATH: root, CHECK_ENV: "ssh-exec" };
+    const backend = await createBackend(root, async () => session, { cfg });
     const stage = vi.fn();
     const params = { backend, rootIdentity: root, guestSkillsDir: "/workspace/skills", stage };
     expect(await admitSandboxSkillRuntime(params)).toMatchObject({
       kind: "pending",
       reason: expect.stringContaining("non-interactive SSH"),
     });
-    await fs.symlink(resolveTestNodeExecPath(), node);
+    const runtime = path.join(root, "actual-node");
+    await fs.symlink(resolveTestNodeExecPath(), runtime);
+    await fs.writeFile(
+      node,
+      [
+        "#!/bin/sh",
+        '[ "$CHECK_ENV" = ssh-exec ] && [ -n "$HOME" ] || exit 9',
+        'if [ -d "$HOME" ] && [ "$HOME" != "$PWD" ]; then exit 8; fi',
+        'exec "${0%/*}/actual-node" "$@"',
+      ].join("\n"),
+      { mode: 0o755 },
+    );
     const requiredRuntime = { kind: "installed", family: "node", executable: node } as const;
     expect(await admitSandboxSkillRuntime(params)).toMatchObject(requiredRuntime);
+    expect((await fs.readdir(root)).toSorted()).toEqual(["actual-node", "node"]);
+    await fs.mkdir(backend.workdir, { recursive: true });
+    expect(await admitSandboxSkillRuntime({ ...params, requiredRuntime })).toMatchObject(
+      requiredRuntime,
+    );
     await fs.unlink(node);
+    await fs.unlink(runtime);
     expect(await admitSandboxSkillRuntime({ ...params, requiredRuntime })).toMatchObject({
       kind: "pending",
     });
@@ -590,11 +609,11 @@ it.runIf(process.platform === "linux" || process.platform === "darwin")(
         requiredRuntime: { ...requiredRuntime, kind: "bundled" },
       }),
     ).toMatchObject({ kind: "pending" });
-    expect(runCommand).toHaveBeenCalledTimes(3);
-    expect(dispose).toHaveBeenCalledTimes(3);
+    expect(runCommand).toHaveBeenCalledTimes(4);
+    expect(dispose).toHaveBeenCalledTimes(4);
     expect(upload).not.toHaveBeenCalled();
     expect(stage).not.toHaveBeenCalled();
-    expect(await fs.readdir(root)).toEqual([]);
+    expect(await fs.readdir(backend.workdir)).toEqual([]);
   },
 );
 

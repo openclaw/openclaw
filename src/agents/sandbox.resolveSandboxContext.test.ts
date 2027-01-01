@@ -282,7 +282,8 @@ describe("resolveSandboxContext", () => {
       });
       try {
         expect(syncSkillsToWorkspaceMock).toHaveBeenCalledTimes(2);
-        const [[before], [after]] = syncSkillsToWorkspaceMock.mock.calls;
+        const before = syncSkillsToWorkspaceMock.mock.calls[0]![0];
+        const after = syncSkillsToWorkspaceMock.mock.calls[1]![0];
         expect(before.readOnlyTarget).toBe(false);
         expect(before.sandboxRuntime?.backend).toBeUndefined();
         expect(after.sandboxRuntime?.backend).toBe(context?.backend);
@@ -600,6 +601,7 @@ describe("resolveSandboxContext", () => {
     if (!result) {
       throw new Error("expected sandbox workspace resolution");
     }
+    expect(result.backendId).toBe("docker");
     expect(typeof result.workspaceDir).toBe("string");
     const [syncOptions] = syncSkillsToWorkspaceMock.mock.calls[0] ?? [];
     expect(syncOptions).toMatchObject({

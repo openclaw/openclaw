@@ -657,6 +657,7 @@ export async function prepareSandboxWorkspaceForSession(
         skillsWorkspaceDir: workspace.skillsWorkspaceDir,
       });
       return {
+        backendId: cfg.backend,
         workspaceDir,
         ...(containerWorkdir ? { containerWorkdir } : {}),
         ...workspace,

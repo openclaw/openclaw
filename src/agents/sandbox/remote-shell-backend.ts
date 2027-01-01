@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
+import { buildSandboxEnv } from "../bash-tools.shared.js";
 import type {
   SandboxBackendCommandParams,
   SandboxBackendCommandResult,
@@ -22,6 +23,8 @@ import {
 } from "./remote-shell-bootstrap-python.js";
 import {
   buildRemoteCommand,
+  remoteExecEnvironment,
+  shellEscape,
   buildRemoteWorkdirValidationCommand,
   buildValidatedExecRemoteCommand,
   ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT,
@@ -76,7 +79,26 @@ export async function createRemoteShellSandboxBackend(
     !options.preprovisionedWorkdir
   ) {
     bindSandboxSkillRuntimeOwner(handle, {
-      runInstalledProbe: (command) => backend.runRemoteShellScript(command, "probe"),
+      runRuntimeProbe: ({ script, args, ...probeOptions }) => {
+        const workdir = handle.workdir;
+        const validate = buildRemoteWorkdirValidationCommand({ workdir, root: workdir });
+        const env = buildSandboxEnv({ containerWorkdir: workdir, sandboxEnv: handle.env });
+        return backend.runRemoteShellScript(
+          {
+            ...probeOptions,
+            script: "exec /bin/sh -s",
+            stdin: [
+              "imagePath=$PATH",
+              ...remoteExecEnvironment(env),
+              `if [ -d ${shellEscape(workdir)} ]; then ${validate} >/dev/null && cd ${shellEscape(workdir)} || exit 3; fi`,
+              buildRemoteCommand(["set", "--", ...(args ?? [])]),
+              script,
+              "",
+            ].join("\n"),
+          },
+          "probe",
+        );
+      },
     });
   }
   return handle;
