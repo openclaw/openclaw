@@ -206,6 +206,7 @@ function settledProviderResponse(
   start: number,
   message: AssistantMessage,
   terminal: boolean,
+  continues: boolean,
 ): AssistantMessage {
   const parts = messages.slice(start).filter((part) => part.role === "assistant");
   if (parts.length === 1 && !message.content.some((block) => block.type === "toolCall")) {
@@ -217,6 +218,7 @@ function settledProviderResponse(
     content,
     openclawSplitAnswer: true as const,
     ...(terminal ? { openclawToolTurnEnded: true as const } : {}),
+    ...(continues && message.stopReason === "stop" ? { endTurn: false } : {}),
   };
   if (
     completed.stopReason === "stop" &&
@@ -543,7 +545,7 @@ async function runLoop(
       }
       if (onResponseCompleted) {
         await onResponseCompleted(
-          settledProviderResponse(newMessages, responseStart, message, terminal),
+          settledProviderResponse(newMessages, responseStart, message, terminal, hasMoreToolCalls),
         );
       }
       if (message.stopReason === "aborted" && (!executedToolBatch?.repeatStop || signal?.aborted)) {

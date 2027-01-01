@@ -302,9 +302,11 @@ it("keeps an unpublished tool prefix out of the response callback on a sink fail
   expect(completed).toEqual([]);
 });
 
-it.each([false, true])(
-  "reopens a saved synchronous tool response (terminal=%s)",
-  async (terminal) => {
+it.each(
+  [false, true].flatMap((streamed) => [false, true].map((terminal) => ({ streamed, terminal }))),
+)(
+  "reopens a saved tool response (streamed=$streamed, terminal=$terminal)",
+  async ({ streamed, terminal }) => {
     const saved: AgentMessage[] = [];
     const executed: string[] = [];
     const tools = [
@@ -317,9 +319,22 @@ it.each([false, true])(
       },
     ];
     const requests: Message[][] = [];
+    const call = { ...makeCall("read", "lookup"), ...(streamed ? { async: true as const } : {}) };
+    const response = makeAssistantMessage([call]);
     const agent = new Agent({
       initialState: { model, tools },
-      streamFn: createTurnSequenceStream([[makeCall("read", "lookup")]], requests),
+      streamFn: (_model, context) => {
+        requests.push(context.messages);
+        return reply(
+          response,
+          streamed
+            ? [
+                { type: "start", partial: { ...response, content: [] } },
+                { type: "toolcall_end", toolCall: call, contentIndex: 0, partial: response },
+              ]
+            : [],
+        );
+      },
       prepareNextTurnWithContext: terminal ? undefined : () => ({ stop: true }),
       onResponseCompleted: (message) => {
         saved.push(structuredClone(message));
@@ -332,7 +347,11 @@ it.each([false, true])(
       }
     });
     await agent.prompt("Read.");
-    expect(saved.at(-1)).toMatchObject({ role: "assistant", stopReason: "toolUse" });
+    expect(saved.at(-1)).toMatchObject({
+      role: "assistant",
+      content: [call],
+      stopReason: streamed ? "stop" : "toolUse",
+    });
     const reopen = (messages: AgentMessage[]) =>
       new Agent({
         initialState: { model, tools, messages },
@@ -352,10 +371,45 @@ it.each([false, true])(
       await resumed.continue();
       expect(resumed.state.messages.at(-1)).toMatchObject({ content: [{ text: "Done." }] });
       expect(requests).toHaveLength(2);
+      expect(requests[1]?.slice(1)).toMatchObject([
+        { role: "assistant", content: [call] },
+        { role: "toolResult", toolCallId: call.id },
+      ]);
     }
     expect(executed).toEqual(["read"]);
   },
 );
+
+it("restores only a matching legacy async round for an explicit SDK replay", () => {
+  const call = { ...makeCall("read", "early"), async: true as const };
+  const prefix = { ...makeAssistantMessage([call]), turnId: "legacy" };
+  const result = {
+    role: "toolResult" as const,
+    toolCallId: call.id,
+    toolName: call.name,
+    content: [],
+    isError: false,
+    timestamp: 2,
+  };
+  const tail = {
+    ...makeAssistantMessage([{ type: "text", text: "Found." }]),
+    turnId: prefix.turnId,
+  };
+  const saved = [prefix, result, tail];
+  const original = structuredClone(saved);
+  const restored = restoreSplitResponses(saved);
+  expect(restored).toEqual([{ ...tail, content: [call, ...tail.content] }, result]);
+  expect(saved).toEqual(original);
+  expect(restoreSplitResponses(restored)).toEqual(restored);
+  for (const separate of [
+    [prefix, tail],
+    [prefix, { ...result, toolCallId: "other" }, tail],
+    [prefix, result, { ...tail, turnId: "other" }],
+    [{ ...prefix, content: [makeCall("read", call.id)] }, result, tail],
+  ]) {
+    expect(restoreSplitResponses(separate)).toEqual(separate);
+  }
+});
 
 it.each([0, 1])(
   "keeps the repeat stop on the lifecycle stream only (recovery=%i)",

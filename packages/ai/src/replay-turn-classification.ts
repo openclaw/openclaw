@@ -7,8 +7,26 @@ type AssistantTurnLike = {
   content?: unknown;
 };
 
-export function restoreSplitResponses(messages: Context["messages"]): Context["messages"] {
-  if (!messages.some((row) => row.role === "assistant" && row.openclawSplitAnswer === true)) {
+export function restoreSavedSplitResponses(messages: Context["messages"]): Context["messages"] {
+  return restoreSplitResponses(messages, true);
+}
+
+export function restoreSplitResponses(
+  messages: Context["messages"],
+  includeLegacyAsync = false,
+): Context["messages"] {
+  if (
+    !messages.some(
+      (row) =>
+        row.role === "assistant" &&
+        (row.openclawSplitAnswer === true ||
+          (includeLegacyAsync &&
+            row.stopReason === "toolUse" &&
+            (row.turnId || row.responseId) &&
+            Array.isArray(row.content) &&
+            row.content.some((item) => item.type === "toolCall" && item.async))),
+    )
+  ) {
     return messages;
   }
   const restored: Context["messages"] = [];
@@ -44,7 +62,7 @@ export function restoreSplitResponses(messages: Context["messages"]): Context["m
     }
     if (
       tail.role !== "assistant" ||
-      tail.openclawSplitAnswer !== true ||
+      (!tail.openclawSplitAnswer && (!includeLegacyAsync || tail.stopReason !== "stop")) ||
       (tail.stopReason !== "stop" &&
         tail.stopReason !== "length" &&
         tail.stopReason !== "toolUse") ||
@@ -83,11 +101,25 @@ export function restoreSplitResponses(messages: Context["messages"]): Context["m
     }
     const parts = restored.slice(start);
     const content = parts.flatMap((row) => (row.role === "assistant" ? row.content : []));
-    const calls = new Set(
-      content.flatMap((block) => (block.type === "toolCall" ? [block.id] : [])),
-    );
+    const tools = content.filter((block) => block.type === "toolCall");
+    const calls = new Set(tools.map((block) => block.id));
     const results = parts.filter((row) => row.role === "toolResult");
-    if (!calls.size || results.some((row) => !calls.has(row.toolCallId))) {
+    if (
+      !calls.size ||
+      results.some((row) => !calls.has(row.toolCallId)) ||
+      (!tail.openclawSplitAnswer &&
+        (tools.some((block) => !block.async) ||
+          parts.some(
+            (row) =>
+              row.role === "assistant" &&
+              row.responseId &&
+              tail.responseId &&
+              row.responseId !== tail.responseId,
+          ) ||
+          tools.length !== calls.size ||
+          results.length !== calls.size ||
+          new Set(results.map((row) => row.toolCallId)).size !== calls.size))
+    ) {
       restored.push(tail);
       continue;
     }
