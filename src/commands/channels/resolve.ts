@@ -18,10 +18,10 @@ import {
   formatUnsupportedChannelActionMessage,
 } from "../../cli/error-format.js";
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
+import { formatCliOperatorError } from "../../cli/failure-output.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { danger } from "../../globals.js";
 import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
-import { redactSensitiveText } from "../../logging/redact.js";
 import { groupPluginRecords as groupRecords } from "../../plugins/record-groups.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { resolveInstallableChannelPlugin } from "../channel-setup/channel-plugin-resolution.js";
@@ -121,9 +121,10 @@ export async function channelsResolveCommand(opts: ChannelsResolveOptions, runti
     );
   }
   if (explicitChannel && !resolvedExplicit?.channelId) {
-    throwExpectedCliError(
-      redactSensitiveText(formatUnknownChannelMessage({ channel: explicitChannel })),
-    );
+    const message = agentId
+      ? `Unknown channel "${explicitChannel}". Check the channel ID in the workspace for agent "${agentId}". Run \`${formatCliCommand("openclaw channels list --all")}\` to see the shared channel inventory.`
+      : formatUnknownChannelMessage({ channel: explicitChannel });
+    throwExpectedCliError(formatCliOperatorError(message));
   }
   const selection = explicitChannel
     ? {
