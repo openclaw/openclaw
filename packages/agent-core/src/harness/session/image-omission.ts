@@ -49,6 +49,12 @@ export function collectImageOmissions(entries: Iterable<unknown>): Map<string, I
   return omissions;
 }
 
+const omissionSources = new WeakMap<AgentMessage, WeakRef<AgentMessage>>();
+
+export function readImageOmissionSource(message: AgentMessage): AgentMessage {
+  return omissionSources.get(message)?.deref() ?? message;
+}
+
 export function omitMessageImages(
   message: AgentMessage,
   omission: Pick<ImageOmission, "mediaFactIndexes" | "omittedAt"> & { id?: string },
@@ -78,7 +84,7 @@ export function omitMessageImages(
     type: "text" as const,
     text: `[image omitted${id ? `, message ${id}` : ""}]`,
   };
-  return {
+  const projected = {
     ...message,
     ...(omittedAt === undefined ? {} : { imagesOmittedAt: omittedAt }),
     ...(mediaFactIndexes
@@ -94,4 +100,6 @@ export function omitMessageImages(
       ...Array.from({ length: attachedImages }, () => notice),
     ],
   };
+  omissionSources.set(projected, new WeakRef(message));
+  return projected;
 }

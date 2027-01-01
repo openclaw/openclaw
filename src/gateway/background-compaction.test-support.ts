@@ -60,6 +60,8 @@ type GatewayConfig = {
 };
 
 const createDefaultFx = () => ({
+  memoryNotes: true,
+  keepWarm: true,
   helpers: 0,
   measured: 1_000,
   answerText: "Short answer.",
@@ -198,6 +200,8 @@ export function createBackgroundCompactionHarness() {
             ...(fx.fastModeDefault ? { fastModeDefault: fx.fastModeDefault } : {}),
             ...(fx.timeoutSeconds ? { compaction: { timeoutSeconds: fx.timeoutSeconds } } : {}),
             ...(fx.background ? {} : { compaction: { idle: false } }),
+            ...(fx.memoryNotes ? {} : { compaction: { memoryFlush: { enabled: false } } }),
+            ...(fx.keepWarm ? {} : { promptCacheKeepWarm: false }),
             ...(fx.utility
               ? {
                   utilityModel: {
@@ -328,7 +332,15 @@ export function createBackgroundCompactionHarness() {
           return undefined;
         }
         const finish = () =>
-          write(response, fx.summaries === "unusable" ? "No sections here." : CHECKPOINT, size);
+          write(
+            response,
+            fx.summaries === "unusable"
+              ? "No sections here."
+              : body.includes("## Lasting facts")
+                ? `${CHECKPOINT}\n\n## Lasting facts\n- lasting-fact-from-history`
+                : CHECKPOINT,
+            size,
+          );
         if (fx.summaries !== "hold") {
           finish();
         } else {
@@ -468,7 +480,7 @@ export function createBackgroundCompactionHarness() {
   };
 
   const wantedKey = () =>
-    `${fx.plugins}/${fx.retention}/${fx.contextWindow}/${fx.timeoutSeconds}/${fx.maxTokens}/${fx.background}/${fx.price.input}/${fx.helpers > 0}/${fx.otherWindow}/${fx.usesFallback}/${fx.utility}`;
+    `${fx.plugins}/${fx.retention}/${fx.contextWindow}/${fx.timeoutSeconds}/${fx.maxTokens}/${fx.background}/${fx.price.input}/${fx.helpers > 0}/${fx.otherWindow}/${fx.usesFallback}/${fx.utility}/${fx.memoryNotes}/${fx.keepWarm}`;
 
   const writeDefaultSettings = async () => {
     const agentDir = resolveAgentDir({}, "main");
