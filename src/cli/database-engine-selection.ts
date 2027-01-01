@@ -170,6 +170,17 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
     formatInvalidConfigDetails,
     isConfigReadFailure,
   } = await import("../config/io.invalid-config.js");
+  const createPreflightReadError = async () => {
+    if (!isSetupInvocation && invocation.primary !== "configure") {
+      return createConfigReadError(snapshot);
+    }
+    const { formatInvalidConfigRepairHint } = await import("./config-recovery-hints.js");
+    const details = [
+      formatInvalidConfigDetails(snapshot.issues),
+      formatInvalidConfigRepairHint(snapshot, "to repair, then retry."),
+    ].join("\n");
+    return createConfigReadError(snapshot, details);
+  };
   if (
     isSetupInvocation &&
     !hasFlag(argv, "--non-interactive") &&
@@ -197,7 +208,7 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
       },
       retry: async () => {
         if (isConfigReadFailure(snapshot)) {
-          throw createConfigReadError(snapshot);
+          throw await createPreflightReadError();
         }
         if (snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")) {
           throw createInvalidConfigError(
@@ -245,7 +256,7 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
     }
   }
   if (isConfigReadFailure(snapshot)) {
-    throw createConfigReadError(snapshot);
+    throw await createPreflightReadError();
   }
   if (snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")) {
     if (command === "config schema" || invocation.primary === "triage") {
