@@ -496,11 +496,7 @@ export function applyJobResult(
       job.state.pacedNextRunAtMs = scheduleNextRun(
         result.endedAt + Math.max(MIN_REFIRE_GAP_MS, oneShotNextCheck.delayMs),
       );
-    } else if (
-      job.schedule.kind === "at" &&
-      (isJobEnabled(job) ||
-        (opts.releasedRetryAtMs !== undefined && permanentFailure?.recovery === "enable"))
-    ) {
+    } else if (job.schedule.kind === "at" && isJobEnabled(job)) {
       if (result.status === "ok" || result.status === "skipped") {
         job.enabled = false;
         job.state.nextRunAtMs = undefined;
@@ -619,7 +615,11 @@ export function applyJobResult(
       } else {
         job.state.nextRunAtMs = nextRunAtMs;
         job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
-        job.state.forcePreservedNextRunAtMs = nextRunAtMs;
+        job.state.forcePreservedNextRunAtMs =
+          nextRunAtMs ??
+          (runFailed && permanentFailure?.recovery === "enable"
+            ? opts.releasedRetryAtMs
+            : undefined);
       }
     } else if (result.status === "error" && isJobEnabled(job)) {
       const retryDecision = resolveTransientCronRetryDecision({

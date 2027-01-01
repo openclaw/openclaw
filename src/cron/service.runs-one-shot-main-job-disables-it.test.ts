@@ -41,7 +41,10 @@ const isolatedJob = (overrides: Partial<CronJobCreate> = {}) =>
 
 async function fixture(
   options: Partial<
-    Pick<CronServiceDeps, "runIsolatedAgentJob" | "runSessionEvent" | "runCommandJob" | "nowMs">
+    Pick<
+      CronServiceDeps,
+      "runIsolatedAgentJob" | "runSessionEvent" | "runCommandJob" | "sendCronFailureAlert" | "nowMs"
+    >
   > = {},
 ) {
   const store = await makeStorePath();
@@ -284,16 +287,37 @@ it("keeps the re-enable attempt after Run now is skipped outside active hours", 
 
 it("keeps the re-enable attempt after Run now fails to start a command", async () => {
   let now = atMs;
-  await using f = await fixture({ nowMs: () => now, runCommandJob: runCronCommandJob });
+  const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+    async ({ onDeliverySettled }) => {
+      await onDeliverySettled({ delivered: true, status: "delivered" });
+    },
+  );
+  await using f = await fixture({
+    nowMs: () => now,
+    runCommandJob: runCronCommandJob,
+    sendCronFailureAlert: send,
+  });
   const { job } = await f.run(
     isolatedJob({
       deleteAfterRun: false,
       delivery: { mode: "none" },
       payload: { kind: "command", argv: ["openclaw-command-that-does-not-exist"] },
+      failureAlert: {
+        mode: "webhook",
+        to: "https://example.test/alert",
+        after: 1,
+        cooldownMs: 3_600_000,
+      },
     }),
   );
+  expect(send).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0]?.[0]).toMatchObject({
+    mode: "webhook",
+    to: "https://example.test/alert",
+  });
   now += 60_000;
   await f.cron.run(job.id, "force");
+  expect(send).toHaveBeenCalledOnce();
   expect(f.history(job.id).map((entry) => entry.error)).toEqual([
     expect.stringContaining("ENOENT"),
     expect.stringContaining("ENOENT"),
