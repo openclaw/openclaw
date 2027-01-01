@@ -584,6 +584,22 @@ export function createEmbeddedRunFailoverRetryController(input: {
       ) {
         const now = monotonicNow();
         retries.silentSinceMs ??= now;
+        const { lastProfileId, pluginHarnessOwnsTransport } = preparedRuntime.snapshot();
+        if (
+          retries.idleRetryCount >= MAX_SILENT_MODEL_RETRIES &&
+          !pluginHarnessOwnsTransport &&
+          (await advanceAttemptAuthProfile())
+        ) {
+          await maybeMarkAuthProfileFailure({
+            profileId: lastProfileId,
+            reason: resolveProfileFailureReason("timeout", { providerStarted: true }),
+            modelId,
+          });
+          log.warn(`Profile ${lastProfileId} idle timeout (model silent). Trying next account...`);
+          retries.idleRetryCount = 0;
+          recordDecision("accepted", "silent_model_wait");
+          return true;
+        }
         const deadlineMs =
           params.timeoutMs > 0
             ? retries.silentSinceMs + params.timeoutMs
@@ -598,17 +614,30 @@ export function createEmbeddedRunFailoverRetryController(input: {
           return false;
         }
         retries.idleRetryCount += 1;
+        const tellPerson =
+          !retries.silentNoticeSent && retries.idleRetryCount >= SILENT_MODEL_NOTICE_RETRY;
+        retries.silentNoticeSent ||= tellPerson;
         const mailbox =
           params.replyOperation &&
           getSessionControllerEntryForOperation(params.replyOperation).mailbox;
         const arrivals = mailbox?.nextSequence;
         await waitWithoutCapacity(
           "model silent",
-          () => retry.onWait?.("silent", retries.idleRetryCount === SILENT_MODEL_NOTICE_RETRY),
+          () => retry.onWait?.("silent", tellPerson),
           SILENT_MODEL_CHECK_INTERVAL_MS,
           () => monotonicNow() - now < delayMs && mailbox?.nextSequence === arrivals,
         );
-        if (monotonicNow() > deadlineMs) {
+        const separateMessageWaits =
+          retries.idleRetryCount > MAX_SILENT_MODEL_RETRIES &&
+          mailbox?.entries.some(
+            ({ fromPerson, phase, policy, paused, abortSignal }) =>
+              fromPerson &&
+              phase === "waiting" &&
+              policy.mode !== "steer" &&
+              !paused &&
+              !abortSignal.aborted,
+          );
+        if (monotonicNow() > deadlineMs || separateMessageWaits) {
           recordDecision("rejected", "retry_delay_unavailable");
           return false;
         }

@@ -31,6 +31,7 @@ const PRIMARY = "silent-primary";
 const BACKUP = "steady-backup";
 const REFUSING_PRIMARY = "refusing-primary";
 const REFUSING_BACKUP = "refusing-backup";
+const SHARED_PRIMARY = "shared-primary";
 const ANSWER = "The note was saved once.";
 const EARLIER_ANSWER = "Saving the note now completes your request.";
 const ANSWERING_PRIMARY = "answering-primary";
@@ -46,6 +47,9 @@ type Scenario = {
   silences?: number;
   toolOutlivesRun?: boolean;
   limitsRetries?: boolean;
+  secondAccountAnswers?: boolean;
+  followup?: string;
+  noTool?: boolean;
   refusal?: string;
   partialText?: readonly string[];
   answersWithTool?: boolean;
@@ -116,7 +120,11 @@ function scenarioAgent({
   overloadWaitsSeconds,
   droppedConnections,
   limitsRetries: scenarioLimitsRetries,
+  secondAccountAnswers,
 }: Scenario): string {
+  if (secondAccountAnswers) {
+    return "two-accounts";
+  }
   if (droppedConnections) {
     return backup === "none" ? "dropped-solo" : "dropped";
   }
@@ -148,6 +156,7 @@ async function startSuite() {
   const chatEvents: unknown[] = [];
   const lifecycleErrors: unknown[] = [];
   const requests: Array<{ model: string; body: string; pausedPrograms: number }> = [];
+  const accounts: string[] = [];
   let scenario: Scenario = { route: "chat", backup: "answers" };
   const { listener, claim, releaseListener } = await reserveTestPortListener({
     offsets: [0],
@@ -230,6 +239,7 @@ async function startSuite() {
             return;
           }
           requests.push({ model, body, pausedPrograms: activeRuns.size });
+          accounts.push(String(request.headers.authorization));
           if (model === UNREACHABLE_PRIMARY) {
             response.writeHead(401, { "content-type": "application/json" });
             response.end(JSON.stringify({ error: { message: "Synthetic sign-in failure" } }));
@@ -292,7 +302,7 @@ async function startSuite() {
                     },
                   },
             ]);
-          } else if (requests.length === 1) {
+          } else if (requests.length === 1 && !scenario.noTool) {
             writeOpenAiResponsesItem(response, "response-tool", {
               type: "function_call",
               id: "fc_effect",
@@ -302,6 +312,8 @@ async function startSuite() {
             });
           } else if (
             (model === BACKUP && scenario.backup === "answers") ||
+            (scenario.secondAccountAnswers && accounts.at(-1) !== accounts[0]) ||
+            (scenario.followup && body.includes(scenario.followup)) ||
             requests.length > (scenario.silences ?? Infinity) + 1
           ) {
             writeOpenAiResponsesText(response, {
@@ -371,6 +383,25 @@ async function startSuite() {
     },
     "answered",
   );
+  await state.writeAuthProfiles(
+    {
+      version: 1,
+      profiles: {
+        [`${SHARED_PRIMARY}:one`]: {
+          type: "api_key",
+          provider: SHARED_PRIMARY,
+          key: "synthetic-one",
+        },
+        [`${SHARED_PRIMARY}:two`]: {
+          type: "api_key",
+          provider: SHARED_PRIMARY,
+          key: "synthetic-two",
+        },
+      },
+      order: { [SHARED_PRIMARY]: [`${SHARED_PRIMARY}:one`, `${SHARED_PRIMARY}:two`] },
+    },
+    "two-accounts",
+  );
   for (const agentId of ["dropped", "dropped-solo", "limited"]) {
     await state.writeJson(`agents/${agentId}/agent/settings.json`, {
       retry: { provider: { maxRetries: 1 } },
@@ -384,6 +415,10 @@ async function startSuite() {
       entries: {
         main: {},
         solo: { workspace: state.workspaceDir, model: { primary: primaryRef, fallbacks: [] } },
+        "two-accounts": {
+          workspace: state.workspaceDir,
+          model: { primary: `${SHARED_PRIMARY}/${SHARED_PRIMARY}`, fallbacks: [] },
+        },
         limited: { workspace: state.workspaceDir, model: { primary: primaryRef, fallbacks: [] } },
         refused: refusedAgent([backupRef]),
         "refused-twice": refusedAgent([refusingBackupRef]),
@@ -420,6 +455,7 @@ async function startSuite() {
         models: {
           [primaryRef]: params,
           [backupRef]: params,
+          [`${SHARED_PRIMARY}/${SHARED_PRIMARY}`]: params,
           [answeringPrimaryRef]: params,
           [refusingPrimaryRef]: {},
           [unreachablePrimaryRef]: params,
@@ -434,6 +470,7 @@ async function startSuite() {
       providers: {
         [PRIMARY]: provider(PRIMARY),
         [BACKUP]: provider(BACKUP),
+        [SHARED_PRIMARY]: (({ apiKey: _unused, ...rest }) => rest)(provider(SHARED_PRIMARY)),
         [UNREACHABLE_PRIMARY]: provider(UNREACHABLE_PRIMARY),
         [OVERLOADED_PRIMARY]: provider(OVERLOADED_PRIMARY),
         openai: {
@@ -459,6 +496,7 @@ async function startSuite() {
       toolSearch: false,
       exec: { host: "gateway", security: "full", ask: "off", notifyOnExit: false },
     },
+    messages: { queue: { mode: "followup" } },
     plugins: { enabled: false, slots: { memory: "none" } },
     cron: { enabled: false },
     update: { checkOnStart: false },
@@ -511,6 +549,18 @@ async function startSuite() {
       idempotencyKey: randomUUID(),
       ...(scenario.toolOutlivesRun ? { timeoutMs: 10_000 } : {}),
     });
+    if (scenario.followup) {
+      await expect.poll(() => requests.length, { timeout: 20_000 }).toBeGreaterThan(1);
+      await client.request("chat.send", {
+        sessionKey,
+        message: scenario.followup,
+        deliver: false,
+        idempotencyKey: randomUUID(),
+      });
+      await expect
+        .poll(() => JSON.stringify(chatEvents).includes(ANSWER), { timeout: 60_000 })
+        .toBe(true);
+    }
     const completed = await client.request<{ status: string }>(
       "agent.wait",
       { runId: accepted.runId, timeoutMs: TURN_TIMEOUT_MS },
@@ -563,6 +613,7 @@ async function startSuite() {
       requests.length = 0;
       chatEvents.length = 0;
       lifecycleErrors.length = 0;
+      accounts.length = 0;
       await rm(effects, { force: true });
       const { sessionKey, status, shown, history } = await (next.route === "chat"
         ? runChat()
@@ -578,11 +629,13 @@ async function startSuite() {
         history,
         finals: chatEvents.filter((event) => (event as { state?: string }).state === "final"),
         models: requests.map((request) => request.model),
+        accounts: [...accounts],
         pausedPrograms: requests.map((request) => request.pausedPrograms),
         lastBody: requests.at(-1)?.body ?? "",
-        effects: next.primaryUnreachable
-          ? []
-          : (await readFile(effects, "utf8")).trim().split("\n"),
+        effects:
+          next.primaryUnreachable || next.noTool
+            ? []
+            : (await readFile(effects, "utf8")).trim().split("\n"),
       };
       return outcome;
     },
@@ -642,6 +695,36 @@ it.each([
       expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
     }
     expect(outcome.shown).not.toMatch(/stopped responding|did not answer|completed work/);
+  },
+);
+
+it.each([{ noTool: true }, { noTool: false }])(
+  "answers on the next account when the first one stays silent (no tool: $noTool)",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async ({ noTool }) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup: "none",
+      secondAccountAnswers: true,
+      noTool,
+    });
+    expect([...new Set(outcome.accounts)]).toHaveLength(2);
+    expect(outcome.status).toBe("ok");
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+  },
+);
+
+it(
+  "answers a separate message that waits behind a silent turn",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup: "none",
+      followup: "A separate question, please answer now.",
+    });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
   },
 );
 

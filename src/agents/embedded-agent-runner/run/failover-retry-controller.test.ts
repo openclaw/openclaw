@@ -192,6 +192,20 @@ it("keeps asking a silent model with growing pauses and says so once", async () 
   expect(onRetry).not.toHaveBeenCalled();
 });
 
+it("tells the person once when the model answers in between two silent periods", async () => {
+  const advance = clock();
+  controller = createRetryController({ runParams: { timeoutMs: 3_600_000 } });
+  sleep.mockImplementation(async (ms) => advance(ms));
+  const onWait = vi.fn();
+  for (let count = 0; count < 16; count += 1) {
+    if (count === 8) {
+      controller.observeAttempt({ hasSuccessfulModelResponse: true });
+    }
+    await checkRetry({ ...idleRetry, onWait });
+  }
+  expect(onWait.mock.calls.filter(([, tellPerson]) => tellPerson)).toHaveLength(1);
+});
+
 it("keeps the configured retry window for a silent model", async () => {
   controller.observeAttempt({ providerRetryMaxWindowMs: 1 });
   await checkRetry(idleRetry, false);

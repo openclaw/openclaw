@@ -106,8 +106,9 @@ in the meantime. A new message from you ends the current pause. After about 15 m
 the default timeouts, the chat says once that the AI service isn't answering and that the
 reply will come by itself.
 
-Stop ends the wait. It also ends once the model has been silent for as long as the run time
-limit (`agents.defaults.timeoutSeconds`, or the limit of a scheduled job). If you set
+Another account for the same provider is tried before the long wait.
+Stop ends the wait, and so does a separate message queued behind the reply. It also ends
+once the model has been silent for as long as the run time limit (`agents.defaults.timeoutSeconds`, or the limit of a scheduled job). If you set
 `retry.provider.maxRetries` or `retry.provider.maxRetryWindowMs`, those limits apply instead.
 A local `openclaw agent` run tries twice more and then exits with an error.
 
