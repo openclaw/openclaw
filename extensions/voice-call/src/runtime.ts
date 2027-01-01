@@ -325,10 +325,27 @@ export async function createVoiceCallRuntime(params: {
           const numberRouteKey = resolveVoiceCallNumberRouteKeyForCall(call);
           const effectiveConfig = resolveVoiceCallEffectiveConfig(config, numberRouteKey).config;
           const agentId = resolveCallAgentId(call);
-          const pinnedKey =
-            call.direction === "inbound" && typeof call.metadata?.callbackOfCallId !== "string"
-              ? effectiveConfig.realtime.inboundConsultSessionKey
+          const requesterSessionKey =
+            typeof call.metadata?.requesterSessionKey === "string"
+              ? call.metadata.requesterSessionKey
               : undefined;
+          const requesterId =
+            call.direction === "outbound" ? call.metadata?.requesterConsultSessionId : undefined;
+          if (
+            requesterId !== undefined &&
+            (!effectiveConfig.realtime.allowRequesterConsult ||
+              !requesterSessionKey ||
+              typeof requesterId !== "string" ||
+              !requesterId.trim())
+          ) {
+            return { error: "Requester consultation is unavailable." };
+          }
+          const pinnedKey =
+            requesterId !== undefined
+              ? requesterSessionKey
+              : call.direction === "inbound" && typeof call.metadata?.callbackOfCallId !== "string"
+                ? effectiveConfig.realtime.inboundConsultSessionKey
+                : undefined;
           const sessionKey = resolveVoiceCallSessionKey({
             config: { ...effectiveConfig, agentId },
             callId: call.callId,
@@ -336,10 +353,6 @@ export async function createVoiceCallRuntime(params: {
             explicitSessionKey: pinnedKey ?? call.sessionKey,
             coreSession: cfg.session,
           });
-          const requesterSessionKey =
-            typeof call.metadata?.requesterSessionKey === "string"
-              ? call.metadata.requesterSessionKey
-              : undefined;
           const assertCallCurrent = () => {
             handlerContext.abortSignal?.throwIfAborted();
             if (manager.getCall(callId) !== call || TerminalStates.has(call.state)) {
@@ -353,7 +366,7 @@ export async function createVoiceCallRuntime(params: {
               sessionKey !== pinnedKey ||
               isIncognitoSessionKey(pinnedKey)
             ) {
-              return { error: "The configured inbound consult session is not eligible." };
+              return { error: `The configured ${call.direction} consult session is not eligible.` };
             }
             const entry = await agentRuntime.session.getSessionEntryAsync({
               agentId,
@@ -363,16 +376,22 @@ export async function createVoiceCallRuntime(params: {
             });
             assertCallCurrent();
             consultTarget = sessionWorkTargetFromEntry(entry);
-            if (!consultTarget) {
-              return { error: "The configured inbound consult session no longer exists." };
+            if (
+              !consultTarget ||
+              (requesterId !== undefined && consultTarget.expectedSessionId !== requesterId)
+            ) {
+              return {
+                error: `The configured ${call.direction} consult session no longer exists.`,
+              };
             }
           }
+          const parentKey = pinnedKey ? undefined : requesterSessionKey;
           const modelLockParams = {
             cfg,
             agentRuntime,
             agentId,
             sessionKey,
-            spawnedBy: requesterSessionKey,
+            spawnedBy: parentKey,
           };
           await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);
           assertCallCurrent();
@@ -454,9 +473,9 @@ export async function createVoiceCallRuntime(params: {
               thinkLevel: effectiveConfig.realtime.consultThinkingLevel,
               fastMode: effectiveConfig.realtime.consultFastMode,
               timeoutMs: effectiveConfig.responseTimeoutMs,
-              spawnedBy: requesterSessionKey,
+              spawnedBy: parentKey,
               toolPolicyCeilingSessionKey,
-              contextMode: requesterSessionKey ? "fork" : undefined,
+              contextMode: parentKey ? "fork" : undefined,
               toolsAllow: (() => {
                 const allowed = resolveRealtimeVoiceAgentConsultToolsAllow(
                   effectiveConfig.realtime.toolPolicy,

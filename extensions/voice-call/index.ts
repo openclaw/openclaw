@@ -5,7 +5,11 @@ import { ErrorCodes, errorShape } from "openclaw/plugin-sdk/gateway-runtime";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
-import { normalizeAgentId, parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
+import {
+  isIncognitoSessionKey,
+  normalizeAgentId,
+  parseAgentSessionKey,
+} from "openclaw/plugin-sdk/routing";
 import { resolvePluginServiceScheduler } from "openclaw/plugin-sdk/runtime";
 import {
   asNonArrayRecord as asParamRecord,
@@ -27,7 +31,11 @@ import {
   createVoiceCallCommandService,
   VoiceCallCommandInputError,
 } from "./src/command-service.js";
-import { resolveVoiceCallConfig, validateProviderConfig } from "./src/config.js";
+import {
+  resolveVoiceCallConfig,
+  resolveVoiceCallSessionKey,
+  validateProviderConfig,
+} from "./src/config.js";
 import { TELEPHONY_DEFAULT_TTS_TIMEOUT_MS } from "./src/telephony-tts.js";
 import { voiceCallOperationFields, VoiceCallToolSchema } from "./src/tool-schema.js";
 
@@ -469,6 +477,14 @@ export default definePluginEntry({
                 sessionCreation: await resolveCreation({ requesterSessionKey, agentId }),
               };
             };
+            if (
+              rawParams.consultSession !== undefined &&
+              (rawParams.action !== "initiate_call" || rawParams.consultSession !== "requester")
+            ) {
+              throw new VoiceCallCommandInputError(
+                'consultSession must be "requester" on initiate_call',
+              );
+            }
             const { mode } = rawParams;
             if ("action" in rawParams) {
               if (typeof rawParams.action !== "string") {
@@ -482,7 +498,70 @@ export default definePluginEntry({
                   if (mode !== undefined && mode !== "notify" && mode !== "conversation") {
                     throw new VoiceCallCommandInputError("mode must be notify or conversation");
                   }
-                  return json(await commands.initiate({ ...(await placeCall()), mode }));
+                  const options = await placeCall();
+                  if (rawParams.consultSession === undefined) {
+                    return json(await commands.initiate({ ...options, mode }));
+                  }
+                  const { realtime, outbound } = rt.config;
+                  if (
+                    !realtime.allowRequesterConsult ||
+                    !realtime.enabled ||
+                    realtime.toolPolicy === "none" ||
+                    (mode ?? outbound.defaultMode) !== "conversation" ||
+                    placingCallId
+                  ) {
+                    throw new VoiceCallCommandInputError(
+                      "Requester consults require an enabled realtime conversation and allowRequesterConsult.",
+                    );
+                  }
+                  const sessionId = normalizeOptionalString(toolContext.sessionId);
+                  const cfg = api.runtime.config.current({ clone: true });
+                  if (
+                    !sessionId ||
+                    !requesterSessionKey ||
+                    !agentId ||
+                    parseAgentSessionKey(requesterSessionKey)?.agentId !== agentId ||
+                    isIncognitoSessionKey(requesterSessionKey) ||
+                    resolveVoiceCallSessionKey({
+                      config: { ...rt.config, agentId },
+                      callId: "",
+                      explicitSessionKey: requesterSessionKey,
+                      coreSession: cfg.session,
+                    }) !== requesterSessionKey
+                  ) {
+                    throw new VoiceCallCommandInputError(
+                      "Requester consult requires the current agent's existing session.",
+                    );
+                  }
+                  const session = api.runtime.agent.session;
+                  const entry = await session.getSessionEntryAsync({
+                    agentId,
+                    sessionKey: requesterSessionKey,
+                    storePath: session.resolveStorePath(cfg.session?.store, { agentId }),
+                    readConsistency: "latest",
+                  });
+                  if (
+                    entry?.sessionId !== sessionId ||
+                    entry.archivedAt != null ||
+                    entry.incognito ||
+                    entry.initializationPending ||
+                    entry.pendingWorktree ||
+                    entry.pendingProjectGitUrl ||
+                    entry.modelSelectionLocked
+                  ) {
+                    throw new VoiceCallCommandInputError(
+                      "The requesting session is not available for consultation.",
+                    );
+                  }
+                  signal?.throwIfAborted();
+                  toolContext.assertInvocationCurrent?.();
+                  return json(
+                    await commands.initiate({
+                      ...options,
+                      mode,
+                      requesterConsultSessionId: sessionId,
+                    }),
+                  );
                 }
                 case "steer_call":
                   if (mode !== undefined && mode !== "say" && mode !== "guidance") {

@@ -39,6 +39,12 @@ export const voiceCallOperationFields = ["sid", "callId", "digits"] as const;
 export const VoiceCallToolSchema = Type.Union([
   Type.Object({
     action: Type.Literal("initiate_call"),
+    consultSession: Type.Optional(
+      Type.Literal("requester", {
+        description:
+          "For an authorized realtime conversation only, consult this chat during the call. Omit to use normal phone routing. Only use if safe to share context with the recipient.",
+      }),
+    ),
     brief: Type.Optional(VoiceCallBriefToolSchema),
     to: Type.Optional(callTarget),
     message: Type.String({ description: "Verbatim opening; put the ongoing task in brief.task." }),

@@ -579,6 +579,45 @@ describe("createVoiceCallRuntime lifecycle", () => {
     );
   });
 
+  it.each(["original", "replaced", "disabled"] as const)(
+    "consults only the outbound tool's captured session (%s)",
+    async (scenario) => {
+      const key = "agent:main:project";
+      setConsultCall({
+        direction: "outbound",
+        sessionKey: "agent:main:voice:existing",
+        metadata: { requesterSessionKey: key, requesterConsultSessionId: "original" },
+      });
+      const run = answeringAgent("Answer.");
+      const runtime = createConsultRuntime(run, {
+        [key]: { sessionId: scenario === "replaced" ? "new" : "original", updatedAt: 1 },
+      });
+      const handler = await startConsult(
+        createRealtimeConfig({
+          allowRequesterConsult: scenario !== "disabled",
+          fastContext: fastContextConfig(100),
+        }),
+        runtime,
+      );
+      const result = await handler({ question: "Status?" }, "call-1", {});
+      if (scenario === "original") {
+        expect(result).toEqual({ text: "Answer." });
+        expect(consultParamsFrom(run)).toMatchObject({
+          sessionKey: key,
+          sessionId: "original",
+          senderIsOwner: false,
+          toolPolicyCeilingSessionKey: key,
+          deliver: false,
+        });
+      } else {
+        expect(result).toHaveProperty("error");
+        expect(run).not.toHaveBeenCalled();
+      }
+      expect(mocks.resolveRealtimeFastContextConsult).not.toHaveBeenCalled();
+      expect(runtime.session.prepareSessionEntryPatch).not.toHaveBeenCalled();
+    },
+  );
+
   it("reuses the routed agent's pinned session across inbound realtime calls", async () => {
     const sessionKey = "agent:support:phone-desk";
     const sessionId = "phone-desk-session";

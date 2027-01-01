@@ -482,6 +482,56 @@ it.each([{ action: "initiate_call", message: "Hello" }, { message: "Hello" }])(
   },
 );
 
+it.each([
+  "current",
+  "off",
+  "none",
+  "replaced",
+  "archived",
+  "missing",
+  "notify",
+  "arbitrary",
+] as const)("checks a %s requester consult before dialing", async (scenario) => {
+  const key = "agent:support:project";
+  const { service, toolFactory } = registerVoiceCall({
+    sessionStore:
+      scenario === "missing"
+        ? {}
+        : {
+            [key]: {
+              sessionId: scenario === "replaced" ? "new" : "original",
+              ...(scenario === "archived" ? { archivedAt: 1 } : {}),
+            },
+          },
+  });
+  await service.start(createServiceContext());
+  Object.assign(runtimeStub.config.realtime, {
+    enabled: true,
+    allowRequesterConsult: scenario !== "off",
+    toolPolicy: scenario === "none" ? "none" : "safe-read-only",
+  });
+  const tool = toolFactory({ agentId: "support", sessionKey: key, sessionId: "original" });
+  const result = await tool.execute("id", {
+    action: "initiate_call",
+    to: "+15550100011",
+    message: "Hello",
+    mode: scenario === "notify" ? "notify" : "conversation",
+    consultSession: scenario === "arbitrary" ? "agent:support:secret" : "requester",
+    requesterSessionKey: "agent:other:main",
+    requesterConsultSessionId: "forged",
+  });
+  if (scenario === "current") {
+    expect(runtimeStub.manager.initiateCall).toHaveBeenCalledWith(
+      "+15550100011",
+      undefined,
+      expect.objectContaining({ requesterSessionKey: key, requesterConsultSessionId: "original" }),
+    );
+  } else {
+    expect(result.details.error).toBeTruthy();
+    expect(runtimeStub.manager.initiateCall).not.toHaveBeenCalled();
+  }
+});
+
 it("does not expose call or requester session keys to the model", () => {
   expect(JSON.stringify(setup().tool().parameters)).not.toMatch(/sessionKey/i);
 });

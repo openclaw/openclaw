@@ -219,6 +219,19 @@ To choose what happens when a machine answers, see
 
 `main` uses `agent:<agentId>:main`, or `global` when core `session.scope` is `"global"`. It ignores a custom `session.mainKey`.
 
+### Consult the chat placing an outbound call
+
+Set `realtime.allowRequesterConsult` to `true` only if your calling agents can
+safely share chat context with recipients. The default is off. For one realtime
+conversation, the agent can pass `consultSession: "requester"` to
+`voice_call` with `action: "initiate_call"` and `mode: "conversation"`.
+
+The tool selects its own current chat, not a supplied key. A missing or
+ineligible chat or disabled consult policy prevents dialing with this option.
+Consults skip fast search and stop if the chat is replaced. The recipient
+remains a guest. Omit the option for normal routing. It doesn't change
+callbacks or where reports go after hangup.
+
 ### Shared session for inbound realtime consults
 
 Set `realtime.inboundConsultSessionKey` to the exact key of an existing session
