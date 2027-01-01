@@ -107,7 +107,7 @@ export class ConversationScribeWork {
   private readonly carryover = new Set<string>();
   private readonly windows = new Map<string, ConversationWindow>();
   private published = 0;
-  private refusedRead = false;
+  private refusedRead?: string;
   private readonly writing = new Set<string>();
   private learned = 0;
   private refreshed = 0;
@@ -237,6 +237,9 @@ export class ConversationScribeWork {
   }
 
   observe(name: string, result: unknown, error: boolean) {
+    if (error && (name !== "knowledge_finish_conversation" || this.writing.size)) {
+      this.refusedRead = undefined;
+    }
     const data = asOptionalRecord(asOptionalRecord(result)?.details);
     if (!data) {
       return;
@@ -438,6 +441,7 @@ export class ConversationScribeWork {
       if (data.offset !== (window.nextOffset ?? 0)) {
         return;
       }
+      window.refusedOffset = undefined;
       let truncated = false;
       if (
         data.contentTruncated === true ||
@@ -472,6 +476,9 @@ export class ConversationScribeWork {
         }
       }
       window.state = "pending";
+      if (this.refusedRead === data.sessionKey) {
+        this.refusedRead = undefined;
+      }
       if (
         data.hasMore === true &&
         typeof data.nextOffset === "number" &&
@@ -531,6 +538,9 @@ export class ConversationScribeWork {
         delete window.released;
         window.state = isPartial ? "partial" : "published";
         this.writing.delete(data.sessionKey);
+        if (this.refusedRead === data.sessionKey) {
+          this.refusedRead = undefined;
+        }
         if (!isPartial && window.updatedAt !== this.listed.get(data.sessionKey)) {
           this.invalidatePlan();
         }
@@ -793,11 +803,7 @@ export class ConversationScribeWork {
 
   finishWindow(key: string, through: number, partial = false) {
     const window = this.windows.get(key);
-    if (this.writing.has(key)) {
-      throw new Error(
-        "The previous publication has not been verified. Check its receipt before continuing.",
-      );
-    }
+    this.refusedRead = undefined;
     try {
       const result = this.publicationWindow(key, through, partial);
       if (this.trackingBatch && window?.state === "pending") {
@@ -818,12 +824,8 @@ export class ConversationScribeWork {
         throw error;
       }
       const offset = window.nextOffset ?? 0;
-      this.refusedRead = true;
-      if (
-        window.state === "incomplete" ||
-        window.refusedOffset === offset ||
-        (partial && window.through !== through)
-      ) {
+      this.refusedRead = key;
+      if (window.refusedOffset === offset) {
         window.state = "incomplete";
         window.exhausted = true;
         throw new Error(
@@ -832,6 +834,17 @@ export class ConversationScribeWork {
         );
       }
       window.refusedOffset = offset;
+      if (window.state === "incomplete") {
+        throw new Error(
+          `${error.message} Retry sessions_history at offset: ${offset}, limit: 1, maxChars: 64000, conversationOnly: true.`,
+          { cause: error },
+        );
+      }
+      if (partial && window.through !== undefined && window.through !== through) {
+        throw new Error(`${error.message} Use through: ${window.through} for the verified read.`, {
+          cause: error,
+        });
+      }
       if (partial && window.nextOffset !== undefined && window.hasMessages) {
         throw error;
       }
@@ -996,6 +1009,7 @@ export class ConversationScribeWork {
     ) {
       return undefined;
     }
+    this.refusedRead = undefined;
     return this.check(
       /^scribe status\s*:\s*needs[ -]attention\b/i.test(status ?? ""),
       this.trackingBatch && (!status || text.trim() !== this.formatReport(text)),

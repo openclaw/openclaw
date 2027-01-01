@@ -632,6 +632,9 @@ it.each([0, 4])(
     });
     work.observe("sessions_history", clipped, false);
     expect(readHistoryDetails(clipped).contentTruncated).toBe(true);
+    if (batch) {
+      expect(() => work.finishWindow(key, 3000)).toThrow("limit: 1");
+    }
     expect(work.check()).toContain("offset 1");
     expect(work.check()).toContain("maxChars: 64000");
 
@@ -999,6 +1002,8 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
   expect(JSON.stringify(first.content)).not.toMatch(/wire-id|wire-key|toolCall/);
   run1.observe("sessions_history", first, false);
   expect(() => run1.publicationWindow(key, 400)).toThrow("No complete read");
+  expect(() => run1.finishWindow(key, 399, true)).toThrow("through: 400");
+  expect(run1.finishWindow(key, 400, true)).toEqual({ listedAt: 450, partialBefore: 250 });
   expect(run1.publicationWindow(key, 400, true)).toEqual({ listedAt: 450, partialBefore: 250 });
   const { tool: tool1 } = resumedHistory(run1, messages);
   const page0 = await tool1.execute("p0", {
@@ -1486,6 +1491,8 @@ it("keeps readable rows ahead of a clipped row and defers only the refused sourc
   });
   expect(() => work.finishWindow(key, 3)).toThrow("offset: 2");
   expect(await read(2)).toMatchObject({ contentTruncated: true });
+  expect(() => work.finishWindow(key, 3)).toThrow("limit: 1");
+  expect(work.inventory()?.outstanding).toContain(key);
   expect(() => work.finishWindow(key, 3)).toThrow("Nothing was published");
   expect(work.inventory()?.outstanding).toEqual([other]);
   expect(work.checkReply("Scribe status: failed")).toContain(other);
@@ -1493,6 +1500,7 @@ it("keeps readable rows ahead of a clipped row and defers only the refused sourc
   expect(work.finishWindow(other, 3, true)).toMatchObject({ partialBefore: 3 });
   work.observe("knowledge_finish_conversation", {}, true);
   expect(work.checkReply("Scribe status: failed")).toBeUndefined();
+  expect(work.finishWindow(other, 3, true)).toMatchObject({ partialBefore: 3 });
   work.observe(
     "knowledge_finish_conversation",
     {
@@ -1506,7 +1514,7 @@ it("keeps readable rows ahead of a clipped row and defers only the refused sourc
     },
     false,
   );
-  expect(work.checkReply("Scribe status: failed")).toContain(
-    "Leave deferred checkpoints unchanged",
-  );
+  expect(work.checkReply("Scribe status: on")).toContain("Leave deferred checkpoints unchanged");
+  work.observe("sessions_history", {}, true);
+  expect(work.checkReply("Scribe status: failed")).toBeUndefined();
 });
