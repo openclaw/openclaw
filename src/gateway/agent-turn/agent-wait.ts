@@ -127,7 +127,7 @@ async function withResumedReply<T extends { result: object }>(
   return payloads ? { ...observation, result: { ...observation.result, payloads } } : observation;
 }
 
-async function waitForResumedReply(runId: string, timeoutMs: number) {
+export async function waitForResumedReply(runId: string, timeoutMs: number) {
   const reply = Promise.withResolvers<unknown[] | undefined>();
   const stop = onResumedAgentRunReply(runId, () => reply.resolve(readResumedAgentRunReply(runId)));
   const timer = setSafeTimeout(

@@ -86,7 +86,7 @@ export async function runLocalAgentCliTurn(
   const [
     { onAgentEvent },
     { projectAgentJobObservation, waitForAgentJob },
-    { AGENT_WAIT_DEFAULT_TIMEOUT_MS },
+    { AGENT_WAIT_DEFAULT_TIMEOUT_MS, waitForResumedReply },
     { formatAgentCommandJsonEnvelope },
   ] = await Promise.all([
     import("../infra/agent-events.js"),
@@ -189,9 +189,13 @@ export async function runLocalAgentCliTurn(
         const snapshot = await waitForAgentJob({
           runId,
           timeoutMs: AGENT_WAIT_DEFAULT_TIMEOUT_MS,
-          source: "agent",
         });
-        return snapshot ? projectAgentJobObservation(snapshot) : undefined;
+        return snapshot
+          ? {
+              ...projectAgentJobObservation(snapshot),
+              payloads: await waitForResumedReply(runId, AGENT_WAIT_DEFAULT_TIMEOUT_MS),
+            }
+          : undefined;
       },
     });
     if (outcome === "completed" && !follower.stoppedEarly && spawned) {

@@ -1127,7 +1127,7 @@ export function enqueueSessionEventForHost(
                 : undefined;
           },
           onTerminal: async (runId, outcome, deliveryEvidence) => {
-            if (options.source === "exec" && options.resumesRunId) {
+            if (options.source === "exec") {
               recordResumedAgentRunReply(runId, deliveryEvidence?.payloads ?? []);
             }
             if (
