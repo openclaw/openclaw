@@ -366,7 +366,12 @@ export async function ingestDraftLaneSegments(
     if (!stream) {
       return;
     }
-    if (update.replace && update.text === "" && !turn.answerLane.finalized) {
+    if (
+      turn.streamMode !== "progress" &&
+      update.replace &&
+      update.text === "" &&
+      !turn.answerLane.finalized
+    ) {
       await stream.clear();
       stream.forceNewMessage();
       resetLaneState(turn, turn.answerLane);

@@ -462,7 +462,7 @@ async function dispatchSlackMessageWithSetup(
         allowToolLifecycleWhenProgressHidden: statusReactionsEnabled ? true : undefined,
         onPartialReply:
           !useStreaming && previewStreamingEnabled
-            ? async (payload) => progress.updateDraftFromPartial(payload.text)
+            ? async (payload) => progress.updateDraftFromPartial(payload)
             : undefined,
         onAssistantMessageStart: progress.onDraftBoundary
           ? async () => {

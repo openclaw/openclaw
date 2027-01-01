@@ -198,32 +198,54 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     },
   );
 
-  it("retracts only the current draft and previews its rewrite", async () => {
-    const first = "Completed answer A remains visible while the next answer changes.";
-    const rejected = "Rejected draft B must disappear before the replacement is produced.";
-    const rewrite = "Rewritten answer B is visible as a new preview before final delivery.";
-    await produce(async ({ dispatcher, replyOptions }) => {
-      dispatcher.sendBlockReply(
-        setReplyPayloadMetadata(
-          { text: first },
-          { completedReply: true, assistantMessageIndex: 0 },
-        ),
+  it.each(["partial", "progress"] as const)(
+    "retracts only answer previews in %s mode",
+    async (mode) => {
+      const first = "Completed answer A remains visible while the next answer changes.";
+      const rejected = "Rejected draft B must disappear before the replacement is produced.";
+      const rewrite = "Rewritten answer B is visible as a new preview before final delivery.";
+      await produce(
+        async ({ dispatcher, replyOptions }) => {
+          dispatcher.sendBlockReply(
+            setReplyPayloadMetadata(
+              { text: first },
+              { completedReply: true, assistantMessageIndex: 0 },
+            ),
+          );
+          await dispatcher.waitForIdle();
+          await replyOptions?.onAssistantMessageStart?.();
+          if (mode === "progress") {
+            await tool(replyOptions, "exec", "rewrite-tool", "start", {
+              command: "printf rewrite-work",
+            });
+            await http.waitForContaining("rewrite-work", "sendMessage");
+          }
+          await replyOptions?.onPartialReply?.({ text: rejected });
+          if (mode === "partial") {
+            await http.waitForText(rejected, "sendMessage");
+          }
+          const beforeRetraction = http.texts();
+          await replyOptions?.onPartialReply?.({ text: "", replace: true });
+          if (mode === "partial") {
+            await http.waitForMethod("deleteMessage");
+            expect(http.texts()).toEqual([first]);
+          } else {
+            expect(http.texts()).toEqual(beforeRetraction);
+            expect(http.texts().join("\n")).not.toContain(rejected);
+          }
+          await replyOptions?.onPartialReply?.({ text: rewrite });
+          if (mode === "partial") {
+            await http.waitForText(rewrite, "sendMessage");
+            expect(http.texts()).toEqual([first, rewrite]);
+          }
+          dispatcher.sendFinalReply({ text: rewrite });
+          return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+        },
+        { mode, toolProgress: mode === "progress" },
       );
-      await dispatcher.waitForIdle();
-      await replyOptions?.onAssistantMessageStart?.();
-      await replyOptions?.onPartialReply?.({ text: rejected });
-      await http.waitForText(rejected, "sendMessage");
-      await replyOptions?.onPartialReply?.({ text: "", replace: true });
-      await http.waitForMethod("deleteMessage");
-      expect(http.texts()).toEqual([first]);
-      await replyOptions?.onPartialReply?.({ text: rewrite });
-      await http.waitForText(rewrite, "sendMessage");
       expect(http.texts()).toEqual([first, rewrite]);
-      dispatcher.sendFinalReply({ text: rewrite });
-      return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
-    });
-    expect(http.texts()).toEqual([first, rewrite]);
-  });
+    },
+  );
 
   it.each([
     ["partial", ""],
