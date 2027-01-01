@@ -625,7 +625,16 @@ it("preserves an unowned retirement until each registered guest qualifies its ow
 describe("registered guests upgrading a released workspace", () => {
   useSandboxRegistryState("sandbox-released-peers-");
 
-  it.for(["upgrade", "removed", "unseen", "independent", "shared-rw", "joining"] as const)(
+  it.for([
+    "upgrade",
+    "removed",
+    "unseen",
+    "independent",
+    "shared-rw",
+    "joining",
+    "leaving",
+    "replaced",
+  ] as const)(
     "retires a released helper only for its registered consumers (%s)",
     async (mode, { signal }) => {
       const f = await createFixture();
@@ -635,7 +644,7 @@ describe("registered guests upgrading a released workspace", () => {
       const materialized = mode === "independent" || mode === "shared-rw";
       const workspaceDir = materialized ? f.workspace : f.target;
       const scopeKey = "shared";
-      const register = (backend: SandboxBackendHandle) =>
+      const register = (backend: SandboxBackendHandle, createdAtMs = 1) =>
         updateRegistry({
           containerName: backend.runtimeId,
           backendId: backend.id,
@@ -643,8 +652,8 @@ describe("registered guests upgrading a released workspace", () => {
           workspaceDir:
             backend === b && mode === "shared-rw" ? path.join(f.workspace, "other") : workspaceDir,
           image: "fixture",
-          createdAtMs: 1,
-          lastUsedAtMs: 1,
+          createdAtMs,
+          lastUsedAtMs: createdAtMs,
         });
       await register(a);
       if (mode !== "joining") {
@@ -661,7 +670,7 @@ describe("registered guests upgrading a released workspace", () => {
       if (mode === "independent") {
         lifetime.adopt(retainSandboxContainerUsage("other"), (release) => release());
       }
-      let joining = mode === "joining";
+      let first = true;
       const select = (backend: SandboxBackendHandle) => {
         f.selection.contextKey = (backend === a ? "a" : "b").repeat(64);
         f.selection.backend = backend;
@@ -680,9 +689,16 @@ describe("registered guests upgrading a released workspace", () => {
           setupUse,
           assertCurrent: () => {},
           retire: async (run) => {
-            if (joining) {
-              joining = false;
-              await register(b);
+            if (first) {
+              first = false;
+              if (mode === "joining") {
+                await register(b);
+              } else if (mode === "leaving" || mode === "replaced") {
+                await removeRegistryEntry(b.runtimeId);
+                if (mode === "replaced") {
+                  await register(b, 2);
+                }
+              }
             }
             await use.retireUnused(async (current) => {
               await run(current);
@@ -705,6 +721,12 @@ describe("registered guests upgrading a released workspace", () => {
       } else {
         await retire();
         await fs.access(helper);
+        if (mode === "leaving" || mode === "replaced" || mode === "joining") {
+          expect(custody).not.toHaveBeenCalled();
+          if (mode === "leaving") {
+            await register(b);
+          }
+        }
         select(b);
         f.selection.backend = undefined;
         f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });

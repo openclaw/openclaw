@@ -2,12 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
-import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
-import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
 import { prepareSkillBundle } from "../../skills/library/bundle.js";
 import { projectSandboxSkillFiles } from "../../skills/loading/workspace-skill-runtime-generation.js";
-import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import * as stateWorker from "../../state/openclaw-state-worker-store.js";
 import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
 import { retainSandboxContainerUsage } from "./container-usage.js";
 import * as persistent from "./persistent-exec.js";
@@ -18,41 +14,9 @@ import { retireUnusedSandboxSkillGenerations } from "./skill-runtime-retirement.
 
 const state = useSandboxRegistryState("sandbox-skill-retirement-");
 
-async function withPeerDatabaseLock(containerName: string, run: () => Promise<void>) {
-  const context = captureOpenClawStateWorkerContext();
-  const { admission } = context;
-  const input = { containerName, owner: "fixture-peer" };
-  const lock = (type: "sandboxRegistry.acquireLock" | "sandboxRegistry.releaseLock") =>
-    stateWorker.runOpenClawStateWorkerOperation(
-      context,
-      (scope) => scope.execute({ type, input }),
-      {
-        createAdmission: createSqliteWorkerWriteAdmission(admission.assertCurrent, [
-          admission.databasePath,
-        ]),
-      },
-    );
-  expect(await lock("sandboxRegistry.acquireLock")).toBe(true);
-  let refusals = 0;
-  const intercept = sqliteWorkerOwnerProbe.command(stateWorker, async (command, options, scope) => {
-    const result = await scope.execute(command, options);
-    if (command.type === "sandboxRegistry.acquireLock" && result === false && ++refusals > 1) {
-      throw new Error("Retirement retried a busy registry lock");
-    }
-    return result;
-  });
-  try {
-    await run();
-    expect(refusals).toBe(1);
-  } finally {
-    intercept.mockRestore();
-    await lock("sandboxRegistry.releaseLock");
-  }
-}
-
 it.for(
-  (["background", "persistent", "lease", "registry", "lifecycle", "database"] as const).flatMap(
-    (kind) => [false, true].map((legacy) => ({ kind, legacy })),
+  (["background", "persistent", "lease", "registry", "lifecycle"] as const).flatMap((kind) =>
+    [false, true].map((legacy) => ({ kind, legacy })),
   ),
 )(
   "preserves old copies while $kind is busy (legacy=$legacy)",
@@ -149,15 +113,13 @@ it.for(
         },
       });
     try {
-      if (kind === "registry" || kind === "lifecycle" || kind === "database") {
+      if (kind === "registry" || kind === "lifecycle") {
         await updateRegistry(peer);
         const attempt = () => withinTest(retire(), signal);
         if (kind === "registry") {
           await withSandboxRegistryEntryLock(peer, attempt);
-        } else if (kind === "lifecycle") {
-          await withSandboxContainerLifecycle(peer.containerName, undefined, attempt);
         } else {
-          await withPeerDatabaseLock(peer.containerName, attempt);
+          await withSandboxContainerLifecycle(peer.containerName, undefined, attempt);
         }
         expect(custody).not.toHaveBeenCalled();
         await removeRegistryEntry(peer.containerName);

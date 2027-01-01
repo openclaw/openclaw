@@ -46,15 +46,6 @@ export async function retireUnusedSandboxSkillGenerations(params: {
   ) {
     return;
   }
-  const assertRetirement = () => {
-    assertCurrent();
-    for (const entry of entries) {
-      assertSandboxRegistryRetirementCurrent("container", entry);
-      if (hasOtherActiveContainerUsage(entry, params.setupUse)) {
-        throw new Error("Sandbox generation still has an active command.");
-      }
-    }
-  };
   const lockNext = async (index: number): Promise<void> => {
     assertCurrent();
     const entry = entries[index];
@@ -80,25 +71,37 @@ export async function retireUnusedSandboxSkillGenerations(params: {
       targetWorkspaceDir: params.targetWorkspaceDir,
       signal: params.signal,
       stateOwnerPath: params.stateOwnerPath,
-      assertCurrent: assertRetirement,
+      assertCurrent,
       retire: async (run) => {
         await params.retire(async (assertUseCurrent) => {
-          const assertExclusive = () => {
-            assertRetirement();
-            assertUseCurrent();
-          };
+          const { sameSandboxRegistryGeneration } = await import("./registry.kernel.js");
           const current = await readRegistry(filter);
-          assertExclusive();
+          assertCurrent();
+          assertUseCurrent();
           if (
             current.entries.length !== entries.length ||
-            current.entries.some((row, i) => row.containerName !== entries[i]?.containerName)
+            current.entries.some(
+              (row, i) =>
+                !sameSandboxRegistryGeneration(row, entries[i]!) ||
+                hasOtherActiveContainerUsage(row, params.setupUse),
+            )
           ) {
             return;
           }
+          const assertExclusive = () => {
+            assertUseCurrent();
+            for (const entry of entries) {
+              assertSandboxRegistryRetirementCurrent("container", entry);
+              if (hasOtherActiveContainerUsage(entry, params.setupUse)) {
+                throw new Error("Sandbox generation still has an active command.");
+              }
+            }
+          };
           for (const { containerName } of entries) {
             if (await hasSandboxPersistentExecCustody({ containerName })) {
               return;
             }
+            assertCurrent();
             assertExclusive();
           }
           await run(assertExclusive);
