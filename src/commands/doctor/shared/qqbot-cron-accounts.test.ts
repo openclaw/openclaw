@@ -187,7 +187,7 @@ it("keeps the previous default bot only for automations that relied on it", asyn
           const agentId = job.agentId ?? "main";
           const route = cronChatTarget(job, plan);
           const target = await resolveDeliveryTarget(cfg, agentId, route, { dryRun: true });
-          expect(target, job.id).toMatchObject({ ok: true, to: plan.to });
+          expect(target, job.id).toMatchObject({ ok: true, to: plan.to?.replace("qqbot:", "") });
           bots.push(`${job.id}: ${target.accountId ?? "default"}`);
         }
       }
