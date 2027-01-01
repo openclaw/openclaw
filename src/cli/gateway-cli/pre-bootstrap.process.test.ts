@@ -587,4 +587,83 @@ describe("Gateway config selection before migration admission", () => {
     },
     75_000,
   );
+
+  it("refuses a malformed OPENCLAW_PROFILE loaded from trusted state dotenv with exit 2", async () => {
+    const { root, options } = createFixture("openclaw-dotenv-profile-");
+    const defaultStateDir = path.join(root, ".openclaw");
+    fs.mkdirSync(defaultStateDir, { recursive: true });
+    fs.writeFileSync(path.join(defaultStateDir, ".env"), 'OPENCLAW_PROFILE="my profile"\n');
+    const result = await runIsolatedModuleScript(
+      {
+        PATH: process.env.PATH,
+        TMPDIR: childTempDir,
+        TEMP: childTempDir,
+        TMP: childTempDir,
+        HOME: root,
+        USERPROFILE: root,
+        OPENCLAW_HOME: undefined,
+        OPENCLAW_PROFILE: undefined,
+        OPENCLAW_STATE_DIR: undefined,
+        OPENCLAW_CONFIG_PATH: undefined,
+        OPENCLAW_WORKSPACE_DIR: undefined,
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+      },
+      `
+        const { selectGatewayRunEnvironment } = await import("./src/cli/gateway-cli/pre-bootstrap.ts");
+        const { ExitError } = await import("./src/runtime.ts");
+        let code = 0;
+        const errors = [];
+        try {
+          await selectGatewayRunEnvironment({
+            opts: {},
+            runtime: { log() {}, error(msg) { errors.push(String(msg)); }, exit(c) { throw new ExitError(c); } },
+          });
+        } catch (error) {
+          if (!(error instanceof ExitError)) throw error;
+          code = error.code;
+        }
+        process.stdout.write("__RESULT__" + JSON.stringify({ code, errors, profile: process.env.OPENCLAW_PROFILE ?? null }) + "\\n");
+        `,
+      options,
+    );
+    expect(readResult(result)).toEqual({
+      code: 2,
+      errors: [expect.stringContaining('[openclaw] Invalid OPENCLAW_PROFILE "my profile"')],
+      profile: null,
+    });
+  }, 75_000);
+
+  it("handles a macOS ClientCredentialProfileError as a usage exit 2", async () => {
+    const { env, options } = createFixture("openclaw-credential-profile-");
+    const result = await runIsolatedModuleScript(
+      env,
+      `
+        const { ClientCredentialProfileError } = await import("./src/infra/client-credential-ipc.ts");
+        const { handleGatewayStartupMaintenance } = await import("./src/cli/gateway-cli/startup-maintenance.ts");
+        const { defaultRuntime, ExitError } = await import("./src/runtime.ts");
+        const errors = [];
+        defaultRuntime.error = (msg) => errors.push(String(msg));
+        defaultRuntime.exit = (c) => { throw new ExitError(c); };
+        process.env.OPENCLAW_PROFILE = "my profile";
+        let code = 0;
+        try {
+          await handleGatewayStartupMaintenance(new Error("wrapped", { cause: new ClientCredentialProfileError("my profile") }));
+        } catch (error) {
+          if (!(error instanceof ExitError)) throw error;
+          code = error.code;
+        }
+        process.stdout.write("__RESULT__" + JSON.stringify({ code, errors, profile: process.env.OPENCLAW_PROFILE ?? null }) + "\\n");
+        `,
+      options,
+    );
+    expect(readResult(result)).toEqual({
+      code: 2,
+      errors: [
+        expect.stringContaining(
+          '[openclaw] Client credentials require a valid profile name. Invalid OPENCLAW_PROFILE "my profile"',
+        ),
+      ],
+      profile: null,
+    });
+  }, 75_000);
 });

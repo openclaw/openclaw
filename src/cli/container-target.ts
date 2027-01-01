@@ -44,6 +44,24 @@ export function resolveCliContainerTarget(
   return parsed.container ?? normalizeOptionalString(env.OPENCLAW_CONTAINER) ?? null;
 }
 
+export function resolveActiveCliContainerTarget(
+  argv: string[],
+  env: NodeJS.ProcessEnv = process.env,
+): { ok: true; container: string | null; argv: string[] } | { ok: false; error: string } {
+  if (env.OPENCLAW_CLI_CONTAINER_BYPASS === "1") {
+    return { ok: true, container: null, argv };
+  }
+  const parsed = parseCliContainerArgs(argv);
+  if (!parsed.ok) {
+    return parsed;
+  }
+  return {
+    ok: true,
+    container: parsed.container ?? normalizeOptionalString(env.OPENCLAW_CONTAINER) ?? null,
+    argv: parsed.argv,
+  };
+}
+
 function assertContainerProxyUrlIsReachable(proxyUrl: string): void {
   if (process.env[CONTAINER_ALLOW_LOOPBACK_PROXY_URL_ENV] === "1") {
     return;
@@ -98,19 +116,15 @@ function redactProxyUrlForMessage(raw: string): string {
 export function maybeRunCliInContainer(
   argv: string[],
 ): { handled: true; exitCode: number } | { handled: false; argv: string[] } {
-  if (process.env.OPENCLAW_CLI_CONTAINER_BYPASS === "1") {
-    return { handled: false, argv };
+  const resolved = resolveActiveCliContainerTarget(argv);
+  if (!resolved.ok) {
+    throw new Error(resolved.error);
   }
-
-  const parsed = parseCliContainerArgs(argv);
-  if (!parsed.ok) {
-    throw new Error(parsed.error);
-  }
-  const containerName = parsed.container ?? normalizeOptionalString(process.env.OPENCLAW_CONTAINER);
+  const containerName = resolved.container;
   if (!containerName) {
-    return { handled: false, argv: parsed.argv };
+    return { handled: false, argv: resolved.argv };
   }
-  const invocationArgv = ["node", "openclaw", ...parsed.argv.slice(2)];
+  const invocationArgv = ["node", "openclaw", ...resolved.argv.slice(2)];
   if (
     getPrimaryCommand(invocationArgv) === "update" ||
     rewriteUpdateFlagArgv(invocationArgv) !== invocationArgv
@@ -138,7 +152,7 @@ export function maybeRunCliInContainer(
     );
   }
   const runningContainer = expectDefined(matches[0], "matches capture group 0");
-  const containerArgs = parsed.argv.slice(2);
+  const containerArgs = resolved.argv.slice(2);
   const envFlag = runningContainer === "docker" ? "-e" : "--env";
   const proxyUrl = normalizeOptionalString(process.env.OPENCLAW_PROXY_URL);
   if (proxyUrl) {

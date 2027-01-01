@@ -200,4 +200,30 @@ describe("configured profile workspace preservation", () => {
     expect(marker(caseInsensitive ? source : target)).toBe("workspace marker");
     expect(fs.readFileSync(fixture.configPath, "utf8")).toBe(JSON.stringify(cfg));
   });
+
+  it("skips invalid OPENCLAW_PROFILE when OPENCLAW_STATE_DIR is explicitly set", () => {
+    const homeDir = tempDirs.make("openclaw-invalid-profile-home-");
+    const explicitStateDir = path.join(homeDir, "custom-state");
+    expect(
+      resolveLegacyProfileMigrationExceptions({
+        env: { OPENCLAW_PROFILE: "my profile", OPENCLAW_STATE_DIR: explicitStateDir },
+        homedir: () => homeDir,
+      }),
+    ).toEqual({});
+    expect(
+      resolveLegacyProfileMigrationExceptions({
+        env: {
+          OPENCLAW_PROFILE: "my profile",
+          OPENCLAW_STATE_DIR: path.join(homeDir, ".openclaw"),
+        },
+        homedir: () => homeDir,
+      }),
+    ).toEqual({});
+    expect(() =>
+      resolveLegacyProfileMigrationExceptions({
+        env: { OPENCLAW_PROFILE: "my profile" },
+        homedir: () => homeDir,
+      }),
+    ).toThrow('Invalid profile name: "my profile"');
+  });
 });

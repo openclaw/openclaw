@@ -110,6 +110,52 @@ describe("applyCliProfileEnv", () => {
         OPENCLAW_CONFIG_PATH: path.join(workStateDir, "openclaw.json"),
       }),
     ],
+    [
+      "explicit default profile",
+      inheritedEnv("default"),
+      "work",
+      inheritedEnv("work", {
+        OPENCLAW_STATE_DIR: workStateDir,
+        OPENCLAW_CONFIG_PATH: path.join(workStateDir, "openclaw.json"),
+      }),
+    ],
+    [
+      "invalid inherited profile with explicit default-location paths",
+      {
+        OPENCLAW_PROFILE: "my profile",
+        OPENCLAW_STATE_DIR: path.join(path.resolve("/home/peter"), ".openclaw"),
+        OPENCLAW_CONFIG_PATH: path.join(path.resolve("/home/peter"), ".openclaw", "openclaw.json"),
+      },
+      "work",
+      {
+        OPENCLAW_PROFILE: "work",
+        OPENCLAW_STATE_DIR: path.join(path.resolve("/home/peter"), ".openclaw"),
+        OPENCLAW_CONFIG_PATH: path.join(path.resolve("/home/peter"), ".openclaw", "openclaw.json"),
+      },
+    ],
+    [
+      "invalid inherited profile with explicit default state dir only",
+      {
+        OPENCLAW_PROFILE: "my profile",
+        OPENCLAW_STATE_DIR: path.join(path.resolve("/home/peter"), ".openclaw"),
+      },
+      "work",
+      {
+        OPENCLAW_PROFILE: "work",
+        OPENCLAW_STATE_DIR: path.join(path.resolve("/home/peter"), ".openclaw"),
+        OPENCLAW_CONFIG_PATH: path.join(path.resolve("/home/peter"), ".openclaw", "openclaw.json"),
+      },
+    ],
+    [
+      "invalid inherited profile without state override",
+      { OPENCLAW_PROFILE: "my profile" },
+      "work",
+      {
+        OPENCLAW_PROFILE: "work",
+        OPENCLAW_STATE_DIR: workStateDir,
+        OPENCLAW_CONFIG_PATH: path.join(workStateDir, "openclaw.json"),
+      },
+    ],
     ["case-distinct profile", inheritedEnv("Main"), "main", inheritedEnv("main")],
   ])("switches %s without leaking another profile's paths", (_name, env, profile, expected) => {
     selectProfile(env, profile);
@@ -141,6 +187,24 @@ describe("applyCliProfileEnv", () => {
       });
       expect(env.OPENCLAW_CONFIG_PATH).toBeUndefined();
     }
+  });
+
+  it("preserves explicit default-location paths for an invalid profile even with gateway service env", () => {
+    const defaultStateDir = path.join(path.resolve("/home/peter"), ".openclaw");
+    const defaultConfigPath = path.join(defaultStateDir, "openclaw.json");
+    const env: NodeJS.ProcessEnv = {
+      OPENCLAW_PROFILE: "my profile",
+      OPENCLAW_STATE_DIR: defaultStateDir,
+      OPENCLAW_CONFIG_PATH: defaultConfigPath,
+      OPENCLAW_SERVICE_MARKER: "openclaw",
+      OPENCLAW_SERVICE_KIND: "gateway",
+    };
+    selectProfile(env, "work");
+    expect(env).toMatchObject({
+      OPENCLAW_PROFILE: "work",
+      OPENCLAW_STATE_DIR: defaultStateDir,
+      OPENCLAW_CONFIG_PATH: defaultConfigPath,
+    });
   });
 });
 
