@@ -101,7 +101,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
   const runRows = new Map<HTMLElement, () => CronRunLogEntry>();
   let draftScope: ReturnType<typeof gatewayPresentationScope> | undefined;
   let blankForm: CronFormState | undefined;
-  let creatingForm: CronFormState | undefined;
+  const submittedForms = new Set<CronFormState>();
   const keepDraft = () => {
     if (
       draftScope &&
@@ -109,7 +109,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       cron.cronCreateOpen &&
       !cron.cronEditingJob &&
       !cron.cronCloningJob &&
-      cron.cronForm !== creatingForm &&
+      !submittedForms.has(cron.cronForm) &&
       JSON.stringify(cron.cronForm) !== JSON.stringify(blankForm)
     ) {
       drafts.keepNewCronDraft(draftScope, blankForm.agentId, cron.cronForm);
@@ -750,9 +750,9 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       const scope = draftScope;
       const saving = addCronJob(cronState);
       const submitted = cronState.cronForm;
-      creatingForm = editing ? undefined : submitted;
+      submittedForms.add(submitted);
       const result = await saving;
-      creatingForm = undefined;
+      submittedForms.delete(submitted);
       if (result.saved && scope && editedJobId) {
         drafts.dropSavedCronDraft(scope, editedJobId, submitted);
       }
