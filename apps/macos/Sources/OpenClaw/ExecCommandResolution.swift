@@ -316,23 +316,31 @@ struct ExecCommandResolution {
         return resolutions
     }
 
-    static func childIndex(in command: [String], direct: Bool, profile: inout String?) -> Int? {
+    static let directLaunchers: Set<String> = [
+        "nice", "nohup", "time", "arch", "caffeinate", "stdbuf", "flock", "timeout", "sandbox-exec",
+    ]
+
+    static func childIndex(
+        in command: [String],
+        direct: Bool,
+        profile: inout String?,
+        inspectingDispatch: Bool = false) -> Int?
+    {
         guard let token = command.first else { return nil }
         let name = ExecCommandToken.basenameLower(token)
         if name == "env" {
-            guard let next = ExecEnvInvocationUnwrapper.unwrapWithMetadata(command), !next.usesModifiers else {
-                return nil
-            }
+            guard let next = ExecEnvInvocationUnwrapper.unwrapWithMetadata(
+                command, inspectingDispatch: inspectingDispatch),
+                inspectingDispatch || !next.usesModifiers else { return nil }
             return command.count - next.command.count
         }
-        guard direct, ["nice", "nohup", "time", "arch", "caffeinate", "stdbuf", "flock", "timeout", "sandbox-exec"]
-            .contains(name) else { return nil }
+        guard direct, self.directLaunchers.contains(name) else { return nil }
         var index = 1
         var hasProfile = false
         while index < command.count, command[index].hasPrefix("-") {
             let option = command[index]
             index += 1
-            if option == "--", name != "arch" { break }
+            if option == "--", name != "arch" || inspectingDispatch { break }
             if name == "sandbox-exec" {
                 guard index < command.count, !command[index].isEmpty else { return nil }
                 switch option {
@@ -345,14 +353,21 @@ struct ExecCommandResolution {
                 }
                 index += 1
             } else {
-                guard let width = self.optionWidth(name, option: option, value: command.dropFirst(index).first)
-                else { return nil }
+                let width = self.optionWidth(
+                    name, option: option, value: command.dropFirst(index).first, inspectingDispatch: inspectingDispatch)
+                guard let width else { return nil }
                 index += width
             }
         }
         if name == "flock" || name == "timeout" {
+            if inspectingDispatch, index >= command.count { return command.count }
             guard index < command.count, !command[index].isEmpty else { return nil }
             index += 1
+        }
+        if inspectingDispatch, name != "sandbox-exec",
+           index >= command.count || (name == "flock" && command[index].hasPrefix("-"))
+        {
+            return command.count
         }
         guard name != "sandbox-exec" || hasProfile, index < command.count, !command[index].isEmpty,
               !command[index].hasPrefix("-"),
@@ -361,39 +376,52 @@ struct ExecCommandResolution {
         return index
     }
 
-    private static func optionWidth(_ name: String, option: String, value: String?) -> Int? {
+    private static func optionWidth(
+        _ name: String, option: String, value: String?, inspectingDispatch: Bool) -> Int?
+    {
         let parts = option.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
         let flag = String(parts[0])
         let width = parts.count == 2 ? 0 : 1
         let operand = width == 0 ? String(parts[1]) : value
+        let unknown: Int? = inspectingDispatch ? 0 : nil
         switch name {
         case "nice":
             if flag == "-n" || flag == "--adjustment" || flag == "--priority" {
-                return operand.flatMap(Int.init) == nil ? nil : width
+                return inspectingDispatch || operand.flatMap(Int.init) != nil ? width : nil
             }
-            return option.wholeMatch(of: #/-(?:n[+-]?)?[0-9]+/#) == nil ? nil : 0
+            return option.wholeMatch(of: #/-(?:n[+-]?)?[0-9]+/#) == nil ? unknown : 0
         case "time":
+            if inspectingDispatch, option == "--output" || option.wholeMatch(of: #/-[alpqv]*[of]/#) != nil {
+                return 1
+            }
             if ["-a", "-l", "-p", "-h", "-q", "-v", "--append", "--quiet", "--verbose"].contains(option) { return 0 }
-            return ["-f", "--format"].contains(flag) ? width : nil
+            return ["-f", "--format"].contains(flag) ? width : unknown
         case "arch":
             let architectures = ["arm64", "arm64e", "i386", "x86_64", "x86_64h"]
-            if option == "-arch" { return architectures.contains(value ?? "") ? 1 : nil }
-            return ["-32", "-64"].contains(option) || architectures.contains(String(option.dropFirst())) ? 0 : nil
+            if option == "-arch" { return inspectingDispatch || architectures.contains(value ?? "") ? 1 : nil }
+            return ["-32", "-64"].contains(option) || architectures.contains(String(option.dropFirst())) ? 0 : unknown
         case "caffeinate":
             if ["-d", "-i", "-m", "-s", "-u"].contains(option) { return 0 }
-            return ["-t", "-w"].contains(flag) && operand.flatMap(UInt.init) != nil ? width : nil
+            guard ["-t", "-w"].contains(flag) else { return unknown }
+            return inspectingDispatch || operand.flatMap(UInt.init) != nil ? width : nil
         case "stdbuf":
-            return ["-i", "-o", "-e", "--input", "--output", "--error"].contains(flag) ? width : nil
+            return ["-i", "-o", "-e", "--input", "--output", "--error"].contains(flag) ? width : unknown
         case "flock":
+            if inspectingDispatch,
+               ["--start", "--length"].contains(option) || option.wholeMatch(of: #/-[eFnsxo]+[Ew]/#) != nil
+            {
+                return 1
+            }
             if option.wholeMatch(of: #/-[eFnsxo]+/#) != nil ||
                 ["--close", "--exclusive", "--nb", "--no-fork", "--nonblock", "--shared", "--verbose"].contains(option)
             { return 0 }
-            return ["-E", "-w", "--conflict-exit-code", "--timeout", "--wait"].contains(flag) ? width : nil
+            return ["-E", "-w", "--conflict-exit-code", "--timeout", "--wait"].contains(flag) ? width : unknown
         case "timeout":
+            if inspectingDispatch, option.wholeMatch(of: #/-v+[ks]/#) != nil { return 1 }
             if ["--foreground", "--preserve-status", "-v", "--verbose"].contains(option) { return 0 }
-            return ["-k", "-s", "--kill-after", "--signal"].contains(flag) ? width : nil
+            return ["-k", "-s", "--kill-after", "--signal"].contains(flag) ? width : unknown
         default:
-            return nil
+            return unknown
         }
     }
 

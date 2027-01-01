@@ -43,13 +43,13 @@ The Gateway, macOS app, or headless node running the command checks approvals.
 
 ### macOS split
 
-The macOS app handles approvals and execution for its built-in node. Headless nodes
+The Mac app handles approvals and execution for its built-in node. Headless nodes
 run locally unless [`OPENCLAW_NODE_EXEC_HOST=app`](/platforms/mac/xpc) selects the app.
 
-**Update the app, then the node.** Reviewed files and caller allowlists need both components.
-For relative inputs, select equivalent absolute paths if available.
-Older nodes can ignore `nice`. Older apps can return `allowlist miss`.
-Check unattended jobs and wrapper effects before resuming.
+**Update the app first.** If a saved name fails verification, update the app
+and retry with the same rule. Reviewed files and caller allowlists need both
+updates. For relative inputs, try equivalent absolute paths. Older nodes can
+ignore `nice`. Check wrappers before resuming unattended jobs.
 
 Native computer use blocks agent clicks on pending approvals. Browser and other automation
 can still click. Avoid unrestricted computer use with ask mode for untrusted models.
@@ -286,7 +286,7 @@ A stricter approvals document on the host still wins, except in a full-permissio
 ## Allowlist (per agent)
 
 - Paths or globs: `/opt/homebrew/bin/rg`, `~/.local/bin/*`, `~/path/to/**/bin/peekaboo`.
-- Bare `rg` matches through `PATH` only. Node and Mac app must agree.
+- Bare `rg` requires matching `PATH` lookups on the node and Mac app. Explicit paths need separate authorization.
 
 The Gateway cannot see node `PATH`. Use absolute paths or **Always allow here**.
 

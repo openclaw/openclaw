@@ -984,7 +984,7 @@ export async function resolveSystemRunFiles(params: {
       windowsExecutable?: string;
       boundArgv?: string[];
       programPreview?: string;
-      lookupName?: string;
+      originalLookup?: ShellLauncher;
       unguardedLogin?: boolean;
       guardLogin?: boolean;
       guardStartup?: boolean;
@@ -1265,7 +1265,7 @@ export async function resolveSystemRunFiles(params: {
       return failure;
     }
   }
-  let lookupName: string | undefined;
+  let originalLookup: ShellLauncher | undefined;
   const outer: ShellScope = {
     shell: name,
     target: outerLauncher.resolvedRealPath,
@@ -1491,7 +1491,7 @@ export async function resolveSystemRunFiles(params: {
           candidates[0]?.transport.kind === "direct" &&
           step?.argv[0] === rawExecutable
         ) {
-          lookupName = rawExecutable;
+          originalLookup = primary;
         }
         if (
           needsReview(resolvedPath) ||
@@ -1675,7 +1675,7 @@ export async function resolveSystemRunFiles(params: {
     guardStartup,
     guardLogin,
     unguardedLogin,
-    lookupName,
+    originalLookup,
     programPreview:
       boundArgv &&
       params.bindOperand &&

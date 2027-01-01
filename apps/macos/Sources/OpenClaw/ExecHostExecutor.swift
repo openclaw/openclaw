@@ -325,24 +325,16 @@ enum ExecHostExecutor {
             switch wrapper {
             case _ where modifier:
                 break
-            case "env":
-                guard let child = ExecEnvInvocationUnwrapper.unwrapWithMetadata(
-                    Array(current),
-                    inspectingDispatch: true)
-                else { return wrapped ? nil : [] }
-                wrapped = true
-                current = current.suffix(child.command.count)
-                continue
-            case "time", "flock", "timeout":
-                wrapped = true
-            case "sandbox-exec":
+            case "script", "xcrun":
+                break
+            case _ where wrapper == "env" || ExecCommandResolution.directLaunchers.contains(wrapper):
                 var profile: String?
                 guard let offset = ExecCommandResolution.childIndex(
-                    in: Array(current), direct: true, profile: &profile) else { return nil }
+                    in: Array(current), direct: true, profile: &profile, inspectingDispatch: true)
+                else { return wrapper == "env" && !wrapped ? [] : nil }
+                if ["env", "time", "flock", "timeout"].contains(wrapper) { wrapped = true }
                 current = current.dropFirst(offset)
                 continue
-            case "arch", "caffeinate", "nice", "nohup", "script", "stdbuf", "xcrun":
-                break
             default:
                 return wrapped || indices.count > 1 ? indices : []
             }
@@ -356,10 +348,7 @@ enum ExecHostExecutor {
                     current = current.dropFirst()
                 }
             }
-            if wrapper == "flock" || wrapper == "timeout" || wrapper == "script" {
-                current = current.dropFirst()
-                if wrapper == "flock", current.first?.hasPrefix("-") == true { return indices }
-            }
+            if wrapper == "script" { current = current.dropFirst() }
         }
         return nil
     }
@@ -367,21 +356,8 @@ enum ExecHostExecutor {
     private nonisolated static func consumesValue(_ option: String, wrapper: String) -> Bool {
         switch wrapper {
         case "exec": option.range(of: #"^-[cl]*a$"#, options: .regularExpression) != nil
-        case "time":
-            option == "--output" || option == "--format" ||
-                option.range(of: #"^-[alpqv]*[of]$"#, options: .regularExpression) != nil
-        case "flock":
-            ["--conflict-exit-code", "--timeout", "--wait", "--start", "--length"].contains(option) ||
-                option.range(of: #"^-[eFnsxo]*[Ew]$"#, options: .regularExpression) != nil
-        case "timeout":
-            option == "--kill-after" || option == "--signal" ||
-                option.range(of: #"^-v*[ks]$"#, options: .regularExpression) != nil
-        case "nice": ["-n", "--adjustment", "--priority"].contains(option)
-        case "arch": option == "-arch"
-        case "caffeinate": option == "-t" || option == "-w"
         case "xcrun": ["--sdk", "--toolchain", "-sdk", "-toolchain"].contains(option)
         case "script": option == "-F" || option == "-t"
-        case "stdbuf": ["-i", "--input", "-o", "--output", "-e", "--error"].contains(option)
         default: false
         }
     }

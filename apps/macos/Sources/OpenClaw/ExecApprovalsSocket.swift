@@ -191,6 +191,7 @@ struct ExecHostResponse: Codable {
     var error: ExecHostError?
     var reviewedFiles: Bool?
     var callerAllowlist: Bool?
+    var lookupName: Bool?
 }
 
 func configureSocketTimeouts(_ fd: Int32, timeoutMs: Int) throws {

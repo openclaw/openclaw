@@ -1160,13 +1160,17 @@ struct ExecAllowlistTests {
         }
     }
 
-    @Test func `direct launchers require the launcher and child and bind both`() throws {
+    @Test func `direct launchers require the launcher and child and bind both`() async throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
         try files.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: root) }
         let stdbuf = root.appendingPathComponent("stdbuf")
         try Self.makeExecutable(at: stdbuf)
+        let flock = root.appendingPathComponent("flock")
+        let timeout = root.appendingPathComponent("timeout")
+        try Self.makeExecutable(at: flock)
+        try Self.makeExecutable(at: timeout)
 
         let tool = "/usr/bin/printf"
         let child = ExecAllowlistEntry(pattern: tool)
@@ -1177,9 +1181,13 @@ struct ExecAllowlistTests {
             ["/usr/bin/nohup"],
             ["/usr/bin/nohup", "--"],
             ["/usr/bin/time", "-p"],
+            ["/usr/bin/time", "--format", "/bin/cat"],
             ["/usr/bin/caffeinate", "-i", "-t", "1"],
             ["/usr/bin/arch", "-arm64"],
+            ["/usr/bin/arch", "-arch", "arm64"],
             [stdbuf.path, "-o", "L"],
+            [flock.path, "-w", "2", "/bin/cat"],
+            [timeout.path, "-s", "TERM", "2"],
             ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"],
         ] {
             let launcher = ExecAllowlistEntry(pattern: prefix[0])
@@ -1193,6 +1201,22 @@ struct ExecAllowlistTests {
             #expect(ExecCommandResolution.bindForAllowlistExecution(
                 command: command, rawCommand: nil, resolutions: positions) == prefix + [tool, "ok"])
             #expect(ExecCommandResolution.captureApprovalExecutables(positions).map(\.path) == [prefix[0], tool])
+            let verified = try #require(await ExecHostExecutor.wrappedExecutables(
+                command, cwd: "/", env: ["PATH": "/usr/bin:/bin"]))
+            #expect(verified.map(\.path) == [prefix[0], tool])
+        }
+        for prefix in [
+            ["/usr/bin/time", "-po", "/bin/cat"],
+            [flock.path, "--start", "1", "/bin/cat"],
+            [timeout.path, "-vs", "TERM", "2"],
+        ] {
+            let command = prefix + [tool, "ok"]
+            let verified = try #require(await ExecHostExecutor.wrappedExecutables(command, cwd: "/", env: [:]))
+            #expect(verified.map(\.path) == [prefix[0], tool])
+            let positions = ExecCommandResolution.resolveForAllowlist(
+                command: command, rawCommand: nil, cwd: "/", env: [:])
+            #expect(ExecCommandResolution.bindForAllowlistExecution(
+                command: command, rawCommand: nil, resolutions: positions) == nil)
         }
     }
 

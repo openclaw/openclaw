@@ -95,7 +95,12 @@ export async function readExecHostApprovalFormats(
   signal?: AbortSignal,
   deadline?: ExecHostDeadline,
   run?: ExecHostTiming,
-): Promise<{ cwdArgvV2: boolean; reviewedFiles: boolean; callerAllowlist: boolean } | null> {
+): Promise<{
+  cwdArgvV2: boolean;
+  reviewedFiles: boolean;
+  callerAllowlist: boolean;
+  lookupName: boolean;
+} | null> {
   const remainingMs = Math.floor((deadline?.at ?? Infinity) - performance.now());
   const reservedMs = deadline && run ? reservedExecTimeMs(deadline.timeoutMs, run) : 0;
   const timeoutMs = Math.min(
@@ -118,6 +123,7 @@ export async function readExecHostApprovalFormats(
             cwdArgvV2: value.ok === true,
             reviewedFiles: value.reviewedFiles === true,
             callerAllowlist: value.callerAllowlist === true,
+            lookupName: value.lookupName === true,
           }
         : null,
   });

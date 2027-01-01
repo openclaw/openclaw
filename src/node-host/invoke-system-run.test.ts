@@ -33,7 +33,11 @@ import type {
 import { createExecApprovalPolicySnapshot, loadExecApprovals } from "../infra/exec-approvals.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import * as commandResolution from "../infra/exec-command-resolution.js";
-import { requestExecHostViaSocket, type ExecHostResponse } from "../infra/exec-host.js";
+import {
+  readExecHostApprovalFormats,
+  requestExecHostViaSocket,
+  type ExecHostResponse,
+} from "../infra/exec-host.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
 import * as windowsInstallRoots from "../infra/windows-install-roots.js";
@@ -68,11 +72,12 @@ const commitExecAuthorizationLocked = execApprovals.commitExecAuthorizationLocke
 vi.mock("../infra/exec-host.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/exec-host.js")>()),
   requestExecHostViaSocket: vi.fn(),
-  readExecHostApprovalFormats: async () => ({
+  readExecHostApprovalFormats: vi.fn(async () => ({
     cwdArgvV2: true,
     reviewedFiles: true,
     callerAllowlist: true,
-  }),
+    lookupName: true,
+  })),
 }));
 
 vi.mock("../logger.js", async (importOriginal) => ({
@@ -2405,6 +2410,25 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         lookupName: "date",
         cwd,
       });
+      const olderFormats = {
+        cwdArgvV2: true,
+        reviewedFiles: true,
+        callerAllowlist: true,
+        lookupName: false,
+      };
+      vi.mocked(readExecHostApprovalFormats).mockResolvedValueOnce(olderFormats);
+      const older = await invoke("date -u", "date");
+      expectError(older.sendInvokeResult, "Update the macOS companion");
+      expect(older.requestExecHost).not.toHaveBeenCalled();
+      expect(older.runCommand).not.toHaveBeenCalled();
+      vi.mocked(readExecHostApprovalFormats).mockResolvedValueOnce(olderFormats);
+      const byPath = await invoke("date -u", fs.realpathSync("/bin/date"));
+      expect(readMacCall(byPath.requestExecHost).request).not.toHaveProperty("lookupName");
+      expect(readMacCall(byPath.requestExecHost).request.command).toEqual([
+        "/bin/sh",
+        "-c",
+        "/bin/date -u",
+      ]);
       expect((await invoke("/bin/date -u", "date")).requestExecHost).not.toHaveBeenCalled();
       const explicit = await invoke("/bin/date -u", fs.realpathSync("/bin/date"));
       expect(readMacCall(explicit.requestExecHost).request).not.toHaveProperty("lookupName");

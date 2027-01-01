@@ -15,6 +15,7 @@ import {
 } from "./bash-tools.exec-host-node-failure.js";
 import {
   dispatchNodeSystemRun,
+  prepareNodeSystemRun,
   resolveNodeExecutionTarget,
 } from "./bash-tools.exec-host-node-phases.js";
 import type { NodeListNode } from "./tools/nodes-utils.js";
@@ -366,6 +367,39 @@ describe("direct node run", () => {
       payload: { success: true, stdout: "ok", stderr: "", exitCode: 0 },
     });
   });
+
+  it.each([
+    ["linux", "/srv/reports/", "/srv/reports", true],
+    ["darwin", "/srv/./reports//", "/srv/reports", true],
+    ["win32", "C:/reports/./", "C:\\reports", true],
+    ["linux", "/srv/link/../reports", "/srv/reports", false],
+    ["linux", "/srv\\reports/", "/srv/reports", false],
+    ["linux", "C:/reports/", "C:\\reports", false],
+    ["win32", "C:/reports/", "D:\\reports", false],
+    ["win32", "C:\\link\\..\\reports", "C:\\reports", false],
+    ["win32", "/reports/", "/reports", false],
+    ["linux", "//host/reports/", "/host/reports", false],
+  ] as const)(
+    "checks a restrictive legacy %s workdir %s against %s",
+    async (platform, workdir, cwd, accepted) => {
+      const { request, target } = createDirectNodeRun();
+      callGatewayToolMock.mockResolvedValueOnce({
+        payload: {
+          plan: { argv: target.argv, commandText: request.command, cwd },
+          execPolicy: { security: "full", ask: "always" },
+        },
+      });
+      const result = prepareNodeSystemRun({
+        request: { ...request, workdir },
+        target: { ...target, platform },
+      });
+      if (accepted) {
+        await expect(result).resolves.toMatchObject({ cwd, plan: { cwd } });
+      } else {
+        await expect(result).rejects.toThrow("invalid system.run.prepare response");
+      }
+    },
+  );
 
   it.each(["timeout", "malformed response"])("keeps %s outcomes ambiguous", async (kind) => {
     if (kind === "timeout") {

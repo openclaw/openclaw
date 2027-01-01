@@ -670,11 +670,10 @@ export async function prepareNodeSystemRun(params: {
     },
     { signal: params.request.signal },
   );
-  const prepared = parsePreparedSystemRunPayload(
-    prepareRaw?.payload,
-    params.target.argv,
-    params.request,
-  );
+  const prepared = parsePreparedSystemRunPayload(prepareRaw?.payload, params.target.argv, {
+    ...params.request,
+    windows: isWindowsNodePlatform(params.target.platform),
+  });
   if (!prepared) {
     throw new Error(
       "invalid system.run.prepare response: verify the command and working directory on the node, then prepare again.",

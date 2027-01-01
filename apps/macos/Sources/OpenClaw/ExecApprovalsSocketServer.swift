@@ -153,7 +153,8 @@ final class ExecApprovalsSocketServer: @unchecked Sendable {
                 payload: nil,
                 error: nil,
                 reviewedFiles: true,
-                callerAllowlist: true)
+                callerAllowlist: true,
+                lookupName: true)
         }
         guard let dispatch = try? JSONDecoder().decode(ExecHostDispatch.self, from: requestData) else {
             return invalidRequest("invalid payload", reason: "json")

@@ -28,6 +28,7 @@ import {
   execApprovalRenewalHint,
   hasDurableExecApproval,
   isExecApprovalPolicySnapshotCurrent,
+  matchAllowlist,
   readExecApprovalsSnapshotAsync,
   maxAsk,
   minSecurity,
@@ -794,7 +795,7 @@ async function revalidateSystemRunApprovedPathBindings(
       receivers: undefined,
       windowsExecutable: undefined,
       boundArgv: undefined,
-      lookupName: undefined,
+      originalLookup: undefined,
       guardStartup: false,
       guardLogin: false,
       unguardedLogin: false,
@@ -1089,8 +1090,25 @@ async function executeSystemRunPhase(
       : phase.approvalGrantSource === "explicit-approval" && phase.approvalDecision === null
         ? "allow-once"
         : phase.approvalDecision;
+    const dispatch = phase.plannedAllowlistArgv && phase.segments[0]?.resolution?.dispatch;
+    const requestedExecutables: Record<number, string> = {};
+    dispatch?.[0]?.argv.forEach((arg, index) => {
+      if (arg !== execArgv[index]) {
+        requestedExecutables[index] = arg;
+      }
+    });
+    const hasRequestedExecutables = Object.keys(requestedExecutables).length > 0;
+    const lookup =
+      !hasRequestedExecutables &&
+      files.boundArgv &&
+      argvArraysMatch(execArgv, files.boundArgv) &&
+      requiresLocalAllowlist &&
+      !macApprovalDecision &&
+      macApprovalSource !== "auto-review"
+        ? files.originalLookup
+        : undefined;
     const formats =
-      phase.requireNodeAllowlist || macApprovalDecision === "allow-always"
+      lookup || phase.requireNodeAllowlist || macApprovalDecision === "allow-always"
         ? await readExecHostApprovalFormats(
             phase.approvals,
             opts.signal,
@@ -1101,6 +1119,23 @@ async function executeSystemRunPhase(
     if (phase.requireNodeAllowlist && !formats?.callerAllowlist) {
       await phase.deny(
         "SYSTEM_RUN_DENIED: could not verify caller allowlist support. Update the macOS companion app and prepare the command again.",
+        "approval-required",
+      );
+      return;
+    }
+    if (
+      lookup?.resolvedPath &&
+      !formats?.lookupName &&
+      !matchAllowlist(
+        phase.approvals.allowlist,
+        { ...lookup, rawExecutable: lookup.resolvedPath },
+        [lookup.resolvedPath, ...lookup.argv.slice(1)],
+        process.platform,
+        phase.cwd,
+      )
+    ) {
+      await phase.deny(
+        "SYSTEM_RUN_DENIED: could not verify the saved command name against the selected executable. Update the macOS companion app and prepare the command again.",
         "approval-required",
       );
       return;
@@ -1160,32 +1195,17 @@ async function executeSystemRunPhase(
         reviewedFiles.script = { ...script, argvIndex };
       }
     }
-    const dispatch = phase.plannedAllowlistArgv && phase.segments[0]?.resolution?.dispatch;
-    const requestedExecutables: Record<number, string> = {};
-    dispatch?.[0]?.argv.forEach((arg, index) => {
-      if (arg !== execArgv[index]) {
-        requestedExecutables[index] = arg;
-      }
-    });
     const execRequest: ExecHostRequest = {
       command: execArgv,
       ...(phase.requireNodeAllowlist ? { requireNodeAllowlist: true } : {}),
       ...(reviewedFiles ? { reviewedFiles } : {}),
-      ...(Object.keys(requestedExecutables).length
+      ...(hasRequestedExecutables
         ? { requestedExecutables }
         : {
             rawCommand:
               execArgv === phase.argv ? phase.commandText || null : formatExecCommand(execArgv),
           }),
-      ...(!Object.keys(requestedExecutables).length &&
-      files.lookupName &&
-      files.boundArgv &&
-      argvArraysMatch(execArgv, files.boundArgv) &&
-      requiresLocalAllowlist &&
-      !macApprovalDecision &&
-      macApprovalSource !== "auto-review"
-        ? { lookupName: files.lookupName }
-        : {}),
+      ...(lookup && formats?.lookupName ? { lookupName: lookup.rawExecutable } : {}),
       cwd: phase.cwd ?? null,
       env: phase.envOverrides ?? null,
       timeoutMs: phase.timeoutMs ?? null,

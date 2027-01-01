@@ -170,10 +170,32 @@ function normalizeAllowAlwaysCoverage(raw: unknown): NodeAllowAlwaysCoverage | n
   return result;
 }
 
+function matchesLegacyWorkdir(requested: string, prepared: string, windows: boolean): boolean {
+  if (windows) {
+    return (
+      /^[A-Za-z]:[\\/]/u.test(requested) &&
+      !requested.split(/[\\/]/u).includes("..") &&
+      path.win32.resolve(requested) === prepared
+    );
+  }
+  return (
+    requested.startsWith("/") &&
+    !requested.startsWith("//") &&
+    !requested.split("/").includes("..") &&
+    path.posix.resolve(requested) === prepared
+  );
+}
+
 export function parsePreparedSystemRunPayload(
   raw: unknown,
   requestedArgv?: readonly string[],
-  request?: { workdir?: string; security: ExecSecurity; ask: ExecAsk; strictInlineEval?: boolean },
+  request?: {
+    workdir?: string;
+    security: ExecSecurity;
+    ask: ExecAsk;
+    strictInlineEval?: boolean;
+    windows: boolean;
+  },
 ): PreparedRunPayload | null {
   if (!isRecord(raw)) {
     return null;
@@ -189,13 +211,14 @@ export function parsePreparedSystemRunPayload(
     const canonical =
       plan.cwd &&
       (resolution === undefined
-        ? request.security === "full" &&
-          request.ask === "off" &&
-          !request.strictInlineEval &&
-          execPolicy?.security === "full" &&
-          execPolicy.ask === "off" &&
-          !plan.mutableFileOperand &&
-          (path.posix.isAbsolute(plan.cwd) || path.win32.isAbsolute(plan.cwd))
+        ? matchesLegacyWorkdir(request.workdir, plan.cwd, request.windows) ||
+          (request.security === "full" &&
+            request.ask === "off" &&
+            !request.strictInlineEval &&
+            execPolicy?.security === "full" &&
+            execPolicy.ask === "off" &&
+            !plan.mutableFileOperand &&
+            (path.posix.isAbsolute(plan.cwd) || path.win32.isAbsolute(plan.cwd)))
         : isRecord(resolution) &&
           resolution.requested === request.workdir &&
           resolution.resolved === plan.cwd);
