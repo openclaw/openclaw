@@ -202,6 +202,11 @@ export function composerFixture(
   };
   return {
     container,
+    disconnect: () => {
+      props.connected = false;
+      props.offline = true;
+      renderCurrent();
+    },
     setCommands: (catalog: CommandEntry[]) => {
       commands = catalog;
       vi.spyOn(client, "hello", "get").mockReturnValue(gatewayHelloForMethods(["commands.list"]));

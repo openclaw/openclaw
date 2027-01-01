@@ -271,7 +271,7 @@ export function createChatComposerContext(
     !goalComposer.pending &&
     state.dictation?.locksComposer !== true &&
     !state.slashMenu.state.pendingSkillPick &&
-    !state.skillMenu.classificationPending &&
+    (!props.connected || !state.skillMenu.classificationPending) &&
     !(state.skillMenu.state.skillMenuOpen && state.skillMenu.state.skillCommandRefreshPending) &&
     (props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0) === 0 &&
     (props.connected ||

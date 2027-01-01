@@ -150,6 +150,23 @@ describe.each(["chat", "new-session"] as const)(
     });
 
     if (kind === "chat") {
+      it.each(["enter", "modifier-enter"] as const)(
+        "queues a literal URL offline without waiting for classification on %s",
+        async (shortcut) => {
+          const { f, input } = withSkill("", shortcut);
+          f.disconnect();
+          focusComposerInput(input);
+          const draft = "https://example.org/?q=$cla";
+          f.edit(draft, { inputType: "insertFromPaste", data: draft });
+          expect(f.key("Enter", { ctrlKey: shortcut === "modifier-enter" }).defaultPrevented).toBe(
+            true,
+          );
+          expect(f.send).toHaveBeenCalledExactlyOnceWith({ draft, mentions: [] });
+          await vi.dynamicImportSettled();
+          expect(f.send).toHaveBeenCalledOnce();
+        },
+      );
+
       it.each([false, true])(
         "offers refreshed skill choices without selecting an unseen result (cached=%s)",
         async (cached) => {
@@ -668,26 +685,33 @@ describe.each(["chat", "new-session"] as const)(
       },
     );
 
-    it("restores typing before the first URL paste with Undo and Redo", async () => {
-      const f = composerFixture(kind, "", []);
-      vi.useRealTimers();
-      const input = f.query("textarea") as HTMLTextAreaElement;
-      focusComposerInput(input);
-      const url = "https://example.org/notes";
-      await userEvent.keyboard("Review ");
-      f.edit(`Review ${url}`, { inputType: "insertFromPaste", data: url });
-      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
-      for (const expected of ["Review ", ""]) {
-        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
-        f.refresh();
-        f.expectValue(expected);
-      }
-      for (const expected of ["Review ", `Review ${url}`]) {
-        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
-        f.refresh();
-        f.expectValue(expected);
-      }
-    });
+    it.each([
+      ["", "Review ", "Review "],
+      ["Review draft", "{End}{Shift>}{Enter}{/Shift}", "Review draft\n"],
+    ])(
+      "restores native edits to %j before the first URL paste with Undo and Redo",
+      async (initial, keys, edited) => {
+        const f = composerFixture(kind, initial, []);
+        vi.useRealTimers();
+        const input = f.query("textarea") as HTMLTextAreaElement;
+        focusComposerInput(input);
+        const url = "https://example.org/notes";
+        await userEvent.keyboard(keys);
+        f.expectValue(edited);
+        f.edit(edited + url, { inputType: "insertFromPaste", data: url });
+        await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+        for (const expected of [edited, initial]) {
+          await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+          f.refresh();
+          f.expectValue(expected);
+        }
+        for (const expected of [edited, edited + url]) {
+          await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+          f.refresh();
+          f.expectValue(expected);
+        }
+      },
+    );
 
     it("keeps earlier native Undo steps when typing a URL after a plain paste", async () => {
       const f = composerFixture(kind, "", []);

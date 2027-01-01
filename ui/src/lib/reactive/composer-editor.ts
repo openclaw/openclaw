@@ -15,6 +15,10 @@ type ReferenceComposerFeature =
 
 const webScheme = /https?:\/\//iu;
 
+function isStandaloneInsertion(inputType: string) {
+  return inputType !== "insertText" && inputType?.startsWith("insert");
+}
+
 export function createReferenceComposerBinding(
   getMentions: () => readonly HumanMention[],
   avatarUrls?: ReadonlyMap<string, string>,
@@ -148,7 +152,6 @@ export function createReferenceComposerBinding(
               } else if (!redo && pasteOrigin) {
                 pasteOrigin.redo.length = 0;
               }
-              const paste = event.inputType === "insertFromPaste";
               if (
                 previousInput &&
                 !event.inputType?.startsWith("history") &&
@@ -179,7 +182,7 @@ export function createReferenceComposerBinding(
                 redo.after.value === entryHistory.value
               ) {
                 pasteOrigin?.applied.push(redo);
-              } else if (previousInput && (paste || redo)) {
+              } else if (previousInput && (isStandaloneInsertion(event.inputType) || redo)) {
                 pasteOrigin ??= { applied: [], redo: [], hasUrl };
                 pasteOrigin.applied.push({
                   inputType: event.inputType,
@@ -288,7 +291,7 @@ export function createReferenceComposerBinding(
           (group?.inputType !== event.inputType ||
             node.selectionStart !== group.end ||
             node.selectionStart !== node.selectionEnd);
-        if (startsGroup || (!composing && event.inputType === "insertFromPaste")) {
+        if (startsGroup || (!composing && isStandaloneInsertion(event.inputType))) {
           entryHistory = snapshot();
         }
         const copied = dropped;
