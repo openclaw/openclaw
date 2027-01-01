@@ -44,7 +44,7 @@ function formatInFlightGatewayAgentMessage(response: GatewayAgentResponse): stri
 
 export function readAcceptedRunContext(payload: unknown) {
   const accepted = asOptionalRecord(payload);
-  if (accepted?.status !== "accepted") {
+  if (accepted?.status !== "accepted" && accepted?.status !== "in_flight") {
     return undefined;
   }
   return {
