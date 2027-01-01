@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "chat-state-004"
-PARENT = "9a7303c8fc99d09bbc95b99fac0f11cb4d4b0558"
+PARENT = "0120713669ee9d99306441a908e329374700dcbf"
 PRODUCT = "5a1d086c787a3477b745db93dfd378306649767e"
 TREE = "2f8d83a6b43a120796f3685826cd4092f43d66fc"
 IMAGES = {
@@ -187,7 +187,7 @@ def verify():
 SUITE="ui/src/e2e/chat-state-004.e2e.test.ts"
 TITLE="requires a second retry only when the displayed conversation changes"
 ANCESTOR="Control UI reviewed outbox retry"
-PRIOR=dict(run="53121575940",attempt=1,head=PARENT,authorization="164497829740",trial="164497873514",totalJobs=49,skippedJobs=47,artifact="18393833196",zipBytes=1003,zipSha256="f399952f5fffe859b4c03dc3a52cd983f8bbd78a01b9550f9f74a23ecbe31862",receiptSha256="92ec0f8179635b81e3fa234ae12ab67531c00a0339bfafa2554a31bde8370ec6",outcome="pass")
+BACKUP=dict(run="53121575940",attempt=1,head="9a7303c8fc99d09bbc95b99fac0f11cb4d4b0558",authorization="164497829740",trial="164497873514",totalJobs=49,skippedJobs=47,artifact="18393833196",zipBytes=1003,zipSha256="f399952f5fffe859b4c03dc3a52cd983f8bbd78a01b9550f9f74a23ecbe31862",receiptSha256="92ec0f8179635b81e3fa234ae12ab67531c00a0339bfafa2554a31bde8370ec6",outcome="pass")
 def keys(data,names):need(type(data) is dict and set(data)==set(names.split()))
 def num(a,b):return type(a) is int and a==b
 def raw(path,limit):
@@ -245,7 +245,7 @@ def check_observation(o):
     fresh = set()
     for c, mode in zip(o["cases"], ("replacement", "leaf")):
         fields(c, "mode seeded preSends held displayed rejected trusted clicks wireClicks "
-                  "refresh draftChanges draft sends wire")
+                  "refresh draftChanges draft sends wire inline")
         need(c["mode"] == mode and c["refresh"] == "ok")
         stored(c["seeded"])
         integer(c["preSends"], 0)
@@ -258,6 +258,12 @@ def check_observation(o):
         n = 2 if replaced else 1
         need(type(c["trusted"]) is list and c["trusted"] == [row] * n)
         need(type(c["clicks"]) is list and len(c["clicks"]) == n)
+        need(type(c["inline"]) is list and len(c["inline"]) == n)
+        for i, j in enumerate(c["inline"]):
+            fields(j, "row bubbleRun storedRun bubbleText storedText")
+            need(j["row"] == c["trusted"][i] == c["clicks"][i]["row"] == c["seeded"]["row"])
+            need(j["bubbleRun"] == j["storedRun"] == c["seeded"]["run"] == old)
+            need(j["bubbleText"] == j["storedText"] == c["seeded"]["text"] == queued)
         click(c["clicks"][0], original, True, True)
         if replaced:
             click(c["clicks"][1], target, False, True)
@@ -285,11 +291,47 @@ def check_observation(o):
         fresh.add(w["run"])
     return o
 
+def check_diagnostic_004(d, sites, trusted):
+    import hashlib
+    import json
+
+    need(type(d) is dict and set(d) == {
+        "stage", "suite", "body", "binding", "branch", "row",
+        "firstAssertion", "bindingTag",
+    })
+    need(d["stage"] in ("setup", "seed", "refresh", "first", "second",
+                        "control", "readback", "complete"))
+    need(d["suite"] in ("unobserved", "ready"))
+    need(d["body"] == "entered")
+    need(d["binding"] in ("unchecked", "checking", "valid", "invalid"))
+    need(d["branch"] in ("none", "replacement", "leaf"))
+    need(d["row"] in ("unreached", "checking", "bubble-visible",
+                      "failed-footer", "retry-visible"))
+    need(d["firstAssertion"] is None or
+         (type(d["firstAssertion"]) is str and d["firstAssertion"] in sites))
+    if d["binding"] == "valid":
+        payload = [trusted[k] for k in ("validation", "product", "tree", "run", "attempt")]
+        tag = hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
+        need(d["bindingTag"] == tag)
+    else:
+        need(d["bindingTag"] is None and d["stage"] == "setup"
+             and d["branch"] == "none" and d["row"] == "unreached")
+    if d["branch"] == "none":
+        need(d["row"] == "unreached")
+    if d["stage"] == "complete":
+        need(d["suite"] == "ready" and d["binding"] == "valid"
+             and d["branch"] == "leaf" and d["row"] == "retry-visible"
+             and d["firstAssertion"] is None)
+    return {k: d[k] for k in ("stage", "suite", "body", "binding",
+                              "branch", "row", "firstAssertion")}
+
+SITES=('n001', 'n002', 'n003', 'n004', 'n005', 'n006', 'n007', 'n008', 'n009', 'n010', 'n011', 'n012', 'n013', 'n014', 'n015', 'n016', 'n017', 'n018', 'n019', 'n020', 'n021', 'n022', 'n023', 'n024', 'n025', 'n026', 'n027', 'n028', 'n029', 'n030', 'n031', 'n032', 'n033', 'n034', 'n035', 'n036', 'n037', 'n038', 'n039', 'n040', 'n041', 'n042', 'n043', 'n044', 'n045', 'n046', 'n047', 'n048', 'n049', 'n050', 'p001', 'p002', 'p003', 'p004', 'p005', 'p006', 'p007', 'p008', 'p009', 'p010', 'p011', 'p012', 'p013', 'p014', 'p015', 'p016', 'p017', 'p018', 'p019', 'p020', 'p021', 'p022', 'p023', 'p024', 'p025', 'p026')
+PRIOR=dict(run="53124723410",attempt=1,head=PARENT,authorization="164507704566",trial="164507747874",totalJobs=48,skippedJobs=46,artifact="18396446633",zipBytes=857,zipSha256="001987f15a47e06a826cc530424572011773ba584fd1008e4c3d68d1d98854c8",receiptSha256="190a0c22f3403f51f685bd21f051ee7aeabe58564de681cb21304f919ab82de3",outcome="inconclusive")
 def main():
     env=os.environ;root=Path(env["RUNNER_TEMP"]).resolve(strict=True)/PROFILE;out=root/"trial"
     head=env["GITHUB_SHA"];run=env["GITHUB_RUN_ID"]
     need(re.fullmatch("[0-9a-f]{40}",head) and head!=PARENT and re.fullmatch("[1-9][0-9]{0,18}",run) and env["GITHUB_RUN_ATTEMPT"]=="1")
-    result=dict(profile=PROFILE,validation=head,parent=PARENT,product=PRODUCT,tree=TREE,prior=PRIOR,run=run,attempt=1,suite=SUITE,title=TITLE,outcome="inconclusive")
+    result=dict(profile=PROFILE,validation=head,parent=PARENT,product=PRODUCT,tree=TREE,prior=PRIOR,backup=BACKUP,run=run,attempt=1,suite=SUITE,title=TITLE,outcome="inconclusive")
     build=prep_obj(root/"build-receipt.json",8192)
     need(build["harness"]==head and build["run"]==run and build["attempt"]==1 and build["signedParent"]==PARENT)
     need(build["product"]==PRODUCT and build["tree"]==TREE and build["chromiumLaunchedAndClosed"] is True)
@@ -300,17 +342,21 @@ def main():
     try:
         report=raw(out/"vitest.json",1_000_000);rep=json.loads(report,object_pairs_hook=obj);suite,=rep["testResults"];test,=suite["assertionResults"]
         need(num(rep["numTotalTests"],1) and suite["name"]=="/workspace/"+SUITE and test["ancestorTitles"]==[ANCESTOR] and test["fullName"]==ANCESTOR+" "+TITLE and test["title"]==TITLE and num(test.get("retryCount",0),0))
+        result["selection"]={"exit":int(sys.argv[1]) if sys.argv[1] in ("0","1","2","124","137") else "other","suite":suite["status"] if suite["status"] in ("passed","failed","pending","skipped") else "other","test":test["status"] if test["status"] in ("passed","failed","pending","skipped") else "other","failureCount":min(10,len(test.get("failureMessages",[])))}
         result["reportSha256"]=hashlib.sha256(report).hexdigest();stage="application"
         need(int(sys.argv[1])==0 and rep["success"] is True and test["status"]==suite["status"]=="passed" and not test["failureMessages"])
         need(num(rep["numPassedTests"],1) and all(num(rep[k],0) for k in ("numFailedTests","numFailedTestSuites","numPendingTests","numTodoTests")))
         e=read(out/"observation.json",5500);keys(e,"validation product tree run attempt observation");bound(e);result["witness"]=check_observation(e["observation"]);result["outcome"]="pass";stage="complete"
     except errors:pass
     result["boundary"]=stage
+    for name, marker in [("suite-ready",b"ready"),("body-entered",b"entered")]:
+        result[name]="unobserved"
+        try:
+            if raw(out/name,16)==marker: result[name]="observed"
+        except errors:pass
     try:
-        d=read(out/"diagnostic.json",1024);bound(d)
-        keys(d,"validation product tree run attempt stage")
-        need(d["stage"] in ("setup","seed","refresh","first","second","control","readback","complete"))
-        result["diagnostic"]={"stage":d["stage"]}
+        d=read(out/"diagnostic.json",1024)
+        result["diagnostic"]=check_diagnostic_004(d,SITES,dict(validation=head,product=PRODUCT,tree=TREE,run=run,attempt="1"))
     except errors:pass
     def encode():return (json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
     payload=encode()

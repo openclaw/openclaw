@@ -10,7 +10,7 @@ import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { expect as browserExpect } from "playwright/test";
-import { expect, it } from "vitest";
+import { beforeAll, expect, it } from "vitest";
 import { resolveSourcePackageAliasesForVite } from "../../vite.config.ts";
 import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -36,16 +36,51 @@ const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 type Mode = "replacement" | "leaf";
 type Stage = "setup" | "seed" | "refresh" | "first" | "second" | "control" | "readback" | "complete";
 
+
+const diag = {
+  suite: "unobserved" as "unobserved" | "ready",
+  body: "unobserved" as "unobserved" | "entered",
+  binding: "unchecked" as "unchecked" | "checking" | "valid" | "invalid",
+  branch: "none" as Mode | "none",
+  row: "unreached" as "unreached" | "checking" | "bubble-visible" | "failed-footer" | "retry-visible",
+  firstAssertion: null as string | null,
+};
+function safe004() {
+  const e = new Error("Bounded chat retry observation unavailable");
+  e.stack = "";
+  return e;
+}
+function fail004(site: string): never {
+  diag.firstAssertion ??= site;
+  throw safe004();
+}
+const nodeSites = ["n001", "n002", "n003", "n004", "n005", "n006", "n007", "n008", "n009", "n010", "n011", "n012", "n013", "n014", "n015", "n016", "n017", "n018", "n019", "n020", "n021", "n022", "n023", "n024", "n025", "n026", "n027", "n028", "n029", "n030", "n031", "n032", "n033", "n034", "n035", "n036", "n037", "n038", "n039", "n040", "n041", "n042", "n043", "n044", "n045", "n046", "n047", "n048", "n049", "n050"] as const;
+const checks: Record<typeof nodeSites[number], typeof assert> = Object.fromEntries(
+  nodeSites.map(site => [site, new Proxy(assert, {
+    get(target, key) {
+      const method = Reflect.get(target, key);
+      if (typeof method !== "function") return method;
+      return (...args: unknown[]) => {
+        try { return Reflect.apply(method, target, args); }
+        catch { return fail004(site); }
+      };
+    },
+  })]),
+) as Record<typeof nodeSites[number], typeof assert>;
+async function observed(site: string, check: () => Promise<void>) {
+  try { await check(); } catch { fail004(site); }
+}
+
 function bindings() {
   const {
     CASE_HEAD: validation, CASE_PRODUCT: product, CASE_TREE: tree,
     CASE_RUN: run, CASE_ATTEMPT: attempt,
   } = process.env;
-  assert.ok(validation && /^[a-f0-9]{40}$/u.test(validation));
-  assert.equal(product, PRODUCT);
-  assert.equal(tree, TREE);
-  assert.ok(run && /^[1-9]\d{0,18}$/u.test(run));
-  assert.equal(attempt, "1");
+  checks.n001.ok(validation && /^[a-f0-9]{40}$/u.test(validation));
+  checks.n002.equal(product, PRODUCT);
+  checks.n003.equal(tree, TREE);
+  checks.n004.ok(run && /^[1-9]\d{0,18}$/u.test(run));
+  checks.n005.equal(attempt, "1");
   return { validation, product, tree, run, attempt };
 }
 
@@ -77,7 +112,7 @@ async function seedModule() {
     define: { "import.meta.env": "{}", "process.env.NODE_ENV": '"production"' },
     write: false, sourcemap: false, logLevel: "silent",
   });
-  assert.equal(result.outputFiles.length, 1);
+  checks.n006.equal(result.outputFiles.length, 1);
   return result.outputFiles[0].text;
 }
 
@@ -110,6 +145,8 @@ type Review = {
 type Click = { row: string; review: Review | null; settled: boolean; rejected: boolean };
 type Audit = {
   clicks: Click[]; trusted: string[]; wireClicks: number[];
+  inline: { row: string; bubbleRun: string; storedRun: string;
+    bubbleText: string; storedText: string }[];
   refresh: "idle" | "pending" | "ok" | "error";
   draftChanges: number; invalid: boolean;
 };
@@ -120,6 +157,8 @@ type ObservedPane = Pane & {
 };
 
 async function exercise(mode: Mode, seedJs: string, setStage: (s: Stage) => void) {
+  diag.branch = mode;
+  diag.row = "unreached";
   const context = await suite.newBrowserContext({
     viewport: { width: 1280, height: 900 }, locale: "en-US", serviceWorkers: "block",
   });
@@ -141,8 +180,7 @@ async function exercise(mode: Mode, seedJs: string, setStage: (s: Stage) => void
     });
     const { pane, composer } = chatControls(page);
     const thread = pane.locator(".chat-thread");
-    const row = pane.locator(`[data-chat-queue-item="${ROW}"]`);
-    const retry = row.getByRole("button", { name: "Retry queued message", exact: true });
+    let ownerStorageKey = "";
     const warning = page.getByText(WARNING, { exact: true });
     const warningVisible = async () => {
       for (const loc of await warning.all()) if (await loc.isVisible()) return true;
@@ -152,13 +190,17 @@ async function exercise(mode: Mode, seedJs: string, setStage: (s: Stage) => void
 
     setStage("seed");
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, KEY));
-    await browserExpect(thread.getByText("Amber opening row", { exact: true })).toBeVisible();
-    assert.match(await page.locator('script[type="module"][src]').first().getAttribute("src") ?? "",
+    await observed("p001", async () => {
+      await browserExpect(thread.getByText("Amber opening row", { exact: true })).toBeVisible();
+    });
+    checks.n007.match(await page.locator('script[type="module"][src]').first().getAttribute("src") ?? "",
       /^\/assets\/.+\.js$/u);
-    await expect.poll(() => pane.evaluate(el => {
+    await observed("p002", async () => {
+      await expect.poll(() => pane.evaluate(el => {
       const s = (el as Pane).state;
       return s.connected && s.client?.recoveryScopeReady && Boolean(s.client.recoveryScope);
     })).toBe(true);
+    });
 
     const moduleUrl = new URL("/folio-fixture/seed-004.mjs", suite.server.baseUrl).href;
     await page.route(moduleUrl, route => route.fulfill({
@@ -175,18 +217,20 @@ async function exercise(mode: Mode, seedJs: string, setStage: (s: Stage) => void
         const target = x.mod.storageTargetForComposer(state);
         if (!capture.owner || capture.owner !== target.recoveryScope ||
             capture.scope.sessionKey !== x.key) throw Error("Seed scope mismatch");
-        return x.mod.admitStoredChatComposerQueueItemResult(state, capture, {
+        const admitted = x.mod.admitStoredChatComposerQueueItemResult(state, capture, {
           id: x.row, text: x.text, createdAt: Date.now(), sessionKey: x.key,
           agentId: "main", routingSessionKey: x.key, offlineTarget: "captured",
           sessionId: x.id, expectedLeafEntryId: x.leaf, retryLifecycleRevision: x.rev,
           sendAttempts: 1, sendState: "failed", sendRunId: x.run,
           sendError: "Earlier delivery did not complete.",
         });
+        return { admitted, storageKey: target.key };
       }, {
         mod, row: ROW, text: TEXT, run: OLD, key: KEY, id: opening.sessionId,
         rev: opening.sessionInfo.lifecycleRevision, leaf: opening.sessionInfo.activeLeafEntryId,
       });
-      assert.equal(receipt, "admitted");
+      checks.n008.equal(receipt.admitted, "admitted");
+      ownerStorageKey = receipt.storageKey; // In memory only.
     } finally {
       await mod.dispose();
       await page.unroute(moduleUrl);
@@ -195,32 +239,83 @@ async function exercise(mode: Mode, seedJs: string, setStage: (s: Stage) => void
     // Independent reader of Chromium sessionStorage, not the seed helper's result.
     async function stored() {
       const rows = await readOutboxQueue(page);
-      assert.equal(rows.length, 1);
+      checks.n009.equal(rows.length, 1);
       const [r] = rows;
-      assert.equal(r.id, ROW);
-      assert.equal(r.sendState, "failed");
-      assert.equal(r.sendRunId, OLD);
-      assert.equal(r.text, TEXT);
-      assert.equal(r.sessionId, opening.sessionId);
-      assert.equal(r.retryLifecycleRevision, opening.sessionInfo.lifecycleRevision);
-      assert.equal(r.expectedLeafEntryId, opening.sessionInfo.activeLeafEntryId);
-      assert.equal(r.routingSessionKey, KEY);
-      assert.equal(r.offlineTarget, "captured");
+      checks.n010.equal(r.id, ROW);
+      checks.n011.equal(r.sendState, "failed");
+      checks.n012.equal(r.sendRunId, OLD);
+      checks.n013.equal(r.text, TEXT);
+      checks.n014.equal(r.sessionId, opening.sessionId);
+      checks.n015.equal(r.retryLifecycleRevision, opening.sessionInfo.lifecycleRevision);
+      checks.n016.equal(r.expectedLeafEntryId, opening.sessionInfo.activeLeafEntryId);
+      checks.n017.equal(r.routingSessionKey, KEY);
+      checks.n018.equal(r.offlineTarget, "captured");
       return {
         row: r.id, run: sha(r.sendRunId), text: sha(r.text), state: r.sendState,
         id: r.sessionId, rev: r.retryLifecycleRevision, leaf: r.expectedLeafEntryId,
       };
     }
     const seeded = await stored();
-    assert.equal(await sends(), 0);
+    const [origin] = await readOutboxQueue(page);
+    checks.n019.ok(origin && origin.id === seeded.row && typeof origin.sendRunId === "string");
+    checks.n020.equal(sha(origin.sendRunId), seeded.run);
+    checks.n021.equal(origin.sendRunId, OLD);
+    const bubbleKey = `msg:send:${origin.sendRunId}:0`;
+    const bubbleSelector = `.chat-bubble[data-message-id="${bubbleKey}"]`;
+    const bubble = thread.locator(bubbleSelector);
+    const row = thread.locator(".chat-group.user").filter({ has: page.locator(bubbleSelector) });
+    const status = row.locator('.chat-group-footer .chat-send-status[data-send-state="failed"]');
+    const retry = status.getByRole("button", { name: "Retry queued message", exact: true });
+
+    async function visibleInline() {
+      diag.row = "checking";
+      await observed("p003", async () => {
+        await browserExpect(bubble).toHaveCount(1);
+      });
+      await observed("p004", async () => {
+        await browserExpect(bubble).toBeVisible();
+      });
+      diag.row = "bubble-visible";
+      await observed("p005", async () => {
+        await browserExpect(bubble).toHaveAttribute("data-message-text", TEXT);
+      });
+      await observed("p006", async () => {
+        await browserExpect(bubble.getByText(TEXT, { exact: true })).toBeVisible();
+      });
+      await observed("p007", async () => {
+        await browserExpect(row).toHaveCount(1);
+      });
+      // The footer must belong to this one bubble, not another item in a group.
+      await observed("p008", async () => {
+        await browserExpect(row.locator(".chat-bubble[data-message-id]")).toHaveCount(1);
+      });
+      await observed("p009", async () => {
+        await browserExpect(status).toHaveCount(1);
+      });
+      await observed("p010", async () => {
+        await browserExpect(status.getByRole("status")).toHaveText("Not sent");
+      });
+      diag.row = "failed-footer";
+      await observed("p011", async () => {
+        await browserExpect(retry).toHaveCount(1);
+      });
+      await observed("p012", async () => {
+        await browserExpect(retry).toBeVisible();
+      });
+      diag.row = "retry-visible";
+    }
+    checks.n022.equal(await sends(), 0);
     await page.reload();
-    await browserExpect(thread.getByText("Amber opening row", { exact: true })).toBeVisible();
-    await browserExpect(row).toContainText(TEXT);
-    await browserExpect(retry).toBeVisible();
-    assert.deepEqual(await stored(), seeded);
-    assert.equal(await warningVisible(), false);
+    await observed("p013", async () => {
+      await browserExpect(thread.getByText("Amber opening row", { exact: true })).toBeVisible();
+    });
+    await visibleInline();
+    checks.n023.deepEqual(await stored(), seeded);
+    checks.n024.equal(await warningVisible(), false);
     await composer.fill(DRAFT);
-    await browserExpect(composer).toHaveValue(DRAFT);
+    await observed("p014", async () => {
+      await browserExpect(composer).toHaveValue(DRAFT);
+    });
 
     // Pass-through observers on the live bundled pane. Do not call Retry here.
     // chat-state-page.ts:377 returns its real promise; chat-pane-render.ts:714
@@ -228,7 +323,7 @@ async function exercise(mode: Mode, seedJs: string, setStage: (s: Stage) => void
     await pane.evaluate((el, x) => {
       const p = el as ObservedPane, s = p.state;
       const a: Audit = p.folioAudit = {
-        trusted: [], clicks: [], wireClicks: [], refresh: "idle", draftChanges: 0, invalid: false,
+        trusted: [], clicks: [], wireClicks: [], inline: [], refresh: "idle", draftChanges: 0, invalid: false,
       };
       p.folioTarget = () => {
         const snapshots = [...(s.chatMessagesBySession?.values() ?? [])]
@@ -243,19 +338,64 @@ async function exercise(mode: Mode, seedJs: string, setStage: (s: Stage) => void
         return { id: info.sessionId, rev: info.lifecycleRevision,
           leaf: s.chatDisplayedLeafEntryId, loading: s.chatLoading };
       };
+      let activeRetry: Event | null = null;
       el.addEventListener("click", event => {
         const btn = event.target instanceof Element ? event.target.closest("button") : null;
-        if (!btn?.matches(".chat-queue__retry")) return;
-        const id = btn.closest("[data-chat-queue-item]")?.getAttribute("data-chat-queue-item");
-        if (!event.isTrusted || id !== x.row) a.invalid = true;
-        a.trusted.push(id ?? "");
+        if (!btn?.matches("button.chat-send-status__retry")) return;
+        try {
+          const footer = btn.closest('.chat-send-status[data-send-state="failed"]');
+          const group = footer?.closest(".chat-group.user");
+          const activeThread = group?.closest(".chat-thread");
+          const bubbles = group?.querySelectorAll(".chat-bubble[data-message-id]");
+          const buttons = group?.querySelectorAll(
+            '.chat-group-footer .chat-send-status[data-send-state="failed"] button.chat-send-status__retry');
+          if (!event.isTrusted || el.getAttribute("aria-hidden") === "true" ||
+              !activeThread || !el.contains(activeThread) || bubbles?.length !== 1 ||
+              buttons?.length !== 1 || buttons[0] !== btn ||
+              btn.getAttribute("aria-label") !== "Retry queued message") {
+            a.invalid = true;
+            return;
+          }
+          const messageKey = bubbles[0].getAttribute("data-message-id") ?? "";
+          const bubbleText = bubbles[0].getAttribute("data-message-text");
+          const m = /^msg:send:([^:]+):0$/u.exec(messageKey);
+          if (!m || bubbleText !== x.text) { a.invalid = true; return; }
+
+          // Read the exact account store used by stock admission. Do not derive
+          // the callback ID from the bubble key, the button label, or x.row.
+          const raw = sessionStorage.getItem(x.storageKey);
+          if (raw === null) { a.invalid = true; return; }
+          const store = JSON.parse(raw) as {
+            version: number;
+            sessions: Record<string, { queue?: {
+              id: string; sendRunId?: string; text: string; sendState?: string;
+              routingSessionKey?: string;
+            }[] }>;
+          };
+          const matches = Object.values(store.sessions).flatMap(s => s.queue ?? [])
+            .filter(r => r.sendRunId === m[1]);
+          const r = matches[0];
+          if (store.version !== 4 || matches.length !== 1 || !r || r.id !== x.row ||
+              r.sendState !== "failed" || r.routingSessionKey !== x.key ||
+              r.text !== bubbleText || r.sendRunId !== m[1]) {
+            a.invalid = true;
+            return;
+          }
+          a.inline.push({ row: r.id, bubbleRun: m[1], storedRun: r.sendRunId,
+            bubbleText, storedText: r.text });
+          a.trusted.push(r.id);
+          activeRetry = event;
+        } catch { a.invalid = true; }
       }, true);
       const original = s.retryQueuedChatMessage;
       s.retryQueuedChatMessage = function (id) {
         const c: Click = { row: id, review: null, settled: false, rejected: false };
         try { c.review = p.folioTarget(); } catch { a.invalid = true; }
         a.clicks.push(c);
-        if (id !== x.row || a.trusted.length !== a.clicks.length) a.invalid = true;
+        if (!activeRetry?.isTrusted || activeRetry.eventPhase === Event.NONE ||
+            id !== x.row || id !== a.trusted.at(-1) || id !== a.inline.at(-1)?.row ||
+            a.trusted.length !== a.clicks.length) a.invalid = true;
+        activeRetry = null;
         const task = original.call(this, id);
         void task.then(() => { c.settled = true; }, () => { c.rejected = true; });
         return task;
@@ -286,7 +426,7 @@ async function exercise(mode: Mode, seedJs: string, setStage: (s: Stage) => void
         a.refresh = "pending";
         void s.refreshCurrentChat().then(() => { a.refresh = "ok"; }, () => { a.refresh = "error"; });
       };
-    }, { key: KEY, row: ROW, draft: DRAFT });
+    }, { key: KEY, row: seeded.row, text: TEXT, storageKey: ownerStorageKey, draft: DRAFT });
 
     const audit = () => pane.evaluate(el => structuredClone((el as ObservedPane).folioAudit));
     const target = () => pane.evaluate(el => (el as ObservedPane).folioTarget());
@@ -294,28 +434,38 @@ async function exercise(mode: Mode, seedJs: string, setStage: (s: Stage) => void
       id: h.sessionId, rev: h.sessionInfo.lifecycleRevision, leaf: h.sessionInfo.activeLeafEntryId,
       loading,
     });
-    await expect.poll(target).toEqual(expected(opening, false));
+    await observed("p015", async () => {
+      await expect.poll(target).toEqual(expected(opening, false));
+    });
 
     setStage(mode === "leaf" ? "control" : "refresh");
     const afterHistory = await gateway.deferNext("chat.history", { sessionKey: KEY });
     await pane.evaluate(el => (el as ObservedPane).folioRefresh());
     await gateway.waitForRequest("chat.history", { after: afterHistory, match: { sessionKey: KEY } });
-    await expect.poll(target).toEqual(expected(opening, true));
-    await browserExpect(composer).toHaveValue(DRAFT);
-    assert.equal(await warningVisible(), false);
+    await observed("p016", async () => {
+      await expect.poll(target).toEqual(expected(opening, true));
+    });
+    await observed("p017", async () => {
+      await browserExpect(composer).toHaveValue(DRAFT);
+    });
+    checks.n025.equal(await warningVisible(), false);
 
     setStage("first");
     await retry.click();
     const held = await audit();
-    assert.deepEqual(held.trusted, [ROW]);
-    assert.equal(held.refresh, "pending");
-    assert.deepEqual(held.clicks, [{
+    checks.n026.deepEqual(held.trusted, [seeded.row]);
+    checks.n027.equal(held.invalid, false);
+    checks.n028.equal(held.inline.length, 1);
+    checks.n029.equal(held.refresh, "pending");
+    checks.n030.deepEqual(held.clicks, [{
       row: ROW, review: expected(opening, true), settled: false, rejected: false,
     }]);
     const preSends = await sends();
-    assert.equal(preSends, 0);
-    assert.deepEqual(held.wireClicks, []);
-    await browserExpect(composer).toHaveValue(DRAFT);
+    checks.n031.equal(preSends, 0);
+    checks.n032.deepEqual(held.wireClicks, []);
+    await observed("p018", async () => {
+      await browserExpect(composer).toHaveValue(DRAFT);
+    });
 
     // Keep subsequent metadata reads coherent with the successful refresh.
     // Defer a successful send ACK so the receiver's request can be inspected first.
@@ -324,24 +474,35 @@ async function exercise(mode: Mode, seedJs: string, setStage: (s: Stage) => void
     await gateway.setMethodResponse("chat.startup", next);
     await gateway.setMethodResponse("chat.history", next);
     await gateway.resolveDeferred("chat.history", next);
-    await browserExpect(thread.getByText(next.messages[0].content[0].text, { exact: true }))
+    await observed("p019", async () => {
+      await browserExpect(thread.getByText(next.messages[0].content[0].text, { exact: true }))
       .toBeVisible();
+    });
     const displayed = expected(next, false);
-    await expect.poll(target).toEqual(displayed);
-    await browserExpect(composer).toHaveValue(DRAFT);
+    await observed("p020", async () => {
+      await expect.poll(target).toEqual(displayed);
+    });
+    await observed("p021", async () => {
+      await browserExpect(composer).toHaveValue(DRAFT);
+    });
 
     let rejected: null | { stored: typeof seeded; sends: number; warning: string; draft: string } = null;
     if (replacement) {
-      await expect.poll(async () => (await audit()).clicks[0]?.settled).toBe(true);
-      await expect.poll(warningVisible).toBe(true);
-      await browserExpect(row).toContainText(TEXT);
-      await browserExpect(retry).toBeVisible();
-      await browserExpect(composer).toHaveValue(DRAFT);
+      await observed("p022", async () => {
+        await expect.poll(async () => (await audit()).clicks[0]?.settled).toBe(true);
+      });
+      await observed("p023", async () => {
+        await expect.poll(warningVisible).toBe(true);
+      });
+      await visibleInline();
+      await observed("p024", async () => {
+        await browserExpect(composer).toHaveValue(DRAFT);
+      });
       const same = await stored();
-      assert.deepEqual(same, seeded);
+      checks.n033.deepEqual(same, seeded);
       const n = await sends();
-      assert.equal(n, 0);
-      assert.deepEqual((await audit()).wireClicks, []);
+      checks.n034.equal(n, 0);
+      checks.n035.deepEqual((await audit()).wireClicks, []);
       rejected = { stored: same, sends: n, warning: sha(WARNING), draft: sha(await composer.inputValue()) };
       setStage("second");
       await retry.click();
@@ -349,52 +510,73 @@ async function exercise(mode: Mode, seedJs: string, setStage: (s: Stage) => void
 
     const req = await gateway.waitForRequest("chat.send");
     const w = req.params as Record<string, unknown>;
-    assert.equal(w.sessionKey, KEY);
-    assert.equal(w.sessionId, next.sessionId);
-    assert.equal(w.expectedSessionId, next.sessionId);
-    assert.equal(w.expectedLeafEntryId, next.sessionInfo.activeLeafEntryId);
-    assert.equal(w.message, TEXT);
-    assert.ok(typeof w.idempotencyKey === "string" && w.idempotencyKey !== OLD &&
+    checks.n036.equal(w.sessionKey, KEY);
+    checks.n037.equal(w.sessionId, next.sessionId);
+    checks.n038.equal(w.expectedSessionId, next.sessionId);
+    checks.n039.equal(w.expectedLeafEntryId, next.sessionInfo.activeLeafEntryId);
+    checks.n040.equal(w.message, TEXT);
+    checks.n041.ok(typeof w.idempotencyKey === "string" && w.idempotencyKey !== OLD &&
       /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(w.idempotencyKey));
     await gateway.resolveDeferred("chat.send", { status: "started", runId: w.idempotencyKey });
     setStage("readback");
     const count = replacement ? 2 : 1;
-    await expect.poll(async () => {
+    await observed("p025", async () => {
+      await expect.poll(async () => {
       const a = await audit();
       return a.refresh === "ok" && a.clicks.length === count &&
         a.clicks.every(c => c.settled && !c.rejected);
     }).toBe(true);
+    });
     await expectRequestCountStable(gateway, "chat.send", 1);
-    await browserExpect(composer).toHaveValue(DRAFT);
+    await observed("p026", async () => {
+      await browserExpect(composer).toHaveValue(DRAFT);
+    });
     const a = await audit();
-    assert.deepEqual(a.trusted, Array(count).fill(ROW));
-    assert.deepEqual(a.wireClicks, [count]);
-    assert.ok(!a.invalid && a.draftChanges === 0);
-    if (replacement) assert.deepEqual(a.clicks[1].review, displayed);
-    else assert.equal(await warningVisible(), false);
+    checks.n042.deepEqual(a.trusted, Array(count).fill(ROW));
+    checks.n043.deepEqual(a.wireClicks, [count]);
+    checks.n044.ok(!a.invalid && a.draftChanges === 0);
+    if (replacement) checks.n045.deepEqual(a.clicks[1].review, displayed);
+    else checks.n046.equal(await warningVisible(), false);
 
     return {
       mode, seeded, preSends, held: held.clicks[0], displayed, rejected,
       trusted: a.trusted, clicks: a.clicks, wireClicks: a.wireClicks,
+      inline: a.inline.map(j => ({ row: j.row, bubbleRun: sha(j.bubbleRun),
+        storedRun: sha(j.storedRun), bubbleText: sha(j.bubbleText), storedText: sha(j.storedText) })),
       refresh: a.refresh, draftChanges: a.draftChanges, draft: sha(await composer.inputValue()),
       sends: await sends(), wire: {
         key: sha(String(w.sessionKey)), id: w.sessionId, expectedSessionId: w.expectedSessionId, leaf: w.expectedLeafEntryId,
         body: sha(String(w.message)), run: sha(w.idempotencyKey),
       },
     };
+  } catch {
+    // First failed assertion, if any, is already latched before cleanup.
+    throw safe004();
   } finally {
     await suite.closeBrowserContext(context);
   }
 }
 
 suite.define(() => {
+  // Registered after the stock suite's beforeAll.
+  beforeAll(async () => {
+    diag.suite = "ready";
+    await writeFile("/trial/suite-ready", "ready", { flag: "wx" }).catch(() => undefined);
+  });
   it("requires a second retry only when the displayed conversation changes",
     { timeout: 145_000, retry: 0 }, async () => {
-      const bind = bindings();
+      diag.body = "entered";
+      await writeFile("/trial/body-entered", "entered", { flag: "wx" }).catch(() => undefined);
+      let bind: ReturnType<typeof bindings> | undefined;
       let stage: Stage = "setup";
       try {
-        assert.equal(suite.browser.browserType().name(), "chromium");
-        assert.ok(!process.env.OPENCLAW_CAPTURE_UI_PROOF ||
+        diag.binding = "checking";
+        try { bind = bindings(); }
+        catch { diag.binding = "invalid"; throw safe004(); }
+        diag.binding = "valid";
+        checks.n047.equal(diag.suite, "ready");
+        checks.n048.equal(suite.browser.browserType().name(), "chromium");
+        checks.n049.ok(!process.env.OPENCLAW_CAPTURE_UI_PROOF ||
           process.env.OPENCLAW_CAPTURE_UI_PROOF !== "1");
         const seedJs = await seedModule();
         const cases = [];
@@ -402,13 +584,21 @@ suite.define(() => {
           cases.push(await exercise(mode, seedJs, s => { stage = s; }));
         }
         const json = JSON.stringify({ ...bind, observation: { version: 1, cases } });
-        assert.ok(Buffer.byteLength(json, "utf8") <= 5500);
+        checks.n050.ok(Buffer.byteLength(json, "utf8") <= 5500);
         await writeFile("/trial/observation.json", json, { flag: "wx" });
         stage = "complete";
+      } catch {
+        throw safe004();
       } finally {
-        const json = JSON.stringify({ ...bind, stage });
-        assert.ok(Buffer.byteLength(json, "utf8") <= 1024);
-        await writeFile("/trial/diagnostic.json", json, { flag: "wx" });
+        // Never echo unvalidated environment strings or publish exception details.
+        const bindingTag = bind && diag.binding === "valid"
+          ? sha(JSON.stringify([bind.validation, bind.product, bind.tree, bind.run, bind.attempt]))
+          : null;
+        const json = JSON.stringify({ stage, ...diag, bindingTag });
+        try {
+          if (Buffer.byteLength(json, "utf8") > 1024) throw safe004();
+          await writeFile("/trial/diagnostic.json", json, { flag: "wx" });
+        } catch { throw safe004(); }
       }
     });
 });

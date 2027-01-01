@@ -128,7 +128,7 @@ if [[ "$1" == trial ]]; then
   cd "$root/app"
   [[ ! -e "$suite" && ! -L "$suite" ]]
   mkdir -m 700 "$root/trial"
-  printf '%s  %s\n' 7a403a1c83b475dc895fa16ad98453b40debfb8bd62f10db0d0ff69ae48ff74b "$assets/chat-state-004.test.ts.txt" | sha256sum -c --status
+  printf '%s  %s\n' cb664c8e4d769616d98a23621f01de78be939978581693ae0cb473e46a6ae001 "$assets/chat-state-004.test.ts.txt" | sha256sum -c --status
   install -m 0444 "$assets/chat-state-004.test.ts.txt" "$suite"
   cmp -s "$assets/chat-state-004.test.ts.txt" "$suite"
   failure=trial-inconclusive
@@ -375,3 +375,4 @@ python3 -I -S -B "$assets/chat-state-004-verify.py" 3>&-
  # Archive backup_restore_105 9a7303c8fc99d09bbc95b99fac0f11cb4d4b0558 run 53121575940 job 164497873514 artifact 18393833196 sha256 f399952f5fffe859b4c03dc3a52cd983f8bbd78a01b9550f9f74a23ecbe31862
  # Archive model_fallback_004 a3f25acbb684cf65e204c9419b67a6f55e6b7490 run 53119288878 job 164490714304 artifact 18393796093 sha256 62b6f6be1d650412db7a592beb6c4e0160fe952e071e47b315b9443313637386
  # Archive chat_state_039 ed13f1ce05929c59223944a685da05a03232ec51 run 52847012999 job 163594901132 artifact 18279569615 sha256 299275b99d33f244acea1a704b70746419d6b3108b7ab4eec579050a163f958a
+ # Before dispatch: retain the zero runs for the exact fresh remote signed SHA, all dates, branches and events (outside the in-job reads).
