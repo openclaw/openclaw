@@ -136,7 +136,7 @@ export class PendingMessageQueue {
     if (boundary > 0) {
       count = Math.min(count, boundary);
     }
-    this.canJoinLastBatch = separate < 0 && count >= input.length;
+    this.canJoinLastBatch = separate < 0 && !input.some((message) => this.submitted.has(message));
     return this.drainMatching(count, (message) => !isOpenClawSystemUpdateMessage(message));
   }
 

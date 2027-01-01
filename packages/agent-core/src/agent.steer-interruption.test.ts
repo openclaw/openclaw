@@ -566,6 +566,18 @@ it("adds nothing to a batch that the live response already took", () => {
   expect(queue.drainLate()).toHaveLength(1);
 });
 
+it("keeps a correction out of a live batch that was the only queued input", () => {
+  const queue = new PendingMessageQueue("all");
+  const sent = person("sent");
+  const late = person("late");
+  queue.enqueue(sent);
+  queue.reserve([sent], true);
+  expect(queue.drain()).toEqual([sent]);
+  queue.enqueue(late);
+  expect(queue.drainLate()).toEqual([]);
+  expect(queue.drain()).toEqual([late]);
+});
+
 it("asks for results with the model of the coming request", async () => {
   const asked: string[] = [];
   const used: string[] = [];

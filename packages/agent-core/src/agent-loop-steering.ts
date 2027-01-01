@@ -21,15 +21,18 @@ export async function commitInputMessages(
   lookup = { spentMs: 0 },
 ): Promise<boolean> {
   let injectedMessage = false;
-  let batchStartedAt: number | undefined;
   for (const message of orderSystemUpdateMessages(messages)) {
     if (config.consumeQueuedMessageCancellation?.(message)) {
       continue;
     }
     if (signal && hasInternalSteeringPreparation(message)) {
-      batchStartedAt ??= performance.now() - lookup.spentMs;
-      const finish = await prepareInternalSteeringMessage(message, signal, batchStartedAt);
-      lookup.spentMs = performance.now() - batchStartedAt;
+      const startedAt = performance.now();
+      const finish = await prepareInternalSteeringMessage(
+        message,
+        signal,
+        startedAt - lookup.spentMs,
+      );
+      lookup.spentMs += performance.now() - startedAt;
       const cancelled = config.consumeQueuedMessageCancellation?.(message);
       finish?.(!signal.aborted && !cancelled);
       if (signal.aborted) {
