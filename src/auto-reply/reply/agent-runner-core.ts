@@ -170,13 +170,15 @@ export function resolveReplyRunDeliveryContext(
   ) {
     return undefined;
   }
+  const replyRoute = resolveEffectiveReplyRoute({
+    ctx: params.sessionCtx,
+    entry: params.sessionEntry,
+  });
   return normalizeDeliveryContext({
-    ...resolveEffectiveReplyRoute({
-      ctx: params.sessionCtx,
-      entry: params.sessionEntry,
-    }),
+    ...replyRoute,
     threadId: resolveRoutedDeliveryThreadId({
       ctx: params.sessionCtx,
+      replyChannel: replyRoute.channel,
       sessionKey: params.sessionCtx.SessionKey ?? params.sessionKey,
     }),
   });

@@ -141,6 +141,8 @@ Removing a job cancels its active run. Run history is kept. If session cleanup f
 | `--direct-policy <allow\|block>` | Allow direct messages. Default: `allow`.                                                                |
 | `--best-effort-deliver`          | Do not fail the job when delivery fails. `--no-best-effort-deliver` turns this off.                     |
 
+A main-chat reminder (`--system-event`) can still reply to the last chat saved for that session, even with `--webhook`. To skip automatic chat replies, use `--message` with `--session isolated` and `--no-deliver`.
+
 If you do not set a destination, the result goes to the conversation that created the job. A job created in a terminal needs a chat, a webhook, or `--no-deliver`. If that conversation is deleted, delivery fails; set a destination or create the job again.
 
 `edit` removes single settings with `--clear-channel`, `--clear-to`, `--clear-thread-id`, `--clear-account`, `--clear-delivery-target`, and `--clear-direct-policy`.
@@ -200,14 +202,23 @@ openclaw automations runs --all --status error --limit 20
 
 ### Manual runs
 
-`run` starts the job now, even if it is disabled, and returns a `runId`. It does not enable the schedule. Interrupting the CLI does not stop the run.
+`run` requests an immediate run and returns a `runId`. Running a disabled job leaves its schedule disabled. Interrupting the CLI does not stop the run.
 
-| Flag                         | Effect                                                                    |
-| ---------------------------- | ------------------------------------------------------------------------- |
-| `--wait`                     | Wait for the result. Exits `0` only for `completionStatus: "succeeded"`.  |
-| `--wait-timeout <duration>`  | Default: `10m`.                                                           |
-| `--poll-interval <duration>` | Default: `2s`.                                                            |
-| `--due`                      | Run only if the job is due. Both modes check the condition trigger first. |
+Manual runs still check the job's trigger. If the condition is false, OpenClaw records the run as `skipped` without starting the job.
+
+If you used an always-false trigger only to prevent scheduled runs, disable the schedule and remove that trigger in one edit. You can then run the job on demand with the same ID.
+
+```bash
+openclaw automations edit <job-id> --disable --clear-trigger
+openclaw automations run <job-id> --wait
+```
+
+| Flag                         | Effect                                                                   |
+| ---------------------------- | ------------------------------------------------------------------------ |
+| `--wait`                     | Wait for the result. Exits `0` only for `completionStatus: "succeeded"`. |
+| `--wait-timeout <duration>`  | Default: `10m`.                                                          |
+| `--poll-interval <duration>` | Default: `2s`.                                                           |
+| `--due`                      | Run only if the job is due.                                              |
 
 ### Run history
 
@@ -278,7 +289,7 @@ The limit is 256 KiB. **Do not store secrets in it**, because it is sent to the 
 openclaw automations edit <job-id> --announce --channel slack --to "channel:C1234567890"
 openclaw automations edit <job-id> --announce --channel telegram --to "-1001234567890" --thread-id 42
 
-# Send to a webhook, or stop sending
+# Send an agent job to a webhook or turn off automatic delivery
 openclaw automations edit <job-id> --webhook "https://example.invalid/openclaw/cron"
 openclaw automations edit <job-id> --no-deliver
 

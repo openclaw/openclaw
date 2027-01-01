@@ -1,6 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
-import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
@@ -102,13 +101,7 @@ async function bindFromParent(
   );
 }
 
-async function runOccurrence(
-  config: OpenClawConfig,
-  job: CronStoredJob,
-  context: never,
-  expectedStatus: "ok" | "error" = "ok",
-) {
-  let operatorAdmitted = false;
+async function runOccurrence(config: OpenClawConfig, job: CronStoredJob, context: never) {
   let memoryParent: ReturnType<typeof readScheduledMemoryParent>;
   let runRowParent: unknown;
   runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {
@@ -116,7 +109,6 @@ async function runOccurrence(
       "gateway",
       params.runId,
     );
-    operatorAdmitted = readAdmittedRunOperatorAuthority(admitted) !== undefined;
     memoryParent = readScheduledMemoryParent(admitted.operationalRunInstance);
     const sessionKey = expectDefined(params.sessionKey, "run session key");
     runRowParent = (await readSessionEntryReadOnlyInWorker({ agentId: "main", sessionKey }))
@@ -139,8 +131,8 @@ async function runOccurrence(
     await onTimer(state);
     await execution.waitForIdle();
     const after = expectDefined(execution.getJob(job.id), "settled job");
-    expect(after.state.lastRunStatus, after.state.lastError).toBe(expectedStatus);
-    return { operatorAdmitted, memoryParent, runRowParent, lastError: after.state.lastError };
+    expect(after.state.lastRunStatus, after.state.lastError).toBe("ok");
+    return { memoryParent, runRowParent };
   } finally {
     execution.stop();
     await execution.waitForIdle();
@@ -237,30 +229,13 @@ it.each([
       lifecycleRevision: recovery.entry.lifecycleRevision,
     });
   }
-  if (scenario.startsWith("control ui owner binds")) {
-    expect(job.operatorSource?.source).toMatchObject({
-      agentId: "main",
-      sessionKey: SESSION,
-      snapshot: { profileId: profile.id, device: { deviceId: DEVICE.deviceId } },
-    });
-    expect(job.operatorSource?.source).not.toHaveProperty("sessionId");
-  } else {
-    expect(job.operatorSource).toBeUndefined();
-  }
+  expect(job).not.toHaveProperty("operatorSource");
   if (scenario !== "unbound") {
-    expect(bindResult).toMatchObject({
-      details: { bound: { operatorSource: job.operatorSource !== undefined } },
-    });
+    expect(bindResult).toMatchObject({ details: { bound: { operatorSource: false } } });
   }
 
   if (scenario.endsWith("then the device is revoked")) {
     persistDevicePairingStoreState({ pendingById: {}, pairedByDeviceId: {} }, stateDir, "both");
-    const refused = await runOccurrence(config, job, context as never, "error");
-    expect(refused.lastError).toMatch(
-      /operator authority that created this automation was refused/,
-    );
-    expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
-    return;
   }
   if (scenario === "unbound" || scenario === "channel owner binds") {
     config.gateway = {
@@ -277,15 +252,12 @@ it.each([
   if (scenario === "unbound") {
     expect(occurrence.memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: false });
     expect(occurrence.runRowParent).toBeUndefined();
-    expect(occurrence.operatorAdmitted).toBe(false);
     return;
   }
   expect(occurrence.runRowParent).toEqual(occurrence.memoryParent);
   if (scenario.startsWith("control ui owner binds")) {
-    expect(occurrence.operatorAdmitted).toBe(true);
     expect(occurrence.memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: true });
   } else {
-    expect(occurrence.operatorAdmitted).toBe(false);
     expect(occurrence.memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: false });
   }
 });

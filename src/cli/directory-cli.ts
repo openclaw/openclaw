@@ -29,6 +29,7 @@ import { formatChannelPluginNotInstalledMessage } from "./error-format.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp, formatHelpExamples } from "./help-format.js";
 import { parseOptionalPositiveInteger } from "./parse-positive-integer.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 const DIRECTORY_LIST_LABELS = {
   listPeers: ["Peers", "No peers found", "directory peers"],
@@ -284,6 +285,7 @@ export function registerDirectoryCli(program: Command) {
 
   const peers = directory.command("peers").description("Peer directory (contacts/users)");
   const groups = directory.command("groups").description("Group directory");
+  applyParentDefaultHelpAction(groups.helpCommand(true));
   for (const [command, action, kind] of [
     [peers, "listPeers", "peers"],
     [groups, "listGroups", "groups"],

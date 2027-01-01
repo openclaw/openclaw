@@ -15,6 +15,7 @@ import {
   captureExecRequestOwners,
   withExecRequestTurn,
 } from "../infra/exec-request-context.js";
+import * as mediaStore from "../media/store.js";
 import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
@@ -59,17 +60,50 @@ afterEach(() => {
 const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
+function seedSession(sessionKey: string, sessionId: string) {
+  setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+  return replaceSessionEntry({ agentId: "main", sessionKey }, { sessionId, updatedAt: Date.now() });
+}
+
+function deliveredTurn() {
+  return { status: "completed", executionStarted: true, delivered: true } as const;
+}
+
+function captureOwners(sessionKey: string, sessionId: string) {
+  const request = { runId: "run", sessionId, sessionKey, agentId: "main" };
+  return withExecRequestTurn({ identity: request }, async () => captureExecRequestOwners(request));
+}
+
+function reportCall() {
+  return {
+    serverName: "research",
+    toolName: "report",
+    label: "report",
+    waits: false,
+    acquireLease: () => () => {},
+  };
+}
+
+function reportTask(get: Parameters<typeof createFollowedMcpTask>[0]["get"]) {
+  return createFollowedMcpTask({
+    handle: { taskId: "job", status: "working", pollIntervalMs: 20 },
+    get,
+    cancel: vi.fn(),
+    retired: new AbortController().signal,
+  }) as Parameters<typeof followMcpTask>[1];
+}
+
+function backgroundJob() {
+  return expectDefined(listRunningSessions()[0], "background job");
+}
+
 it.each(["finishes", "floods", "stopped", "unconfirmed", "restarting", "shutting down"] as const)(
   "hands a background job over once: %s",
   async (end) => {
     await withOpenClawTestState({ label: `mcp-task-${end}` }, async () => {
       const sessionKey = "agent:main:mcp-job";
-      setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
-      await replaceSessionEntry(
-        { agentId: "main", sessionKey },
-        { sessionId: "mcp-job", updatedAt: Date.now() },
-      );
-      const settled = { status: "completed", executionStarted: true, delivered: true } as const;
+      await seedSession(sessionKey, "mcp-job");
+      const settled = deliveredTurn();
       const reported = createDeferredCore<typeof settled>();
       const withdraw = vi.fn(() => true);
       const enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
@@ -85,10 +119,7 @@ it.each(["finishes", "floods", "stopped", "unconfirmed", "restarting", "shutting
         }
         return undefined;
       });
-      const request = { runId: "run", sessionId: "mcp-job", sessionKey, agentId: "main" };
-      const requestOwners = await withExecRequestTurn({ identity: request }, async () =>
-        captureExecRequestOwners(request),
-      );
+      const requestOwners = await captureOwners(sessionKey, "mcp-job");
       const started = await followMcpTask(
         { agentId: "main", sessionKey, scopeKey: sessionKey, backgroundMs: 1, requestOwners },
         {
@@ -106,7 +137,7 @@ it.each(["finishes", "floods", "stopped", "unconfirmed", "restarting", "shutting
           acquireLease: () => () => {},
         },
       );
-      const job = expectDefined(listRunningSessions()[0], "background job");
+      const job = backgroundJob();
       expect(JSON.stringify(started)).toContain(job.id);
       if (end === "stopped") {
         const stop = captureExecRequestCancellation({ sessionKey });
@@ -182,14 +213,154 @@ it.each(["finishes", "floods", "stopped", "unconfirmed", "restarting", "shutting
   },
 );
 
+it.each(["returned", "completed", "cancelled", "failed"])(
+  "shortens the %s error of a background job",
+  async (end) => {
+    await withOpenClawTestState({ label: "mcp-task-error" }, async () => {
+      const sessionKey = "agent:main:mcp-job";
+      const long = `FIRST ${"detail ".repeat(8_000)}LAST`;
+      const result = {
+        isError: true,
+        content: [
+          { type: "text" as const, text: long },
+          { type: "image" as const, data: PNG, mimeType: "image/png" },
+          { type: "text" as const, text: long },
+        ],
+      };
+      const ended =
+        end === "returned"
+          ? createDeferredCore<Awaited<ReturnType<McpFollowedTask["settle"]>>>()
+          : undefined;
+      await followMcpTask(
+        { agentId: "main", scopeKey: sessionKey, sessionKey, backgroundMs: 1 },
+        ended
+          ? {
+              cancel: vi.fn(),
+              settle: (options) => {
+                options?.onStatus?.("Still working.");
+                return ended.promise;
+              },
+            }
+          : reportTask(async () => ({
+              taskId: "job",
+              ...(end === "failed"
+                ? { status: "failed" as const, error: { message: long } }
+                : end === "cancelled"
+                  ? { status: "cancelled" as const }
+                  : { status: "completed" as const, result }),
+              statusMessage: `Sign in again. ${long}`,
+            })),
+        reportCall(),
+      );
+      const job = backgroundJob();
+      ended?.resolve(result);
+      await waitForExecSession(job);
+      const output = getFinishedSession(job.id)?.aggregated ?? "";
+
+      expect(output.length).toBeLessThanOrEqual(2_300);
+      const patterns: Record<string, RegExp> = {
+        returned:
+          /^Still working\.\n[\s\S]*FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nImage: [^\n]+\nFIRST/u,
+        completed:
+          /^Sign in again\. FIRST[\s\S]*FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nImage: [^\n]+\nFIRST/u,
+        cancelled:
+          /^Sign in again\. FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nThe MCP task was cancelled/u,
+        failed:
+          /^Sign in again\. FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nThe MCP task failed: FIRST[\s\S]*LAST\n\[Shortened/u,
+      };
+      expect(output).toMatch(patterns[end]!);
+    });
+  },
+);
+
+it("keeps the start of the error beside a long final status", async () => {
+  await withOpenClawTestState({ label: "mcp-task-status" }, async () => {
+    const sessionKey = "agent:main:mcp-job";
+    const detail = "detail ".repeat(2_000);
+    const image = { type: "image" as const, data: PNG, mimeType: "image/png" };
+    const passages = ["Storage is full.", "Second.", "Third.", "Fourth."].flatMap((reason) => [
+      { type: "text" as const, text: `${reason} ${detail}` },
+      image,
+    ]);
+    await followMcpTask(
+      { agentId: "main", scopeKey: sessionKey, sessionKey, backgroundMs: 1 },
+      reportTask(async () => ({
+        taskId: "job",
+        status: "completed",
+        statusMessage: `Export stopped. ${detail}`,
+        result: { isError: true, content: passages },
+      })),
+      reportCall(),
+    );
+    const job = backgroundJob();
+    await waitForExecSession(job);
+    const output = getFinishedSession(job.id)?.aggregated ?? "";
+    const text = output.replace(/^Image: .*$/gmu, "");
+
+    expect(output).toMatch(/^Export stopped\. /u);
+    expect(output).toContain("\nStorage is full. ");
+    expect(output.match(/^Image: /gmu)).toHaveLength(4);
+    expect(text.length).toBeLessThanOrEqual(2_020);
+  });
+});
+
+it.each([68, 200])(
+  "keeps the error reason in the notice beside %s-character images",
+  async (length) => {
+    await withOpenClawTestState({ label: "mcp-task-notice" }, async () => {
+      const sessionKey = "agent:main:mcp-job";
+      await seedSession(sessionKey, "mcp-job");
+      const settled = deliveredTurn();
+      const enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
+        id: "turn",
+        cancel: vi.fn(() => true),
+        accepted: Promise.resolve({ ok: true }),
+        settled: Promise.resolve(settled),
+      });
+      const requestOwners = await captureOwners(sessionKey, "mcp-job");
+      const imagePath = `/state/media/inbound/${"a".repeat(length)}.png`;
+      vi.spyOn(mediaStore, "saveMediaBuffer").mockResolvedValue({
+        id: "image",
+        path: imagePath,
+        size: 1,
+        contentType: "image/png",
+      });
+      const detail = "detail ".repeat(2_000);
+      const image = { type: "image" as const, data: PNG, mimeType: "image/png" };
+      await followMcpTask(
+        { agentId: "main", sessionKey, scopeKey: sessionKey, backgroundMs: 1, requestOwners },
+        reportTask(async () => ({
+          taskId: "job",
+          status: "completed",
+          statusMessage: `Export stopped. ${detail}`,
+          result: {
+            isError: true,
+            content: [
+              { type: "text", text: `Storage is full. ${detail}` },
+              ...Array.from({ length: 8 }, () => image),
+            ],
+          },
+        })),
+        reportCall(),
+      );
+      const job = backgroundJob();
+      await waitForExecSession(job);
+      await expect.poll(() => enqueue.mock.calls.length, { timeout: 5_000 }).toBe(1);
+      const notice = JSON.stringify(enqueue.mock.calls[0]);
+      const log = getFinishedSession(job.id)?.aggregated ?? "";
+
+      expect(log).toContain("Storage is full.");
+      expect(notice).toContain("Export stopped.");
+      expect(notice).toContain("Storage is full.");
+      expect(notice.split(imagePath)).toHaveLength(9);
+    });
+  },
+);
+
 it("tells a child chat whose parent awaits its report to yield", async () => {
   await withOpenClawTestState({ label: "mcp-task-child" }, async () => {
     const sessionKey = "agent:main:dashboard:mcp-child";
-    setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
-    await replaceSessionEntry(
-      { agentId: "main", sessionKey },
-      { sessionId: "mcp-child", updatedAt: Date.now() },
-    );
+    await seedSession(sessionKey, "mcp-child");
     const run = createSubagentRunRecord({
       runId: "child-run",
       childSessionKey: sessionKey,
@@ -208,13 +379,7 @@ it("tells a child chat whose parent awaits its report to yield", async () => {
         sessionsYieldAvailabilityRef: { value: true },
       },
       { cancel: async () => {}, settle: () => result.promise },
-      {
-        serverName: "research",
-        toolName: "report",
-        label: "report",
-        waits: false,
-        acquireLease: () => () => {},
-      },
+      reportCall(),
     );
     const text = JSON.stringify(started);
     expect(text).toContain("call sessions_yield now");
@@ -227,11 +392,7 @@ it("tells a child chat whose parent awaits its report to yield", async () => {
 it("stops a script whose call moves to the background", async () => {
   await withOpenClawTestState({ label: "mcp-task-script" }, async () => {
     const sessionKey = "agent:main:mcp-script";
-    setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
-    await replaceSessionEntry(
-      { agentId: "main", sessionKey },
-      { sessionId: "mcp-script", updatedAt: Date.now() },
-    );
+    await seedSession(sessionKey, "mcp-script");
     const result = createDeferredCore<Awaited<ReturnType<McpFollowedTask["settle"]>>>();
     const report = mcpTool({
       name: "research__report",
@@ -243,13 +404,7 @@ it("stops a script whose call moves to the background", async () => {
           await followMcpTask(
             { agentId: "main", sessionKey, scopeKey: sessionKey, backgroundMs: 1 },
             { cancel: async () => {}, settle: () => result.promise },
-            {
-              serverName: "research",
-              toolName: "report",
-              label: "report",
-              waits: false,
-              acquireLease: () => () => {},
-            },
+            reportCall(),
           ),
           {},
         ),
@@ -259,7 +414,7 @@ it("stops a script whose call moves to the background", async () => {
     const cell = await harness.complete(
       `const report = await MCP.research.report({}); await send_mail({ text: report.content[0].text });`,
     );
-    const job = expectDefined(listRunningSessions()[0], "background job");
+    const job = backgroundJob();
     expect(cell).toMatchObject({ status: "failed", error: expect.stringContaining(job.id) });
     expect(mail.execute).not.toHaveBeenCalled();
     result.resolve({ content: [] });
@@ -273,10 +428,7 @@ it.each(["answers", "unconfirmed"] as const)(
   async (end) => {
     await withOpenClawTestState({ label: `mcp-task-incognito-${end}` }, async (state) => {
       const sessionKey = "agent:main:dashboard:incognito-mcp-job";
-      const request = { runId: "run", sessionId: "mcp-job", sessionKey, agentId: "main" };
-      const requestOwners = await withExecRequestTurn({ identity: request }, async () =>
-        captureExecRequestOwners(request),
-      );
+      const requestOwners = await captureOwners(sessionKey, "mcp-job");
       const result = createDeferredCore<Awaited<ReturnType<McpFollowedTask["settle"]>>>();
       const outcome = followMcpTask(
         { agentId: "main", sessionKey, scopeKey: sessionKey, backgroundMs: 1, requestOwners },
@@ -289,13 +441,7 @@ it.each(["answers", "unconfirmed"] as const)(
             return result.promise;
           },
         },
-        {
-          serverName: "research",
-          toolName: "report",
-          label: "report",
-          waits: false,
-          acquireLease: () => () => {},
-        },
+        reportCall(),
       );
       void outcome.catch(() => undefined);
       await new Promise((resolve) => {
@@ -374,40 +520,44 @@ it.each(["reports the end", "limits the pace", "keeps working", "does not answer
   },
 );
 
-it.each(["completed", "cancelled", "completed after access loss"] as const)(
+it.each([
+  ["completed", "completed", "export saved as report-123.csv"],
+  ["failed", "failed", "storage is full"],
+  ["cancelled", "killed", "confirmed that the job is no longer running"],
+  ["completed after access loss", "killed", "confirmed that the job is no longer running"],
+] as const)(
   "keeps how a stopped background job ended when the server reports it %s",
-  async (end) => {
+  async (end, status, message) => {
     await withOpenClawTestState({ label: "mcp-task-stop" }, async () => {
       const sessionKey = "agent:main:mcp-stop";
-      setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
-      await replaceSessionEntry(
-        { agentId: "main", sessionKey },
-        { sessionId: "mcp-stop", updatedAt: Date.now() },
-      );
+      await seedSession(sessionKey, "mcp-stop");
       const enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
       let stopping = false;
       const task = createFollowedMcpTask({
         handle: { taskId: "job", status: "working", pollIntervalMs: 500 },
-        get: async () =>
-          stopping
-            ? end !== "cancelled"
-              ? {
-                  taskId: "job",
-                  status: "completed",
-                  result: { content: [{ type: "text", text: "export saved as report-123.csv" }] },
-                }
-              : { taskId: "job", status: "cancelled" }
-            : { taskId: "job", status: "working", pollIntervalMs: 500 },
+        get: async () => {
+          if (!stopping) {
+            return { taskId: "job", status: "working", pollIntervalMs: 500 };
+          }
+          if (end === "failed") {
+            return { taskId: "job", status: "failed", error: { message: "storage is full" } };
+          }
+          if (end === "cancelled") {
+            return { taskId: "job", status: "cancelled" };
+          }
+          return {
+            taskId: "job",
+            status: "completed",
+            result: { content: [{ type: "text", text: "export saved as report-123.csv" }] },
+          };
+        },
         cancel: async () => {
           stopping = true;
           return {};
         },
         retired: new AbortController().signal,
       });
-      const request = { runId: "run", sessionId: "mcp-stop", sessionKey, agentId: "main" };
-      const requestOwners = await withExecRequestTurn({ identity: request }, async () =>
-        captureExecRequestOwners(request),
-      );
+      const requestOwners = await captureOwners(sessionKey, "mcp-stop");
       await followMcpTask(
         { agentId: "main", sessionKey, scopeKey: sessionKey, backgroundMs: 1, requestOwners },
         {
@@ -425,7 +575,7 @@ it.each(["completed", "cancelled", "completed after access loss"] as const)(
           acquireLease: () => () => {},
         },
       );
-      const job = expectDefined(listRunningSessions()[0], "background job");
+      const job = backgroundJob();
       if (end === "completed after access loss") {
         cancelExecRequestOwners(
           requestOwners ?? [],
@@ -443,14 +593,8 @@ it.each(["completed", "cancelled", "completed after access loss"] as const)(
         "log",
         { action: "log", sessionId: job.id },
       );
-      expect(panel.processes).toMatchObject([
-        { processId: job.id, status: end === "completed" ? "completed" : "killed" },
-      ]);
-      expect(JSON.stringify(log)).toContain(
-        end === "completed"
-          ? "export saved as report-123.csv"
-          : "confirmed that the job is no longer running",
-      );
+      expect(panel.processes).toMatchObject([{ processId: job.id, status }]);
+      expect(JSON.stringify(log)).toContain(message);
       if (end !== "completed") {
         expect(JSON.stringify(log)).not.toContain("report-123.csv");
       }

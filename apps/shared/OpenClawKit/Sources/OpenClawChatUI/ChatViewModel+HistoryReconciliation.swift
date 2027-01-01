@@ -519,6 +519,14 @@ extension OpenClawChatViewModel {
         var updated = self.messages
         updated[matchIndex] = Self.adoptingCanonicalMessage(incoming, over: existing)
         updated.insert(contentsOf: precedingMessages, at: matchIndex)
+        if incoming.steerTargetRunID != nil, existing.steerTargetRunID == nil,
+           self.outboxStatesByMessageID[existing.id] != nil, let run = existing.workRunID,
+           self.sendWaitsForReply(runID: run, queueMode: .steer)
+        {
+            let held = Set(self.messageQueue.held.map(\.id))
+            let steer = updated.remove(at: matchIndex + precedingMessages.count)
+            updated = updated.filter { !held.contains($0.id) } + [steer] + updated.filter { held.contains($0.id) }
+        }
         self.replaceMessages(Self.dedupeMessages(updated))
         self.prunePendingLocalUserEchoMessageIDs()
         return true
@@ -808,21 +816,34 @@ extension OpenClawChatViewModel {
 extension OpenClawChatViewModel {
     @discardableResult
     public func resumeFromForeground() -> Task<Void, Never> {
-        // Reconcile wall-clock expiry before presenting controls, even if a sleeping task has not resumed yet.
+        self.expireOverdueQuestions()
+        return Task { _ = await self.refreshRunStateAfterForeground() }
+    }
+
+    /// Reconciles wall-clock expiry before presenting controls, even if a sleeping task has not resumed yet.
+    func expireOverdueQuestions() {
         let now = Date()
         for model in self.questionCards where model.localExpiryDelay(at: now) == 0 {
             self.expireQuestionIfNeeded(model, at: now)
         }
-        return Task { await self.refreshRunStateAfterForeground() }
     }
 
-    private func refreshRunStateAfterForeground() async {
-        if self.usesWebConversation { self.loadWebConversationChrome()
-            return
+    func refreshRunStateAfterForeground() async -> RunHistoryRefreshResult {
+        guard !self.isAwaitingSessionOpen else { return .failed }
+        if self.usesWebConversation {
+            self.loadWebConversationChrome()
+            return .failed
         }
+        guard await self.transport.hasLiveConnection() != false else {
+            await self.pollHealthIfNeeded(force: true, sessionSnapshot: self.currentSessionSnapshot())
+            return .failed
+        }
+        let wasPending = self.needsForegroundCatchUp
+        self.needsForegroundCatchUp = false
         let context = self.beginHistoryRequest()
         let refresh = await refreshHistoryAfterRun(historyRequest: context)
-        guard self.isCurrentSession(context.session) else { return }
+        guard self.isCurrentSession(context.session) else { return refresh }
+        if wasPending, !refresh.applied { self.needsForegroundCatchUp = true }
         if refresh.applied,
            refresh.runSnapshotApplied,
            context.runOwnershipGeneration == self.runOwnershipGeneration,
@@ -845,6 +866,8 @@ extension OpenClawChatViewModel {
             }
         }
         await pollHealthIfNeeded(force: true, sessionSnapshot: context.session)
+        if refresh.applied { await self.markCurrentSessionReadIfPresented(context.session) }
+        return refresh
     }
 
     func canApplyHistory(_ request: HistoryRequest) -> Bool {
@@ -877,6 +900,7 @@ extension OpenClawChatViewModel {
         #if os(iOS)
         self.pendingRewind = nil
         #endif
+        self.runsHeldAcrossGap = nil
         self.sessionGeneration &+= 1
         self.invalidateHistoryCursor()
     }
@@ -1039,7 +1063,7 @@ extension OpenClawChatViewModel {
         self.gatewayHeldInputRunIDs.formUnion(heldByGateway)
         confirmOutboxCommands(
             in: incoming,
-            cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys),
+            cancelledInputs: payload.cancelledInputs.filter { self.outboxMessageIDsByCommandID[$0.key] != nil },
             consumedEventIDs: payload.consumedInputEventIDs.filter { self.outboxMessageIDsByCommandID[$0.key] != nil })
         self.prunePendingLocalUserEchoMessageIDs()
         self.clearProvisionalFinalMarkersAdoptedByHistory(incoming)
@@ -1072,6 +1096,10 @@ extension OpenClawChatViewModel {
         // Live history is the source of truth: it clears the cached marker and
         // is written through so the next cold open pre-paints current rows.
         self.hasAppliedLiveHistory = true
+        self.outboxRestoreEvidence.latestAppliedHistoryRequestID = request.id
+        let entryIDs = Set(incoming.compactMap(\.branchEntryID))
+        self.outboxRestoreEvidence.confirmedEntryIDs = isDelta
+            ? self.outboxRestoreEvidence.confirmedEntryIDs.union(entryIDs) : entryIDs
         self.cancelTranscriptCacheRead()
         self.isShowingCachedTranscript = false
         self.recordTranscriptPresentationTarget(from: payload, isDelta: isDelta)
@@ -1093,6 +1121,7 @@ extension OpenClawChatViewModel {
             // A stop or /btw answer the Gateway has not saved stays in the open chat only.
             persistTranscriptToCache(
                 session: request.session,
+                activeEntryID: payload.sessionRow?.activeLeafEntryId,
                 messages: self.provisionalOlderHistoryIDs.isEmpty && self.provisionalFinalMessagesByID.isEmpty &&
                     self.sideQuestionIDsByReplyID.isEmpty
                     ? nextMessages : nextMessages.filter {

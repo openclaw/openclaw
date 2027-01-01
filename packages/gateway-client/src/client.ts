@@ -54,6 +54,7 @@ import {
   shouldRetryGatewayWithDeviceToken,
 } from "./connect-auth.js";
 import { buildDeviceAuthPayloadV3 } from "./device-auth.js";
+import { markHelloSentSuppliedTokenAlone } from "./hello-auth-evidence.js";
 import { resolveModelCatalogConnect } from "./model-catalog-connect.js";
 import {
   resolveNodeProtocolClientMetadata,
@@ -129,6 +130,8 @@ export { isGatewayProtocolResponseError } from "./protocol-request.js";
 
 class GatewayClientTransportPolicyError extends GatewayWebSocketTransportConfigurationError {}
 
+const MAX_RECEIVE_BYTES = 25 * 1024 * 1024;
+
 export type GatewayClientOptions = GatewayWebSocketTargetOptions &
   NonNullable<ConnectParams["auth"]> & {
     origin?: string;
@@ -155,6 +158,7 @@ export type GatewayClientOptions = GatewayWebSocketTargetOptions &
     modelCatalog?: ConnectParams["modelCatalog"];
     caps?: string[];
     commands?: string[];
+    nodeInvokeTraceparent?: boolean;
     computerUse?: ConnectParams["computerUse"];
     /** @deprecated Compatibility for the shipped v1 node-host connect envelope. */
     workerRuns?: ConnectParams["workerRuns"];
@@ -353,6 +357,13 @@ export class GatewayClient {
               serverCapabilities,
             }),
             commands: Array.isArray(this.opts.commands) ? this.opts.commands : undefined,
+            nodeInvokeTraceparentMaxBytes:
+              isBuiltInNodeHost &&
+              !useLegacyNodeProtocolEnvelope &&
+              this.opts.nodeInvokeTraceparent &&
+              serverCapabilities.includes(GATEWAY_SERVER_CAPS.NODE_INVOKE_TRACEPARENT)
+                ? MAX_RECEIVE_BYTES
+                : undefined,
             computerUse:
               useLegacyNodeProtocolEnvelope || this.omitRejectedComputerUse
                 ? undefined
@@ -437,6 +448,10 @@ export class GatewayClient {
       onConnectHello: (helloOk, authority) => {
         const assembled = authority.plan;
         authority.assertCurrent();
+        const sentAuth = assembled.params.auth;
+        if (sentAuth?.token && !sentAuth.deviceToken) {
+          markHelloSentSuppliedTokenAlone(helloOk);
+        }
         const role = this.opts.role ?? "operator";
         const authInfo = helloOk.auth;
         const observation = this.connectionStoredToken;
@@ -662,7 +677,7 @@ export class GatewayClient {
       env: this.opts.env,
       normalizeTlsFingerprint: this.deps.normalizeTlsFingerprint,
       options: {
-        maxPayload: 25 * 1024 * 1024,
+        maxPayload: MAX_RECEIVE_BYTES,
         handshakeTimeout: handshakeTimeoutMs,
         ...(this.opts.origin ? { origin: this.opts.origin } : {}),
         ...(edgeAuthHeaders

@@ -42,7 +42,22 @@ it("formats reset buckets and clamps remaining percentages", () => {
 it("limits compact windows and includes available resets", () => {
   const provider = snapshot([window("A", 10, now + 60_000), window("B", 20), window("C", 30)]);
   expect(formatUsageWindowSummary(provider)).toBe("A 90% left ⏱1m · B 80% left");
+  expect(formatUsageWindowSummary(snapshot([window("Past", 25, now - 1000)]))).toBe(
+    "Past 75% left ⏱now",
+  );
+  expect(
+    formatUsageWindowSummary(snapshot([window("Future", 50, Date.UTC(2026, 0, 20, 12))])),
+  ).toMatch(/^Future 50% left ⏱[A-Z][a-z]{2} \d{1,2}$/);
 });
+
+it.each([Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 9e15, -9e15, Number.NaN, 0])(
+  "omits reset suffixes for invalid reset timestamp %s",
+  (invalidResetAt) => {
+    const provider = snapshot([window("Quota", 25, invalidResetAt)]);
+    expect(formatUsageWindowSummary(provider)).toBe("Quota 75% left");
+    expect(report(provider)).toEqual(["Usage:", "  Claude", "    Quota: 75% left"]);
+  },
+);
 
 it("renders signed balances and budgets on compact and detailed surfaces", () => {
   const provider = snapshot([], {

@@ -51,7 +51,6 @@ it.for(["plain", "shared"] as const)(
     fixtureLifetime.run(async () => {
       const root = fixtureLifetime.createTempDir("mcp-plugin-generation-");
       const bundledDir = path.join(root, "bundled");
-      const pluginDir = path.join(bundledDir, "generation-probe");
       const workspaceDir = path.join(root, "workspace");
       const observationsEvent = `tool-completions:${root}`;
       const observations = new Map(
@@ -117,24 +116,11 @@ it.for(["plain", "shared"] as const)(
       await runQaGatewayFixture(
         async () => {
           process.on(observationsEvent, onObservation);
-          vi.stubEnv("OPENCLAW_HOME", root);
-          vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-          vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
-          vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundledDir);
-          writeJsonFile(path.join(pluginDir, "package.json"), {
-            name: "@openclaw/generation-probe",
-            version: "1.0.0",
-            type: "commonjs",
-            main: "index.cjs",
-            openclaw: { extensions: ["./index.cjs"] },
-          });
-          writeJsonFile(path.join(pluginDir, "openclaw.plugin.json"), {
-            id: "generation-probe",
-            configSchema: { type: "object", additionalProperties: false },
-            contracts: { tools: ["generation_probe"] },
-          });
-          fs.writeFileSync(
-            path.join(pluginDir, "index.cjs"),
+          stubProbeEnvironment(root, bundledDir);
+          writeProbePlugin(
+            bundledDir,
+            "generation-probe",
+            "generation_probe",
             `module.exports = { id: "generation-probe", register(api) {
       let lastResult;
       api.on("after_tool_call", (event, ctx) => {
@@ -204,6 +190,13 @@ it.for(["plain", "shared"] as const)(
     }),
 );
 
+function stubProbeEnvironment(root: string, bundledDir: string) {
+  vi.stubEnv("OPENCLAW_HOME", root);
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+  vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundledDir);
+}
+
 function writeProbePlugin(
   bundledDir: string,
   id: string,
@@ -219,12 +212,16 @@ function writeProbePlugin(
     main: "index.cjs",
     openclaw: { extensions: ["./index.cjs"] },
   });
-  writeJsonFile(path.join(pluginDir, "openclaw.plugin.json"), {
+  const pluginManifest = {
     id,
     configSchema: { type: "object", additionalProperties: false },
     ...(tool ? { contracts: { tools: [tool] } } : {}),
     ...manifest,
-  });
+  };
+  fs.writeFileSync(
+    path.join(pluginDir, "openclaw.plugin.json"),
+    `${JSON.stringify(pluginManifest, null, 2)}\n`,
+  );
   fs.writeFileSync(
     path.join(pluginDir, "index.cjs"),
     source ??
@@ -312,10 +309,7 @@ it.for([
         async () => {
           process.on(hookEvent, onHook);
           process.on(toolEvent, onTool);
-          vi.stubEnv("OPENCLAW_HOME", root);
-          vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-          vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
-          vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundledDir);
+          stubProbeEnvironment(root, bundledDir);
           writeProbePlugin(
             bundledDir,
             "steady-probe",
@@ -542,10 +536,7 @@ function expectGrantToolsAfterReload(
 
     await runQaGatewayFixture(
       async () => {
-        vi.stubEnv("OPENCLAW_HOME", root);
-        vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-        vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
-        vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundledDir);
+        stubProbeEnvironment(root, bundledDir);
         writeProbePlugin(bundledDir, "steady-probe", "steady_probe");
         writeProbePlugin(bundledDir, "reloaded-probe", "reloaded_probe");
         configSnapshot.setRuntimeConfigSnapshot(config);

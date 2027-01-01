@@ -308,6 +308,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     const pairingOwnerChanged =
       this.pairingPresentationOwner !== undefined &&
       this.pairingPresentationOwner !== presentationOwner;
+    if (pairingOwnerChanged && this.sessionSnapshotStore) {
+      return;
+    }
     this.pairingPresentationOwner = presentationOwner;
     const readsAvailable = isGatewayAvailable(snapshot);
     const readsResumed = readsAvailable && !this.gatewayReadsAvailable;
@@ -421,6 +424,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         state.guardianNotices = [];
         state.pendingHistoryNotice = null;
         state.chatContextHandoff = null;
+        state.chatRunContinuation = null;
         state.providerPolicyNotice = null;
         this.resetSessionPullRequests();
         this.resetOlderMessagesViewport();

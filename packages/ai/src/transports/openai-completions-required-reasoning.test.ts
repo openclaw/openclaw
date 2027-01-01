@@ -106,4 +106,59 @@ describe.each(["managed", "direct"] as const)("%s required reasoning replay", (m
       }
     },
   );
+
+  it("replays plaintext reasoning_details as reasoning_content on the follow-up request", async () => {
+    const requests: Array<{ messages: Array<Record<string, unknown>> }> = [];
+    const previousHost = getAiTransportHost();
+    const fetchFixture: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      requests.push(await request.json());
+      const chunks =
+        requests.length === 1
+          ? [
+              makeCompletionsChunk({
+                reasoning_details: [{ type: "reasoning.text", text: "sample", index: 0 }],
+              }),
+              makeCompletionsChunk({ content: "ok" }, "stop"),
+            ]
+          : [makeCompletionsChunk({ content: "ok" }, "stop")];
+      return new Response(
+        chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n",
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    };
+    configureAiTransportHost({ ...previousHost, buildModelFetch: () => fetchFixture });
+    vi.stubGlobal("fetch", fetchFixture);
+    try {
+      const model = makeCompletionsModel({
+        id: "custom-model",
+        provider: "custom-route",
+        baseUrl: "https://provider.example/v1",
+        reasoning: true,
+        compat: { requiresReasoningContentOnAssistantMessages: true },
+      });
+      const context: Context = {
+        messages: [{ role: "user", content: "hello", timestamp: 1 }],
+      };
+      const stream =
+        mode === "direct" ? streamOpenAICompletions : createOpenAICompletionsTransportStreamFn();
+      const options = { apiKey: "synthetic-key", reasoningEffort: "off" as const };
+      const first = await collectStream(stream(model, context, options));
+      expect(first.result.stopReason).toBe("stop");
+      expect(first.result.content).toContainEqual({
+        type: "thinking",
+        thinking: "sample",
+        thinkingSignature: "reasoning_details",
+      });
+      context.messages.push(first.result, { role: "user", content: "next", timestamp: 2 });
+      const second = await collectStream(stream(model, context, options));
+      expect(second.text).toBe("ok");
+      const assistant = requests[1]?.messages.find((message) => message.role === "assistant");
+      expect(assistant).toMatchObject({ content: "ok", reasoning_content: "sample" });
+      expect(assistant).not.toHaveProperty("reasoning_details");
+    } finally {
+      configureAiTransportHost(previousHost);
+      vi.unstubAllGlobals();
+    }
+  });
 });

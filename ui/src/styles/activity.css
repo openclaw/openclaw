@@ -489,7 +489,6 @@ openclaw-activity-page {
   }
 
   .activity-feed__session-headline {
-    color: var(--muted);
     font-size: var(--control-ui-text-sm);
   }
 
@@ -1096,10 +1095,6 @@ openclaw-activity-page {
 
 .activity-feed__session-meta:not(:has(.session-row__fact, .activity-feed__git)) {
   display: none;
-}
-
-.activity-feed__session:not(:has(.session-row__fact, .activity-feed__git)) {
-  min-height: 0;
 }
 
 .activity-feed__images {

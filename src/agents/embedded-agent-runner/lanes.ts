@@ -17,6 +17,9 @@ export function resolveGlobalLane(
   if (cleaned === CommandLane.Cron) {
     return CommandLane.CronNested;
   }
+  if (cleaned === "voice") {
+    return CommandLane.Talk;
+  }
   if (cleaned === CommandLane.Subagent) {
     if (context?.swarmExecutionLane) {
       return context.swarmExecutionLane.lane;
