@@ -117,6 +117,42 @@ suite.define(() => {
       .toEqual([...QUEUED, "a separate composer send"]);
   });
 
+  it("keeps an edit when the connection drops while the original is withdrawn", async () => {
+    const page = await newChatPage(suite);
+    const gateway = await installMockGateway(page);
+    await page.goto(`${suite.server.baseUrl}settings/appearance`);
+    await page.locator("[data-settings-follow-up-mode]").selectOption("queue");
+    await page.goto(`${suite.server.baseUrl}chat?session=main`);
+    const composer = page.locator(".agent-chat__composer-combobox textarea");
+    await composer.fill("keep the first run active");
+    await composer.press("Enter");
+    await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ timeout: 10_000 });
+    await composer.fill("the original");
+    await composer.press("Enter");
+    await waitForRequests(gateway, "chat.send", 2);
+    await expect.poll(async () => (await readOutboxQueue(page)).length).toBe(0);
+
+    await page.locator(".chat-queue__item", { hasText: "the original" }).dblclick();
+    const editor = page.locator(".chat-queue__edit-input");
+    await editor.fill("the edited text");
+    await gateway.deferNext("chat.abort");
+    await editor.press("Enter");
+    await gateway.waitForRequest("chat.abort");
+    await gateway.setOnline(false);
+    await gateway.closeLatest();
+    await page.reload();
+    await gateway.setOnline(true);
+
+    const row = page.locator(".chat-queue__item", { hasText: "the edited text" });
+    await row.getByText("This edit wasn’t sent.").waitFor({ timeout: 15_000 });
+    await expectRequestCountStable(gateway, "chat.send", 0);
+    await row.getByRole("button", { name: "Retry queued message" }).click();
+    expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+      message: "the edited text",
+    });
+    await row.waitFor({ state: "detached", timeout: 10_000 });
+  });
+
   it("keeps edit, remove, and reorder outcomes exact through reconnect", async () => {
     const page = await newChatPage(suite);
     const gateway = await installMockGateway(page);
@@ -155,16 +191,16 @@ suite.define(() => {
       await gateway.emitGatewayEvent("sessions.changed", acceptedSession);
       await expect.poll(async () => (await readOutboxQueue(page)).length).toBe(0);
 
+      await gateway.setOnline(false);
+      await gateway.closeLatest();
+      await page.locator(".agent-chat__input--offline").waitFor({ timeout: 10_000 });
       for (const message of ["send first", "edit before send", "remove me", "send last"]) {
         await composer.fill(message);
-        await page.getByRole("button", { name: "Queue message" }).click();
+        await composer.press("Enter");
         await page.locator(".chat-queue__item", { hasText: message }).waitFor({ timeout: 10_000 });
       }
       const editRow = page.locator(".chat-queue__item", { hasText: "edit before send" });
       await editRow.dblclick();
-      await gateway.setOnline(false);
-      await gateway.closeLatest();
-      await page.locator(".agent-chat__input--offline").waitFor({ timeout: 10_000 });
 
       const inlineEditor = page.locator(".chat-queue__edit-input");
       await inlineEditor.waitFor({ timeout: 10_000 });

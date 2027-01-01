@@ -56,6 +56,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/chat-new-session-readers.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-project-media.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-provider-failure-cause.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-queue-control.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-quota-account-identity.e2e.test.ts",
   "ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-recording-caption.e2e.test.ts",

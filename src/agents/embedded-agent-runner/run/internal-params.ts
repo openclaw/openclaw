@@ -63,6 +63,7 @@ export type CompactionAccountingFact = Readonly<
 >;
 
 export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
+  selectedCliBackend?: string;
   clientConversation?: ConversationEntry[];
   modelWorkState?: RunModelWorkState;
   releaseUnstartedProbe?: () => void;

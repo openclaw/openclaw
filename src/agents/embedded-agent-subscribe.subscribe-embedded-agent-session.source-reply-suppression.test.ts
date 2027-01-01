@@ -1,6 +1,19 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { createBlockReplyPipeline } from "../auto-reply/reply/block-reply-pipeline.js";
+import { createBlockReplyDeliveryHandler } from "../auto-reply/reply/reply-delivery.js";
+import { createQuietTypingSignaler } from "../auto-reply/reply/reply.test-helpers.js";
+import type { ReplyPayload } from "../auto-reply/types.js";
+import {
+  recordSentMediaDigest,
+  sentMediaDigestScope,
+  sentMediaDigestsKey,
+} from "../media/sent-media-digests.js";
+import { withTempDir } from "../test-utils/temp-dir.js";
 import { recordEmbeddedToolReceipt } from "./embedded-agent-runner/tool-send-receipts.js";
 import {
   createSubscribedSessionHarness,
@@ -30,6 +43,10 @@ function createBlockReplyHarness(
     | "onReasoningStream"
     | "onToolResult"
     | "verboseLevel"
+    | "messageChannel"
+    | "sessionKey"
+    | "currentChannelId"
+    | "currentMessagingTarget"
   > = {},
   withBlockReply = true,
 ) {
@@ -440,6 +457,158 @@ describe("subscribeEmbeddedAgentSession", () => {
       expect(subscription.getSourceReplyDeliveryState()).toBe("missing");
     },
   );
+
+  it.each([
+    ["holds back the unchanged file", {}, []],
+    ["sends a rewritten file", { rewrite: true }, [[undefined, ["report.txt"]]]],
+    ["sends another file", { files: ["other.txt"] }, [[undefined, ["other.txt"]]]],
+    [
+      "sends only the new file of two",
+      { files: ["report.txt", "other.txt"] },
+      [[undefined, ["other.txt"]]],
+    ],
+    ["leaves text with the file to the final reply", { text: "Here it is." }, []],
+    [
+      "streams the text without the file",
+      { text: "Here it is.", blockStreaming: true },
+      [["Here it is.", []]],
+    ],
+    ["holds back the file with block streaming", { blockStreaming: true }, []],
+    [
+      "sends it after an unconfirmed send",
+      { allMediaDelivered: false },
+      [[undefined, ["report.txt"]]],
+    ],
+    ["sends it after a partial send", { partial: true }, [[undefined, ["report.txt"]]]],
+    ["sends it after a send to another chat", { to: "9999" }, [[undefined, ["report.txt"]]]],
+    ["sends it when asked again", { askedAgain: true }, [[undefined, ["report.txt"]]]],
+    ["sends it after the sent copy is gone", { remove: true }, [[undefined, ["report.txt"]]]],
+    ...(process.platform === "win32"
+      ? []
+      : ([
+          ["does not wait on a named pipe", { pipe: true }, [[undefined, ["report.txt"]]]],
+        ] as const)),
+    [
+      "sends a file from a web address",
+      { media: "https://example.com/report.txt", files: ["https://example.com/report.txt"] },
+      [[undefined, ["report.txt"]]],
+    ],
+    [
+      "sends it in reply to another message",
+      { text: "[[reply_to:77]]" },
+      [[undefined, ["report.txt"]]],
+    ],
+    [
+      "sends both files when they have details",
+      { files: ["report.txt", "other.txt"], details: true },
+      [[undefined, ["report.txt", "other.txt"]]],
+    ],
+  ] as const)("after a progress file: %s", async (_label, options, expected) => {
+    const scenario: {
+      rewrite?: boolean;
+      remove?: boolean;
+      pipe?: boolean;
+      media?: string;
+      details?: boolean;
+      files?: readonly string[];
+      text?: string;
+      blockStreaming?: boolean;
+      allMediaDelivered?: boolean;
+      partial?: boolean;
+      to?: string;
+      askedAgain?: boolean;
+    } = options;
+    await withTempDir("progress-file-", async (dir) => {
+      const report = path.join(dir, "report.txt");
+      await fs.writeFile(report, "first version");
+      await fs.writeFile(path.join(dir, "other.txt"), "other file");
+      const digests = new Map<string, string>();
+      sentMediaDigestScope.run(digests, () =>
+        recordSentMediaDigest(report, Buffer.from("first version")),
+      );
+      const { emit, onBlockReply, subscription } = createBlockReplyHarness("message_end", {
+        messageChannel: "telegram",
+        sessionKey: "agent:main:telegram:direct:1234",
+        currentChannelId: "1234",
+        currentMessagingTarget: "1234",
+      });
+      const sent: ReplyPayload[] = [];
+      const send = async (payload: ReplyPayload) => void sent.push(payload);
+      const blockReplyPipeline = scenario.blockStreaming
+        ? createBlockReplyPipeline({ onBlockReply: send, timeoutMs: 5000 })
+        : null;
+      const deliver = createBlockReplyDeliveryHandler({
+        onBlockReply: send,
+        normalizeStreamingText: (payload) => ({ text: payload.text, skip: false }),
+        applyReplyToMode: (payload) => payload,
+        typingSignals: createQuietTypingSignaler(),
+        blockStreamingEnabled: scenario.blockStreaming ?? false,
+        blockReplyPipeline,
+        directBlockDeliveries: [],
+      });
+      onBlockReply.mockImplementation((payload: ReplyPayload) => {
+        if (scenario.details) {
+          payload.attachments = [{ name: "Report" }, { name: "Other" }];
+        }
+        return deliver(payload);
+      });
+      emitAssistantMessageEnd(emit, "", {
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "progress", name: "message", arguments: {} }],
+      });
+      startTool(emit, "message", "progress", {
+        action: "send",
+        final: false,
+        media: scenario.media ?? report,
+        to: scenario.to ?? "1234",
+      });
+      await Promise.resolve();
+      endTool(emit, "message", "progress", {
+        details: {
+          messageDelivery: {
+            status: "settled",
+            partialDelivery: scenario.partial ?? false,
+            createdThreadIds: [],
+            ...(scenario.to ? {} : { sourceReplyDelivered: true }),
+            [sentMediaDigestsKey]: digests,
+            allMediaDelivered: scenario.allMediaDelivered ?? true,
+          },
+        },
+      });
+      await subscription.waitForPendingEvents();
+      if (scenario.rewrite) {
+        await fs.writeFile(report, "final version");
+      }
+      if (scenario.remove || scenario.pipe) {
+        await fs.rm(report);
+      }
+      if (scenario.pipe) {
+        expect(spawnSync("mkfifo", [report]).status).toBe(0);
+      }
+      if (scenario.askedAgain) {
+        emit({ type: "message_end", message: { role: "user", content: "Again", timestamp: 2 } });
+      }
+      emitAssistantMessageEnd(
+        emit,
+        [
+          ...(scenario.text ? [scenario.text] : []),
+          ...(scenario.files ?? ["report.txt"]).map((name) =>
+            name.startsWith("https:") ? `MEDIA:${name}` : `MEDIA:${path.join(dir, name)}`,
+          ),
+        ].join("\n"),
+      );
+      await subscription.waitForPendingEvents();
+      await vi.waitFor(() => expect(onBlockReply).toHaveBeenCalledOnce());
+      await Promise.all(onBlockReply.mock.results.map(({ value }) => value));
+      await blockReplyPipeline?.flush({ force: true });
+      expect(
+        sent.map(({ text, mediaUrls }) => [
+          text,
+          (mediaUrls ?? []).map((url) => path.basename(url)),
+        ]),
+      ).toEqual(expected);
+    });
+  });
 
   it("does not count a partial progress send as final delivery", async () => {
     const { emit, subscription, receipt } = createBlockReplyHarness(

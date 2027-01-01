@@ -1,4 +1,6 @@
+import path from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { runWithAgentHarnessUserInputContinuation } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import { onAgentEvent, type AgentEventPayload } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   createProcessPollDeliveryContract,
@@ -19,6 +21,7 @@ import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-sna
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { createDynamicToolCall, textToolResult } from "./dynamic-tools.test-support.js";
+import { CodexAppServerEventProjector } from "./event-projector.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import * as waitInput from "./native-wait-input.js";
 import {
@@ -42,6 +45,10 @@ import {
   tempDir,
   threadStartResult,
 } from "./run-attempt-test-harness.js";
+import {
+  attachSqliteSessionTarget,
+  readTranscriptMessagesByIdentity,
+} from "./sqlite-session.test-helpers.js";
 
 function callTool(
   harness: ReturnType<typeof createStartedThreadHarness>,
@@ -125,6 +132,109 @@ function observeDiagnostics() {
 setupRunAttemptTestHooks();
 
 describe("runCodexAppServerAttempt dynamic tools", () => {
+  it.each([
+    { late: false, status: "answered" },
+    { late: true, status: "answered" },
+    { late: "checkpoint", status: "answered" },
+    { late: "receipt", status: "answered" },
+    { late: true, status: "ready_to_verify" },
+    { late: true, status: "action_unresolved" },
+  ])(
+    "retains only accepted late user input for continuation ($late, $status)",
+    async ({ late, status }) => {
+      const pending = pendingTool("ask_user", "Color: Blue", { status });
+      const params = createTestParams();
+      await attachSqliteSessionTarget(
+        params,
+        path.join(tempDir, "question.sqlite"),
+        params.sessionId,
+      );
+      const checkpoint = createDeferred<void>();
+      const releaseCheckpoint = createDeferred<void>();
+      onTestFinished(() => {
+        pending.finish();
+        releaseCheckpoint.resolve();
+      });
+      if (late === "checkpoint") {
+        const recorded = vi.spyOn(
+          CodexAppServerEventProjector.prototype,
+          "recordDynamicToolResult",
+        );
+        recorded.mockImplementationOnce(function (this: CodexAppServerEventProjector, result) {
+          recorded.mockRestore();
+          this.recordDynamicToolResult(result);
+          const flush = this.transcriptCheckpoint.flush.bind(this.transcriptCheckpoint);
+          vi.spyOn(this.transcriptCheckpoint, "flush").mockImplementationOnce(async (...args) => {
+            checkpoint.resolve();
+            await releaseCheckpoint.promise;
+            await flush(...args);
+          });
+        });
+      }
+      const continuation: { input?: readonly string[] } = {};
+      const { harness, run } = await runWithAgentHarnessUserInputContinuation(
+        (input) => {
+          continuation.input = input;
+        },
+        () => startTool(pending.tool, params),
+      );
+      await run.waitForTurnAccepted();
+      const response = callTool(harness, "ask_user", "question-answer");
+      await pending.started;
+      if (late === true) {
+        await harness.notify(answerCompleted("Which color should I use?"));
+      }
+      pending.finish();
+      if (late === "checkpoint") {
+        await checkpoint.promise;
+        await harness.notify(answerCompleted("Which color should I use?"));
+        releaseCheckpoint.resolve();
+      }
+      expectToolResult(await response, "Color: Blue");
+      if (late === "receipt") {
+        await harness.notify(answerCompleted("Which color should I use?"));
+      }
+      if (!late) {
+        await harness.notify({
+          method: "item/completed",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            item: {
+              type: "dynamicToolCall",
+              id: "question-answer",
+              tool: "ask_user",
+              arguments: {},
+              status: "completed",
+              ...toolResponse("Color: Blue"),
+            },
+          },
+        });
+        await harness.notify(answerCompleted("I will use Blue."));
+      }
+      const result = await run;
+      expect(result).not.toHaveProperty("unconsumedUserInput");
+      if (late && status !== "action_unresolved") {
+        expect(continuation.input?.map((input) => JSON.parse(input))).toEqual([
+          { tool: "ask_user", arguments: {}, result: toolResponse("Color: Blue") },
+        ]);
+      } else {
+        expect(continuation.input).toBeUndefined();
+      }
+      const continues = late !== false && status !== "action_unresolved";
+      expect(Boolean(result.assistantTranscriptOwned)).toBe(!continues);
+      const messages = await readTranscriptMessagesByIdentity(params);
+      expect(messages.filter((message) => message.role === "toolResult")).toHaveLength(1);
+      if (continues) {
+        expect(messages).not.toContainEqual(
+          expect.objectContaining({ __openclaw: expect.objectContaining({ runTerminal: true }) }),
+        );
+      }
+      expect(pending.tool.execute).toHaveBeenCalledOnce();
+      expect(readAttemptTerminal(result)).toMatchObject({ aborted: false, timedOut: false });
+    },
+  );
+
   it("keeps a pending tool result when Codex completes silently before the tool", async () => {
     const pending = pendingTool("lookup", "found");
     const { harness, run } = await startTool(pending.tool);

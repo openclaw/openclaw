@@ -88,7 +88,8 @@ It waits for both the command and its output pipes, so a descendant holding
 a pipe open stays under the same supervisor after the command exits.
 
 `--interrupt-grace-ms` allows commands to return their IDs after interruption.
-The default is 1,000 ms. Removals get five times that interval. After the grace
+The default is 1,000 ms. Cleanup requests an immediate stop with `podman rm -f --time 0`
+and gets five times that interval to remove each fixture. After the grace
 period the supervisor sends SIGTERM to its own group and escalates to SIGKILL
 500 ms later. The driver allows a final 500 ms to drain the pipes. If stderr
 stalls, the driver still exits with status 1. Discard an incomplete final line.
