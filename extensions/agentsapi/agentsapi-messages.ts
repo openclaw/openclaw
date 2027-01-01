@@ -55,6 +55,7 @@ export class AgentsApiMessageProjection {
   private readonly items = new Map<string, NativeTextState>();
   private readonly turnByItem = new Map<string, string>();
   private readonly usageByTurn = new Map<string, NormalizedUsage>();
+  private environmentLost = false;
   private canonicalUsageRecorded = false;
   private readonly nativeTools: AgentsApiNativeToolProjection;
   private visibleAssistantItemId: string | undefined;
@@ -548,9 +549,11 @@ export class AgentsApiMessageProjection {
 
   private async emitEnvironment(event: AgentsApiEvent): Promise<void> {
     const status = event.type.slice("agent.session.environment.".length);
-    if (status !== "disconnected" && status !== "failed") {
+    const reconnected = status === "connected" && this.environmentLost;
+    if (status !== "disconnected" && status !== "failed" && !reconnected) {
       return;
     }
+    this.environmentLost = status === "disconnected";
     await this.emit({
       stream: "item",
       data: {
@@ -558,7 +561,9 @@ export class AgentsApiMessageProjection {
         kind: "environment",
         title: `Agent environment ${status}`,
         phase: "end",
-        ...(status === "disconnected" ? { summary: "Connection unavailable" } : { status }),
+        ...(status === "disconnected"
+          ? { summary: "Connection unavailable" }
+          : { status: reconnected ? "completed" : "failed" }),
         source: "agentsapi",
       },
     });
