@@ -172,9 +172,12 @@ export function createReferenceComposerBinding(
     }
     const stopActivation = registerComposerActivation(node, {
       request: () => {
-        if ((pasteOrigin || typingOrigin) && entryHistory?.value !== node.value) {
-          entryHistory = previousInput = pasteOrigin = typingOrigin = undefined;
-          editing = undefined;
+        if (entryHistory?.value !== node.value) {
+          typingOrigin = undefined;
+          if (pasteOrigin) {
+            entryHistory = previousInput = pasteOrigin = undefined;
+            editing = undefined;
+          }
         }
         requestActivation();
       },
@@ -231,7 +234,11 @@ export function createReferenceComposerBinding(
         skillProbe?.beforeInput(event);
         if (!composing && event.inputType === "insertFromPaste") {
           entryHistory = snapshot();
-        } else if (!composing && event.inputType === "insertText" && !typingOrigin) {
+        } else if (
+          !composing &&
+          event.inputType === "insertText" &&
+          (!typingOrigin || node.selectionStart !== node.selectionEnd)
+        ) {
           typingOrigin = snapshot();
         }
         const copied = dropped;
