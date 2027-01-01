@@ -182,11 +182,12 @@ it("doesn't offer a submitted automation again when an earlier one finishes firs
     await harness.waitForCronPage(() => dom.expectCalls(request, ["cron.add"], calls));
   };
   await create("First", 1);
+  const first = page.cron;
   context.agentSelection.setScope("writer");
   await page.settle();
   await create("Second", 2);
   held[0]!.resolve();
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await harness.waitForCronPage(() => expect(first.cronMutations.size).toBe(0));
   await page.settle();
   page.remove();
   held[1]!.resolve();
