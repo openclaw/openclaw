@@ -13,6 +13,7 @@ import {
 } from "../../lib/chat/outbox-store-projection.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
+import { recordingTarget } from "../../lib/chat/recording-target.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionTurnOpen } from "../../lib/session-run-state.ts";
 import {
@@ -189,7 +190,10 @@ async function reconcileStoredChatOutboxHead(
     return "blocked";
   }
   const requiresIdle = chatOutboxRequiresIdle(item);
-  if (!requiresIdle && !verifyRetry) {
+  const unseenRecording =
+    recordingTarget(item.attachments) &&
+    (host.chatLoading || !visibleDeliverySessionMatches(host, outbox, routingSessionKey));
+  if (!requiresIdle && !verifyRetry && !unseenRecording) {
     return { status: "send", item };
   }
   if (requiresIdle && !reconcileActiveRun) {
