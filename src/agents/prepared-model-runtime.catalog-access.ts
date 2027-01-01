@@ -746,14 +746,17 @@ export function createPersistentModelCatalogAccess(
     () => (pending ? undefined : published.inventory),
     (options) => acquireCatalog(options, "expiry"),
   );
-  const loadNativeModelCatalog = async (selection?: PreparedNativeModelSelection) =>
+  const loadNativeModelCatalog = async (
+    selection?: PreparedNativeModelSelection,
+    options?: Pick<PreparedModelCatalogRefreshOptions, "wait">,
+  ) =>
     await retry.waitForDiscovery(
       acquireNativeCatalog(
         selection ? [normalizeProvider(selection.provider)] : undefined,
         selection,
       ),
       () => published.catalog ?? staticCatalog,
-      Boolean(selection),
+      Boolean(selection) || options?.wait === true,
     );
   return {
     accountCatalog,

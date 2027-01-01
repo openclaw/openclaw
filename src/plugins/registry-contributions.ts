@@ -1,3 +1,4 @@
+import { readChannelRegistrationLookup } from "./channel-registration-lookup.js";
 import { projectPluginHttpRoutes } from "./http-route-owner.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { invalidateProviderRegistryIndex } from "./provider-registry-index.js";
@@ -58,7 +59,13 @@ export function projectPluginContributions(
           }
           return run();
         });
-        target.channels.push(...channels.map((entry) => wrap(entry)));
+        for (const entry of channels) {
+          const projected = {
+            ...wrap(entry),
+            channelAliases: readChannelRegistrationLookup(entry).channelAliases,
+          };
+          target.channels.push(projected);
+        }
       }
     } else {
       projectArray<{ pluginId?: string }>(source[key], target?.[key], owns);

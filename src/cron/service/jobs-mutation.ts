@@ -112,6 +112,10 @@ export function finalizeUpdatedJob(params: {
         name: job.name,
         displayName: job.displayName,
         description: job.description,
+        lifetime: job.lifetime,
+        ...(nextJob.lifetime !== job.lifetime && job.deleteAfterRun && !nextJob.deleteAfterRun
+          ? { deleteAfterRun: job.deleteAfterRun }
+          : {}),
         ...(resolveForcePreservedOneShotAtMs(job) !== undefined
           ? { activeHours: job.activeHours, idleOnly: job.idleOnly }
           : {}),

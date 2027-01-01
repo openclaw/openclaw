@@ -13,6 +13,7 @@ import {
   markPluginHttpRequestClientIp,
   permitsLegacyPluginRoute,
 } from "../../plugins/http-legacy-listener.js";
+import { isPlainPluginHttpRoute } from "../../plugins/http-registry.js";
 import {
   respondPluginHttpRouteHandoff,
   runPluginHttpRoute,
@@ -41,6 +42,7 @@ import {
   hasCurrentRemoteControlUiIngress,
 } from "../ingress-attribution.js";
 import { hasCurrentGatewayOperatorAccess } from "../operator-access-policy.js";
+import { stageGatewayHttpRoute } from "../server-http-trace.js";
 import type { GatewayRequestContext, GatewayRequestOptions } from "../server-methods/types.js";
 import type { RemoteControlUiIngressContext } from "./client-identity-types.js";
 import {
@@ -386,6 +388,12 @@ export function createGatewayPluginRequestHandler(params: {
           if (isLegacyPluginRouteHandoff(req, route)) {
             return respondPluginHttpRouteHandoff(req, res);
           }
+          if (!legacyRequest && isPlainPluginHttpRoute(route)) {
+            stageGatewayHttpRoute(
+              res,
+              route.match === "prefix" ? "/{pluginRoute}/{path}" : "/{pluginRoute}",
+            );
+          }
           return (
             (await withPluginRouteRuntimeScope(
               createPluginRouteRuntimeScope({
@@ -410,6 +418,7 @@ export function createGatewayPluginRequestHandler(params: {
         if (handled) {
           return true;
         }
+        stageGatewayHttpRoute(res, undefined);
       } catch (err) {
         if (
           finishGatewayHttpAuthorityError(res, err) ||

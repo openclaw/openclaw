@@ -183,7 +183,7 @@ struct ChatReadingPositionSendTests {
         #expect(abs(collection.contentOffset.y - 5100) <= 0.5)
     }
 
-    @Test func `a reused list stays at the end after layout adjusts only its offset`() {
+    @Test func `a reused list stays at the end after layout adjusts only its offset`() async throws {
         let layout = UICollectionViewFlowLayout()
         layout.itemSize = CGSize(width: 393, height: 100)
         layout.minimumLineSpacing = 0
@@ -215,6 +215,20 @@ struct ChatReadingPositionSendTests {
         collection.contentOffset.y = end - 100
         collection.layoutIfNeeded()
         #expect(abs(collection.contentOffset.y - (end - 100)) <= 0.5)
+
+        let field = UITextView(frame: CGRect(x: 0, y: 800, width: 393, height: 40))
+        field.accessibilityIdentifier = "chat-message-input"
+        window.addSubview(field)
+        let (sent, turn) = (UUID(), ChatReadingPosition.Marker())
+        try #require(collection.cellForItem(at: IndexPath(item: 28, section: 0))).contentView.addSubview(turn)
+        position.turnSent(sent, rest: .aboveComposer(reserve: 52), follows: true, travels: true)
+        position.register(turn, key: .cell(.row(sent)))
+        collection.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
+        collection.layoutIfNeeded()
+        position.register(marker, key: .cell(.live))
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(abs(collection.contentOffset.y - end) <= 0.5, "An early reply must not stop the glide")
     }
 
     @Test func `lifting a resting finger uncovers the end after a pill arrives`() async throws {

@@ -29,7 +29,7 @@ Run the OpenClaw Gateway on a [Fly.io](https://fly.io) machine with persistent s
     fly apps create my-openclaw
 
     # 1GB is usually enough
-    fly volumes create openclaw_data --size 1 --region iad
+    fly volumes create openclaw_data --size 1 --region iad -a my-openclaw
     ```
 
     Choose a region close to you. Common options: `lhr` (London), `iad` (Virginia), `sjc` (San Jose).
