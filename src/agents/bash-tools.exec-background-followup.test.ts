@@ -1929,7 +1929,7 @@ test.for([
     await vi.waitFor(() => expect(wait.draft[ending]).toHaveBeenCalledOnce(), WAKE_WAIT);
     expect(wait.draft[ending === "fail" ? "retire" : "fail"]).not.toHaveBeenCalled();
     expect(expectation).toBe(expects);
-    expect(wait.sent.some((text) => text.includes("Second finished."))).toBe(second === "missing");
+    expect(wait.sent.some((text) => text?.includes("Second finished."))).toBe(second === "missing");
   },
 );
 
@@ -2064,6 +2064,40 @@ test("a failure the chat app showed once does not stop the next tries", async ({
   ]);
 });
 
+test("an error the chat app may not have shown does not stop the next try", async ({ signal }) => {
+  const wait = await startYieldedWait("unclear-error", ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  wait.finalRoute.mockResolvedValueOnce({
+    ok: false,
+    delivered: false,
+    ambiguous: true,
+    error: "chat unavailable",
+  });
+  let tries = 0;
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    if (++tries === 1) {
+      throw new Error(
+        JSON.stringify({
+          type: "error",
+          error: { type: "invalid_request_error", message: "Model refused this." },
+        }),
+      );
+    }
+    return {
+      payloads: [{ text: "Finished." }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+    };
+  });
+  await wait.exit("only");
+  await wait.settled();
+  await vi.waitFor(() => expect(wait.draft.retire).toHaveBeenCalledOnce(), WAKE_WAIT);
+  expect(JSON.stringify(wait.finalRoute.mock.calls[0]?.[0].plan)).toContain("Model refused this");
+  expect(wait.sent).toEqual([expect.stringContaining("Finished.")]);
+  expect(tries).toBe(2);
+  expect(wait.draft.fail).not.toHaveBeenCalled();
+});
+
 test.for([
   { sent: "delivered", ending: "retire" },
   { sent: "pending", ending: "fail" },
@@ -2106,6 +2140,12 @@ test.for([
     answer: ["Finished.", "Full report."],
     firstRoute: { ok: true, delivered: true },
     route: { delivered: false },
+  },
+  {
+    id: "unclear",
+    why: "the chat app did not confirm it",
+    answer: ["Finished."],
+    route: { delivered: false, ambiguous: true },
   },
   {
     id: "held",

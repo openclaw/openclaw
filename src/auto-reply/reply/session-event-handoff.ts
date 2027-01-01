@@ -631,7 +631,7 @@ export function enqueueSessionEventForHost(
         !answered &&
         (delivery.answerConfirmed === false || sourceReplyDelivery === "pending");
       waitProgress?.leave(
-        delivery.deliveryAmbiguous ||
+        (delivery.deliveryAmbiguous && delivery.answerMayArrive) ||
           sentBeforeFailure === "pending" ||
           (status === "failed" && !answered && delivery.answerMayArrive) ||
           (unconfirmed && sourceReplyDelivery === "pending")
@@ -1264,7 +1264,7 @@ export function enqueueSessionEventForHost(
           try {
             for (const payload of batch.payloads) {
               if (batch.completion.kind === "progress" && batch.completion.toolResult) {
-                await deliver(payload, "block");
+                await deliver(payload, "tool");
               } else {
                 await deliverReply(
                   payload,

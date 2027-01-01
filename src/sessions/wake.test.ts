@@ -305,7 +305,6 @@ test.each<Partial<SessionEventOutcome>>([
   { errorReason: "auth_permanent" },
   { retryable: false },
   { answered: true },
-  { deliveryAmbiguous: true },
 ])("a failed turn is not repeated with %o", async (outcome) => {
   readsRowThenFails(outcome);
   const result = owed("a");

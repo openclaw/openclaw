@@ -235,7 +235,8 @@ export function createSessionEventReplyDelivery(params: {
       });
       state.delivered ||= result.delivered;
       if (answer) {
-        state.answerMayArrive ||= result.delivered || result.queueCustody === "held";
+        state.answerMayArrive ||=
+          result.delivered || result.ambiguous === true || result.queueCustody === "held";
       }
       if (terminalAnswer) {
         const confirmed = result.ok && result.delivered && !result.ambiguous;
