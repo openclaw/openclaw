@@ -57,15 +57,16 @@ Each compatibility record has a stable code and one of these statuses:
 | `removal-pending` | Still works. `removeAfter` is the earliest review date, not a removal date.          |
 | `removed`         | No longer available.                                                                 |
 
-Deprecated synchronous SQLite-backed Plugin SDK members stay compatible through
-**December 31, 2026** (`removeAfter: 2026-12-31`). Removal ships in the **first
-January 2027 stable release**, without an SDK major. See the
+Deprecated synchronous SQLite-backed Plugin SDK members are `removal-pending`. They
+still work after their **December 31, 2026** review date, until a check of published
+plugins confirms that they have migrated. Migrate now. See the
 [async migration guide](/plugins/sdk-migration/sqlite-async). For all other dates,
 see the [removal timeline](/plugins/sdk-migration/removal-timeline).
 
 ## Current compatibility areas
 
-These records are `removal-pending`:
+The [synchronous SQLite records](/plugins/sdk-migration/sqlite-async) and these
+records are `removal-pending`:
 
 | Compatibility code                            | What to do                                                                                                        | `removeAfter` |
 | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------- |
@@ -104,8 +105,7 @@ lists the removed exports and their replacements.
 
 `plugin-state-sync-keyed-store` covers the synchronous keyed-store API and the V1
 `update` and `deleteIf` callbacks. It is deprecated since September 11, 2026 and
-compatible through December 31, 2026. Removal ships in the first January 2027
-stable release.
+still works after its December 31, 2026 review date while removal is pending.
 
 Move to `openKeyedStoreV2`. Replace `update` and `deleteIf` with `observe` and
 `compareAndApply`. See the

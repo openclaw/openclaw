@@ -227,7 +227,7 @@ Host `requestApproval` returns an ID. Call `waitForApproval` with it, then reche
 | List sessions by persisted key             | `listSessionEntriesByKeyAsync` (`session-store-runtime` or `runtime.agent.session`)                                                                                                                                     |
 | Disclose entries after awaited preparation | `runtime.agent.session.withSessionEntriesAsync` (also `session-store-runtime`)                                                                                                                                          |
 
-Synchronous SQLite helpers stay available through 2026-12-31; see the [compatibility timeline](/plugins/sdk-migration/removal-timeline), [session and command preparation](/plugins/sdk-migration#session-and-command-preparation), and [transcript migration](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation).
+Synchronous SQLite helpers stay available while removal is pending; see the [compatibility timeline](/plugins/sdk-migration/removal-timeline), [session and command preparation](/plugins/sdk-migration#session-and-command-preparation), and [transcript migration](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation).
 
 `listSessionEntriesByKeyAsync` takes one `keySelection`:
 

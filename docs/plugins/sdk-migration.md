@@ -10,7 +10,7 @@ read_when:
 
 OpenClaw plugins import small, focused SDK subpaths. If your plugin predates that layout, this guide moves it to the current contracts.
 
-For synchronous SQLite APIs, use the [complete async migration guide](/plugins/sdk-migration/sqlite-async). The final compatibility day is **2026-12-31**. Removal ships in the **first January 2027 stable release**, without a Plugin SDK major version.
+For synchronous SQLite APIs, use the [complete async migration guide](/plugins/sdk-migration/sqlite-async). The synchronous APIs still work after their **2026-12-31** review date. Removal is pending until published plugins have migrated.
 
 ## What changed
 
@@ -139,7 +139,7 @@ Await these instead of their synchronous counterparts. Missing entries are `unde
 
 ### ACP sessions (bundled integrations)
 
-`openclaw/plugin-sdk/acp-runtime` is a JavaScript compatibility facade, not typed public SDK. Await `readAcpSessionEntryAsync` and `getAcpSessionManager().resolveSessionAsync()`. The synchronous `readAcpSessionEntry` and `resolveSession()` still work for durable sessions through 2026-12-31 and are removed in the first January 2027 stable release.
+`openclaw/plugin-sdk/acp-runtime` is a JavaScript compatibility facade, not typed public SDK. Await `readAcpSessionEntryAsync` and `getAcpSessionManager().resolveSessionAsync()`. The synchronous `readAcpSessionEntry` and `resolveSession()` still work for durable sessions while removal is pending.
 
 - `storeReadFailed` means the store was unreadable, not that the session is missing. Keep bindings when it is set. Do not treat worker failures as an absent session.
 - Incognito targets reject synchronous access with `IncognitoSessionSyncAccessError`. Let it and `IncognitoSessionEndedError` propagate: call `rethrowIncognitoSessionError(error)` before you handle other failures. For incognito startup cleanup, use `prepareAcpSessionEntryRead`.
@@ -153,7 +153,7 @@ Deprecated: `createNativeSessionBindingAuthority`, `combineNativeSessionBindingA
 
 ### Exec approval reads
 
-Use `openclaw/plugin-sdk/exec-approvals-runtime`. The synchronous `loadExecApprovals` and `readExecApprovalsSnapshot` are supported through 2026-12-31 and removed in the first January 2027 stable release.
+Use `openclaw/plugin-sdk/exec-approvals-runtime`. The synchronous `loadExecApprovals` and `readExecApprovalsSnapshot` are deprecated, with removal pending.
 
 | Replacement                      | Result                                                                           |
 | -------------------------------- | -------------------------------------------------------------------------------- |
@@ -172,7 +172,7 @@ Remove `mirror` from calls to `sendDurableMessageBatch` and `withDurableMessageS
 
 ### Session reset freshness
 
-Await `runtime.channel.session.resolveEntryResetFreshnessAsync(...)` to decide whether a session needs reset. The synchronous `resolveEntryResetFreshness(...)` is deprecated and removed in the first January 2027 stable release. The reset policy is unchanged.
+Await `runtime.channel.session.resolveEntryResetFreshnessAsync(...)` to decide whether a session needs reset. The synchronous `resolveEntryResetFreshness(...)` is deprecated, with removal pending. The reset policy is unchanged.
 
 <a id="why" />
 

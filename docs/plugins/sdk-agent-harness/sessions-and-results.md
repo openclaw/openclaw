@@ -66,7 +66,7 @@ Bundled Codex and ACPX do not call it on a model switch or eligible fallback; th
 
 ### Deprecated binding helpers
 
-`createNativeSessionBindingLifecycle` and its synchronous store view are deprecated through 2026-12-31 and removed in the first January 2027 stable release. Use `createNativeSessionBindingLifecycleV2`. For the older generation helpers and `resolveNativeSessionBindingWithAuthority`, see the [generation authority migration](/plugins/sdk-migration/compatibility-policy#native-session-generation-authority).
+`createNativeSessionBindingLifecycle` and its synchronous store view are deprecated, with removal pending. Use `createNativeSessionBindingLifecycleV2`. For the older generation helpers and `resolveNativeSessionBindingWithAuthority`, see the [generation authority migration](/plugins/sdk-migration/compatibility-policy#native-session-generation-authority).
 
 ## Tool and media results
 

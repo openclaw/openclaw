@@ -15,11 +15,11 @@ When a plugin API is replaced, the old form normally keeps working, warns, and n
 
 **Removal column values:**
 
-| Value    | Meaning                                                                                                                                                       |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Jan 2027 | Synchronous SQLite window. Supported through **2026-12-31**, the final compatibility day. Removed in the **first January 2027 stable release**, no SDK major. |
-| Later    | Deprecated. Removed in an announced later stable release, after a separately announced window and explicit maintainer approval. No date is set.               |
-| Active   | Supported. No deprecation warning and no required migration. A break needs a separately approved and announced compatibility window.                          |
+| Value    | Meaning                                                                                                                                         |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Jan 2027 | Synchronous SQLite window. Review date **2026-12-31**. Still supported; removal is pending until a published-plugin sweep confirms migration.   |
+| Later    | Deprecated. Removed in an announced later stable release, after a separately announced window and explicit maintainer approval. No date is set. |
+| Active   | Supported. No deprecation warning and no required migration. A break needs a separately approved and announced compatibility window.            |
 
 See the [synchronous SQLite APIs](/plugins/sdk-migration/sqlite-async) for the complete member list and the [removal timeline](/plugins/sdk-migration/removal-timeline) for dates.
 
@@ -318,7 +318,7 @@ Deprecated but still supported for external plugins until after OpenClaw 2027.1:
 
 ### Auth display-path compatibility
 
-`resolveAuthStorePathForDisplay` is supported through 2026-12-31 and removed in the first January 2027 stable release, with no public async replacement. Display provider and profile identifiers instead. Bundled plugins can await `AuthStorage.resolvePathForDisplayAsync` from the private `openclaw/plugin-sdk/agent-sessions` surface. `resolveProviderAuthProfileMetadataAsync` returns identifiers, not a path.
+`resolveAuthStorePathForDisplay` is deprecated with removal pending, and has no public async replacement. Display provider and profile identifiers instead. Bundled plugins can await `AuthStorage.resolvePathForDisplayAsync` from the private `openclaw/plugin-sdk/agent-sessions` surface. `resolveProviderAuthProfileMetadataAsync` returns identifiers, not a path.
 
 ### Dated compatibility records
 

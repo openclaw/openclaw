@@ -9,7 +9,7 @@ sidebarTitle: "How to migrate"
 
 Each section maps a deprecated API to its replacement. Part of the [Plugin SDK migration](/plugins/sdk-migration) guide. For the complete synchronous-to-async list, see [SQLite async migration](/plugins/sdk-migration/sqlite-async).
 
-**Removal dates.** Deprecated synchronous SQLite APIs are supported through **2026-12-31** and removed in the **first January 2027 stable release**, without a Plugin SDK major. Items marked **Later** have no date. See the [removal timeline](/plugins/sdk-migration/removal-timeline).
+**Removal dates.** Deprecated synchronous SQLite APIs still work after their **2026-12-31** review date. Removal is pending until published plugins have migrated. Items marked **Later** have no date. See the [removal timeline](/plugins/sdk-migration/removal-timeline).
 
 Rules for every section, unless it says otherwise:
 
