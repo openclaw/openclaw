@@ -66,7 +66,7 @@ Each guide covers authentication and options.
 | [Codex Hosted Search](/plugins/codex-harness)    | AI-synthesized answers through your Codex account.                                     |
 | [DeepSeek](/providers/deepseek#web-search)       | Structured results with model-oriented summaries.                                      |
 | [DuckDuckGo](/tools/duckduckgo-search)           | No API key. Unofficial HTML-based integration.                                         |
-| [Exa](/tools/exa-search)                         | Neural and keyword search with content extraction.                                     |
+| [Exa](/tools/exa-search)                         | Query-relevant highlights for agents. Exa's API supports people and company search.    |
 | [Firecrawl](/tools/firecrawl)                    | Structured results; pair with `firecrawl_search` and `firecrawl_scrape`.               |
 | [Gemini](/tools/gemini-search)                   | AI-synthesized answers with citations. Gemini API key or Google AI Ultra plan sign-in. |
 | [Grok](/tools/grok-search)                       | AI-synthesized answers with citations via xAI.                                         |
@@ -208,7 +208,9 @@ auto-detection; select them with `tools.web.search.provider` or `openclaw config
 
 <Note>
   Provider key fields support SecretRef objects. In auto-detect mode, only the selected provider's
-  SecretRef is resolved.
+  SecretRef is resolved at startup. If automatic fallback needs a backup's store-backed key,
+  OpenClaw resolves it when that backup is attempted. An unavailable backup key does not block
+  startup; the backup is skipped with a warning if its key cannot be resolved when needed.
 </Note>
 
 ## Native Anthropic web search

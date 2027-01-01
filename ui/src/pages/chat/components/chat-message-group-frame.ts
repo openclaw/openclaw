@@ -15,7 +15,6 @@ import {
 } from "../chat-assistant-reply.ts";
 import { readPendingSendStatus } from "../chat-thread-items.ts";
 import { hasForwardedSource } from "../chat-turn-boundary.ts";
-import { steerTargetRunId } from "../stream-causal-boundary.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
 import {
   resolveFileLinkOwnerOptions,
@@ -28,6 +27,7 @@ import {
 } from "./chat-message-markdown-view.tsx";
 import {
   isOwnSenderGroup,
+  ownChannelProfile,
   isSourceOnlyUserGroup,
   resolveMessageGroupSenderLabel,
 } from "./chat-message-sender.ts";
@@ -37,25 +37,6 @@ import { NO_REPLY_LINE, resolveGroupReplyLine } from "./chat-reply-attribution.t
 registerChatMessageMetadataEnglish();
 
 export type GroupMessage = MessageGroupData["messages"][number];
-
-export function userMessageDelivery(
-  message: unknown,
-  lookup: NativeMessageGroupOptions["pendingSteer"],
-  activeRunId?: string,
-) {
-  const pendingSteer = lookup?.(message);
-  const pendingSend = readPendingSendStatus(message, "footer");
-  const sending = pendingSend?.state === "submitting" || pendingSend?.state === "sending";
-  const pendingDelivery = Boolean(
-    pendingSteer ||
-    (pendingSend?.awaitingInjection && (sending || pendingSend.state === "waiting-reconnect")) ||
-    (sending && activeRunId && steerTargetRunId(message) === activeRunId),
-  );
-  const steering = pendingSteer
-    ? !pendingSteer.queued && !pendingSteer.steerOutcome
-    : pendingDelivery && sending;
-  return { pendingSteer, pendingSend, pendingDelivery, steering };
-}
 
 export function prepareGroupMessage(
   group: MessageGroupData,
@@ -97,11 +78,8 @@ export function prepareGroupMessage(
       opts.onToggleAssistantMessageExpanded?.(messageId);
     }
   }
-  const delivery =
-    role === "user"
-      ? userMessageDelivery(item.message, opts.pendingSteer, opts.activeInputRunId)
-      : undefined;
-  return { item, source, actions: details, ownsActions, ...delivery };
+  const pendingSend = role === "user" ? readPendingSendStatus(item.message, "footer") : null;
+  return { item, source, actions: details, ownsActions, pendingSend };
 }
 
 export function prepareMessageGroupFrame(
@@ -115,14 +93,16 @@ export function prepareMessageGroupFrame(
   const showAvatar =
     normalizedRole !== "user" || Boolean(group.sender || group.senderLabel?.trim());
   const assistantName = opts.assistantName ?? t("chat.messages.agentName");
-  const isOwnGroup = isOwnSenderGroup(group, opts.userId);
+  const isOwnGroup = isOwnSenderGroup(group, opts);
   const isPeerGroup =
     normalizedRole === "user" && Boolean(opts.userId && group.sender) && !isOwnGroup;
   const forwardedSource = hasForwardedSource(group);
   const isForwarded = normalizedRole === "assistant" && forwardedSource;
-  const replyLine = opts.frameContent
+  const reply = opts.frameContent
     ? (opts.frameReplyLine ?? NO_REPLY_LINE)
-    : resolveGroupReplyLine(group, opts.resolveReplyPreview);
+    : resolveGroupReplyLine(group, opts.resolveReplyPreview, group.messages, opts);
+  const author = ownChannelProfile(reply.sender, opts);
+  const replyLine = author ? { ...reply, sender: author, name: author.name } : reply;
   const ownIdentity =
     group.sender?.identity ??
     (normalizedRole === "assistant"
@@ -141,7 +121,10 @@ export function prepareMessageGroupFrame(
     !isForwarded &&
     !sourceOnly &&
     showAvatar &&
-    (normalizedRole !== "user" || !isOwnGroup || opts.showOwnSenderName !== false);
+    (normalizedRole !== "user" ||
+      !isOwnGroup ||
+      ownIdentity?.type === "observation" ||
+      opts.showOwnSenderName !== false);
   const visibleSources = group.sourceClients?.filter((source) => {
     const kind = gatewayClientKind(source);
     return kind !== "web" && kind !== "app";
@@ -189,8 +172,6 @@ export function prepareMessageGroupFrame(
   const last = preparedMessages.at(-1);
   const footerActionDetails = last?.actions ?? null;
   const footerActionMessageKey = last?.item.key;
-  const pendingSteer = last?.pendingSteer;
-  const steering = last?.steering;
   const hasUserFooterActions =
     normalizedRole === "user" &&
     ((opts.onRewind && !opts.rewindDisabled) || hasMessageActionButtons(footerActionDetails, opts));
@@ -256,8 +237,6 @@ export function prepareMessageGroupFrame(
       !isTurnBlock &&
       opts.frameFooter !== false,
     hasUserFooterActions,
-    pendingSteer,
-    steering,
     sendStatus,
     inlineUserAvatar,
     hasAvatar,
@@ -273,6 +252,10 @@ export function prepareMessageGroupFrame(
         "chat-group--sender-tint": senderHue !== null,
         "chat-group--reply": holdsReplyRow,
         "chat-group--frame-fragment": opts.frameFooter === false,
+        "chat-group--continued": Boolean(opts.frameGap),
+        "chat-group--block-gap": opts.frameGap === "block",
+        "chat-group--activity-gap": opts.frameGap === "activity",
+        "chat-group--opening-gap": opts.frameGap === "opening",
       },
     ],
     senderHue,

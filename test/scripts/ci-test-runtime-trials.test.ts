@@ -38,12 +38,12 @@ const sessionWeakRefFiles = [
 ];
 const uiRetentionFiles = [
   "ui/src/components/desktop/desktop-mobile-keyboard-retention.test.ts",
-  "ui/src/pages/chat/components/chat-transcript-layout-retention.test.ts",
+  "ui/src/pages/chat/chat-thread-retention.test.ts",
   "ui/src/pages/chat/session-snapshot-store-retention.test.ts",
 ];
 const uiFunctionalFiles = [
   "ui/src/components/desktop/desktop-mobile-keyboard.test.ts",
-  "ui/src/pages/chat/components/chat-transcript-layout-owner.test.ts",
+  "ui/src/pages/chat/components/chat-transcript-rows.test.ts",
   "ui/src/pages/chat/session-snapshot-store.test.ts",
 ];
 

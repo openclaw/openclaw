@@ -189,7 +189,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                   publishedDatabase,
                 });
                 managerRegistry.track(manager, key);
-                await manager.memoryWatcherReady;
+                if (!publishedDatabase.facts.hasIndexedChunks) {
+                  await manager.memoryWatcherReady;
+                }
                 params.signal?.throwIfAborted();
                 if (params.inspectSources) {
                   await manager.inspectDiagnosticSourceState();
@@ -567,7 +569,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     return this.syncing;
   }
 
-  /** @deprecated Use statusAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use statusAsync. Removal is pending until published plugins have migrated. */
   status(): MemoryProviderStatus {
     warnPluginSdkDeprecation({
       family: "memory-status",
@@ -697,6 +699,10 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         providerState: this.providerLifecycle,
         providerUnavailableReason: this.providerUnavailableReason,
         indexIdentity: this.indexIdentityState,
+        unreadableMemoryFolders: Array.from(
+          this.reportedUnreadableDirectories,
+          ([folderPath, code]) => ({ path: folderPath, ...(code ? { code } : {}) }),
+        ),
         automaticRebuildNotice: this.automaticRebuildNotice,
         embeddingRefusal: refusal,
       },

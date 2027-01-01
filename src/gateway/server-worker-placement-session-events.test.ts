@@ -152,6 +152,7 @@ it("retires changed placements after real placement and session writes without i
       expect(runtimeFactoryMocks.createSessionEvidenceResolver).toHaveBeenLastCalledWith(
         [expect.objectContaining(orphan)],
         expect.any(AbortSignal),
+        placements,
       );
       expect(list).toHaveBeenCalledTimes(3);
 
@@ -169,6 +170,7 @@ it("retires changed placements after real placement and session writes without i
       expect(runtimeFactoryMocks.createSessionEvidenceResolver).toHaveBeenLastCalledWith(
         [expect.objectContaining(identity)],
         expect.any(AbortSignal),
+        placements,
       );
       expect(list).toHaveBeenCalledTimes(3);
       expect(warn).not.toHaveBeenCalled();

@@ -156,9 +156,14 @@ describe("question custody", () => {
       if (typeof text !== "string") {
         throw new Error("missing question answer text");
       }
+      // Mirrors agent-runner-run.ts: channel turns bind their source before the probe.
+      const followupRun = createQueueTestRun({ prompt: text, messageId: sessionCtx.MessageSid });
+      followupRun.run.sessionKey = key;
+      followupRun.turnAdoptionLifecycle = opts?.turnAdoptionLifecycle;
+      expect(bindReplySourceToFollowup(opts, followupRun)).toBeDefined();
       const result = await runReplyQuestionInput({
         commandBody: text,
-        followupRun: createQueueTestRun({ prompt: text }),
+        followupRun,
         sessionKey: key,
         sessionCtx,
         opts,
@@ -279,6 +284,10 @@ describe("question custody", () => {
 
     it("delivers a host question refusal when the agent owns normal replies", async () => {
       const fixture = createQuestionDispatch("host-refusal");
+      const abort = new AbortController();
+      const onAbandoned = vi.fn(() => abort.abort());
+      const onAdopted = vi.fn(async () => {});
+      const onSettled = vi.fn();
       const question = registerPendingAgentQuestion({
         sessionKey: fixture.operation.key,
         questionId: "ask_unbound_source",
@@ -290,7 +299,8 @@ describe("question custody", () => {
         await fixture.dispatch({
           replyOptions: {
             sourceReplyDeliveryMode: "message_tool_only",
-            turnAdoptionLifecycle: { onAdopted: async () => {} },
+            abortSignal: abort.signal,
+            turnAdoptionLifecycle: { onAdopted, onSettled, onAbandoned },
           },
           replyResolver: (ctx, opts) => {
             requireRunState(opts).preRunRejection = "session-directive-rejected";
@@ -298,7 +308,14 @@ describe("question custody", () => {
           },
         });
         fixture.expectError("The answer was not sent", "question-response-refused");
-        expect(fixture.cancel).not.toHaveBeenCalled();
+        expect(onAbandoned).not.toHaveBeenCalled();
+        expect(onAdopted).not.toHaveBeenCalled();
+        expect(onSettled).toHaveBeenCalledOnce();
+        await expectPendingQuestionAnswerClaimable(fixture.operation.key, true);
+        await fixture.dispatch();
+        expect(fixture.resolveAnswer).toHaveBeenCalledOnce();
+        expect(fixture.dispatcher.sendFinalReply).toHaveBeenCalledOnce();
+        fixture.expectActive();
       } finally {
         question.dispose();
         fixture.operation.complete();
@@ -341,16 +358,23 @@ describe("question custody", () => {
         },
       };
       const question = fixture.register({ questionId, questions, gatewayCall, answer });
+      // Telegram aborts an abandoned turn, dropping the notice, and replays its update.
+      const onAdopted = vi.fn(async () => {});
+      const onSettled = vi.fn();
+      const onAbandoned = vi.fn();
       const answerQuestion = (text: string, messageId: string) =>
         fixture.dispatch({
           ctx: { ...fixture.ctx, agentText: text, MessageSid: messageId },
           replyOptions: {
             sourceReplyDeliveryMode: "message_tool_only",
-            turnAdoptionLifecycle: { onAdopted: async () => {} },
+            turnAdoptionLifecycle: { onAdopted, onSettled, onAbandoned },
           },
         });
       try {
         await answerQuestion("Lisbon", "incomplete-answer");
+        expect(onAdopted).toHaveBeenCalledOnce();
+        expect(onSettled).toHaveBeenCalledOnce();
+        expect(onAbandoned).not.toHaveBeenCalled();
         expect(dispatcher.sendFinalReply).toHaveBeenCalledOnce();
         fixture.expectError(
           "The answer was not accepted: question 'budget'",

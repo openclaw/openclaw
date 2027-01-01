@@ -264,6 +264,7 @@ export function applySessionDirectiveFields(params: {
 }
 
 export async function persistSessionDirectiveSnapshot(params: {
+  agentId?: string;
   storePath: string;
   sessionKey: string;
   initialEntry: SessionEntry;
@@ -280,6 +281,7 @@ export async function persistSessionDirectiveSnapshot(params: {
 > {
   const { sessionEntry, sessionKey, sessionStore } = params;
   const persistence = await persistReplySessionEntry({
+    agentId: params.agentId,
     storePath: params.storePath,
     sessionKey,
     initialEntry: params.initialEntry,

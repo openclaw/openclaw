@@ -609,7 +609,10 @@ describe("application placement delivery recovery", () => {
       expect(startup.get(key)).toBeNull();
       send.resolve({ runId: input.recovery.messageId, status: "ok" });
       await flushStartupMicrotasks();
-      expect(readStartupRecovery(input.recovery)).toEqual(retained);
+      expect(readStartupRecovery(input.recovery)).toEqual({
+        ...retained,
+        savedAt: expect.any(Number),
+      });
       expect(chatSubmissions.readInitial(key, client)).toBeNull();
       expect(startupMethods(request)).toEqual(["chat.send"]);
     },

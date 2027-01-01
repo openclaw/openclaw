@@ -151,6 +151,44 @@ function resolveNode(
   return { schema, kind: isAnySchema(schema) ? "json" : "unsupported" };
 }
 
+const unsupportedWildcardCache = new WeakMap<ReadonlySet<string>, Map<number, string[][]>>();
+
+function matchesUnsupportedPattern(
+  unsupported: ReadonlySet<string>,
+  path: Array<string | number>,
+): boolean {
+  if (unsupported.size === 0) {
+    return false;
+  }
+  if (unsupported.has(pathKey(path))) {
+    return true;
+  }
+  let byLength = unsupportedWildcardCache.get(unsupported);
+  if (!byLength) {
+    byLength = new Map();
+    for (const pattern of unsupported) {
+      if (!pattern.includes("*")) {
+        continue;
+      }
+      const segments = pattern.split(".");
+      let bucket = byLength.get(segments.length);
+      if (!bucket) {
+        bucket = [];
+        byLength.set(segments.length, bucket);
+      }
+      bucket.push(segments);
+    }
+    unsupportedWildcardCache.set(unsupported, byLength);
+  }
+  const candidates = byLength.get(path.length);
+  if (!candidates) {
+    return false;
+  }
+  return candidates.some((segments) =>
+    segments.every((segment, index) => segment === "*" || segment === String(path[index])),
+  );
+}
+
 export function ConfigNode(props: { params: ConfigNodeRenderParams }): JSX.Element {
   const node = createMemo(() => resolveNode(props.params.schema, props.params));
   const params = createMemo(() => ({
@@ -165,20 +203,9 @@ export function ConfigNode(props: { params: ConfigNodeRenderParams }): JSX.Eleme
     },
     { lazy: true },
   );
-  const unsupported = createMemo(() => {
-    const path = params().path;
-    return (
-      params().unsupported.has(pathKey(path)) ||
-      [...params().unsupported].some((pattern) => {
-        const segments = pattern.split(".");
-        return (
-          pattern.includes("*") &&
-          segments.length === path.length &&
-          segments.every((segment, index) => segment === "*" || segment === String(path[index]))
-        );
-      })
-    );
-  });
+  const unsupported = createMemo(() =>
+    matchesUnsupportedPattern(params().unsupported, params().path),
+  );
   const matches = createMemo(
     () =>
       !params().searchCriteria ||

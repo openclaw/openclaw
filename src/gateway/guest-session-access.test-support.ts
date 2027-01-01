@@ -1,13 +1,21 @@
 import { X509Certificate } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
+import { expectDefined } from "@openclaw/normalization-core";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import * as lifecycleRuntime from "../cli/gateway-cli/lifecycle.runtime.js";
 import { prepareGatewayRestartIteration } from "../cli/gateway-cli/run-loop-startup.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { captureSessionParticipationSource } from "../config/sessions/session-participation-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createAccountCronScheduledToolPolicy } from "../cron/scheduled-tool-policy.js";
+import { loadCronStore, saveCronStore } from "../cron/store.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import { GATEWAY_SHUTDOWN_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
+import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
+import { runWithProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -38,12 +46,14 @@ type GuestGatewayOptions = {
   imageInput?: true;
   invitedTools?: string[];
   cronEnabled?: boolean;
+  withoutRoles?: boolean;
   invitedAlsoAllow?: string[];
   invitedProjects?: "*" | string[];
   setupPlugins?: (
     state: Awaited<ReturnType<typeof createOpenClawTestState>>,
   ) => Promise<OpenClawConfig["plugins"]>;
   tools?: OpenClawConfig["tools"];
+  mediaModels?: NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>["mediaModels"];
   session?: OpenClawConfig["session"];
   worktreeMaxCount?: OpenClawConfig["worktreeMaxCount"];
   onInvitedEvent?: (event: GatewayEvent) => void;
@@ -199,6 +209,7 @@ async function startInvitedGuestGateway(
         defaults: {
           workspace: state.workspaceDir,
           skipBootstrap: true,
+          mediaModels: options.mediaModels,
           model: {
             primary: model.modelRef,
             ...(fallback ? { fallbacks: [fallback.modelRef] } : {}),
@@ -236,39 +247,41 @@ async function startInvitedGuestGateway(
         tls: { enabled: true, autoGenerate: false, certPath, keyPath },
         trustedProxies: ["127.0.0.1", "::1"],
         controlUi: { allowedOrigins: [origin] },
-        roles: {
-          default: "administrator",
-          definitions: {
-            administrator: {
-              agents: "*",
-              scopes: ["operator.admin"],
-              sessions: { others: "write" },
-            },
-            creator: {
-              agents: ["main"],
-              scopes: ["operator.read", "operator.write"],
-              sessions: { others: "write" },
-            },
-            invited: {
-              agents: ["main"],
-              scopes: invitedScopes,
-              ...(options.invitedProjects ? { projects: options.invitedProjects } : {}),
-              sessions: {
-                others: options.others ?? "invited",
-                maxInvitedAccess: options.maxInvitedAccess,
-                invitedTools: options.invitedTools,
-                invitedAlsoAllow: options.invitedAlsoAllow,
+        roles: options.withoutRoles
+          ? undefined
+          : {
+              default: "administrator",
+              definitions: {
+                administrator: {
+                  agents: "*",
+                  scopes: ["operator.admin"],
+                  sessions: { others: "write" },
+                },
+                creator: {
+                  agents: ["main"],
+                  scopes: ["operator.read", "operator.write"],
+                  sessions: { others: "write" },
+                },
+                invited: {
+                  agents: ["main"],
+                  scopes: invitedScopes,
+                  ...(options.invitedProjects ? { projects: options.invitedProjects } : {}),
+                  sessions: {
+                    others: options.others ?? "invited",
+                    maxInvitedAccess: options.maxInvitedAccess,
+                    invitedTools: options.invitedTools,
+                    invitedAlsoAllow: options.invitedAlsoAllow,
+                  },
+                },
+                guest: {
+                  agents: ["main"],
+                  scopes: guestScopes,
+                  sessions: {
+                    others: options.approvalOwnership ? "write" : (options.others ?? "invited"),
+                  },
+                },
               },
             },
-            guest: {
-              agents: ["main"],
-              scopes: guestScopes,
-              sessions: {
-                others: options.approvalOwnership ? "write" : (options.others ?? "invited"),
-              },
-            },
-          },
-        },
       },
     },
   } satisfies Parameters<typeof startGatewayWithClient>[0];
@@ -301,7 +314,12 @@ async function startInvitedGuestGateway(
     });
   let sender = await connectSender();
   cleanup.defer(() => disconnectGatewayClient(sender));
-  const connectMember = (email: string, device: string, onEvent?: (event: GatewayEvent) => void) =>
+  const connectMember = (
+    email: string,
+    device: string,
+    onEvent?: (event: GatewayEvent) => void,
+    caps: string[] = [GATEWAY_CLIENT_CAPS.APPROVALS],
+  ) =>
     connectGatewayClient({
       signal,
       url: `wss://127.0.0.1:${gateway.port}`,
@@ -311,7 +329,7 @@ async function startInvitedGuestGateway(
       clientName: "openclaw-control-ui",
       mode: "webchat",
       scopes: invitedScopes,
-      caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
+      caps,
       onEvent,
       deviceIdentity: loadOrCreateDeviceIdentity({
         path: state.path(device, "client", "credentials.sqlite"),
@@ -339,10 +357,15 @@ async function startInvitedGuestGateway(
       await disconnectGatewayClient(invited);
       await disconnectGatewayClient(sender);
       await disconnectGatewayClient(gateway.client);
-      await gateway.server.close({
-        reason: "participation restart proof",
-        restartExpectedMs: 1_500,
-      });
+      markGatewayRestartDraining();
+      await runWithProcessCleanupBudget(
+        { deadline: performance.now() + GATEWAY_SHUTDOWN_TIMEOUT_MS, warn: console.warn },
+        () =>
+          gateway.server.close({
+            reason: "participation restart proof",
+            restartExpectedMs: 1_500,
+          }),
+      );
       stopped = true;
       await whileStopped?.();
       await prepareGatewayRestartIteration(lifecycleRuntime, { warn: console.warn }, () => true);
@@ -351,6 +374,74 @@ async function startInvitedGuestGateway(
       sender = await connectSender();
       invited = await connectInvited();
       await gateway.server.startupSettled;
+    },
+    async saveGuestAutomation(sessionKey: string, definition: object = {}) {
+      const added = await sender.request<{ id: string; job?: { id: string } }>(
+        "cron.add",
+        {
+          name: "Garden",
+          agentId: "main",
+          enabled: true,
+          schedule: { kind: "every", everyMs: 3_600_000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: { kind: "agentTurn", message: "WATER_THE_GARDEN_RUN" },
+          delivery: { mode: "none" },
+          ...definition,
+        },
+        { signal },
+      );
+      const id = added.job?.id ?? added.id;
+      const entry = expectDefined(
+        await readSessionEntryReadOnlyInWorker({ agentId: "main", sessionKey }),
+        "invited session",
+      );
+      await this.restart(async () => {
+        const storePath = state.statePath("cron", "jobs.json");
+        const store = await loadCronStore(storePath);
+        const job = expectDefined(
+          store.jobs.find((saved) => saved.id === id),
+          "saved automation",
+        );
+        job.ownerProfileId = carol.id;
+        job.sourceConversation = {
+          sessionKey,
+          sessionId: entry.sessionId,
+          lifecycleRevision: entry.lifecycleRevision,
+        };
+        job.createdActor = {
+          type: "human",
+          source: "profile",
+          id: alice.id,
+          delegatedBy: { type: "human", source: "profile", id: carol.id },
+        };
+        job.owner = { agentId: "main", sessionKey, accountId: "default" };
+        job.scheduledToolPolicy = createAccountCronScheduledToolPolicy({
+          ownerSessionKey: sessionKey,
+          ownerAccountId: "default",
+        });
+        job.toolsAllowProvenance = {
+          version: 1,
+          source: "final-executable-surface",
+          callerOrigin: { kind: "external", channel: "webchat" },
+        };
+        job.scopeLimit = invitedScopes;
+        job.accessSource = { kind: "gateway" };
+        job.guestLimit = {
+          kind: "send",
+          profileId: carol.id,
+          sessionKey,
+          tools: options.invitedTools ?? [],
+          permission: "workspace",
+          source: captureSessionParticipationSource(
+            sessionKey,
+            { agentId: "main", canonicalKey: sessionKey, entry },
+            state.workspaceDir,
+          ),
+        };
+        await saveCronStore(storePath, store);
+      });
+      return id;
     },
     async connectCreator(device: string, caps: string[], onEvent: (event: GatewayEvent) => void) {
       const client = await connectGatewayClient({
@@ -371,8 +462,17 @@ async function startInvitedGuestGateway(
       cleanup.defer(() => disconnectGatewayClient(client));
       return client;
     },
-    async connectMember(who: "carol" | "dave", device: string) {
-      const client = await connectMember(`${who}@committed-mention.example.test`, device);
+    async connectMember(
+      who: "carol" | "dave",
+      device: string,
+      member: { caps?: string[]; onEvent?: (event: GatewayEvent) => void } = {},
+    ) {
+      const client = await connectMember(
+        `${who}@committed-mention.example.test`,
+        device,
+        member.onEvent,
+        member.caps,
+      );
       cleanup.defer(() => disconnectGatewayClient(client));
       return client;
     },

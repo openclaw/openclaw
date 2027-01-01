@@ -257,9 +257,9 @@ touch -t 200001010000.00 "${source}"`,
       "never",
       "-resultBundlePath",
       resultBundle("OpenClawLifecycleTests"),
-      "-only-testing:OpenClawTests/ChatComposerTextViewIOSTests",
     ]);
     const lifecycleSelectors = selectors("OpenClawTests", [
+      "ChatComposerTextViewIOSTests",
       "CloudflareAccessClientTests",
       "CloudflareAccessBrowserPresenterTests",
       "CloudflareAccessTransferTests",
@@ -271,10 +271,10 @@ touch -t 200001010000.00 "${source}"`,
       "GatewayConnectionSecurityTests",
       "QRScannerResultHandoffTests",
     ]);
-    expect(tests[0]?.args).toEqual(expect.arrayContaining(lifecycleSelectors));
-    expect(selectedTests(tests[0]!.args).join("\n")).not.toMatch(/\/(?:ESPSetup|Security2)/u);
     expect(commands.filter((command) => command.tool === "python3")).toHaveLength(1);
     if (phase === "smoke") {
+      expect(tests[0]?.args).toEqual(expect.arrayContaining(lifecycleSelectors));
+      expect(selectedTests(tests[0]!.args).join("\n")).not.toMatch(/\/(?:ESPSetup|Security2)/u);
       expect(commands.at(-1)).toEqual({
         tool: "python3",
         args: ["scripts/ios-access-restart-proof.py", "watch-fixture"],
@@ -283,10 +283,16 @@ touch -t 200001010000.00 "${source}"`,
       });
       return;
     }
-    expectArgs(tests[0]?.args, [
-      ...lifecycleSelectors,
+    expect(selectedTests(tests[0]!.args)).toEqual([
+      "-only-testing:OpenClawTests",
       "-only-testing:OpenClawLogicTests/WatchVoiceTurnTrackerTests",
-      "-only-testing:OpenClawTests/NodeAppModelInvokeTests",
+    ]);
+    expect(tests[0]?.args.filter((arg) => arg.startsWith("-skip-testing:"))).toEqual([
+      "-skip-testing:OpenClawTests/ChatWidgetScreenRegistryTests/`third provisional row evicts oldest and leaving chat releases remaining pages`()",
+      "-skip-testing:OpenClawTests/ESPSetupGatewayPreviewTests",
+      "-skip-testing:OpenClawTests/ESPSetupSessionTests",
+      "-skip-testing:OpenClawTests/ESPSetupWireTests",
+      "-skip-testing:OpenClawTests/Security2AdvertisementTests",
     ]);
     const restart = commands.findIndex((command) => command.tool === "python3");
     expect(restart).toBeGreaterThan(commands.indexOf(tests[0]!));

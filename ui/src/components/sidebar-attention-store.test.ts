@@ -14,6 +14,7 @@ import { listStoredChatOutboxes } from "../lib/chat/outbox-store-projection.ts";
 import { outboxStorageScope } from "../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../lib/chat/outbox-store.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
+import "../lib/cron/reset-recovery.ts";
 import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-state.ts";
 import {
   admitStoredChatComposerQueueItemResult,
@@ -37,6 +38,7 @@ import {
   sidebarInboxEntryMembers,
   sidebarInboxTabCounts,
 } from "./sidebar-attention-entries.ts";
+import "./sidebar-attention-items.ts";
 import {
   createStore,
   cronPage,
