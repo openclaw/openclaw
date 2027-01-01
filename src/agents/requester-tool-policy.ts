@@ -410,9 +410,9 @@ function resolveConversationToolPolicy(
             (params.requesterOrigin && !operatorInSameSession ? undefined : params.spawnedBy),
           messageProvider: requester.messageProvider ?? undefined,
           groupId: params.requesterOrigin?.groupId,
-          groupParentId: params.requesterOrigin?.groupParentId,
-          groupChannel: requester.groupChannel,
-          groupSpace: requester.groupSpace,
+          groupParentId: params.requesterOrigin?.groupParentId ?? room?.groupParentId,
+          groupChannel: requester.groupChannel ?? room?.groupChannel,
+          groupSpace: requester.groupSpace ?? room?.groupSpace,
           accountId: room?.accountId === undefined ? requester.accountId : room.accountId,
           requireConfiguredAccount: params.requireConfiguredGroupAccount,
           senderId: requester.senderId,
@@ -478,7 +478,15 @@ function readRoom(params: RequesterToolPolicyParams) {
     (isChannelAccountExplicitlyDisabled({ cfg: params.config, channel, accountId }) ||
       scheduledAccountStatus(getToolPolicyChannelPlugin(channel), params.config, accountId) ===
         "account not listed");
-  return { sessionKey, accountId: retired ? null : accountId };
+  const inThread = roomOrigin?.threadId != null;
+  const groupParentId = roomOrigin?.threadParentId;
+  return {
+    sessionKey,
+    accountId: retired ? null : accountId,
+    groupParentId,
+    groupChannel: roomOrigin?.policyChannel ?? (inThread ? undefined : room?.groupChannel),
+    groupSpace: inThread && !groupParentId ? undefined : room?.space,
+  };
 }
 
 /**
