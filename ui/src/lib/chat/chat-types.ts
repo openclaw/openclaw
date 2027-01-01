@@ -61,6 +61,12 @@ export type ChatSelectionAnnotation = ChatSelectionSource & {
   destinationSessionKey?: string;
 };
 
+export type RecordingTarget = {
+  runId: string;
+  sessionId: string;
+  leaf: string | null;
+};
+
 export type ChatAttachment = {
   id: string;
   dataUrl?: string;
@@ -69,6 +75,7 @@ export type ChatAttachment = {
   origin?: "paste" | "file";
   recordedAudio?: true;
   recordingRevision?: string;
+  recordingTarget?: RecordingTarget;
   fileName?: string;
   sizeBytes?: number;
   imageSize?: { width: number; height: number };
@@ -196,6 +203,7 @@ export type ChatQueueDisplayItem = ChatQueueItem & {
 
 export type ChatQueueItem = {
   id: string;
+  savedRecording?: "send" | "local";
   storageScope?: string;
   asyncQuestionItemId?: string;
   appContext?: ChatAppContextAttachment[];

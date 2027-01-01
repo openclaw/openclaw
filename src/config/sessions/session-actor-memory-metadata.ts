@@ -6,7 +6,6 @@ import { createSessionActorMemoryEvents } from "./session-actor-memory-events.js
 import { initializeSessionActorMemoryEntry } from "./session-actor-memory-initialize.js";
 import { createSessionActorMemoryMessages } from "./session-actor-memory-messages.js";
 import type { SessionActorMemoryMetadataCommand } from "./session-actor-memory-metadata-contract.js";
-import { resolveSessionActorMemoryWindow } from "./session-actor-memory-state.js";
 import type { SessionActorMemoryStorageContext } from "./session-actor-memory-storage-context.js";
 import { createSessionActorMemoryTranscript } from "./session-actor-memory-transcript.js";
 import { isReadableSessionMessage } from "./session-entry-codec.js";
@@ -165,11 +164,6 @@ export function createSessionActorMemoryMetadata(context: SessionActorMemoryStor
     const { scope } = command.input;
     assertTarget(scope);
     switch (command.type) {
-      case "session.metadata.mutation":
-        return (
-          resolveSessionActorMemoryWindow(state, scope.sessionId)?.hot.transcript.version
-            .updatedAt ?? null
-        );
       case "session.metadata.initialize":
         return initializeSessionActorMemoryEntry(context, command.input);
       case "session.metadata.append": {

@@ -5,6 +5,7 @@ import {
   readSessionEntryReadOnlyInWorker,
   withSessionEntryReadOnlyInWorker,
 } from "../../../config/sessions/session-entry-read-runtime.js";
+import { isIndependentSessionOwnedByAnotherRun } from "../../../config/sessions/session-restart-resume-scope.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import type { AgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.types.js";
@@ -114,6 +115,7 @@ export function resolveCompletionFromSessionEntry(
 }
 
 export async function resolveSubagentSessionCompletion(params: {
+  runId: string;
   childSessionKey: string;
   childAgentId?: string;
   fallbackEndedAt: number;
@@ -122,9 +124,11 @@ export async function resolveSubagentSessionCompletion(params: {
   assertCurrent?: () => void;
 }): Promise<SubagentSessionCompletion | null> {
   return withSubagentSessionEntry(params, (entry) =>
-    resolveCompletionFromSessionEntry(entry, params.fallbackEndedAt, {
-      notBeforeMs: params.notBeforeMs,
-    }),
+    isIndependentSessionOwnedByAnotherRun(entry, params.runId)
+      ? null
+      : resolveCompletionFromSessionEntry(entry, params.fallbackEndedAt, {
+          notBeforeMs: params.notBeforeMs,
+        }),
   );
 }
 
@@ -163,6 +167,7 @@ export async function withSubagentSessionEntry<T>(
 }
 
 export async function resolveSubagentSessionStartedAt(params: {
+  runId: string;
   childSessionKey: string;
   childAgentId?: string;
   notBeforeMs?: number;
@@ -170,6 +175,7 @@ export async function resolveSubagentSessionStartedAt(params: {
   assertCurrent?: () => void;
 }): Promise<number | undefined> {
   return withSubagentSessionEntry(params, (entry) =>
+    !isIndependentSessionOwnedByAnotherRun(entry, params.runId) &&
     isFreshForRun(entry, params.notBeforeMs)
       ? freshSessionStartedAt(entry, params.notBeforeMs)
       : undefined,

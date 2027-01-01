@@ -1,3 +1,4 @@
+import path from "node:path";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import type { SessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -29,13 +30,20 @@ export async function refreshCostUsageCacheForAgent(params: {
   background?: true;
   maxFiles?: number;
   onMissingTranscripts?: (files: string[]) => void;
-  onUnreadableTranscripts?: (files: string[]) => void;
+  onArchiveSources?: (
+    archives: ReadonlyMap<string, string>,
+    missingPaths?: ReadonlyMap<string, string | undefined>,
+    archiveSessionIds?: ReadonlyMap<string, string>,
+  ) => void;
+  onUnreadableTranscripts?: (files: string[], selectors?: string[]) => void;
   onBusyContinuation?: (sessionFiles: string[] | undefined) => void;
   onRemaining?: (files: UsageCostPendingFile[]) => void;
   forkRecount?: string[];
   onForkRecount?: (forks: string[] | undefined) => void;
   storePath?: string;
   sessionFiles?: string[];
+  deferredArchives?: Map<string, string>;
+  reselectedArchives?: Map<string, string>;
   startMs?: number;
   rebuildRows?: SessionCostUsageRollupRow[];
   sessionActor?: SessionActorStorageBinding;
@@ -45,19 +53,32 @@ export async function refreshCostUsageCacheForAgent(params: {
   const prepared = prepareUsageCostWorker(params);
   const agentId = normalizeAgentId(params.agentId);
   try {
-    const missing: string[] = [];
+    const missing = new Set<string>();
+    const reselected = params.reselectedArchives ?? new Map<string, string>();
     let sessionFiles =
       params.maxFiles === undefined ? params.sessionFiles?.slice() : params.sessionFiles;
+    const deferred = params.deferredArchives ?? new Map<string, string>();
     let forkRecount = params.forkRecount;
     do {
+      const batch =
+        params.maxFiles === undefined
+          ? sessionFiles?.splice(0, USAGE_COST_REFRESH_BATCH_SIZE)
+          : sessionFiles;
+      const archives =
+        deferred.size && batch
+          ? new Map(
+              batch.flatMap((file) => {
+                const source = deferred.get(file);
+                return source ? [[file, source] as const] : [];
+              }),
+            )
+          : undefined;
       const operation = {
         kind: "refresh",
         background: params.background,
         maxFiles: params.maxFiles ?? USAGE_COST_REFRESH_BATCH_SIZE,
-        sessionFiles:
-          params.maxFiles === undefined
-            ? sessionFiles?.splice(0, USAGE_COST_REFRESH_BATCH_SIZE)
-            : sessionFiles,
+        sessionFiles: batch,
+        ...(archives?.size ? { deferredArchives: archives } : {}),
         startMs: params.startMs,
         rebuildRows: params.rebuildRows,
         ...(forkRecount?.length ? { forkRecount } : {}),
@@ -66,10 +87,12 @@ export async function refreshCostUsageCacheForAgent(params: {
       if (result.kind === "busy") {
         if (params.maxFiles === undefined && operation.sessionFiles?.length) {
           params.onBusyContinuation?.(
-            forkRecount?.length ? undefined : [...operation.sessionFiles, ...(sessionFiles ?? [])],
+            forkRecount?.length || deferred.size > 0
+              ? undefined
+              : [...operation.sessionFiles, ...(sessionFiles ?? [])],
           );
         }
-        if (missing.length > 0) {
+        if (missing.size > 0) {
           break;
         }
         return "busy";
@@ -80,11 +103,32 @@ export async function refreshCostUsageCacheForAgent(params: {
       if (result.changed || params.publish) {
         publishSessionCostUsageUpdated(agentId);
       }
+      if (result.archiveSources) {
+        params.onArchiveSources?.(
+          result.archiveSources,
+          result.missingArchivePaths,
+          result.archiveSessionIds,
+        );
+      }
       if (result.missingTranscripts) {
         params.onMissingTranscripts?.(result.missingTranscripts);
+        if (params.maxFiles === undefined) {
+          for (const file of result.missingTranscripts) {
+            const source = result.archiveSources?.get(file);
+            if (
+              reselected.has(file) ||
+              (source && result.disappearedDuringScan?.includes(source))
+            ) {
+              missing.add(path.normalize(file));
+            }
+          }
+        }
       }
-      if (result.unreadableFiles?.length) {
-        params.onUnreadableTranscripts?.(result.unreadableFiles.map((file) => file.sessionFile));
+      if (result.unreadableFiles?.length || result.unreadableSelectors?.length) {
+        params.onUnreadableTranscripts?.(
+          result.unreadableFiles?.map((file) => file.sessionFile) ?? [],
+          result.unreadableSelectors,
+        );
       }
       for (const { sessionFile, message } of result.unreadableFiles ?? []) {
         if (!reportedUnreadableFiles.has(sessionFile)) {
@@ -95,22 +139,64 @@ export async function refreshCostUsageCacheForAgent(params: {
           );
         }
       }
-      if (result.disappearedDuringScan?.length) {
-        missing.push(...result.disappearedDuringScan);
+      const remaining = (result.remainingFiles ?? []).filter((file) => {
+        if (!file.reselected) {
+          return true;
+        }
+        if (reselected.delete(file.sessionFile)) {
+          missing.add(file.sessionFile);
+          return false;
+        }
+        reselected.set(
+          file.sessionFile,
+          result.archiveSources?.get(file.sessionFile) ?? file.sessionFile,
+        );
+        return true;
+      });
+      if (reselected.size) {
+        const pending = new Set(remaining.map((file) => file.sessionFile));
+        for (const file of batch ?? []) {
+          const previous = reselected.get(file);
+          if (!previous || pending.has(file)) {
+            continue;
+          }
+          reselected.delete(file);
+          const current = result.archiveSources?.get(file) ?? file;
+          if (
+            !result.missingTranscripts?.includes(file) &&
+            !result.unreadableSelectors?.includes(file) &&
+            !result.disappearedDuringScan?.includes(current) &&
+            (current === previous ||
+              !params.sessionFiles?.some((selector) => path.normalize(selector) === previous))
+          ) {
+            missing.delete(previous);
+          }
+        }
+      }
+      for (const file of result.disappearedDuringScan ?? []) {
+        missing.add(file);
+      }
+      for (const file of archives?.keys() ?? []) {
+        deferred.delete(file);
+      }
+      for (const { sessionFile, sourcePath } of remaining) {
+        if (sourcePath) {
+          deferred.set(sessionFile, sourcePath);
+        }
       }
       forkRecount = result.forkRecount;
       if (params.maxFiles !== undefined) {
         params.onForkRecount?.(forkRecount);
-        if (result.remainingFiles?.length) {
-          params.onRemaining?.(result.remainingFiles);
+        if (remaining.length) {
+          params.onRemaining?.(remaining);
         }
         break;
       }
       sessionFiles ??= [];
-      sessionFiles.unshift(...(result.remainingFiles ?? []).map((file) => file.sessionFile));
+      sessionFiles.unshift(...remaining.map((file) => file.sessionFile));
     } while (sessionFiles.length > 0);
-    if (missing.length > 0) {
-      throw new MissingUsageTranscriptsError(missing);
+    if (missing.size > 0) {
+      throw new MissingUsageTranscriptsError([...missing]);
     }
     return "refreshed";
   } catch (error) {

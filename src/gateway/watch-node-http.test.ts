@@ -1,5 +1,6 @@
 import { request as httpRequest, type ServerResponse } from "node:http";
-import { describe, expect, it, vi } from "vitest";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
@@ -25,6 +26,11 @@ import { listNodePairing, requestNodePairing } from "../infra/device-pairing-nod
 import { loadDevicePairSetupCompletionRecord } from "../infra/device-pairing-store.js";
 import { revokeDeviceToken, verifyDeviceToken } from "../infra/device-pairing-tokens.js";
 import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import {
   FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
@@ -404,6 +410,55 @@ describe("watch node HTTP transport", () => {
     } finally {
       await runtime.close();
     }
+  });
+
+  it("delivers a full 64 KiB Watch notification without WebSocket trace metadata", async () => {
+    const { identity, issued, baseUrl, nodeRegistry } =
+      await createWatchNodeFixture("openclaw-watch-trace-");
+    const connected = await readJson(
+      await connectWatchNode({ baseUrl, identity, bootstrapToken: issued.token }),
+    );
+    const headers = {
+      authorization: `Bearer ${String(connected.sessionToken)}`,
+      "content-type": "application/json",
+    };
+    const command = "system.notify";
+    const nodeId = identity.deviceId;
+    const empty = {
+      event: "node.invoke.request",
+      payload: {
+        id: crypto.randomUUID(),
+        nodeId,
+        command,
+        paramsJSON: JSON.stringify({ body: "" }),
+        timeoutMs: 0,
+      },
+    };
+    const body = "x".repeat(64 * 1024 - Buffer.byteLength(JSON.stringify(empty)));
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({ resolveTraceContext: (trace) => trace }),
+    );
+    const invoked = runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+      nodeRegistry.invoke({ nodeId, command, params: { body }, timeoutMs: 0 }),
+    );
+    const poll = await fetch(`${baseUrl}/poll`, { method: "POST", headers });
+    expect(poll.status).toBe(200);
+    const { event } = await readJson(poll);
+    expect(Buffer.byteLength(JSON.stringify(event))).toBe(64 * 1024);
+    expect(event).toMatchObject({
+      event: empty.event,
+      payload: { command, paramsJSON: JSON.stringify({ body }) },
+    });
+    if (!isRecord(event) || !isRecord(event.payload)) {
+      throw new Error("Missing Watch invocation payload");
+    }
+    const result = await fetch(`${baseUrl}/result`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id: event.payload.id, ok: true }),
+    });
+    expect(result.status).toBe(200);
+    await expect(invoked).resolves.toMatchObject({ ok: true });
   });
 
   it("rejects an invoke result when pairing changes during body upload", async () => {

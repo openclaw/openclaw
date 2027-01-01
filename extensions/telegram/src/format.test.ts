@@ -94,6 +94,15 @@ describe("Telegram formatting", () => {
     ],
     ['```bash\necho "hello"\n```', '<pre><code class="language-bash">echo "hello"\n</code></pre>'],
     [
+      "> Run:\n>\n> ```\n> npm i\n> ```\n\nRestart",
+      "<blockquote>Run:\n\n<pre><code>npm i\n</code></pre></blockquote>\nRestart",
+    ],
+    ["> Note\n>\n> >\n\nAfter", "<blockquote>Note</blockquote>\n\nAfter"],
+    [
+      "> ```sh\n> npm i\n> ```",
+      '<blockquote><pre><code class="language-sh">npm i\n</code></pre></blockquote>',
+    ],
+    [
       "**start https://example.com** end",
       '<b>start <a href="https://example.com">https://example.com</a></b> end',
     ],
@@ -340,6 +349,18 @@ describe("file references", () => {
     expect(wrapFileReferencesInHtml(input)).toBe(
       '<a href="http://A.md">link</a> <code>B.md</code> <span title="C.sh">text</span> <code>D.py</code>',
     );
+  });
+
+  it.each([
+    ["dir/a.py foo_b.py", "<code>dir/a.py</code> <code>foo_b.py</code>"],
+    ["foo-c.sh v1.a.md", "<code>foo-c.sh</code> <code>v1.a.md</code>"],
+    ["a.md-bak foo//a.py-x", "<code>a.md</code>-bak foo//<code>a.py</code>-x"],
+    [
+      "https://a.py https://x.com/a.py //x.com/a.py",
+      "https://a.py https://x.com/a.py //x.com/a.py",
+    ],
+  ])("avoids nested code tags and re-wrapping skipped URLs: %s", (input, expected) => {
+    expect(wrapFileReferencesInHtml(input)).toBe(expected);
   });
 
   it.each([

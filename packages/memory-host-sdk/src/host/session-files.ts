@@ -18,6 +18,7 @@ import {
   parseUsageCountedSessionIdFromFileName,
   readRestoredSessionTranscript,
   readTranscriptStatsAsync,
+  assertTranscriptSyncAccess,
   readTranscriptStatsSync,
   resolveSessionTranscriptsDirForAgent,
   SessionTranscriptColdError,
@@ -291,7 +292,7 @@ export function parseCanonicalSessionSyncTargetFromPath(
   return { agentId, sessionId };
 }
 
-/** @deprecated Await statSessionEntry. Final compatibility day: 2026-12-31; prepared statistics do not read SQLite. Removal in the first January 2027 stable release. */
+/** @deprecated Await statSessionEntry. Prepared statistics do not read SQLite. Removal is pending until published plugins have migrated. */
 export function statSessionEntrySync(
   absPath: string,
   opts: BuildSessionEntryOptions = {},
@@ -312,6 +313,7 @@ export function statSessionEntrySync(
         "statSessionEntrySync",
         "statSessionEntry",
       );
+      assertTranscriptSyncAccess(sqliteIdentity, "statSessionEntrySync", "statSessionEntry");
     }
     const stats = transcriptStats ?? readTranscriptStatsSync(sqliteIdentity);
     return sqliteSessionFileState(absPath, sqliteIdentity, stats, opts.updatedAtMs);

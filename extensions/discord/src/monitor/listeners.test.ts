@@ -14,10 +14,10 @@ import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-run
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPresenceStore as cooldownStore } from "../../../test-support/presence-store.js";
-import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
+import { discordPlugin } from "../../channel-plugin-api.js";
 import { Client } from "../internal/discord.js";
 import { DiscordPresenceGuildDeleteListener, DiscordPresenceListener } from "./listeners.js";
-import { createDiscordLivePolicyReader, type DiscordLivePolicy } from "./live-policy.js";
+import { createDiscordLivePolicyReader, type DiscordLivePolicyReader } from "./live-policy.js";
 import { clearPresences, getPresence } from "./presence-cache.js";
 import { DiscordPresenceBaselineCache } from "./presence-transition-cache.js";
 import { registerDiscordMonitorListeners } from "./provider.startup.js";
@@ -223,7 +223,10 @@ function pausePresenceWork(
   return blocked;
 }
 
-function livePresencePolicy(users?: string[], channelId = "channel-1"): DiscordLivePolicy {
+function livePresencePolicy(
+  users?: string[],
+  channelId = "channel-1",
+): Awaited<ReturnType<DiscordLivePolicyReader>> {
   const guildEntries = {
     "guild-1": { presenceEvents: { channelId, users } },
   };
@@ -796,7 +799,7 @@ describe("DiscordPresenceListener", () => {
         groupChannel: options?.groupChannel,
       }).toEqual(facts);
       expect(
-        resolveDiscordGroupToolPolicy({
+        discordPlugin.groups?.resolveToolPolicy?.({
           cfg: { channels: { discord: { guilds } } },
           accountId: "molty",
           groupId: "presence-thread",
@@ -843,7 +846,7 @@ describe("DiscordPresenceListener", () => {
     "preserves snapshot/update dispatch order across a policy read (READY: %s)",
     async (reset) => {
       const policy = livePresencePolicy(["user-1", "already-online"]);
-      const ready = createDeferred<DiscordLivePolicy>();
+      const ready = createDeferred<Awaited<ReturnType<DiscordLivePolicyReader>>>();
       const readPolicy = vi.fn().mockReturnValueOnce(ready.promise).mockResolvedValue(policy);
       const listener = createPresenceListener({ readPolicy });
       const seed = listener.seedGuildSnapshot(

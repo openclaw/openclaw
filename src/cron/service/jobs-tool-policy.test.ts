@@ -204,9 +204,19 @@ it("records whether the last change to the task came with a sign-in", () => {
   const unattributed = toolJob(["read"]);
   applyCronSaver({ job: unattributed, saver: undefined });
   expect(unattributed.accessSource).toEqual({ kind: "gateway", unsigned: true });
-  const handedOver: CronStoredJob = { ...structuredClone(signed), ownerProfileId: "bob" };
-  applyCronSaver({ job: handedOver, previousJob: signed, saver: { profileId: "alice" } });
-  expect(handedOver.accessSource).toEqual({ kind: "gateway", unsigned: true });
+  const handedOver: CronStoredJob = {
+    ...structuredClone(signed),
+    ownerProfileId: "bob",
+    ownerTransferPending: true,
+    accessSource: { kind: "gateway", unsigned: true },
+  };
+  expect(() =>
+    applyCronSaver({
+      job: structuredClone(handedOver),
+      previousJob: signed,
+      saver: { profileId: "alice" },
+    }),
+  ).toThrow("Automations can't be handed over any more.");
   const accepted = structuredClone(handedOver);
   applyCronSaver({ job: accepted, previousJob: handedOver, saver: { profileId: "bob" } });
   expect(accepted.accessSource).toEqual({ kind: "gateway" });

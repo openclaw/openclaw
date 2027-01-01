@@ -101,6 +101,7 @@ describe("A2A channel inbound dispatch", () => {
         BodyForAgent: fixture.params.text,
         CommandAuthorized: false,
         CommandInterpretationSuppressed: true,
+        ConversationLabel: "hermes: ctx-inbound",
       });
       const dispatcher = createReplyDispatcher(turn.dispatcherOptions);
       dispatcher.sendBlockReply({ text: "preview" });
@@ -231,6 +232,7 @@ describe("A2A channel inbound dispatch", () => {
       "TASK_STATE_COMPLETED",
       "queued answer\n\nsecond paragraph",
     ],
+    ["discard", undefined, [], "TASK_STATE_FAILED", undefined],
     ["silence", { kind: "completed" as const }, [], "TASK_STATE_COMPLETED", undefined],
     [
       "failure",
@@ -244,7 +246,7 @@ describe("A2A channel inbound dispatch", () => {
     "settles a queued %s only on its task and never reopens it",
     async (_label, completion, payloads, state, text) => {
       fixture.dispatch.mockImplementation(async (turn) => dispatched(turn, "followup"));
-      await fixture.run();
+      await fixture.run({ signal: new AbortController().signal });
       const other = fixture.store.create(fixture.task.contextId, "hermes", "next-task");
       fixture.store.start(other.id);
       const turn = fixture.dispatch.mock.calls[0]![0];
@@ -256,9 +258,15 @@ describe("A2A channel inbound dispatch", () => {
         originatingChannel: "a2a",
         payloads,
       };
-      await deliver?.({ ...batch, completion: { kind: "progress" } });
+      if (completion) {
+        await deliver?.({ ...batch, completion: { kind: "progress" } });
+      }
       expect(fixture.task.status.state).toBe("TASK_STATE_WORKING");
-      await deliver?.({ ...batch, completion });
+      if (completion) {
+        await deliver?.({ ...batch, completion });
+      } else {
+        await turn.replyOptions?.turnAdoptionLifecycle?.onAbandoned?.();
+      }
       expect(fixture.task.status.state).toBe(state);
       expect(fixture.task.artifacts).toEqual(
         text ? [{ artifactId: expect.any(String), parts: [{ text }] }] : [],

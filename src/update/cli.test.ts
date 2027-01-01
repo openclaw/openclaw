@@ -191,8 +191,13 @@ vi.mock("../gateway/call.js", async (importOriginal) => ({
         : { runId: null, ok: false, message: "refused for the test" };
     }
     if (request.method === "update.runs.get" && runsGet.length) {
-      const { run } = runsGet.shift()!();
-      return { run: run ? createUpdateRunRecordFixture(gatewayRunId, run) : null };
+      const read = async () => {
+        const { run } = runsGet.shift()!();
+        return { run: run ? createUpdateRunRecordFixture(gatewayRunId, run) : null };
+      };
+      const result = await read();
+      await request.onResponse?.(vi.fn().mockImplementation(read), request.signal!, result);
+      return result;
     }
     throw new Error(`unexpected ${request.method}`);
   },
@@ -1660,6 +1665,16 @@ it.each(["pending", "trial", "restoring"] as const)(
     );
   },
 );
+
+it.each(["lab", "default"])("keeps --profile %s in update hints", async (profile) => {
+  vi.stubEnv("OPENCLAW_PROFILE", profile);
+  expect(await waitForReleaseUpdateFailure()).toContain(
+    `\`openclaw --profile ${profile} update status\``,
+  );
+  expect(new installationIdentity.UnverifiedForegroundUpdateOwnerError(123).message).toContain(
+    `\`openclaw --profile ${profile} update\``,
+  );
+});
 
 it("waits for activation of an old pending trial instead of expiring its preparation clock", async () => {
   const trial = await createTrialPending({

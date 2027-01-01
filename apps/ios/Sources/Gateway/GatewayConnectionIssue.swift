@@ -71,6 +71,21 @@ enum GatewayConnectionIssue: Equatable {
 }
 
 extension GatewayConnectionProblem {
+    static func handshakeFailure(_ error: Error) -> Self {
+        let failure = error as NSError
+        guard (failure.domain == "Gateway" && failure.code == 1) || (error as? URLError)?.code == .badServerResponse
+        else { return .unmapped(error) }
+        return GatewayConnectionProblem(
+            kind: .unknown,
+            owner: .network,
+            title: String(localized: "Invalid Gateway response"),
+            message: String(localized: "Check the saved Gateway address and try again."),
+            actionLabel: nil,
+            retryable: true,
+            pauseReconnect: false,
+            technicalDetails: error.localizedDescription)
+    }
+
     /// An error the mapper does not recognize still shows its cause; the connect retries without pausing.
     static func unmapped(_ error: Error) -> Self {
         GatewayConnectionProblem(

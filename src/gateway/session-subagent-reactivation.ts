@@ -33,6 +33,7 @@ export async function reactivateCompletedSubagentSession(params: {
     sessionEntry?: SessionEntry;
   };
   continuesPausedTask?: true;
+  announceToRequester?: false;
 }): Promise<boolean> {
   const runId = params.runId?.trim();
   if (!runId) {
@@ -128,6 +129,7 @@ export async function reactivateCompletedSubagentSession(params: {
           previousRunId: source.runId,
           nextRunId: runId,
           preserveCompletedRun: true,
+          ...(params.announceToRequester === false ? { announceToRequester: false } : {}),
           sessionEntry,
           runTimeoutSeconds: source.runTimeoutSeconds ?? 0,
           ...(hasTask ? { task } : {}),

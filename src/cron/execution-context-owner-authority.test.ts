@@ -326,7 +326,7 @@ describe("scheduled owner authority", () => {
 
   it.each([
     ["embedded", false, ["computer", "nodes", "portal", "screen", "terminal"]],
-    ["embedded", true, ["computer", "gateway", "nodes", "plugins", "portal", "screen", "terminal"]],
+    ["embedded", true, ["computer", "nodes", "portal", "screen", "terminal"]],
     ["CLI", false, ["computer", "nodes", "portal", "screen", "terminal"]],
   ] satisfies [string, boolean, string[]][])(
     "keeps the owner's extra tools from sub-agents of a scheduled %s run (web content read=%s)",
@@ -344,8 +344,12 @@ describe("scheduled owner authority", () => {
       expect(spawnSubagentDirect).toHaveBeenCalledOnce();
       const child = spawnSubagentDirect.mock.calls[0]?.[1];
       expect(child.inheritedToolDenylist).toEqual(expect.arrayContaining(names));
+      expect(child.inheritedToolDenylist).not.toContain("gateway");
+      expect(child.inheritedToolDenylist).not.toContain("plugins");
       if (runtime === "embedded") {
         expect(child.requesterToolDenylist).toEqual(expect.arrayContaining(names));
+        expect(child.requesterToolDenylist).not.toContain("gateway");
+        expect(child.requesterToolDenylist).not.toContain("plugins");
       }
       run.settle();
     },

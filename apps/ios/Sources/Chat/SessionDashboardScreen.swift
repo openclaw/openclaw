@@ -6,6 +6,7 @@ import SwiftUI
 struct SessionDashboardScreen: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
+    @State private var documentState = AuthenticatedControlUIDocumentState()
     @State private var showsDesktop = false
     @State private var sharedFile: ChatDownloadedFile?
     @State private var failedAccessBoundaryIdentity: Int?
@@ -76,12 +77,14 @@ struct SessionDashboardScreen: View {
                             self.appModel.toasts.post(.failure(String(localized: "Unable to Download File")))
                         }
                     },
+                    documentState: self.documentState,
                     accessCookie: accessCookieAdmission.cookie,
                     accessAdmissionIsCurrent: authorization?.isCurrent,
                     accessResponseCheck: authorization?.checkResponse,
                     onAccessCookieBoundaryFailure: { self.failedAccessBoundaryIdentity = webContentIdentity })
-                    .id(webContentIdentity)
                     .ignoresSafeArea(.container, edges: .bottom)
+                    .modifier(DashboardDocumentPresentation(state: self.documentState))
+                    .id(webContentIdentity)
             } else {
                 self.unavailableCard
             }

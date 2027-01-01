@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReleaseNpmDecision } from "../../scripts/lib/release-publish-inputs.mjs";
 import {
   observeReleaseGitHubState,
   observeReleaseNpmState,
@@ -95,7 +96,8 @@ describe("release publication state", () => {
   });
 
   it.each<[string, string, string[], string | undefined, number | undefined]>([
-    ["2026.9.4", version, [version], undefined, undefined],
+    [version, "2026.9.5-beta.3", [version], "already published (npm-readback)", 1],
+    ["2026.9.4", "2026.9.5-beta.3", [version], undefined, undefined],
     [
       "2026.9.7",
       "2026.9.7",
@@ -126,6 +128,40 @@ describe("release publication state", () => {
       if (published !== undefined) {
         expect(result.publishedPackages.length).toBe(published);
       }
+    },
+  );
+
+  it.each([
+    [version, [version], "WARN", "already published (npm-readback)"],
+    ["2026.9.4", [version], "FAIL", "npm-tag-repair"],
+    [version, ["2026.9.4"], "FAIL", "no longer visible"],
+  ] as const)(
+    "rechecks a sealed stable beta mirror against latest=%s and versions=%j",
+    async (latest, versions, status, message) => {
+      const packageName = "@openclaw/example";
+      const sealed = {
+        packageName,
+        packageVersion: version,
+        plan: { channel: "stable", publishTag: "latest", mirrorDistTags: ["beta"] },
+        decision: "already-published",
+        route: "npm-mirror",
+        supersededBy: null,
+        bootstrap: false,
+      } satisfies ReleaseNpmDecision;
+      const original = structuredClone(sealed);
+      vi.stubGlobal("fetch", async (url: string) =>
+        url.endsWith(`/${version}`)
+          ? new Response("{}", { status: 404 })
+          : registry(packageName, [...versions], distTags(latest, "2026.9.5-beta.3")),
+      );
+      const result = await observeReleaseNpmState({ ...pluginOptions, npmDecisions: [sealed] });
+      expectGate(result.gates, {
+        id: `npm.package.${packageName}`,
+        status,
+        message: expect.stringContaining(message),
+      });
+      expect(result.bootstrapCandidates).toEqual([]);
+      expect(sealed).toEqual(original);
     },
   );
 
