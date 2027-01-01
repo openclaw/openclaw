@@ -6,7 +6,7 @@ export type {
   CliBackendExecuteV2,
   CliBackendExecuteContextV2,
   CliBackendForkHistoryTurn,
-  CliBackendForkHistoryMessage,
+  CliBackendForkToolResult,
   CliBackendVisitForkHistory,
   CliBackendWorktreeCapability,
   CliBackendExecutionMode,

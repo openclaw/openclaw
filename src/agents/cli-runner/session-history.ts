@@ -44,10 +44,10 @@ import {
 } from "../../config/sessions/transcript-message-identity.js";
 import type { CliSessionBinding } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { ToolResultMessage } from "../../llm/types.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import type {
   CliBackendForkHistoryTurn,
+  CliBackendForkToolResult,
   CliBackendVisitForkHistory,
 } from "../../plugins/cli-backend.types.js";
 import {
@@ -851,32 +851,28 @@ function renderCliPreservedTurns(
   };
 }
 
-async function includeCliForkToolResults(
-  read: (visit: Parameters<CliBackendVisitForkHistory>[1]) => Promise<boolean>,
-  replies: ReadonlySet<number>,
-  messages: AgentMessage[],
+function createCliForkResultBuffer<T extends CliBackendForkToolResult>() {
+  return new BoundedBuffer<T>(
+    MAX_AUTO_CLI_SESSION_RESEED_HISTORY_CHARS,
+    {
+      mode: "drop-oldest",
+      fit: (result, capacity) => ({ ...result, text: sliceUtf16Safe(result.text, -capacity) }),
+    },
+    (result) => result.text.length,
+  );
+}
+
+function visitClaudeForkToolResults(
+  source: ClaudeCliForkHistory,
+  replies: ReadonlyMap<string, number>,
+  visit: Parameters<CliBackendVisitForkHistory>[1],
 ) {
-  if (!replies.size) {
-    return;
-  }
-  type Result = Pick<ToolResultMessage, "toolCallId" | "toolName" | "isError" | "timestamp"> & {
-    text: string;
-  };
-  const buffer = <T extends Result>() =>
-    new BoundedBuffer<T>(
-      MAX_AUTO_CLI_SESSION_RESEED_HISTORY_CHARS,
-      {
-        mode: "drop-oldest",
-        fit: (result, capacity) => ({ ...result, text: sliceUtf16Safe(result.text, -capacity) }),
-      },
-      (result) => result.text.length,
-    );
-  const pending = buffer<Result>();
-  const results = buffer<Result & { index: number }>();
+  const pending = createCliForkResultBuffer<CliBackendForkToolResult>();
   let turn: unknown;
-  const complete = await read((message) => {
-    if (turn !== message.turnId) {
-      turn = message.turnId;
+  return visitClaudeCliForkMessages(source, (message) => {
+    const meta = readTranscriptRunMetadata(message);
+    if (turn !== meta?.turnExternalId) {
+      turn = meta?.turnExternalId;
       pending.drain();
     }
     for (const block of Array.isArray(message.content) ? message.content : []) {
@@ -895,11 +891,27 @@ async function includeCliForkToolResults(
         });
       }
     }
-    const index = message.replyIndex;
-    if (index !== undefined && replies.has(index)) {
+    const index = typeof meta?.externalId === "string" ? replies.get(meta.externalId) : undefined;
+    if (index !== undefined) {
       for (const result of pending.drain()) {
-        results.push({ ...result, index });
+        visit(index, result);
       }
+    }
+  });
+}
+
+async function includeCliForkToolResults(
+  read: (visit: Parameters<CliBackendVisitForkHistory>[1]) => Promise<boolean>,
+  replies: ReadonlySet<number>,
+  messages: AgentMessage[],
+) {
+  if (!replies.size) {
+    return;
+  }
+  const results = createCliForkResultBuffer<CliBackendForkToolResult & { index: number }>();
+  const complete = await read((index, result) => {
+    if (replies.has(index)) {
+      results.push({ ...result, index });
     }
   });
   if (complete) {
@@ -1237,19 +1249,7 @@ export async function loadCliSessionPromptContext(
               }
             });
             read = (visit) =>
-              visitClaudeCliForkMessages({ ...source, abortSignal }, (message) => {
-                const meta = readTranscriptRunMetadata(message);
-                visit({
-                  turnId:
-                    typeof meta?.turnExternalId === "string" ? meta.turnExternalId : undefined,
-                  replyIndex:
-                    typeof meta?.externalId === "string"
-                      ? nativeReplies.get(meta.externalId)
-                      : undefined,
-                  content: message.content,
-                  timestamp: typeof message.timestamp === "number" ? message.timestamp : undefined,
-                });
-              });
+              visitClaudeForkToolResults({ ...source, abortSignal }, nativeReplies, visit);
           } else if (
             backendHistory &&
             manager &&
