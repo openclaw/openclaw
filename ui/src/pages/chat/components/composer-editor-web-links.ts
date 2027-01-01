@@ -1,4 +1,5 @@
-import { EditorState, MapMode, StateField } from "@codemirror/state";
+import { invertedEffects } from "@codemirror/commands";
+import { EditorState, MapMode, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { findMarkdownCodeSpans } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { createIconElement } from "../../../components/markdown-icon.ts";
@@ -7,6 +8,9 @@ import { listen } from "../../../lib/reactive/listener.ts";
 
 const webScheme = /https?:\/\//iu;
 const schemeOverlap = "https://".length - 1;
+const restoreEditing = StateEffect.define<number>({
+  map: (from, changes) => changes.mapPos(from, 1, MapMode.TrackAfter) ?? undefined,
+});
 
 class WebLinkChip extends WidgetType {
   constructor(
@@ -127,19 +131,9 @@ export const composerWebLinkExtension = StateField.define<ReturnType<typeof webL
       !tr.docChanged ||
       (paste && active && selection.from > active.from && selection.to <= active.to);
     if (tr.isUserEvent("undo") || tr.isUserEvent("redo")) {
-      const completed = previous?.ranges.iter(head);
-      const removed = tr.startState.doc.length - tr.newDoc.length;
-      const removedBoundary =
-        tr.isUserEvent("undo") &&
-        completed?.value &&
-        completed.to === head &&
-        removed > 0 &&
-        /^\s+$/u.test(tr.startState.doc.sliceString(head, head + removed));
-      const from = removedBoundary
-        ? completed.from
-        : active
-          ? tr.changes.mapPos(active.from, 1, MapMode.TrackAfter)
-          : null;
+      const restored = tr.effects.find((effect) => effect.is(restoreEditing));
+      const from =
+        restored?.value ?? (active ? tr.changes.mapPos(active.from, 1, MapMode.TrackAfter) : null);
       return webLinkDecorations(tr.newDoc.toString(), head, from);
     }
     return webLinkDecorations(
@@ -148,8 +142,13 @@ export const composerWebLinkExtension = StateField.define<ReturnType<typeof webL
       editing ? "any" : null,
     );
   },
-  provide: (field) =>
+  provide: (field) => [
+    invertedEffects.of((tr) => {
+      const active = tr.startState.field(field)?.editing;
+      return tr.docChanged && active ? [restoreEditing.of(active.from)] : [];
+    }),
     EditorView.decorations.compute([field, EditorState.readOnly], (state) =>
       state.readOnly ? Decoration.none : (state.field(field)?.ranges ?? Decoration.none),
     ),
+  ],
 });

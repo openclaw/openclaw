@@ -88,6 +88,28 @@ function replayJournal(
   return history;
 }
 
+function completedFromPaste(
+  applied: readonly NativeComposerStep[],
+  start: number,
+  editOrigin: ComposerMentionSnapshot,
+  beforeCompletion: ComposerMentionSnapshot,
+) {
+  let position = start;
+  const typing = { before: editOrigin, after: beforeCompletion, inputType: "insertText" };
+  for (const { before, after, inputType } of [typing, ...applied.toReversed()]) {
+    if (position >= after.selection.start) {
+      position += before.value.length - after.value.length;
+    } else if (position >= before.selection.start) {
+      if (inputType !== "insertFromPaste") {
+        return false;
+      }
+      const pasted = webLinkDecorations(after.value)?.ranges.iter(position);
+      return pasted?.value != null && pasted.from === position;
+    }
+  }
+  return false;
+}
+
 function nativeDraftHistory(
   paste: NativeComposerHistory,
   current: ComposerMentionSnapshot,
@@ -101,29 +123,16 @@ function nativeDraftHistory(
     const restored = paste.redo.at(-1)?.before;
     return restored?.value === value ? { ...restored, redo: paste.redo.toReversed() } : undefined;
   }
-  const typedFromStart =
+  const pastedLink =
     beforeCompletion &&
     editOrigin &&
-    editOrigin.selection.start <= (links?.ranges.iter(beforeCompletion.selection.start).from ?? -1);
-  const pastedLink =
-    !typedFromStart &&
-    paste.applied.some(({ inputType, before, after }) => {
-      if (inputType !== "insertFromPaste") {
-        return false;
-      }
-      const pastedLinks = after.value === value ? links : webLinkDecorations(after.value);
-      const start = before.selection.start;
-      const end = after.selection.start;
-      let eligible = false;
-      pastedLinks?.ranges.between(start, end, (from, to) => {
-        if (from < end && to > start) {
-          eligible = true;
-          return false;
-        }
-        return undefined;
-      });
-      return eligible;
-    });
+    links &&
+    completedFromPaste(
+      paste.applied,
+      links.ranges.iter(beforeCompletion.selection.start).from,
+      editOrigin,
+      beforeCompletion,
+    );
   const steps = [origin.after];
   for (const next of paste.applied.slice(1)) {
     if (steps.at(-1)?.value === next.before.value) {
@@ -182,10 +191,11 @@ export function mountReferenceComposerEditor(
   const boundary = previousInput?.selection.start;
   const beforeCompletion =
     editing?.inputType === "insertText" &&
+    previousInput &&
     boundary !== undefined &&
     /\s/u.test(input.value[boundary] ?? "") &&
     links?.ranges.iter(boundary).to === boundary
-      ? previousInput
+      ? { ...previousInput, userEvent: "input.type" as const }
       : undefined;
   const editHistory = (current: ComposerMentionSnapshot) => {
     if (journal?.length) {

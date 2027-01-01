@@ -3,6 +3,7 @@ import {
   formatPromptCacheHitRate,
   latestRunUsage,
 } from "../../../../../src/shared/prompt-cache-hit-rate.js";
+import type { ModelAuthStatusProvider } from "../../../api/types.ts";
 import { normalizeBasePath } from "../../../app-route-paths.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
@@ -13,7 +14,11 @@ import {
   formatCost,
   formatCountdown,
 } from "../../../lib/format.ts";
-import type { ProviderQuotaGroup } from "../../../lib/provider-quota-summary.ts";
+import { providerUsageForAccount } from "../../../lib/model-auth.ts";
+import type {
+  ProviderQuotaGroup,
+  ProviderQuotaSelection,
+} from "../../../lib/provider-quota-summary.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import type { SessionCostTotal } from "../../../lib/session-context-report.ts";
@@ -96,6 +101,77 @@ function QuotaGroup(props: { group: ProviderQuotaGroup; usageHref: string }) {
         </ChatLazyBoundary>
       </div>
     </div>
+  );
+}
+
+export function ComposerContextDetails(
+  props: ContextNoticeProps & {
+    model: ReturnType<typeof getContextNoticeViewModel>;
+    providers: readonly ModelAuthStatusProvider[];
+    available: readonly ModelAuthStatusProvider[];
+    open: boolean;
+  },
+) {
+  const hasSubscription = createMemo(() =>
+    props.providers.some((provider) =>
+      provider.profiles.some((profile) => profile.type === "oauth" || profile.type === "token"),
+    ),
+  );
+  const quota = createMemo<ProviderQuotaSelection>(() => {
+    const available = props.available;
+    if (available.length === 0) {
+      return { status: "unavailable" };
+    }
+    const profileId =
+      props.accountSelection?.kind === "automatic"
+        ? undefined
+        : props.accountSelection?.authProfileId;
+    const selected = available.filter((provider) => providerUsageForAccount(provider, profileId));
+    const provider = selected[0];
+    const usage = provider?.usage;
+    if (
+      !provider ||
+      !usage ||
+      selected.some((candidate) => candidate.usage?.providerId !== usage.providerId)
+    ) {
+      return { status: "unknown" };
+    }
+    const windows = usage.windows ?? [];
+    const budgets: ProviderQuotaGroup["budgets"] = (usage.billing ?? []).flatMap((entry) => {
+      if (
+        entry.type !== "budget" ||
+        !Number.isFinite(entry.used) ||
+        !Number.isFinite(entry.limit) ||
+        entry.used < 0 ||
+        entry.limit <= 0
+      ) {
+        return [];
+      }
+      return [entry];
+    });
+    if (windows.length === 0 && budgets.length === 0) {
+      return { status: "unavailable" };
+    }
+    return {
+      status: "known",
+      group: {
+        providers: [provider.provider],
+        displayName: provider.displayName,
+        plan: usage.plan,
+        accountEmail: usage.accountEmail,
+        updatedAt: usage.updatedAt,
+        windows,
+        budgets,
+      },
+    };
+  });
+  return (
+    <ChatComposerContextPanel
+      {...props}
+      currentGroup={quota().group}
+      quotaUnknown={quota().status === "unknown"}
+      hasSubscription={hasSubscription()}
+    />
   );
 }
 

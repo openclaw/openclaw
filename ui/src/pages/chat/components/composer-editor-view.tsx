@@ -54,6 +54,7 @@ export type ComposerEditorOptions = {
 
 export type ComposerEditorSnapshot = {
   value: string;
+  userEvent?: "input.type";
   selection: { start: number; end: number; direction: "forward" | "backward" | "none" };
 };
 
@@ -567,7 +568,7 @@ export function mountComposerEditor(
             ? changedText(before.value, step.value, before.selection)
             : { from: 0, to: view.state.doc.length, insert: step.value },
           selection: snapshotSelection(step.selection),
-          userEvent: "input.paste",
+          userEvent: step.userEvent ?? "input.paste",
           annotations: isolateHistory.of("full"),
         });
       };

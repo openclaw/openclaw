@@ -1153,6 +1153,38 @@ describe.each(["chat", "new-session"] as const)(
       }
     });
 
+    it("keeps completion separate when a corrected URL replaces a deleted paste", async () => {
+      const f = composerFixture(kind, "", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const first = "https://example.org/first";
+      const stem = "https://example.org/secon";
+      const second = `${stem}d`;
+      f.edit(first, { inputType: "insertFromPaste", data: first });
+      f.edit("", { start: 0, end: first.length, inputType: "deleteContentBackward", data: null });
+      f.edit(`${stem}x`, { data: `${stem}x` });
+      f.edit(stem, { inputType: "deleteContentBackward", data: null });
+      f.edit(second, { data: "d" });
+      f.edit(`${second} `, { data: " " });
+      expect(readComposerEditor(input)).toBeUndefined();
+      const chip = () => f.query(".chat-composer-web-link");
+      await expect.poll(chip).not.toBeNull();
+      const steps = ["", first, "", `${stem}x`, stem, second, `${second} `];
+      for (const expected of steps.slice(0, -1).toReversed()) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(expected);
+        if (expected === second) {
+          expect(chip()).toBeNull();
+        }
+      }
+      for (const expected of steps.slice(1)) {
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+        f.expectValue(expected);
+      }
+      expect(chip()).not.toBeNull();
+    });
+
     it("reveals a typed URL when undoing the space that compacted it", async () => {
       const f = composerFixture(kind, "", []);
       vi.useRealTimers();
@@ -1169,6 +1201,31 @@ describe.each(["chat", "new-session"] as const)(
       await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
       f.expectValue(`${raw} `);
       expect(chip()).not.toBeNull();
+    });
+
+    it("keeps an unopened URL compact through Undo and Redo of a pasted space", async () => {
+      const f = composerFixture(kind, "", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const raw = "https://example.org/releases?view=compact";
+      f.edit(raw, { inputType: "insertFromPaste", data: raw });
+      const chip = () => f.query(".chat-composer-web-link");
+      await expect.poll(chip).not.toBeNull();
+      const data = new DataTransfer();
+      data.setData("text/plain", " ");
+      readComposerEditor(input)!.focusElement.dispatchEvent(
+        new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }),
+      );
+      f.expectValue(`${raw} `);
+      for (let cycle = 0; cycle < 2; cycle++) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(raw);
+        expect(chip()).not.toBeNull();
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+        f.expectValue(`${raw} `);
+        expect(chip()).not.toBeNull();
+      }
     });
 
     it("retains an earlier paste after undoing a literal URL and typing another", async () => {
