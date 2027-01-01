@@ -2,10 +2,24 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
-export function integer(name: string, value: string, min = 0, max = Number.MAX_SAFE_INTEGER) {
-  const n = Number(value);
-  assert(
-    /^[+]?\d+$/u.test(value) && Number.isSafeInteger(n) && n >= min && n <= max,
+class UsageError extends Error {}
+
+export function requireOption(condition: unknown, message: string): asserts condition {
+  if (!condition) {
+    throw new UsageError(message);
+  }
+}
+
+export function integer(
+  name: string,
+  value: string | undefined,
+  min = 0,
+  max = Number.MAX_SAFE_INTEGER,
+) {
+  const digits = value?.trim() ?? "";
+  const n = Number(digits.replaceAll("_", ""));
+  requireOption(
+    /^[+-]?\d+(?:_\d+)*$/u.test(digits) && Number.isSafeInteger(n) && n >= min && n <= max,
     `--${name} must be an integer between ${min} and ${max}`,
   );
   return n;
@@ -24,8 +38,14 @@ export function runFixture(command: string, run: () => void) {
     run();
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
-    console.error(`[${command}] FAILED (exit 1)`);
-    process.exitCode = 1;
+    const usage =
+      error instanceof UsageError ||
+      (error instanceof Error &&
+        "code" in error &&
+        typeof error.code === "string" &&
+        error.code.startsWith("ERR_PARSE_ARGS_"));
+    process.exitCode = usage ? 2 : 1;
+    console.error(`[${command}] FAILED (exit ${process.exitCode})`);
   }
 }
 

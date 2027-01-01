@@ -5,6 +5,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { constants, zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import { resolveFixturePath } from "./fixture-path.mts";
 import {
   elapsed,
   insertHeader,
@@ -12,6 +13,7 @@ import {
   openFixture,
   replayMessage,
   report,
+  requireOption,
   runFixture,
 } from "./transcript-facts-fixture.mts";
 
@@ -22,9 +24,7 @@ const emit = (item) => console.log(JSON.stringify(item));
 const compress = (raw) =>
   zstdCompressSync(raw, { params: { [constants.ZSTD_c_compressionLevel]: 3 } });
 
-function pythonFixtureBytes() {
-  // Preserve Random(696).randbytes(n).hex()[:n] from the original workload.
-  // Advance MT19937 through every word even though only the first half is stored.
+function historicalPayloadHex() {
   const state = new Uint32Array(624);
   state[0] = 19650218;
   const mix = (x, factor) => Math.imul(x ^ (x >>> 30), factor);
@@ -64,7 +64,7 @@ function pythonFixtureBytes() {
 }
 
 function payloadPool(mode) {
-  const syntheticPayload = pythonFixtureBytes();
+  const syntheticPayload = historicalPayloadHex();
   const pool = { message: [], custom: [] };
   for (const type of ["message", "custom"]) {
     for (let percentile = 0; percentile < 100; percentile++) {
@@ -276,8 +276,6 @@ function finalizeSession(db, { id, size }, replay) {
   let messages = 0;
   let rewritten = 0;
   while (rewritten < size) {
-    // Keep the original first-row commit and 1,000-row cadence without holding
-    // all compressed payloads for a long session in memory.
     const end = Math.min(size, rewritten === 0 ? 1 : rewritten + 1000);
     const rows = select.all(id, rewritten + 1, end);
     assert.equal(rows.length, end - rewritten);
@@ -371,13 +369,16 @@ runFixture("transcript-active-facts", () => {
     );
     return;
   }
-  const { output, schema: source, name, mode } = values;
-  assert(output && source, "Specify --output and --schema");
-  assert(
+  const { schema: source, name, mode } = values;
+  requireOption(values.output && source, "Specify --output and --schema");
+  requireOption(
     name && /^[a-z0-9][a-z0-9-]*$/u.test(name),
     "Use lowercase letters, digits and hyphens for --name",
   );
-  assert(["compact", "full", "hybrid"].includes(mode), "Specify --mode compact, full or hybrid");
+  requireOption(
+    ["compact", "full", "hybrid"].includes(mode),
+    "Specify --mode compact, full or hybrid",
+  );
   const rows = integer("rows", values.rows, 1);
   const version = integer("schema-version", values["schema-version"], 40, 42);
   assert(
@@ -389,6 +390,7 @@ runFixture("transcript-active-facts", () => {
   const target = integer("file-bytes", values["file-bytes"]);
   const replay = values["finalize-long-sessions"];
   const schema = readFileSync(source, "utf8").replace(/\r\n?/gu, "\n");
+  const output = resolveFixturePath(values.output);
   const filename = path.join(output, name + ".sqlite");
   const receipt = path.join(output, name + "-fixture.json");
   assert(!lstatSync(receipt, { throwIfNoEntry: false }), "The fixture report already exists");

@@ -5,6 +5,12 @@ the built-in SQLite and Zstandard modules. Give each fixture a fresh name and ke
 its `-fixture.json` report next to its database. Use the same Node build and schema
 for each arm so SQLite and compression versions stay constant.
 
+The generator preserves the original payload sequence from
+`Random(696).randbytes(n).hex()[:n]`. It consumes the whole draw even though only
+half the bytes appear in each event. Finalization commits the first row, then
+reads and rewrites at most 1,000 rows at a time. Compare uncompressed payloads
+when testing across Zstandard versions.
+
 Choose `--schema-version 41` or `42` for the schema with active-event facts.
 The default, `40`, requires the older schema without that table. Use
 `--cover-message-facts` to prefill ordinary messages on versions 41 and 42.

@@ -23,7 +23,7 @@ function fixture() {
     const result = spawnSync(process.execPath, [script, ...args], { cwd, encoding: "utf8" });
     expect(result.status, result.stderr).toBe(expected);
     if (expected) {
-      expect(result.stderr.trimEnd()).toMatch(/\] FAILED \(exit 1\)$/u);
+      expect(result.stderr.trimEnd().endsWith(`] FAILED (exit ${expected})`)).toBe(true);
     }
     return result;
   };
@@ -72,20 +72,19 @@ it("reproduces the historical event bytes, positions and covered messages", () =
   });
   const db = new DatabaseSync(filename, { readOnly: true });
   try {
-    // Hash uncompressed events so a Zstandard upgrade cannot change the baseline.
-    const digest = createHash("sha256");
+    const uncompressed = createHash("sha256");
     for (const row of db
       .prepare("SELECT event_json,event_zstd FROM transcript_events ORDER BY seq")
       .iterate()) {
       if (typeof row.event_json === "string") {
-        digest.update(row.event_json);
+        uncompressed.update(row.event_json);
       } else if (row.event_zstd instanceof Uint8Array) {
-        digest.update(zstdDecompressSync(row.event_zstd));
+        uncompressed.update(zstdDecompressSync(row.event_zstd));
       } else {
         throw new Error("Missing event payload");
       }
     }
-    expect(digest.digest("hex")).toBe(
+    expect(uncompressed.digest("hex")).toBe(
       "81202d0cc791adee3227d5c6ce06e8d57d16292442ddc0a25181afba7080395d",
     );
     expect(db.prepare("SELECT * FROM session_transcript_index_state").get()).toMatchObject({
@@ -150,12 +149,14 @@ it("replaces a foreground session and its derived rows together", () => {
 
 it("requires consistent synthetic metadata, a fresh output and supported cohort bounds", () => {
   const { filename, receipt, results, generate, refuse } = fixture();
-  expect(generate(["--longest-session-rows", "50001"], 1).stderr).toContain(
+  expect(generate(["--longest-session-rows", "50001"], 2).stderr).toContain(
     "--longest-session-rows",
   );
-  expect(generate(["--activity-epoch-ms", "9007199254740992"], 1).stderr).toContain(
+  expect(generate(["--activity-epoch-ms", "9007199254740992"], 2).stderr).toContain(
     "--activity-epoch-ms",
   );
+  expect(generate(["--unknown"], 2).stderr).toContain("--unknown");
+  expect(generate(["--rows", "1__000"], 2).stderr).toContain("--rows");
   expect(existsSync(filename)).toBe(false);
   generate();
   const original = readFileSync(filename);
@@ -179,3 +180,20 @@ it("keeps the foreground preparation under the physical .local directory", () =>
   expect(existsSync(results)).toBe(false);
   expect(readFileSync(filename).equals(original)).toBe(true);
 });
+
+it.skipIf(process.platform === "win32")(
+  "resolves existing links before creating output parents",
+  () => {
+    const { cwd, filename, receipt, generate, refuse } = fixture();
+    const local = path.join(cwd, ".local");
+    const nested = path.join(local, "nested");
+    mkdirSync(nested, { recursive: true });
+    const link = path.join(cwd, "alias");
+    symlinkSync(nested, link);
+    generate(["--output", `${link}/../fixture dir`, "--rows", "7_6_1"]);
+    expect(existsSync(filename)).toBe(true);
+    expect(existsSync(path.join(cwd, "fixture dir"))).toBe(false);
+    writeFileSync(receipt, JSON.stringify({ name: "sample", rows: 10_000_000 }));
+    expect(refuse(["--output", `${link}/results`])).toContain("ten million indexed");
+  },
+);

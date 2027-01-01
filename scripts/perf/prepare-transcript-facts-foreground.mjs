@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSy
 import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { resolveFixturePath } from "./fixture-path.mts";
 import {
   elapsed,
   eventsEach,
@@ -10,6 +11,7 @@ import {
   openFixture,
   prepareForegroundSession,
   report,
+  requireOption,
   runFixture,
 } from "./transcript-facts-fixture.mts";
 
@@ -39,8 +41,9 @@ runFixture("prepare-transcript-facts-foreground", () => {
     );
     return;
   }
-  assert(values.fixture && values.output, "Specify --fixture and --output");
-  const count = integer("cohorts", values.cohorts, 1, 15);
+  requireOption(values.fixture && values.output, "Specify --fixture and --output");
+  const count = integer("cohorts", values.cohorts, Number.MIN_SAFE_INTEGER);
+  assert(count >= 1 && count <= 15, "--cohorts must be between 1 and 15");
   assert(lstatSync(values.fixture).isFile(), "Expected a regular fixture file");
   const filename = realpathSync.native(values.fixture);
   checkLocal(filename);
@@ -50,13 +53,8 @@ runFixture("prepare-transcript-facts-foreground", () => {
     meta.name === name && Number.isSafeInteger(meta.rows) && meta.rows >= 10_000_000,
     "Expected a synthetic 10M fixture report",
   );
-  const output = path.resolve(values.output);
+  const output = resolveFixturePath(values.output);
   checkLocal(output);
-  let ancestor = output;
-  while (!lstatSync(ancestor, { throwIfNoEntry: false })) {
-    ancestor = path.dirname(ancestor);
-  }
-  checkLocal(realpathSync.native(ancestor));
   const prefix = path.join(output, "foreground-prepare");
   assert(!lstatSync(prefix + ".json", { throwIfNoEntry: false }), "Use a fresh output directory");
   openFixture(filename, (db) => {
