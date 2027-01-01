@@ -113,6 +113,7 @@ export function collectRecoveryInventory(params: {
   readHistory?: boolean;
   updateReceipts?: boolean;
   committedTrialAt?: number;
+  committedTrialRunId?: string;
   unsettledTrial?: boolean;
 }) {
   const entries = (directory: string) =>
@@ -255,9 +256,12 @@ export function collectRecoveryInventory(params: {
       history?.latestVerifiedFinishedAt ?? 0,
       params.committedTrialAt ?? 0,
     );
+    const committedTrialRun = params.committedTrialRunId
+      ? history?.runs.find((run) => run.runId === params.committedTrialRunId)
+      : undefined;
     startedSupersededBefore = Math.max(
       history?.latestVerifiedSuccessStartedAt ?? 0,
-      params.committedTrialAt ?? 0,
+      committedTrialRun ? committedTrialRun.createdAtMs : (params.committedTrialAt ?? 0),
     );
     ownership = createUpdateRunArtifactOwnership(
       history,
@@ -298,6 +302,7 @@ export function collectRecoveryInventory(params: {
           : [];
       }),
       params.env,
+      { committedTrialRunId: params.committedTrialRunId },
     );
   }
   for (const [archivePath, refs] of references) {
@@ -655,6 +660,7 @@ function readUpdateCleanupInventory(params: {
   scan?: RecoveryInventoryScan;
   readHistory?: boolean;
   committedTrialAt?: number;
+  committedTrialRunId?: string;
   unsettledTrial?: boolean;
 }) {
   const stateDir = path.dirname(
@@ -726,7 +732,12 @@ export async function collectUpdateCleanupInventoryAsync(
       withOpenClawStateDatabaseReadSnapshot(
         async () => {
           await getActiveOpenClawStateDatabaseReadSnapshotAsync({ env: params.env });
-          return readUpdateCleanupInventory({ ...params, committedTrialAt, unsettledTrial });
+          return readUpdateCleanupInventory({
+            ...params,
+            committedTrialAt,
+            committedTrialRunId: committed ? trial.runId : undefined,
+            unsettledTrial,
+          });
         },
         { env: params.env },
       ),

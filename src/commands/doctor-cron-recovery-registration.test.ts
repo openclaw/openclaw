@@ -357,18 +357,27 @@ it.each(["env", "trial", "standalone"] as const)(
       const verify = (runId: string) =>
         recordUpdateRunVerification(
           runId,
-          {
-            serviceRunning: true,
-            versionMatch: true,
-            settled: true,
-            readyz: true,
-            channelsReady: true,
-            coreReady: true,
-            pluginErrors: [],
-          },
+          mode === "trial" && runId === initiating.runId
+            ? { serviceRunning: true, versionMatch: true, coreReady: true }
+            : {
+                serviceRunning: true,
+                versionMatch: true,
+                settled: true,
+                readyz: true,
+                channelsReady: true,
+                coreReady: true,
+                pluginErrors: [],
+              },
           { env: state.env },
         );
-      const inventory = () => collectRecoveryInventory({ cfg, env: state.env });
+      const inventory = () =>
+        collectRecoveryInventory({
+          cfg,
+          env: state.env,
+          ...(mode === "trial"
+            ? { committedTrialRunId: initiating.runId, committedTrialAt: Date.now() }
+            : {}),
+        });
       expect(inventory().report.artifacts).toContainEqual(
         expect.objectContaining({
           path: backups[0],
@@ -387,6 +396,22 @@ it.each(["env", "trial", "standalone"] as const)(
             mode === "standalone" ? "awaiting-later-completed-update" : "verified-update-backup",
         }),
       );
+      if (mode === "standalone") {
+        expect(
+          collectRecoveryInventory({
+            cfg,
+            env: state.env,
+            committedTrialRunId: initiating.runId,
+            committedTrialAt: Date.now() + 60_000,
+          }).report.artifacts,
+        ).toContainEqual(
+          expect.objectContaining({
+            path: backups[0],
+            outcome: "protected",
+            reason: "awaiting-later-completed-update",
+          }),
+        );
+      }
       const completedAt = inventory().references.get(backups[0]!)![0]!.run.manifest.completedAt!;
       using clock = vi.spyOn(Date, "now");
       clock.mockReturnValue(Date.parse(completedAt) + 1_000);

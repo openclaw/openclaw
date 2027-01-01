@@ -29,6 +29,7 @@ export function createUpdateRunArtifactOwnership(
   history: History | undefined,
   intactBackups: readonly IntactUpdateBackup[],
   env: NodeJS.ProcessEnv,
+  options?: { committedTrialRunId?: string },
 ): UpdateRunArtifactOwnership {
   const runs = new Map<string, UpdateRunRecord | undefined>(
     (history?.runs ?? []).map((run) => [run.runId, run]),
@@ -80,7 +81,10 @@ export function createUpdateRunArtifactOwnership(
       if (pending(run)) {
         return { outcome: "protected", reason: "pending-update-recovery" };
       }
-      if (isVerifiedSuccessfulUpdate(run)) {
+      if (
+        isVerifiedSuccessfulUpdate(run) ||
+        (options?.committedTrialRunId === runId && run.status === "succeeded")
+      ) {
         return { outcome: "candidate", reason: "verified-update-backup" };
       }
       if (supersededBy(run, verifiedAfter)) {
