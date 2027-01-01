@@ -18,15 +18,20 @@ import {
 } from "../sessions/transcript-anchor-page.js";
 import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { resolveAnsweringRunId } from "../shared/session-send-input.js";
 import {
   dropPreSessionStartAnnouncePairs,
   isPreSessionStartAssistantMessage,
 } from "./chat-display-projection.history.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
 import {
+  createCliHistoryRow,
+  DEDUPE_TIMESTAMP_WINDOW_MS,
   resolveImportedExternalIdentityKey,
   type CliHistoryIndex,
+  type HistoryRow,
 } from "./cli-session-history-index-policy.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import {
@@ -34,6 +39,10 @@ import {
   visitClaudeCliSessionMessages,
 } from "./cli-session-history.claude-snapshot.js";
 import { resolveClaudeCliHistoryBinding } from "./cli-session-history.claude.js";
+import {
+  readStoppedPartialText,
+  readStoppedRunId,
+} from "./cli-session-history.merge-aggregates.js";
 import {
   readChatHistoryMessageId,
   readChatHistoryMessageSeq,
@@ -188,7 +197,7 @@ export async function prepareCliSessionHistoryReader(
   }
 }
 
-async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
+async function resolveHistoryImport(params: ChatHistoryPageParams, readers: Readers) {
   if (params.ignoreCliSessionImports) {
     return undefined;
   }
@@ -196,8 +205,6 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
   if (!binding || !params.sessionId || !params.storePath) {
     return undefined;
   }
-  const readRevision = readers.readHistoryRevision;
-  const revision = await readRevision?.();
   const scope = {
     agentId: params.sessionAgentId,
     sessionId: params.sessionId,
@@ -228,6 +235,17 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
     projectsDir: params.cliHistoryProjectsDir,
     localSessionId: params.sessionId,
   };
+  return { native, scope };
+}
+
+async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
+  const readRevision = readers.readHistoryRevision;
+  const revision = await readRevision?.();
+  const resolved = await resolveHistoryImport(params, readers);
+  if (!resolved) {
+    return undefined;
+  }
+  const { native, scope } = resolved;
   const identity = JSON.stringify([params.storePath, params.sessionAgentId, params.sessionId]);
   const source = await resolveClaudeCliHistorySource(native);
   if (!source) {
@@ -315,7 +333,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
         });
         await assertCurrent();
         if (page.windowReset) {
-          throw new SessionTranscriptProjectionUnavailableError(params.sessionId, "window-changed");
+          throw new SessionTranscriptProjectionUnavailableError(scope.sessionId, "window-changed");
         }
         if (beforeSeq === undefined) {
           readWindow = page.readWindow;
@@ -323,7 +341,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
           activeSource = page.transcriptSource === "active";
           leafEventId = page.activeLeafEntryId ?? null;
         } else if (page.displaySource !== displaySource) {
-          throw new SessionTranscriptProjectionUnavailableError(params.sessionId, "window-changed");
+          throw new SessionTranscriptProjectionUnavailableError(scope.sessionId, "window-changed");
         }
         if (!page.messages.length) {
           break;
@@ -464,8 +482,16 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
       if (!record) {
         throw new SessionTranscriptProjectionUnavailableError(params.sessionId!, "window-changed");
       }
+      const uncovered = index.uncoveredText(row.id);
       messages.push({
         ...record,
+        ...(uncovered === undefined
+          ? {}
+          : {
+              [ASSISTANT_DISPLAY_CONTENT_FIELD]: uncovered
+                ? [{ type: "text", text: uncovered }]
+                : [],
+            }),
         ...(row.metadata ? { __openclaw: JSON.parse(row.metadata) } : {}),
       });
     }
@@ -514,8 +540,13 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
       prepared.readers,
     );
   };
+  const readImportedMessage: (
+    local: ReadSessionMessageByIdResult,
+    ...args: Parameters<typeof readIndexedMessage>
+  ) => ReadSessionMessageByIdResult | Promise<ReadSessionMessageByIdResult> = (local, ...args) =>
+    local.found ? withUncoveredText(local, index, args[1]) : readIndexedMessage(...args);
   const prepared = {
-    readIndexedMessage,
+    readImportedMessage,
     dispose: () => {
       if (!cached.database) {
         index.close();
@@ -571,14 +602,15 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
   };
   prepared.readers.readSessionMessageByIdAsync = async (...args) => {
     const local = await readers.readSessionMessageByIdAsync(...args);
-    return needsImportedMessage(local) ? readIndexedMessage(...args) : local;
+    return needsImportedMessage(local) ? readImportedMessage(local, ...args) : local;
   };
   prepared.readers.readSessionMessagesByIdsAsync = async (readScope, batch, signal) => {
     const results = await readers.readSessionMessagesByIdsAsync(readScope, batch, signal);
     for (const [offset, local] of results.entries()) {
-      if (needsImportedMessage(local)) {
+      const messageId = batch.messageIds[offset]!;
+      if (needsImportedMessage(local) && readUncoveredText(index, messageId) !== "") {
         results[offset] = projectReplyPreview(
-          await readIndexedMessage(readScope, batch.messageIds[offset]!, batch.options),
+          await readImportedMessage(local, readScope, messageId, batch.options),
           batch,
           prepared.readers,
         );
@@ -590,7 +622,159 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
 }
 
 function needsImportedMessage(local: ReadSessionMessageByIdResult) {
-  return !local.found && !local.historyHidden;
+  return (
+    !local.historyHidden &&
+    (!local.found || (!local.oversized && readStoppedPartialText(local.message) !== undefined))
+  );
+}
+
+function readUncoveredText(index: CliHistoryIndex, messageId: string): string | undefined {
+  const ordinal = index.ordinal(messageId);
+  const row = ordinal === undefined ? undefined : index.rows(ordinal, ordinal + 1)[0];
+  return row && index.uncoveredText(row.id);
+}
+
+function withUncoveredText(
+  local: ReadSessionMessageByIdResult,
+  index: CliHistoryIndex,
+  messageId: string,
+): ReadSessionMessageByIdResult {
+  const uncovered = readUncoveredText(index, messageId);
+  if (uncovered === undefined) {
+    return local;
+  }
+  const record = asOptionalRecord(local.message)!;
+  const metadata = { ...asOptionalRecord(record["__openclaw"]) };
+  if (metadata.reason === "display-cap") {
+    delete metadata.truncated;
+    delete metadata.reason;
+    delete metadata.truncatedField;
+  }
+  return {
+    ...local,
+    message: {
+      ...record,
+      __openclaw: metadata,
+      [ASSISTANT_DISPLAY_CONTENT_FIELD]: uncovered ? [{ type: "text", text: uncovered }] : [],
+    },
+  };
+}
+
+const BOUNDED_STOPPED_LOCAL_ROWS = 200;
+const BOUNDED_STOPPED_NATIVE_TAIL_BYTES = 8 * 1024 * 1024;
+
+async function readBoundedIncognitoStoppedMessage(
+  params: ChatHistoryMessageParams,
+  readers: CliHistoryReaders,
+  missing: ReadSessionMessageByIdResult,
+): Promise<ReadSessionMessageByIdResult | undefined> {
+  const runId = readStoppedRunId(missing.message);
+  const resolved = await resolveHistoryImport(params, readers);
+  if (!runId || missing.seq === undefined || !resolved) {
+    return undefined;
+  }
+  const { native, scope } = resolved;
+  const source = await resolveClaudeCliHistorySource(native);
+  if (!source) {
+    return undefined;
+  }
+  const { messages, totalMessages } = await readers.readSessionMessagesPageWithStatsAsync(scope, {
+    offset: 0,
+    beforeSeq: missing.seq + 1 + BOUNDED_STOPPED_LOCAL_ROWS / 2,
+    maxMessages: BOUNDED_STOPPED_LOCAL_ROWS,
+    maxBytes: 1024 * 1024,
+    allowOversizedFirst: true,
+    allowResetArchiveFallback: true,
+    readOnly: true,
+  });
+  const locals = messages.map((message) => ({
+    message,
+    seq: readChatHistoryMessageSeq(message) ?? 0,
+  }));
+  const rows = locals.map(({ message, seq }) => createCliHistoryRow(message, seq, seq));
+  const prompts = rows.filter((row) => row.role === "user" && row.id <= missing.seq!);
+  const promptByStartedRun = new Map(
+    prompts.map((row) => [
+      resolveAnsweringRunId(undefined, JSON.parse(row.metadata ?? "{}").idempotencyKey),
+      row,
+    ]),
+  );
+  const prompt = promptByStartedRun.get(runId);
+  const isPast = (row: HistoryRow, direction: 1 | -1) =>
+    typeof prompt?.timestamp === "number" &&
+    row.timestamp !== null &&
+    (row.timestamp - prompt.timestamp) * direction > 2 * DEDUPE_TIMESTAMP_WINDOW_MS;
+  const [oldest, newest] = [rows[0], rows.at(-1)];
+  if (
+    !prompt?.text ||
+    !oldest ||
+    !newest ||
+    (oldest.id > 1 && !isPast(oldest, -1)) ||
+    (newest.id < totalMessages && !isPast(newest, 1))
+  ) {
+    return undefined;
+  }
+  const turnPrompts = prompts.filter(({ id }) => id >= prompt.id);
+  const turnTexts = new Set(turnPrompts.map(({ text }) => text));
+  const nativePrompts: Array<{ text: string; timestamp: number | null }> = [];
+  const nativeStartOffset = Math.max(0, source[2] - BOUNDED_STOPPED_NATIVE_TAIL_BYTES);
+  let readWholeWindow = nativeStartOffset === 0;
+  const coverage = nativeAnswerCoverage();
+  const index = new MemoryCliSessionHistoryIndex();
+  try {
+    const complete = await visitClaudeCliSessionMessages(
+      source[0],
+      native,
+      (message, responseId) => {
+        const row = createCliHistoryRow(message, index.importedCount);
+        const text = [row.text, row.drift_text].find((value) => turnTexts.has(value));
+        if (row.role === "user" && text) {
+          nativePrompts.push({ text, timestamp: row.timestamp });
+        }
+        readWholeWindow ||= isPast(row, -1);
+        coverage.observe(message, responseId, index.importedCount);
+        index.appendImported(message);
+      },
+      source[2],
+      nativeStartOffset,
+    );
+    const couldMatchTurn = (nativePrompt: { text: string; timestamp: number | null }) =>
+      nativePrompt.timestamp !== null &&
+      turnPrompts.some(
+        (turnPrompt) =>
+          turnPrompt.text === nativePrompt.text &&
+          [turnPrompt.timestamp, turnPrompt.record_timestamp].some(
+            (at) =>
+              at !== null && Math.abs(nativePrompt.timestamp! - at) <= DEDUPE_TIMESTAMP_WINDOW_MS,
+          ),
+      );
+    const competingByText = new Map<string, number>();
+    for (const nativePrompt of nativePrompts) {
+      if (couldMatchTurn(nativePrompt)) {
+        competingByText.set(nativePrompt.text, (competingByText.get(nativePrompt.text) ?? 0) + 1);
+      }
+    }
+    const localByText = new Map<string, number>();
+    for (const turnPrompt of turnPrompts) {
+      if (turnPrompt.text) {
+        localByText.set(turnPrompt.text, (localByText.get(turnPrompt.text) ?? 0) + 1);
+      }
+    }
+    const ambiguous =
+      nativePrompts.some((nativePrompt) => nativePrompt.timestamp === null) ||
+      [...competingByText].some(([text, count]) => count > (localByText.get(text) ?? 0)) ||
+      (competingByText.get(prompt.text) ?? 0) === 0;
+    if (!complete || !readWholeWindow || ambiguous) {
+      return undefined;
+    }
+    coverage.flush(index.importedCount - 1);
+    locals.forEach(({ message, seq }) => coverage.match(message, seq - 1));
+    index.appendLocal(locals);
+    index.finish(coverage.covered);
+    return withUncoveredText(missing, index, params.messageId);
+  } finally {
+    index.close();
+  }
 }
 
 export async function readChatHistoryMessageFromReaders(
@@ -612,9 +796,15 @@ export async function readChatHistoryMessageFromReaders(
   if (!needsImportedMessage(local)) {
     return local;
   }
+  if (local.found && params.entry?.incognito === true) {
+    const bounded = await readBoundedIncognitoStoppedMessage(params, readers, local);
+    if (bounded) {
+      return bounded;
+    }
+  }
   const cli = await prepareCliSessionHistoryReader(params, readers);
   try {
-    return cli ? await cli.readIndexedMessage(scope, params.messageId, options) : local;
+    return cli ? await cli.readImportedMessage(local, scope, params.messageId, options) : local;
   } finally {
     cli?.dispose();
   }

@@ -1,7 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { resolveAnsweringRunId } from "../shared/session-send-input.js";
+import type { HistoryMatch, HistoryRow } from "./cli-session-history-index-policy.js";
 import {
   droppedCoveredAggregateIds,
+  uncoveredStoppedText,
+  type createCliAssistantCoverage,
   type LocalCoverageUser,
 } from "./cli-session-history.merge-aggregates.js";
 
@@ -17,12 +23,13 @@ type CoverageTextRow = {
   external_key: string | null;
   role: string | null;
   consumed: number;
+  metadata: string | null;
 };
 
 type CoverageDatabase = {
   messages: CoverageTextRow;
   imports: { id: number; text: string | null };
-  coverage_aggregates: { message_id: number };
+  coverage_aggregates: { message_id: number; stopped_text: string | null; run_id: string | null };
   coverage_segments: { import_id: number; turn: number };
 };
 
@@ -34,7 +41,7 @@ export function decodeIndexedHistoryText(value: string | null): string | null {
   return typeof parsed === "string" ? parsed : null;
 }
 
-function greatestUserIdAtMost(userIds: readonly number[], aggregateId: number): number | undefined {
+function userIndexAtMost(userIds: readonly number[], aggregateId: number): number {
   let lo = 0;
   let hi = userIds.length;
   while (lo < hi) {
@@ -45,7 +52,7 @@ function greatestUserIdAtMost(userIds: readonly number[], aggregateId: number): 
       hi = mid;
     }
   }
-  return userIds[lo - 1];
+  return lo - 1;
 }
 
 function readIndexedTexts(
@@ -74,19 +81,45 @@ function readIndexedTexts(
   return texts;
 }
 
-export function readCliHistoryCoverageUsers(database: DatabaseSync): LocalCoverageUser[] {
-  const db = getNodeSqliteKysely<CoverageDatabase>(database);
-  const rows = executeSqliteQuerySync(
-    database,
-    db
-      .selectFrom("messages")
-      .select(["id", "text", "timestamp", "record_timestamp", "external_key"])
-      .where("local_seq", "is not", null)
-      .where("role", "=", "user")
-      .where("consumed", "=", 0)
-      .where("text", "is not", null)
-      .orderBy("id"),
-  ).rows;
+function isClaudeCliAssistantImport(role: string | null, metadata: string | null): boolean {
+  if (role !== "assistant" || !metadata) {
+    return false;
+  }
+  const meta = asOptionalRecord(JSON.parse(metadata));
+  return normalizeOptionalString(meta?.importedFrom) === "claude-cli";
+}
+
+export function noteImportedCliCoverage(
+  coverage: ReturnType<typeof createCliAssistantCoverage>,
+  imported: Pick<HistoryRow, "role" | "text" | "timestamp" | "metadata" | "external_key">,
+  options: {
+    match?: HistoryMatch;
+    byIdentity: boolean;
+    byRecordTime?: boolean;
+    toolResult: boolean;
+  },
+): number | undefined {
+  const matchedUser = options.match?.role === "user" ? options.match : undefined;
+  return coverage.noteImported({
+    role: imported.role,
+    timestamp: imported.timestamp,
+    duplicate: Boolean(options.match),
+    claudeAssistant: isClaudeCliAssistantImport(imported.role, imported.metadata),
+    matchedLocalTurn: matchedUser?.id,
+    matchedLocalText: matchedUser ? decodeIndexedHistoryText(matchedUser.text) : undefined,
+    matchedByIdentity: options.byIdentity && matchedUser !== undefined,
+    matchedByRecordTime: options.byRecordTime === true,
+    excludeExternalIdentity: imported.external_key !== null,
+    toolResult: options.toolResult,
+    hasText: imported.text !== null,
+  }).segmentTurn;
+}
+
+export function toLocalCoverageUsers(
+  rows: ReadonlyArray<
+    Pick<HistoryRow, "id" | "text" | "timestamp" | "record_timestamp" | "external_key">
+  >,
+): LocalCoverageUser[] {
   const users: LocalCoverageUser[] = [];
   for (const row of rows) {
     const text = decodeIndexedHistoryText(row.text);
@@ -104,27 +137,112 @@ export function readCliHistoryCoverageUsers(database: DatabaseSync): LocalCovera
   return users;
 }
 
-export function readCoveredCliAggregateIds(database: DatabaseSync): Set<number> {
+export function readCliHistoryCoverageUsers(database: DatabaseSync): LocalCoverageUser[] {
   const db = getNodeSqliteKysely<CoverageDatabase>(database);
-  const userIds = executeSqliteQuerySync(
+  const rows = executeSqliteQuerySync(
     database,
     db
       .selectFrom("messages")
-      .select("id")
+      .select(["id", "text", "timestamp", "record_timestamp", "external_key"])
+      .where("local_seq", "is not", null)
+      .where("role", "=", "user")
+      .where("consumed", "=", 0)
+      .where("text", "is not", null)
+      .orderBy("id"),
+  ).rows;
+  return toLocalCoverageUsers(rows);
+}
+
+type CliAggregateCoverage = {
+  dropped: Set<number>;
+  uncovered: Map<number, string>;
+};
+
+export type CliCoverageUserTurn = {
+  id: number;
+  runId?: string;
+};
+
+export function toCliCoverageUserTurn(row: {
+  id: number;
+  metadata: string | null;
+}): CliCoverageUserTurn {
+  const meta = row.metadata ? asOptionalRecord(JSON.parse(row.metadata)) : undefined;
+  return { id: row.id, runId: resolveAnsweringRunId(meta) };
+}
+
+export function readCliAggregateCoverage(database: DatabaseSync): CliAggregateCoverage {
+  const db = getNodeSqliteKysely<CoverageDatabase>(database);
+  const userTurns = executeSqliteQuerySync(
+    database,
+    db
+      .selectFrom("messages")
+      .select(["id", "metadata"])
       .where("local_seq", "is not", null)
       .where("role", "=", "user")
       .orderBy("id"),
-  ).rows.map((row) => row.id);
-  const aggregateIds = executeSqliteQuerySync(
+  ).rows.map(toCliCoverageUserTurn);
+  const aggregateRows = executeSqliteQuerySync(
     database,
-    db.selectFrom("coverage_aggregates").select("message_id").orderBy("message_id"),
-  ).rows.map((row) => row.message_id);
-  const segmentRows = executeSqliteQuerySync(
+    db.selectFrom("coverage_aggregates").select(["message_id", "run_id"]).orderBy("message_id"),
+  ).rows;
+  const aggregateIds = aggregateRows.map((row) => row.message_id);
+  const aggregateRunIds = new Map(
+    aggregateRows.flatMap((row) => (row.run_id ? [[row.message_id, row.run_id] as const] : [])),
+  );
+  const segments = executeSqliteQuerySync(
     database,
     db.selectFrom("coverage_segments").select(["import_id", "turn"]).orderBy("import_id"),
   ).rows;
+  return selectCliAggregateCoverage({
+    userTurns,
+    aggregateIds,
+    aggregateRunIds,
+    segments,
+    readStoppedTexts: (ids) => {
+      const texts = new Map<number, string>();
+      for (let offset = 0; offset < ids.length; offset += INDEX_TEXT_BATCH_ROWS) {
+        const slice = ids.slice(offset, offset + INDEX_TEXT_BATCH_ROWS);
+        if (slice.length === 0) {
+          continue;
+        }
+        const rows = executeSqliteQuerySync(
+          database,
+          db
+            .selectFrom("coverage_aggregates")
+            .select(["message_id", "stopped_text"])
+            .where("message_id", "in", slice)
+            .where("stopped_text", "is not", null),
+        ).rows;
+        for (const row of rows) {
+          const text = decodeIndexedHistoryText(row.stopped_text);
+          if (text !== null) {
+            texts.set(row.message_id, text);
+          }
+        }
+      }
+      return texts;
+    },
+    readAggregateTexts: (ids) => readIndexedTexts(database, "messages", ids),
+    readSegmentTexts: (ids) => readIndexedTexts(database, "imports", ids),
+  });
+}
+
+export function selectCliAggregateCoverage(params: {
+  userTurns: readonly CliCoverageUserTurn[];
+  aggregateIds: readonly number[];
+  aggregateRunIds?: ReadonlyMap<number, string>;
+  segments: ReadonlyArray<{ import_id: number; turn: number }>;
+  readStoppedTexts: (ids: readonly number[]) => ReadonlyMap<number, string>;
+  readAggregateTexts: (ids: readonly number[]) => ReadonlyMap<number, string>;
+  readSegmentTexts: (ids: readonly number[]) => ReadonlyMap<number, string>;
+}): CliAggregateCoverage {
+  const { userTurns, aggregateIds, segments: segmentRows } = params;
+  const userIds = userTurns.map((turn) => turn.id);
+  const dropped = new Set<number>();
+  const uncovered = new Map<number, string>();
   if (aggregateIds.length === 0 || segmentRows.length === 0) {
-    return new Set();
+    return { dropped, uncovered };
   }
   const segmentsByTurn = new Map<number, number[]>();
   for (const row of segmentRows) {
@@ -135,40 +253,76 @@ export function readCoveredCliAggregateIds(database: DatabaseSync): Set<number> 
       segmentsByTurn.set(row.turn, [row.import_id]);
     }
   }
-  const aggregatesByTurn = new Map<number, number[]>();
-  for (const aggregateId of aggregateIds) {
-    const turn = greatestUserIdAtMost(userIds, aggregateId);
-    if (turn === undefined || !segmentsByTurn.has(turn)) {
-      continue;
-    }
-    const existing = aggregatesByTurn.get(turn);
-    if (existing) {
-      existing.push(aggregateId);
-    } else {
-      aggregatesByTurn.set(turn, [aggregateId]);
+  const turnsByRunId = new Map<string, number[]>();
+  for (const turn of userTurns) {
+    if (turn.runId) {
+      const existing = turnsByRunId.get(turn.runId);
+      if (existing) {
+        existing.push(turn.id);
+      } else {
+        turnsByRunId.set(turn.runId, [turn.id]);
+      }
     }
   }
-  const dropped = new Set<number>();
-  const turns = [...aggregatesByTurn.keys()];
-  for (let offset = 0; offset < turns.length; offset += COVERAGE_TURN_BATCH) {
-    const batch = turns.slice(offset, offset + COVERAGE_TURN_BATCH);
-    const aggregateSlice = batch.flatMap((turn) => aggregatesByTurn.get(turn) ?? []);
-    const segmentSlice = batch.flatMap((turn) => segmentsByTurn.get(turn) ?? []);
-    const aggregateTexts = readIndexedTexts(database, "messages", aggregateSlice);
-    const segmentTexts = readIndexedTexts(database, "imports", segmentSlice);
-    for (const turn of batch) {
-      const aggregates = (aggregatesByTurn.get(turn) ?? []).flatMap((id) => {
+  const aggregateTurns = (aggregateId: number): number[] => {
+    const runId = params.aggregateRunIds?.get(aggregateId);
+    const runTurns = runId ? turnsByRunId.get(runId) : undefined;
+    if (runTurns?.length) {
+      const turns = runTurns.slice(0, userIndexAtMost(runTurns, aggregateId) + 1);
+      if (turns.length) {
+        return turns;
+      }
+    }
+    const nearest = userIds[userIndexAtMost(userIds, aggregateId)];
+    return nearest === undefined ? [] : [nearest];
+  };
+  const aggregatesByTurn = new Map<string, { turns: number[]; aggregateIds: number[] }>();
+  for (const aggregateId of aggregateIds) {
+    const turns = aggregateTurns(aggregateId);
+    if (!turns.some((turn) => segmentsByTurn.has(turn))) {
+      continue;
+    }
+    const key = turns.join(",");
+    const existing = aggregatesByTurn.get(key);
+    if (existing) {
+      existing.aggregateIds.push(aggregateId);
+    } else {
+      aggregatesByTurn.set(key, { turns, aggregateIds: [aggregateId] });
+    }
+  }
+  const groups = [...aggregatesByTurn.values()];
+  for (let offset = 0; offset < groups.length; offset += COVERAGE_TURN_BATCH) {
+    const batch = groups.slice(offset, offset + COVERAGE_TURN_BATCH);
+    const aggregateSlice = batch.flatMap((group) => group.aggregateIds);
+    const segmentSlice = batch.flatMap((group) =>
+      group.turns.flatMap((turn) => segmentsByTurn.get(turn) ?? []),
+    );
+    const stoppedTexts = params.readStoppedTexts(aggregateSlice);
+    const aggregateTexts = params.readAggregateTexts(aggregateSlice);
+    const segmentTexts = params.readSegmentTexts(segmentSlice);
+    for (const group of batch) {
+      const segments = group.turns
+        .flatMap((turn) => segmentsByTurn.get(turn) ?? [])
+        .flatMap((id) => {
+          const text = segmentTexts.get(id);
+          return text ? [{ text }] : [];
+        });
+      const aggregates = group.aggregateIds.flatMap((id) => {
+        const stoppedText = stoppedTexts.get(id);
+        if (stoppedText !== undefined) {
+          const rest = uncoveredStoppedText(stoppedText, segments);
+          if (rest !== undefined) {
+            uncovered.set(id, rest);
+          }
+          return [];
+        }
         const text = aggregateTexts.get(id);
         return text ? [{ id, text }] : [];
-      });
-      const segments = (segmentsByTurn.get(turn) ?? []).flatMap((id) => {
-        const text = segmentTexts.get(id);
-        return text ? [{ text }] : [];
       });
       for (const id of droppedCoveredAggregateIds({ aggregates, segments })) {
         dropped.add(id);
       }
     }
   }
-  return dropped;
+  return { dropped, uncovered };
 }

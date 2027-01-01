@@ -34,6 +34,7 @@ import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import { historyPayload, historyRpc } from "./chat-history-fixture.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { captureRpcTargetForTest } from "./rpc-source-fixtures.test-support.js";
+import { identifiedClient } from "./sessions-read-cache.test-support.js";
 
 function appendLocal(
   scope: Parameters<typeof appendTranscriptMessage>[0],
@@ -1288,3 +1289,55 @@ it("does not substitute SQLite neighbors for filtered anchors", async () => {
     expect((await read({ messageId: hidden.messageId, limit: 2 })).messages).toEqual([]);
   });
 });
+
+it.each([false, true])(
+  "anchors a covered stop only for the Android app (incognito: %s)",
+  (incognito) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const key = incognito ? "agent:main:dashboard:incognito-stop" : "agent:main:covered-stop";
+      const { scope, timestamp, native, append, write } = await seedCliHistory(
+        state,
+        key,
+        incognito,
+      );
+      const text = "Checking orders.";
+      await append("user", "Check the orders.", timestamp, { idempotencyKey: "run-1:user" });
+      const stop = {
+        idempotencyKey: "run-1:assistant",
+        provider: "openclaw",
+        model: "gateway-injected",
+        openclawDisplayContent: [{ type: "text", text }],
+        openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+      };
+      const saved = [text, "[Response interrupted]"].map((value) => ({
+        type: "text",
+        text: value,
+      }));
+      await append("assistant", saved, timestamp + 5_000, stop, "stopped");
+      await write([
+        native("prompt", "user", "Check the orders.", timestamp + 1),
+        native("line", "assistant", [{ type: "text", text }], timestamp + 1_000, "prompt"),
+      ]);
+      const context = await createHistoryReadContext();
+      for (const [id, mode, content] of [
+        ["openclaw-android", "ui", [{ type: "text", text: "\u200b" }]],
+        ["openclaw-control-ui", "ui", []],
+        ["openclaw-ios", "ui", []],
+        ["openclaw-tui", "ui", []],
+        ["gateway-client", "backend", []],
+      ] as const) {
+        const client = identifiedClient("history-reader");
+        client.connect.scopes = ["operator.admin"];
+        client.connect.client = { ...client.connect.client, id, mode };
+        const request = historyRpc(context, scope.sessionKey);
+        const page = historyPayload(await request("chat.history", {}, { client })) as HistoryPage;
+        const row = messageWithId(page, "stopped");
+        expect(row).toMatchObject({ content, openclawAbort: { aborted: true } });
+        expect(messageWithId(page, "line")).toMatchObject({ content: [{ type: "text", text }] });
+        const direct = historyPayload(
+          await request("chat.message.get", { messageId: "stopped" }, { client }),
+        );
+        expect(direct).toMatchObject({ message: { content, openclawAbort: { aborted: true } } });
+      }
+    }),
+);

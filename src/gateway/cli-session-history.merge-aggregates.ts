@@ -2,6 +2,8 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isToolResultBlock } from "../chat/tool-content.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
+import { extractAssistantTranscriptSourceText } from "../shared/chat-message-content.js";
+import { isStoppedPartialMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
   hasAssistantDisplayableNonTextContent,
   hasTranscriptMediaFacts,
@@ -76,6 +78,24 @@ export function isCliAssistantAggregateMessage(
     normalizeOptionalString(record?.idempotencyKey) ??
     normalizeOptionalString(asOptionalRecord(record?.["__openclaw"])?.idempotencyKey);
   return role === "assistant" && key?.startsWith(CLI_ASSISTANT_IDEMPOTENCY_PREFIX) === true;
+}
+
+export function readStoppedRunId(message: unknown): string | undefined {
+  const record = asOptionalRecord(message);
+  const abortRunId = normalizeOptionalString(asOptionalRecord(record?.openclawAbort)?.runId);
+  if (abortRunId) {
+    return abortRunId;
+  }
+  const key =
+    normalizeOptionalString(record?.idempotencyKey) ??
+    normalizeOptionalString(asOptionalRecord(record?.["__openclaw"])?.idempotencyKey);
+  return key?.endsWith(":assistant") ? key.slice(0, -":assistant".length) : undefined;
+}
+
+export function readStoppedPartialText(message: unknown): string | undefined {
+  return isStoppedPartialMessage(message)
+    ? (extractAssistantTranscriptSourceText(message) ?? "")
+    : undefined;
 }
 
 export function cliAssistantAggregateOwnsCanonicalAttachments(message: unknown): boolean {
@@ -273,6 +293,29 @@ export function droppedCoveredAggregateIds(params: {
     }
   }
   return dropped;
+}
+
+export function uncoveredStoppedText(
+  text: string,
+  segments: readonly CliAssistantSegment[],
+): string | undefined {
+  const words = [...text.matchAll(/\S+/gu)];
+  let next = 0;
+  for (const segment of segments) {
+    const expected = segment.text.split(" ").slice(0, words.length - next);
+    if (expected.every((word, index) => words[next + index]?.[0] === word)) {
+      next += expected.length;
+    }
+  }
+  if (next === 0) {
+    return undefined;
+  }
+  const matched = words[next - 1];
+  const rest = text.slice(matched ? matched.index + matched[0].length : text.length);
+  const separator = /^\s*/u.exec(rest)?.[0] ?? "";
+  const lastNewline = separator.lastIndexOf("\n");
+  const cut = lastNewline >= 0 ? lastNewline + 1 : separator.length;
+  return rest.slice(cut).trimEnd();
 }
 
 export function createCliAssistantCoverage(): {

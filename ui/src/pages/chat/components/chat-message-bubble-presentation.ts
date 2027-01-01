@@ -2,6 +2,7 @@ import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import type { Accessor } from "solid-js";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
+import { isStoppedPartialMessage } from "../../../../../src/shared/transcript-only-openclaw-assistant.js";
 import { parseMarkdownJson } from "../../../components/markdown-json.ts";
 import type { MarkdownRenderOptions } from "../../../components/markdown-render-options.ts";
 import {
@@ -423,7 +424,8 @@ export function prepareGroupedMessage(
     !hasMediaContent &&
     clawHubCards.length === 0 &&
     templatePluginCards.length === 0 &&
-    !normalizedMessage.replyTarget;
+    !normalizedMessage.replyTarget &&
+    !(normalizedRole === "assistant" && isStoppedPartialMessage(message));
 
   const toolMessageDisclosureId = `toolmsg:${messageKey}`;
   const toolMessageExpanded =

@@ -7,10 +7,25 @@ import {
   mergeCliHistoryRow,
   type CliHistoryIndex,
   type CliHistoryMergeStore,
+  type HistoryMatch,
   type HistoryRow,
   type HistoryTextMatch,
   type HistoryTextMatchTime,
 } from "./cli-session-history-index-policy.js";
+import {
+  decodeIndexedHistoryText,
+  noteImportedCliCoverage,
+  selectCliAggregateCoverage,
+  toCliCoverageUserTurn,
+  toLocalCoverageUsers,
+} from "./cli-session-history-index.coverage.js";
+import {
+  cliAssistantAggregateOwnsCanonicalAttachments,
+  createCliAssistantCoverage,
+  isNativeToolResultMessage,
+  readStoppedPartialText,
+  readStoppedRunId,
+} from "./cli-session-history.merge-aggregates.js";
 
 function addToGroup(groups: Map<string, HistoryRow[]>, key: string, row: HistoryRow): void {
   const group = groups.get(key);
@@ -28,6 +43,13 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
   private readonly messageOrdinals = new Map<string, number>();
   private readonly nativeTurns = new ChatTurnVisibility();
   private readonly localRuns = new ChatTurnVisibility();
+  private readonly coverage = createCliAssistantCoverage();
+  private readonly coverageSegments: Array<{ import_id: number; turn: number }> = [];
+  private readonly nativeToolResultImports = new Set<number>();
+  private readonly stoppedTexts = new Map<number, string>();
+  private readonly stoppedRunIds = new Map<number, string>();
+  private readonly stoppedAt = new Map<string, number>();
+  private uncoveredTexts: ReadonlyMap<number, string> = new Map();
   private nextLocal = 0;
   count = 0;
   readonly fileBytes = 0;
@@ -38,13 +60,26 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
       const id = seq - 1;
       this.nextLocal = Math.max(this.nextLocal, id + 1);
       if (!this.messages.has(id)) {
-        this.messages.set(id, createCliHistoryRow(message, id, seq));
+        const row = createCliHistoryRow(message, id, seq);
+        this.messages.set(id, row);
+        const stoppedText = readStoppedPartialText(message);
+        if (stoppedText !== undefined && !cliAssistantAggregateOwnsCanonicalAttachments(message)) {
+          this.stoppedTexts.set(id, stoppedText);
+          const runId = readStoppedRunId(message);
+          if (runId) {
+            this.stoppedRunIds.set(id, runId);
+            this.stoppedAt.set(runId, row.timestamp ?? Infinity);
+          }
+        }
       }
     }
   }
 
   appendImported(message: unknown): void {
     this.nativeTurns.observeNative(message);
+    if (isNativeToolResultMessage(message)) {
+      this.nativeToolResultImports.add(this.imports.length);
+    }
     this.imports.push(createCliHistoryRow(message, this.imports.length));
   }
 
@@ -122,9 +157,33 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
         missing: create("missing"),
       };
     };
+    const hasStopped = this.stoppedTexts.size > 0;
+    const localUsers = this.order.filter((row) => row.role === "user");
+    if (hasStopped) {
+      this.coverage.setLocalUsers(
+        toLocalCoverageUsers(localUsers.filter((row) => row.consumed !== 1)),
+      );
+    }
+    const noteCoverage = (
+      imported: Omit<HistoryRow, "payload">,
+      match?: HistoryMatch,
+      byIdentity = false,
+      byRecordTime = false,
+    ) => {
+      const turn = noteImportedCliCoverage(this.coverage, imported, {
+        match,
+        byIdentity,
+        byRecordTime,
+        toolResult: this.nativeToolResultImports.has(imported.id),
+      });
+      if (turn !== undefined) {
+        this.coverageSegments.push({ import_id: imported.id, turn });
+      }
+    };
     const store: CliHistoryMergeStore = {
       nativeTurns: this.nativeTurns,
       localRuns: this.localRuns,
+      stoppedAt: this.stoppedAt,
       matchExternal: (identity) => external.get(identity),
       matchMedia: (identity) =>
         media.get(identity)?.find((row) => row.consumed === RESERVED_FOR_MEDIA_MATCH),
@@ -139,10 +198,14 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
         Object.assign(row, match, { consumed: 1 });
         registerExternal(row);
       },
+      onMatch: hasStopped ? noteCoverage : undefined,
     };
     let expanded = false;
     for (const imported of this.imports) {
       if (!mergeCliHistoryRow(imported, store, covered?.get(imported.id))) {
+        if (hasStopped) {
+          noteCoverage(imported);
+        }
         const row = {
           ...imported,
           id: this.nextLocal++,
@@ -155,6 +218,41 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
         registerExternal(row);
         expanded = true;
       }
+    }
+    this.coverage.release();
+    if (hasStopped) {
+      const readTexts =
+        (read: (id: number) => HistoryRow | undefined) => (ids: readonly number[]) =>
+          new Map(
+            ids.flatMap((id) => {
+              const text = decodeIndexedHistoryText(read(id)?.text ?? null);
+              return text ? [[id, text] as const] : [];
+            }),
+          );
+      this.uncoveredTexts = selectCliAggregateCoverage({
+        userTurns: localUsers.map(toCliCoverageUserTurn),
+        aggregateIds: [...this.stoppedTexts.keys()],
+        aggregateRunIds: this.stoppedRunIds,
+        segments: this.coverageSegments,
+        readStoppedTexts: (ids) =>
+          new Map(
+            ids.flatMap((id) => {
+              const text = this.stoppedTexts.get(id);
+              return text === undefined ? [] : [[id, text] as const];
+            }),
+          ),
+        readAggregateTexts: readTexts((id) => this.messages.get(id)),
+        readSegmentTexts: readTexts((id) => this.imports[id]),
+      }).uncovered;
+      for (const id of this.stoppedTexts.keys()) {
+        const row = this.messages.get(id);
+        if (row) {
+          row.text = null;
+          row.drift_text = null;
+        }
+      }
+      this.stoppedTexts.clear();
+      this.stoppedRunIds.clear();
     }
     if (expanded) {
       this.order = orderCliHistoryRows(this.order);
@@ -190,6 +288,10 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
     return payload ? JSON.parse(payload) : undefined;
   }
 
+  uncoveredText(id: number): string | undefined {
+    return this.uncoveredTexts.get(id);
+  }
+
   localOrdinal(seq: number): number | undefined {
     const row = this.messages.get(seq - 1);
     return row?.local_seq === seq ? (row.ordinal ?? undefined) : undefined;
@@ -200,6 +302,10 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
   }
 
   close(): void {
+    this.coverage.release();
+    this.stoppedTexts.clear();
+    this.stoppedRunIds.clear();
+    this.uncoveredTexts = new Map();
     this.messages.clear();
     this.imports.length = 0;
     this.order.length = 0;

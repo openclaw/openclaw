@@ -131,7 +131,10 @@ internal fun prepareCompletedWorkSpans(
 
   fun isCompletedReply(item: ChatTimelineItem): Boolean = item is ChatTimelineItem.Message && isOutput(item) && hasReplyContent(item.message) && item.message.phase != "commentary" && !hasUnresolvedWork(item)
 
-  fun isWork(item: ChatTimelineItem): Boolean = isOutput(item) && (item !is ChatTimelineItem.Message || (!hasMedia(item.message) && item.message.phase != "final_answer"))
+  // A marker-only stopped reply is the visible outcome, not foldable work.
+  fun isWork(item: ChatTimelineItem): Boolean =
+    isOutput(item) &&
+      (item !is ChatTimelineItem.Message || (!hasMedia(item.message) && item.message.phase != "final_answer" && !(item.message.interrupted && !hasReplyContent(item.message))))
   // Steering messages continue an existing run; they are not completed-turn boundaries.
   val runTurns = mutableMapOf<String, Int>()
   val continuations = mutableMapOf<Int, Int>()

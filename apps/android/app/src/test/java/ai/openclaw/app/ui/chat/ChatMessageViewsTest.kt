@@ -326,13 +326,15 @@ class ChatMessageViewsTest {
     composeRule.setContent {
       Column {
         GeometryTranscriptBubble("stopped", "assistant", "stopped reply", interrupted = true)
+        GeometryTranscriptBubble("marker-only", "assistant", "", interrupted = true, content = emptyList())
+        GeometryTranscriptBubble("empty", "assistant", "", content = emptyList())
         GeometryTranscriptBubble("finished", "assistant", "finished reply")
       }
     }
 
     composeRule.onNode(hasText("stopped reply") and hasText("Interrupted")).assertIsDisplayed()
     composeRule.onNodeWithText("finished reply").assertIsDisplayed()
-    composeRule.onAllNodesWithText("Interrupted", useUnmergedTree = true).assertCountEquals(1)
+    composeRule.onAllNodesWithText("Interrupted", useUnmergedTree = true).assertCountEquals(2)
   }
 
   @Test

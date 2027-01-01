@@ -1,11 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, it, vi } from "vitest";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { describe, expect, it, vi } from "vitest";
 import {
   formatCliImageTurnContext,
   hashCliImageTurnEntryId,
 } from "../agents/cli-image-turn-correlation.js";
+import { buildCliSessionDriftNote } from "../agents/cli-session-drift.js";
 import {
   appendTranscriptMessage,
   replaceSessionEntry,
@@ -15,6 +17,7 @@ import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sql
 import type { ChatHistoryPageParams } from "../config/sessions/session-history-types.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { confirmPersistedSteerTargetRunId } from "../sessions/user-turn-transcript-updates.js";
+import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { OpenClawAgentDatabaseReadOnlyScope } from "../state/openclaw-agent-db-readonly-scope.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import {
@@ -22,9 +25,14 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { readChatHistoryPageKernel } from "./chat-history-page-kernel.js";
+import { selectCliAggregateCoverage } from "./cli-session-history-index.coverage.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import * as claudeSource from "./cli-session-history.claude-snapshot.js";
-import { prepareCliSessionHistoryReader, type CliHistoryReaders } from "./cli-session-history.js";
+import {
+  prepareCliSessionHistoryReader,
+  readChatHistoryMessageFromReaders,
+  type CliHistoryReaders,
+} from "./cli-session-history.js";
 import { claudeUser, cliMeta, withClaudeProjectsDir } from "./cli-session-history.test-support.js";
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
 import { readChatHistoryMessageId, readChatHistoryMessageSeq } from "./session-history-tail.js";
@@ -363,6 +371,57 @@ it("keeps unrelated local bodies out of the Claude index without losing shared t
     expect(index.count).toBe(3);
     const pageSize = Number(database.prepare("PRAGMA page_size").get()?.page_size);
     expect((pages() - initial) * pageSize).toBeLessThan(128 * 1024);
+  } finally {
+    index.close();
+  }
+});
+
+it("releases stopped-reply comparison text before the history index is cached", () => {
+  using open = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
+  const index = new CliSessionHistoryIndex();
+  try {
+    const database = expectDefined(open.mock.results[0]?.value, "temporary history database");
+    index.appendLocal([
+      { seq: 1, message: { role: "user", content: "Which customer ordered most?", timestamp: 1 } },
+      {
+        seq: 2,
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Checking orders.\n\n    echo rea" }],
+          openclawDisplayContent: [{ type: "text", text: "Checking orders.\n\n    echo rea" }],
+          openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+          idempotencyKey: "run-1:assistant",
+          timestamp: 2,
+        },
+      },
+    ]);
+    index.appendImported({
+      role: "user",
+      content: "Which customer ordered most?",
+      timestamp: 1,
+      __openclaw: { importedFrom: "claude-cli" },
+    });
+    index.appendImported({
+      role: "assistant",
+      content: "Checking orders.",
+      timestamp: 2,
+      __openclaw: { importedFrom: "claude-cli" },
+    });
+    index.finish();
+    expect(index.uncoveredText(1)).toBe("    echo rea");
+    const retained = database
+      .prepare("SELECT stopped_text FROM coverage_aggregates WHERE stopped_text IS NOT NULL")
+      .all();
+    expect(retained).toEqual([]);
+    expect(database.prepare("SELECT text, drift_text FROM messages WHERE id = 1").get()).toEqual({
+      text: null,
+      drift_text: null,
+    });
+    expect(
+      database
+        .prepare("SELECT id FROM messages WHERE role = ? AND text = ?")
+        .all("assistant", JSON.stringify("Checking orders.\n\n    echo rea")),
+    ).toEqual([]);
   } finally {
     index.close();
   }
@@ -722,5 +781,887 @@ it("pages merged incognito CLI history without allocating SQLite", async () => {
     } finally {
       open.mockRestore();
     }
+  });
+});
+
+describe.each([
+  ["saved", {}],
+  ["incognito", { incognito: true }],
+] as const)("stopped Claude CLI replies in a %s chat", (_kind, incognito) => {
+  it.each([
+    [
+      "every message",
+      "Checking orders.\n\nChecking status.",
+      ["Checking orders.", "Checking status."],
+      [],
+    ],
+    [
+      "all but the unfinished message",
+      "Checking orders.\n\nChecking status.\n\nExample Noo",
+      ["Checking orders.", "Checking status."],
+      ["Example Noo"],
+    ],
+    [
+      "all but the unfinished indented line",
+      "Checking orders.\n\n    echo rea",
+      ["Checking orders."],
+      ["    echo rea"],
+    ],
+    [
+      "only a partly matching word",
+      "Checking orders now",
+      ["Checking orders."],
+      ["Checking orders now"],
+    ],
+    ["no message", "Checking orders.", [], ["Checking orders."]],
+  ] as const)(
+    "shows each message once when the Claude session file has %s",
+    async (_name, partial, nativeTexts, stoppedTexts) => {
+      await withPagingHistory("cli-stopped", async (fixture) => {
+        const { scope, entry, readers, filePath, homeDir } = fixture;
+        const stopped = local("stopped", "question", partial, 5_000);
+        await fixture.setEvents([
+          local("question", null, "Which customer ordered most?", 1_000, "user"),
+          {
+            ...stopped,
+            message: {
+              ...stopped.message,
+              content: [
+                { type: "text", text: partial },
+                { type: "text", text: "[Response interrupted]" },
+              ],
+              openclawDisplayContent: [{ type: "text", text: partial }],
+              openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+              idempotencyKey: "run-1:assistant",
+              provider: "openclaw",
+              model: "gateway-injected",
+            },
+          },
+        ]);
+        await fs.writeFile(
+          filePath,
+          [
+            native("native-question", "Which customer ordered most?", 1_001, "user"),
+            ...nativeTexts.map((text, index) => native(`native-${index}`, text, 2_000 + index)),
+          ].join("\n"),
+        );
+        await fixture.owner.run(fixture.target.database, async () => {
+          const params = {
+            ...historyParams({ scope, entry }, homeDir),
+            entry: { ...entry, ...incognito },
+          };
+          const page = await withCliReader(params, readers, async (cli) => {
+            const expanded = await cli.readers.readSessionMessageByIdAsync(scope, "stopped");
+            expect(expanded.found).toBe(true);
+            expect(
+              readAssistantDisplayContent(asOptionalRecord(expanded.message)).map(
+                (block) => block.text,
+              ),
+            ).toEqual(stoppedTexts);
+            const [quoted] = await cli.readers.readSessionMessagesByIdsAsync(scope, {
+              messageIds: ["stopped"],
+              options: { historyVisibility: {} },
+              replyPreview: {},
+            });
+            const quotedText = JSON.stringify(quoted?.message ?? null);
+            expect(quoted?.found).toBe(true);
+            const covered = stoppedTexts.length === 0;
+            for (const text of covered ? nativeTexts : stoppedTexts) {
+              expect(quotedText).toContain(text.trim());
+            }
+            for (const text of covered ? [] : nativeTexts) {
+              expect(quotedText).not.toContain(text);
+            }
+            return readPreparedPage(params, cli);
+          });
+          const direct = await readChatHistoryMessageFromReaders(
+            { ...params, sessionId: scope.sessionId, messageId: "stopped" },
+            readers,
+          );
+          expect(direct.found).toBe(true);
+          expect(
+            readAssistantDisplayContent(asOptionalRecord(direct.message)).map(
+              (block) => block.text,
+            ),
+          ).toEqual(stoppedTexts);
+          expect(JSON.stringify(direct.message).match(/\[Response interrupted\]/g)).toHaveLength(1);
+          const replies = page.messages
+            .map((message) => asOptionalRecord(message))
+            .filter((message) => message?.role === "assistant");
+          const texts = (aborted: boolean) =>
+            replies
+              .filter((message) => Boolean(message?.openclawAbort) === aborted)
+              .flatMap((message) =>
+                typeof message?.content === "string"
+                  ? [message.content]
+                  : readAssistantDisplayContent(message).map((block) => block.text),
+              );
+          expect(texts(false)).toEqual(nativeTexts);
+          expect(texts(true)).toEqual(stoppedTexts);
+          expect(replies.filter((message) => message?.openclawAbort)).toHaveLength(1);
+        });
+      });
+    },
+  );
+
+  it("reconciles stopped text written before two steering inputs in the same run", async () => {
+    await withPagingHistory("cli-stopped-steer", async (fixture) => {
+      const { scope, entry, readers, filePath, homeDir } = fixture;
+      const question = local("question", null, "Which customer ordered most?", 1_000, "user");
+      const steer = local("steer", "question", "Also check refunds.", 3_000, "user");
+      const steerAgain = local("steer-again", "steer", "And check status.", 4_000, "user");
+      const stopped = local(
+        "stopped",
+        "steer-again",
+        "Checking orders.\n\nChecking status.\n\nExample Noo",
+        5_000,
+      );
+      await fixture.setEvents([
+        {
+          ...question,
+          message: {
+            ...question.message,
+            __openclaw: { id: "question", idempotencyKey: "run-1:user" },
+          },
+        },
+        {
+          ...steer,
+          message: {
+            ...steer.message,
+            __openclaw: {
+              id: "steer",
+              idempotencyKey: "run-2:user",
+              steerTargetRunId: "run-1",
+            },
+          },
+        },
+        {
+          ...steerAgain,
+          message: {
+            ...steerAgain.message,
+            __openclaw: {
+              id: "steer-again",
+              idempotencyKey: "run-3:user",
+              steerTargetRunId: "run-1",
+            },
+          },
+        },
+        {
+          ...stopped,
+          message: {
+            ...stopped.message,
+            content: [
+              { type: "text", text: "Checking orders.\n\nChecking status.\n\nExample Noo" },
+              { type: "text", text: "[Response interrupted]" },
+            ],
+            openclawDisplayContent: [
+              { type: "text", text: "Checking orders.\n\nChecking status.\n\nExample Noo" },
+            ],
+            openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+            idempotencyKey: "run-1:assistant",
+            provider: "openclaw",
+            model: "gateway-injected",
+          },
+        },
+      ]);
+      await fs.writeFile(
+        filePath,
+        [
+          native("native-question", "Which customer ordered most?", 1_001, "user"),
+          native("native-0", "Checking orders.", 2_000),
+          native("native-1", "Checking status.", 3_500),
+        ].join("\n"),
+      );
+      await fixture.owner.run(fixture.target.database, async () => {
+        const params = {
+          ...historyParams({ scope, entry }, homeDir),
+          entry: { ...entry, ...incognito },
+        };
+        const page = await withCliReader(params, readers, async (cli) =>
+          readPreparedPage(params, cli),
+        );
+        const aborted = page.messages
+          .map((message) => asOptionalRecord(message))
+          .filter((message) => message?.openclawAbort);
+        expect(aborted).toHaveLength(1);
+        expect(readAssistantDisplayContent(aborted[0]).map((block) => block.text)).toEqual([
+          "Example Noo",
+        ]);
+        let localPageReads = 0;
+        const countingReaders = {
+          ...readers,
+          readSessionMessagesPageWithStatsAsync: async (
+            ...args: Parameters<typeof readers.readSessionMessagesPageWithStatsAsync>
+          ) => {
+            localPageReads += 1;
+            return readers.readSessionMessagesPageWithStatsAsync(...args);
+          },
+        };
+        const direct = await readChatHistoryMessageFromReaders(
+          { ...params, sessionId: scope.sessionId, messageId: "stopped" },
+          countingReaders,
+        );
+        expect(
+          readAssistantDisplayContent(asOptionalRecord(direct.message)).map((block) => block.text),
+        ).toEqual(["Example Noo"]);
+        if ("incognito" in incognito) {
+          expect(localPageReads).toBeLessThanOrEqual(1);
+        }
+      });
+    });
+  });
+});
+
+it("expands an incognito stopped reply with no covering native text without a full build", async () => {
+  await withPagingHistory("cli-stopped-uncovered", async (fixture) => {
+    const { scope, entry, readers, filePath, homeDir } = fixture;
+    const question = local("question", null, "Which customer ordered most?", 1_000, "user");
+    const stopped = local("stopped", "question", "Checking orders.", 5_000);
+    await fixture.setEvents([
+      {
+        ...question,
+        message: {
+          ...question.message,
+          __openclaw: { id: "question", idempotencyKey: "run-1:user" },
+        },
+      },
+      {
+        ...stopped,
+        message: {
+          ...stopped.message,
+          content: [
+            { type: "text", text: "Checking orders." },
+            { type: "text", text: "[Response interrupted]" },
+          ],
+          openclawDisplayContent: [{ type: "text", text: "Checking orders." }],
+          openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+          idempotencyKey: "run-1:assistant",
+          provider: "openclaw",
+          model: "gateway-injected",
+        },
+      },
+    ]);
+    await fs.writeFile(
+      filePath,
+      native("native-question", "Which customer ordered most?", 1_001, "user"),
+    );
+    await fixture.owner.run(fixture.target.database, async () => {
+      const params = {
+        ...historyParams({ scope, entry }, homeDir),
+        entry: { ...entry, incognito: true as const },
+      };
+      let localPageReads = 0;
+      const countingReaders = {
+        ...readers,
+        readSessionMessagesPageWithStatsAsync: async (
+          ...args: Parameters<typeof readers.readSessionMessagesPageWithStatsAsync>
+        ) => {
+          localPageReads += 1;
+          return readers.readSessionMessagesPageWithStatsAsync(...args);
+        },
+      };
+      const direct = await readChatHistoryMessageFromReaders(
+        { ...params, sessionId: scope.sessionId, messageId: "stopped" },
+        countingReaders,
+      );
+      expect(direct.found).toBe(true);
+      expect(
+        readAssistantDisplayContent(asOptionalRecord(direct.message)).map((block) => block.text),
+      ).toEqual(["Checking orders."]);
+      expect(localPageReads).toBeLessThanOrEqual(1);
+    });
+  });
+});
+
+it("does not trim an incognito stopped reply against an earlier repeated prompt", async () => {
+  await withPagingHistory("cli-stopped-repeat", async (fixture) => {
+    const { scope, entry, readers, filePath, homeDir } = fixture;
+    const first = local("first", null, "continue", 1_000, "user");
+    const firstReply = local("first-reply", "first", "A one.", 2_000);
+    const second = local("second", "first-reply", "continue", 3_000, "user");
+    const stopped = local("stopped", "second", "A one. A still", 5_000);
+    await fixture.setEvents([
+      {
+        ...first,
+        message: { ...first.message, __openclaw: { id: "first", idempotencyKey: "run-0:user" } },
+      },
+      firstReply,
+      {
+        ...second,
+        message: {
+          ...second.message,
+          __openclaw: { id: "second", idempotencyKey: "run-1:user" },
+        },
+      },
+      {
+        ...stopped,
+        message: {
+          ...stopped.message,
+          content: [
+            { type: "text", text: "A one. A still" },
+            { type: "text", text: "[Response interrupted]" },
+          ],
+          openclawDisplayContent: [{ type: "text", text: "A one. A still" }],
+          openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+          idempotencyKey: "run-1:assistant",
+          provider: "openclaw",
+          model: "gateway-injected",
+        },
+      },
+    ]);
+    await fs.writeFile(
+      filePath,
+      [
+        native("native-first", "continue", 1_001, "user"),
+        native("native-first-reply", "A one.", 2_000),
+        native("native-second", "continue", 3_001, "user"),
+      ].join("\n"),
+    );
+    await fixture.owner.run(fixture.target.database, async () => {
+      const params = {
+        ...historyParams({ scope, entry }, homeDir),
+        entry: { ...entry, incognito: true as const },
+      };
+      const direct = await readChatHistoryMessageFromReaders(
+        { ...params, sessionId: scope.sessionId, messageId: "stopped" },
+        readers,
+      );
+      expect(
+        readAssistantDisplayContent(asOptionalRecord(direct.message)).map((block) => block.text),
+      ).toEqual(["A one. A still"]);
+    });
+  });
+});
+
+it("falls back when a repeated prompt is the only proof inside the native tail", async () => {
+  await withPagingHistory("cli-stopped-repeat-tail", async (fixture) => {
+    const { scope, entry, readers, filePath, homeDir } = fixture;
+    const question = local("question", null, "continue", 1_000, "user");
+    const stopped = local("stopped", "question", "Old one. Old two. Old still", 5_000);
+    const later = local("later", "stopped", "continue", 400_000, "user");
+    await fixture.setEvents([
+      {
+        ...question,
+        message: {
+          ...question.message,
+          __openclaw: { id: "question", idempotencyKey: "run-1:user" },
+        },
+      },
+      {
+        ...stopped,
+        message: {
+          ...stopped.message,
+          content: [
+            { type: "text", text: "Old one. Old two. Old still" },
+            { type: "text", text: "[Response interrupted]" },
+          ],
+          openclawDisplayContent: [{ type: "text", text: "Old one. Old two. Old still" }],
+          openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+          idempotencyKey: "run-1:assistant",
+          provider: "openclaw",
+          model: "gateway-injected",
+        },
+      },
+      {
+        ...later,
+        message: { ...later.message, __openclaw: { id: "later", idempotencyKey: "run-2:user" } },
+      },
+    ]);
+    await fs.writeFile(
+      filePath,
+      [
+        native("native-question", "continue", 1_001, "user"),
+        native("native-one", "Old one.", 2_000),
+        native("native-two", "Old two.", 3_000),
+        native("native-padding", "x".repeat(9 * 1024 * 1024), 300_000),
+        native("native-later", "continue", 400_001, "user"),
+      ].join("\n"),
+    );
+    await fixture.owner.run(fixture.target.database, async () => {
+      const params = {
+        ...historyParams({ scope, entry }, homeDir),
+        entry: { ...entry, incognito: true as const },
+      };
+      const direct = await readChatHistoryMessageFromReaders(
+        { ...params, sessionId: scope.sessionId, messageId: "stopped" },
+        readers,
+      );
+      expect(
+        readAssistantDisplayContent(asOptionalRecord(direct.message)).map((block) => block.text),
+      ).toEqual(["Old still"]);
+    });
+  });
+});
+
+function stoppedLocal(id: string, parentId: string, text: string, timestamp: number, run: string) {
+  const row = local(id, parentId, text, timestamp);
+  return {
+    ...row,
+    message: {
+      ...row.message,
+      content: [
+        { type: "text", text },
+        { type: "text", text: "[Response interrupted]" },
+      ],
+      openclawDisplayContent: [{ type: "text", text }],
+      openclawAbort: { aborted: true, origin: "rpc", runId: run },
+      idempotencyKey: `${run}:assistant`,
+      provider: "openclaw",
+      model: "gateway-injected",
+    },
+  };
+}
+
+function promptLocal(id: string, parentId: string | null, text: string, at: number, run: string) {
+  const row = local(id, parentId, text, at, "user");
+  return {
+    ...row,
+    message: { ...row.message, __openclaw: { id, idempotencyKey: `${run}:user` } },
+  };
+}
+
+it.each([{}, { incognito: true as const }])(
+  "quotes several stopped replies from one local read with %o",
+  async (incognito) => {
+    await withPagingHistory("cli-stopped-quotes", async (fixture) => {
+      const { scope, entry, readers, filePath, homeDir } = fixture;
+      const long = "word ".repeat(200).trim();
+      const cases = [
+        { native: "Checking orders.", tail: "Example Noo" },
+        { native: long, tail: "After the long part" },
+        { native: "Checking status.", tail: "" },
+        { native: "Checking refunds.", tail: long },
+      ];
+      const events: Record<string, unknown>[] = [];
+      const lines: string[] = [];
+      let parent: string | null = null;
+      for (const [turn, item] of cases.entries()) {
+        const at = 1_000_000 * (turn + 1);
+        const text = [item.native, item.tail].filter(Boolean).join("\n\n");
+        events.push(promptLocal(`prompt-${turn}`, parent, `Question ${turn}`, at, `run-${turn}`));
+        events.push(stoppedLocal(`stop-${turn}`, `prompt-${turn}`, text, at + 3, `run-${turn}`));
+        lines.push(native(`native-prompt-${turn}`, `Question ${turn}`, at + 1, "user"));
+        lines.push(native(`native-reply-${turn}`, item.native, at + 2));
+        parent = `stop-${turn}`;
+      }
+      await fixture.setEvents(events);
+      await fs.writeFile(filePath, lines.join("\n"));
+      await fixture.owner.run(fixture.target.database, async () => {
+        const params = {
+          ...historyParams({ scope, entry }, homeDir),
+          entry: { ...entry, ...incognito },
+        };
+        const readPage = vi.fn(readers.readSessionMessagesPageWithStatsAsync);
+        const readBatch = vi.fn(readers.readSessionMessagesByIdsAsync);
+        const counted = {
+          ...readers,
+          readSessionMessagesPageWithStatsAsync: readPage,
+          readSessionMessagesByIdsAsync: readBatch,
+        };
+        await withCliReader(params, counted, async (cli) => {
+          readPage.mockClear();
+          const quotes = await cli.readers.readSessionMessagesByIdsAsync(scope, {
+            messageIds: cases.map((_item, turn) => `stop-${turn}`),
+            options: { historyVisibility: {} },
+            replyPreview: {},
+          });
+          expect(readBatch).toHaveBeenCalledTimes(1);
+          expect(readPage).not.toHaveBeenCalled();
+          const previews = quotes.map((quote) => asOptionalRecord(quote.message));
+          expect(previews.map((message) => message?.content)).toEqual([
+            [{ type: "text", text: "Example Noo" }],
+            [{ type: "text", text: "After the long part" }],
+            [{ type: "text", text: "Checking status." }],
+            [{ type: "text", text: `${long.slice(0, 500)}\n...(truncated)...` }],
+          ]);
+          expect(
+            previews.map((message) => asOptionalRecord(message?.["__openclaw"])?.truncated),
+          ).toEqual([undefined, undefined, undefined, true]);
+          expect(previews.every((message) => message?.openclawAbort)).toBe(true);
+        });
+      });
+    });
+  },
+);
+
+it.each([
+  {
+    name: "a legacy note on the repeated prompt",
+    nativeSecond: `${buildCliSessionDriftNote(["prompt-tools"])}\n\ncontinue`,
+    nativeFirst: true,
+    pages: 2,
+  },
+  { name: "an earlier local repeat missing from Claude", nativeSecond: "continue", pages: 1 },
+  {
+    name: "a later local repeat missing from Claude",
+    nativeSecond: "continue",
+    later: true,
+    pages: 1,
+  },
+])("expands an incognito stop like the full reader with $name", async (item) => {
+  await withPagingHistory("cli-stopped-canonical", async (fixture) => {
+    const { scope, entry, readers, filePath, homeDir } = fixture;
+    const partial = "A one. A still";
+    await fixture.setEvents([
+      ...(item.later
+        ? [promptLocal("second", null, "continue", 3_000, "run-1")]
+        : [
+            promptLocal("first", null, "continue", 1_000, "run-0"),
+            promptLocal("second", "first", "continue", 3_000, "run-1"),
+          ]),
+      stoppedLocal("stopped", "second", partial, 5_000, "run-1"),
+      ...(item.later ? [promptLocal("later", "stopped", "continue", 7_000, "run-2")] : []),
+    ]);
+    await fs.writeFile(
+      filePath,
+      [
+        ...(item.nativeFirst ? [native("native-first", "continue", 1_001, "user")] : []),
+        ...(item.nativeFirst ? [native("native-first-reply", "A one.", 2_000)] : []),
+        native("native-second", item.nativeSecond, 3_001, "user"),
+        ...(item.nativeFirst ? [] : [native("native-second-reply", "A one.", 4_000)]),
+      ].join("\n"),
+    );
+    await fixture.owner.run(fixture.target.database, async () => {
+      const params = {
+        ...historyParams({ scope, entry }, homeDir),
+        entry: { ...entry, incognito: true as const },
+      };
+      const full = await withCliReader(params, readers, (cli) =>
+        cli.readers.readSessionMessageByIdAsync(scope, "stopped"),
+      );
+      const readPage = vi.fn(readers.readSessionMessagesPageWithStatsAsync);
+      const direct = await readChatHistoryMessageFromReaders(
+        { ...params, sessionId: scope.sessionId, messageId: "stopped" },
+        {
+          ...readers,
+          readHistoryRevision: undefined,
+          readSessionMessagesPageWithStatsAsync: readPage,
+        },
+      );
+      const texts = (result: typeof direct) =>
+        readAssistantDisplayContent(asOptionalRecord(result.message)).map((block) => block.text);
+      expect(texts(full)).toEqual([partial]);
+      expect(texts(direct)).toEqual(texts(full));
+      expect(readPage).toHaveBeenCalledTimes(item.pages);
+    });
+  });
+});
+
+it("keeps a completed aggregate on its nearest turn instead of walking back through a steer", () => {
+  const result = selectCliAggregateCoverage({
+    userTurns: [{ id: 1 }, { id: 3, runId: "run-1" }],
+    aggregateIds: [4],
+    segments: [{ import_id: 10, turn: 1 }],
+    readStoppedTexts: () => new Map(),
+    readAggregateTexts: () => new Map([[4, "Checking status."]]),
+    readSegmentTexts: () => new Map([[10, "Checking status."]]),
+  });
+  expect(result.dropped).toEqual(new Set());
+});
+
+it("groups a stopped reply by its recorded run and leaves its native rows alone", () => {
+  const result = selectCliAggregateCoverage({
+    userTurns: [
+      { id: 1, runId: "run-1" },
+      { id: 3, runId: "run-1" },
+    ],
+    aggregateIds: [4],
+    aggregateRunIds: new Map([[4, "run-1"]]),
+    segments: [
+      { import_id: 10, turn: 1 },
+      { import_id: 11, turn: 3 },
+    ],
+    readStoppedTexts: () => new Map([[4, "Checking orders.\n\nChecking status."]]),
+    readAggregateTexts: () => new Map(),
+    readSegmentTexts: () =>
+      new Map([
+        [10, "Checking orders."],
+        [11, "Checking status."],
+      ]),
+  });
+  expect(result.uncovered).toEqual(new Map([[4, ""]]));
+});
+
+it.each([
+  { name: "sent time", firstAt: 1_000, secondAt: 641_000, recordedAt: undefined },
+  { name: "recorded time", firstAt: 1_000_000, secondAt: 1_400_000, recordedAt: 1_800_000 },
+])(
+  "expands an incognito stop without a full read when an older repeat cannot match by $name",
+  async (item) => {
+    await withPagingHistory("cli-stopped-repeat-window", async (fixture) => {
+      const { scope, entry, readers, filePath, homeDir } = fixture;
+      const promptAt = item.recordedAt ?? item.secondAt;
+      const second = promptLocal("second", "first-reply", "continue", item.secondAt, "run-1");
+      await fixture.setEvents([
+        promptLocal("first", null, "continue", item.firstAt, "run-0"),
+        local("first-reply", "first", "A one.", item.firstAt + 1_000),
+        item.recordedAt === undefined
+          ? second
+          : {
+              ...second,
+              message: {
+                ...second.message,
+                __openclaw: {
+                  ...second.message["__openclaw"],
+                  recordTimestampMs: item.recordedAt,
+                },
+              },
+            },
+        stoppedLocal("stopped", "second", "A one. A still", promptAt + 2_000, "run-1"),
+      ]);
+      await fs.writeFile(
+        filePath,
+        [
+          native("native-first", "continue", item.firstAt + 1, "user"),
+          native("native-first-reply", "A one.", item.firstAt + 1_000),
+          native("native-second", "continue", promptAt + 1, "user"),
+          native("native-second-reply", "A one.", promptAt + 1_000),
+        ].join("\n"),
+      );
+      await fixture.owner.run(fixture.target.database, async () => {
+        const params = {
+          ...historyParams({ scope, entry }, homeDir),
+          entry: { ...entry, incognito: true as const },
+        };
+        const readPage = vi.fn(readers.readSessionMessagesPageWithStatsAsync);
+        const direct = await readChatHistoryMessageFromReaders(
+          { ...params, sessionId: scope.sessionId, messageId: "stopped" },
+          {
+            ...readers,
+            readHistoryRevision: undefined,
+            readSessionMessagesPageWithStatsAsync: readPage,
+          },
+        );
+        expect(
+          readAssistantDisplayContent(asOptionalRecord(direct.message)).map((block) => block.text),
+        ).toEqual(["A still"]);
+        expect(readPage).toHaveBeenCalledTimes(1);
+      });
+    });
+  },
+);
+
+type NativeBlock = Record<string, unknown>;
+const toolUse = (id: string): NativeBlock => ({
+  type: "tool_use",
+  id,
+  name: "Bash",
+  input: { command: id },
+});
+const textBlock = (text: string): NativeBlock => ({ type: "text", text });
+const COVERED = "";
+const CODE = "```sh\necho one\n  echo two\n```";
+
+const stopShapes: Array<{
+  name: string;
+  stop: string;
+  blocks: NativeBlock[];
+  tail: string;
+  late?: boolean;
+}> = [
+  {
+    name: "during text",
+    stop: "Checking orders.\n\nExample Noo",
+    blocks: [textBlock("Checking orders."), toolUse("orders")],
+    tail: "Example Noo",
+  },
+  {
+    name: "during a command",
+    stop: "Checking orders.\n\nChecking status.",
+    blocks: [
+      textBlock("Checking orders."),
+      toolUse("orders"),
+      textBlock("Checking status."),
+      toolUse("status"),
+    ],
+    tail: COVERED,
+  },
+  {
+    name: "between blocks",
+    stop: "Checking orders.",
+    blocks: [textBlock("Checking orders.")],
+    tail: COVERED,
+  },
+  {
+    name: "covered code block",
+    stop: `Checking orders.\n\n${CODE}`,
+    blocks: [textBlock("Checking orders."), textBlock(CODE)],
+    tail: COVERED,
+  },
+  {
+    name: "extended native block",
+    stop: "Checking orders.",
+    blocks: [textBlock("Checking orders. Checking status."), toolUse("status")],
+    tail: COVERED,
+  },
+  {
+    name: "extended last block",
+    stop: "Checking orders.\n\nChecking",
+    blocks: [textBlock("Checking orders."), toolUse("orders"), textBlock("Checking status.")],
+    tail: COVERED,
+  },
+  {
+    name: "block finished after the stop",
+    stop: "Checking orders.",
+    blocks: [textBlock("Checking orders. Checking status."), toolUse("status")],
+    tail: COVERED,
+    late: true,
+  },
+  {
+    name: "partly matching word",
+    stop: "Checking ord",
+    blocks: [textBlock("Checking orders.")],
+    tail: "Checking ord",
+  },
+  { name: "nothing native", stop: "Checking orders.", blocks: [], tail: "Checking orders." },
+];
+const stopContexts = ["plain", "two steers", "provider switch", "compaction"] as const;
+
+const stopMatrix = stopShapes.flatMap((shape) =>
+  [false, true].flatMap((joined) =>
+    [false, true].flatMap((incognito) =>
+      stopContexts.map((context) => ({
+        shape,
+        joined,
+        incognito,
+        context,
+        label: `${shape.name}, ${joined ? "one record" : "one record per block"}, ${
+          incognito ? "incognito" : "saved"
+        }, ${context}`,
+      })),
+    ),
+  ),
+);
+
+it.each(stopMatrix)("keeps native rows in place for a stop: $label", async (item) => {
+  await withPagingHistory("cli-stop-matrix", async (fixture) => {
+    const { scope, entry, readers, filePath, homeDir } = fixture;
+    const { shape, joined, context } = item;
+    const steered = context === "two steers";
+    const switched = context === "provider switch";
+    const steers = steered ? ["steer-1", "steer-2"] : [];
+    const at = (step: number) => 100_000 + step * 1_000;
+    await fixture.setEvents([
+      promptLocal("question", null, "Check the orders.", at(0), "run-1"),
+      ...steers.map((id, index) => {
+        const row = promptLocal(id, steers[index - 1] ?? "question", id, at(10 + index), id);
+        return {
+          ...row,
+          message: {
+            ...row.message,
+            __openclaw: { ...row.message["__openclaw"], steerTargetRunId: "run-1" },
+          },
+        };
+      }),
+      stoppedLocal("stopped", steers.at(-1) ?? "question", shape.stop, at(20), "run-1"),
+      promptLocal("next", "stopped", "Thanks.", at(30), "run-2"),
+    ]);
+    const records =
+      joined && shape.blocks.length ? [shape.blocks] : shape.blocks.map((block) => [block]);
+    const assistants = records.map((content, index) =>
+      JSON.stringify({
+        type: "assistant",
+        uuid: `native-${index}`,
+        timestamp: new Date(at(index + (shape.late ? 31 : 1))).toISOString(),
+        message: { role: "assistant", content },
+      }),
+    );
+    await fs.writeFile(
+      filePath,
+      [
+        ...(context === "compaction"
+          ? [
+              JSON.stringify({
+                type: "user",
+                uuid: "summary",
+                isCompactSummary: true,
+                timestamp: new Date(at(-5)).toISOString(),
+                message: { role: "user", content: "Summary: Checking orders." },
+              }),
+            ]
+          : []),
+        native("native-question", "Check the orders.", at(0) + 1, "user"),
+        ...assistants,
+        ...steers.map((id, index) => native(`native-${id}`, id, at(10 + index) + 1, "user")),
+        native("after-prompt", "Thanks.", at(35), "user"),
+        native("after-reply", "Checking orders.", at(36)),
+      ].join("\n"),
+    );
+    await fixture.owner.run(fixture.target.database, async () => {
+      const params = {
+        ...historyParams({ scope, entry }, homeDir, 50),
+        ...(switched ? { provider: "openai" } : {}),
+        entry: { ...entry, ...(item.incognito ? { incognito: true as const } : {}) },
+      };
+      const expectedTail = switched ? shape.stop : shape.tail;
+      const textOf = (message: unknown) =>
+        readAssistantDisplayContent(asOptionalRecord(message)).map((block) => block.text);
+      const direct = await readChatHistoryMessageFromReaders(
+        { ...params, sessionId: scope.sessionId, messageId: "stopped" },
+        item.incognito ? { ...readers, readHistoryRevision: undefined } : readers,
+      );
+      expect(textOf(direct.message)).toEqual(expectedTail ? [expectedTail] : []);
+      const cli = await prepareCliSessionHistoryReader(params, readers);
+      if (switched) {
+        expect(cli).toBeUndefined();
+        return;
+      }
+      try {
+        const { messages } = await readPreparedPage(params, cli!);
+        const rows = messages.map((message) => asOptionalRecord(message)!);
+        const imported = rows.filter(
+          (row) => row.role === "assistant" && readChatHistoryMessageId(row)?.startsWith("native-"),
+        );
+        expect(
+          imported.map((row) =>
+            (Array.isArray(row.content) ? row.content : []).map((block) => {
+              const value = asOptionalRecord(block)!;
+              return typeof value.text === "string" ? value.text : value.id;
+            }),
+          ),
+        ).toEqual(records.map((record) => record.map((block) => block.text ?? block.id)));
+        expect(imported.map(readChatHistoryMessageId)).toEqual(
+          records.map((_record, index) => `native-${index}`),
+        );
+        const ids = rows.map(readChatHistoryMessageId);
+        const nativeIds = records.map((_record, index) => `native-${index}`);
+        const turnIds = new Set(["question", ...nativeIds, ...steers]);
+        const stopAt = ids.indexOf("stopped");
+        expect(new Set(ids.slice(0, stopAt).filter((id) => id && turnIds.has(id)))).toEqual(
+          turnIds,
+        );
+        expect(ids.filter((id) => id && nativeIds.includes(id))).toEqual(nativeIds);
+        expect(ids.filter((id) => id && steers.includes(id))).toEqual(steers);
+        expect(ids.slice(stopAt)).toEqual(["stopped", "next", "after-reply"]);
+        const paged: Array<string | undefined> = [];
+        for (let offset = 0; offset < ids.length; offset += 2) {
+          const page = await cli!.readers.readSessionMessagesPageWithStatsAsync(scope, {
+            offset,
+            maxMessages: 2,
+          });
+          paged.unshift(...page.messages.map(readChatHistoryMessageId));
+        }
+        expect(paged).toEqual(ids);
+        const labels = rows.filter((row) => row.openclawAbort);
+        expect(labels.map(textOf)).toEqual([shape.tail ? [shape.tail] : []]);
+        for (const id of ["stopped", ...records.map((_record, index) => `native-${index}`)]) {
+          const around = await cli!.readers.readSessionMessagesAroundIdWithStatsAsync(scope, {
+            messageId: id,
+            maxMessages: 4,
+          });
+          expect(around.messages.map(readChatHistoryMessageId)).toContain(id);
+        }
+        const [quote] = await cli!.readers.readSessionMessagesByIdsAsync(scope, {
+          messageIds: ["stopped"],
+          options: { historyVisibility: {} },
+          replyPreview: {},
+        });
+        expect(textOf(quote?.message).map((text) => String(text).trim())).toEqual([
+          shape.tail === COVERED ? shape.stop : shape.tail,
+        ]);
+      } finally {
+        cli?.dispose();
+      }
+    });
   });
 });

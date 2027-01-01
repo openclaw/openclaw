@@ -10,6 +10,7 @@ import {
   createChatHistoryRecoveryProjection,
   type ChatDisplayProjectionOptions,
 } from "./chat-display-projection.core.js";
+import { anchorAndroidInterruptedLabels } from "./chat-display-projection.helpers.js";
 import {
   dropPreSessionStartAnnouncePairs,
   projectedHistoryTurnBoundary,
@@ -88,8 +89,14 @@ export async function readChatHistoryPageKernel(
     sessionKey: canonicalKey,
     storePath,
   };
-  const attachReplyMessages = (messages: unknown[]) =>
-    attachChatHistoryReplyMessages(augmentChatHistoryWithCanvasBlocks(messages), params, options);
+  const attachReplyMessages = (messages: unknown[]) => {
+    const displayed = augmentChatHistoryWithCanvasBlocks(messages);
+    return attachChatHistoryReplyMessages(
+      params.anchorAndroidInterruptedLabels ? anchorAndroidInterruptedLabels(displayed) : displayed,
+      params,
+      options,
+    );
+  };
   const readSequence = options.readMessageSequence ?? readChatHistoryMessageSeq;
   if (messageId) {
     const direction = pageCursor?.direction;

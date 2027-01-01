@@ -49,6 +49,10 @@ export function isNativeAppUiClient(client?: {
   );
 }
 
+export function isAndroidAppClient(client?: { id?: string | null }): boolean {
+  return client?.id === GATEWAY_CLIENT_IDS.ANDROID_APP;
+}
+
 export function isControlUiClient(client?: { id?: string | null; mode?: string | null }): boolean {
   return client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI || isNativeAppUiClient(client);
 }

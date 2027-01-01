@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import {
   GATEWAY_CLIENT_CAPS,
   hasGatewayClientCap,
+  isAndroidAppClient,
   isControlUiClient,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
@@ -220,6 +221,7 @@ export async function handleChatHistoryRequest({
           encodeResponse: encodeResponse && !pendingFailure,
           deflateResponse,
           includePluginSteering: controlUi,
+          anchorAndroidInterruptedLabels: isAndroidAppClient(client?.connect.client),
           includeSilentReply:
             controlUi &&
             isCurrentSession &&

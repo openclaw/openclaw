@@ -2,6 +2,7 @@ import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { stripInboundMetadata } from "../../../../src/auto-reply/reply/strip-inbound-meta.js";
 import { resolveToolUseId } from "../../../../src/chat/tool-content.js";
+import { isStoppedPartialMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { extractTextCached, readTranscriptMediaEntries } from "../../lib/chat/message-extract.ts";
 import {
@@ -352,7 +353,8 @@ export function hasRenderableNormalizedMessage(
     normalized.replyTarget ||
     label ||
     hasVisiblePreparedActivity(message) ||
-    readTranscriptMediaEntries(message).length,
+    readTranscriptMediaEntries(message).length ||
+    (role === "assistant" && isStoppedPartialMessage(message)),
   );
 }
 

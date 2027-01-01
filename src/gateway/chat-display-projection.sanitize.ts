@@ -730,6 +730,9 @@ export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
   if (entry.display === false) {
     return true;
   }
+  if (readRecord(entry.openclawAbort)?.aborted === true) {
+    return false;
+  }
   if (entry.display === true || readTerminalSourceReplyDeliveryMirror(entry)) {
     return false;
   }

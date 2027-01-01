@@ -33,8 +33,21 @@ import {
   isContractToolCallBlock,
   isContractToolResultBlock,
 } from "../shared/tool-block-contract.js";
+import { isStoppedPartialMessage } from "../shared/transcript-only-openclaw-assistant.js";
 
 export { isAssistantTextContentType };
+
+const ANDROID_INTERRUPTED_LABEL_ANCHOR = "\u200b";
+
+export function anchorAndroidInterruptedLabels(messages: unknown[]): unknown[] {
+  return messages.map((message) => {
+    const record = readRecord(message);
+    const empty = Array.isArray(record?.content) && record.content.length === 0;
+    return empty && isStoppedPartialMessage(message)
+      ? { ...record, content: [{ type: "text", text: ANDROID_INTERRUPTED_LABEL_ANCHOR }] }
+      : message;
+  });
+}
 
 export type RoleContentMessage = {
   role: string;
