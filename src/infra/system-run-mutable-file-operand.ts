@@ -145,6 +145,7 @@ const NODE_RUNTIME_FLAGS = new Set([
   "--experimental-global-webcrypto",
   "--experimental-json-modules",
   "--experimental-modules",
+  "--experimental-quic",
   "--experimental-report",
   "--experimental-top-level-await",
   "--experimental-wasm-modules",
@@ -485,7 +486,8 @@ function readNodeOptions(argv: string[], startIndex: number) {
       index += option.hasInlineValue ? 1 : 2;
     } else if (
       option.hasInlineValue
-        ? NODE_INSPECT_OPTIONS.has(name.slice(2)) ||
+        ? name === "--experimental-quic" ||
+          NODE_INSPECT_OPTIONS.has(name.slice(2)) ||
           (NODE_V8_INLINE_LIMITS.has(name) && /^\d+$/u.test(option.inlineValue))
         : NODE_RUNTIME_FLAGS.has(name)
     ) {
@@ -1149,7 +1151,8 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
           !file ||
           file === "-" ||
           (file.startsWith("-") && argv[index - 1] !== "--") ||
-          /[\\*?[\]{}]|[!+@]\(/u.test(file)
+          (process.platform !== "win32" && file.includes("\\")) ||
+          /[*?[\]{}]|[!+@]\(/u.test(file)
         ) {
           return { ok: false, message: UNBOUND_INTERPRETER.message };
         }

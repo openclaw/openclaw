@@ -1212,6 +1212,11 @@ describe("mutable file operand binding", () => {
             "report.js",
           ],
           ["bash -lc 'node --no-warnings ./report.js ./input.txt >report.log'", "report.js"],
+          ["bash -lc 'node --experimental-quic ./report.js input.txt >report.log'", "report.js"],
+          [
+            "bash -lc 'node --title input.txt --experimental_quic=true -- report.js >out'",
+            "report.js",
+          ],
           ["bash -lc 'node --check ./report.js >lint.txt'", "report.js"],
           ["bash -lc 'node --test ./report.test.js > report.tap'", "report.test.js"],
           [
@@ -1569,6 +1574,34 @@ describe("mutable file operand binding", () => {
       fs.writeFileSync(file, "echo revised");
       await expectRevalidation(binding, cwd, false);
       await expectRevalidation(await bind(command, cwd), cwd);
+    });
+  });
+
+  it("rechecks a quoted Windows test path passed through Bash", async () => {
+    await withTempDir("exec-node-test-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const file = String.raw`reports\report.test.js`;
+      const script = path.join(cwd, file);
+      const command = {
+        kind: "argv" as const,
+        argv: ["bash.exe", "-lc", `node --test "${file}" >test.log`],
+      };
+      fs.mkdirSync(path.dirname(script), { recursive: true });
+      fs.writeFileSync(script, "true");
+      await withMockedPlatform("linux", async () => {
+        expect(await prepareSystemRunMutableFileBinding({ command, cwd })).toMatchObject({
+          ok: false,
+          message:
+            "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command",
+        });
+      });
+      await withMockedPlatform("win32", async () => {
+        const binding = await bind(command, cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(script, "false");
+        await expectRevalidation(binding, cwd, false);
+      });
     });
   });
 
@@ -2653,6 +2686,8 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'php --file=first.php -l second.php >out'", multiple],
           [["php", "-nl", "first.php", "second.php"], multiple],
           ["bash -lc 'node - < app.js >out'", interpreter],
+          ["bash -lc 'node --no-experimental-quic app.ts >out'", interpreter],
+          ["bash -lc 'node --experimental-quic --require loader.js app.ts >out'", interpreter],
           ["bash -lc 'node --test >out'", interpreter],
           ["bash -lc 'node --test -- loader.js app.ts >out'", interpreter],
           ["bash -lc 'node --test --test-force-exit loader.js app.ts >out'", interpreter],
