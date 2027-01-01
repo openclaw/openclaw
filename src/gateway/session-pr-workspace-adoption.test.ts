@@ -121,6 +121,18 @@ it("opens restored files in ordinary and moved chats from the previous shared sa
     const manager = await SessionManager.openAsync(target, state.workspaceDir);
     const messageEntryId = await manager.appendMessageAsync(makeUserMessage("Open notes.md", 1));
     assert(messageEntryId);
+    const oldNotes = path.join(root, "notes.md");
+    const privateFile = path.join(root, "workspace-private", "secret.txt");
+    await manager.appendMessageAsync(
+      makeAssistantMessageFixture({
+        stopReason: "toolUse",
+        content: [
+          { type: "toolCall", id: "edit", name: "edit", arguments: { path: oldNotes } },
+          { type: "toolCall", id: "read", name: "read", arguments: { path: "notes.md" } },
+          { type: "toolCall", id: "private", name: "read", arguments: { path: privateFile } },
+        ],
+      }),
+    );
     const { watermark } = await readSessionTranscriptAnchorsAsync(target, {
       entryIds: [],
       includeWatermark: true,
@@ -128,7 +140,6 @@ it("opens restored files in ordinary and moved chats from the previous shared sa
     assert(watermark);
     await fs.mkdir(shared, { recursive: true });
     await fs.mkdir(checkout);
-    const privateFile = path.join(root, "workspace-private", "secret.txt");
     await fs.mkdir(path.dirname(privateFile));
     await fs.writeFile(privateFile, "private workspace");
     await fs.writeFile(path.join(root, "notes.md"), "old shared file");
@@ -154,6 +165,33 @@ it("opens restored files in ordinary and moved chats from the previous shared sa
     const ordinary = await read(path.join(root, "notes.md"));
     expect(ordinary[0]).toBe(true);
     expect(ordinary[1].file.content).toBe("restored shared file");
+    const { request, respond } = startExactAuthorizationRequest(
+      "sessions.files.list",
+      { sessionKey: target.sessionKey },
+      { client: null, context, extraHandlers: sessionsFilesHandlers },
+    );
+    await request;
+    expect(respond.mock.calls[0]).toMatchObject([
+      true,
+      {
+        files: expect.arrayContaining([
+          expect.objectContaining({
+            path: oldNotes,
+            workspacePath: "notes.md",
+            kind: "modified",
+            missing: false,
+          }),
+          expect.objectContaining({ path: privateFile, missing: true }),
+        ]),
+        browser: {
+          entries: expect.arrayContaining([
+            expect.objectContaining({ path: "notes.md", sessionKind: "modified" }),
+          ]),
+        },
+      },
+    ]);
+    expect(ordinary[1].file.kind).toBe("modified");
+    expect((await read("notes.md"))[1].file.kind).toBe("modified");
     expect((await read(privateFile))[0]).toBe(false);
     await upsertSessionEntryCore(target, moved);
     for (const file of ["notes.md", path.join(root, "notes.md"), path.join(shared, "notes.md")]) {

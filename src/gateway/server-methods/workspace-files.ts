@@ -62,6 +62,7 @@ export type TouchedFile = { path: string; kind: "modified" | "read" };
 export type LoadedSessionFiles = SessionFileReadBoundary & {
   diffCwd?: string;
   files: TouchedFile[];
+  resolveActivity?: ActivityPathResolver;
 };
 const MAX_BROWSER_ENTRIES = 250;
 const MAX_FILE_NAME_SEARCH_DIRECTORIES = 32;
@@ -139,7 +140,10 @@ function buildSessionRelevanceMap(
     if (!resolved) {
       continue;
     }
-    relevance.set(workspaceRelativePath(root, resolved), file.kind);
+    const relative = workspaceRelativePath(root, resolved);
+    if (file.kind === "modified" || !relevance.has(relative)) {
+      relevance.set(relative, file.kind);
+    }
   }
   return relevance;
 }
@@ -496,7 +500,6 @@ export async function listSessionWorkspaceFiles(
     path?: string;
     search?: string;
     assertCurrent?: () => void;
-    resolveActivity?: ActivityPathResolver;
   },
 ) {
   const root = params.root;
@@ -647,6 +650,20 @@ export async function getSessionWorkspaceFile(
     },
   };
   let touched = params.files.find((file) => file.path === params.path);
+  const { root, fileRoot, resolveActivity } = params;
+  if (touched?.kind === "read" && root && resolveActivity) {
+    const absolute = resolveTouchedFilePath({ root, fileRoot, filePath: params.path });
+    if (
+      absolute &&
+      params.files.some(
+        (file) =>
+          file.kind === "modified" &&
+          path.relative(absolute, resolveActivity(file.path, fileRoot ?? root)) === "",
+      )
+    ) {
+      touched = { ...touched, kind: "modified" };
+    }
+  }
   if (!touched) {
     if (!params.root) {
       return {};
@@ -664,7 +681,12 @@ export async function getSessionWorkspaceFile(
         filePath: params.path,
       })
     ) {
-      const relevance = buildSessionRelevanceMap(params.files, params.root, params.fileRoot);
+      const relevance = buildSessionRelevanceMap(
+        params.files,
+        params.root,
+        params.fileRoot,
+        params.resolveActivity,
+      );
       for (const candidate of candidates) {
         const browserPath = workspaceRelativePath(params.root, candidate);
         const sessionKind = relevance.get(browserPath);

@@ -28,6 +28,21 @@ export function resolvePreparedSessionFileRoot(boundary: SessionFileReadBoundary
     : undefined;
 }
 
+export function resolvePreviousSandboxFilePath(
+  sandbox: SessionFileSandboxWorkspace,
+  filePath: string,
+  absolute: string,
+): string | undefined {
+  const previous = sandbox.previousHostRoot;
+  return previous &&
+    path.isAbsolute(expandFileToolPath(filePath)) &&
+    !isPathInside(sandbox.hostRoot, absolute) &&
+    isPathInside(previous, absolute) &&
+    !resolveSandboxPathMapping([sandbox], absolute)
+    ? path.join(sandbox.hostRoot, path.relative(previous, absolute))
+    : undefined;
+}
+
 export async function prepareSessionFileReadPath(
   params: SessionFileReadBoundary & {
     filePath?: string;
@@ -85,15 +100,9 @@ export async function prepareSessionFileReadPath(
     assertCurrent();
   }
   if (!mapped || !sandbox || !absolute) {
-    const previous = sandbox?.previousHostRoot;
     const filePath =
-      previous &&
-      absolute &&
-      params.filePath &&
-      path.isAbsolute(expandFileToolPath(params.filePath)) &&
-      !isPathInside(sandbox.hostRoot, absolute) &&
-      isPathInside(previous, absolute)
-        ? path.join(sandbox.hostRoot, path.relative(previous, absolute))
+      sandbox && params.filePath && absolute
+        ? (resolvePreviousSandboxFilePath(sandbox, params.filePath, absolute) ?? params.filePath)
         : params.filePath;
     return { path: filePath, readRoot, readFileConflict, assertCurrent };
   }
