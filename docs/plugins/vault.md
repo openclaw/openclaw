@@ -160,8 +160,6 @@ openclaw secrets reload
 If the Gateway is not running yet, start it after applying the plan
 instead of running `openclaw secrets reload`.
 
-The standalone Vault resolver waits 5 seconds per fetch. To change that limit, set `secrets.providers.vault.env.OPENCLAW_TIMEOUTS` to a JSON **string** such as `'{"plugin.vault.fetch":15000}'`. Replace `vault` with your provider alias. The resolver does not inherit the Gateway environment by default. Allow enough time in that provider’s `timeoutMs` and `noOutputTimeoutMs` for authentication and all reads in the batch.
-
 ## Configure more provider keys
 
 `--openai-id`, `--anthropic-id`, and `--openrouter-id` are shortcuts. Combine them in one plan:
@@ -249,6 +247,66 @@ Credential fields point at that provider:
 ```json
 { "source": "exec", "provider": "vault", "id": "providers/openrouter/apiKey" }
 ```
+
+### Change the Vault request timeout
+
+The provider created by `openclaw vault setup` allows **5 seconds per Vault
+request** and **15 seconds for the whole resolver process** (including time
+without output). Keep the managed provider if those limits work for you.
+It does not forward `OPENCLAW_TIMEOUTS` from the Gateway, and its
+`pluginIntegration` configuration does not accept `env`, `timeoutMs`, or
+`noOutputTimeoutMs`.
+
+To allow 15 seconds per request, replace **only** the entry at
+`secrets.providers.<your-existing-alias>` with a
+[manual exec provider](/gateway/secrets/secretref-contract#exec-provider).
+Keep the alias (`vault` below) and leave every existing SecretRef unchanged.
+Use this option only if your installation has a trusted Node executable and
+the bundled resolver on disk. Replace the example paths with the real,
+absolute paths; `openclaw vault status` shows the resolver path. Verify that
+other users cannot replace the executable, resolver, or their directories.
+On Linux and macOS the executable must be owned by the Gateway user.
+
+```json
+{
+  "secrets": {
+    "providers": {
+      "vault": {
+        "source": "exec",
+        "command": "/opt/openclaw/bin/node",
+        "trustedDirs": ["/opt/openclaw/bin"],
+        "args": ["/opt/openclaw/extensions/vault/vault-secret-ref-resolver.js"],
+        "passEnv": [
+          "VAULT_ADDR",
+          "VAULT_TOKEN",
+          "VAULT_TOKEN_FILE",
+          "VAULT_NAMESPACE",
+          "OPENCLAW_VAULT_AUTH_METHOD",
+          "OPENCLAW_VAULT_AUTH_MOUNT",
+          "OPENCLAW_VAULT_AUTH_ROLE",
+          "OPENCLAW_VAULT_JWT_FILE",
+          "OPENCLAW_VAULT_KV_MOUNT",
+          "OPENCLAW_VAULT_KV_VERSION",
+          "NODE_EXTRA_CA_CERTS",
+          "NODE_USE_SYSTEM_CA"
+        ],
+        "env": { "OPENCLAW_TIMEOUTS": "{\"plugin.vault.fetch\":15000}" },
+        "timeoutMs": 60000,
+        "noOutputTimeoutMs": 60000
+      }
+    }
+  }
+}
+```
+
+`passEnv` preserves the managed provider's Vault and CA settings by name;
+keep credential values in the Gateway environment or credential files, not
+in this configuration. The JSON **string** in `env.OPENCLAW_TIMEOUTS`
+controls each fetch. Size both process limits for authentication and the
+entire batch: the resolver writes no output until it finishes. Run
+`openclaw config validate`, then `openclaw secrets audit --check --allow-exec`
+and reload secrets. Reapplying an unmodified Vault setup plan for this alias
+restores the managed provider.
 
 ## Containers and managed deployments
 

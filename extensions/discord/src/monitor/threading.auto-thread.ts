@@ -272,7 +272,7 @@ export async function maybeCreateDiscordAutoThread(
                 ...(modelRef ? { modelRef } : {}),
                 timeoutMs: resolveTimeoutMs(
                   "plugin.discord.thread-title",
-                  resolveTimeoutMs("session-title", DEFAULT_THREAD_TITLE_TIMEOUT_MS, cfg),
+                  DEFAULT_THREAD_TITLE_TIMEOUT_MS,
                   cfg,
                 ),
                 maxLength: MAX_THREAD_TITLE_SOURCE_CHARS,
