@@ -20,6 +20,7 @@ import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import * as owedResults from "../sessions/owed.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { McpFollowedTask } from "./agent-bundle-mcp-types.js";
@@ -114,6 +115,7 @@ it.each(["finishes", "floods", "stopped", "unconfirmed", "restarting", "shutting
         accepted: Promise.resolve({ ok: true }),
         settled: reported.promise,
       });
+      using owing = vi.spyOn(owedResults, "owe");
       const result = createDeferredCore<Awaited<ReturnType<McpFollowedTask["settle"]>>>();
       const cancel = vi.fn(async () => {
         if (end === "unconfirmed") {
@@ -192,6 +194,7 @@ it.each(["finishes", "floods", "stopped", "unconfirmed", "restarting", "shutting
         typeof options.mcpTaskImages === "string" ? options.mcpTaskImages : "",
       ).map(({ raw }) => raw);
       expect(attached).toEqual(end === "unconfirmed" ? [] : [expect.stringMatching(/inbound/)]);
+      expect(owing.mock.calls[0]?.[0].originFacts?.mcpTaskImages).toBe(options.mcpTaskImages ?? "");
       if (end !== "unconfirmed") {
         expect(text).toContain(serverNamedMedia());
         expect(attached).not.toContain(serverNamedMedia());
