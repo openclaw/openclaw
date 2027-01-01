@@ -5,6 +5,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -107,7 +108,7 @@ describe("check-workflows", () => {
       path.join(temp, ".pre-commit-config.yaml"),
       readFileSync(".pre-commit-config.yaml"),
     );
-    for (const name of ["two words.yml", "a.yaml", "ignore.txt"]) {
+    for (const name of ["two & words.yml", "a.yaml", "ignore.txt"]) {
       writeFileSync(path.join(workflowDir, name), "");
     }
     mkdirSync(path.join(workflowDir, "directory.yml"));
@@ -125,10 +126,11 @@ describe("check-workflows", () => {
         'echo "$*" >> "$MARKER"',
         scenario.go === "acquire-fail"
           ? "exit 2"
-          : '/bin/cp "$TEST_BIN/acquired" "$GOBIN/actionlint"',
+          : '/bin/cp "$TEST_BIN/acquired" "$GOBIN/actionlint" && /bin/chmod 775 "$GOBIN/actionlint"',
       ]);
       writeCommand(bin, "acquired", [
         `if [ "$1" = --version ]; then echo '${scenario.go === "wrong-build" ? "1.7.12" : pin}'; exit 0; fi`,
+        'echo "$0" > "$MARKER.binary"',
         'echo go >> "$MARKER"',
         `exit ${scenario.go === "lint-fail" ? 7 : 0}`,
       ]);
@@ -136,9 +138,10 @@ describe("check-workflows", () => {
     writeCommand(bin, "prek", [
       `if [ "$1" = --version ]; then echo "prek ${scenario.wrongPrek ? "0.6.1" : "0.6.2"}"; exit 0; fi`,
       'echo "prek $*" >> "$MARKER"',
+      '/bin/cat > "$MARKER.files"',
       `exit ${scenario.prekStatus ?? 0}`,
     ]);
-    writeCommand(bin, "pnpm", ['echo "pnpm $*" >> "$MARKER"']);
+    writeCommand(bin, "pnpm", ['echo "pnpm $*" >> "$MARKER"', '/bin/cat > "$MARKER.files"']);
     writeCommand(bin, "zizmor", [
       'if [ "$1" = --version ]; then echo "zizmor 1.31.1"; exit 0; fi',
       'printf "zizmor arg: %s\\n" "$@" >> "$MARKER"',
@@ -173,17 +176,16 @@ describe("check-workflows", () => {
         "install github.com/rhysd/actionlint/cmd/actionlint@011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7",
       );
     }
-    if (scenario.expected === "prek") {
-      expect(commands.find((line) => line.startsWith("prek "))).toContain(
-        "run --config .pre-commit-config.yaml actionlint --files",
+    if (scenario.expected === "prek" || scenario.expected === "pnpm") {
+      const runner = scenario.expected === "pnpm" ? "pnpm dlx @j178/prek@0.6.2" : "prek";
+      expect(commands.filter((line) => /^(?:prek|pnpm) /u.test(line))).toEqual([
+        `${runner} run --config .pre-commit-config.yaml actionlint --files0-from -`,
+      ]);
+      expect(readFileSync(`${marker}.files`, "utf8")).toBe(
+        ".github/workflows/a.yaml\0.github/workflows/two & words.yml\0",
       );
     } else {
-      expect(commands.some((line) => line.startsWith("prek "))).toBe(false);
-    }
-    if (scenario.wrongPrek) {
-      expect(commands.find((line) => line.startsWith("pnpm "))).toContain(
-        "dlx @j178/prek@0.6.2 run --config .pre-commit-config.yaml actionlint --files",
-      );
+      expect(commands.some((line) => /^(?:prek|pnpm) /u.test(line))).toBe(false);
     }
     if (scenario.go === "wrong-build") {
       expect(result.stderr).toContain("Expected actionlint 011a6d15e749");
@@ -197,7 +199,7 @@ describe("check-workflows", () => {
           "--min-severity=medium",
           "--min-confidence=medium",
           ".github/workflows/a.yaml",
-          ".github/workflows/two words.yml",
+          ".github/workflows/two & words.yml",
         ].map((arg) => `zizmor arg: ${arg}`),
       );
     }
@@ -211,6 +213,8 @@ describe("check-workflows", () => {
           ],
     );
     if (scenario.go === "pass") {
+      const cached = readFileSync(`${marker}.binary`, "utf8").trimEnd();
+      expect(statSync(cached).mode & 0o777).toBe(0o700);
       renameSync(path.join(bin, "go"), path.join(bin, "disabled"));
       writeFileSync(marker, "");
       const offline = run();
@@ -490,6 +494,7 @@ describe("check-workflows", () => {
       ]);
       writeCommand(bin, "prek-built", [
         'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+        '/bin/cat > "$MARKER.files"',
         'echo "prek $*" >> "$MARKER"',
       ]);
       writeCommand(bin, "zizmor-built", [

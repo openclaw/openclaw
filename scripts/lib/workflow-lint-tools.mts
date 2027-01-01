@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -309,7 +310,11 @@ export function goActionlint(revision: string, validate: (file: string) => boole
           );
           return undefined;
         }
-        return join(stage, basename(file));
+        const built = join(stage, basename(file));
+        if (process.platform !== "win32" && lstatSync(built).isFile()) {
+          chmodSync(built, 0o700);
+        }
+        return built;
       },
     );
   } catch (error) {

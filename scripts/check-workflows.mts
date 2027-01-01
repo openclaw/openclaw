@@ -35,15 +35,15 @@ function hasPinnedActionlint(command = "actionlint", verifiedCheckout?: string):
   return false;
 }
 
-function run(command: string, args: readonly string[], env = process.env): void {
-  const failure = runChecked(command, args, env);
+function run(command: string, args: readonly string[]): void {
+  const failure = runChecked(command, args);
   if (failure) {
     exitWithFailure(failure);
   }
 }
 
-function runChecked(command: string, args: readonly string[], env = process.env) {
-  const result = spawnSync(command, args, { stdio: "inherit", env });
+function runChecked(command: string, args: readonly string[]) {
+  const result = spawnSync(command, args, { stdio: "inherit" });
   if (result.error) {
     return {
       message: `[check-workflows] failed to run ${command}: ${result.error.message}`,
@@ -137,23 +137,24 @@ function runActionlintHook(files: string[]) {
     hookExit(runChecked(cached, [...(hookArgs ?? []), ...selected]));
     return;
   }
-  const args = ["run", "--config", configPath, "actionlint", "--files", ...files];
+  const args = ["run", "--config", configPath, "actionlint", "--files0-from", "-"];
   const env = { ...process.env };
   delete env.PREK_BINARY;
-  const installed = installedPrek(PREK_VERSION, env);
-  if (installed) {
-    run(installed.command, [...installed.args, ...args], env);
-    return;
+  let local = installedPrek(PREK_VERSION, env);
+  if (!local && !hasPrekPackage()) {
+    local = { command: cargoLintTool("prek", PREK_VERSION), args: [] };
   }
-  if (!hasPrekPackage()) {
-    run(cargoLintTool("prek", PREK_VERSION), args, env);
-    return;
-  }
-  const spec = createPnpmRunnerSpawnSpec({
-    env,
-    pnpmArgs: ["dlx", `@j178/prek@${PREK_VERSION}`, ...args],
+  const spec = local
+    ? { command: local.command, args: [...local.args, ...args], options: { env } }
+    : createPnpmRunnerSpawnSpec({
+        env,
+        pnpmArgs: ["dlx", `@j178/prek@${PREK_VERSION}`, ...args],
+      });
+  const result = spawnSync(spec.command, spec.args, {
+    ...spec.options,
+    stdio: ["pipe", "inherit", "inherit"],
+    input: selected.join("\0") + "\0",
   });
-  const result = spawnSync(spec.command, spec.args, spec.options);
   if (result.error || result.status !== 0) {
     exitWithFailure({
       status: result.status ?? 1,

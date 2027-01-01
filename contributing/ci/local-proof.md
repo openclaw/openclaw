@@ -295,7 +295,8 @@ If the installed version differs, it reuses a verified local build or tries
 `go install` for that revision, then the pinned Go hook. A successful build
 works offline, even without Go on PATH. A warm Go module cache alone can still
 require a registry lookup. If Go cannot write a new build to the cache, the
-command tries the pinned hook. A mismatched cached build stops the run.
+command tries the pinned hook. On Unix, only the current user can access a
+newly built actionlint binary. A mismatched cached build stops the run.
 Go can append `+dirty` when it builds inside that cache. The checker accepts
 this suffix only for a completed hook with the pinned Git revision and no
 changes to tracked files.
@@ -304,8 +305,10 @@ If a hook needs to be set up, the checker looks for prek 0.6.2 on PATH. On
 Windows this includes a global npm installation of `@j178/prek`. The checker
 uses the package's Node entry point and ignores `PREK_BINARY` so it can
 verify and run the same version. If no matching installation is available,
-pnpm runs the pinned package on platforms where it supplies a binary. A lint
-failure stops the command.
+pnpm runs the pinned package on platforms where it supplies a binary.
+Workflow names go to prek over standard input so names with spaces and
+characters such as `&` work through Windows command shims. A lint failure
+stops the command.
 
 For zizmor, the command uses version 1.31.1 from PATH or a completed hook
 environment. On macOS Intel and Apple silicon, Linux x64/ARM64/ARMv7 with a
