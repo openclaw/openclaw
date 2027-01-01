@@ -46,7 +46,8 @@ const registerChannel = () =>
 
 function createA2aInboundFixture(peerName = "hermes") {
   const runtime = createPluginRuntimeMock();
-  const store = new A2aTaskStore(createTerminalStoreFixture());
+  const terminalStore = createTerminalStoreFixture();
+  const store = new A2aTaskStore(terminalStore);
   stores.push(store);
   const task = store.create("ctx-inbound", peerName, "incoming-message");
   store.start(task.id);
@@ -66,6 +67,7 @@ function createA2aInboundFixture(peerName = "hermes") {
   };
   return {
     store,
+    terminalStore,
     task,
     params,
     dispatch: vi.mocked(runtime.channel.inbound.dispatch),
@@ -217,6 +219,25 @@ describe("A2A channel inbound dispatch", () => {
     },
   );
 
+  it("does not confirm a queued answer after the terminal store refuses it", async () => {
+    fixture.terminalStore.register = async () => {
+      throw Object.assign(new Error("storage limit"), { code: "PLUGIN_STATE_LIMIT_EXCEEDED" });
+    };
+    fixture.dispatch.mockImplementation(async (turn) => dispatched(turn, "followup"));
+    await fixture.run();
+    const deliver = fixture.dispatch.mock.calls[0]![0].replyOptions!.onQueuedFollowupReplyBatch!;
+    const receipt = await deliver({
+      kind: "queued-followup",
+      runId: "queued-run",
+      originatingChannel: "a2a",
+      payloads: [{ text: "answer" }],
+      completion: { kind: "completed" },
+    });
+    expect(fixture.task.status.state).toBe("TASK_STATE_FAILED");
+    expect(fixture.terminalStore.rows.size).toBe(0);
+    expect(receipt).toEqual({ visibleReplySent: false });
+  });
+
   it.each([
     [
       "answer",
@@ -259,7 +280,9 @@ describe("A2A channel inbound dispatch", () => {
       };
       await deliver?.({ ...batch, completion: { kind: "progress" } });
       expect(fixture.task.status.state).toBe("TASK_STATE_WORKING");
-      await deliver?.({ ...batch, completion });
+      expect(await deliver?.({ ...batch, completion })).toEqual({
+        visibleReplySent: Boolean(text),
+      });
       expect(fixture.task.status.state).toBe(state);
       expect(fixture.task.artifacts).toEqual(
         text ? [{ artifactId: expect.any(String), parts: [{ text }] }] : [],
