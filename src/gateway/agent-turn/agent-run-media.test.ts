@@ -943,6 +943,141 @@ it("preserves usage footer once when background session-event media runs through
     expect(JSON.stringify(display).match(/Usage: 12 in \/ 3 out/g)).toHaveLength(1);
   }));
 
+it.each([
+  { label: "distinct assistantMessageIndex", mode: "indexed" as const },
+  { label: "unindexed later text-only terminal payload", mode: "unindexed" as const },
+  { label: "mismatched committedMessageId without terminal payload", mode: "message-id" as const },
+])(
+  "keeps later text-only terminal answer visible when reply_payload_sending edits an earlier background image caption ($label)",
+  ({ mode }) =>
+    withImage(async (state, { imagePath }) => {
+      const { attachSessionEventReplyMedia } =
+        await import("../../auto-reply/reply/session-event-media.js");
+      const { runReplyPayloadSendingHook } =
+        await import("../../auto-reply/reply/reply-payload-sending-hook.js");
+      const { runId, sessionKey, entry } = createTrackedDispatch();
+      const sessionId = getRpcSourceIdentity(entry).sessionId;
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: { workspace: state.workspaceDir } } },
+        plugins: { enabled: false },
+      };
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      const storePath = (await loadSessionEntryAsync(sessionKey, { agentId: "main" })).storePath;
+      const scope = { sessionKey, sessionId, storePath, agentId: "main" };
+      const sessionEntry = { sessionId, lifecycleRevision: "initial", updatedAt: 1 };
+      await replaceSessionEntry(scope, sessionEntry);
+      const lifecycle = createEmbeddedAttemptTranscriptLifecycle({ runId, sessionId });
+      await withOwnedSessionTranscriptWrites(
+        {
+          sessionTarget: scope,
+          assertCommitAllowed: () => {},
+          withTranscriptWrite: (operation) => lifecycle.withTranscriptWrite(operation),
+        },
+        async () => {
+          const earlierMessage = attachSessionTranscriptRunId(
+            assistantText(`Floor plan.\n\nMEDIA:${imagePath}`),
+            runId,
+          );
+          const terminalMessage = attachSessionTranscriptRunId(
+            assistantText("The exit is on the left."),
+            runId,
+          );
+          expect(
+            appendTranscriptMessageSync(scope, { eventId: "bg-earlier", message: earlierMessage }),
+          ).toMatchObject({ ok: true });
+          expect(
+            appendTranscriptMessageSync(scope, {
+              eventId: "bg-terminal",
+              message: terminalMessage,
+            }),
+          ).toMatchObject({ ok: true });
+          await publishTranscriptUpdate(scope, {
+            message: terminalMessage,
+            messageId: "bg-terminal",
+            runId,
+          });
+        },
+      );
+
+      const { runner } = createHookRunnerWithRegistry([
+        {
+          hookName: "reply_payload_sending",
+          handler: (event: unknown) => {
+            const payload = asOptionalRecord(asOptionalRecord(event)?.payload);
+            return payload?.text === "Floor plan."
+              ? { payload: { ...payload, text: "Edited floor plan." } }
+              : undefined;
+          },
+        },
+      ]);
+      const earlierBase: ReplyPayload = setReplyPayloadMetadata(
+        {
+          text: "Floor plan.",
+          mediaUrls: [imagePath],
+          attachments: [{ path: imagePath, mimeType: "image/png" }],
+        },
+        mode === "indexed"
+          ? { assistantMessageIndex: 0 }
+          : mode === "message-id"
+            ? { assistantTranscriptSource: { committedMessageId: "bg-earlier" } }
+            : {},
+      );
+      const earlierHooked = await runReplyPayloadSendingHook(
+        {
+          payload: earlierBase,
+          kind: "block",
+          channel: "webchat",
+          sessionKey,
+          runId,
+          context: { channelId: "webchat", sessionKey, runId },
+        },
+        runner,
+      );
+      assert(earlierHooked);
+      const terminalPayload: ReplyPayload = setReplyPayloadMetadata(
+        { text: "The exit is on the left." },
+        mode === "indexed" ? { assistantMessageIndex: 1 } : {},
+      );
+      const payloads = mode === "message-id" ? [earlierHooked] : [earlierHooked, terminalPayload];
+      const warn = vi.fn();
+      await attachSessionEventReplyMedia({
+        cfg,
+        agentId: "main",
+        sessionKey,
+        storePath,
+        binding: { sessionId, lifecycleRevision: sessionEntry.lifecycleRevision },
+        runId,
+        payloads,
+        requester: {
+          Body: "background event",
+          From: "webchat:user",
+          To: "webchat:user",
+          SessionKey: sessionKey,
+        },
+        permissionMode: undefined,
+        warn,
+        signal: new AbortController().signal,
+        assertCurrent: () => {},
+      });
+
+      expect(warn).not.toHaveBeenCalled();
+      const assistants = loadTranscriptEventsSync(scope)
+        .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+        .filter((message) => message?.role === "assistant");
+      expect(assistants).toHaveLength(2);
+      const terminalDisplay = Array.isArray(assistants[1]?.openclawDisplayContent)
+        ? assistants[1].openclawDisplayContent.map(asOptionalRecord)
+        : [];
+      expect(terminalDisplay).toEqual([
+        displayedText("The exit is on the left."),
+        displayedText("Edited floor plan."),
+        managedImage(),
+      ]);
+      expect(JSON.stringify(terminalDisplay)).not.toContain("Floor plan.");
+    }),
+);
+
 it.each<MediaFinal & { name: string; payload?: Partial<ReplyPayload> }>([
   { name: "sensitive media", payload: { sensitiveMedia: true } },
   { name: "reasoning media", payload: { isReasoning: true } },

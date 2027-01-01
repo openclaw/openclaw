@@ -1816,3 +1816,95 @@ it.each([
     );
   },
 );
+
+it("keeps two headed inline images under their own headings when reply_payload_sending appends a footer", async () => {
+  await withReplyTranscript(async ({ dispatch, scope, userTurnRecorder, append, runId }, state) => {
+    const { runReplyPayloadSendingHook } =
+      await import("../../auto-reply/reply/reply-payload-sending-hook.js");
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const bluePath = state.statePath("media", "blue.png");
+    const orangePath = state.statePath("media", "orange.png");
+    await mkdir(path.dirname(bluePath), { recursive: true });
+    await writeFile(bluePath, pngBytes);
+    await writeFile(orangePath, pngBytes);
+    const { runner } = createHookRunnerWithRegistry([
+      {
+        hookName: "reply_payload_sending",
+        handler: (event: unknown) => {
+          const payload = asOptionalRecord(asOptionalRecord(event)?.payload);
+          return typeof payload?.text === "string"
+            ? { payload: { ...payload, text: `${payload.text}\n\nHOOK FOOTER` } }
+            : undefined;
+        },
+      },
+    ]);
+
+    await dispatch.runAgentMediaTranscript(admission, async () => {
+      dispatch.captureAgentTranscriptStart();
+      const capturePrompt = userTurnRecorder.captureModelPromptProjection;
+      assert(capturePrompt, "Expected the real user-turn prompt projection owner");
+      await capturePrompt("Show both cards.", () => {});
+      const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
+      await append("embedded-two-cards", {
+        ...attachSessionTranscriptRunId(
+          answerMessage([
+            textBlock(
+              `Blue image card\n\nMEDIA:${bluePath}\n\nOrange image card\n\nMEDIA:${orangePath}`,
+            ),
+          ]),
+          runId,
+        ),
+      });
+      const hooked = await runReplyPayloadSendingHook(
+        {
+          payload: setReplyPayloadMetadata(
+            {
+              text: "Blue image card\n\nOrange image card",
+              mediaUrls: [bluePath, orangePath],
+              trustedLocalMedia: true,
+            },
+            {
+              assistantTranscriptSource: {
+                committedMessageId: "embedded-two-cards",
+              },
+            },
+          ),
+          kind: "final",
+          channel: "webchat",
+          sessionKey: scope.sessionKey,
+          context: { channelId: "webchat", sessionKey: scope.sessionKey },
+        },
+        runner,
+      );
+      assert(hooked);
+      dispatcher.sendFinalReply(hooked);
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+    });
+
+    const assistants = loadTranscriptEventsSync(scope)
+      .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+      .filter((message) => message?.role === "assistant");
+    expect(assistants).toHaveLength(1);
+    const display = projectChatDisplayMessage(assistants[0]);
+    const displayContent = Array.isArray(display?.content)
+      ? display.content.map(asOptionalRecord)
+      : [];
+    expect(displayContent.map((block) => block?.type)).toEqual([
+      "text",
+      "image",
+      "text",
+      "image",
+      "text",
+    ]);
+    expect(displayContent[0]?.text).toBe("Blue image card");
+    expect(displayContent[1]?.alt).toBe("blue.png");
+    expect(displayContent[2]?.text).toBe("Orange image card");
+    expect(displayContent[3]?.alt).toBe("orange.png");
+    expect(displayContent[4]?.text).toBe("HOOK FOOTER");
+    expect(JSON.stringify(display)).not.toContain("MEDIA:");
+  });
+});

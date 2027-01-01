@@ -166,3 +166,124 @@ export function appendCaptionUsage(
     content.push({ type: "text", text: usageBody });
   }
 }
+
+function findBoundaryAnchoredIndex(haystack: string, needle: string, fromIndex: number): number {
+  let cursor = fromIndex;
+  while (cursor <= haystack.length - needle.length) {
+    const pos = haystack.indexOf(needle, cursor);
+    if (pos < 0) {
+      return -1;
+    }
+    const end = pos + needle.length;
+    const beforeOk = pos === 0 || /\s/.test(haystack[pos - 1] ?? "");
+    const afterOk = end === haystack.length || /\s/.test(haystack[end] ?? "");
+    if (beforeOk && afterOk) {
+      return pos;
+    }
+    cursor = pos + 1;
+  }
+  return -1;
+}
+
+export function reconstructEditedInlineMediaSlots(params: {
+  segments: readonly ({ type: "text"; text: string } | { type: "media"; url: string })[];
+  authoredText?: string;
+  editedText: string;
+  sourceBlock: AssistantDisplayContentBlock;
+  resolveMedia: (url: string) => readonly AssistantDisplayContentBlock[];
+}): { blocks: AssistantDisplayContentBlock[]; placedMedia: AssistantDisplayContentBlock[] } | null {
+  const editedText = params.editedText;
+  if (!editedText.trim()) {
+    return null;
+  }
+  type SlotEntry =
+    | { kind: "text"; anchor: string }
+    | { kind: "media"; blocks: AssistantDisplayContentBlock[] };
+  const entries: SlotEntry[] = [];
+  const placedMedia: AssistantDisplayContentBlock[] = [];
+  for (const segment of params.segments) {
+    if (segment.type === "media") {
+      const resolved = [...params.resolveMedia(segment.url)];
+      if (resolved.length > 0) {
+        entries.push({ kind: "media", blocks: resolved });
+        placedMedia.push(...resolved);
+      }
+      continue;
+    }
+    const anchor = sanitizeAssistantDisplayText(segment.text)?.trim() ?? "";
+    if (anchor) {
+      entries.push({ kind: "text", anchor });
+    }
+  }
+  if (placedMedia.length === 0) {
+    return null;
+  }
+  const textIndices = entries
+    .map((entry, index) => (entry.kind === "text" ? index : -1))
+    .filter((index) => index >= 0);
+  if (textIndices.length === 0) {
+    return null;
+  }
+  const authoredCaption = params.authoredText?.trim() ?? "";
+  const fullMatch = authoredCaption.length > 0 ? editedText.indexOf(authoredCaption) : -1;
+  const matches = new Map<number, { start: number; end: number }>();
+  let searchCursor = Math.max(fullMatch, 0);
+  for (const index of textIndices) {
+    const entry = entries[index];
+    if (!entry || entry.kind !== "text") {
+      continue;
+    }
+    const pos =
+      fullMatch >= 0
+        ? editedText.indexOf(entry.anchor, searchCursor)
+        : findBoundaryAnchoredIndex(editedText, entry.anchor, searchCursor);
+    if (pos >= 0) {
+      const end = pos + entry.anchor.length;
+      matches.set(index, { start: pos, end });
+      searchCursor = end;
+    }
+  }
+  if (matches.size === 0) {
+    return null;
+  }
+  const lastEntryIndex = entries.length - 1;
+  const blocks: AssistantDisplayContentBlock[] = [];
+  let textCursor = 0;
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if (!entry) {
+      continue;
+    }
+    if (entry.kind === "media") {
+      blocks.push(...entry.blocks);
+      continue;
+    }
+    const matched = matches.get(index);
+    if (matched) {
+      const sliceEnd = index === lastEntryIndex ? editedText.length : matched.end;
+      const piece = editedText.slice(textCursor, sliceEnd).trim();
+      textCursor = sliceEnd;
+      if (piece) {
+        blocks.push(withPreservedPhaseTextSignature(params.sourceBlock, piece));
+      }
+      continue;
+    }
+    const nextMatchedIndex = textIndices.find(
+      (candidate) => candidate > index && matches.has(candidate),
+    );
+    const sliceEnd =
+      nextMatchedIndex !== undefined ? matches.get(nextMatchedIndex)!.start : editedText.length;
+    const piece = editedText.slice(textCursor, sliceEnd).trim();
+    textCursor = sliceEnd;
+    if (piece) {
+      blocks.push(withPreservedPhaseTextSignature(params.sourceBlock, piece));
+    }
+  }
+  if (textCursor < editedText.length) {
+    const trailing = editedText.slice(textCursor).trim();
+    if (trailing) {
+      blocks.push(withPreservedPhaseTextSignature(params.sourceBlock, trailing));
+    }
+  }
+  return { blocks, placedMedia };
+}

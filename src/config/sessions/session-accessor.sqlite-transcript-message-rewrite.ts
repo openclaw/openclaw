@@ -89,7 +89,10 @@ export async function rewriteNativeAssistantTranscriptMessageForRun(
     scope: SessionTranscriptAccessScope;
     runId: string;
     expectedLifecycleRevision: SessionLifecycleRevisionExpectation;
-    rewriteMessage: (message: Record<string, unknown>) => Record<string, unknown>;
+    rewriteMessage: (
+      message: Record<string, unknown>,
+      messageId?: string,
+    ) => Record<string, unknown>;
   },
   preparedScope?: ResolvedTranscriptScope,
 ): Promise<{ messageId: string } | null> {
@@ -138,7 +141,7 @@ export async function rewriteNativeAssistantTranscriptMessageForRun(
           if (!identity) {
             return null;
           }
-          const message = params.rewriteMessage(event.message);
+          const message = params.rewriteMessage(event.message, event.id);
           const changed = !isDeepStrictEqual(message, event.message);
           if (changed) {
             rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, [

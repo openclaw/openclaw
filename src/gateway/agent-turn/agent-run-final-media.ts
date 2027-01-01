@@ -7,6 +7,7 @@ import {
   SessionTranscriptWriterClaimReboundError,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
+import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
@@ -182,27 +183,45 @@ export async function finalizeAgentRunMedia(
       if (!uncommitted.some(({ parts }) => parts.mediaUrls.length > 0)) {
         return;
       }
-      const targetAssistantEntry = uncommitted.findLast((entry) => {
-        const meta = getReplyPayloadMetadata(entry.payload);
-        return (
-          !meta?.sourceReplyTranscriptMirror &&
-          meta?.precedingInputAnswer !== true &&
-          meta?.assistantMessageIndex !== undefined
-        );
+      const runPayloads = reply.payloads.filter((payload) => {
+        const meta = getReplyPayloadMetadata(payload);
+        return !meta?.sourceReplyTranscriptMirror && meta?.precedingInputAnswer !== true;
       });
-      const targetAssistantMessageIndex = targetAssistantEntry
-        ? getReplyPayloadMetadata(targetAssistantEntry.payload)?.assistantMessageIndex
+      const targetAssistantPayload = runPayloads.findLast(
+        (payload) => getReplyPayloadMetadata(payload)?.assistantMessageIndex !== undefined,
+      );
+      const targetAssistantMessageIndex = targetAssistantPayload
+        ? getReplyPayloadMetadata(targetAssistantPayload)?.assistantMessageIndex
         : undefined;
-      const targetOwnedEntries = uncommitted.filter((entry) => {
-        const meta = getReplyPayloadMetadata(entry.payload);
-        return (
-          !meta?.sourceReplyTranscriptMirror &&
-          meta?.precedingInputAnswer !== true &&
-          (targetAssistantMessageIndex === undefined ||
-            meta?.assistantMessageIndex === undefined ||
-            meta.assistantMessageIndex === targetAssistantMessageIndex)
+      const lastRunPayload = runPayloads.at(-1);
+      const terminalPayloadOutsideMediaPlan =
+        targetAssistantMessageIndex === undefined &&
+        lastRunPayload !== undefined &&
+        createStructuredOutboundPayloadPlan([lastRunPayload]).every(
+          ({ parts }) => parts.mediaUrls.length === 0,
         );
-      });
+      const targetOwnedEntries = terminalPayloadOutsideMediaPlan
+        ? []
+        : uncommitted.filter((entry) => {
+            const meta = getReplyPayloadMetadata(entry.payload);
+            return (
+              !meta?.sourceReplyTranscriptMirror &&
+              meta?.precedingInputAnswer !== true &&
+              (targetAssistantMessageIndex === undefined ||
+                meta?.assistantMessageIndex === undefined ||
+                meta.assistantMessageIndex === targetAssistantMessageIndex)
+            );
+          });
+      const targetCommittedMessageIds = new Set(
+        targetOwnedEntries
+          .map(
+            (entry) =>
+              getReplyPayloadMetadata(entry.payload)?.assistantTranscriptSource?.committedMessageId,
+          )
+          .filter((id): id is string => Boolean(id)),
+      );
+      const expectedTargetMessageId =
+        targetCommittedMessageIds.size === 1 ? [...targetCommittedMessageIds][0] : undefined;
       const targetResponsePrefix = targetOwnedEntries
         .map((entry) => getReplyPayloadMetadata(entry.payload)?.responsePrefix)
         .find((prefix): prefix is string => Boolean(prefix));
@@ -224,6 +243,7 @@ export async function finalizeAgentRunMedia(
         includeSensitiveDisplay: false,
         targetAssistantMessageIndex,
         preservePrecedingInputAnswers: true,
+        preserveAllDeliveryCaptions: terminalPayloadOutsideMediaPlan,
       });
       if (!content || !hasAssistantDisplayMediaContent(content)) {
         throw new Error("WebChat final media could not be prepared");
@@ -239,6 +259,7 @@ export async function finalizeAgentRunMedia(
               readSource: prepared.readSource,
               runId,
               expectedLifecycleRevision: reply.lifecycleRevision ?? null,
+              expectedTargetMessageId,
               content,
               mediaBySource,
               preservedDeliveryCaptions,

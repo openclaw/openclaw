@@ -120,6 +120,7 @@ type AssistantReplyContentParams = {
   >;
   targetAssistantMessageIndex?: number;
   preservePrecedingInputAnswers?: boolean;
+  preserveAllDeliveryCaptions?: boolean;
 };
 
 export function buildAssistantReplyContent(params: AssistantReplyContentParams) {
@@ -207,6 +208,7 @@ export async function buildAssistantReplyContentFromInputs(
       payloadAssistantMessageIndex !== undefined &&
       payloadAssistantMessageIndex !== params.targetAssistantMessageIndex;
     const preserveDeliveryCaption =
+      params.preserveAllDeliveryCaptions === true ||
       isSourceReplyMirror ||
       isSeparateAssistantOccurrence ||
       (isPrecedingInputAnswer &&

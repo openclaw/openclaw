@@ -2277,4 +2277,195 @@ describe("assistant display rewrite with hook-edited captions", () => {
       });
     },
   );
+
+  it.each([
+    {
+      label: "footer append",
+      editedText: "Blue image card\n\nOrange image card\n\nHOOK FOOTER",
+      expected: [
+        text("Blue image card"),
+        {
+          type: "image",
+          artifactId: "artifact_blue",
+          url: "/api/chat/media/outgoing/agent%3Amain/blue/full",
+          alt: "blue.png",
+          mimeType: "image/png",
+        },
+        text("Orange image card"),
+        {
+          type: "image",
+          artifactId: "artifact_orange",
+          url: "/api/chat/media/outgoing/agent%3Amain/orange/full",
+          alt: "orange.png",
+          mimeType: "image/png",
+        },
+        text("HOOK FOOTER"),
+      ],
+    },
+    {
+      label: "prefix and footer wrap",
+      editedText: "[Notice] Blue image card\n\nOrange image card\n\nHOOK FOOTER",
+      expected: [
+        text("[Notice] Blue image card"),
+        {
+          type: "image",
+          artifactId: "artifact_blue",
+          url: "/api/chat/media/outgoing/agent%3Amain/blue/full",
+          alt: "blue.png",
+          mimeType: "image/png",
+        },
+        text("Orange image card"),
+        {
+          type: "image",
+          artifactId: "artifact_orange",
+          url: "/api/chat/media/outgoing/agent%3Amain/orange/full",
+          alt: "orange.png",
+          mimeType: "image/png",
+        },
+        text("HOOK FOOTER"),
+      ],
+    },
+    {
+      label: "in-place edit of first heading plus footer",
+      editedText: "Cyan image card\n\nOrange image card\n\nHOOK FOOTER",
+      expected: [
+        text("Cyan image card"),
+        {
+          type: "image",
+          artifactId: "artifact_blue",
+          url: "/api/chat/media/outgoing/agent%3Amain/blue/full",
+          alt: "blue.png",
+          mimeType: "image/png",
+        },
+        text("Orange image card"),
+        {
+          type: "image",
+          artifactId: "artifact_orange",
+          url: "/api/chat/media/outgoing/agent%3Amain/orange/full",
+          alt: "orange.png",
+          mimeType: "image/png",
+        },
+        text("HOOK FOOTER"),
+      ],
+      forbidden: "Blue image card",
+    },
+    {
+      label: "in-place edit of second heading",
+      editedText: "Blue image card\n\nAmber image card",
+      expected: [
+        text("Blue image card"),
+        {
+          type: "image",
+          artifactId: "artifact_blue",
+          url: "/api/chat/media/outgoing/agent%3Amain/blue/full",
+          alt: "blue.png",
+          mimeType: "image/png",
+        },
+        text("Amber image card"),
+        {
+          type: "image",
+          artifactId: "artifact_orange",
+          url: "/api/chat/media/outgoing/agent%3Amain/orange/full",
+          alt: "orange.png",
+          mimeType: "image/png",
+        },
+      ],
+      forbidden: "Orange image card",
+    },
+    {
+      label: "complete replacement without disclosing replaced headings",
+      editedText: "Published summary",
+      expected: [
+        text("Published summary"),
+        {
+          type: "image",
+          artifactId: "artifact_blue",
+          url: "/api/chat/media/outgoing/agent%3Amain/blue/full",
+          alt: "blue.png",
+          mimeType: "image/png",
+        },
+        {
+          type: "image",
+          artifactId: "artifact_orange",
+          url: "/api/chat/media/outgoing/agent%3Amain/orange/full",
+          alt: "orange.png",
+          mimeType: "image/png",
+        },
+      ],
+      forbidden: "Blue image card",
+    },
+    {
+      label: "empty redaction",
+      editedText: "",
+      expected: [
+        {
+          type: "image",
+          artifactId: "artifact_blue",
+          url: "/api/chat/media/outgoing/agent%3Amain/blue/full",
+          alt: "blue.png",
+          mimeType: "image/png",
+        },
+        {
+          type: "image",
+          artifactId: "artifact_orange",
+          url: "/api/chat/media/outgoing/agent%3Amain/orange/full",
+          alt: "orange.png",
+          mimeType: "image/png",
+        },
+      ],
+      forbidden: "Blue image card",
+    },
+  ])(
+    "preserves inline image heading placement after outbound caption edit ($label) across replay",
+    ({ editedText, expected, forbidden }) => {
+      const bluePath = "/tmp/blue.png";
+      const orangePath = "/tmp/orange.png";
+      const blueImage = {
+        type: "image",
+        artifactId: "artifact_blue",
+        url: "/api/chat/media/outgoing/agent%3Amain/blue/full",
+        alt: "blue.png",
+        mimeType: "image/png",
+      };
+      const orangeImage = {
+        type: "image",
+        artifactId: "artifact_orange",
+        url: "/api/chat/media/outgoing/agent%3Amain/orange/full",
+        alt: "orange.png",
+        mimeType: "image/png",
+      };
+      const mediaBySource = new Map([
+        [bluePath, [blueImage]],
+        [orangePath, [orangeImage]],
+      ]);
+      const message = cliAssistant([
+        text(`Blue image card\n\nMEDIA:${bluePath}\n\nOrange image card\n\nMEDIA:${orangePath}`),
+      ]);
+      const displayContent = editedText
+        ? [text(editedText), blueImage, orangeImage]
+        : [blueImage, orangeImage];
+      const rewritten = buildAssistantDisplayRewrite({
+        message,
+        displayContent,
+        mediaBySource,
+        deliveryCaptionEdited: true,
+        managedMediaUrls: [bluePath, orangePath],
+        retainOriginalText: true,
+      });
+      const display = readAssistantDisplayContent(rewritten);
+      expect(display).toEqual(expected);
+      if (forbidden) {
+        expect(JSON.stringify(display)).not.toContain(forbidden);
+      }
+      const replayed = buildAssistantDisplayRewrite({
+        message: rewritten,
+        displayContent,
+        mediaBySource,
+        deliveryCaptionEdited: true,
+        managedMediaUrls: [bluePath, orangePath],
+        retainOriginalText: true,
+      });
+      expect(readAssistantDisplayContent(replayed)).toEqual(expected);
+    },
+  );
 });

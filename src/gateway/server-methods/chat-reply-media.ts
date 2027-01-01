@@ -228,6 +228,7 @@ type WebchatReplyMediaPreparationParams = {
   includeSensitiveDisplay?: boolean;
   targetAssistantMessageIndex?: number;
   preservePrecedingInputAnswers?: boolean;
+  preserveAllDeliveryCaptions?: boolean;
   logGateway?: Pick<GatewayRequestContext["logGateway"], "warn">;
 };
 
@@ -299,6 +300,7 @@ export async function withPreparedWebchatReplyMedia<T>(
             includeSensitiveDisplay: params.includeSensitiveDisplay,
             targetAssistantMessageIndex: params.targetAssistantMessageIndex,
             preservePrecedingInputAnswers: params.preservePrecedingInputAnswers,
+            preserveAllDeliveryCaptions: params.preserveAllDeliveryCaptions,
             onManagedMediaPrepareError: (message) => {
               managedMediaPrepareFailed = true;
               params.logGateway?.warn(`webchat media embedding skipped attachment: ${message}`);
