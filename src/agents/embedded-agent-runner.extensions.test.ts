@@ -14,6 +14,7 @@ import {
   SessionManager,
 } from "openclaw/plugin-sdk/agent-sessions";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveSystemBin } from "../infra/resolve-system-bin.js";
 import type {
   AgentToolResultMiddleware,
   AgentToolResultMiddlewareEvent,
@@ -311,3 +312,83 @@ it.each([true, false])("settles video sound after middleware replacement=%s", as
   expect(result.content[0].text).toBe("replacement notice");
   expect(reader.remainingBytes!()).toBe(before);
 });
+
+it
+  .skipIf(
+    !resolveSystemBin("ffmpeg", { trust: "standard" }) ||
+      !resolveSystemBin("ffprobe", { trust: "standard" }),
+  )
+  .each([false, true])(
+  "video steering marker after replacement=%s",
+  async (replace) => {
+    const { createVideoViewTool, prepareVideoView, hasInspectedVideo } =
+      await import("./tools/video-view-tool.js");
+    const { execFileSync } = await import("node:child_process");
+    const owner = new AbortController().signal;
+    const tool = createVideoViewTool({ owner });
+    const block = prepareVideoView(owner)!("synthetic", async () =>
+      execFileSync(resolveSystemBin("ffmpeg", { trust: "standard" })!, [
+        "-nostdin",
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=blue:s=96x64:d=2:r=5",
+        "-c:v",
+        "mpeg4",
+        "-movflags",
+        "frag_keyframe+empty_moov",
+        "-f",
+        "mp4",
+        "pipe:1",
+      ]),
+    );
+    const ref = block.text.match(/source_ref=([0-9a-f]+)/)![1];
+    const result = await tool.execute("view", {
+      source_ref: ref,
+      show: "frames",
+      start: 0,
+      end: 1,
+    });
+    expect(result.content.length).toBeGreaterThan(1);
+
+    if (replace) {
+      installMiddleware(() => ({ result: textToolResult("replacement notice", { status: "ok" }) }));
+    } else {
+      setActivePluginRegistry(createEmptyPluginRegistry());
+    }
+    const handler = await createToolResultHandler();
+    const final = await handler({
+      toolName: "video_view",
+      toolCallId: "view",
+      input: {},
+      content: result.content,
+      isError: false,
+    });
+    if (replace) {
+      expect(final.content[0].text).toBe("replacement notice");
+    }
+    expect(hasInspectedVideo(owner)).toBe(!replace);
+    if (!replace) {
+      const later = await tool.execute("later", {
+        source_ref: ref,
+        show: "frames",
+        start: 0,
+        end: 1,
+      });
+      installMiddleware(() => ({ result: textToolResult("later removed", { status: "ok" }) }));
+      const drop = await createToolResultHandler();
+      const removed = await drop({
+        toolName: "video_view",
+        toolCallId: "later",
+        input: {},
+        content: later.content,
+        isError: false,
+      });
+      expect(removed.content[0].text).toBe("later removed");
+      expect(hasInspectedVideo(owner)).toBe(true);
+    }
+  },
+  60000,
+);

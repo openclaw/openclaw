@@ -12,6 +12,7 @@ import type { AgentToolResult } from "../runtime/index.js";
 import type { ToolResultEvent } from "../sessions/extensions/types.js";
 import type { ExtensionFactory, SessionManager } from "../sessions/index.js";
 import { isToolResultError } from "../tool-result-error.js";
+import { settleVideoInspection } from "../tools/video-view-tool.js";
 import { resolveProviderRefusal } from "./run/provider-refusal.js";
 import { recordEmbeddedToolReceipt } from "./tool-send-receipts.js";
 
@@ -89,6 +90,7 @@ export function buildEmbeddedExtensionFactories(params: {
           event.toolName === "message",
         );
       }
+      const summary = event.toolName === "video_view" ? current.content[0] : undefined;
       const sound = event.toolName === "video_view" ? current.content.at(-1) : undefined;
       const inputHadErrorStatus = isToolResultError(current);
       const adjustedInput = eventToolCallId
@@ -111,6 +113,9 @@ export function buildEmbeddedExtensionFactories(params: {
         event.toolName === "sessions_spawn" && normalizeAcceptedSessionSpawnResult(result) !== null;
       const hasError = event.isError === true || inputHadErrorStatus || isToolResultError(result);
       const isError = !isAcceptedSessionSpawn && hasError;
+      if (summary) {
+        settleVideoInspection(summary, isError ? [] : result.content);
+      }
       if (sound?.type === "text") {
         settleReadAudioMarker(
           sound,

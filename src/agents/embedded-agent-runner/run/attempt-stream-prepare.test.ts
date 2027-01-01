@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Agent } from "../../../../packages/agent-core/src/agent.js";
 import { createMessageInjectionAuthority } from "../../../auto-reply/reply/message-injection-authority.js";
+import { resolveSystemBin } from "../../../infra/resolve-system-bin.js";
 import type { Context } from "../../../llm/types.js";
 import { createReplyOperation } from "../../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
@@ -190,7 +191,12 @@ describe("prepareEmbeddedAttemptStream", () => {
   });
 
   registerPreparationSteeringTests();
-  it.each([true, false])(
+  it
+    .skipIf(
+      !resolveSystemBin("ffmpeg", { trust: "standard" }) ||
+        !resolveSystemBin("ffprobe", { trust: "standard" }),
+    )
+    .each([true, false])(
     "video steering after decoding persistent=%s",
     async (persistent) => {
       const { createVideoViewTool, prepareVideoView } =
@@ -207,7 +213,7 @@ describe("prepareEmbeddedAttemptStream", () => {
         const owner = runAbortController.signal;
         const tool = createVideoViewTool({ owner });
         const block = prepareVideoView(owner)!("synthetic", async () =>
-          execFileSync("ffmpeg", [
+          execFileSync(resolveSystemBin("ffmpeg", { trust: "standard" })!, [
             "-nostdin",
             "-v",
             "error",

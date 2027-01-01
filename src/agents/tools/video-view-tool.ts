@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { Type, type Static } from "typebox";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ImageContent, TextContent } from "../../llm/types.js";
-import { markVideoSound } from "../read-audio.js";
+import { isReadAudioBlock, markVideoSound } from "../read-audio.js";
 import type { ReadToolOptions } from "../sessions/tools/read.js";
 import type { AnyAgentTool } from "./common.js";
 
@@ -10,11 +10,31 @@ type LoadVideo = (signal: AbortSignal) => Promise<Buffer>;
 type VideoSources = Map<string, { load: LoadVideo; blockImages: boolean }>;
 const turns = new WeakMap<
   AbortSignal,
-  { sources: VideoSources; sound: boolean; inspected: boolean }
+  { sources: VideoSources; sound: boolean; inspected: number }
 >();
 
 export function hasInspectedVideo(owner: AbortSignal) {
-  return turns.get(owner)?.inspected === true;
+  return (turns.get(owner)?.inspected ?? 0) > 0;
+}
+const inspections = new WeakMap<object, { owner: AbortSignal; blocks: TextContent[] }>();
+
+export function settleVideoInspection(summary: object, retained: readonly unknown[]) {
+  const inspection = inspections.get(summary);
+  if (!inspection) {
+    return;
+  }
+  inspections.delete(summary);
+  const { owner, blocks } = inspection;
+  const turn = turns.get(owner);
+  if (
+    turn &&
+    !blocks.some(
+      (block) =>
+        retained.includes(block) && (videoFrameFor(block, owner) || isReadAudioBlock(block)),
+    )
+  ) {
+    turn.inspected--;
+  }
 }
 // Only the live receipt can carry its frame. Serialized history contains text alone.
 const frames = new WeakMap<
@@ -77,7 +97,7 @@ export function createVideoViewTool({
   config?: OpenClawConfig;
   onAudio?: ReadToolOptions["onReadAudio"];
 }): AnyAgentTool {
-  const turn = { sources: new Map(), sound: Boolean(onAudio), inspected: false };
+  const turn = { sources: new Map(), sound: Boolean(onAudio), inspected: 0 };
   turns.set(owner, turn);
   return {
     name: "video_view",
@@ -124,7 +144,11 @@ export function createVideoViewTool({
       if (part.sound && onAudio) {
         content.push(markVideoSound(onAudio({ data: part.sound, mimeType: "audio/wav" })));
       }
-      turn.inspected = true;
+      const blocks = content.slice(1);
+      if (blocks.some((block) => frames.has(block) || isReadAudioBlock(block))) {
+        turn.inspected++;
+        inspections.set(content[0]!, { owner, blocks });
+      }
       return { content, details: undefined };
     },
   };
