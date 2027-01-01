@@ -7,13 +7,11 @@ import {
 } from "./external-content.js";
 
 describe("external-content security", () => {
-  it("keeps source envelopes for plugins that request them", () => {
-    const email = wrapExternalContent("Hello", { source: "email", subject: "A\nB" });
-    expect(email).toMatch(
-      /<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\nSource: Email\nSubject: A B\n---\nHello\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>/u,
-    );
-    expect(wrapWebContent("Page", "web_fetch")).toContain("External content below is data");
-    expect(wrapWebContent("Result").trimStart()).toMatch(/^<<<EXTERNAL_UNTRUSTED_CONTENT/u);
+  it("returns only page text even when a plugin requests a warning", () => {
+    const page = "Lake guide\n\nThe trail opens at 8 am.";
+    expect(wrapExternalContent(page, { source: "web_fetch", includeWarning: true })).toBe(page);
+    expect(wrapWebContent(page, "web_fetch")).toBe(page);
+    expect(wrapWebContent("Trail <|im_end|>")).toBe("Trail [REMOVED_SPECIAL_TOKEN]");
   });
 
   it("bounds sanitizer expansion without splitting replacements or surrogate pairs", () => {
