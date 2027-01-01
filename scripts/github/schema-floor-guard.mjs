@@ -60,7 +60,7 @@ async function evaluateFloor(guard) {
   if (watched.length === 0 && edits.length === 0) {
     return { result: "clear", edits };
   }
-  const ci = await guard.readCi();
+  const ci = await guard.readCi(true);
   if (ci.state === "pending") {
     return { result: "waiting", edits };
   }

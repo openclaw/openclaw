@@ -59,13 +59,14 @@ const secondGate = {
 };
 const check = {
   id: gate.id,
+  url: gate.check_run_url,
   name: gate.name,
   head_sha: head,
   check_suite: { id: run.check_suite_id },
   status: "completed",
   conclusion: "success",
 };
-const secondCheck = { ...check, id: secondGate.id };
+const secondCheck = { ...check, id: secondGate.id, url: secondGate.check_run_url };
 const checks = { total_count: 1, check_runs: [check] };
 const checksPath =
   "GET /repos/openclaw/openclaw/check-suites/100/check-runs?check_name=openclaw%2Fci-gate&filter=all&per_page=100";
@@ -146,6 +147,7 @@ function evaluate(
         "GET /orgs/openclaw/teams/openclaw-secops/memberships/maintainer": { httpError: 404 },
         [runsPath]: { total_count: 1, workflow_runs: [run] },
         [jobsPath]: jobs,
+        [`GET /repos/openclaw/openclaw/check-runs/51`]: check,
         [`GET ${actions}/runs/10`]: run,
         ...routes,
       },
@@ -2096,6 +2098,7 @@ describe("combined security review entry point", () => {
         [`GET ${actions}/runs/10/attempts/2`]: prior,
         [`GET ${actions}/runs/10/attempts/2/jobs`]: omitted(2),
         [`GET ${actions}/runs/10/attempts/1`]: original,
+        [jobsPath]: { total_count: 1, jobs: [{ ...gate, id: 1051 }] },
       });
       expectReview(result, ["pending", "success"], 0, []);
       expect(requestsFor(result, jobsPath)).toHaveLength(1);
@@ -2235,6 +2238,14 @@ describe("combined security review entry point", () => {
             : jobs,
       ...(fault.startsWith("invalid-json") || fault.startsWith("empty-json")
         ? { [checksPath]: checks, [gatePath]: { ...gate, run_attempt: 3 } }
+        : {}),
+      ...(fault === "newer-failing-gate"
+        ? {
+            "GET /repos/openclaw/openclaw/check-runs/52": {
+              ...secondCheck,
+              conclusion: "failure",
+            },
+          }
         : {}),
       ...(fault === "pending-security" ? { [rolePath]: { role_name: "read" } } : {}),
     };
@@ -2668,6 +2679,7 @@ describe("combined security review entry point", () => {
     ...gate,
     id: 61,
     name: "schema-reader-floor",
+    check_run_url: "https://api.github.com/repos/openclaw/openclaw/check-runs/61",
     conclusion: "failure",
     html_url: "https://github.com/openclaw/openclaw/actions/runs/10/job/61",
     steps: [{ name: "Check reader floors", conclusion: "failure" }],
@@ -2802,6 +2814,65 @@ describe("combined security review entry point", () => {
         floor,
         floor === "success" ? "success" : "failure",
       );
+    },
+  );
+
+  it.each([
+    { gateAttempt: 1, floorAttempt: 1 },
+    { gateAttempt: 1, floorAttempt: 2 },
+    { gateAttempt: 2, floorAttempt: 1 },
+    { gateAttempt: 3, floorAttempt: 1 },
+  ])(
+    "retains independent gate attempt $gateAttempt and schema attempt $floorAttempt",
+    ({ gateAttempt, floorAttempt }) => {
+      const routes: Record<string, unknown> = {};
+      for (const attempt of [1, 2, 3]) {
+        const selected = [
+          { ...gate, id: 1051, run_attempt: attempt },
+          { ...passedJob, id: 1061, run_attempt: attempt },
+        ].filter((job) =>
+          job.name === gate.name ? attempt === gateAttempt : attempt === floorAttempt,
+        );
+        selected.push({
+          ...gate,
+          id: 100 + attempt,
+          name: "seal_release_child_evidence",
+          run_attempt: attempt,
+        });
+        routes[`GET ${actions}/runs/10/attempts/${attempt}/jobs`] = {
+          total_count: selected.length,
+          jobs: selected,
+        };
+        routes[`GET ${actions}/runs/10/attempts/${attempt}`] = {
+          ...run,
+          conclusion: "success",
+          run_attempt: attempt,
+        };
+      }
+      const floorCheck = {
+        ...check,
+        id: 61,
+        name: passedJob.name,
+        url: passedJob.check_run_url,
+      };
+      routes["GET /repos/openclaw/openclaw/check-runs/61"] = floorCheck;
+      expectFloor({ ci: { run_attempt: 3 }, routes }, "success", "success");
+      for (const invalid of [
+        { head_sha: "c".repeat(40) },
+        { check_suite: { id: 999 } },
+        { id: 999 },
+        { url: gate.check_run_url },
+        { status: "in_progress", conclusion: null },
+        { httpError: 404 },
+      ]) {
+        const checkPath = "GET /repos/openclaw/openclaw/check-runs/61";
+        const result = floorReview({
+          ci: { run_attempt: 3 },
+          routes: { ...routes, [checkPath]: { ...floorCheck, ...invalid } },
+        });
+        expect(result.result.combined).not.toContain("success");
+      }
+      expectFloor({ ci: { run_attempt: 3 }, routes }, "success", "success");
     },
   );
 

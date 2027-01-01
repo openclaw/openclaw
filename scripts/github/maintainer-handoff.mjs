@@ -680,9 +680,13 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
     }
     return since;
   };
-  let since = time(ciRun.updated_at);
-  if (!since || since < time(ciRun.created_at) || since > now) {
+  const ciUpdatedAt = time(ciRun.updated_at);
+  if (!ciUpdatedAt || ciUpdatedAt < time(ciRun.created_at) || ciUpdatedAt > now) {
     return unknown("unverified-ci-completion-time");
+  }
+  let since = time(gate.completed_at);
+  if (!since || since < time(gate.started_at) || since > now) {
+    return unknown("unverified-ci-gate-completion-time");
   }
   const latestStatus = (context) =>
     snapshot.statuses
@@ -708,7 +712,7 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
     return status.state === "success" ? null : pending("ci-security-not-passing");
   };
   if (snapshot.pr.base.ref === defaultBranch) {
-    const result = verifyGateStatus(latestStatus("openclaw/ci-gate"), since);
+    const result = verifyGateStatus(latestStatus("openclaw/ci-gate"), ciUpdatedAt);
     if (result) {
       return result;
     }

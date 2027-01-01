@@ -5104,6 +5104,27 @@ describe("protected contributor capacity", () => {
         statuses = kind === "merge-status" ? s.mergeResults.statuses : s.statuses;
       }
       assert.deepEqual((await h.read()).protectedNumbers, [11, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      if (kind === "ci") {
+        const run = s.workflowRuns[0];
+        const readJobs = h.github.rest.actions.listJobsForWorkflowRunAttempt;
+        run.run_attempt = 2;
+        run.updated_at = stopped;
+        h.github.rest.actions.listJobsForWorkflowRunAttempt = async (params) => {
+          const response = await readJobs(params);
+          if (params.run_id === run.id && params.attempt_number === 2) {
+            response.data.jobs = response.data.jobs.filter((job) => job.name !== check.name);
+            response.data.total_count = response.data.jobs.length;
+          }
+          return response;
+        };
+        assert.equal((await h.read()).status, "reconcile");
+        statuses.push({ ...statuses[0], id: 7000, created_at: resumed });
+        assert.deepEqual((await h.read()).protectedNumbers, [11, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        h.github.rest.actions.listJobsForWorkflowRunAttempt = readJobs;
+        run.run_attempt = 1;
+        run.updated_at = original;
+        statuses.pop();
+      }
       if (kind === "security-status" || kind === "required-head-status") {
         const refresh = {
           ...statuses[0],

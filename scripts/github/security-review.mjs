@@ -242,7 +242,7 @@ async function ciGatePassedFromChecks(api, root, run) {
   return gates.length === 1 && gates[0].conclusion === "success";
 }
 
-async function ciState(review) {
+async function ciState(review, includeFloor) {
   const { api, owner, repo, pullRequest } = review;
   loadCiObservations(pullRequest.head.sha);
   const completedRunId = Number(process.env.OPENCLAW_SECURITY_REVIEW_CI_RUN_ID || 0);
@@ -342,8 +342,9 @@ async function ciState(review) {
   for (let observation = 0; observation < 2; observation += 1) {
     let passed;
     let checkSuiteId;
-    let floorJobs;
+    let floorJobs = includeFloor ? undefined : [];
     try {
+      let gateJobs;
       let attemptRun = run;
       for (;;) {
         const inventory = new ActionsJobInventory();
@@ -396,32 +397,60 @@ async function ciState(review) {
             throw new GitHubCiEvidenceError("CI did not return the complete job inventory.");
           }
         }
-        const gates = jobs.filter((job) => job.name === "openclaw/ci-gate");
         if (!actionsJobsMatchAttempt(attemptRun, jobs)) {
           throw new GitHubCiEvidenceError("CI returned inconsistent attempt job evidence.");
         }
-        if (attemptRun.run_attempt === run.run_attempt) {
-          floorJobs = jobs.filter((job) => job.name === "schema-reader-floor");
-        }
-        if (gates.length > 0 || !canRetainOmittedActionsJob(attemptRun, jobs)) {
-          if (
-            attemptRun.run_attempt < run.run_attempt &&
-            gates.length === 1 &&
-            !verifiedActionsAttempt(
-              {
-                ...gates[0],
-                url: `https://api.github.com${root}/check-runs/${gates[0].id}`,
-              },
-              attemptRun,
-              jobs,
-            )
-          ) {
-            throw new GitHubCiEvidenceError("The retained CI gate has unrelated job evidence.");
+        const retain = canRetainOmittedActionsJob(attemptRun, jobs);
+        for (const name of ["openclaw/ci-gate", "schema-reader-floor"]) {
+          if ((name === "openclaw/ci-gate" ? gateJobs : floorJobs) !== undefined) {
+            continue;
           }
+          const matching = jobs.filter((job) => job.name === name);
+          if (matching.length === 0 && retain) {
+            continue;
+          }
+          if (matching.length === 1 && attemptRun.run_attempt < run.run_attempt) {
+            const prefix = `https://api.github.com${root}/check-runs/`;
+            const url = matching[0].check_run_url;
+            const id =
+              typeof url === "string" && url.startsWith(prefix)
+                ? Number(url.slice(prefix.length))
+                : 0;
+            if (!Number.isSafeInteger(id) || id <= 0 || url !== `${prefix}${id}`) {
+              throw new GitHubCiEvidenceError("The retained CI job has an invalid check identity.");
+            }
+            let check;
+            try {
+              check = await api.request(`${root}/check-runs/${id}`);
+            } catch (error) {
+              if (error instanceof GitHubRateLimitError || error instanceof ObsoleteReviewError) {
+                throw error;
+              }
+              throw new GitHubCiEvidenceError("The retained CI check could not be verified.", {
+                cause: error,
+              });
+            }
+            if (
+              check?.id !== id ||
+              check.name !== name ||
+              check.head_sha !== run.head_sha ||
+              check.check_suite?.id !== run.check_suite_id ||
+              !verifiedActionsAttempt(check, attemptRun, jobs)
+            ) {
+              throw new GitHubCiEvidenceError("The retained CI job has unrelated check evidence.");
+            }
+          }
+          if (name === "openclaw/ci-gate") {
+            gateJobs = matching;
+          } else {
+            floorJobs = matching;
+          }
+        }
+        if (gateJobs !== undefined && floorJobs !== undefined) {
           passed =
-            gates.length === 1 &&
-            gates[0].status === "completed" &&
-            gates[0].conclusion === "success";
+            gateJobs.length === 1 &&
+            gateJobs[0].status === "completed" &&
+            gateJobs[0].conclusion === "success";
           break;
         }
         const attempt = attemptRun.run_attempt - 1;
@@ -508,7 +537,7 @@ async function main() {
   review.context = securityReviewContracts.combined.context;
   review.guards = [];
   let ciEvidence;
-  review.readCi = () => (ciEvidence ??= ciState(review));
+  review.readCi = (includeFloor = false) => (ciEvidence ??= ciState(review, includeFloor));
   await publishGuardStatus(review, "pending", "CI and security review have not completed");
   try {
     if (mode !== "enforce" && mode !== "prepare") {
