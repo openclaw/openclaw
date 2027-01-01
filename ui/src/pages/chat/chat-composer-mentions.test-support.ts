@@ -62,9 +62,11 @@ export function composerFixture(
   let native: ReturnType<typeof mountNewSessionComposer> | undefined;
   let nativeOptions: NewSessionComposerOptions;
   const request = createGatewayRequestMock().mockResolvedValue(people);
-  let commands: CommandEntry[] = [];
+  let catalog: { commands: CommandEntry[] } | Promise<{ commands: CommandEntry[] }> = {
+    commands: [],
+  };
   const client = createTestGatewayClient((method, params, options) =>
-    method === "commands.list" ? { commands } : request(method, params, options),
+    method === "commands.list" ? catalog : request(method, params, options),
   );
   const composerTextarea = createNewSessionComposerTextarea();
   composerTextareas.push(composerTextarea);
@@ -212,8 +214,8 @@ export function composerFixture(
       props.offline = true;
       renderCurrent();
     },
-    setCommands: (catalog: CommandEntry[]) => {
-      commands = catalog;
+    setCommands: (commands: CommandEntry[], ready?: Promise<void>) => {
+      catalog = ready ? ready.then(() => ({ commands })) : { commands };
       vi.spyOn(client, "hello", "get").mockReturnValue(gatewayHelloForMethods(["commands.list"]));
     },
     request,

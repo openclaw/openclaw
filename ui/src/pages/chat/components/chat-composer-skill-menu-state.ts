@@ -253,6 +253,9 @@ export function createSkillMenu() {
       return open;
     },
     reset: () => setState(resetSkillMenuState),
+    cancelPendingEnter() {
+      pendingEnter = undefined;
+    },
     dispose: () => {
       generation += 1;
       pendingEnter = undefined;

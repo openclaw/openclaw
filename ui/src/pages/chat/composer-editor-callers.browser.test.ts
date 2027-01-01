@@ -169,6 +169,53 @@ describe.each(["chat", "new-session"] as const)(
       expect(f.send).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])(
+      "cancels deferred Enter when Shift+Tab leaves the composer (return=%s)",
+      async (back) => {
+        const { f, input } = withSkill("", "modifier-enter");
+        const refresh = Promise.withResolvers<void>();
+        const project = {
+          name: "project",
+          description: "Project",
+          source: "skill" as const,
+          skillReferenceable: true,
+        };
+        if (kind === "chat") {
+          f.onSlashIntent.mockReturnValue(refresh.promise);
+        } else {
+          f.setCommands(
+            [{ ...project, acceptsArgs: true, scope: "both", textAliases: ["/project"] }],
+            refresh.promise,
+          );
+        }
+        const previous = document.createElement("button");
+        input.before(previous);
+        focusComposerInput(input);
+        f.edit("Use $project");
+        await expect.poll(() => f.query('[id$="skill-menu-listbox"]')).not.toBeNull();
+        expect(f.key("Enter").defaultPrevented).toBe(true);
+        await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+        expect(document.activeElement).toBe(previous);
+        if (back) {
+          await userEvent.keyboard("{Tab}");
+          expect(document.activeElement).toBe(input);
+          expect(input.selectionStart).toBe("Use $project".length);
+        }
+        if (kind === "chat") {
+          replaceSlashCommands([{ ...project, key: project.name }]);
+        }
+        refresh.resolve();
+        await vi.dynamicImportSettled();
+        f.expectValue("Use $project");
+        expect(document.activeElement).toBe(back ? input : previous);
+        if (back) {
+          expect(f.key("Enter").defaultPrevented).toBe(true);
+          f.expectValue("Use $project ");
+        }
+        expect(f.send).not.toHaveBeenCalled();
+      },
+    );
+
     if (kind === "chat") {
       it.each(["enter", "modifier-enter"] as const)(
         "queues a literal URL offline without waiting for classification on %s",
@@ -244,34 +291,6 @@ describe.each(["chat", "new-session"] as const)(
         ]);
         refresh.resolve();
         await expect.poll(() => f.value().draft).toBe("Use $project ");
-        expect(f.send).not.toHaveBeenCalled();
-      });
-
-      it("cancels deferred Enter when Shift+Tab leaves the composer", async () => {
-        const { f, input } = withSkill("", "modifier-enter");
-        const refresh = Promise.withResolvers<void>();
-        f.onSlashIntent.mockReturnValue(refresh.promise);
-        const previous = document.createElement("button");
-        input.before(previous);
-        focusComposerInput(input);
-        f.edit("Use $project");
-        await expect.poll(() => f.query('[id$="skill-menu-listbox"]')).not.toBeNull();
-        expect(f.key("Enter").defaultPrevented).toBe(true);
-        await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
-        expect(document.activeElement).toBe(previous);
-        replaceSlashCommands([
-          {
-            key: "project",
-            name: "project",
-            description: "Project",
-            source: "skill",
-            skillReferenceable: true,
-          },
-        ]);
-        refresh.resolve();
-        await vi.dynamicImportSettled();
-        f.expectValue("Use $project");
-        expect(document.activeElement).toBe(previous);
         expect(f.send).not.toHaveBeenCalled();
       });
 

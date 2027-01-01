@@ -424,6 +424,7 @@ function NewSessionComposerInput(props: {
         handleTextareaOverflowInteraction(event);
         clearCompositionEnd(event);
         textarea.composing = false;
+        textarea.skillMenu.cancelPendingEnter();
         textarea.emojiMenu.close();
       }}
       onCompositionEnd={(event) => {
