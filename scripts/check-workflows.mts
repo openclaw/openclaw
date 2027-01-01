@@ -108,6 +108,8 @@ const typeTags = z.array(
 );
 const filters = z.object({ files: z.string().optional(), exclude: z.string().optional() });
 const workflowConfig = filters.extend({
+  fail_fast: z.boolean().default(false),
+  default_stages: z.array(z.string()).optional(),
   default_language_version: z
     .object({ python: z.string().optional(), golang: z.string().optional() })
     .optional(),
@@ -122,6 +124,8 @@ const workflowConfig = filters.extend({
           args: z.array(z.string()).optional(),
           pass_filenames: z.boolean().default(true),
           always_run: z.boolean().default(false),
+          fail_fast: z.boolean().default(false),
+          stages: z.array(z.string()).optional(),
           types: typeTags.default(["yaml"]),
           types_or: typeTags.default([]),
           exclude_types: typeTags.default([]),
@@ -208,7 +212,7 @@ function workflowType(file: string, type: string) {
   }
 }
 
-function selectPinnedHook(
+function selectPinnedHooks(
   engine: PCRE2,
   config: z.infer<typeof workflowConfig>,
   repo: string,
@@ -216,65 +220,98 @@ function selectPinnedHook(
   id: "actionlint" | "zizmor",
   files: string[],
 ) {
-  const definition = config.repos.find((entry) => entry.repo === repo);
-  const hook = definition?.hooks.find((entry) => entry.id === id);
-  if (!hook || definition?.rev !== revision) {
+  const candidates = config.repos.flatMap((entry) =>
+    entry.repo === repo
+      ? entry.hooks.filter((hook) => hook.id === id).map((hook) => ({ hook, rev: entry.rev }))
+      : [],
+  );
+  if (!candidates.length || candidates.some(({ rev }) => rev !== revision)) {
     throw new Error(`Update the pinned ${id} runtime to match ${configPath}`);
   }
-  const patterns = (key: "files" | "exclude") => {
-    const result = [];
-    for (const pattern of [config[key], hook[key]]) {
-      if (pattern !== undefined) {
-        try {
-          result.push(hookPattern(engine, pattern, files));
-        } catch (error) {
-          throw new Error(`Invalid ${key} pattern for ${id} in ${configPath}`, { cause: error });
+  return candidates.flatMap(({ hook }) => {
+    const stages = hook.stages?.length ? hook.stages : config.default_stages;
+    if (stages && !stages.some((stage) => stage === "pre-commit" || stage === "commit")) {
+      return [];
+    }
+    const patterns = (key: "files" | "exclude") => {
+      const result = [];
+      for (const pattern of [config[key], hook[key]]) {
+        if (pattern !== undefined) {
+          try {
+            result.push(hookPattern(engine, pattern, files));
+          } catch (error) {
+            throw new Error(`Invalid ${key} pattern for ${id} in ${configPath}`, { cause: error });
+          }
         }
       }
+      return result;
+    };
+    const include = patterns("files");
+    const exclude = patterns("exclude");
+    const skipped = process.env.SKIP?.split(",").some((value) => {
+      const token = value.trim();
+      return token.length > 0 && (token === id || token === hook.alias);
+    });
+    if (skipped) {
+      return [];
     }
-    return result;
-  };
-  const include = patterns("files");
-  const exclude = patterns("exclude");
-  const skipped = process.env.SKIP?.split(",").some((value) => {
-    const token = value.trim();
-    return token.length > 0 && (token === id || token === hook.alias);
+    const selected = files.filter((name) => {
+      const matches = (type: string) => workflowType(name, type);
+      return (
+        include.every((pattern) => pattern.has(name)) &&
+        !exclude.some((pattern) => pattern.has(name)) &&
+        hook.types.every(matches) &&
+        (!hook.types_or.length || hook.types_or.some(matches)) &&
+        !hook.exclude_types.some(matches)
+      );
+    });
+    const languageVersion =
+      hook.language_version && hook.language_version !== "default"
+        ? hook.language_version
+        : config.default_language_version?.[id === "zizmor" ? "python" : "golang"];
+    if (!hook.always_run && !selected.length) {
+      return [];
+    }
+    return [
+      {
+        failFast: config.fail_fast || hook.fail_fast,
+        args: hook.args,
+        passFilenames: hook.pass_filenames,
+        selected,
+        filenames: hook.pass_filenames ? selected : [],
+        cache: {
+          repo,
+          revision,
+          tool: id,
+          languageVersion,
+          dependencies: hook.additional_dependencies,
+        },
+      },
+    ];
   });
-  const selected = skipped
-    ? []
-    : files.filter((name) => {
-        const matches = (type: string) => workflowType(name, type);
-        return (
-          include.every((pattern) => pattern.has(name)) &&
-          !exclude.some((pattern) => pattern.has(name)) &&
-          hook.types.every(matches) &&
-          (!hook.types_or.length || hook.types_or.some(matches)) &&
-          !hook.exclude_types.some(matches)
-        );
-      });
-  const languageVersion =
-    hook.language_version && hook.language_version !== "default"
-      ? hook.language_version
-      : config.default_language_version?.[id === "zizmor" ? "python" : "golang"];
-  if (skipped || (!hook.always_run && !selected.length)) {
-    return undefined;
-  }
-  return {
-    args: hook.args,
-    passFilenames: hook.pass_filenames,
-    selected,
-    filenames: hook.pass_filenames ? selected : [],
-    cache: {
-      repo,
-      revision,
-      tool: id,
-      languageVersion,
-      dependencies: hook.additional_dependencies,
-    },
-  };
 }
 
-type SelectedHook = ReturnType<typeof selectPinnedHook>;
+type SelectedHook = ReturnType<typeof selectPinnedHooks>[number];
+
+async function runHooks(
+  hooks: SelectedHook[],
+  runHook: (hook: SelectedHook) => void | Promise<void>,
+) {
+  let firstFailure: WorkflowFailure | undefined;
+  for (const hook of hooks) {
+    try {
+      await runHook(hook);
+    } catch (error) {
+      if (!(error instanceof WorkflowFailure) || error.message || hook.failFast) {
+        throw error;
+      }
+      firstFailure ??= error;
+    }
+  }
+  if (firstFailure) {
+    throw firstFailure;
+  }
+}
 
 function zizmorGroupLimit() {
   if (process.platform === "win32") {
@@ -357,9 +394,6 @@ function hookExit(failure: ReturnType<typeof runChecked>) {
 }
 
 function runActionlint(hook: SelectedHook) {
-  if (!hook) {
-    return;
-  }
   const { args: hookArgs, filenames, cache } = hook;
   const lint = (command: string) =>
     runHookBatches("actionlint", command, hookArgs ?? [], [filenames]);
@@ -399,7 +433,7 @@ function runActionlint(hook: SelectedHook) {
   runPrek(JSON.stringify(config), hook);
 }
 
-function runPrek(config: string, { selected, cache }: NonNullable<SelectedHook>) {
+function runPrek(config: string, { selected, cache }: SelectedHook) {
   const { home, file } = preparePrekConfig(config, cache);
   const args = ["run", "--config", file, "actionlint", "--files0-from", "-"];
   const env = { ...process.env };
@@ -430,7 +464,10 @@ function runPrek(config: string, { selected, cache }: NonNullable<SelectedHook>)
     if (result.error || result.status !== 0) {
       throw new WorkflowFailure({
         status: result.status ?? 1,
-        message: `[check-workflows] pinned prek Go hook failed: ${result.error?.message ?? result.status}`,
+        message:
+          result.status === 1 && !result.error
+            ? null
+            : `[check-workflows] pinned prek Go hook failed: ${result.error?.message ?? result.signal ?? result.status}`,
       });
     }
   } finally {
@@ -454,9 +491,6 @@ function downloadTimeoutMs() {
 }
 
 async function runZizmor(hook: SelectedHook) {
-  if (!hook) {
-    return;
-  }
   const { args: hookArgs, filenames, cache } = hook;
   const args = hookArgs ?? ["--no-progress"];
   const version = `zizmor ${ZIZMOR_VERSION}`;
@@ -503,7 +537,7 @@ try {
     .map((file) => `${WORKFLOW_DIR}/${file}`)
     .filter((file) => lstatSync(file).isFile());
   const engine = await createPCRE2();
-  const actionlint = selectPinnedHook(
+  const actionlint = selectPinnedHooks(
     engine,
     config,
     ACTIONLINT_REPO,
@@ -511,7 +545,7 @@ try {
     "actionlint",
     workflows,
   );
-  const zizmor = selectPinnedHook(
+  const zizmor = selectPinnedHooks(
     engine,
     config,
     ZIZMOR_REPO,
@@ -519,8 +553,8 @@ try {
     "zizmor",
     workflows,
   );
-  runActionlint(actionlint);
-  await runZizmor(zizmor);
+  await runHooks(actionlint, runActionlint);
+  await runHooks(zizmor, runZizmor);
 
   run("node", ["scripts/generate-ci-git-owner.mts", "--check"]);
   run("node", ["scripts/check-composite-action-input-interpolation.mjs"]);

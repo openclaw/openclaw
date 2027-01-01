@@ -783,6 +783,78 @@ describe("check-workflows", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32").each(["actionlint", "zizmor"])(
+    "runs each configured %s hook in order with its own selection and exit status",
+    (tool) => {
+      const { temp, workflowDir, config, configPath } = workflowFixture();
+      writeFileSync(path.join(workflowDir, "b.yml"), "");
+      const settings = parse(config) as {
+        repos: { hooks: { id: string }[]; rev?: string }[];
+      };
+      const repo = settings.repos.find((entry) => entry.hooks.some((hook) => hook.id === tool))!;
+      const other = tool === "zizmor" ? "actionlint" : "zizmor";
+      const version = tool === "zizmor" ? "zizmor 1.31.1" : "v1.7.13-0.20260419144658-011a6d15e749";
+      const marker = path.join(temp, "calls");
+      writeCommand(temp, "node", ["exit 0"]);
+      writeCommand(temp, tool, [
+        'if [ "$1" = --version ]; then echo "' + version + '"; exit 0; fi',
+        'echo "$*" >> calls',
+        'if [ "$1" = first ]; then exit "$FIRST_STATUS"; fi',
+        "exit 0",
+      ]);
+      const first = { id: tool, alias: "a", args: ["first"], files: "/a[.]yaml$" };
+      const second = { id: tool, alias: "b", args: ["second"], files: "/b[.]yml$" };
+      const third = { id: tool, args: ["third"], pass_filenames: false, stages: ["commit"] };
+      const check = (skip: string, status = 0, failFast = "", rev = repo.rev) => {
+        const repos = settings.repos.map((entry) =>
+          entry === repo
+            ? {
+                ...entry,
+                hooks: [
+                  { ...first, fail_fast: failFast === "hook" },
+                  { id: tool, stages: ["manual"] },
+                  second,
+                ],
+              }
+            : entry,
+        );
+        writeFileSync(
+          configPath,
+          JSON.stringify({
+            repos: [...repos, { ...repo, rev, hooks: [third] }],
+            fail_fast: failFast === "global",
+            default_stages: failFast === "manual" ? ["manual"] : ["pre-commit"],
+          }),
+        );
+        writeFileSync(marker, "");
+        const result = spawnSync(testNodeExecPath, [scriptPath], {
+          cwd: temp,
+          encoding: "utf8",
+          env: { HOME: temp, PATH: temp, SKIP: other + "," + skip, FIRST_STATUS: String(status) },
+        });
+        expect(result.status, result.stderr).toBe(
+          rev !== repo.rev ? 1 : tool === "actionlint" ? status : Number(status !== 0),
+        );
+        if (rev !== repo.rev) {
+          expect(result.stderr).toContain("Update the pinned " + tool);
+        }
+        return readFileSync(marker, "utf8");
+      };
+      const a = "first .github/workflows/a.yaml\n";
+      const b = "second .github/workflows/b.yml\n";
+      const c = "third\n";
+      expect(check("")).toBe(a + b + c);
+      expect(check("a")).toBe(b + c);
+      expect(check("b")).toBe(a + c);
+      expect(check(tool)).toBe("");
+      expect(check("", 0, "manual")).toBe(c);
+      expect(check("", tool === "actionlint" ? 3 : 14)).toBe(a + b + c);
+      expect(check("", 1, "hook")).toBe(a);
+      expect(check("", 1, "global")).toBe(a);
+      expect(check("", 0, "", "other-revision")).toBe("");
+    },
+  );
+
   it.each(["types", "types_or", "exclude_types"])(
     "rejects unknown %s tags before running hooks",
     (key) => {
@@ -1281,6 +1353,16 @@ describe("check-workflows", () => {
         const systemGo = path.join(external, "go");
         record(env, systemGo);
         expect(prepare()).toEqual(first);
+        for (const dir of [bin, external]) {
+          for (const name of ["shellcheck", "pyflakes"]) {
+            const helper = path.join(dir, name);
+            writeFileSync(helper, "fixture");
+            chmodSync(helper, 0o775);
+            expect(prepare()).toEqual(other);
+            chmodSync(helper, 0o755);
+            expect(prepare()).toEqual(first);
+          }
+        }
         const savedGo = path.dirname(external) + "//./bin/go";
         record(env, savedGo);
         expect(prepare()).toEqual(first);

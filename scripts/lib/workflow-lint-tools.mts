@@ -848,7 +848,29 @@ function sameHookDirectory(saved: unknown, dir: string) {
   );
 }
 
-function protectedGoHook(dir: string, scanner: string, hook: GoHook) {
+function protectedGoCommands(dir: string) {
+  const commands = ["actionlint", "shellcheck", "pyflakes"];
+  if (process.platform !== "win32") {
+    return commands.every((name) => protectedCacheEntry(join(dir, name)));
+  }
+  const suffixes = new Set(["", ".exe"]);
+  for (const ext of (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";")) {
+    if (/[\\/:]/u.test(ext)) {
+      return false;
+    }
+    if (ext) {
+      suffixes.add(ext.startsWith(".") ? ext : "." + ext);
+    }
+  }
+  for (const ext of suffixes) {
+    if (!commands.every((name) => protectedCacheEntry(join(dir, name + ext)))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function protectedGoHook(dir: string, hook: GoHook) {
   const file = join(dir, ".prek-hook.json");
   const marker = lstatSync(file, { throwIfNoEntry: false });
   if (!marker) {
@@ -887,7 +909,7 @@ function protectedGoHook(dir: string, scanner: string, hook: GoHook) {
       isAbsolute(toolchain) &&
       resolve(toolchain) === toolchain &&
       protectedGoDirectory(dirname(toolchain)) &&
-      protectedCacheEntry(join(dirname(toolchain), scanner))
+      protectedGoCommands(dirname(toolchain))
     );
   } catch (error) {
     return error instanceof SyntaxError;
@@ -944,15 +966,14 @@ function protectedPrekHome(dir: string, hook: GoHook) {
   }
   const hooks = join(home, "hooks");
   if (existsSync(hooks)) {
-    const scanner = process.platform === "win32" ? "actionlint.exe" : "actionlint";
     for (const entry of readdirSync(hooks, { withFileTypes: true })) {
       const child = join(hooks, entry.name);
       if (
         !protectedCacheEntry(child) ||
         (entry.isDirectory() &&
           (!protectedCacheEntry(join(child, "bin")) ||
-            !protectedCacheEntry(join(child, "bin", scanner)) ||
-            !protectedGoHook(child, scanner, hook)))
+            !protectedGoCommands(join(child, "bin")) ||
+            !protectedGoHook(child, hook)))
       ) {
         return undefined;
       }

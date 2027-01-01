@@ -343,7 +343,11 @@ completed environments from the v2026.12.26 workflow (`python3.14` for zizmor an
 in descending natural order. The cache index does not record which interpreter
 a previous local run used.
 
-It applies `SKIP` to exact hook IDs and aliases before looking for any executable.
+For each scanner, the checker runs every hook for the pre-commit stage in
+configuration order. Each hook keeps its own file selection and arguments.
+`SKIP` suppresses every instance of a hook ID or just the matching aliases.
+A failed hook leaves the command unsuccessful. Later instances still run
+unless the hook or project sets `fail_fast`.
 For example, `SKIP=actionlint pnpm check:workflows` still runs zizmor and
 the repository checks with either a cold or a warm cache.
 It clears `SKIP`, `PREK_SKIP` and `PREK_BINARY` for that call so prek cannot
@@ -370,6 +374,9 @@ toolchain and module cache used for rebuilds. A cached Go hook matching the repo
 revision and dependencies must point back to its own installation, either
 directly or through a protected store alias. If you uninstall Go, the checker can still use
 the hook offline when other users cannot recreate the toolchain directory.
+Prek adds the hook and toolchain bin directories to PATH. The checker also
+verifies any ShellCheck or Pyflakes executable in those directories because
+actionlint can launch both by default.
 A moved cache with stale paths falls back to a private store. On Unix the checker runs
 prek with a private file creation mask so the next run can reuse those
 files. If a check fails or prek cannot write its log, locks or config
