@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { isGatewayDirectLocalRequest } from "../plugin-sdk/gateway-runtime.js";
 import { resolveRequestClientIp } from "../plugin-sdk/webhook-ingress.js";
 import type { PluginHttpRouteRegistration } from "../plugins/registry.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -267,6 +268,58 @@ describe("gateway plugin HTTP auth boundary", () => {
       { gateway: { trustedProxies: ["127.0.0.1"] } },
     );
     expect(seen).toEqual(["198.51.100.20", undefined]);
+  });
+
+  test.each([
+    { name: "untrusted loopback proxy", trustedProxies: [] },
+    { name: "trusted loopback proxy", trustedProxies: ["127.0.0.1", "::1"] },
+  ])("identifies direct local plugin requests ($name)", async ({ trustedProxies }) => {
+    const seen: boolean[] = [];
+    const { registry, handlePluginRequest } = pluginRoutes([
+      [
+        "/a2a/v1",
+        async (req, res) => {
+          seen.push(isGatewayDirectLocalRequest(req));
+          return respond(res, "ok");
+        },
+        { pluginId: "a2a" },
+      ],
+    ]);
+    const cases: [string, Record<string, string>, boolean][] = [
+      ["127.0.0.1", {}, true],
+      ["127.255.255.254", {}, true],
+      ["::1", {}, true],
+      ["::ffff:127.0.0.1", {}, true],
+      ["::ffff:7f00:1", {}, true],
+      ["10.0.0.1", {}, false],
+      ["::ffff:198.51.100.7", {}, false],
+      ["2001:db8::1", {}, false],
+      ["127.0.0.1", { "x-forwarded-for": "198.51.100.20" }, false],
+      ["127.0.0.1", { "x-forwarded-for": "127.0.0.1" }, false],
+      ["::ffff:127.0.0.1", { "x-forwarded-for": "198.51.100.20" }, false],
+      ["127.0.0.1", { "x-forwarded-prefix": "" }, false],
+      ["127.0.0.1", { "x-real-ip": "127.0.0.1" }, false],
+      ["127.0.0.1", { forwarded: "for=127.0.0.1" }, false],
+      ["127.0.0.1", { "tailscale-user-login": "alice@example.com" }, false],
+    ];
+    await withServer(
+      async (request) => {
+        for (const [remoteAddress, headers, local] of cases) {
+          const label = `${remoteAddress} ${JSON.stringify(headers)}`;
+          const response = await request("/a2a/v1", { method: "POST", remoteAddress, headers });
+          expect(response.res.statusCode, label).toBe(200);
+          expect(seen.pop(), label).toBe(local);
+        }
+      },
+      {
+        handlePluginRequest,
+        shouldEnforcePluginGatewayAuth: (path) =>
+          shouldEnforceGatewayAuthForPluginPath(registry, path),
+        isPluginAuthenticatedRoute: (path) => isPluginAuthenticatedRoutePath(registry, path),
+      },
+      AUTH_TOKEN,
+      { gateway: { trustedProxies } },
+    );
   });
 
   test("protects canonical and encoded channel paths while leaving wildcard routes ungated", async () => {

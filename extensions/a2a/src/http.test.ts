@@ -65,12 +65,17 @@ vi.mock("node:timers", async (importOriginal) => {
   };
 });
 
-const { createdStores, dispatchers } = vi.hoisted(() => ({
+const { createdStores, directLocal, dispatchers } = vi.hoisted(() => ({
   createdStores: [] as A2aTaskStore[],
+  directLocal: vi.fn(() => false),
   dispatchers: new WeakMap<
     A2aTaskStore,
     (message: Parameters<typeof dispatchA2aInbound>[0]) => Promise<void>
   >(),
+}));
+vi.mock("openclaw/plugin-sdk/gateway-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/gateway-runtime")>()),
+  isGatewayDirectLocalRequest: directLocal,
 }));
 vi.mock("./task-store.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./task-store.js")>();
@@ -98,6 +103,7 @@ afterEach(async () => {
   }
   resetPluginRuntimeStateForTest();
   vi.restoreAllMocks();
+  directLocal.mockReset().mockReturnValue(false);
 });
 
 async function startHttpHarness(options?: {
@@ -274,6 +280,48 @@ describe("A2A message replay", () => {
     expect(otherPeer.result.task.id).not.toBe(first.result.task.id);
     expect(dispatch).toHaveBeenCalledTimes(2);
   });
+});
+
+describe("A2A local-only HTTP ingress", () => {
+  const discoveryPaths = ["/.well-known/agent-card.json", "/.well-known/agent.json"];
+
+  it("refuses requests that are not direct local before discovery or task work", async () => {
+    const harness = await startHttpHarness({ a2aConfig: { localIngressOnly: true } });
+    const createTask = vi.spyOn(harness.taskStore, "create");
+    const refused = { error: expect.stringContaining("A2A accepts only direct local requests") };
+    for (const endpoint of discoveryPaths) {
+      await expectReply(harness.get(endpoint), refused, 403);
+    }
+    await expectReply(harness.post(sendRequest()), refused, 403);
+    expect(createTask).not.toHaveBeenCalled();
+
+    directLocal.mockReturnValue(true);
+    for (const endpoint of discoveryPaths) {
+      await expectReply(harness.get(endpoint), {
+        supportedInterfaces: [{ protocolVersion: "1.0" }],
+      });
+    }
+    await expectReply(
+      harness.post(sendRequest(), null),
+      { error: expect.stringContaining("Unauthorized") },
+      401,
+    );
+    await expectReply(
+      harness.post(sendRequest()),
+      taskResult({ status: { state: "TASK_STATE_COMPLETED" } }),
+    );
+  });
+
+  it.each([undefined, false])(
+    "keeps remote and proxied ingress when localIngressOnly is %s",
+    async (localIngressOnly) => {
+      const harness = await startHttpHarness({ a2aConfig: { localIngressOnly } });
+      for (const endpoint of discoveryPaths) {
+        expect((await harness.get(endpoint)).status).toBe(200);
+      }
+      await expectReply(harness.post(taskRequest("missing")), rpcError(-32001));
+    },
+  );
 });
 
 describe("A2A HTTP agent discovery", () => {

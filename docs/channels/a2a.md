@@ -154,6 +154,7 @@ Peers receive only the agent's final replies, not status notices or error detail
 | `replyTimeoutMs`             | number   | `120000` | Maximum blocking reply wait; allowed range is `5000` to `600000` milliseconds. |
 | `rateLimitPerMinute`         | number   | `30`     | Sliding-window request limit per peer; `0` disables the limit.                 |
 | `exposeAgents`               | string[] | all      | Agent IDs advertised as Agent Card skills.                                     |
+| `localIngressOnly`           | boolean  | `false`  | Accept only direct loopback requests, including Agent Card discovery.          |
 | `peers`                      | object   | `{}`     | Trusted peers keyed by lowercase names up to 64 characters.                    |
 | `peers.<name>.token`         | string   | required | Bearer token required when this peer sends requests to OpenClaw.               |
 | `peers.<name>.url`           | string   | -        | Peer JSON-RPC endpoint for outbound messages.                                  |
@@ -169,7 +170,13 @@ For agent bindings, use the configured peer name as the direct-peer ID, such as 
 
 ## Security
 
-Agent Card discovery is intentionally public: anyone who can reach the gateway can read the instance description and exposed agent IDs. Use `exposeAgents` to limit disclosure, and expose the gateway through HTTPS when it is reachable over an untrusted network.
+Agent Card discovery is public by default: anyone who can reach the gateway can read the instance description and exposed agent IDs. Use `exposeAgents` to limit disclosure, and expose the gateway through HTTPS when it is reachable over an untrusted network.
+
+To keep A2A on the gateway host while other gateway routes stay reachable, set `channels.a2a.localIngressOnly: true`. Both Agent Card paths and `/a2a/v1` then answer only direct loopback connections. Other requests get HTTP 403, including those that arrive through a trusted reverse proxy, Tailscale Serve, or Tailscale Funnel. Any forwarding header is enough to refuse a request, even an empty one. Outbound messages are not affected.
+
+With this option, remove `advertisedUrl` or set it to a loopback origin such as `http://127.0.0.1:18789`. Otherwise the Agent Card sends local clients to your public URL, where they get HTTP 403.
+
+A local relay that adds no forwarding headers, such as an SSH tunnel, looks like a direct local client. Do not expose these paths through one.
 
 Every JSON-RPC request requires a configured peer bearer token. There is no unauthenticated mode. Use a different strong token for each peer and keep tokens out of source control. To rotate one, update the gateway environment and restart.
 

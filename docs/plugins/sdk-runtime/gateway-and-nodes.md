@@ -550,6 +550,12 @@ api.registerService({
 });
 ```
 
+## Direct local requests
+
+In a route handler, `isGatewayDirectLocalRequest(req)` from
+`openclaw/plugin-sdk/gateway-runtime` tells whether the Gateway classified the original
+request as unproxied loopback; unclassified requests return `false`.
+
 ## Publication-reader device admission
 
 `openclaw/plugin-sdk/gateway-runtime` exports

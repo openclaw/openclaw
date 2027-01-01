@@ -394,6 +394,10 @@ export function readPreparedGatewayIngressAttribution(
   return preparedAttribution.get(req);
 }
 
+export function isGatewayDirectLocalRequest(req: IncomingMessage): boolean {
+  return readPreparedGatewayIngressAttribution(req)?.kind === "direct-local";
+}
+
 export type GatewayUnattributableProxyReporter = (
   attribution: Extract<GatewayIngressAttribution, { kind: "unattributable-proxy" }>,
 ) => void;
