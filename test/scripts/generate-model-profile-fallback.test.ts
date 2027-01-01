@@ -17,6 +17,7 @@ import { intersectProfileScopes } from "../../scripts/lib/model-profile-scope.mj
 import type { ProviderModelProfilePolicy } from "../../src/agents/model-profile.types.js";
 import type { StreamFn } from "../../src/agents/runtime/index.js";
 import { makeProviderModelFixture } from "../../src/agents/test-helpers/provider-model-fixture.js";
+import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { loadBundledPluginFacade } from "../../src/test-utils/bundled-plugin-public-surface.js";
 
 const files = vi.hoisted(() => new Map<string, string>());
@@ -534,9 +535,16 @@ it("serializes catalog Astra profile defaults and reports the active wire in sta
     const candidateProfiles = await import("../../src/agents/model-profile-selection.js");
     const builtInProfiles = await import("../../src/agents/model-profiles/built-in.js");
     const providerPolicySurface = await import("../../src/plugins/provider-policy-surface.js");
+    const transcriptUsage = await import("../../src/gateway/session-transcript-usage.js");
     await withOpenClawTestState({ label: "status-layered-astra" }, async () => {
-      const logical = { provider: "openai", id: openaiModels[2], name: "Astra" };
-      const differentWire = { ...logical, id: "gpt-6.1-sol" };
+      const logical: { provider: string; id: string; name: string } = {
+        provider: "openai",
+        id: openaiModels[2],
+        name: "Astra",
+      };
+      const sol = { provider: logical.provider, id: "gpt-6.1-sol", name: "Sol" };
+      const differentWire = { ...logical, id: sol.id };
+      let useWireAlias = false;
       const readProviderPolicy = providerPolicySurface.resolveDirectBundledProviderPolicySurface;
       using directPolicy = vi.spyOn(
         providerPolicySurface,
@@ -548,32 +556,51 @@ it("serializes catalog Astra profile defaults and reports the active wire in sta
           ? {
               ...surface,
               normalizeModelCatalogId: (params) =>
-                params.modelId === differentWire.id
+                useWireAlias && params.modelId === differentWire.id
                   ? logical.id
                   : (surface?.normalizeModelCatalogId?.(params) ?? null),
             }
           : surface;
       });
-      const cfg = {};
       using catalogOwner = vi.spyOn(preparedCatalog, "getPreparedModelCatalogOwnerSnapshot");
       using prepareProfile = vi.spyOn(candidateProfiles, "prepareCandidateModelProfile");
-      const renderStatus = (row: {
-        provider: string;
-        id: string;
-        name: string;
-        nativeRuntime?: string;
-      }) => {
+      const renderStatus = (
+        row: { provider: string; id: string; name: string; nativeRuntime?: string },
+        {
+          scope,
+          includeTranscriptUsage = false,
+          selected = logical,
+          textVerbosity,
+        }: {
+          scope?: (typeof selectionScopes)[number];
+          includeTranscriptUsage?: boolean;
+          selected?: typeof logical;
+          textVerbosity?: "high";
+        } = {},
+      ) => {
+        useWireAlias = row === differentWire;
+        const cfg: OpenClawConfig = {
+          agents: {
+            ...(scope === "agent" && { entries: { main: { modelProfile: classProfileId } } }),
+            defaults: {
+              ...(scope === "defaults" && { modelProfile: classProfileId }),
+              ...(textVerbosity && {
+                models: { [selected.provider + "/" + selected.id]: { params: { textVerbosity } } },
+              }),
+            },
+          },
+        };
         catalogOwner.mockReturnValue(
           createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
-            modelCatalog: { entries: [logical], routeVariants: [row] },
+            modelCatalog: { entries: [selected], routeVariants: [row] },
           }),
         );
         return buildStatusText({
           cfg,
           sessionKey: "agent:main:main",
           statusChannel: "mobilechat",
-          provider: logical.provider,
-          model: logical.id,
+          provider: selected.provider,
+          model: selected.id,
           resolvedHarness: "openclaw",
           resolvedVerboseLevel: "off",
           resolvedReasoningLevel: "off",
@@ -582,7 +609,10 @@ it("serializes catalog Astra profile defaults and reports the active wire in sta
           isGroup: false,
           modelAuthOverride: "api-key",
           activeModelAuthOverride: "api-key",
-          includeTranscriptUsage: false,
+          ...(includeTranscriptUsage
+            ? { sessionEntry: { sessionId: "astra-status", updatedAt: 0 } }
+            : {}),
+          includeTranscriptUsage,
           pluginHealthLineOverride: "Plugins: test",
         });
       };
@@ -591,6 +621,50 @@ it("serializes catalog Astra profile defaults and reports the active wire in sta
       expect(await renderStatus(differentWire)).not.toContain("text low");
       expect(await renderStatus(wrongRuntime)).not.toContain("text low");
       expect(prepareProfile).not.toHaveBeenCalled();
+
+      using readUsage = vi.spyOn(transcriptUsage, "readRecentSessionUsageFromTranscriptAsync");
+      using lookup = vi.spyOn(builtInProfiles, "resolveBuiltInModelProfile");
+      const finalModel = openaiModels[1];
+      const transcript = { modelProvider: logical.provider, inputTokens: 10, outputTokens: 2 };
+      for (const scope of selectionScopes) {
+        expect(await renderStatus(wrongRuntime, { scope })).not.toContain("text low");
+        expect(prepareProfile).toHaveBeenLastCalledWith(
+          expect.objectContaining({ wireModelId: undefined }),
+        );
+        expect(await renderStatus(wrongRuntime, { scope, textVerbosity: "high" })).toContain(
+          "text high",
+        );
+        readUsage.mockResolvedValue({ ...transcript, model: finalModel });
+        expect(await renderStatus(logical, { scope, includeTranscriptUsage: true })).not.toContain(
+          "text low",
+        );
+        expect(lookup).toHaveBeenCalledWith(
+          expect.objectContaining({ canonicalModelId: finalModel, wireModelId: undefined }),
+          expect.objectContaining({ [scope]: classProfileId }),
+          expect.anything(),
+        );
+        await expect(renderStatus(differentWire, { scope })).rejects.toMatchObject({
+          message: "Explicit profile does not apply",
+          issues: [classProfileId + ":mismatch:wireModelId"],
+        });
+
+        const wrongClass = {
+          message: "Explicit profile does not apply",
+          issues: [classProfileId + ":mismatch:classes"],
+        };
+        await expect(
+          renderStatus({ ...sol, nativeRuntime: "codex" }, { scope, selected: sol }),
+        ).rejects.toMatchObject(wrongClass);
+        readUsage.mockResolvedValue({ ...transcript, model: sol.id });
+        await expect(
+          renderStatus(logical, { scope, includeTranscriptUsage: true }),
+        ).rejects.toMatchObject(wrongClass);
+        expect(lookup).toHaveBeenCalledWith(
+          expect.objectContaining({ canonicalModelId: sol.id, wireModelId: undefined }),
+          expect.objectContaining({ [scope]: classProfileId }),
+          expect.anything(),
+        );
+      }
 
       const stale = candidateProfiles.prepareCandidateModelProfile({
         provider: logical.provider,
@@ -605,8 +679,11 @@ it("serializes catalog Astra profile defaults and reports the active wire in sta
       prepareProfile.mockClear();
       prepareProfile.mockReturnValue(stale);
       expect(await renderStatus(differentWire)).not.toContain("text low");
+      expect(prepareProfile).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ wireModelId: differentWire.id }),
+      );
       expect(await renderStatus(wrongRuntime)).not.toContain("text low");
-      expect(prepareProfile).toHaveBeenCalledTimes(2);
+      expect(prepareProfile).toHaveBeenCalledTimes(1);
       expect(reasoningProfile).toHaveBeenCalledWith("openai", "embedded");
     });
 
@@ -703,24 +780,31 @@ it.each([
   );
 });
 
-it("rejects a layered parent that excludes the default Astra wire", async () => {
-  const { family, recipe } = putLayeredInventory();
-  put(familySource, {
-    ...family,
-    appliesTo: {
-      ...family.appliesTo,
-      modelIds: openaiModels.slice(0, 2).map((exact) => ({ exact })),
-    },
-  });
-  await expect(generateModelProfileModules(recipe, { compileHostRegistry: true })).rejects.toThrow(
-    "Explicit profile does not apply",
-  );
-});
+it.each([[openaiModels.slice(0, 2)], [openaiModels]] as const)(
+  "rejects wire applicability on a private layered Astra parent: %j",
+  async (wireModelIds) => {
+    const { family, recipe } = putLayeredInventory();
+    put(familySource, {
+      ...family,
+      appliesTo: {
+        ...family.appliesTo,
+        modelIds: wireModelIds.map((exact) => ({ exact })),
+      },
+    });
+    await expect(
+      generateModelProfileModules(recipe, { compileHostRegistry: true }),
+    ).rejects.toThrow("Layered Astra wire applicability belongs on the selectable profile");
+  },
+);
 
 it("rejects additional same-class bindings only when replacing Astra with a layered class", async () => {
   const { family, bound, recipe } = putLayeredInventory();
   const alternativePath = "extensions/openai/model-profiles/astra-alternative.yml";
-  const alternative = ["OPENAI", alternativePath, recipe[1][2]] as const satisfies ProfileSource;
+  const alternative = [
+    "ALTERNATIVE",
+    alternativePath,
+    recipe[1][2],
+  ] as const satisfies ProfileSource;
   const alternativeProfile = {
     ...family,
     ...resource("astra-alternative"),
@@ -730,7 +814,7 @@ it("rejects additional same-class bindings only when replacing Astra with a laye
       sizeClasses: ["small"],
       modelIds: [{ exact: openaiModels[0] }],
     },
-    spec: { common: common({ generation: { verbosity: "low" }, tools: { parallelCalls: true } }) },
+    spec: { common: common({ reasoning: { level: "medium" } }) },
   };
   put(alternativePath, alternativeProfile);
   const originalParent = [
@@ -768,9 +852,37 @@ it("rejects additional same-class bindings only when replacing Astra with a laye
   await expect(
     generateModelProfileModules([recipe[0], originalParent, recipe[1], replacement], options),
   ).rejects.toThrow("Duplicate profile: " + classProfileId);
+  const outputs = await generateModelProfileModules(
+    [originalParent, recipe[1], alternative],
+    options,
+  );
+  const module = await compileGeneratedModule(
+    expectDefined(
+      outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts"),
+      "bindings",
+    ),
+  );
+  const compiled = (await import(/* @vite-ignore */ module)) as {
+    PLUGIN_MODEL_PROFILE_BINDINGS: readonly (readonly [
+      AgentProfileV2Resource,
+      AgentProfileV2BindingSelector,
+    ])[];
+  };
+  expect(compiled.PLUGIN_MODEL_PROFILE_BINDINGS.map(([profile]) => profile.metadata.name)).toEqual([
+    "openai",
+    classProfileName,
+    "astra-alternative",
+  ]);
+});
+
+it("rejects a generated binding symbol already used by its private ancestor", async () => {
+  const { recipe } = putLayeredInventory();
+  const collidingAncestor = [recipe[1][0], recipe[0][1]] as const satisfies ProfileSource;
   await expect(
-    generateModelProfileModules([originalParent, recipe[1], alternative], options),
-  ).resolves.toBeDefined();
+    generateModelProfileModules([collidingAncestor, recipe[1]], { compileHostRegistry: true }),
+  ).rejects.toThrow(
+    "Duplicate generated host model profile symbol OPENAI_GPT6_ASTRA_MODEL_PROFILE",
+  );
 });
 
 it("rejects a sole layered replacement that renames the public Astra ID", async () => {

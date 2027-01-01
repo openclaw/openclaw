@@ -8,6 +8,7 @@ import {
 } from "agentprofiles";
 import JSON5 from "json5";
 import { format } from "oxfmt";
+import { OPENAI_GPT_6_ASTRA_MODEL_IDS } from "../extensions/openai/model-route-contract.ts";
 import {
   resolvePluginRuntimeFormat,
   toPackageRuntimeEntry,
@@ -63,20 +64,6 @@ function exactEmbeddedChatSelector(provider, canonicalAndWireModelId) {
 
 const openAIAstraClass = "openclaw:openai-gpt-6-astra";
 const openAIAstraProfileId = "openclaw/openai-gpt-6-astra";
-function listAstraCatalogWireModelIds() {
-  const manifest =
-    /** @type {{modelCatalog: {providers: {openai: {models: Array<{id: string}>}}}}} */ (
-      JSON.parse(readFileSync(new URL("extensions/openai/openclaw.plugin.json", root), "utf8"))
-    );
-  return [
-    ...new Set(
-      manifest.modelCatalog.providers.openai.models
-        .map(({ id }) => id)
-        .filter((id) => /^gpt-6(?:\.\d+)?-/.test(id) && id.endsWith("-astra")),
-    ),
-  ];
-}
-
 // Adding YAML alone must not publish a profile. Keep chat entries in diagnostic
 // order, even when their generated imports sort differently.
 const profileSources = /** @type {const} */ ([
@@ -1664,7 +1651,16 @@ export async function generateModelProfileModules(
                 `Layered class profile requires Astra class and exact wire applicability: ${id}`,
               );
             }
-            const wireModelIds = listAstraCatalogWireModelIds();
+            const wireScopedAncestor = chain
+              .slice(0, -1)
+              .find((ancestor) => ancestor.appliesTo?.modelIds !== undefined);
+            if (wireScopedAncestor) {
+              throw new Error(
+                "Layered Astra wire applicability belongs on the selectable profile: " +
+                  resourceId(wireScopedAncestor),
+              );
+            }
+            const wireModelIds = OPENAI_GPT_6_ASTRA_MODEL_IDS;
             const authoredWireModelIds = new Set(
               modelIds.flatMap((match) => ("exact" in match ? [match.exact] : [])),
             );
@@ -1731,7 +1727,8 @@ export async function generateModelProfileModules(
 
   /** @type {Map<string, ProfileDefaultSource>} */
   const manifestDefaults = new Map();
-  const pluginProfiles = [];
+  /** @type {Map<string, {target: string, declaration: string}>} */
+  const pluginProfiles = new Map();
   /** @type {Array<{symbol: string, selector: import("agentprofiles").AgentProfileV2BindingSelector}>} */
   const pluginBindings = [];
   const pluginAncestors = [];
@@ -1847,7 +1844,10 @@ export async function generateModelProfileModules(
     );
     if (compileHostRegistry && !isDedicatedHostProfile) {
       const symbol = `${exportStem}_MODEL_PROFILE`;
-      pluginProfiles.push({ target: hostTarget, declaration });
+      if (pluginProfiles.has(symbol)) {
+        throw new Error(`Duplicate generated host model profile symbol ${symbol}: ${source}`);
+      }
+      pluginProfiles.set(symbol, { target: hostTarget, declaration });
       if (binding) {
         const selectors = selectorOnly ? [selectorOnly] : pluginSelectors(binding, source);
         for (const selector of selectors) {
@@ -1954,7 +1954,7 @@ export async function generateModelProfileModules(
         throw new Error(`Duplicate model profile output ${target}`);
       }
     }
-    for (const { target } of pluginProfiles) {
+    for (const { target } of pluginProfiles.values()) {
       outputs.delete(target);
     }
     const ids = `export const BUILT_IN_MODEL_PROFILE_IDS = ${JSON.stringify(publicIds)} as const;`;
@@ -1967,7 +1967,7 @@ export async function generateModelProfileModules(
           header,
           'import type { AgentProfileV2Resource } from "agentprofiles";',
           "",
-          ...pluginProfiles.map(({ declaration }) => declaration),
+          ...Array.from(pluginProfiles.values(), ({ declaration }) => declaration),
           "export const PLUGIN_MODEL_PROFILE_ANCESTORS = [",
           ...pluginAncestors,
           "] as const;",
