@@ -16,6 +16,27 @@ export function buildNodeShellCommand(command: string, platform?: string | null)
   return ["/bin/sh", "-lc", command];
 }
 
+export function resolveNodePrepareCommand(
+  command: unknown,
+  rawCommand: unknown,
+  bindApproval: boolean,
+): unknown {
+  if (
+    bindApproval &&
+    process.platform !== "win32" &&
+    Array.isArray(command) &&
+    command.length === 3 &&
+    command[0] === "/bin/sh" &&
+    (command[1] === "-lc" || command[1] === "-c") &&
+    typeof rawCommand === "string" &&
+    command[2] === rawCommand &&
+    /^\/[A-Za-z0-9_./+-]+$/u.test(rawCommand)
+  ) {
+    return [rawCommand];
+  }
+  return command;
+}
+
 type ShellCommandLaunch = {
   argv: string[];
   windowsVerbatimArguments?: true;

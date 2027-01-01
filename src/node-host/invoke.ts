@@ -628,6 +628,7 @@ export async function handleInvoke(
             maxAsk(execPolicy.ask, resolveExecAsk(params.ask)) !== "always"
             ? execPolicy.approvals.allowlist
             : undefined,
+          { allowDirectScript: !preferMacAppExecHost },
         );
         if (!prepared.ok) {
           await response.error(

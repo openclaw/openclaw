@@ -1288,6 +1288,46 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32").each(["/bin/bash", "/usr/bin/python3"])(
+    "prepares and authorizes a single allowlisted executable script using %s",
+    async (interpreter) => {
+      const cwd = fixtureDir("node-direct-");
+      const pattern = executable(cwd, "checkupdates");
+      fs.writeFileSync(pattern, `#!${interpreter}\n`);
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", {
+          main: { allowlist: [{ pattern, argPattern: "^$" }] },
+          reports: { allowlist: [{ pattern, argPattern: "^report$" }] },
+        }),
+      );
+      const params = { command: buildNodeShellCommand(pattern, "linux"), rawCommand: pattern, cwd };
+      expect(
+        await buildSystemRunApprovalPlan(params, true, [], { allowDirectScript: false }),
+      ).toMatchObject({
+        ok: false,
+        reason: "unsupported-command-shape",
+      });
+      const prepared = await buildSystemRunApprovalPlan(params, true, [], {
+        allowDirectScript: true,
+      });
+      requireApprovalPlan(prepared);
+      expect(prepared.plan.mutableFileOperand?.path).toBe(fs.realpathSync(pattern));
+      const request = { preparedPlan: prepared.plan, security: "allowlist", ask: "off" } as const;
+      const allowed = await runLocal(request);
+      expectOk(allowed.sendInvokeResult);
+      expect(runArgv(allowed.runCommand)).toEqual([pattern]);
+      for (const agentId of ["other", "reports"]) {
+        const denied = await runLocal({ ...request, agentId });
+        expect(denied.runCommand).not.toHaveBeenCalled();
+        expectError(denied.sendInvokeResult, "allowlist miss");
+      }
+      fs.appendFileSync(pattern, "# changed");
+      const changed = await runLocal(request);
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(changed.sendInvokeResult, "script operand changed");
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "replays a script grant only through a bound Linux node shell command",
     async () => {
