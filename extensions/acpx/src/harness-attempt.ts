@@ -1928,6 +1928,7 @@ export async function runAcpHarnessAttempt(params: {
         api: input.model.api,
         content: [{ type: "text" as const, text: unsaved }],
         stopReason: "toolUse" as const,
+        endTurn: false,
         timestamp: Date.now(),
         usage: makeZeroUsageSnapshot(),
         idempotencyKey: itemId,

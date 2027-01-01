@@ -4600,6 +4600,50 @@ it.each([false, true])(
   },
 );
 
+it("hides a private ACP tool-boundary segment without excluding it from context", async () => {
+  streamMock.consume.mockImplementation(
+    async (params: {
+      onPromptStarted?: () => void;
+      onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+    }) => {
+      params.onPromptStarted?.();
+      await params.onOutputEvent({ type: "text_delta", stream: "output", text: "PREAMBLE" });
+      const read = {
+        type: "tool_call" as const,
+        toolCallId: "call-1",
+        kind: "read" as const,
+        title: "File note.txt",
+        rawInput: { Path: "/w/note.txt" },
+      };
+      await params.onOutputEvent({ ...read, text: "File note.txt", status: "in_progress" });
+      await params.onOutputEvent({
+        ...read,
+        text: "File note.txt (completed)",
+        status: "completed",
+        content: [{ type: "content", content: { type: "text", text: "1: TOOLMARK" } }],
+      });
+      await params.onOutputEvent({ type: "text_delta", stream: "output", text: "FINAL" });
+      return { sawOutput: true, terminalStatus: "completed" };
+    },
+  );
+  const result = await runAttempt(makeInput({ privateCompletion: true }));
+  expect(result.terminal.kind).toBe("ok");
+  const written = transcriptMock.appendStrict.mock.calls.map(([call]) => call.message);
+  const segment = written.find(
+    (message) =>
+      message.role === "assistant" &&
+      message.content.some((block) => block.type === "text" && block.text === "PREAMBLE"),
+  );
+  expect(segment).toMatchObject({ display: false, endTurn: false });
+  expect(segment).not.toMatchObject({ excludeFromContext: true });
+  const reply = written.find(
+    (message) =>
+      message.role === "assistant" &&
+      message.content.some((block) => block.type === "text" && block.text === "FINAL"),
+  );
+  expect(reply).toMatchObject({ display: false, excludeFromContext: true });
+});
+
 describe("runAcpHarnessAttempt replayed history budget", () => {
   const omitted = "[Earlier conversation omitted to fit the prompt limit]";
   const excerptMark = "[Attachment excerpt: the rest was omitted to fit the prompt limit]";
