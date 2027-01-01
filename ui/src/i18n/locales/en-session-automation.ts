@@ -20,6 +20,7 @@ const enSessionAutomation = {
     deleteAutomationPause: "Pausing ({count})",
     deleteAutomationKeepPaused: "Pauses still apply if deletion fails.",
     deleteAutomationUnpaused: "Couldn’t confirm that “{name}” is paused. No chats were deleted.",
+    deleteAutomationPaused: "Already paused, and staying off: {names}.",
     deleteAutomationLost:
       "The chat wasn’t deleted because the connection was lost. Some of its automations may already be paused.",
     deleteAutomationsLost:
@@ -34,6 +35,7 @@ const enSessionAutomation = {
       "Only an administrator can pause {names}. Scheduled runs continue until then.",
     automationsUnchecked: "Couldn’t load this chat’s automations.",
     automationsTryAgain: "Try again",
+    automationsPauseUnknown: "Couldn’t confirm whether these automations are paused: {names}.",
     automationsPaused: "Automations paused.",
     automationsNotUpdated:
       "Some automations are off, but couldn’t be updated. Check them in Automations.",

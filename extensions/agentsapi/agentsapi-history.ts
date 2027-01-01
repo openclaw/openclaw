@@ -36,11 +36,14 @@ export function buildAgentsApiHistoryContext(
       : undefined;
   });
   const checkpoint = answeredTurns.findLastIndex((turnId) => turnId !== undefined);
-  const previousTurn = answeredTurns.findLastIndex(
-    (turnId) => turnId !== undefined && turnId !== answeredTurns[checkpoint],
-  );
+  const findPreviousTurn = () =>
+    answeredTurns.findLastIndex(
+      (turnId) => turnId !== undefined && turnId !== answeredTurns[checkpoint],
+    );
   const possiblyUnsent = afterRestart
-    ? messages.slice(previousTurn + 1, checkpoint + 1).filter((message) => message.role === "user")
+    ? messages
+        .slice(findPreviousTurn() + 1, checkpoint + 1)
+        .filter((message) => message.role === "user")
     : [];
   let start = checkpoint + 1;
   if (prefix && start > 0) {

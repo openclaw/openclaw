@@ -82,11 +82,13 @@ suite.define(() => {
       ["review", "Code review", "Please also check the login page.", { unread: true }],
       ["deploy", "Deploy watch", "The deploy finished at noon.", { failed: true }],
       ["docs", "Docs update", "Please add the new setting.", { unread: true }],
+      ["billing", "Billing", "Please check the invoice.", { notSent: true }],
     ] as const;
     const target = (id: string) => "agent:main:dashboard:" + id;
     const receipts = (id: string, receipt: { state: string; cancelled?: true }) => ({
       messages: [],
       inputReceipts: [{ runId: "send-" + id, ...receipt }],
+      sessionId: id + "-id",
     });
     await suite.withPage(
       { viewport: { width: 1000, height: 900 }, locale: "en-US", serviceWorkers: "block" },
@@ -102,10 +104,13 @@ suite.define(() => {
             "sessions.get": {
               cases: sends.map(([id]) => ({
                 match: { key: target(id) },
-                response: receipts(id, {
-                  state: id === "deploy" ? "consumed" : "pending",
-                  ...(id === "docs" ? { cancelled: true as const } : {}),
-                }),
+                response:
+                  id === "billing"
+                    ? { messages: [], inputReceipts: [] }
+                    : receipts(id, {
+                        state: id === "deploy" || id === "release" ? "consumed" : "pending",
+                        ...(id === "docs" ? { cancelled: true as const } : {}),
+                      }),
               })),
             },
           },
@@ -138,10 +143,12 @@ suite.define(() => {
                       sessionKey: target(id),
                       ...("failed" in kind
                         ? { status: "error", error: "The run failed.", sentBeforeError: true }
-                        : {
-                            status: "accepted",
-                            targetDisposition: "unread" in kind ? "steered" : "queued",
-                          }),
+                        : "notSent" in kind
+                          ? { status: "error", error: "It was not sent.", notSent: true }
+                          : {
+                              status: "accepted",
+                              targetDisposition: "unread" in kind ? "steered" : "queued",
+                            }),
                     }),
                   },
                 ],
@@ -164,7 +171,7 @@ suite.define(() => {
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
         const cards = page.locator(".chat-group--sent-message");
-        await cards.nth(3).waitFor();
+        await cards.nth(4).waitFor();
         const labels = () => cards.locator(".chat-reply-attribution").allInnerTexts();
         const picture = async (name: string) => {
           await twoFrames(page);
@@ -197,6 +204,7 @@ suite.define(() => {
             expect.stringMatching(/^Queued message/u),
             expect.stringMatching(/^Sent message/u),
             expect.stringMatching(/^Message not sent/u),
+            expect.stringMatching(/^Message not sent/u),
           ]);
         await gateway.setMethodResponse("sessions.get", receipts("review", { state: "consumed" }));
         await gateway.emitGatewayEvent("sessions.changed", {
@@ -205,6 +213,64 @@ suite.define(() => {
         });
         await expect.poll(async () => (await labels())[1]).toMatch(/^Sent message/u);
         await picture("arrived");
+        const buttons = page.getByRole("button", { name: "Send again" });
+        const again = cards.nth(3).getByRole("button", { name: "Send again" });
+        expect(await again.count()).toBe(1);
+        expect(await buttons.count()).toBe(1);
+        const receipt = (runId: string, state: string, cancelled?: true) => ({
+          runId,
+          state,
+          ...(cancelled ? { cancelled } : {}),
+        });
+        const first = receipt("send-docs", "pending", true);
+        const second = (state: string) => ({
+          messages: [],
+          inputReceipts: [first, receipt("send-docs:resend", state)],
+          sessionId: "docs-id",
+        });
+        await gateway.setMethodResponse("sessions.get", {
+          messages: [],
+          inputReceipts: [first],
+          sessionId: "docs-id",
+        });
+        await gateway.deferNext("chat.send");
+        await again.click();
+        const sent = await gateway.waitForRequest("chat.send");
+        expect(sent.params).toMatchObject({
+          sessionKey: target("docs"),
+          message: "Please add the new setting.",
+          expectedSessionId: "docs-id",
+          idempotencyKey: "send-docs:resend",
+        });
+        expect(await again.count()).toBe(0);
+        await gateway.setMethodResponse("sessions.get", second("pending"));
+        await gateway.resolveDeferred("chat.send", {
+          runId: "send-docs:resend",
+          status: "started",
+        });
+        await expect.poll(async () => (await labels())[3]).toMatch(/^Queued message/u);
+        await picture("sent-again");
+        await gateway.setMethodResponse("sessions.get", second("consumed"));
+        await page.reload();
+        await cards.nth(3).waitFor();
+        await expect.poll(async () => (await labels())[3]).toMatch(/^Sent message/u);
+        expect(await again.count()).toBe(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        for (const sessionCreatedAt of [null, 5_000]) {
+          await gateway.setMethodResponse("sessions.get", {
+            messages: [],
+            inputReceipts: [],
+            sessionCreatedAt,
+            ...(sessionCreatedAt ? { sessionId: "new-id" } : {}),
+          });
+          await page.reload();
+          await cards.nth(4).waitFor();
+          await expect
+            .poll(labels)
+            .toEqual(sends.map(() => expect.stringMatching(/^Chat deleted/u)));
+          expect(await buttons.count()).toBe(0);
+        }
+        await picture("deleted");
       },
     );
   });
