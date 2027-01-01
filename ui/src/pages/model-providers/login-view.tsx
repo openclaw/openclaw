@@ -456,15 +456,14 @@ export function AddProvider(
             <div class="oc-dialog__description">
               <p>{description()}</p>
               <Show
-                when={props.modelRequired && !props.addProviderProfileId && !props.addStartChat}
+                when={
+                  props.modelRequired &&
+                  !props.addProviderProfileId &&
+                  !props.addStartChat &&
+                  !props.onRetryAddedKey
+                }
               >
-                <p>
-                  {t(
-                    props.onRetryAddedKey
-                      ? "modelSetup.discovery.useForAgent"
-                      : "modelProviders.catalog.firstKey",
-                  )}
-                </p>
+                <p>{t("modelProviders.catalog.firstKey")}</p>
               </Show>
             </div>
           </div>
@@ -521,7 +520,11 @@ export function AddProvider(
                     : busy()
                       ? t("modelProviders.saving")
                       : props.onRetryAddedKey
-                        ? t("modelProviders.probe.test")
+                        ? t(
+                            props.modelRequired && !props.addProviderProfileId
+                              ? "modelSetup.discovery.useForAgent"
+                              : "modelProviders.probe.test",
+                          )
                         : t(
                             replacement.label()
                               ? "modelProviders.apiKey.replaceNamed"

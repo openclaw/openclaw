@@ -233,7 +233,9 @@ describe("Models provider login", () => {
     await openPicker(page);
     const row = await expandProvider(page, "example");
     click(row, "[data-models-sign-in-again]");
-    await page.updateComplete;
+    await waitForSolid(() =>
+      expect(page.querySelector("[data-models-login-choice] button")).not.toBeNull(),
+    );
     const picker = page.querySelector(".model-provider-login")!;
     expect(
       [...picker.querySelectorAll(".model-provider-login__methods strong")].map(
@@ -247,9 +249,10 @@ describe("Models provider login", () => {
     click(row, "[data-models-connect-provider]");
     await page.updateComplete;
     click(page, "[data-models-login-api-key]");
-    await page.updateComplete;
-    expect(page.querySelector("[data-models-key-dialog]")?.textContent).toContain(
-      "Replace the API key for Studio · Shared with all agents",
+    await waitForSolid(() =>
+      expect(page.querySelector("[data-models-key-dialog]")?.textContent).toContain(
+        "Replace the API key for Studio · Shared with all agents",
+      ),
     );
     page.view.props.onAddProviderKeyChange("synthetic-replacement");
     await page.updateComplete;

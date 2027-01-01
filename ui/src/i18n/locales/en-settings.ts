@@ -1487,10 +1487,8 @@ const enSettings = {
         "OpenClaw couldn’t verify access with this key. Check the key and its permissions.",
       checkBillingFailed:
         "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then use Test access to try again.",
-      checkInconclusive:
-        "API key saved, but the check didn’t finish. {reason} Use Test access to try again.",
-      checkUnavailable:
-        "API key saved, but OpenClaw couldn’t check it. Use Test access to try again.",
+      checkInconclusive: "API key saved, but the check didn’t finish. {reason} Try again.",
+      checkUnavailable: "API key saved, but OpenClaw couldn’t check it. Try again.",
       authModeBlocked: "This provider isn’t set up to use an API key.",
     },
     voice: {

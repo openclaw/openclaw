@@ -566,6 +566,9 @@ export function clickLoginChoice(page: ModelProvidersPageTestElement, label: str
 }
 
 export async function startSelectedLogin(page: ModelProvidersPageTestElement, label: string) {
+  await waitForSolid(() =>
+    expect(page.querySelector("[data-models-login-choice] button")).not.toBeNull(),
+  );
   clickLoginChoice(page, label);
   await waitForSolid(() =>
     expect(page.querySelector<HTMLInputElement>('input[name="wizard-text"]')?.disabled).toBe(false),
