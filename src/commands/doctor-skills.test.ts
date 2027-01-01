@@ -152,6 +152,18 @@ describe("doctor skills", () => {
     ]);
   });
 
+  it("keeps the selected profile in the disable unused skills hint", async () => {
+    for (const [env, expected] of [
+      [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor --fix"],
+      [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
+    ] as const) {
+      vi.stubEnv("OPENCLAW_PROFILE", env.OPENCLAW_PROFILE);
+      const calls = await runSkillDoctor([unavailable("weather", { env: ["WEATHER_API_KEY"] })]);
+      const body = calls.find((call) => call[1] === "Skills")?.[0];
+      expect(body).toContain(`Disable unused skills: ${expected}`);
+    }
+  });
+
   const processHome = "/agent/home";
   const serviceHome = "/var/lib/openclaw/agent";
   const windowsHome = "C:\\Users\\agent";
