@@ -22,6 +22,7 @@ const CRON_FLAT_PAYLOAD_KEYS = [
   "lightContext",
   "includeReasoning",
   "skipIfScratchEmpty",
+  "allowUnsafeExternalContent",
 ] as const;
 const CRON_FLAT_SCHEDULE_KEYS = [
   "kind",
@@ -289,6 +290,7 @@ function canonicalizeCronToolPayload(value: Record<string, unknown>): void {
         typeof payload.lightContext === "boolean" ||
         typeof payload.includeReasoning === "boolean" ||
         typeof payload.skipIfScratchEmpty === "boolean" ||
+        typeof payload.allowUnsafeExternalContent === "boolean" ||
         (payload.fallbacks !== undefined && isStringArrayOrNull(payload.fallbacks));
       if (hasAgentTurnSignal) {
         payload.kind = "agentTurn";
