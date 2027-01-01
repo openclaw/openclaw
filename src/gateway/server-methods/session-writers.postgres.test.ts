@@ -4,6 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client } from "pg";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { withSessionManagerRewrite } from "../../agents/sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
@@ -482,6 +483,43 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     expect(await Promise.race([preparing, delay(8_000, undefined)])).toBeDefined();
     expect(await ids(a)).toHaveLength(1);
     expect(await blocked()).toBe(1);
+  });
+  it("appends beside another chat but waits for the store before rewriting", async () => {
+    const [a, b] = pair();
+    const manager = await SessionManager.openAsync(b.scope);
+    using held = await reserve(a);
+    const message = { role: "user" as const, content: "original", timestamp: 1 };
+    const source = await inTime(manager.appendMessageAsync(message));
+    assert(source && source !== "blocked", "Expected the independent chat to append");
+    expect(await ids(b)).toEqual([source]);
+
+    const publishing = track(
+      withSessionManagerRewrite(manager, async () => {
+        const rewrite = await manager.prepareTranscriptRewriteAsync();
+        await rewrite.sessionManager.resetLeafAsync();
+        const { entryId } = await rewrite.sessionManager.appendMessageWithTranscriptAnchorAsync({
+          ...message,
+          content: "replacement",
+        });
+        await rewrite.commit(new Map([[source, entryId]]));
+        return entryId;
+      }),
+    );
+    await poll(() =>
+      state.queues
+        .get(b.scope.storePath)
+        ?.pending.some(
+          ({ keys, timing }) =>
+            !keys && timing && "caller" in timing && timing.caller === "session-manager.write",
+        ),
+    ).toBe(true);
+    held.release();
+
+    const replacement = await publishing;
+    const reopened = await SessionManager.openAsync(b.scope);
+    expect(reopened.getLeafId()).toBe(replacement);
+    expect(reopened.getEntry(replacement)).toMatchObject({ message: { content: "replacement" } });
+    expect(reopened.getBranch()).toEqual(manager.getBranch());
   });
   it.each(["reader", "prepare"])("cancels %s without a grant", async (mode) => {
     const b = chat();
