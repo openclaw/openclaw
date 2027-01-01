@@ -464,37 +464,6 @@ type SessionWorktreePreparationResult =
   | { ok: true; value: PreparedGatewaySessionLifecycle }
   | { ok: false; error: ErrorShape; capacityRefusal?: WorktreeCapacityRefusal };
 
-async function resolveSessionWorktreeSandboxSource(params: {
-  cfg: OpenClawConfig;
-  projectId?: string;
-  requestedProjectId?: string;
-  workspace: string;
-  sessionKey: string;
-  targetAgentId: string;
-  signal?: AbortSignal;
-  commitGuard?: () => void;
-}) {
-  const selected = await selectSessionWorktreeProjectSource(params.projectId, params.signal);
-  params.commitGuard?.();
-  if (selected) {
-    return { ok: true as const, selected };
-  }
-  const root = await prepareSessionCreateFilesystemRoot({
-    cfg: params.cfg,
-    enforceSandboxContainment: true,
-    sandboxRequired: true,
-    requestedProjectId: params.requestedProjectId,
-    sessionCwd: params.workspace,
-    sessionKey: params.sessionKey,
-    targetAgentId: params.targetAgentId,
-  });
-  params.commitGuard?.();
-  if (!root.ok) {
-    return root;
-  }
-  return { ok: true as const, selected: undefined };
-}
-
 export async function prepareSessionWorktree(params: {
   cfg: OpenClawConfig;
   target: Parameters<PrepareGatewaySessionLifecycle>[0];
@@ -587,20 +556,7 @@ export async function prepareSessionWorktree(params: {
         target.projectId ??
         target.entry?.projectId ??
         (params.acceptedSource?.kind === "project" ? params.acceptedSource.id : undefined);
-      const sandboxSource = await resolveSessionWorktreeSandboxSource({
-        cfg: params.cfg,
-        projectId,
-        requestedProjectId: target.projectId ?? target.entry?.projectId,
-        workspace,
-        sessionKey: target.key,
-        targetAgentId: target.agentId,
-        signal: params.signal,
-        commitGuard,
-      });
-      if (!sandboxSource.ok) {
-        return sandboxSource;
-      }
-      const { selected } = sandboxSource;
+      const selected = await selectSessionWorktreeProjectSource(projectId, params.signal);
       if (selected) {
         const filesystem = await captureWorkspaceFilesystemEvidence(workspace);
         const expectedRoot = filesystem.canonical;
@@ -632,6 +588,21 @@ export async function prepareSessionWorktree(params: {
             });
           }, acquisition);
         withRollback = selected.withRollback;
+      }
+    }
+    if (sandboxRequired && workspace && !withSource) {
+      const root = await prepareSessionCreateFilesystemRoot({
+        cfg: params.cfg,
+        enforceSandboxContainment: true,
+        sandboxRequired: true,
+        requestedProjectId: target.projectId ?? target.entry?.projectId,
+        sessionCwd: workspace,
+        sessionKey: target.key,
+        targetAgentId: target.agentId,
+      });
+      commitGuard?.();
+      if (!root.ok) {
+        return root;
       }
     }
     const boundId = normalizeOptionalString(target.entry?.worktree?.id);
@@ -863,15 +834,7 @@ export async function prepareSessionWorktreeCreation(params: {
   onTitleError: (error: unknown) => void;
   onTitleStateChanged: () => void;
 }): ReturnType<PrepareGatewaySessionLifecycle> {
-  const {
-    cfg,
-    target: lifecycleTarget,
-    signal,
-    commitGuard,
-    name,
-    baseRef,
-    deferWorktree,
-  } = params;
+  const { cfg, target: lifecycleTarget, signal, commitGuard, name, baseRef } = params;
   const waitBudget = { remainingMs: WORKTREE_CREATE_LEASE_WAIT_MS };
   commitGuard();
   const request = params.runSetupScript;
@@ -1030,7 +993,7 @@ export async function prepareSessionWorktreeCreation(params: {
   if (
     setup &&
     typeof workspace === "string" &&
-    (!repository || deferWorktree) &&
+    (!repository || params.deferWorktree) &&
     (await setup.hasPossibleSetup()) &&
     setup.allows(lifecycleTarget)
   ) {
@@ -1042,11 +1005,7 @@ export async function prepareSessionWorktreeCreation(params: {
     baseRef &&
     !params.projectGitUrl &&
     !lifecycleTarget.entry?.worktree &&
-    !(
-      deferWorktree &&
-      params.hasInitialTurn &&
-      (await namesRemoteDefault(workspace, baseRef, signal, commitGuard))
-    )
+    !(params.deferWorktree && (await namesRemoteDefault(workspace, baseRef, signal, commitGuard)))
       ? withSource
         ? await withWorktreeSourceWait(withSource, waitBudget, (current) =>
             resolveSessionWorktreeBase(
@@ -1072,24 +1031,7 @@ export async function prepareSessionWorktreeCreation(params: {
     return resolvedBase;
   }
   const baseCommit = resolvedBase?.value;
-  if (deferWorktree && typeof workspace === "string") {
-    if (requiresSessionSandbox(cfg, lifecycleTarget) && !withSource && !params.projectGitUrl) {
-      const effectiveProjectId =
-        projectId ?? lifecycleTarget.projectId ?? lifecycleTarget.entry?.projectId;
-      const sandboxSource = await resolveSessionWorktreeSandboxSource({
-        cfg,
-        projectId: effectiveProjectId,
-        requestedProjectId: effectiveProjectId,
-        workspace,
-        sessionKey: lifecycleTarget.key,
-        targetAgentId: lifecycleTarget.agentId,
-        signal,
-        commitGuard,
-      });
-      if (!sandboxSource.ok) {
-        return sandboxSource;
-      }
-    }
+  if (params.deferWorktree && typeof workspace === "string") {
     return {
       ok: true,
       value: {

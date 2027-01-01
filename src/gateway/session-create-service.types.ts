@@ -32,7 +32,6 @@ import type {
   SessionMutationAuthorization,
 } from "./server-methods/shared-types.js";
 import type { SessionCreatePhase } from "./session-create-diagnostics.js";
-import type { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 import type { SessionWorkerPlacementContext } from "./session-worker-placement-context.js";
 
 type TrustedCatalogSessionTarget = {
@@ -115,7 +114,6 @@ export type CreateGatewaySessionResult =
     });
 
 export type CreateGatewaySessionParams = {
-  requestedTarget?: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>;
   creationOperation?: SessionCreationOperation;
   onPhase?: (phase: SessionCreatePhase) => void;
   cfg: OpenClawConfig;

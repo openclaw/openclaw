@@ -173,7 +173,7 @@ export async function validateSessionCreateIncognitoTarget(
 }
 
 export async function readRequestedSessionCreateTarget(
-  params: Pick<CreateGatewaySessionParams, "cfg">,
+  params: CreateGatewaySessionParams,
   agentId: string,
   key: string | undefined,
 ) {
