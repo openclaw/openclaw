@@ -1,3 +1,4 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { getRecord } from "../../../config/legacy.shared.js";
 import { isBlockedObjectKey } from "../../../infra/prototype-keys.js";
 
@@ -39,6 +40,13 @@ export function listQQBotConfigEntries(qqbot: Record<string, unknown>) {
     }
   }
   return entries;
+}
+
+export function resolveNamedQQBotDefaultAccount(config: unknown): string | undefined {
+  const qqbot = getRecord(getRecord(getRecord(config)?.channels)?.qqbot);
+  const accountId = normalizeOptionalString(qqbot?.defaultAccount)?.toLowerCase();
+  const account = accountId ? getRecord(getRecord(qqbot?.accounts)?.[accountId]) : undefined;
+  return accountId !== "default" && account?.appId ? accountId : undefined;
 }
 
 function parkDisabledMainBot(
