@@ -81,7 +81,8 @@ internal fun ShellDestination(
         route = nav.settingsRoute,
         showSidebarButton = showSidebarButton,
         onOpenSidebar = onOpenSidebar,
-        onRouteChange = nav::openSettingsRouteFromHome,
+        onRouteChange = nav::openNestedSettingsRoute,
+        onOpenTab = nav::openDetailTab,
         onBack = nav::back,
         onOpenCommand = onOpenCommand,
       )

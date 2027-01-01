@@ -55,6 +55,7 @@ const repositoryScriptEntries = [
   "scripts/swift-build-cache-metadata.mjs!",
   "apps/android/scripts/capture-session-snooze.mjs!",
   "apps/android/scripts/verify-snooze-emulator-exit.mjs!",
+  "apps/macos/scripts/audit-async-sleep-frames.mjs!",
   "scripts/install.sh!",
   "scripts/knowledge-recover-device.ts!",
   "scripts/bench-control-ui-http-auth.mts!",
