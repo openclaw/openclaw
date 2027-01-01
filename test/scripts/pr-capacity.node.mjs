@@ -534,6 +534,28 @@ describe("protected contributor capacity", () => {
     assert.equal((await h.read()).status, "reconcile");
   });
 
+  for (const draft of [false, true]) {
+    it(`does not read CI for ineligible PRs: draft=${draft}`, async () => {
+      const h = harness(inventory(21, draft ? 20 : 0));
+      for (const snapshot of h.state.values()) {
+        snapshot.pr.draft = draft;
+      }
+      h.context.payload.pull_request.draft = draft;
+      const unavailable = async () => {
+        throw new Error("CI must not be read for an ineligible PR");
+      };
+      h.github.rest.checks.listForRef = unavailable;
+      h.github.rest.actions.listWorkflowRunsForRepo = unavailable;
+      h.github.rest.repos.listCommitStatusesForRef = unavailable;
+      const decision = await h.read();
+      assert.equal(decision.status, "restrict");
+      assert.equal(decision.active, 21);
+      assert.equal(decision.protected, 0);
+      await h.run();
+      assert.deepEqual(closed(h), [21]);
+    });
+  }
+
   it("uses the same live decision in labeler and Barnacle and closes only the new PR", async () => {
     const h = harness(inventory(21));
     await h.label();
@@ -807,25 +829,36 @@ describe("protected contributor capacity", () => {
     }
   });
 
-  it("reconciles deleted proof comments across pages until a refreshed passing review", async () => {
-    const h = harness(inventory(21, 1));
-    const s = h.state.get(1);
-    s.pr.labels = [{ name: READY }];
-    s.deletedComments = Array.from({ length: 100 }, (_, id) => ({
-      id: String(id),
-      createdAt: "2026-12-19T00:00:00Z",
-    }));
-    assert.equal((await h.read()).status, "admit");
-    s.deletedComments.push({ id: "101", createdAt: "2026-12-21T00:00:00Z" });
-    const result = await h.read();
-    assert.equal(result.status, "reconcile");
-    assert.ok(result.reason.includes("proof-comment-deleted-after-review"));
-    await h.run();
-    assert.deepEqual(closed(h), []);
-    s.comments[0].updated_at = "2026-12-22T00:00:00Z";
-    s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20", "2026-12-22");
-    assert.equal((await h.read()).status, "admit");
-  });
+  for (const removeReview of [false, true]) {
+    it(`reconciles deleted comments across pages until a refreshed review: removeReview=${removeReview}`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      s.pr.labels = [{ name: READY }];
+      s.deletedComments = Array.from({ length: 100 }, (_, id) => ({
+        id: String(id),
+        createdAt: "2026-12-19T00:00:00Z",
+      }));
+      assert.equal((await h.read()).status, "admit");
+      s.deletedComments.push({ id: "101", createdAt: "2026-12-21T00:00:00Z" });
+      const review = s.comments[0];
+      if (removeReview) {
+        s.comments = [];
+      }
+      const result = await h.read();
+      assert.equal(result.status, "reconcile");
+      assert.ok(
+        result.reason.includes(
+          removeReview ? "review-comment-deleted" : "proof-comment-deleted-after-review",
+        ),
+      );
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      s.comments = [review];
+      s.comments[0].updated_at = "2026-12-22T00:00:00Z";
+      s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20", "2026-12-22");
+      assert.equal((await h.read()).status, "admit");
+    });
+  }
 
   for (const failure of ["unavailable", "repeated-cursor", "invalid-event", "missing-page"]) {
     it(`reconciles incomplete proof-deletion history: ${failure}`, async () => {
@@ -1058,33 +1091,48 @@ describe("protected contributor capacity", () => {
     assert.equal(ambiguous.status, "reconcile");
     assert.ok(ambiguous.reason.includes("unknown-ci-authorization"));
   });
-  it("accepts ref-qualified CI paths and reconciles newer ambiguous authorization", async () => {
-    const h = harness(inventory(21, 1));
-    const s = h.state.get(1);
-    s.workflowRuns[0].path += "@refs/pull/1/merge";
-    assert.equal((await h.read()).status, "admit");
-    s.workflowRuns[0].path = ".github/workflows/ci.yml";
-    const other = entry(999);
-    other.pr.state = "closed";
-    other.pr.head = structuredClone(s.pr.head);
-    other.pr.base.ref = "release";
-    h.state.set(999, other);
-    s.workflowRuns.push({
-      ...structuredClone(s.workflowRuns[0]),
-      id: 901,
-      check_suite_id: 901,
-      pull_requests: [],
-      created_at: "2026-12-21T00:00:00Z",
-      updated_at: "2026-12-21T00:00:00Z",
-      status: "action_required",
-      conclusion: "action_required",
+  for (const status of ["action_required", "queued"]) {
+    it(`accepts ref-qualified CI paths and reconciles newer ambiguous CI: ${status}`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      s.workflowRuns[0].path += "@refs/pull/1/merge";
+      assert.equal((await h.read()).status, "admit");
+      s.workflowRuns[0].path = ".github/workflows/ci.yml";
+      const other = entry(999);
+      other.pr.state = "closed";
+      other.pr.head = structuredClone(s.pr.head);
+      other.pr.base.ref = "release";
+      h.state.set(999, other);
+      s.workflowRuns.push({
+        ...structuredClone(s.workflowRuns[0]),
+        id: 901,
+        check_suite_id: 901,
+        pull_requests: [],
+        created_at: "2026-12-21T00:00:00Z",
+        updated_at: "2026-12-21T00:00:00Z",
+        status,
+        conclusion: status === "action_required" ? "action_required" : null,
+      });
+      const result = await h.read();
+      assert.equal(result.status, "reconcile");
+      assert.ok(
+        result.reason.includes(
+          status === "queued" ? "unverified-ci-context" : "unknown-ci-authorization",
+        ),
+      );
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      if (status === "queued") {
+        const newer = s.workflowRuns.at(-1);
+        newer.pull_requests = structuredClone(s.workflowRuns[0].pull_requests);
+        assert.equal((await h.read()).status, "restrict");
+        newer.status = "completed";
+        newer.conclusion = "success";
+        s.runs[0].check_suite.id = newer.check_suite_id;
+        assert.equal((await h.read()).status, "admit");
+      }
     });
-    const result = await h.read();
-    assert.equal(result.status, "reconcile");
-    assert.ok(result.reason.includes("unknown-ci-authorization"));
-    await h.run();
-    assert.deepEqual(closed(h), []);
-  });
+  }
 
   for (const removedAfterReopen of [true, false]) {
     it(`preserves a carried manual hold only when it covered the reopened episode: ${removedAfterReopen}`, async () => {

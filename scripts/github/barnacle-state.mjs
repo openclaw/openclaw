@@ -963,7 +963,7 @@ export async function snapshotOf(
   io,
   number,
   kind = "pull-request",
-  inspectChecks = true,
+  checkPolicy = true,
   reviewScope = "current-head",
 ) {
   const get = () =>
@@ -972,6 +972,7 @@ export async function snapshotOf(
       kind === "issue" ? { issue_number: number } : { pull_number: number },
     );
   const { data: pr } = await get();
+  const inspectChecks = typeof checkPolicy === "function" ? checkPolicy(pr) : checkPolicy;
   const base = { issue_number: number };
   const observations = await Promise.allSettled([
     io.pages(github.rest.issues.listComments, base),

@@ -225,18 +225,6 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   ) {
     return no("outstanding-action");
   }
-  const marker = reviewMarker(snapshot);
-  if (!marker || marker.state !== "ready" || marker.head !== pr.head.sha) {
-    return no("unverified-current-review");
-  }
-  if (
-    marker.at < time(pr.created_at) ||
-    marker.at > now ||
-    marker.publishedAt < marker.at ||
-    marker.publishedAt > now
-  ) {
-    return no("invalid-review-time");
-  }
   const assignment = snapshot.timeline
     .filter(
       (event) =>
@@ -251,6 +239,24 @@ export function quotaReadiness(snapshot, now = Date.now()) {
     !time(assignment.created_at)
   ) {
     return no("unverified-handoff");
+  }
+  if (!Number.isFinite(snapshot.lastCommentDeletedAt)) {
+    return { state: "unknown", reason: "unknown-comment-deletion-history" };
+  }
+  const marker = reviewMarker(snapshot);
+  if (!marker && snapshot.lastCommentDeletedAt > 0) {
+    return { state: "unknown", reason: "review-comment-deleted" };
+  }
+  if (!marker || marker.state !== "ready" || marker.head !== pr.head.sha) {
+    return no("unverified-current-review");
+  }
+  if (
+    marker.at < time(pr.created_at) ||
+    marker.at > now ||
+    marker.publishedAt < marker.at ||
+    marker.publishedAt > now
+  ) {
+    return no("invalid-review-time");
   }
   if (marker.verdict !== "pass") {
     return { state: "unknown", reason: "unverified-current-proof" };
@@ -267,9 +273,6 @@ export function quotaReadiness(snapshot, now = Date.now()) {
     )
   ) {
     return { state: "unknown", reason: "proof-edited-after-review" };
-  }
-  if (!Number.isFinite(snapshot.lastCommentDeletedAt)) {
-    return { state: "unknown", reason: "unknown-comment-deletion-history" };
   }
   if (snapshot.lastCommentDeletedAt > marker.at) {
     return { state: "unknown", reason: "proof-comment-deleted-after-review" };
@@ -347,7 +350,7 @@ export function quotaCiRun(snapshot) {
       .filter((event) => event.event === "base_ref_changed")
       .map((event) => time(event.created_at)),
   );
-  return snapshot.workflowRuns
+  const selected = snapshot.workflowRuns
     .filter(
       (run) =>
         run.path?.split("@", 1)[0] === ".github/workflows/ci.yml" &&
@@ -374,10 +377,12 @@ export function quotaCiRun(snapshot) {
           (run.event === "pull_request" &&
             Array.isArray(run.pull_requests) &&
             run.pull_requests.length === 0 &&
-            snapshot.uniqueSource === true &&
             time(run.created_at) >= time(pr.created_at))),
     )
     .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id)[0];
+  return selected && (selected.pull_requests.length > 0 || snapshot.uniqueSource === true)
+    ? selected
+    : undefined;
 }
 
 function requiredQuotaChecks(snapshot, gate, baseChangedAt) {

@@ -439,7 +439,12 @@ export async function readContributorCapacity({
         io,
         item.number,
         "pull-request",
-        PROTECTED_PR_LIMIT > 0,
+        (pr) =>
+          PROTECTED_PR_LIMIT > 0 &&
+          pr.state === "open" &&
+          !pr.merged &&
+          !pr.draft &&
+          labelsOf(pr).includes("status: 👀 ready for maintainer look"),
         "all-heads",
       );
       if (
@@ -451,6 +456,7 @@ export async function readContributorCapacity({
       }
       if (
         PROTECTED_PR_LIMIT > 0 &&
+        !snapshot.pr.draft &&
         labelsOf(snapshot.pr).includes("status: 👀 ready for maintainer look")
       ) {
         const branch = snapshot.pr.base?.ref;
