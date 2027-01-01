@@ -356,11 +356,11 @@ it.each([false, true])(
 
 const awaitedHelperRunId = "yield-child";
 
-function awaitHelper(requesterTurnRunId: string) {
+function awaitHelper(requesterTurnRunId: string, runId = awaitedHelperRunId) {
   subagentRuns.set(
-    awaitedHelperRunId,
+    runId,
     createSubagentRunRecord({
-      runId: awaitedHelperRunId,
+      runId,
       requesterSessionKey: sessionKey,
       requesterAgentId: "main",
       requesterTurnRunId,
@@ -371,13 +371,20 @@ function awaitHelper(requesterTurnRunId: string) {
 }
 
 function finishResumedTurn(resumesRunId: string, text: string) {
-  const runId = `resumes-${resumesRunId}`;
-  registerAgentRunContext(runId, { sessionKey, sessionId, agentId: "main", resumesRunId });
+  finishTurn(`resumes-${resumesRunId}`, text, { resumesRunId });
+  subagentRuns.delete(awaitedHelperRunId);
+}
+
+function finishTurn(
+  runId: string,
+  text: string,
+  origin: { resumesRunId?: string; subagentCompletionRunIds?: string[] },
+) {
+  registerAgentRunContext(runId, { sessionKey, sessionId, agentId: "main", ...origin });
   emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "start", startedAt: Date.now() } });
   const terminalReply = { disposition: "visible", text };
   emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "end", terminalReply } });
   recordResumedAgentRunReply(runId, [{ text }]);
-  subagentRuns.delete(awaitedHelperRunId);
 }
 
 it.each([undefined, "abort", "voice"] as const)(
@@ -413,6 +420,40 @@ it.each([undefined, "abort", "voice"] as const)(
     expect(runEmbeddedAgent).not.toHaveBeenCalled();
   },
 );
+
+it("speaks each helper's answer when the helpers finish at different times", async () => {
+  await prepare({});
+  const append = vi.fn((_text: string, _pending?: boolean) => true);
+  const laterHelper = "yield-child-later";
+  let yieldedRunId = "";
+  runCliAgent.mockImplementation(async ({ runId }) => {
+    yieldedRunId = runId;
+    awaitHelper(runId);
+    awaitHelper(runId, laterHelper);
+    const result = answer("CLI_YIELD_ACK", "claude-cli");
+    return {
+      ...result,
+      meta: { ...result.meta, yielded: true, yieldAcknowledgment: "CLI_YIELD_ACK" },
+    };
+  });
+  try {
+    await consult("CLI_TWO_HELPERS", true, undefined, true, { append });
+    finishTurn("reads-first", "FIRST_ANSWER", { subagentCompletionRunIds: [awaitedHelperRunId] });
+    await vi.waitFor(() => expect(append.mock.calls).toEqual([["FIRST_ANSWER", true]]));
+    finishTurn("someone-elses-turn", "UNRELATED", { subagentCompletionRunIds: ["other-child"] });
+    finishTurn("reads-last", "LAST_ANSWER", {
+      subagentCompletionRunIds: [laterHelper],
+      resumesRunId: yieldedRunId,
+    });
+    await vi.waitFor(() => expect(append).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(append.mock.calls).toEqual([["FIRST_ANSWER", true], ["LAST_ANSWER"]]);
+  } finally {
+    subagentRuns.delete(laterHelper);
+  }
+});
 
 it("retains exactly one embedded yielded acknowledgement and late result through real command dispatch", async () => {
   await prepare({}, "openclaw");

@@ -8,7 +8,9 @@ import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import {
   getAgentEventLifecycleGeneration,
   isAgentEventLifecycleGenerationCurrent,
+  onAgentEvent,
 } from "../../infra/agent-events.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import type { createPluginRuntime } from "../../plugins/runtime/index.js";
 import {
@@ -448,32 +450,52 @@ export function createTalkClientAgentConsultRunner(params: {
     owner.resolveBackendOwner();
     owner.cleanup?.();
   };
-  const speakAnswerAfterHelpers = ({ identity, requesterFinal }: PromptOwner): void => {
-    if (!identity || !requesterFinal || helpersAwaitedByTurn(identity.runId).length === 0) {
+  const speakAnswersOfHelpers = ({ identity, requesterFinal }: PromptOwner): void => {
+    const helpers = helpersAwaitedByTurn(identity?.runId ?? "").map((helper) => helper.runId);
+    if (!identity || !requesterFinal || helpers.length === 0) {
       return;
     }
     finalAnswer?.abort();
     const { signal } = (finalAnswer = new AbortController());
-    const { runId, timeoutMs } = identity;
-    const speak = async () => {
-      const { replyText } = await waitForAgentRunReply({
-        runId,
-        timeoutMs,
-        resumed: true,
-        untilTerminal: true,
-        signal,
+    const { runId: pausedRunId, timeoutMs } = identity;
+    const speakAnswerOf = (turn: { runId: string; resumed?: true }) =>
+      runInDetachedAsyncContext(() =>
+        withPluginRuntimeGatewayContextResolver(params.context.resolveGatewayContext, async () => {
+          const reply = await waitForAgentRunReply({
+            ...turn,
+            timeoutMs,
+            untilTerminal: true,
+            signal,
+          });
+          if (!reply.replyText || reply.yielded || signal.aborted) {
+            return;
+          }
+          if (turn.resumed) {
+            requesterFinal.append(reply.replyText);
+          } else {
+            requesterFinal.append(reply.replyText, true);
+          }
+        }),
+      ).catch((error: unknown) => {
+        if (!signal.aborted) {
+          params.context.logGateway.warn(`talk answer could not be spoken: ${String(error)}`);
+        }
       });
-      if (replyText && !signal.aborted) {
-        requesterFinal.append(replyText);
-      }
-    };
-    void runInDetachedAsyncContext(() =>
-      withPluginRuntimeGatewayContextResolver(params.context.resolveGatewayContext, speak),
-    ).catch((error: unknown) => {
-      if (!signal.aborted) {
-        params.context.logGateway.warn(`talk answer could not be spoken: ${String(error)}`);
+    const earlierTurns = new Set<string>();
+    const stopListening = onAgentEvent(({ runId, stream, data }) => {
+      const turn = getAgentRunContext(runId);
+      if (
+        stream === "lifecycle" &&
+        data.phase === "start" &&
+        !turn?.resumesRunId &&
+        turn?.subagentCompletionRunIds?.some((helper) => helpers.includes(helper)) &&
+        !earlierTurns.has(runId)
+      ) {
+        earlierTurns.add(runId);
+        void speakAnswerOf({ runId });
       }
     });
+    void speakAnswerOf({ runId: pausedRunId, resumed: true }).finally(stopListening);
   };
   const claimAppend = (): boolean => {
     const owner = promptOwner;
@@ -487,7 +509,7 @@ export function createTalkClientAgentConsultRunner(params: {
     const embeddedCompleted = owner.completionClaim?.claimCompletion() === true;
     const completed = owner.commandCompleted === true || embeddedCompleted;
     if (current && completed) {
-      speakAnswerAfterHelpers(owner);
+      speakAnswersOfHelpers(owner);
     }
     clearOwner(owner);
     return current && completed;
