@@ -67,7 +67,8 @@ async function submitNewChat(page: Page, send: Locator) {
   ]);
 }
 
-async function holdNewChatHistory(page: Page, holdHistory = true) {
+async function holdNewChatHistory(page: Page, initialHold = true) {
+  let holdHistory = initialHold;
   const created = Promise.withResolvers<() => void>();
   const history = Promise.withResolvers<void>();
   const sends: Record<string, unknown>[] = [];
@@ -172,24 +173,36 @@ async function holdOutboxPayloads(page: Page) {
   return page.evaluateHandle(async () => {
     const database = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open("openclaw-control-ui");
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error ?? new Error("IndexedDB open failed"));
+      request.addEventListener("success", () => resolve(request.result), { once: true });
+      request.addEventListener(
+        "error",
+        () => reject(request.error ?? new Error("IndexedDB open failed")),
+        { once: true },
+      );
     });
     let held = true;
     const transaction = database.transaction("outboxPayloads", "readwrite");
     const complete = new Promise<void>((resolve) => {
-      transaction.oncomplete = () => {
-        database.close();
-        resolve();
-      };
+      transaction.addEventListener(
+        "complete",
+        () => {
+          database.close();
+          resolve();
+        },
+        { once: true },
+      );
     });
     const keepAlive = () => {
       const request = transaction.objectStore("outboxPayloads").get("synthetic-payload-barrier");
-      request.onsuccess = () => {
-        if (held) {
-          keepAlive();
-        }
-      };
+      request.addEventListener(
+        "success",
+        () => {
+          if (held) {
+            keepAlive();
+          }
+        },
+        { once: true },
+      );
     };
     keepAlive();
     return () => {
