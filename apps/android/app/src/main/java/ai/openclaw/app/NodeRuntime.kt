@@ -6195,7 +6195,7 @@ class NodeRuntime internal constructor(
     isCurrent: () -> Boolean,
   ): ProviderAuthController? {
     val agentId = selectedChatAgentId ?: gatewayDefaultAgentId.value ?: return null
-    return createProviderAuthController(gatewayStableId, agentId) { isCurrent() && (selectedChatAgentId ?: gatewayDefaultAgentId.value) == agentId }
+    return captureProviderAuthController(gatewayStableId, agentId) { isCurrent() && (selectedChatAgentId ?: gatewayDefaultAgentId.value) == agentId }
   }
 
   internal fun createProviderAuthController(
@@ -6203,9 +6203,17 @@ class NodeRuntime internal constructor(
     agentId: String,
     isCurrent: () -> Boolean,
   ): ProviderAuthController? {
+    if (gatewayAdvertisesMethod(GatewayMethod.ModelsAuthLogin.rawValue) != true) return null
+    return captureProviderAuthController(gatewayStableId, agentId, isCurrent)
+  }
+
+  private fun captureProviderAuthController(
+    gatewayStableId: String?,
+    agentId: String,
+    isCurrent: () -> Boolean,
+  ): ProviderAuthController? {
     val gatewayScope = captureGatewayDataScope() ?: return null
     if (gatewayScope.stableId != gatewayStableId || !isCurrent()) return null
-    if (gatewayAdvertisesMethod(GatewayMethod.ModelsAuthLogin.rawValue) != true) return null
     val lease = operatorSession.captureRequestLease(gatewayScope.stableId) ?: return null
     return ProviderAuthController(scope, lease, agentId, json, isCurrent) {
       if (isCurrent() && lease.isCurrent()) {

@@ -21,6 +21,7 @@ data class GatewayProviderAccount(
   val profileId: String? = null,
   val name: String? = null,
   val plan: String? = null,
+  val removable: Boolean = false,
 ) {
   val managedOnGateway: Boolean
     get() = profileId == null
@@ -107,6 +108,7 @@ private fun parseProviderProfile(profile: JsonObject): GatewayProviderAccount? {
     profileId = profileId,
     name = profile.nonBlankString("displayName") ?: profile.nonBlankString("email"),
     plan = profile.nonBlankString("planLabel"),
+    removable = profile.nonBlankString("source") == "saved" && profile.boolean("logoutSupported"),
   )
 }
 
