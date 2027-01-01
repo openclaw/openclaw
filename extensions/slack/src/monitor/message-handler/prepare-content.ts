@@ -14,7 +14,7 @@ import { formatSlackFileReference } from "../../file-reference.js";
 import { slackBatch, type SlackFile, type SlackMessageEvent } from "../../types.js";
 import { resolveSlackMessageText } from "../block-text.js";
 import { resolveSlackCommandSource } from "../commands.js";
-import type { SlackMediaResult } from "../media-types.js";
+import type { SlackMediaPreparation, SlackMediaResult } from "../media-types.js";
 import type { SlackThreadStarter } from "../thread.js";
 
 const SLACK_MENTION_RESOLUTION_CONCURRENCY = 4;
@@ -78,6 +78,7 @@ export async function resolveSlackMessageContent(params: {
   mediaLimit: ChannelMediaLimit;
   resolveUserName?: ResolveUserName;
   preloadedMedia?: ReadonlyMap<SlackFile, SlackMediaResult>;
+  preparedMedia?: SlackMediaPreparation;
 }) {
   let ownFiles = params.message.files;
   const { isThreadReply, threadStarter } = params;
@@ -99,6 +100,7 @@ export async function resolveSlackMessageContent(params: {
             maxBytes: params.mediaLimit.maxBytes,
             overLimitReason: formatChannelMediaLimitExceeded(params.mediaLimit),
             preloadedMedia: params.preloadedMedia,
+            preparedMedia: params.preparedMedia,
           }),
         )
       : null;
@@ -124,7 +126,7 @@ export async function resolveSlackMessageContent(params: {
   const batch = params.message[slackBatch];
   const textParts =
     batch && forwards?.size
-      ? batch.flatMap(({ text, attachments }) => [
+      ? batch.parts.flatMap(({ text, attachments }) => [
           text,
           attachments
             ?.map((attachment) => forwards.get(attachment))
@@ -152,6 +154,27 @@ export async function resolveSlackMessageContent(params: {
   const mentionStripPatterns = [...renderedMentions.values()].flatMap((rendered) =>
     rendered ? [rendered] : [],
   );
+  if (batch) {
+    batch.render = (parts) => {
+      const text = parts.flatMap((part) => [
+        render(part.text),
+        render(
+          part.attachments
+            ?.map((attachment) => forwards?.get(attachment))
+            .filter(Boolean)
+            .join("\n\n"),
+        ),
+      ]);
+      const unavailable = attachmentContent?.unavailableMediaForAttachments?.(
+        parts.flatMap((part) => part.attachments ?? []),
+      );
+      return formatSlackUnavailableMedia({
+        body: [...text, mediaPlaceholder].filter(Boolean).join("\n"),
+        files: unavailable?.files,
+        unavailableMediaCount: unavailable?.unavailableMediaCount ?? 0,
+      });
+    };
+  }
   return rawBody
     ? { rawBody, effectiveDirectMedia, commandSourceText, commandSource, mentionStripPatterns }
     : null;

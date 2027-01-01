@@ -4196,6 +4196,13 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       error: { message: "Fixture ACP could not finish generating a response after 4 attempts." },
     },
     {
+      scenario: "unknown-model",
+      error: {
+        message:
+          "Fixture ACP could not resolve the selected model. Check the model selection before continuing.",
+      },
+    },
+    {
       scenario: "quota",
       error: {
         message: "429 Antigravity individual subscription quota reached. Resets in 53m20s.",
@@ -4217,6 +4224,9 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       if (scenario === "failed") {
         expect(shown).toContain("Partial answer.");
       } else {
+        expect(shown).toEqual([]);
+      }
+      if (scenario === "quota") {
         expect(result.currentAttemptCompletedAssistant).toBe(result.lastAssistant);
         const now = Date.now();
         vi.spyOn(Date, "now").mockReturnValue(now);
@@ -4227,7 +4237,6 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         expect(result.terminal).toMatchObject({
           error: { headers: { "retry-after": new Date(now + remaining).toUTCString() } },
         });
-        expect(shown).toEqual([]);
       }
       expect(shown.every((text) => !text.includes("⚠") && !text.includes("Output retries"))).toBe(
         true,
