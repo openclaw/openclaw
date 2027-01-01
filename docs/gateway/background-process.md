@@ -171,7 +171,7 @@ After a crash, detached processes may survive. Check for them before you repeat 
 | `poll`      | Read new output and exit status. `timeout` waits up to 30000 ms.       |
 | `log`       | Read all kept output. Supports line-based `offset` and `limit`.        |
 | `write`     | Send stdin (`data`, optional `eof`).                                   |
-| `send-keys` | Send key tokens or bytes to a terminal session.                        |
+| `send-keys` | Send key tokens or bytes; Enter uses CR for terminals, LF for pipes.   |
 | `submit`    | Send Enter: a carriage return to a terminal, or a line feed to a pipe. |
 | `paste`     | Send literal text, optionally wrapped in bracketed paste mode.         |
 | `kill`      | Request termination.                                                   |
