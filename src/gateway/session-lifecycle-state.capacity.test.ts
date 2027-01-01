@@ -77,15 +77,31 @@ function seedSubagentRun(name: string) {
   return { target, runId, persist };
 }
 
-it("saves a start followed by Stop in order while ordinary reads are full", (test) =>
+it("saves the previous end, next start and Stop in order while ordinary reads are full", (test) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
     const target = { agentId: "main", sessionKey: "agent:main:busy-start" };
     const sessionId = "busy-start-session";
     const runId = "busy-start-run";
-    replaceSessionEntrySync(target, { sessionId, updatedAt: 1 });
+    replaceSessionEntrySync(target, {
+      sessionId,
+      updatedAt: 1,
+      startedAt: 1,
+      lifecycleRunId: "previous",
+    });
     const owner = createSessionLifecyclePersistenceOwner();
     await using queue = fillSessionStoreQueue();
+    const previous = owner.observe({
+      ...target,
+      event: {
+        sessionId,
+        runId: "previous",
+        seq: 1,
+        stream: "lifecycle",
+        ts: 50,
+        data: { phase: "end", startedAt: 1, endedAt: 50 },
+      },
+    });
     const start = owner.persist({
       ...target,
       event: { sessionId, runId, ts: 100, data: { phase: "start", startedAt: 100 } },
@@ -102,7 +118,7 @@ it("saves a start followed by Stop in order while ordinary reads are full", (tes
       },
     });
     try {
-      await withinTest(Promise.all([start, stopped]), test.signal);
+      await withinTest(Promise.all([previous, start, stopped]), test.signal);
       expect(loadExactSessionEntry(target)?.entry).toMatchObject({
         startedAt: 100,
         endedAt: 200,

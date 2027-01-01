@@ -268,18 +268,20 @@ describe("Gateway request start fairness", () => {
       start("update.status", "operator"),
       requestStart(4096, { method: "sessions.abort" }, "a").then(() => starts.push("a:stop")),
       requestStart(4096, withdrawalRequest, "a").then(() => starts.push("a:withdraw")),
+      start("chat.abort", "a", { sessionKey: "main" }),
       requestStart(4096, withdrawalRequest, "b").then(() => starts.push("b:withdraw")),
       requestStart(4097, withdrawalRequest, "c").then(() => starts.push("c:oversized")),
       requestStart(4097, { method: "sessions.abort" }, "a").then(() => starts.push("a:oversized")),
       start("chat.send", "a"),
     ];
     await nextTurn();
-    expect(starts).toEqual(["operator:update.status", "a:stop", "a:withdraw"]);
+    expect(starts).toEqual(["operator:update.status", "a:stop", "a:withdraw", "a:chat.abort"]);
     held[0]!.resolve();
     await Promise.all(waiting);
     expect(starts.filter((event) => event.startsWith("a:"))).toEqual([
       "a:stop",
       "a:withdraw",
+      "a:chat.abort",
       "a:sessions.subscribe",
       "a:oversized",
       "a:chat.send",
@@ -607,9 +609,12 @@ describe("Gateway request start fairness", () => {
         }
       };
       fill(byBytes ? 2 : single ? 256 : 1024, byBytes ? 25 * 1024 * 1024 : 1, workRequest);
-      fill(byBytes ? 256 : single ? 16 : 1024, byBytes ? 4096 : 1, subscribeRequest);
       const conn = single ? "one" : "other";
       expect(tryStart(1, workRequest, conn)).toBeNull();
+      expect(tryStart(4097, withdrawalRequest, conn)).toBeNull();
+      expect(tryStart(1, { method: "chat.abort" }, conn)).toBeNull();
+      expect(tryStart(4096, withdrawalRequest, conn)).not.toBeNull();
+      fill((byBytes ? 256 : single ? 16 : 1024) - 1, byBytes ? 4096 : 1, subscribeRequest);
       expect(tryStart(1, subscribeRequest, conn)).toBeNull();
       expect(tryStart(1, { method: "update.status" }, conn)).toBeNull();
       expect(tryStart(4097, withdrawalRequest, conn, true)).toBeNull();

@@ -88,6 +88,7 @@ export function captureSessionLifecycleContext(
 export function prepareGatewaySessionLifecycleEvent(
   params: GatewaySessionLifecycleEventParams,
   context = captureSessionLifecycleContext(params),
+  order: "standalone" | "session-fifo" = "standalone",
 ) {
   const phase = resolveLifecyclePhase(params.event);
   if (!phase) {
@@ -96,9 +97,7 @@ export function prepareGatewaySessionLifecycleEvent(
   const { config, resumeOnShutdown, restartSource } = context;
   const runId = params.event.runId;
   const pointRead =
-    phase === "start" || (phase === "end" && params.event.data?.aborted === true)
-      ? true
-      : undefined;
+    order === "session-fifo" || params.event.data?.aborted === true ? true : undefined;
   const load = () =>
     loadGatewaySessionEntryReadOnlyInWorker({
       cfg: config,

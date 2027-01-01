@@ -76,7 +76,7 @@ export function createSessionLifecyclePersistenceOwner() {
       agentId: params.agentId,
     });
     const context = captureSessionLifecycleContext(params, cfg);
-    const persist = () => prepareGatewaySessionLifecycleEvent(params, context)();
+    const persist = () => prepareGatewaySessionLifecycleEvent(params, context, "session-fifo")();
     const key = JSON.stringify([target.agentId, target.canonicalKey]);
     const previous = pendingBySession.get(key);
     const promise = previous
