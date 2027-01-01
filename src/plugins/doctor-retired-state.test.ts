@@ -80,6 +80,28 @@ describe("retired plugin state admission", () => {
     },
   );
 
+  it("leaves a file in place of a folder and files outside the state folder", async () => {
+    const replaced = path.join(stateDir, "records");
+    const outside = path.join(path.dirname(stateDir), `${path.basename(stateDir)}-outside.json`);
+    await fs.writeFile(replaced, "not a folder");
+    await fs.writeFile(outside, "someone else's file");
+    try {
+      const result = await defineRetiredPluginStateMigration({
+        id: "outside",
+        label: "Old state",
+        intermediateVersion: "2026.9.7",
+        findSources: () => [{ directory: replaced, suffix: ".json" }, outside],
+      }).migrateLegacyState(input());
+      expect(result).toMatchObject({ changes: [], warningDisposition: "recoverable" });
+      expect(result.warnings[0]).toContain(replaced);
+      expect(result.warnings[0]).toContain(outside);
+      await expect(fs.readFile(replaced, "utf8")).resolves.toBe("not a folder");
+      await expect(fs.readFile(outside, "utf8")).resolves.toBe("someone else's file");
+    } finally {
+      await fs.rm(outside, { force: true });
+    }
+  });
+
   it.each(["directory", "symlink"])("leaves a %s in place without traversing it", async (kind) => {
     const source = path.join(stateDir, "state.json");
     if (kind === "directory") {

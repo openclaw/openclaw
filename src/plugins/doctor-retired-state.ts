@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { isPathInside } from "../infra/path-guards.js";
 import type { PluginDoctorStateMigration } from "./doctor-contract-module.js";
 
 const KEPT_DIRECTORY_NAME = "retired-before-july-2026";
@@ -72,10 +73,18 @@ export function defineRetiredPluginStateMigration(params: {
     async migrateLegacyState(input) {
       const moved: string[] = [];
       const left: string[] = [];
-      for (const source of await inspect(input)) {
+      const candidates = await params.findSources(input);
+      const directories = new Set(
+        candidates.flatMap((source) => (typeof source === "string" ? [] : [source.directory])),
+      );
+      for (const source of await inspect(input, candidates)) {
         try {
           const keptDirectory = path.join(path.dirname(source), KEPT_DIRECTORY_NAME);
-          if (!(await fs.lstat(source)).isFile()) {
+          if (
+            directories.has(source) ||
+            !isPathInside(input.stateDir, source) ||
+            !(await fs.lstat(source)).isFile()
+          ) {
             left.push(source);
             continue;
           }
@@ -103,7 +112,7 @@ export function defineRetiredPluginStateMigration(params: {
           : [],
         warnings: left.length
           ? [
-              `${params.label}: couldn't move files from before July 2026 that OpenClaw no longer uses: ${left.join(", ")}. They were left unchanged. To stop this message, move them out of the state folder.`,
+              `${params.label}: didn't move these files from before July 2026 that OpenClaw no longer uses: ${left.join(", ")}. They were left unchanged. To stop this message, move them to another folder.`,
             ]
           : [],
         ...(left.length ? { warningDisposition: "recoverable" as const } : {}),
