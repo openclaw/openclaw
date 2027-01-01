@@ -240,12 +240,21 @@ afterAll(() => {
 });
 
 describe("session event target custody", () => {
-  it.for(["queued", "direct", "queued-write", "direct-preparation", "queued-preparation"] as const)(
+  it.for([
+    "queued",
+    "queued-stop",
+    "direct",
+    "queued-write",
+    "direct-preparation",
+    "queued-preparation",
+  ] as const)(
     "retains a steered task failure through the %s event boundary",
     async (mode, { receiptState: { env }, signal }) => {
       const target = await captureTarget("main", sessionKey, { env });
       const cause = new Error("task delivery failed after model completion");
       const preparation = mode.endsWith("-preparation");
+      const queued = mode === "queued" || mode === "queued-stop";
+      const stopped = mode === "queued-stop";
       using transform = preparation
         ? vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead").mockReturnValue({
             ...createChannelTestPluginBase({ id: "telegram" }),
@@ -268,7 +277,7 @@ describe("session event target custody", () => {
           if (preparation) {
             siblingStarted.resolve();
             await siblingRelease.promise;
-          } else if (mode !== "queued") {
+          } else if (!queued) {
             throw cause;
           }
         }),
@@ -309,7 +318,7 @@ describe("session event target custody", () => {
             Provider: route.channel,
             From: route.to,
           });
-          if (mode !== "queued" && !preparation) {
+          if (!queued && !preparation) {
             const sibling = {
               ...incoming,
               queuedFollowupReplyDisposition: {
@@ -335,7 +344,11 @@ describe("session event target custody", () => {
             await execution.onDeliverySubmitted!();
             expect(deliver).not.toHaveBeenCalled();
           }
-          if (mode === "queued") {
+          if (queued) {
+            if (stopped) {
+              operation.abort(createAgentRunDirectAbortError("user-stop"));
+              expect(operation.result).toMatchObject({ kind: "aborted", code: "aborted_by_user" });
+            }
             execution.onFailed?.(cause);
             await replyOptions!.onQueuedFollowupReplyBatch!({
               kind: "queued-followup",
@@ -386,7 +399,7 @@ describe("session event target custody", () => {
       });
       const settled = enqueueCompletion(target).settled;
       try {
-        if (mode !== "queued") {
+        if (!queued) {
           await withinTest(siblingStarted.promise, signal);
           await nextEventLoopTurn();
           expect(hookSettled).toBe(false);
@@ -396,15 +409,17 @@ describe("session event target custody", () => {
         await withinTest(settled, signal);
       }
       const outcome = await settled;
-      expect(outcome).toMatchObject({
-        status: "failed",
-        executionStarted: true,
-        error: expect.stringContaining(cause.message),
-      });
-      if (mode === "queued" || preparation) {
+      expect(outcome.executionStarted).toBe(true);
+      if (!stopped) {
+        expect(outcome).toMatchObject({
+          status: "failed",
+          error: expect.stringContaining(cause.message),
+        });
+      }
+      if (queued || preparation) {
         expect(deliver).toHaveBeenCalledTimes(1);
         expect(deliver.mock.calls[0]?.[0]).toMatchObject({
-          completion: { kind: "failed", error: cause.message },
+          completion: stopped ? { kind: "aborted" } : { kind: "failed", error: cause.message },
           payloads: [],
         });
       }

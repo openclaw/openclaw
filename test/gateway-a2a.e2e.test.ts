@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import { startQaMockOpenAiServer } from "../extensions/qa-lab/api.js";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import { createTrackedProvider } from "../src/gateway/test-helpers.tracked-provider.js";
+import { captureEnv } from "../src/test-utils/env.js";
 import { connectRestartClient, writeRestartToolCall } from "./gateway-restart.test-support.js";
 import { createOpenAiResponsesModelConfig } from "./helpers/openai-responses-model-fixture.js";
 import { writeOpenAiResponsesText } from "./helpers/openai-responses-sse.js";
@@ -61,6 +62,9 @@ async function createA2aGateway(
 }
 
 test("A2A correlates tasks under message-tool-only policy", async ({ onTestFinished }) => {
+  const proxyEnv = captureEnv(["HTTPS_PROXY"]);
+  onTestFinished(() => proxyEnv.restore());
+  process.env.HTTPS_PROXY = "socks5://proxy.example.test:1080";
   const model = await startQaMockOpenAiServer({ modelRefs: ["a2a-proof/a2a-proof"] });
   let cleanupGateway = async () => {};
   onTestFinished(() => runQaGatewayFixture(cleanupGateway, () => model.stop()));
