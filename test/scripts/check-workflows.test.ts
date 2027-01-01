@@ -16,7 +16,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Duplex } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parse } from "yaml";
+import { parse, stringify } from "yaml";
 import {
   cachedHookExecutable,
   goActionlint,
@@ -562,17 +562,22 @@ describe("check-workflows", () => {
   it.skipIf(process.platform === "win32").each([
     { extra: 0, hook: false, status: 0 },
     { extra: 1, hook: false, status: 1 },
-    { extra: 1, hook: true, status: 0 },
+    { extra: 1, hook: "legacy", status: 0 },
+    { extra: 1, hook: "default", status: 0 },
+    { extra: 1, hook: "root", status: 1 },
+    { extra: 1, hook: "override", status: 0 },
   ])(
     "uses the same zizmor boundary on PATH and in a deep installation ($extra extra byte, completed hook $hook)",
     ({ extra, hook, status }) => {
-      const { temp, workflowDir, config } = workflowFixture();
+      const { temp, workflowDir, config, configPath } = workflowFixture();
       const bin = path.join(temp, "bin");
       const cache = path.join(temp, "tool-cache-".repeat(10));
       const hooks = path.join(temp, "hooks");
       const checkout = path.join(hooks, "repo-fixture");
+      const generic = path.join(checkout, "py_env-python3", "bin");
+      const multiple = hook && hook !== "legacy";
       const installed = hook
-        ? path.join(checkout, "py_env-python3.11", "bin")
+        ? path.join(checkout, multiple ? "py_env-python3.14" : "py_env-python3.11", "bin")
         : path.join(
             cache,
             "openclaw",
@@ -586,13 +591,26 @@ describe("check-workflows", () => {
           );
       mkdirSync(bin);
       mkdirSync(installed, { recursive: true, mode: 0o700 });
-      const repos = (
-        parse(config) as {
-          repos: { repo: string; rev: string; hooks: { id: string; args?: string[] }[] }[];
+      const settings = parse(config) as {
+        default_language_version?: { python: string };
+        repos: {
+          repo: string;
+          rev: string;
+          hooks: { id: string; args?: string[]; language_version?: string }[];
+        }[];
+      };
+      const repo = settings.repos.find((row) => row.hooks.some((entry) => entry.id === "zizmor"))!;
+      const zizmor = repo.hooks.find((entry) => entry.id === "zizmor")!;
+      const args = zizmor.args!;
+      if (multiple) {
+        mkdirSync(generic, { recursive: true, mode: 0o700 });
+        writeFileSync(path.join(generic, "..", ".install_state_v2"), "");
+        if (hook !== "default") {
+          settings.default_language_version = { python: "python3" };
+          zizmor.language_version = hook === "override" ? "python3.14" : "default";
+          writeFileSync(configPath, stringify(settings));
         }
-      ).repos;
-      const repo = repos.find((row) => row.hooks.some((entry) => entry.id === "zizmor"))!;
-      const args = repo.hooks.find((entry) => entry.id === "zizmor")!.args!;
+      }
       if (hook) {
         const db = new DatabaseSync(path.join(hooks, "db.db"));
         try {
@@ -608,10 +626,16 @@ describe("check-workflows", () => {
       const size = (arg: string) => Buffer.byteLength(arg) + 1;
       const last = "zz-last.yml";
       const count = 730;
+      // The generic environment fits a.yaml at the exact limit. Only the longer
+      // minor-version path moves it into the otherwise empty final group.
+      const executable = multiple ? realpathSync(generic) + "/zizmor" : "zizmor";
       const total =
         128 * 1024 +
-        extra -
-        ["zizmor", ...args, prefix + "a.yaml", prefix + last].reduce((n, arg) => n + size(arg), 0);
+        (multiple ? size(prefix + last) : extra) -
+        [executable, ...args, prefix + "a.yaml", prefix + last].reduce(
+          (n, arg) => n + size(arg),
+          0,
+        );
       const files = Array.from({ length: count }, (_, i) => {
         const stem = String(i).padStart(3, "0") + "-é";
         const length = Math.floor(total / count) + (i < total % count ? 1 : 0);
@@ -630,8 +654,17 @@ describe("check-workflows", () => {
         'echo "no inputs collected" >&2',
         "exit 3",
       ];
+      if (multiple) {
+        writeCommand(generic, "zizmor", tool);
+      }
       for (const [index, dir] of [installed, bin].entries()) {
         writeCommand(dir, "zizmor", tool);
+        if (index === 1 && multiple) {
+          // A usable PATH command must never execute a cached tool merely to size a group.
+          for (const cached of [installed, generic]) {
+            writeCommand(cached, "zizmor", ['echo probe >> "$MARKER"', "exit 1"]);
+          }
+        }
         const marker = path.join(temp, "launch-" + index);
         const result = spawnSync(
           testNodeExecPath,
@@ -656,6 +689,7 @@ describe("check-workflows", () => {
         expect(result.status, result.stderr).toBe(status);
         expect(result.stderr.match(/no inputs collected/gu) ?? []).toHaveLength(status);
         const logged = readFileSync(marker, "utf8").trimEnd().split("\n");
+        expect(logged).not.toContain("probe");
         expect(logged.filter((arg) => arg.startsWith(prefix))).toEqual(
           [...files, "a.yaml", last].map((file) => prefix + file),
         );
@@ -728,6 +762,7 @@ describe("check-workflows", () => {
         "fixture",
       ]);
       const revision = git(["rev-parse", "HEAD"]);
+      const hook = { repo, revision, tool, home };
       const db = new DatabaseSync(path.join(home, "db.db"));
       try {
         db.exec("CREATE TABLE repos (repo TEXT, ref TEXT, path TEXT, PRIMARY KEY (repo, ref))");
@@ -746,55 +781,67 @@ describe("check-workflows", () => {
       mkdirSync(bin, { recursive: true });
       const exe = path.join(bin, process.platform === "win32" ? tool + ".exe" : tool);
       writeFileSync(exe, "synthetic hook");
-      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBeUndefined();
+      expect(cachedHookExecutable(hook, () => true)).toBeUndefined();
       const expected = { command: realpathSync(exe), hookPath: realpathSync(exe) };
       const state = path.join(hookDir, ".install_state_v1");
       writeFileSync(state, '{"additional_dependencies":');
-      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBeUndefined();
+      expect(cachedHookExecutable(hook, () => true)).toBeUndefined();
       writeFileSync(state, '{"additional_dependencies": []}');
-      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toEqual(expected);
+      expect(cachedHookExecutable(hook, () => true)).toEqual(expected);
       writeFileSync(state, '{"additional_dependencies":["other"]}');
-      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBeUndefined();
+      expect(cachedHookExecutable(hook, () => true)).toBeUndefined();
       writeFileSync(path.join(hookDir, ".install_state_v2"), "");
-      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toEqual(expected);
-      expect(cachedHookExecutable(repo, revision, tool, () => false, home)).toBeUndefined();
+      expect(cachedHookExecutable(hook, () => true)).toEqual(expected);
+      expect(cachedHookExecutable(hook, () => false)).toBeUndefined();
+      expect(
+        cachedHookExecutable({ ...hook, languageVersion: "missing" }, () => true),
+      ).toBeUndefined();
       const removed = path.join(home, "removed");
       const removeDuringProbe = (file: string) => {
         renameSync(checkout, removed);
         return readFileSync(file).length > 0;
       };
-      expect(cachedHookExecutable(repo, revision, tool, removeDuringProbe, home)).toBeUndefined();
-      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBeUndefined();
+      expect(cachedHookExecutable(hook, removeDuringProbe)).toBeUndefined();
+      expect(cachedHookExecutable(hook, () => true)).toBeUndefined();
       renameSync(removed, checkout);
-      if (tool === "actionlint") {
-        const dirty = `v0.0.0-20260419144658-${revision.slice(0, 12)}+dirty`;
-        const acceptBuild = (_file: string, dir?: string) =>
-          pinnedActionlintBuild(dirty, revision, dir);
-        expect(pinnedActionlintBuild(dirty, revision)).toBe(false);
-        const checkTrackedSource = () => {
-          const index = path.join(checkout, ".git/index");
-          const original = readFileSync(index);
-          utimesSync(source, 1, 1);
-          expect(cachedHookExecutable(repo, revision, tool, acceptBuild, home)).toEqual(expected);
-          expect(readFileSync(index)).toEqual(original);
-          writeFileSync(source, "package modified\n");
-          expect(cachedHookExecutable(repo, revision, tool, acceptBuild, home)).toBeUndefined();
-          writeFileSync(source, "package main\n");
-        };
-        checkTrackedSource();
-        if (process.getuid) {
-          vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
-          try {
+      const caller = path.join(home, "caller");
+      git(["init", "--quiet", caller]);
+      const gitDir = path.join(caller, ".git");
+      const callerIndex = path.join(gitDir, "index");
+      vi.stubEnv("GIT_DIR", gitDir);
+      vi.stubEnv("GIT_WORK_TREE", caller);
+      vi.stubEnv("GIT_COMMON_DIR", gitDir);
+      vi.stubEnv("GIT_INDEX_FILE", callerIndex);
+      vi.stubEnv("GIT_OBJECT_DIRECTORY", path.join(gitDir, "objects"));
+      try {
+        expect(cachedHookExecutable(hook, () => true)).toEqual(expected);
+        if (tool === "actionlint") {
+          const dirty = `v0.0.0-20260419144658-${revision.slice(0, 12)}+dirty`;
+          const acceptBuild = (_file: string, dir?: string) =>
+            pinnedActionlintBuild(dirty, revision, dir);
+          expect(pinnedActionlintBuild(dirty, revision)).toBe(false);
+          const checkTrackedSource = () => {
+            const index = path.join(checkout, ".git/index");
+            const original = readFileSync(index);
+            utimesSync(source, 1, 1);
+            expect(cachedHookExecutable(hook, acceptBuild)).toEqual(expected);
+            expect(readFileSync(index)).toEqual(original);
+            writeFileSync(source, "package modified\n");
+            expect(cachedHookExecutable(hook, acceptBuild)).toBeUndefined();
+            writeFileSync(source, "package main\n");
+          };
+          checkTrackedSource();
+          if (process.getuid) {
+            vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
             checkTrackedSource();
-          } finally {
-            vi.unstubAllEnvs();
           }
         }
+        expect(existsSync(callerIndex)).toBe(false);
+      } finally {
+        vi.unstubAllEnvs();
       }
-      expect(cachedHookExecutable(repo, "wrong", tool, () => true, home)).toBeUndefined();
-      expect(
-        cachedHookExecutable(repo + "-other", revision, tool, () => true, home),
-      ).toBeUndefined();
+      expect(cachedHookExecutable({ ...hook, revision: "wrong" }, () => true)).toBeUndefined();
+      expect(cachedHookExecutable({ ...hook, repo: repo + "-other" }, () => true)).toBeUndefined();
       git([
         "-c",
         "user.name=Fixture",
@@ -807,14 +854,15 @@ describe("check-workflows", () => {
         "-m",
         "changed",
       ]);
-      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBeUndefined();
+      expect(cachedHookExecutable(hook, () => true)).toBeUndefined();
     },
   );
 
   it("continues to native installations when the optional hook index is busy or malformed", () => {
     const home = tempDirs.make("check-workflows-index-");
     const db = new DatabaseSync(path.join(home, "db.db"));
-    const lookup = () => cachedHookExecutable("repo", "ref", "zizmor", () => true, home);
+    const lookup = () =>
+      cachedHookExecutable({ repo: "repo", revision: "ref", tool: "zizmor", home }, () => true);
     try {
       db.exec("BEGIN EXCLUSIVE");
       expect(lookup()).toBeUndefined();

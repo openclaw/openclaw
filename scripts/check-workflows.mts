@@ -8,7 +8,7 @@ import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 import {
   cachedHookExecutable,
-  cachedZizmorHookPath,
+  cachedHookPath,
   cargoLintTool,
   goActionlint,
   hasPrekPackage,
@@ -96,11 +96,20 @@ const ZIZMOR_NO_INPUTS = 3;
 const configPath = ".pre-commit-config.yaml";
 const filters = z.object({ files: z.string().optional(), exclude: z.string().optional() });
 const workflowConfig = filters.extend({
+  default_language_version: z
+    .object({ python: z.string().optional(), golang: z.string().optional() })
+    .optional(),
   repos: z.array(
     z.object({
       repo: z.string(),
       rev: z.string().optional(),
-      hooks: z.array(filters.extend({ id: z.string(), args: z.array(z.string()).optional() })),
+      hooks: z.array(
+        filters.extend({
+          id: z.string(),
+          args: z.array(z.string()).optional(),
+          language_version: z.string().optional(),
+        }),
+      ),
     }),
   ),
 });
@@ -152,7 +161,7 @@ function selectPinnedHook(
   config: z.infer<typeof workflowConfig>,
   repo: string,
   revision: string,
-  id: string,
+  id: "actionlint" | "zizmor",
   files: string[],
 ) {
   const definition = config.repos.find((entry) => entry.repo === repo);
@@ -180,7 +189,11 @@ function selectPinnedHook(
           include.every((pattern) => pattern.test(name)) &&
           !exclude.some((pattern) => pattern.test(name)),
       );
-  return { args: hook.args, selected };
+  const languageVersion =
+    hook.language_version && hook.language_version !== "default"
+      ? hook.language_version
+      : config.default_language_version?.[id === "zizmor" ? "python" : "golang"];
+  return { args: hook.args, selected, cache: { repo, revision, tool: id, languageVersion } };
 }
 
 type SelectedHook = ReturnType<typeof selectPinnedHook>;
@@ -262,7 +275,7 @@ function hookExit(failure: ReturnType<typeof runChecked>) {
   }
 }
 
-function runActionlint({ args: hookArgs, selected }: SelectedHook) {
+function runActionlint({ args: hookArgs, selected, cache }: SelectedHook) {
   if (!selected.length) {
     return;
   }
@@ -276,12 +289,7 @@ function runActionlint({ args: hookArgs, selected }: SelectedHook) {
     }
     return;
   }
-  const cached = cachedHookExecutable(
-    ACTIONLINT_REPO,
-    ACTIONLINT_REVISION,
-    "actionlint",
-    hasPinnedActionlint,
-  );
+  const cached = cachedHookExecutable(cache, hasPinnedActionlint);
   if (cached) {
     hookExit(lint(cached.command));
     return;
@@ -330,7 +338,7 @@ function downloadTimeoutMs() {
   return timeout;
 }
 
-async function runZizmor({ args: hookArgs, selected }: SelectedHook) {
+async function runZizmor({ args: hookArgs, selected, cache }: SelectedHook) {
   if (!selected.length) {
     return;
   }
@@ -340,12 +348,10 @@ async function runZizmor({ args: hookArgs, selected }: SelectedHook) {
   const version = `zizmor ${ZIZMOR_VERSION}`;
   if (matchesVersion("zizmor", version)) {
     const split = chunkFormatFilesForCommand(selected, ["zizmor", ...args]).length > 1;
-    lint("zizmor", split ? cachedZizmorHookPath(ZIZMOR_REPO, ZIZMOR_REVISION) : undefined);
+    lint("zizmor", split ? cachedHookPath(cache) : undefined);
     return;
   }
-  const cached = cachedHookExecutable(ZIZMOR_REPO, ZIZMOR_REVISION, "zizmor", (file) =>
-    matchesVersion(file, version),
-  );
+  const cached = cachedHookExecutable(cache, (file) => matchesVersion(file, version));
   if (cached) {
     lint(cached.command, cached.hookPath);
     return;

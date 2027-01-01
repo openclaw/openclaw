@@ -472,11 +472,37 @@ function installExecutable(file: string, bytes: Buffer, digest: string) {
   );
 }
 
+// Keep Git's repository-local variables (git rev-parse --local-env-vars) out of
+// both probes. A caller running in a Git hook can otherwise redirect even git -C.
+const localGitEnv = new Set([
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_CONFIG",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_GRAFT_FILE",
+  "GIT_INDEX_FILE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_PREFIX",
+  "GIT_SHALLOW_FILE",
+  "GIT_COMMON_DIR",
+]);
+
 function hookGit(checkout: string, args: string[]) {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (localGitEnv.has(key.toUpperCase())) {
+      delete env[key];
+    }
+  }
   const trust = process.getuid ? ["-c", `safe.directory=${checkout}`] : [];
   return spawnSync("git", [...trust, "-C", checkout, ...args], {
     encoding: "utf8",
-    env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" },
+    env: { ...env, GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" },
   });
 }
 
@@ -507,48 +533,44 @@ export function pinnedActionlintBuild(version: string, revision: string, checkou
   );
 }
 
+type HookCache = {
+  repo: string;
+  revision: string;
+  tool: "actionlint" | "zizmor";
+  languageVersion?: string;
+  home?: string;
+};
+
+type SelectHook = (file: string, checkout: string) => string | undefined;
+
 export function cachedHookExecutable(
-  repo: string,
-  revision: string,
-  tool: "actionlint" | "zizmor",
+  hook: HookCache,
   usable: (file: string, verifiedCheckout?: string) => boolean,
-  home?: string,
 ) {
-  return findCachedHook(
-    repo,
-    revision,
-    tool,
-    (exe, checkout) => {
-      let candidate = exe;
-      const uid = process.getuid?.();
-      if (uid !== undefined && (statSync(exe).uid !== uid || statSync(checkout).uid !== uid)) {
-        const bytes = readFileSync(exe);
-        const digest = sha256(bytes);
-        candidate = installExecutable(
-          join(cacheHome(), "openclaw", "check-workflows", revision, digest, basename(exe)),
-          bytes,
-          digest,
-        );
-      }
-      return usable(candidate, checkout) ? candidate : undefined;
-    },
-    home,
-  );
+  return findCachedHook(hook, (exe, checkout) => {
+    let candidate = exe;
+    const uid = process.getuid?.();
+    if (uid !== undefined && (statSync(exe).uid !== uid || statSync(checkout).uid !== uid)) {
+      const bytes = readFileSync(exe);
+      const digest = sha256(bytes);
+      candidate = installExecutable(
+        join(cacheHome(), "openclaw", "check-workflows", hook.revision, digest, basename(exe)),
+        bytes,
+        digest,
+      );
+    }
+    return usable(candidate, checkout) ? candidate : undefined;
+  });
 }
 
-export function cachedZizmorHookPath(repo: string, revision: string) {
-  return findCachedHook(repo, revision, "zizmor", (path) => path)?.hookPath;
+export function cachedHookPath(hook: HookCache) {
+  return findCachedHook(hook, (path) => path)?.hookPath;
 }
 
-function findCachedHook(
-  repo: string,
-  revision: string,
-  tool: "actionlint" | "zizmor",
-  select: (file: string, checkout: string) => string | undefined,
-  home = process.env.PRE_COMMIT_HOME || join(cacheHome(), "pre-commit"),
-) {
+function findCachedHook(hook: HookCache, select: SelectHook) {
+  const home = hook.home ?? (process.env.PRE_COMMIT_HOME || join(cacheHome(), "pre-commit"));
   try {
-    return readCachedHook(realpathSync(home), repo, revision, tool, select);
+    return readCachedHook(realpathSync(home), hook, select);
   } catch (error) {
     if (types.isNativeError(error)) {
       if ("code" in error && error.code === "ENOENT") {
@@ -559,7 +581,7 @@ function findCachedHook(
         ("code" in error &&
           (error.code === "EACCES" || error.code === "EPERM" || error.code === "ENOTDIR"))
       ) {
-        console.warn(`[check-workflows] Ignoring unreadable pre-commit cache for ${tool}.`);
+        console.warn(`[check-workflows] Ignoring unreadable pre-commit cache for ${hook.tool}.`);
         return undefined;
       }
     }
@@ -587,13 +609,26 @@ function completedHook(dir: string, root: string) {
   }
 }
 
-function readCachedHook(
-  root: string,
-  repo: string,
-  revision: string,
-  tool: "actionlint" | "zizmor",
-  select: (file: string, checkout: string) => string | undefined,
-) {
+function hookEnvironments(checkout: string, { tool, languageVersion }: HookCache) {
+  const prefix = tool === "actionlint" ? "golangenv-" : "py_env-";
+  const entries = readdirSync(checkout, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix))
+    .map((entry) => entry.name);
+  if (languageVersion && languageVersion !== "default") {
+    return entries.filter((name) => name === prefix + languageVersion);
+  }
+  // A Python-free checkout cannot ask the old interpreter for its minor version.
+  // Prefer v2026.12.26's workflow-sanity runner, then specific versions over generic names.
+  const preferred = prefix + (tool === "actionlint" ? "system" : "python3.14");
+  return entries.sort(
+    (a, b) =>
+      Number(b === preferred) - Number(a === preferred) ||
+      b.localeCompare(a, "en", { numeric: true }),
+  );
+}
+
+function readCachedHook(root: string, hook: HookCache, select: SelectHook) {
+  const { repo, revision, tool } = hook;
   const index = join(root, "db.db");
   if (!trustedCachePath(index, root)) {
     return undefined;
@@ -616,13 +651,9 @@ function readCachedHook(
   if (head.status !== 0 || head.stdout.trim() !== revision) {
     return undefined;
   }
-  const envPrefix = tool === "actionlint" ? "golangenv-" : "py_env-";
   const bin = process.platform === "win32" && tool === "zizmor" ? "Scripts" : "bin";
-  for (const entry of readdirSync(checkout, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !entry.name.startsWith(envPrefix)) {
-      continue;
-    }
-    const dir = join(checkout, entry.name);
+  for (const name of hookEnvironments(checkout, hook)) {
+    const dir = join(checkout, name);
     const exe = join(dir, bin, process.platform === "win32" ? tool + ".exe" : tool);
     if (
       completedHook(dir, root) &&
