@@ -13,6 +13,7 @@ export function canRetainOmittedActionsJob(run, jobs) {
     run.status === "completed" &&
     TERMINAL_ACTIONS_CONCLUSIONS.has(run.conclusion) &&
     run.run_attempt > 1 &&
+    jobs.length > 0 &&
     jobs.every(
       (job) =>
         typeof job.name === "string" &&

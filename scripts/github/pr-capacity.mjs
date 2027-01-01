@@ -232,18 +232,15 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
         .join(", ")}. No protected allowance was guessed.`,
     };
   }
+  const compareReadiness = (a, b) =>
+    a.readiness.since - b.readiness.since || a.snapshot.pr.number - b.snapshot.pr.number;
+  const unverifiedPriority = (item) =>
+    item.snapshot.requiresConversationResolution && item.snapshot.reviewThreadCount > 0;
   const ready = readiness
     .filter((item) => item.readiness.state === "ready")
-    .toSorted(
-      (a, b) =>
-        a.readiness.since - b.readiness.since || a.snapshot.pr.number - b.snapshot.pr.number,
-    );
+    .toSorted(compareReadiness);
   const protectedCount = Math.min(ready.length, PROTECTED_PR_LIMIT);
-  const unknownPriority =
-    ready.length > PROTECTED_PR_LIMIT &&
-    ready.some(
-      (item) => item.snapshot.requiresConversationResolution && item.snapshot.reviewThreadCount > 0,
-    );
+  const unknownPriority = ready.length > PROTECTED_PR_LIMIT && ready.some(unverifiedPriority);
   const protectedNumbers = unknownPriority
     ? []
     : ready.slice(0, protectedCount).map((item) => item.snapshot.pr.number);
@@ -260,13 +257,33 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
       ? "admit"
       : "restrict";
   if (unknownPriority && !admittedCapacity(candidate)) {
-    const occupiedReady = ready.filter(
-      ({ snapshot }) =>
-        snapshot === candidate || precedesCandidate(snapshot) || admittedCapacity(snapshot),
-    ).length;
-    const minimumActive = occupiedActive + 1 - Math.min(protectedCount, occupiedReady);
-    const maximumActive =
-      occupiedActive + 1 - Math.max(0, protectedCount - (ready.length - occupiedReady));
+    const occupied = ({ snapshot }) =>
+      snapshot === candidate || precedesCandidate(snapshot) || admittedCapacity(snapshot);
+    const fixed = ready.filter((item) => !unverifiedPriority(item));
+    const uncertain = ready.filter(unverifiedPriority);
+    let minimumProtected = protectedCount;
+    let maximumProtected = 0;
+    for (let count = 0; count <= Math.min(protectedCount, fixed.length); count++) {
+      const available = uncertain.filter(
+        (item) => !fixed[count] || compareReadiness(item, fixed[count]) < 0,
+      );
+      const remaining = protectedCount - count;
+      if (available.length < remaining) {
+        continue;
+      }
+      const fixedOccupied = fixed.slice(0, count).filter(occupied).length;
+      const availableOccupied = available.filter(occupied).length;
+      minimumProtected = Math.min(
+        minimumProtected,
+        fixedOccupied + Math.max(0, remaining - (available.length - availableOccupied)),
+      );
+      maximumProtected = Math.max(
+        maximumProtected,
+        fixedOccupied + Math.min(remaining, availableOccupied),
+      );
+    }
+    const minimumActive = occupiedActive + 1 - maximumProtected;
+    const maximumActive = occupiedActive + 1 - minimumProtected;
     status =
       maximumActive <= ACTIVE_PR_LIMIT
         ? "admit"

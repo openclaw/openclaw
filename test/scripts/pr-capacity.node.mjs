@@ -1090,6 +1090,16 @@ describe("protected contributor capacity", () => {
       assert.equal((await h.read()).status, "restrict");
       const laterReady = h.state.get(11);
       laterReady.pr.created_at = laterReady.pr.updated_at = at(32);
+      const resolvedThreads = s.reviewThreads;
+      s.reviewThreads = [];
+      laterReady.reviewThreads = resolvedThreads;
+      const bounded = await h.read();
+      assert.equal(bounded.status, "admit");
+      assert.equal(bounded.ready, 11);
+      assert.equal(bounded.protected, 10);
+      assert.equal(bounded.active, 21);
+      s.reviewThreads = resolvedThreads;
+      laterReady.reviewThreads = [];
       const ambiguous = await h.read();
       assert.equal(ambiguous.status, "reconcile");
       assert.equal(ambiguous.protected, 10);
@@ -5189,6 +5199,7 @@ describe("protected contributor capacity", () => {
         let replaced = false;
         let incomplete = false;
         let invalidConclusionAt = 0;
+        let joblessAttempt = 0;
         let omittedConclusion;
         h.github.rest.actions.listJobsForWorkflowRunAttempt = async (params) => {
           const response = await read(params);
@@ -5216,6 +5227,9 @@ describe("protected contributor capacity", () => {
                 job.conclusion = omittedConclusion;
               }
             }
+          }
+          if (params.attempt_number === joblessAttempt) {
+            response.data.jobs = [];
           }
           response.data.total_count = response.data.jobs.length;
           return response;
@@ -5328,6 +5342,22 @@ describe("protected contributor capacity", () => {
           }
         }
         invalidAttempt = 0;
+        for (const attempt of [3, 2]) {
+          joblessAttempt = attempt;
+          for (const outcome of ["cancelled", "success", "failure"]) {
+            run.conclusion = outcome;
+            assert.equal(
+              (await h.read()).status,
+              "reconcile",
+              `jobless attempt ${attempt}: ${outcome}`,
+            );
+            await h.run();
+            assert.deepEqual(closed(h), []);
+            assert.ok(!h.writes.some((write) => write.body?.includes(" admitted -->")));
+          }
+        }
+        joblessAttempt = 0;
+        run.conclusion = conclusion;
         assert.equal((await h.read()).status, "admit");
         assert.ok(attempts.includes(2) && attempts.includes(1));
         assert.ok(workflowAttempts.includes(2) && workflowAttempts.includes(1));

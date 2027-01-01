@@ -2088,6 +2088,8 @@ describe("combined security review entry point", () => {
   it.each([
     "approval-blocked-workflow",
     "approval-blocked-job",
+    "jobless-latest-attempt",
+    "jobless-prior-attempt",
     "wrong-attempt",
     "wrong-head",
     "unfinished-attempt",
@@ -2096,13 +2098,17 @@ describe("combined security review entry point", () => {
     "newer-failing-gate",
     "pending-security",
   ])("does not publish retained-gate success with %s", (fault) => {
-    const current = { ...run, run_attempt: 3, conclusion: "success" };
+    const current = {
+      ...run,
+      run_attempt: 3,
+      conclusion: fault.startsWith("jobless-") ? "cancelled" : "success",
+    };
     const prior = {
       ...current,
       run_attempt: fault === "wrong-attempt" ? 1 : 2,
       head_sha: fault === "wrong-head" ? "c".repeat(40) : head,
       status: fault === "unfinished-attempt" ? "in_progress" : "completed",
-      conclusion: fault === "approval-blocked-workflow" ? "action_required" : "success",
+      conclusion: fault === "approval-blocked-workflow" ? "action_required" : current.conclusion,
     };
     const omitted = (attempt: number) => ({
       total_count: 1,
@@ -2119,13 +2125,16 @@ describe("combined security review entry point", () => {
     const result = evaluate({
       ...listedRuns([current]),
       [`GET ${actions}/runs/10`]: current,
-      [`GET ${actions}/runs/10/attempts/3/jobs`]: omitted(3),
+      [`GET ${actions}/runs/10/attempts/3/jobs`]:
+        fault === "jobless-latest-attempt" ? { total_count: 0, jobs: [] } : omitted(3),
       [`GET ${actions}/runs/10/attempts/2`]:
         fault === "missing-attempt" ? { httpError: 404 } : prior,
       [`GET ${actions}/runs/10/attempts/2/jobs`]:
         fault === "newer-failing-gate"
           ? { total_count: 1, jobs: [{ ...secondGate, conclusion: "failure" }] }
-          : omitted(2),
+          : fault === "jobless-prior-attempt"
+            ? { total_count: 0, jobs: [] }
+            : omitted(2),
       [`GET ${actions}/runs/10/attempts/1`]: { ...current, run_attempt: 1 },
       [jobsPath]:
         fault === "wrong-check-url"
