@@ -15,11 +15,16 @@ self-managed installation, see [Linux server](/vps).
 ## Reconnect to the dashboard
 
 In Railway, open your service's **Settings → Domains** and find its public
-address. Open `https://<your-railway-domain>/openclaw` and sign in with the
-configured Gateway credential. The original template used
-`OPENCLAW_GATEWAY_TOKEN`; use your password instead if you changed to password
-authentication. Treat either value as an admin secret. See [signing in and
-pairing a browser](/web/control-ui#open-it).
+address. Open `https://<your-railway-domain>/openclaw`. At the template's HTTP
+Basic Auth prompt, enter any username and the `SETUP_PASSWORD` value as the
+password. Check the service variables if you do not know the value.
+
+The [template](https://github.com/vignesh07/clawdbot-railway-template#how-it-works-high-level)
+normally supplies the Gateway token to the Control UI automatically. If your
+version separately requests a Gateway credential, use the configured
+`OPENCLAW_GATEWAY_TOKEN`, or the Gateway password if you changed to password
+authentication. The setup password and Gateway credential are separate admin
+secrets. See [signing in and pairing a browser](/web/control-ui#open-it).
 
 <a id="what-you-get" />
 <a id="add-a-volume" />

@@ -48,17 +48,27 @@ For SSH-only access, you need SSH access to the VPS. For an existing deployment,
 keep your current dashboard connection open until these steps confirm that the
 tunnel reaches the right Gateway.
 
-1. Pick an unused local port, such as `28789`. From your computer, start an
-   [SSH tunnel](/gateway/remote#ssh-tunnel-cli-+-tools). Replace `18789` with the
-   port mapped on the VPS and use your SSH username and hostname:
+1. From your computer, start an [SSH tunnel](/gateway/remote#ssh-tunnel-cli-+-tools).
+   Replace the second `18789` with the port mapped on the VPS and use your SSH
+   username and hostname:
 
    ```bash
-   ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:28789:127.0.0.1:18789 user@vps.example.test
+   ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18789:127.0.0.1:18789 user@vps.example.test
    ```
 
-2. Leave SSH running. If forwarding fails, choose another free local port in both
-   the command and the URL. Open `http://127.0.0.1:28789/`, [sign in and pair the browser](/web/control-ui#open-it),
-   and confirm you see the VPS Gateway's agents and sessions. For a Docker Catalog
+   If the local port is in use, choose a free port and use it in both the first
+   port of the tunnel and the browser URL. By default, Docker accepts loopback
+   browser origins on the published port. If your tunnel uses a different port,
+   or `gateway.controlUi.allowedOrigins` is set, add the exact tunnel origin
+   (for example, `http://127.0.0.1:28789`) to that list in the Gateway config.
+   Preserve every other origin still needed: an explicit list replaces the
+   defaults. See [Docker Control UI access](/install/docker#open-the-control-ui).
+   If the Gateway uses trusted-proxy authentication, use its configured HTTPS
+   proxy instead of bypassing it with a tunnel.
+
+2. Leave SSH running. Open `http://127.0.0.1:18789/` (or the URL for your chosen
+   local port), [sign in and pair the browser](/web/control-ui#open-it), and
+   confirm you see the VPS Gateway's agents and sessions. For a Docker Catalog
    deployment, find `OPENCLAW_GATEWAY_TOKEN` under **Docker Manager → Projects → Manage → Environment**.
    Never enter it on a plain HTTP page at the server's public address.
 3. For SSH-only access, keep SSH allowed and block public access to the mapped
