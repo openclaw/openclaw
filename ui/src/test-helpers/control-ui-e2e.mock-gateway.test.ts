@@ -585,12 +585,16 @@ it("keeps separate raw and applied revisions after an unchanged preference", asy
   });
 });
 
-it.for(["absent", "null"] as const)(
+it.for(["absent", "null", "sourceConfig", "resolved", "both"] as const)(
   "keeps authored and effective values separate with %s projections",
   async (shape, { gatewayPage }) => {
     const authored = { ui: { seamColor: "${THEME_COLOR}" } };
     const config = { ui: { seamColor: "#abcdef" } };
+    const explicit = shape !== "absent" && shape !== "null";
     const snapshot = {
+      parsed: authored,
+      ...(shape === "sourceConfig" || shape === "both" ? { sourceConfig: config } : {}),
+      ...(shape === "resolved" || shape === "both" ? { resolved: config } : {}),
       raw: JSON.stringify(authored),
       config,
       runtimeConfig: config,
@@ -604,20 +608,48 @@ it.for(["absent", "null"] as const)(
     await flushMockTimers();
     const prefs = { themeMode: "dark" };
     const saved = await request("edit", "config.patch", { raw: JSON.stringify({ ui: { prefs } }) });
-    expect(saved.config).toEqual({ ui: { ...authored.ui, prefs } });
-    const read = await request("read", "config.get", {});
+    const written = { ui: { ...authored.ui, prefs } };
     const effective = { ui: { ...config.ui, prefs } };
-    expect(read.sourceConfig).toEqual(saved.config);
+    expect(saved.config).toEqual(explicit ? effective : written);
+    const read = await request("read", "config.get", {});
+    expect(read.sourceConfig ?? read.resolved).toEqual(saved.config);
+    expect(JSON.parse(String(read.raw))).toEqual(written);
+    expect(read.parsed).toEqual(written);
     expect(read.config).toEqual(effective);
     expect(read.runtimeConfig).toEqual(effective);
+    expect(
+      await request("repeat", "config.patch", { raw: JSON.stringify({ ui: { prefs } }) }),
+    ).toMatchObject({ noop: true });
     gatewayPage.execute(script);
     const reloaded = gatewayPage.connect();
     await flushMockTimers();
     const latest = await reloaded.request("reload", "config.get", {});
-    expect(latest.sourceConfig).toEqual(saved.config);
-    expect(latest.config).toEqual(effective);
+    expect(latest).toEqual(read);
   },
 );
+
+it("publishes a missing file after the first preference save and reload", async ({
+  gatewayPage,
+}) => {
+  const missing = { exists: false, valid: true, raw: null, config: {} };
+  const script = createControlUiMockGatewayInitScript({
+    methodResponses: { "config.get": missing },
+  });
+  gatewayPage.execute(script);
+  const { request } = gatewayPage.connect();
+  await flushMockTimers();
+  expect(await request("before", "config.get", {})).toMatchObject(missing);
+  const config = { ui: { prefs: { themeMode: "dark" } } };
+  const saved = await request("create", "config.patch", { raw: JSON.stringify(config) });
+  expect(saved).toEqual({ ok: true, config, hash: "mock-config-hash-1" });
+  const read = await request("read", "config.get", {});
+  expect(read).toMatchObject({ exists: true, valid: true, hash: saved.hash, config });
+  expect(JSON.parse(String(read.raw))).toEqual(config);
+  gatewayPage.execute(script);
+  const reloaded = gatewayPage.connect();
+  await flushMockTimers();
+  expect(await reloaded.request("reload", "config.get", {})).toEqual(read);
+});
 
 it.for([
   ["config.set", "{"],

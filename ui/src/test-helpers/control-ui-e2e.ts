@@ -851,14 +851,17 @@ function installControlUiMockGateway(
     snapshot: MockConfigSnapshot,
     method: "config.set" | "config.apply" | "config.patch",
     config: Record<string, unknown>,
-    raw = JSON.stringify(config),
+    raw: string | null,
+    parsed = config,
   ) {
     const hash = `mock-config-hash-${++configRevision}`;
     const fixture = readMockSnapshot(scenario.methodResponses["config.get"], true) ?? snapshot;
     const before = mockConfigSource(fixture);
     const saved: MockConfigSnapshot = {
       ...snapshot,
-      raw: method === "config.patch" && snapshot.raw === null ? null : raw,
+      exists: true,
+      raw,
+      ...(isRecord(snapshot.parsed) ? { parsed } : {}),
       config: withFixtureDefaults(before, config, fixture.config),
       ...(isRecord(snapshot.sourceConfig) ? { sourceConfig: config } : {}),
       ...(isRecord(snapshot.resolved) ? { resolved: config } : {}),
@@ -1299,7 +1302,7 @@ function installControlUiMockGateway(
       typeof value.raw === "string" || (value.raw === null && (forPatch || value.valid === false))
         ? value.raw
         : forPatch && isRecord(value.config)
-          ? JSON.stringify(value.sourceConfig ?? value.resolved ?? value.config)
+          ? JSON.stringify(value.parsed ?? value.sourceConfig ?? value.resolved ?? value.config)
           : undefined;
     if (raw === undefined) {
       return null;
@@ -1366,23 +1369,34 @@ function installControlUiMockGateway(
     if (!isRecord(source)) {
       return undefined;
     }
-    const ui = isRecord(source.ui) ? source.ui : {};
-    const before = isRecord(ui.prefs) ? ui.prefs : {};
-    const changes = patch.ui.prefs;
-    const prefs = { ...before, ...changes };
-    for (const [key, value] of Object.entries(changes)) {
-      if (value === null) {
-        delete prefs[key];
-      }
-    }
-    if (preferenceFixtures.sameValue(before, prefs)) {
+    const before = isRecord(source.ui) && isRecord(source.ui.prefs) ? source.ui.prefs : {};
+    const changes = Object.entries(patch.ui.prefs).filter(([key, value]) =>
+      value === null ? hasOwn(before, key) : !preferenceFixtures.sameValue(before[key], value),
+    );
+    if (changes.length === 0) {
       if (!configState) {
         replaceMockSnapshot(snapshot);
       }
       return { ok: true, noop: true, changedPaths: [], config: snapshot.config };
     }
-    const config = { ...source, ui: { ...ui, prefs } };
-    const { hash } = writeMockConfig(snapshot, "config.patch", config);
+    // The receipt uses resolved source values. Apply the same edits to the authored
+    // file separately so unrelated references and includes survive a preference save.
+    function updatePreferences(target: Record<string, unknown>) {
+      const ui = isRecord(target.ui) ? target.ui : {};
+      const prefs = { ...(isRecord(ui.prefs) ? ui.prefs : {}), ...Object.fromEntries(changes) };
+      for (const [key, value] of changes) {
+        if (value === null) {
+          delete prefs[key];
+        }
+      }
+      return { ...target, ui: { ...ui, prefs } };
+    }
+    const config = updatePreferences(source);
+    const authored = parseMockConfig(snapshot.raw, snapshot.parsed);
+    const parsed = updatePreferences(isRecord(authored) ? authored : {});
+    // A missing file becomes readable on creation. A withheld file stays withheld.
+    const raw = snapshot.raw === null && snapshot.exists !== false ? null : JSON.stringify(parsed);
+    const { hash } = writeMockConfig(snapshot, "config.patch", config, raw, parsed);
     return { ok: true, config, hash };
   }
 

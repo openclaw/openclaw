@@ -2,6 +2,7 @@ import type { BrowserContext, Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { computeBaseConfigSchemaResponse } from "../../../src/config/schema-base.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   controlUiBundledGatewayUrl,
   controlUiBundledSettingsStorageKey,
@@ -421,10 +422,6 @@ suite.define(() => {
         .toBe("There was a problem importing the theme.tweakcn returned HTTP 503.");
       expect(await gateway.getRequests("config.patch")).toHaveLength(0);
 
-      await gateway.setMethodResponse(
-        "config.get",
-        configResponse({ theme: "custom", accent: "theme" }, "custom-theme-imported-2"),
-      );
       await importer.locator("input").fill("https://tweakcn.com/themes/retry-theme");
       await importer.locator("button.primary").click();
       await expectText(importer.locator(".settings-theme-import__meta-value"), "Light Green");
@@ -442,6 +439,18 @@ suite.define(() => {
 
       await page.reload();
       await waitForControlUiSettingsTakeover(page);
+      await gateway.waitForRequest("config.get");
+      await expect
+        .poll(() =>
+          evaluateControlUiContext(
+            page,
+            (application) => application.runtimeConfig.state.configSnapshot,
+          ),
+        )
+        .toMatchObject({
+          config: { ui: { prefs: { theme: "custom", accent: "theme" } } },
+          hash: "mock-config-hash-1",
+        });
       await expectAttribute(page.locator("html"), "data-theme", "custom");
       await expectText(importer.locator(".settings-theme-import__meta-value"), "Light Green");
       expect((await readPersistedSettings(page)).customTheme).toEqual(importedSettings.customTheme);
