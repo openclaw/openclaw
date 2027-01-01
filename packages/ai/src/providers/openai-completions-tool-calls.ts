@@ -8,6 +8,7 @@ import {
   parseTerminalToolCallArguments,
 } from "../transports/transport-stream-shared.js";
 import type { AssistantMessage, ToolCall } from "../types.js";
+import { projectProviderError } from "../utils/provider-error.js";
 
 type ChatCompletionToolCallDelta = ChatCompletionChunk.Choice.Delta.ToolCall;
 const MAX_BUFFERED_TOOL_CALL_ARGUMENT_BYTES = 256_000;
@@ -301,7 +302,10 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): OpenAICompleti
 }
 
 export function finalizeOpenAICompletionsToolCalls(
-  output: Pick<AssistantMessage, "content" | "stopReason" | "errorMessage">,
+  output: Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> & {
+    errorCode?: string;
+    errorBody?: string;
+  },
   options: {
     allowSilentToolCallPromotion?: boolean;
     preserveEmptyToolFinish?: boolean;
@@ -364,14 +368,15 @@ export function finalizeOpenAICompletionsToolCalls(
     finalizeTerminalToolCallArguments(toolCalls, (call) => call.partialJson);
   } catch (error) {
     rejectToolCalls();
-    if (
-      error instanceof Error &&
-      error.errorCode !== undefined &&
-      output.errorMessage !== undefined
-    ) {
-      output.errorCode = error.errorCode;
-      output.errorBody = error.errorBody;
-      output.errorMessage = error.message;
+    // Preserve the coded diagnostics the shared rejection carries so the
+    // runner's pre-dispatch recovery classifier sees the typed failure.
+    const projected = projectProviderError(error);
+    if (projected.errorCode !== undefined) {
+      output.errorCode = projected.errorCode;
+      if (projected.errorBody !== undefined) {
+        output.errorBody = projected.errorBody;
+      }
+      output.errorMessage = projected.errorMessage;
     }
     return;
   }
