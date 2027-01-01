@@ -39,7 +39,11 @@ describe("sending an undelivered message again through a real Gateway", () => {
           if (body.includes(TEXT)) {
             requests.push(body);
           }
-          if (body.includes("COORDINATOR-TASK") && sends < WAITING.length) {
+          if (
+            body.includes("COORDINATOR-TASK") &&
+            body.includes('"name":"sessions_send"') &&
+            sends < WAITING.length
+          ) {
             writeToolCall(response, "sessions_send", {
               sessionKey: BUSY,
               message: WAITING[sends++],
@@ -213,6 +217,12 @@ describe("sending an undelivered message again through a real Gateway", () => {
                 await send(BUSY, "BUSY-TASK: a long turn.");
                 await busy.promise;
                 await send(COORDINATOR, "COORDINATOR-TASK: tell the other chat.");
+                const results = async () =>
+                  (await history(COORDINATOR))
+                    .filter((message) => message.role === "toolResult")
+                    .map((message) => JSON.parse(message.content[0]!.text) as { runId: string });
+                const accepted = { status: "accepted", targetDisposition: "queued" };
+                await expect.poll(results, { timeout: 30_000 }).toMatchObject([accepted, accepted]);
                 await page.goto(suite.server.baseUrl);
                 await pairFixture(page, instance);
                 await page.goto(controlUiSessionUrl(suite.server.baseUrl, COORDINATOR, "chat"));
@@ -230,9 +240,7 @@ describe("sending an undelivered message again through a real Gateway", () => {
                 expect(await copies()).toEqual([0, 0]);
                 await picture("real-waiting");
 
-                const runId = (await history(COORDINATOR))
-                  .filter((message) => message.role === "toolResult")
-                  .map((message) => JSON.parse(message.content[0]!.text).runId as string)[1];
+                const runId = (await results())[1]!.runId;
                 await callGateway(instance, "chat.abort", {
                   sessionKey: BUSY,
                   runId,
