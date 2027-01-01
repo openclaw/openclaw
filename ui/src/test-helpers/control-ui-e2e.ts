@@ -843,10 +843,18 @@ function installControlUiMockGateway(
   }
 
   function sameConfigFile(view: unknown, file: unknown) {
-    const hash = isRecord(view) && hasOwn(view, "raw") ? configHash(view) : null;
-    return hash
-      ? isRecord(file) && hasOwn(file, "raw") && configHash(file) === hash
-      : preferenceFixtures.sameValue(file, view);
+    const hash = configHash(view);
+    if (!hash || !isRecord(view) || !isRecord(file)) {
+      return preferenceFixtures.sameValue(file, view);
+    }
+    return (
+      hash === configHash(file) &&
+      (hasOwn(view, "raw") ||
+        hasOwn(file, "raw") ||
+        ["config", "sourceConfig", "resolved", "parsed"].every((key) =>
+          preferenceFixtures.sameValue(view[key], file[key]),
+        ))
+    );
   }
 
   function fullSaveFixture(value: unknown) {

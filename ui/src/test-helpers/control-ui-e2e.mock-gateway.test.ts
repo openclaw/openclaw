@@ -578,6 +578,48 @@ it("refreshes the initial apply status after a limited read", async ({ gatewayPa
   expect(await reloaded.request("again", "config.get", {})).toEqual(result);
 });
 
+it.for(["config.set", "config.apply", "config.patch"] as const)(
+  "keeps %s when only the original parsed file's apply status changes",
+  async (method, { gatewayPage }) => {
+    const seed = { config: {}, hash: "original" };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": seed },
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const patch = method === "config.patch";
+    const config = patch
+      ? { ui: { prefs: { themeMode: "dark" } } }
+      : { logging: { level: "debug" } };
+    const raw = JSON.stringify(config);
+    const saved = await request("save", method, patch ? { raw } : { raw, baseHash: seed.hash });
+    expect(saved.hash).toBe("mock-config-hash-1");
+    const expected = {
+      config,
+      raw,
+      hash: saved.hash,
+      appliedConfigHash: method === "config.set" ? seed.hash : saved.hash,
+    };
+    const gateway = getGateway(gatewayPage.window);
+    const refresh = { ...seed, appliedConfigHash: "earlier", applyFailed: true };
+    gateway.setMethodResponse("config.get", refresh);
+    expect(await request("refresh", "config.get", {})).toMatchObject(expected);
+    gatewayPage.execute(script);
+    const reloaded = gatewayPage.connect();
+    await flushMockTimers();
+    const latest = await reloaded.request("current", "config.get", {});
+    expect(latest).toMatchObject(expected);
+    expect(latest).not.toHaveProperty("applyFailed");
+    expect(
+      await reloaded.request("next", "config.set", { raw: "{}", baseHash: saved.hash }),
+    ).toMatchObject({ ok: true, hash: "mock-config-hash-2" });
+    const replacement = { ...seed, config: { logging: { level: "warn" } } };
+    getGateway(gatewayPage.window).setMethodResponse("config.get", replacement);
+    expect(await reloaded.request("changed", "config.get", {})).toEqual(replacement);
+  },
+);
+
 it.for(["initial", "config.set", "config.apply"] as const)(
   "matches a parsed apply status against the %s file after reload",
   async (source, { gatewayPage }) => {
