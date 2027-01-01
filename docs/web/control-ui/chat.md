@@ -396,13 +396,13 @@ Omit `channel` and `target` to reply to the current conversation.
 
 Open with **Panels**, Shift-Command-S (Apple), or Ctrl-Shift-S. `/btw` and `/side` send questions, quotes, and files. Recordings require main chat.
 
-After a skill warning, choose **Cancel reply** and resend. Failed file sends keep your main chat draft. Edit rejected text in Side chat.
+After a skill warning, choose **Cancel reply** and resend. Failed file sends keep your main chat draft. Edit rejected text there.
 
 **Show context** displays the copy. Only busy chats stop at the last completed reply. [Compacted or reset messages](/reference/session-management-compaction/schema#forks) usually stay in the original chat, which keeps its draft and excludes the side exchange.
 
-The latest reopens; switch in its header. Empty ones from wide, non-incognito chats start on first send.
+The latest reopens; switch in its header. Empty ones in wide, non-incognito chats start on first send.
 
-All side chats, including other people's, are archived, restored, and deleted with their main chat. Its sidebar row marks running or unread ones. **Move to top level** makes one an ordinary session.
+Side chats, including other people's, are archived, restored, and deleted with their main chat. Its sidebar row marks running or unread ones. **Move to top level** makes one an ordinary session.
 
 ### Session headline
 
@@ -421,7 +421,7 @@ The utility model names chats from your first message, or the first visible repl
 
 ### Sidebar
 
-The sidebar lists active sessions by agent and group. Drag a session onto **Pinned** or a custom group. Right-click it to rename, fork, group, archive, or delete it. Archiving stops active work first. See [Sessions and sidebar](/web/control-ui/sessions-and-sidebar).
+The sidebar groups active sessions by agent. Drag a session onto **Pinned** or a custom group. Right-click it for more actions. Archiving stops active work first. See [Sessions and sidebar](/web/control-ui/sessions-and-sidebar).
 
 ### Search
 
