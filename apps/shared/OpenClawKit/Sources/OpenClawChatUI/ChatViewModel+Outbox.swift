@@ -462,6 +462,7 @@ extension OpenClawChatViewModel {
     func invalidateOutboxBranchReconciliation() {
         self.outboxBranchConnectionGeneration &+= 1
         self.reconciledOutboxBranchScopes.removeAll()
+        self.answeredOutboxCommandIDs.removeAll()
         self.cancelOutboxReconciliation()
     }
 

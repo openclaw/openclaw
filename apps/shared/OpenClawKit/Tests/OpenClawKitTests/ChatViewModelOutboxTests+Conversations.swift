@@ -251,12 +251,17 @@ extension ChatViewModelOutboxTests {
         await transport.state.update {
             $0.failsRequestedInput = false
             $0.answersRequestedInput = true
+            $0.pendingInputID = stuck.id
         }
+        #expect(await flush() == 1)
+        #expect(await flush() == 1)
+        await transport.state.update { $0.pendingInputID = nil }
         #expect(await flush() == 1)
         #expect(await flush() == 0)
 
+        let asked = await transport.state.requestedInputIDs.count { $0 == stuck.id }
         model.handleTransportEvent(.seqGap)
-        #expect(model.answeredOutboxCommandIDs.isEmpty)
+        await transport.state.waitForState { $0.requestedInputIDs.count { $0 == stuck.id } > asked }
     }
 
     @Test @MainActor func `refused settings of a new chat hold only that chat`() async throws {

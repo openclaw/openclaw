@@ -152,6 +152,7 @@ actor OutboxTransportState {
     var requestedInputIDs: [String] = []
     var failsRequestedInput = false
     var answersRequestedInput = false
+    var pendingInputID: String?
     /// With `staleHistoryRows`, full pages carry this cursor and cursor reads
     /// answer with an empty delta at the same tip.
     var historyDeltaCursor: String?
@@ -174,8 +175,9 @@ actor OutboxTransportState {
         self.resumeStateWaiters()
         if self.failsRequestedInput, !ids.isEmpty { throw URLError(.timedOut) }
         if self.answersRequestedInput, !ids.isEmpty {
-            let empty = #"{"sessionKey":"main","messages":[],"inputReceipts":[]}"#
-            return try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(empty.utf8))
+            let receipts = self.pendingInputID.map { #"{"runId":"\#($0)","state":"pending"}"# } ?? ""
+            let page = #"{"sessionKey":"main","messages":[],"inputReceipts":[\#(receipts)]}"#
+            return try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(page.utf8))
         }
         guard let fixture = self.historyForRequestedInput, ids.contains(fixture.id) else { return nil }
         self.historyForRequestedInput = nil

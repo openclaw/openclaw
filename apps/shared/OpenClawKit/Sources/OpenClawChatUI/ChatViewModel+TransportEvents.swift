@@ -127,7 +127,6 @@ extension OpenClawChatViewModel {
         self.invalidateProgressCardTarget()
         // A sequence gap also needs a fresh watch, but does not change the owner.
         self.pullRequestWatch.key = nil
-        self.answeredOutboxCommandIDs.removeAll()
         self.modelAvailabilityIsSessionScoped = false
         if case .seqGap = evt {
             self.invalidateComposerCapabilities(keepingCatalog: true)
@@ -1680,6 +1679,7 @@ extension OpenClawChatViewModel {
         }
         for target in sortedTargets {
             // chat.history accepts up to the native outbox's 50-command capacity per request.
+            let connection = self.outboxBranchConnectionGeneration
             let inputRunIDs = Array((targets[target] ?? []).sorted()
                 .prefix(OpenClawChatSQLiteTranscriptCache.maxQueuedCommands))
             let visibleRequest = !self.usesWebConversation && matchesCurrentSessionKey(
@@ -1709,7 +1709,7 @@ extension OpenClawChatViewModel {
                             }
                             guard let incoming = decoded else { return (payload, nil) }
                             try Task.checkCancellation()
-                            self.noteGatewayHeldInputs(payload, asked: inputRunIDs)
+                            self.noteGatewayHeldInputs(payload, asked: inputRunIDs, connection: connection)
                             await self.confirmOutboxCommandsNow(
                                 in: incoming,
                                 cancelledInputs: payload.cancelledInputs.filter { inputRunIDs.contains($0.key) },
@@ -1724,7 +1724,7 @@ extension OpenClawChatViewModel {
                         inputRunIDs: inputRunIDs)
                     let incoming = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
                     try Task.checkCancellation()
-                    self.noteGatewayHeldInputs(payload, asked: inputRunIDs)
+                    self.noteGatewayHeldInputs(payload, asked: inputRunIDs, connection: connection)
                     await confirmOutboxCommandsNow(
                         in: incoming,
                         cancelledInputs: payload.cancelledInputs.filter { inputRunIDs.contains($0.key) },
@@ -1742,12 +1742,16 @@ extension OpenClawChatViewModel {
         }
     }
 
-    private func noteGatewayHeldInputs(_ payload: OpenClawChatHistoryPayload, asked: [String]) {
+    private func noteGatewayHeldInputs(
+        _ payload: OpenClawChatHistoryPayload,
+        asked: [String],
+        connection: UInt64)
+    {
         let held = payload.heldInputRunIDs.intersection(asked)
         self.gatewayHeldInputRunIDs.subtract(asked)
         self.gatewayHeldInputRunIDs.formUnion(held)
-        if self.healthOK, payload.answersInputReceipts {
-            self.answeredOutboxCommandIDs.formUnion(Set(asked).subtracting(held))
+        if self.healthOK, payload.answersInputReceipts, connection == self.outboxBranchConnectionGeneration {
+            self.answeredOutboxCommandIDs.formUnion(asked.filter { !payload.hasInputReceipt(for: $0) })
         }
     }
 
