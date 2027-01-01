@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { resolveStateDir } from "../config/paths.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { captureRestartTraceparent } from "../infra/diagnostic-trace-propagation.js";
 import { hasErrnoCode } from "../infra/errors.js";
 import { createExecRequestOwner } from "../infra/exec-request-context.js";
 import type { GatewayRestartResumeWindows } from "../infra/gateway-boot-lifecycle.js";
@@ -206,6 +207,7 @@ const ordinaryExitWakeRecorder = {
       cwd: session.cwd,
       startedAt: session.startedAt,
       startedByRunId: session.startedByRunId,
+      restartTraceparent: captureRestartTraceparent(session.diagnosticTrace),
       cleanupMs: session.cleanupMs,
       maxOutputChars: session.maxOutputChars,
       notifyOnExit: true,
