@@ -148,7 +148,7 @@ export async function createCapturedChatSession({
     !isChatStopCommand(newCommandText)
       ? captureChatSendContext(state, newCommandText, newCommandAttachments, {
           sessionKey: previousSessionKey,
-          agentId: resolveStoredUiConversationIdentity(state, previousSessionKey).agentId,
+          agentId: resolveUiConversationIdentity(state, previousSessionKey).agentId,
         })
       : undefined;
   if (!expiredIncognito && !(await confirmReset())) {
