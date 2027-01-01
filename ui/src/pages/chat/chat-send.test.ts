@@ -1417,7 +1417,7 @@ describe("handleSendChat", () => {
     await handleSendChat(host);
 
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
-    expect(host.request).toHaveBeenCalledWith("chat.send", expect.objectContaining({ message }));
+    expect(findRequestPayload(host.request, "chat.send", "quota command").message).toBe(message);
     expect(host.chatMessage).toBe("");
     expect(host.chatQueue).toStrictEqual([]);
     expect(host.lastError).toBeNull();
