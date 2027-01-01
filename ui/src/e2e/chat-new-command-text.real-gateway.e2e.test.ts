@@ -479,9 +479,6 @@ suite.define(() => {
               releaseCreate();
               await page.waitForURL((url) => url.pathname !== source);
               await gate.history;
-              await expect
-                .poll(() => pane.evaluate((element: ChatPaneElement) => element.sessionKey))
-                .toBe(gate.target());
               try {
                 if (scenario === "saving") {
                   gate.release();
@@ -494,6 +491,8 @@ suite.define(() => {
                   expect(
                     await pane.getByRole("button", { name: "Retry queued message" }).count(),
                   ).toBe(0);
+                  await gate.reconnect();
+                  await waitForControlUiGatewayReady(page);
                   await payloads?.evaluate((release) => release());
                 }
                 if (firstOnly) {

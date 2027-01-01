@@ -126,7 +126,11 @@ export async function sendCapturedChatSessionMessage({
   try {
     const payload = await prepareOutboxPayload(state, queued);
     const retained = owner.locate(state, queued.id)?.item;
-    if (!ownsPayloads() || !retained || !sameQueuedDeliveryVersion(retained, queued)) {
+    const expected =
+      retained?.sendState === "waiting-reconnect"
+        ? { ...queued, sendState: "waiting-reconnect" as const }
+        : queued;
+    if (!ownsPayloads() || !retained || !sameQueuedDeliveryVersion(retained, expected)) {
       if (payload.status === "ready") {
         retireOutboxPayload(payload.update);
       }
