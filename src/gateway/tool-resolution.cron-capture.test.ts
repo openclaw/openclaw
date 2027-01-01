@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createTestAdmittedRunContext } from "../agents/admitted-run-context.test-support.js";
 import {
   gateAgentToolExecution,
@@ -37,7 +37,7 @@ import {
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "./agent-runtime-approval-authority.js";
 import { revokeMcpLoopbackClientGrant } from "./mcp-grant-store.js";
 import * as mcp from "./mcp-http-request.test-support.js";
@@ -69,13 +69,19 @@ function findTool<T extends { name: string }>(tools: readonly T[], name: string)
 }
 const emptyResult = async () => ({ content: [], details: {} });
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = createTempDirTracker();
 
-afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
-  clearRuntimeConfigSnapshot();
+afterEach(async () => {
   vi.restoreAllMocks();
-  vi.unstubAllEnvs();
+  try {
+    for (const stateDir of tempDirs.dirs) {
+      await cleanupSessionStateForTest({ stateDir });
+    }
+    tempDirs.cleanup();
+  } finally {
+    clearRuntimeConfigSnapshot();
+    vi.unstubAllEnvs();
+  }
 });
 
 it("keeps standalone plugin tools fenced by their original live grant", async () => {

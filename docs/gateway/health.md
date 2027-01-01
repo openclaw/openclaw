@@ -33,7 +33,7 @@ a provider can reconnect before any new session row exists.
 - **Sample age:** `ts` is when the report was collected. `ts: 0` means the first one is not ready yet.
 - **WhatsApp creds on disk:** `ls -l ~/.openclaw/credentials/whatsapp/<accountId>/creds.json` (mtime should be recent).
 - **Session store:** `ls -l ~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`.
-- **Relink:** `openclaw channels logout && openclaw channels login --verbose` when status codes 409-515 or `loggedOut` appear in logs.
+- **Relink WhatsApp:** `openclaw channels logout --channel whatsapp && openclaw channels login --channel whatsapp --verbose` when status codes 409-515 or `loggedOut` appear in logs. For a named account, add `--account <id>` to both commands.
 - **Stability history:** `openclaw gateway stability` shows recent memory, CPU, and queue problems. After a crash, use `openclaw gateway stability --bundle latest`. See [Diagnostics export](/gateway/diagnostics#stability-recorder).
 - **Bug reports:** run `openclaw gateway diagnostics export` and attach the zip. See [Diagnostics Export](/gateway/diagnostics) for its contents and redaction.
 
@@ -118,7 +118,7 @@ A Gateway that runs as a service restarts itself once if the new Node works. Oth
 
 ### CPU pressure and event-loop delay
 
-Detailed readiness and the `health` RPC include an `eventLoop` sample. It does not change the readiness result by itself.
+Detailed readiness and the `health` RPC include an `eventLoop` sample. It does not change the readiness result by itself. `degraded` is `true` after one pause of a second or longer, under sustained load, or when shorter pauses of at least 250 ms keep repeating: 12 or more one-second samples with such a pause within a minute. `openclaw health` shows the same state.
 
 | Field                                | Meaning                                                               |
 | ------------------------------------ | --------------------------------------------------------------------- |
@@ -133,6 +133,8 @@ A missing field means that the value is not available, not zero. The **Gateway C
 #### Main-thread stall logs
 
 The log line `main-thread stall` means that one operation blocked the Gateway for at least 250 ms. `task` names the operation when it is known, and `composition` lists the tasks that took the most time. A `main-thread stall profile` line can follow with stack samples.
+
+`task="plugin:<id>"` names the plugin whose call led to the work. `task="plugin:<id>:native-spawn"` means the plugin tried to start a program with `node:child_process`. This can block a Gateway that uses a lot of memory. Plugins should start programs through [`api.runtime.system.runCommandWithTimeout`](/plugins/sdk-runtime/state-and-system) instead. On Linux, it uses a small helper process when one is available.
 
 Occasional stalls are normal under load. If they repeat, run `openclaw gateway diagnostics export` and attach the file to a bug report. On Linux, the `kernel` field shows what the process waited for:
 
@@ -157,8 +159,8 @@ In BetterStack, UptimeRobot, or any HTTP monitor, set the URL to
 
 ## When something fails
 
-- `logged out` or status 409-515 -> relink with `openclaw channels logout` then `openclaw channels login`.
-- Gateway unreachable -> start it: `openclaw gateway --port 18789` (use `--force` if the port is busy).
+- WhatsApp `logged out` or status 409-515 -> relink with `openclaw channels logout --channel whatsapp` then `openclaw channels login --channel whatsapp`. For a named account, add `--account <id>` to both commands.
+- Gateway unreachable -> start it: `openclaw gateway --port 18789` (add `--force` if another program uses the port).
 - No inbound messages -> confirm the linked phone is online and the sender is allowed (`channels.whatsapp.allowFrom`); for group chats, check that allowlist + mention rules match (`channels.whatsapp.groups`, `agents.entries.*.groupChat.mentionPatterns`).
 
 ## Dedicated "health" command

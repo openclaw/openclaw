@@ -285,6 +285,14 @@ export async function withPlaywrightRouteContext<T>(
   return await withRouteTabContext({
     ...tabParams,
     run: async (routeCtx) => {
+      if (getBrowserProfileCapabilities(routeCtx.profileCtx.profile).usesChromeMcp) {
+        jsonError(
+          params.res,
+          501,
+          `${feature} is not supported for existing-session profiles; use a managed browser profile.`,
+        );
+        return undefined;
+      }
       const pw = await requirePwAi(params.res, feature);
       if (!pw) {
         return undefined;

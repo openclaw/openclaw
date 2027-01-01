@@ -7,11 +7,18 @@ import {
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../agents/embedded-agent-runner/runs.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
+import { resumeGoalAfterWithdrawal } from "../../auto-reply/reply/goal-continuation.js";
 import { discardSessionPendingInput } from "../../config/sessions/session-pending-input-withdrawal.js";
+import { isConfiguredSessionStoreAgentId } from "../../config/sessions/targets-configured-agents.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { runWithRetainedGatewayRootWork } from "../../process/gateway-work-admission.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
+import {
+  cancelHeldAgentInputs,
+  saveQueuedAgentStop,
+} from "../../sessions/session-controller.mailbox-source.js";
 import {
   holdSessionControllerSourceWithdrawal,
   type SessionControllerInput,
@@ -23,6 +30,7 @@ import {
   getReservedRpcSourceInput,
   isRpcSourceQueued,
   isRpcSourceRegistered,
+  isRpcSourceWaitingForTurn,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { findSessionControllerEntries } from "../../sessions/session-controller.state.js";
 import {
@@ -32,6 +40,7 @@ import {
 } from "../../sessions/session-controller.stop.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import { captureWaitingRestartTurns } from "../../sessions/session-restart-waiting-turns.js";
 import { resolveStateContentionPresentation } from "../../sessions/session-run-error-presentation.js";
 import {
   waitForChatAbortAcknowledgment,
@@ -40,6 +49,7 @@ import {
 import { captureWorkerInferenceForSession, createChatAbortOps } from "../chat-abort-ops.js";
 import { createChatAbortSignalReason } from "../chat-abort.js";
 import { formatStopRequest } from "../control-plane-audit.js";
+import { isBrowserSessionStop } from "../session-method-policy.js";
 import {
   resolveRequestedSessionAgentId,
   tryResolveSessionCompatibilityOwnerAgentId,
@@ -151,13 +161,23 @@ export async function handleChatAbortRequestWithLifecycle(
   const { requiredSessionId } = restriction;
   const ops = createChatAbortOps(context);
 
-  const prepareAbortSession = (key = canonicalAbortSessionKey, agentId = abortAgentId) =>
-    prepareChatAbortSessionSnapshot({
+  const abortPointRead = (agentId: string): true | undefined =>
+    lifecycle.pointRead ??
+    (isBrowserSessionStop(options.req.method, params, options.client) &&
+    isConfiguredSessionStoreAgentId(abortCfg, agentId)
+      ? true
+      : undefined);
+  const prepareAbortSession = (key = canonicalAbortSessionKey, agentId = abortAgentId) => {
+    const pointRead = abortPointRead(agentId);
+    return prepareChatAbortSessionSnapshot({
       excludeInternalEffects: true,
+      pointRead,
+      reuseAdmittedStore: pointRead,
       cfg: abortCfg,
       key,
       agentId,
     });
+  };
   const stopHookContext = lifecycle.hookContext ?? {
     sessionKey: canonicalAbortSessionKey,
     sessionId: requiredSessionId,
@@ -184,6 +204,8 @@ export async function handleChatAbortRequestWithLifecycle(
         preserveSideRuns,
         cascadeDescendants: lifecycle.cascadeDescendants,
         keepQueued: lifecycle.keepQueued,
+        onStopAuthorized: lifecycle.onStopAuthorized,
+        onSessionQueueClearApplied: options.onSessionQueueClearApplied,
         announceRunStopped: true,
         yieldedRequesterRunId: lifecycle.yieldedRequesterRunId,
         markPhase: lifecycle.markPhase,
@@ -222,13 +244,31 @@ export async function handleChatAbortRequestWithLifecycle(
     reservedCandidate.sourceAdapter?.preparation
   ) {
     const adapter = reservedCandidate.sourceAdapter;
-    const knownAgentId = adapter.preparation?.agentId;
+    const replay = adapter.preparation?.replayTarget;
+    const knownAgentId = replay?.agentId ?? adapter.preparation?.agentId;
+    const matchesTarget = (admittedTarget: typeof replay, sessionId: string) =>
+      resolveChatAbortSessionRestriction({
+        runId,
+        requestedSessionId: sessionId,
+        narrow: true,
+        admittedTarget,
+        sessionKey: canonicalAbortSessionKey,
+        agentId: normalizeAgentId(abortAgentId),
+      }).ok;
+    if (
+      replay &&
+      (replay.sessionKey !== canonicalAbortSessionKey ||
+        !matchesTarget(sessionMutationAuthorization?.admittedTarget ?? replay, replay.sessionId))
+    ) {
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "runId does not match session target");
+      return;
+    }
     const rejection =
-      requiredSessionId !== undefined
+      requiredSessionId !== undefined && !matchesTarget(replay, requiredSessionId)
         ? "runId does not match session incarnation"
         : knownAgentId && normalizeAgentId(knownAgentId) !== normalizeAgentId(abortAgentId)
           ? "runId does not match agentId"
-          : !canRequesterAbortChatRun({ requester: adapter.requester }, requester, {
+          : !canRequesterAbortChatRun(adapter, requester, {
                 requireOwnerMatch: true,
               })
             ? "unauthorized"
@@ -237,19 +277,42 @@ export async function handleChatAbortRequestWithLifecycle(
       respondError(respond, ErrorCodes.INVALID_REQUEST, rejection);
       return;
     }
-    const stopped = cancelCapturedSessionControllerSource(
-      captureSessionControllerStop({ inputs: [reservedCandidate] }),
-      {
-        assertCurrent,
-        reason: createChatAbortSignalReason("rpc", params.userInitiated ? "user-stop" : "rpc"),
-        cause: params.userInitiated ? "user-stop" : "rpc",
-      },
+    const stopQueuedInput = adapter.stopQueuedInput;
+    const holds: ReturnType<typeof holdSessionControllerSourceWithdrawal>[] = [];
+    if (stopQueuedInput) {
+      try {
+        await saveQueuedAgentStop(stopQueuedInput, () => {
+          assertCurrent();
+          const registered = getRpcSourceForGateway(runId, resolveGatewayContext);
+          const current = registered
+            ? registered.input === reservedCandidate && isRpcSourceWaitingForTurn(registered)
+            : getReservedRpcSourceInput(runId, { resolveGatewayContext }) === reservedCandidate;
+          if (registered && current && holds.length === 0) {
+            holds.push(holdSessionControllerSourceWithdrawal(reservedCandidate));
+          }
+          return current;
+        });
+      } catch (error) {
+        holds.forEach((hold) => hold.release());
+        throw error;
+      }
+    }
+    const stopped = cancelHeldAgentInputs(holds, [reservedCandidate], () =>
+      cancelCapturedSessionControllerSource(
+        captureSessionControllerStop({ inputs: [reservedCandidate] }),
+        {
+          assertCurrent,
+          reason: createChatAbortSignalReason("rpc", params.userInitiated ? "user-stop" : "rpc"),
+          cause: params.userInitiated ? "user-stop" : "rpc",
+        },
+      ),
     );
     const failure = stopped.failures[0];
     if (failure) {
       throw failure.error;
     }
-    const aborted = stopped.abortedInputs.includes(reservedCandidate);
+    const aborted =
+      stopQueuedInput !== undefined || stopped.abortedInputs.includes(reservedCandidate);
     respond(true, { ok: true, aborted, runIds: aborted ? [runId] : [] });
     return;
   }
@@ -403,12 +466,19 @@ export async function handleChatAbortRequestWithLifecycle(
             throw new Error("Run changed before input removal; refresh and retry.");
           }
         },
+        abortPointRead(captured.agentId),
       );
       if (inputWithdrawn) {
         active.adapter.abortStopReason ??= "rpc";
         active.adapter.abortDiagnosticReason ??= params.userInitiated ? "user-stop" : "rpc";
         inputWithdrawn = hold.commit("rpc");
         if (inputWithdrawn) {
+          options.onSessionQueueClearApplied?.();
+          void runWithRetainedGatewayRootWork(() =>
+            resumeGoalAfterWithdrawal(captured.sessionKey, active.input),
+          ).catch(() =>
+            context.logGateway.warn("Goal continuation after queued input deletion failed"),
+          );
           emitSessionsChanged(
             context,
             { ...captured, reason: "agent.input.settled" },
@@ -601,6 +671,26 @@ export async function handleChatAbortRequestWithLifecycle(
       await respondRunStop(descendants, descendants?.execAborted);
       return;
     }
+    const waitingTurns = captureWaitingRestartTurns(
+      {
+        sessionKeys: [canonicalAbortSessionKey],
+        agentId: abortAgentId,
+      },
+      resolveGatewayContext,
+    );
+    if (waitingTurns.runIds.includes(runId)) {
+      if (!canRequesterAbortChatRun({}, runRequester)) {
+        respondError(respond, ErrorCodes.INVALID_REQUEST, "unauthorized");
+        return;
+      }
+      let aborted = false;
+      await stopWithoutCapturedRun("rpc", () => {
+        aborted = waitingTurns.stop();
+      });
+      await waitForChatAbortAcknowledgment(waitingTurns.settle());
+      respond(true, { ok: true, aborted, runIds: aborted ? [runId] : [] });
+      return;
+    }
     if (!workerCancellation?.runIds.length) {
       if (!abortSession.ok) {
         throw abortSession.error;
@@ -638,7 +728,10 @@ export async function handleChatAbortRequestWithLifecycle(
     afterParent: cancelWorker,
     stoppedSession: { agentId: agentId ?? abortAgentId, sessionKey },
     notifyStoppedSubagents: true,
-    onAborted: () => lifecycle.onExactRunAborted?.(runId),
+    onAborted: () => {
+      options.onSessionQueueClearApplied?.();
+      lifecycle.onExactRunAborted?.(runId);
+    },
   });
   const descendantError = descendantAbortError(descendants, "Parent run");
   const errors: unknown[] = failure ? [failure.error] : [];

@@ -129,6 +129,11 @@ it("persists queue overrides and reset behavior", async () => {
   expect(reset.sessionEntry.queueDrop).toBeUndefined();
 });
 
+it("rejects an empty queue debounce", async () => {
+  const result = await runDirectiveStatus("/queue collect debounce:");
+  expect(result.text).toContain("Invalid debounce");
+});
+
 it("stores a zero queue debounce over an existing override", async () => {
   const sessionEntry = {
     sessionId: "queue",
@@ -139,7 +144,11 @@ it("stores a zero queue debounce over an existing override", async () => {
   expect(result.text).not.toContain("Invalid debounce");
   expect(result.sessionEntry.queueDebounceMs).toBe(0);
 
-  const status = await runDirectiveStatus("/queue", { sessionEntry });
+  const status = await runDirectiveStatus("/queue", {
+    sessionEntry,
+    messageProvider: "discord",
+    cfg: { messages: { queue: { debounceMsByChannel: { discord: 1500 } } } },
+  });
   expect(status.text).toContain("mode=collect, debounce=0ms");
 });
 

@@ -17,6 +17,7 @@ import {
   extractProviderWrappedHttpStatus,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
+import { CLAUDE_LIMIT_RESET_RE } from "../../shared/claude-cli-usage-limit.js";
 import { classifyFailoverReasonFromCode } from "./classification-rules.js";
 import {
   extractAuthWrappedTransientHttpStatus,
@@ -36,7 +37,7 @@ const RETRYABLE_HTTP_STATUS_CODES = new Set([429, 500, 502, 503, 504, 524]);
 const RATE_LIMIT_RETRY_CONTEXT_RE =
   /rate.?limit|too many (?:concurrent )?requests|resource[_ -]?exhausted|daily (?:request|usage) limit|requests? per day|tokens? per day|quota[_ -]?exceeded/i;
 const TRANSIENT_RETRY_EVIDENCE_RE =
-  /overloaded|rate.?limit|too many (?:concurrent )?requests|service.?unavailable|server.?error|internal.?error|provider.?returned.?error|network.?error|connection.?error|connection.?refused|connection.?lost|other side closed|fetch failed|upstream.?connect|reset before headers|socket hang up|socket connection was closed|timed? out|timeout|terminated|websocket.?closed|websocket.?error|ended without|http2 request did not get a response|retry delay|you can retry your request|try your request again|please retry your request|resource[_ -]?exhausted/i;
+  /overloaded|rate.?limit|too many (?:concurrent )?requests|service.?unavailable|server.?error|internal.?error|provider.?returned.?error|network.?error|connection.?error|connection.?refused|connection.?reset|connection.?lost|other side closed|fetch failed|upstream.?connect|reset before headers|socket hang up|socket connection was closed|timed? out|timeout|terminated|websocket.?closed|websocket.?error|ended without|http2 request did not get a response|retry delay|you can retry your request|try your request again|please retry your request|resource[_ -]?exhausted/i;
 const LONG_WINDOW_RATE_LIMIT_RE =
   /\b(?:daily|weekly|monthly|tokens per day|requests per day|per[- ](?:day|week|month)|usage limits?|subscription|insufficient[_ -]?quota|current quota|quota[_ -]?exceeded|(?:go|free)usagelimiterror|available balance|out of budget)\b/i;
 const SHORT_RATE_LIMIT_UNIT_RE =
@@ -69,7 +70,7 @@ function resolveRetrySignalStatus(signal: Pick<FailoverSignal, "message" | "stat
 }
 
 function hasTransientRetryEvidence(
-  signal: Pick<FailoverSignal, "code" | "message" | "status" | "details">,
+  signal: Pick<FailoverSignal, "code" | "message" | "status" | "details" | "messageVerdict">,
 ): boolean {
   const status = resolveRetrySignalStatus(signal);
   const wrappedStatus =
@@ -79,6 +80,7 @@ function hasTransientRetryEvidence(
       undefined,
     );
   return (
+    signal.messageVerdict !== undefined ||
     (status !== undefined && RETRYABLE_HTTP_STATUS_CODES.has(status)) ||
     (wrappedStatus !== undefined && isRetryableProviderHttpStatus(wrappedStatus)) ||
     INCOMPLETE_ASSISTANT_STREAM_RE.test(signal.message ?? "") ||
@@ -112,8 +114,6 @@ function maxDefined(...values: Array<number | undefined>): number | undefined {
   return defined.length > 0 ? Math.max(...defined) : undefined;
 }
 
-const CLAUDE_LIMIT_RESET_RE =
-  /\byou['’]ve hit your (?:(?:(?<kind>[\w-]+) )?limit ·|individual usage limit · (?:ask your admin for a higher limit · )?your (?<plan>session|weekly|5-hour|opus|sonnet|fable) limit) resets (?:(?<weekday>sun|mon|tue|wed|thu|fri|sat) |(?<month>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?) (?<day>\d{1,2})(?:st|nd|rd|th)?,? (?:at )?)?(?<hour>1[0-2]|0?[1-9])(?::(?<minute>[0-5]\d))? ?(?<period>am|pm)(?: \((?<zone>[a-z][\w+/-]*)\))?(?=[.,;!\r\n]|$)/i;
 const MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
 const WEEKDAYS = "sun mon tue wed thu fri sat".split(" ");
 const DAY_MS = 86_400_000;
@@ -123,9 +123,12 @@ function claudeResetSeconds(message: string | undefined, nowMs: number): number 
   if (!parts) {
     return undefined;
   }
-  const zone = parts.zone
-    ? resolveReportedTimeZone(parts.zone)
-    : Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zone =
+    parts.zone === undefined
+      ? Intl.DateTimeFormat().resolvedOptions().timeZone
+      : parts.zoneEnd === ")"
+        ? resolveReportedTimeZone(parts.zone)
+        : undefined;
   if (!zone) {
     return undefined;
   }
@@ -218,7 +221,7 @@ export function hasSharedRateLimitEvidence(message: string | undefined): boolean
   return Boolean(
     message &&
     (ORGANIZATION_MINUTE_LIMIT.test(message) ||
-      /\b(?:(?:organization|workspace|project)(?:['’]s|[- ]wide)?|provider[- ]wide)\s+(?:quota\b|(?:rate|usage|spend|token|request)\s*limit)/i.test(
+      /\b(?:(?:organization|workspace|project)(?:['’]s|[- ]wide)?|provider[- ]wide)\s+(?:(?:has\s+)?(?:reached|exceeded|exhausted|hit)\s+(?:(?:its|the)\s+)?)?(?:(?:daily|weekly|monthly)\s+)?(?:quota|allowance|(?:(?:rate|usage|spend(?:ing)?|token|request)\s*)?limit)s?\b/i.test(
         message,
       )),
   );
@@ -257,7 +260,10 @@ export function classifyRateLimitWindow(
 
 export function shouldRetryFailoverSignal(params: {
   classification: FailoverClassification | null;
-  signal: Pick<FailoverSignal, "code" | "message" | "status" | "details" | "errorType">;
+  signal: Pick<
+    FailoverSignal,
+    "code" | "message" | "status" | "details" | "errorType" | "messageVerdict"
+  >;
 }): boolean {
   const reason =
     params.classification?.kind === "reason" ? params.classification.reason : undefined;

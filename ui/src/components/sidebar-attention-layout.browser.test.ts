@@ -410,6 +410,45 @@ describe.runIf("__vitest_browser__" in globalThis)("Inbox panel layout", () => {
     },
   );
 
+  it.each(["ltr", "rtl"])("puts the new dot on every row's icon circle (%s)", (dir) => {
+    const shell = shellFor();
+    shell.dir = dir;
+    const params = panelParams(
+      buildSidebarInboxEntries({
+        approvals: [
+          {
+            id: "approval",
+            kind: "exec",
+            request: { command: "pnpm test" },
+            createdAtMs: Date.now(),
+            expiresAtMs: Date.now() + 60_000,
+          },
+        ],
+        attention: [authWarning],
+        mentions: [inboxMention("new"), inboxMention("seen")],
+        update: null,
+      }),
+    );
+    params.isNew = (entry) => entry.type !== "mention" || entry.mention.id === "new";
+    mountPanel(params, shell);
+    const dots = [...shell.querySelectorAll(".sidebar-issues-panel__icon")].map((icon) => {
+      const dot = getComputedStyle(icon, "::after");
+      if (dot.content === "none") {
+        return null;
+      }
+      const radius = bounds(icon).width / 2;
+      const x = Number.parseFloat(dot.left) + Number.parseFloat(dot.width) / 2 - radius;
+      const y = Number.parseFloat(dot.top) + Number.parseFloat(dot.height) / 2 - radius;
+      return { end: dir === "rtl" ? x < 0 : x > 0, top: y < 0, edge: Math.hypot(x, y) / radius };
+    });
+    expect(dots).toHaveLength(4);
+    expect(dots.filter((dot) => dot === null)).toHaveLength(1);
+    for (const dot of dots.filter((candidate) => candidate !== null)) {
+      expect(dot).toMatchObject({ end: true, top: true });
+      expect(Math.abs(dot.edge - 1)).toBeLessThan(0.1);
+    }
+  });
+
   it("trades the arrival time for dismiss on hover without moving the row", async () => {
     const { page } = await import("vitest/browser");
     const shell = shellFor();

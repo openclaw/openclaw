@@ -23,6 +23,7 @@ const catalog = {
       costCategories: "Cost categories",
       remaining: "{percent}% left",
       resets: "Resets {date}",
+      runsOut: "Runs out around {time} at this pace",
       checkFailed: "Couldn’t check usage",
     },
   },

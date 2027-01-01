@@ -70,44 +70,146 @@ function writeFixture(
   return file;
 }
 
-function runHotpathCandidate(consentSupported: boolean, candidateVersion?: string) {
+function captureNpmDispatch(packageSpec: string) {
+  const { result, containers } = captureDocker({
+    OPENCLAW_CURRENT_PACKAGE_TGZ: "",
+    OPENCLAW_NPM_TELEGRAM_PACKAGE_TGZ: "",
+    OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC: packageSpec,
+  });
+  expect(result.status, result.stderr).toBe(0);
+  expect(containers).toHaveLength(2);
+  const [install, suite] = containers;
+  function setting(args: string[], name: string) {
+    const values = args.filter(
+      (arg, index) => args[index - 1] === "-e" && arg.startsWith(name + "="),
+    );
+    expect(values).toHaveLength(1);
+    return values[0]!.slice(name.length + 1);
+  }
+  return {
+    installBody: install!.input,
+    suiteBody: suite!.input,
+    installSource: setting(install!.args, "OPENCLAW_NPM_TELEGRAM_INSTALL_SOURCE"),
+    requested: setting(suite!.args, "OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC"),
+    kind: setting(suite!.args, "OPENCLAW_QA_PACKAGE_SOURCE_KIND"),
+  };
+}
+
+function runHotpathCandidate({
+  consentSupported = true,
+  skipHotpath = false,
+  packageSpec = "openclaw@beta",
+  installedVersion = "2026.11.10-beta.2",
+  sourceKind = "npm-package",
+  candidateVersion,
+}: {
+  consentSupported?: boolean;
+  skipHotpath?: boolean;
+  packageSpec?: string;
+  installedVersion?: string;
+  sourceKind?: string;
+  candidateVersion?: string;
+}) {
   const root = mkTempRoot();
-  const hotpath = script.slice(
-    script.indexOf('if [ "${OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH:-0}" != "1" ]'),
-    script.indexOf('\nexport OPENCLAW_NPM_TELEGRAM_SUT_COMMAND="$sut_command"'),
+  // Replay both container inputs in order. Mounted packages have separate dispatch
+  // tests, so only their source kind and sealed registry are simulated here.
+  const { installBody, suiteBody, installSource, requested, kind } =
+    captureNpmDispatch(packageSpec);
+  expect(requested).toBe(packageSpec);
+  expect(kind).toBe("npm-package");
+  // The consent helper checks its direct invocation path, so a symlink to it
+  // would silently suppress the capabilities flag.
+  const compat = "scripts/e2e/lib/package-compat.mjs";
+  writeFixture(root, compat, readFileSync(path.join(repoRoot, compat), "utf8"));
+  symlinkSync(path.join(repoRoot, "scripts/lib"), path.join(root, "scripts/lib"), "dir");
+  writeFixture(
+    root,
+    "scripts/e2e/lib/prepublish-plugin-registry.sh",
+    "openclaw_prepublish_plugin_registry_start() { :; }",
   );
+  writeFixture(root, "npm-global/lib/node_modules/openclaw/package.json", {
+    version: installedVersion,
+  });
+  mkdirSync(path.join(root, "npm-global/bin"));
+  writeFileSync(path.join(root, "argv.log"), "");
+
+  function inFixture(body: string) {
+    return body
+      .replaceAll("/npm-global", "./npm-global")
+      .replaceAll("/tmp/openclaw-npm-telegram-", "./openclaw-npm-telegram-")
+      .replaceAll("/trusted-harness/", "./trusted-harness/")
+      .replaceAll("/app", "./app");
+  }
+  const suite = inFixture(suiteBody).replace("ln -sfnT", "ln -sfn");
   writeFileSync(
-    path.join(root, "openclaw"),
+    path.join(root, "npm-global/bin/openclaw"),
     `#!/usr/bin/env bash
-printf '%s\\n' "$*" >> "$ARGV_LOG"; if [[ "$*" == "plugins install --help" && "$CONSENT_SUPPORTED" == "1" ]]; then printf '  --accept-capabilities  Accept reviewed plugin capabilities\\n'; fi
+if [[ "$0" == */npm ]]; then set -- npm "$@"; fi
+{ printf '%s\\0' "$@"; printf '\\n'; } >> "$ARGV_LOG"
+if [[ "$#" == 3 && "$1" == plugins && "$2" == install && "$3" == --help && "$CONSENT_SUPPORTED" == 1 ]]; then
+  printf '  --accept-capabilities  Accept reviewed plugin capabilities\\n'
+fi
 `,
     { mode: 0o755 },
   );
-  execFileSync(
+  symlinkSync("openclaw", path.join(root, "npm-global/bin/npm"));
+  const result = spawnSync(
     "bash",
     [
       "-c",
       `set -Eeuo pipefail
-source scripts/lib/openclaw-e2e-instance.sh
-openclaw_e2e_run_command() { "$@"; }
-runtime_home="$FIXTURE_ROOT/runtime"
-mkdir -p "$runtime_home"
-sut_command="$FIXTURE_ROOT/openclaw"
-${hotpath}`,
+(
+${inFixture(installBody)}
+)
+tsx() { test "$1" = scripts/e2e/npm-telegram-live-runner.ts; }
+${suite}`,
     ],
     {
-      cwd: path.resolve(TEST_DIR, "../.."),
+      cwd: root,
+      encoding: "utf8",
       env: {
-        ...process.env,
+        PATH: path.join(root, "npm-global/bin") + path.delimiter + process.env.PATH,
         ARGV_LOG: path.join(root, "argv.log"),
         CONSENT_SUPPORTED: consentSupported ? "1" : "0",
-        FIXTURE_ROOT: root,
+        OPENCLAW_E2E_NPM_INSTALL_TIMEOUT: "0",
+        OPENCLAW_E2E_COMMAND_TIMEOUT: "0",
+        OPENCLAW_DOCKER_E2E_SELECTED_SHA: "fixture",
+        OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256: "fixture",
+        OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH: skipHotpath ? "1" : "0",
+        OPENCLAW_NPM_TELEGRAM_INSTALL_SOURCE: installSource,
+        OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC: requested,
+        OPENCLAW_QA_PACKAGE_SOURCE_KIND: sourceKind,
         OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: candidateVersion ? root : "",
         OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION: candidateVersion ?? "",
       },
     },
   );
-  return readFileSync(path.join(root, "argv.log"), "utf8").trim().split("\n");
+  const calls = readFileSync(path.join(root, "argv.log"), "utf8")
+    .split("\0\n")
+    .slice(0, -1)
+    .map((line) => line.split("\0"));
+  expect(calls.shift()).toEqual(["npm", "install", "-g", packageSpec, "--no-fund", "--no-audit"]);
+  expect(calls.some(([command]) => command === "npm")).toBe(false);
+  if (result.status !== 0) {
+    expect(calls).toEqual([]);
+    throw result.error ?? new Error(result.stderr);
+  }
+  expect(calls.shift()).toEqual(["--version"]);
+  expect(calls.some(([command]) => command === "--version")).toBe(false);
+  if (skipHotpath) {
+    expect(calls).toEqual([]);
+    return [];
+  }
+  const onboard = calls.findIndex(([command]) => command === "onboard");
+  expect(onboard).toBeGreaterThan(-1);
+  const installs = calls.filter(
+    ([command, action, ...args]) =>
+      command === "plugins" && action === "install" && !(args.length === 1 && args[0] === "--help"),
+  );
+  for (const install of installs) {
+    expect(calls.indexOf(install)).toBeLessThan(onboard);
+  }
+  return installs;
 }
 
 it("keeps bounded installation and redacted runtime logging", () => {
@@ -203,23 +305,73 @@ it("requires Convex leases instead of static credentials", () => {
   expect(runs).toEqual([]);
 });
 
-it.each([false, true])(
-  "runs the onboarding hotpath with candidate consent support=%s",
-  (supported) => {
-    const calls = runHotpathCandidate(supported);
-    expect(calls.filter((call) => call.startsWith("plugins install @openclaw/codex"))).toEqual(
-      supported ? ["plugins install @openclaw/codex --accept-capabilities"] : [],
-    );
-    expect(calls.some((call) => call.startsWith("onboard "))).toBe(true);
+it("leaves automatic Codex setup to older packages without consent support", () => {
+  expect(
+    runHotpathCandidate({ consentSupported: false, packageSpec: "openclaw@2026.11.10-beta.2" }),
+  ).toEqual([]);
+});
+
+it.each(["openclaw@beta", "openclaw@latest"])("keeps catalog selection for %s", (packageSpec) => {
+  expect(runHotpathCandidate({ packageSpec })).toEqual([
+    ["plugins", "install", "@openclaw/codex", "--accept-capabilities"],
+  ]);
+});
+
+it.each([
+  ["2026.11.10-beta.2", "2026.11.10-beta.2"],
+  ["2026.11.10", "2026.11.10"],
+  ["2026.11.10-1", "2026.11.10"],
+])("pins the published Codex companion for exact npm release %s", (installedVersion, companion) => {
+  const installs = runHotpathCandidate({
+    packageSpec: `openclaw@${installedVersion}`,
+    installedVersion,
+  });
+  expect(installs).toEqual([
+    ["plugins", "install", `npm:@openclaw/codex@${companion}`, "--pin", "--accept-capabilities"],
+  ]);
+});
+
+it.each([
+  { skipHotpath: false, consentSupported: true },
+  { skipHotpath: true, consentSupported: true },
+  { skipHotpath: false, consentSupported: false },
+  { skipHotpath: false, consentSupported: true, candidateVersion: "2026.11.10-beta.3" },
+])("rejects the wrong release before onboarding with %o", (options) => {
+  expect(() =>
+    runHotpathCandidate({ ...options, packageSpec: "openclaw@2026.11.10-beta.3" }),
+  ).toThrow("Requested openclaw@2026.11.10-beta.3, installed openclaw@2026.11.10-beta.2");
+});
+
+it("checks the release without installing a plugin when onboarding is disabled", () => {
+  expect(
+    runHotpathCandidate({ skipHotpath: true, packageSpec: "openclaw@2026.11.10-beta.2" }),
+  ).toEqual([]);
+});
+
+it.each(["packed-tarball", "prepared-package-set"])(
+  "ignores the unused npm spec for a %s",
+  (sourceKind) => {
+    expect(runHotpathCandidate({ sourceKind, packageSpec: "openclaw@2026.11.9" })).toEqual([
+      ["plugins", "install", "@openclaw/codex", "--accept-capabilities"],
+    ]);
   },
 );
 
-it("installs the exact sealed Codex companion for mounted candidates", () => {
-  const calls = runHotpathCandidate(true, "2026.11.10");
-  expect(
-    calls.filter((call) => call.startsWith("plugins install ") && !call.endsWith(" --help")),
-  ).toEqual(["plugins install npm:@openclaw/codex@2026.11.10 --pin --accept-capabilities"]);
-});
+it.each(["packed-tarball", "npm-package"])(
+  "uses the sealed Codex companion for %s",
+  (sourceKind) => {
+    expect(
+      runHotpathCandidate({
+        candidateVersion: "2026.11.10",
+        sourceKind,
+        packageSpec: "openclaw@2026.11.9",
+        installedVersion: "2026.11.9",
+      }),
+    ).toEqual([
+      ["plugins", "install", "npm:@openclaw/codex@2026.11.10", "--pin", "--accept-capabilities"],
+    ]);
+  },
+);
 
 it("adds loadable private SDK exports without replacing existing harness exports", () => {
   const root = mkTempRoot();
@@ -624,13 +776,13 @@ function captureDocker(env: NodeJS.ProcessEnv = {}) {
     `#!${process.execPath}
 const fs = require('node:fs');
 const args = process.argv.slice(2);
-if (args[0] === 'run' && args.includes('-i')) fs.readFileSync(0);
+const input = args[0] === 'run' && args.includes('-i') ? fs.readFileSync(0, 'utf8') : '';
 if (args[0] === 'run' && args.includes('-i') && process.env.CHECK_WRITABLE_PREFIX === '1') {
   const mount = args.find(arg => arg.endsWith(':/npm-global'));
   const mode = fs.statSync(mount.slice(0, -':/npm-global'.length)).mode & 0o007;
   if (mode !== 0o007) throw new Error('npm prefix is inaccessible to the container user: ' + mode);
 }
-fs.appendFileSync(process.env.DOCKER_CALLS, JSON.stringify(args) + '\\n');
+fs.appendFileSync(process.env.DOCKER_CALLS, JSON.stringify({ args, input }) + '\\n');
 if (args.includes('appuser:appuser')) process.exit(Number(process.env.OUTPUT_SETUP_EXIT_CODE || 0));
 if (args.includes('--cidfile')) process.exit(Number(process.env.SUITE_EXIT_CODE || 0));
 if (args.includes('/output')) process.exit(Number(process.env.ARTIFACT_EXIT_CODE || 0));
@@ -650,17 +802,19 @@ if (args.includes('/output')) process.exit(Number(process.env.ARTIFACT_EXIT_CODE
     OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS: "",
     ...env,
   });
-  const runs = existsSync(callsPath)
+  const calls = existsSync(callsPath)
     ? readFileSync(callsPath, "utf8")
         .trim()
         .split("\n")
-        .map((line) => JSON.parse(line) as string[])
-        .filter((args) => args[0] === "run")
+        .map((line) => JSON.parse(line) as { args: string[]; input: string })
+        .filter(({ args }) => args[0] === "run")
     : [];
+  const runs = calls.map(({ args }) => args);
   return {
     root,
     candidate,
     result,
+    containers: calls.filter(({ args }) => args.includes("-i")),
     allRuns: runs,
     runs: runs.filter((args) => !args.includes("appuser:appuser")),
   };

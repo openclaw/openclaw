@@ -317,9 +317,8 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
       await page.setContent(
         `<!doctype html><html><head><style>${readUiCss()}</style></head><body>
           <div class="chat-thread" style="width: 220px; height: 400px;">
-            <div class="chat-thread-inner chat-thread-inner--virtual" style="width: 220px;">
-              <div class="chat-virtual-sizer" style="height: 400px;">
-                <div class="chat-virtual-block">
+            <div class="chat-thread-content">
+              <div class="chat-thread-inner" style="width: 220px;">
                   <div class="chat-virtual-row" data-first-row >
                     <div
                       class="chat-group assistant chat-group--with-footer"
@@ -345,7 +344,6 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
                   <div class="chat-virtual-row" data-second-row>
                     <div class="chat-group user"><div class="chat-group-messages">Next row</div></div>
                   </div>
-                </div>
               </div>
             </div>
           </div>

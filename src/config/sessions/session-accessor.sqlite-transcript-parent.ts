@@ -422,6 +422,16 @@ export function readTranscriptVisibleTailEntryIdInTransaction(
   return needsPrefix || first ? resolveFromNavigation() : leafId;
 }
 
+export function assertRecordingLeaf(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  sessionId: string,
+  leaf: string | null,
+) {
+  if (readTranscriptVisibleTailEntryIdInTransaction(database, sessionId, leaf ?? "") !== leaf) {
+    throw new Error("active-leaf-changed");
+  }
+}
+
 function readActiveTranscriptAppendParentId(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,

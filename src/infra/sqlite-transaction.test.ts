@@ -336,6 +336,44 @@ describe("runSqliteImmediateTransactionSync", () => {
     },
   );
 
+  it.each([
+    { failure: "full disk", errcode: 13, usable: true },
+    { failure: "I/O error", errcode: 1034, usable: false },
+  ])("settles COMMIT refused by $failure (usable: $usable)", ({ failure, errcode, usable }) => {
+    const db = createDatabase();
+    const commitError = Object.assign(new Error(failure), { errcode });
+    const events: string[] = [];
+    const exec = db.exec.bind(db);
+    const spy = vi.spyOn(db, "exec").mockImplementation((sql) => {
+      if (sql === "COMMIT") {
+        exec("ROLLBACK");
+        throw commitError;
+      }
+      exec(sql);
+    });
+
+    const error = thrownBy(() =>
+      transaction(db, () => {
+        db.prepare("INSERT INTO entries VALUES ('lost', 'unsaved')").run();
+        stageSqliteTransactionState(db, {
+          stage: () => events.push("stage"),
+          rollback: () => events.push("rollback"),
+          invalidate: () => events.push("invalidate"),
+          commit: () => events.push("commit"),
+        });
+        deferSqlitePostCommitPublication(db, () => events.push("publish"));
+      }),
+    );
+    spy.mockRestore();
+
+    expect(error).toBe(commitError);
+    expect(events).toEqual(["stage", usable ? "rollback" : "invalidate"]);
+    expect(db.isOpen).toBe(usable);
+    if (usable) {
+      expectRecovery(db);
+    }
+  });
+
   it.each(["throw", "promise"] as const)(
     "fences the connection when the commit owner fails after COMMIT (%s)",
     (failure) => {

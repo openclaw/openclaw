@@ -1,13 +1,23 @@
 import { performance } from "node:perf_hooks";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
+  isolatedAssistant,
   isolatedCompletionMocks as mocks,
+  isolatedErrorReply,
   isolatedReply,
   registerIsolatedHarness,
   resetIsolatedCompletionTestState,
 } from "../../agents/isolated-completion.test-support.js";
+import { PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE } from "../../llm/types.js";
 import type { LlmIsolatedAgentRuntimeCompleteParams } from "./runtime-llm.types.js";
 
+const classifyProviderFailure = vi.hoisted(() => vi.fn());
+vi.mock("../provider-failover.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../provider-failover.js")>()),
+  classifyProviderFailoverSignalWithPlugin: classifyProviderFailure,
+}));
+
+const { getPluginRuntimeGenerationRegistry } = await import("./generation-state.js");
 const { createTestOperatorAuthority } =
   await import("../../agents/admitted-run-context.test-support.js");
 const { withGatewayToolCallerIdentity } =
@@ -33,6 +43,8 @@ function weeklyLimit() {
 beforeEach(() => {
   resetIsolatedCompletionTestState();
   mocks.runCliAgent.mockReset();
+  classifyProviderFailure.mockReset();
+  harness.mockReset().mockImplementation(async () => isolatedReply("backup report"));
   mocks.resolveCliRuntimeExecutionProvider.mockReturnValueOnce("claude-cli");
   registerIsolatedHarness({ id: "openclaw", runIsolatedCompletionV2: harness });
 });
@@ -215,4 +227,135 @@ it("does not start the backup after cancellation", async () => {
     code: "LLM_COMPLETION_ABORTED",
   });
   expect(harness).not.toHaveBeenCalled();
+});
+
+it.each([
+  "429 Too many requests",
+  "You have hit your ChatGPT usage limit. Try again in 120 minutes.",
+])(
+  "uses the backup within the remaining budget after a live harness reply: %s",
+  async (message) => {
+    mocks.resolveCliRuntimeExecutionProvider.mockReset();
+    using clock = vi.spyOn(performance, "now");
+    clock.mockReturnValue(0);
+    harness.mockImplementationOnce(async () => {
+      clock.mockReturnValue(400);
+      return isolatedErrorReply(message);
+    });
+    await expect(
+      complete({ execution: { mode: "isolated-agent-runtime", timeoutMs: 1000 } }),
+    ).resolves.toMatchObject({ text: "backup report", provider: "openai", model: "gpt-test" });
+    expect(harness).toHaveBeenCalledTimes(2);
+    expect(harness).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ provider: "anthropic", modelId: "claude-opus-5-5" }),
+    );
+    expect(harness).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ provider: "openai", modelId: "gpt-test", timeoutMs: 600 }),
+    );
+  },
+);
+
+it("keeps the primary's retry guidance after every model returns a live rate limit", async () => {
+  mocks.resolveCliRuntimeExecutionProvider.mockReset();
+  harness
+    .mockResolvedValueOnce(isolatedErrorReply("429 primary limit; Retry-After: 30 seconds"))
+    .mockResolvedValueOnce(isolatedErrorReply("429 backup limit; Retry-After: 60 seconds"));
+  await expect(complete()).rejects.toMatchObject({
+    code: "LLM_COMPLETION_OUTPUT_REJECTED",
+    message: "429 primary limit; Retry-After: 30 seconds",
+  });
+  expect(harness).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the primary's retry guidance when only the backup's plugin recognizes its limit", async () => {
+  mocks.resolveCliRuntimeExecutionProvider.mockReset();
+  classifyProviderFailure.mockImplementation(({ context }) =>
+    context.errorType === "rate_limit_error" && getPluginRuntimeGenerationRegistry()
+      ? "rate_limit"
+      : undefined,
+  );
+  harness
+    .mockResolvedValueOnce(isolatedErrorReply("429 primary limit; Retry-After: 30 seconds"))
+    .mockResolvedValueOnce({
+      assistant: { ...isolatedAssistant([], "error"), errorType: "rate_limit_error" },
+    });
+  await expect(complete()).rejects.toMatchObject({
+    code: "LLM_COMPLETION_OUTPUT_REJECTED",
+    message: "429 primary limit; Retry-After: 30 seconds",
+  });
+  expect(harness).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the backup's live rate limit after a CLI weekly limit", async () => {
+  mocks.runCliAgent.mockRejectedValueOnce(weeklyLimit());
+  harness.mockResolvedValueOnce(isolatedErrorReply("429 backup limit; Retry-After: 60 seconds"));
+  await expect(complete()).rejects.toMatchObject({
+    code: "LLM_COMPLETION_OUTPUT_REJECTED",
+    message: "429 backup limit; Retry-After: 60 seconds",
+  });
+  expect(harness).toHaveBeenCalledOnce();
+});
+
+it("keeps a CLI backup's terminal stop after a live primary rate limit", async () => {
+  mocks.resolveCliRuntimeExecutionProvider
+    .mockReset()
+    .mockReturnValueOnce(undefined)
+    .mockReturnValueOnce("backup-cli");
+  harness.mockResolvedValueOnce(isolatedErrorReply("429 primary limit; Retry-After: 30 seconds"));
+  const error = weeklyLimit();
+  recordModelFallbackStop(error);
+  mocks.runCliAgent.mockRejectedValueOnce(error);
+  await expect(complete()).rejects.toMatchObject({ code: "LLM_COMPLETION_FAILED", cause: error });
+  expect(harness).toHaveBeenCalledOnce();
+  expect(mocks.runCliAgent).toHaveBeenCalledOnce();
+});
+
+it("reports the backup's own failure after a live primary rate limit", async () => {
+  mocks.resolveCliRuntimeExecutionProvider.mockReset();
+  harness
+    .mockResolvedValueOnce(isolatedErrorReply("429 primary limit"))
+    .mockResolvedValueOnce(isolatedErrorReply("403 Permission denied"));
+  await expect(complete()).rejects.toMatchObject({
+    code: "LLM_COMPLETION_OUTPUT_REJECTED",
+    message: "403 Permission denied",
+  });
+  expect(harness).toHaveBeenCalledTimes(2);
+});
+
+it.each(["tool", "terminal", "authorization", "unknown"] as const)(
+  "does not use the backup after a rejected %s reply",
+  async (kind) => {
+    mocks.resolveCliRuntimeExecutionProvider.mockReset();
+    const assistant = isolatedAssistant(
+      kind === "tool" ? [{ type: "toolCall", id: "call-1", name: "write", arguments: {} }] : [],
+      "error",
+    );
+    assistant.errorMessage =
+      kind === "authorization"
+        ? "403 Permission denied"
+        : kind === "unknown"
+          ? "Unknown failure"
+          : "429 Too many requests";
+    if (kind === "terminal") {
+      assistant.errorCode = PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE;
+    }
+    harness.mockResolvedValueOnce({ assistant });
+    await expect(complete()).rejects.toMatchObject({
+      code: "LLM_COMPLETION_OUTPUT_REJECTED",
+      message: assistant.errorMessage,
+    });
+    expect(harness).toHaveBeenCalledOnce();
+  },
+);
+
+it("does not use the backup for a pinned model after a live rate limit", async () => {
+  mocks.resolveCliRuntimeExecutionProvider.mockReset();
+  harness.mockResolvedValueOnce(isolatedErrorReply("429 Too many requests"));
+  await expect(complete({ model: primary })).rejects.toMatchObject({
+    code: "LLM_COMPLETION_OUTPUT_REJECTED",
+    message: "429 Too many requests",
+  });
+  expect(harness).toHaveBeenCalledOnce();
 });

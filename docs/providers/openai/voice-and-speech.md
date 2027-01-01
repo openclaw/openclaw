@@ -111,6 +111,10 @@ sidebarTitle: "Voice and speech"
     OpenAI recommends `marin` and `cedar`. TTS-only voices such as `fable`, `nova`, and
     `onyx` do not work here. For lower cost, use `gpt-realtime-2.1-mini`.
 
+    If a GA Realtime voice is unsupported, the Gateway logs the requested voice and the
+    voice it will use. An unsupported browser override falls back to the configured
+    voice if supported, or the Realtime profile default otherwise. An unset voice uses
+    that default without a warning.
     You cannot change the voice after a session starts.
 
     #### Custom Realtime endpoints
@@ -207,12 +211,15 @@ sidebarTitle: "Voice and speech"
 
     #### Released GPT-Live browser and Gateway relay authentication
 
-    `gpt-live-1-codex` uses your ChatGPT subscription first, then a Platform key if you
-    have no working sign-in. `gpt-live-1.1-codex` needs ChatGPT sign-in and does not use a
-    key. To sign in, run `openclaw models auth login --provider openai`.
+    ChatGPT sign-in supports `gpt-live-1-codex` and `gpt-live-1.1-codex` only.
+    There is no `gpt-live-1.2-codex` ChatGPT sign-in route, and `gpt-live-1.2`
+    requires a Platform API key. `gpt-live-1-codex` uses your ChatGPT
+    subscription first, then a Platform key if you have no working sign-in.
+    `gpt-live-1.1-codex` needs ChatGPT sign-in and does not use a key. To sign
+    in, run `openclaw models auth login --provider openai`.
 
     Supported voices are `cove` (default), `arbor`, `breeze`, `ember`, `juniper`,
-    `maple`, `sol`, `spruce`, and `vale`.
+    `maple`, `sol`, `spruce`, `vale`, `aube`, `bubbie`, `haetsal`, `hanul`, `himari`, `leher`, `miko`, `neer`, `porto`, `rindo`, `rio`, `rivage`, `selva`, `sonna`, `tinta`, and `viola`.
 
     | Client | Model key | Voice key |
     | --- | --- | --- |
