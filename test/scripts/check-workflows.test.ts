@@ -458,9 +458,20 @@ describe("check-workflows", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32").each([0, 1])(
-    "runs long zizmor lists in order and propagates a second-batch error (%i)",
-    (failure) => {
+  it.skipIf(process.platform === "win32").each([
+    ["zizmor", 0, 0, 0],
+    ["zizmor", 0, 12, 1],
+    ["zizmor", 11, 14, 1],
+    ["zizmor", 3, 0, 0],
+    ["zizmor", 0, 3, 0],
+    ["zizmor", 3, 3, 1],
+    ["zizmor", 13, 3, 1],
+    ["zizmor", 3, 2, 1],
+    ["actionlint", 1, 1, 1],
+    ["actionlint", 1, 3, 3],
+  ] as const)(
+    "checks all %s batches with results %i and %i and returns %i",
+    (tool, first, second, failure) => {
       const { temp, workflowDir } = workflowFixture();
       const files = Array.from(
         { length: 240 },
@@ -470,11 +481,13 @@ describe("check-workflows", () => {
         writeFileSync(path.join(workflowDir, file), "");
       }
       const marker = path.join(temp, "batches");
-      writeCommand(temp, "zizmor", [
-        'if [ "$1" = --version ]; then echo "zizmor 1.31.1"; exit 0; fi',
+      const version = tool === "zizmor" ? "zizmor 1.31.1" : "v1.7.13-0.20260419144658-011a6d15e749";
+      writeCommand(temp, tool, [
+        `if [ "$1" = --version ]; then echo "${version}"; exit 0; fi`,
         'printf "%s\\n" "$@" >> "$MARKER"',
         'if [ -e "$MARKER.first" ]; then exit "$SECOND"; fi',
         ': > "$MARKER.first"',
+        'exit "$FIRST"',
       ]);
       writeCommand(temp, "node", ['echo postcheck >> "$MARKER"']);
       const result = spawnSync(testNodeExecPath, [scriptPath], {
@@ -483,15 +496,18 @@ describe("check-workflows", () => {
         env: {
           HOME: temp,
           PATH: temp,
-          SKIP: "actionlint",
+          SKIP: tool === "zizmor" ? "actionlint" : "zizmor",
           MARKER: marker,
-          SECOND: failure ? "12" : "0",
+          FIRST: String(first),
+          SECOND: String(second),
         },
       });
       expect(result.status, result.stderr).toBe(failure);
       const args = readFileSync(marker, "utf8").trimEnd().split("\n");
-      expect(args.filter((arg) => arg === "--config")).toHaveLength(2);
-      expect(args.filter((arg) => arg === ".github/zizmor.yml")).toHaveLength(2);
+      expect(args.filter((arg) => arg === "--config")).toHaveLength(tool === "zizmor" ? 2 : 0);
+      expect(args.filter((arg) => arg === ".github/zizmor.yml")).toHaveLength(
+        tool === "zizmor" ? 2 : 0,
+      );
       expect(args.filter((arg) => arg.startsWith(".github/workflows/"))).toEqual(
         [...files, "a.yaml"].map((file) => ".github/workflows/" + file),
       );

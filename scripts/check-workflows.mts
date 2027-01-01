@@ -53,6 +53,9 @@ function runChecked(command: string, args: readonly string[]) {
       status: 1,
     };
   }
+  if (result.signal) {
+    return { message: `[check-workflows] ${command} stopped by ${result.signal}`, status: 1 };
+  }
   if (result.status !== 0) {
     return {
       message: null,
@@ -73,6 +76,7 @@ function exitWithFailure(failure: NonNullable<ReturnType<typeof runChecked>>): n
 const ACTIONLINT_REPO = "https://github.com/rhysd/actionlint";
 const ZIZMOR_REPO = "https://github.com/zizmorcore/zizmor-pre-commit";
 const ZIZMOR_REVISION = "c92afdf2c6ca336aaa8f39e2bd8d48f62dbd8e1f";
+const ZIZMOR_NO_INPUTS = 3;
 const configPath = ".pre-commit-config.yaml";
 const filters = z.object({ files: z.string().optional(), exclude: z.string().optional() });
 const workflowConfig = filters.extend({
@@ -165,14 +169,26 @@ function selectPinnedHook(
 
 type SelectedHook = ReturnType<typeof selectPinnedHook>;
 
-function runHookBatches(command: string, args: string[], files: string[]) {
+function runHookBatches(
+  tool: "actionlint" | "zizmor",
+  command: string,
+  args: string[],
+  files: string[],
+) {
+  let highestStatus: number | undefined;
   for (const batch of chunkFormatFilesForCommand(files, [command, ...args])) {
     const failure = runChecked(command, [...args, ...batch]);
-    if (failure) {
+    const code = failure?.status ?? 0;
+    if (tool === "zizmor" && code === ZIZMOR_NO_INPUTS) {
+      continue;
+    }
+    const findings = tool === "actionlint" ? code === 1 : code >= 11 && code <= 14;
+    if (failure && (!findings || failure.message)) {
       return failure;
     }
+    highestStatus = Math.max(highestStatus ?? 0, code);
   }
-  return null;
+  return highestStatus === 0 ? null : { message: null, status: highestStatus ?? ZIZMOR_NO_INPUTS };
 }
 
 function hookExit(failure: ReturnType<typeof runChecked>) {
@@ -185,7 +201,7 @@ function runActionlint({ args: hookArgs, selected }: SelectedHook) {
   if (!selected.length) {
     return;
   }
-  const lint = (command: string) => runHookBatches(command, hookArgs ?? [], selected);
+  const lint = (command: string) => runHookBatches("actionlint", command, hookArgs ?? [], selected);
   const direct = hasPinnedActionlint()
     ? lint("actionlint")
     : goActionlint(ACTIONLINT_REVISION, hasPinnedActionlint, lint);
@@ -254,23 +270,24 @@ async function runZizmor({ args: hookArgs, selected }: SelectedHook) {
     return;
   }
   const args = hookArgs ?? ["--no-progress"];
+  const lint = (command: string) => hookExit(runHookBatches("zizmor", command, args, selected));
   const version = `zizmor ${ZIZMOR_VERSION}`;
   if (matchesVersion("zizmor", version)) {
-    hookExit(runHookBatches("zizmor", args, selected));
+    lint("zizmor");
     return;
   }
   const cached = cachedHookExecutable(ZIZMOR_REPO, ZIZMOR_REVISION, "zizmor", (file) =>
     matchesVersion(file, version),
   );
   if (cached) {
-    hookExit(runHookBatches(cached, args, selected));
+    lint(cached);
     return;
   }
   const platform = zizmorWheel();
   const executable = platform
     ? await stageZizmor(platform, downloadTimeoutMs)
     : cargoLintTool("zizmor", ZIZMOR_VERSION);
-  hookExit(runHookBatches(executable, args, selected));
+  lint(executable);
 }
 
 try {

@@ -309,8 +309,10 @@ plain Cargo version and the official release build with its Git revision
 are accepted. The checker validates the hook filters and arguments first.
 The repository filters support verbose patterns, Unicode word boundaries,
 word characters and decimal digits. The checker batches long paths to fit the
-Windows command line. Use `[^\w]` for a non-word character instead of nesting `\W`
-inside a character class.
+Windows command line. It checks later batches after lint findings. If zizmor
+skips every file in a batch, the other batches still count. The hook fails
+when the entire selection has no usable input. Use `[^\w]` for a non-word
+character instead of nesting `\W` inside a character class.
 It applies `SKIP` to exact hook IDs before looking for any executable.
 For example, `SKIP=actionlint pnpm check:workflows` still runs zizmor and
 the repository checks with either a cold or a warm cache.
