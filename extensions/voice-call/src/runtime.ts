@@ -514,7 +514,7 @@ export async function createVoiceCallRuntime(params: {
             return await pin.run(() => {
               assertCallCurrent();
               return consult();
-            });
+            }, responseModel);
           } catch {
             return { error: "The requesting chat is unavailable. Continue the call without it." };
           }

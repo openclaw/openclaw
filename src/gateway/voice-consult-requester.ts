@@ -8,6 +8,7 @@ import {
 } from "../plugins/runtime/gateway-request-scope.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
+import { admitOperatorTurnModel } from "./operator-admission.js";
 import { captureAmbientGatewayOperatorAuthority } from "./operator-invocation-authority.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
@@ -59,7 +60,10 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
       return entry.lifecycleRevision;
     };
     const revision = await read();
-    async function run<T>(work: () => Promise<T>): Promise<T> {
+    async function run<T>(
+      work: () => Promise<T>,
+      model?: { provider: string; model: string },
+    ): Promise<T> {
       const context = getInProcessGatewayRequestContext(resolve);
       if (!context) {
         throw unavailable();
@@ -80,6 +84,9 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
           throw unavailable();
         }
         assertAdmittedRunOperatorAuthority(admitted.authority);
+        if (model) {
+          admitOperatorTurnModel(admitted.authority, model);
+        }
         const result = await voiceConsultScope.run(
           { agentId, sessionKey, sessionId, authority: admitted.authority },
           work,
