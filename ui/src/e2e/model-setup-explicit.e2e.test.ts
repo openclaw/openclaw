@@ -64,12 +64,15 @@ suite.define(() => {
         if (query) {
           await page.goto(suite.server.baseUrl + "settings/model-setup" + query);
         } else {
-          await openModelSetup(page, suite.server.baseUrl);
+          await page.goto(suite.server.baseUrl + "settings/model-setup");
+          await openModelSetup(page);
         }
         await page.locator("[data-candidate-kind]").first().waitFor();
         expect(new URL(page.url()).pathname).toBe("/settings/model-providers");
         expect(new URL(page.url()).search).toBe(query || "?connect=1");
-        const choices = page.locator("[data-candidate-kind]");
+        const choices = page.locator(
+          query ? "[data-candidate-kind]" : '[data-models-catalog-provider^="candidate:"]',
+        );
         expect(await choices.first().textContent()).toContain("Anthropic");
         if (query) {
           await openModelSetup(page);
@@ -87,7 +90,7 @@ suite.define(() => {
           "config.apply": 0,
         });
         if (query) {
-          await button(page.locator("[data-models-catalog]"), "Close").click();
+          await button(page.locator("[data-models-catalog]"), "Close provider setup").click();
         }
 
         await page
@@ -122,7 +125,7 @@ suite.define(() => {
       await page.goto(suite.server.baseUrl + "settings/model-setup?firstRun=1");
       await openModelSetup(page);
       const install = page.locator('button[data-auth-choice="meta-api-key"]');
-      expect(await install.getAttribute("aria-label")).toBe("Install Meta");
+      expect(await install.getAttribute("aria-label")).toBe("Review & install: Meta");
       expect(
         await page.locator('[data-models-catalog-provider="auth:meta-api-key"]').textContent(),
       ).toContain("Review & install");

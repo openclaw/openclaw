@@ -200,7 +200,7 @@ suite.define(() => {
             await gateway.deferNext(rpc.next);
           }
           await page.goForward();
-          await page.locator("[data-models-catalog]").waitFor();
+          await page.locator("[data-models-add-provider]").waitFor();
           if (acknowledgement === "after return") {
             await page.getByText("Complete provider sign-in").waitFor();
             await gateway.resolveDeferred(rpc.cancel);
@@ -254,7 +254,7 @@ suite.define(() => {
       expect(receipt).not.toBe(previousReceipt);
       await gateway.resolveDeferred(rpc.cancel);
       await page.goForward();
-      await page.locator("[data-models-catalog]").waitFor();
+      await page.locator("[data-models-add-provider]").waitFor();
       expect(await replacement.evaluate((key) => localStorage.getItem(key), receiptKey)).toBe(
         receipt,
       );

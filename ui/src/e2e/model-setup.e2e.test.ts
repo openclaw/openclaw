@@ -144,10 +144,7 @@ suite.define(() => {
         expect(response?.status()).toBe(200);
         expect(controls.requests()).toBe(0);
         await gateway.deferNext(rpc.next, { answer: { stepId: "scope" } });
-        await button(
-          page.locator('[data-auth-choice="provider-device-code"]'),
-          "Provider account",
-        ).click();
+        await button(page, "Set up & verify: Provider account").click();
         const start = await gateway.waitForRequest(rpc.auth);
         expect(start.params).toMatchObject({ authChoice: "provider-device-code" });
         await gateway.waitForRequest(rpc.next, { match: { answer: { stepId: "scope" } } });
@@ -155,7 +152,7 @@ suite.define(() => {
         await gateway.resolveDeferred(rpc.next);
         try {
           await controls.request;
-          await page.locator(".model-setup-wizard").waitFor();
+          await page.locator(".model-setup-wizard:visible").waitFor();
           await page.getByRole("status").filter({ hasText: "Loading" }).waitFor();
           await page.getByRole("button", { name: "Cancel sign-in", exact: true }).waitFor();
           expect(await page.getByText("ABCD-1234", { exact: true }).count()).toBe(0);
@@ -166,19 +163,19 @@ suite.define(() => {
         await expectFocused(page.getByRole("link", { name: "Reopen browser tab" }));
         await button(page, "Copy code").waitFor();
         expect(await button(page, "Continue").count()).toBe(0);
-        expect(await page.locator(".model-setup-wizard__body").textContent()).not.toContain(
-          signInUrl,
-        );
-        expect(await page.locator(".model-setup-wizard__body").textContent()).not.toContain(
-          "Scope:",
-        );
+        expect(
+          await page.locator(".model-setup-wizard:visible .model-setup-wizard__body").textContent(),
+        ).not.toContain(signInUrl);
+        expect(
+          await page.locator(".model-setup-wizard:visible .model-setup-wizard__body").textContent(),
+        ).not.toContain("Scope:");
 
         await page.emulateMedia({ colorScheme: "dark" });
         await expect.poll(() => page.locator("html").getAttribute("data-theme-mode")).toBe("dark");
 
         const signInLink = page.getByRole("link", { name: "Reopen browser tab" });
         await expect.poll(() => signInLink.getAttribute("href")).toBe(signInUrl);
-        const wizardBody = page.locator(".model-setup-wizard__body");
+        const wizardBody = page.locator(".model-setup-wizard:visible .model-setup-wizard__body");
         await expect
           .poll(() => wizardBody.evaluate((element) => element.scrollWidth <= element.clientWidth))
           .toBe(true);
@@ -232,8 +229,8 @@ suite.define(() => {
           },
         });
         await openModelSetup(page, suite.server.baseUrl);
-        await page.locator('[data-auth-choice="custom-api-key"]').getByRole("button").click();
-        const wizard = page.locator(".model-setup-wizard");
+        await page.locator('button[data-auth-choice="custom-api-key"]').click();
+        const wizard = page.locator(".model-setup-wizard:visible");
         for (const [label, value] of [
           ["API Base URL", "https://endpoint.example/v1"],
           ["API Key", "fake-custom-api-key"],
@@ -439,7 +436,7 @@ suite.define(() => {
       });
       await openModelSetup(page, suite.server.baseUrl);
       const panel = page.locator("[data-models-catalog]");
-      const close = button(panel, "Close");
+      const close = button(panel, "Close provider setup");
       for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 900 });
         await expect

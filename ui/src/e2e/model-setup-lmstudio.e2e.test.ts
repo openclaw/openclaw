@@ -59,7 +59,9 @@ suite.define(() => {
         expect(await lmStudioRow.textContent()).toContain("Connect server");
         await expectCount(lmStudioRow.locator('[data-provider-icon="lmstudio"]'), 1);
 
-        await lmStudioRow.getByRole("button", { name: "Install LM Studio", exact: true }).click();
+        await lmStudioRow
+          .getByRole("button", { name: "Connect server: LM Studio", exact: true })
+          .click();
         const start = await gateway.waitForRequest(rpc.prepare);
         expect(start.params).toMatchObject({ authChoice: "lmstudio" });
         await expect

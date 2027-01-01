@@ -78,7 +78,7 @@ suite.define(() => {
           await page.goto(suite.server.baseUrl + "settings/model-providers?connect=1");
           const search = page.locator("[data-models-catalog-search]");
           await search.fill("South");
-          const connect = page.getByRole("button", { name: "Install South Cloud", exact: true });
+          const connect = page.getByRole("button", { name: "Connect: South Cloud", exact: true });
           await expect.poll(() => page.locator("[data-models-catalog-provider]").count()).toBe(1);
           await expect.poll(() => connect.isEnabled()).toBe(true);
           await connect.focus();
@@ -124,7 +124,7 @@ suite.define(() => {
           await wizard.waitFor({ state: "hidden" });
           await search.fill("North");
           const nextConnect = page.getByRole("button", {
-            name: "Install North Cloud",
+            name: "Connect: North Cloud",
             exact: true,
           });
           await expect.poll(() => nextConnect.isEnabled()).toBe(true);

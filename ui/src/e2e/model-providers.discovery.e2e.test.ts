@@ -109,7 +109,8 @@ suite.define(() => {
       const toast = page.locator("openclaw-toast-host .app-toast").filter({ hasText: error });
       await expect.poll(() => toast.count()).toBe(1);
       expect(await page.locator(".callout.danger").filter({ hasText: error }).count()).toBe(0);
-      expect(await page.getByRole("dialog", { name: "Add a provider" }).count()).toBe(0);
+      expect(await page.getByRole("dialog", { name: "Add a provider" }).count()).toBe(1);
+      await page.locator("[data-models-catalog-search]").waitFor();
       expect(await discover.isEnabled()).toBe(true);
       expect(await gateway.getRequests(rpc.detect)).toHaveLength(0);
       const failed = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [toast], {
@@ -117,6 +118,8 @@ suite.define(() => {
       });
       await writeFile(path.join(suite.artifactDir, "recovery-module-error.png"), failed.png);
       await page.unroute(module);
+      await page.getByRole("button", { name: "Close provider setup", exact: true }).click();
+      await expect.poll(() => page.getByRole("dialog").count()).toBe(0);
       await discover.click();
       await page.locator("[data-models-catalog-search]").waitFor();
       await gateway.waitForRequest(rpc.detect);

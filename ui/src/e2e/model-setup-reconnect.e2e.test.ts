@@ -257,7 +257,7 @@ suite.define(() => {
           },
         });
         await page.goto(`${suite.server.baseUrl}settings/model-setup?firstRun=1`);
-        await page.locator("[data-models-catalog]").waitFor();
+        await page.locator("[data-models-add-provider]").waitFor();
         if (entry !== "clicked candidate") {
           await page.locator("[data-models-add-provider]").click();
         }
@@ -270,7 +270,9 @@ suite.define(() => {
         if (entry === "clicked candidate") {
           await page.getByRole("button", { name: "Test & use" }).click();
         } else if (entry === "prepared model") {
-          await page.getByRole("button", { name: "Prepare model" }).click();
+          await page
+            .getByRole("button", { name: "Prepare model: Local model", exact: true })
+            .click();
         } else {
           await page.locator('button[data-auth-choice="provider-login"]').click();
         }
@@ -311,7 +313,7 @@ suite.define(() => {
 
       const response = await openModelSetup(page, suite.server.baseUrl);
       expect(response?.status()).toBe(200);
-      const candidates = page.locator("[data-candidate-kind]");
+      const candidates = page.locator('[data-models-catalog-provider^="candidate:"]');
       await candidates.filter({ hasText: "provider/original-model" }).waitFor();
       const initialDetections = (await gateway.getRequests(rpc.detect)).length;
       const initialConnections = (await gateway.getRequests("connect")).length;

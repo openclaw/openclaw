@@ -29,7 +29,7 @@ export async function installProviderFromCatalog(page: Page, provider: string) {
 export async function openTencentTokenHubKeyForm(page: Page) {
   await page.getByRole("button", { name: "+ Add provider", exact: true }).click();
   await page.locator("[data-models-catalog-search]").fill("tencent-tokenhub");
-  await page.getByRole("button", { name: "Install Tencent Cloud", exact: true }).click();
+  await page.getByRole("button", { name: "Connect: Tencent Cloud", exact: true }).click();
   await page.getByRole("button", { name: /^Tencent TokenHub API key\b/ }).click();
   return page.getByRole("dialog", { name: "Add provider" });
 }

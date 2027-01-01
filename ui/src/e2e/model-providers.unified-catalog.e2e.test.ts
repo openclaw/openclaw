@@ -83,7 +83,7 @@ suite.define(() => {
         await capture("catalog-loading");
         const loadingVisible = await catalog.getByRole("status").isVisible();
         expect(
-          await catalog.getByRole("button", { name: "Install OpenAI", exact: true }).count(),
+          await catalog.getByRole("button", { name: "API key: OpenAI", exact: true }).count(),
         ).toBe(1);
         await gateway.rejectDeferred(setup.setupRpc.detect, {
           code: "UNAVAILABLE",
@@ -112,6 +112,7 @@ suite.define(() => {
       { viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" },
       async ({ page }) => {
         const gateway = await installSetupGateway(page, {
+          deferredMethods: [setup.setupRpc.detect],
           featureMethods: [
             setup.setupRpc.detect,
             setup.setupRpc.prepare,
@@ -170,7 +171,20 @@ suite.define(() => {
         await add.click();
         const catalog = page.locator("[data-models-catalog]");
         await catalog.waitFor();
+        await gateway.waitForRequest(setup.setupRpc.detect);
+        const accounts = catalog.locator('[data-models-catalog-provider^="account:"] button');
+        await expect.poll(() => accounts.count()).toBe(90);
+        const accountPositions = () =>
+          accounts.evaluateAll((buttons) =>
+            buttons.map((button) => {
+              const { x, y, width, height } = button.getBoundingClientRect();
+              return [button.getAttribute("aria-label"), x, y, width, height];
+            }),
+          );
+        const initialPositions = await accountPositions();
+        await gateway.resolveDeferred(setup.setupRpc.detect, detection);
         await expect.poll(() => catalog.locator("[data-models-catalog-provider]").count()).toBe(99);
+        expect(await accountPositions()).toEqual(initialPositions);
         expect(await page.getByRole("dialog").count()).toBe(1);
         expect(await catalog.locator(".model-provider-catalog__popular > article").count()).toBe(8);
         expect(
@@ -185,9 +199,9 @@ suite.define(() => {
           "account:google",
           "account:openrouter",
           "account:github-copilot",
-          "prepare:ollama",
           "account:xai",
           "account:deepseek",
+          "account:abliteration",
         ]);
         expect(
           await catalog

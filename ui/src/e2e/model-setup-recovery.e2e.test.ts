@@ -205,9 +205,7 @@ suite.define(() => {
         const verify = await gateway.waitForRequest("models.probe");
         expect(verify.params).toEqual({ provider: "lmstudio", agentId: "main" });
         await openModelSetup(page);
-        expect(await page.locator('[data-candidate-kind="provider-auto:lmstudio"]').count()).toBe(
-          1,
-        );
+        await expectCount(page.locator('[data-candidate-kind="provider-auto:lmstudio"]'), 1);
         expect(await page.locator('[data-prepare-choice="lmstudio"]').count()).toBe(0);
         await expectRequestCounts(gateway, { [rpc.prepare]: 0, [rpc.activate]: 0 });
       },
