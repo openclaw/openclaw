@@ -415,7 +415,7 @@ public final class OpenClawChatViewModel {
     /// True while the visible transcript came from the offline cache and no
     /// live history response has replaced it yet (possibly stale).
     public internal(set) var isShowingCachedTranscript = false
-    @ObservationIgnored var displayedRecentPage: OpenClawChatRecentPage?
+    @ObservationIgnored var displayedRecentPage: (page: OpenClawChatRecentPage, messageIDs: Set<UUID>)?
     @ObservationIgnored var recentPageDenied = false
     @ObservationIgnored public var recentPageForSelection: (@MainActor (String) -> OpenClawChatRecentPage?)?
     @ObservationIgnored public var confirmedRecentPage: (@MainActor (String) async -> OpenClawChatRecentPage?)?
@@ -1589,7 +1589,7 @@ extension OpenClawChatViewModel {
         newChat: (draft: NewChatDraft, composer: NewChatComposer?)? = nil,
         agentID: String? = nil,
         cachedMessages: [OpenClawChatMessage]? = nil,
-        recentPage: OpenClawChatRecentPage? = nil)
+        recentPage: (page: OpenClawChatRecentPage, messageIDs: Set<UUID>)? = nil)
     {
         let next = sessionKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !next.isEmpty else { return }
@@ -1651,7 +1651,7 @@ extension OpenClawChatViewModel {
                         to: next,
                         intent: .externalSync,
                         cachedMessages: selection.saved + recent,
-                        recentPage: recent.isEmpty ? nil : selection.page)
+                        recentPage: selection.page.map { ($0, Set(recent.map(\.id))) })
                 }
             }
             self.pendingCachedSelection = (next, task)

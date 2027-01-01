@@ -374,10 +374,22 @@ final class ChatSessionSwitchCacheTests: XCTestCase {
         }
         let paged = try await store.missingRecentPages([page], unread: [key])
         XCTAssertTrue(paged.isEmpty)
+
+        func recent(_ key: String) throws -> OpenClawChatRecentPage {
+            let row = OpenClawChatSessionEntry(key: key, updatedAt: 2, sessionId: key)
+            return try XCTUnwrap(OpenClawChatRecentPage(row, agentID: "main", profileID: "reader", binding: "a"))
+        }
+        let long = try recent("agent:main:long")
         await store.storeHistoryPage(
-            (0..<590).map { message("older-\($0)", "user") }, sessionKey: key, agentID: nil, cursor: "older", depth: 0)
-        let full = try await store.missingRecentPages([page], unread: [key])
-        XCTAssertTrue(full.isEmpty)
+            (0..<590).map { message("older-\($0)", "user") },
+            sessionKey: long.key, agentID: nil, cursor: "older", depth: 0)
+        for index in 0..<47 {
+            await store.storeHistoryPage(
+                [message("\(index)", "user")], sessionKey: "agent:main:\(index)", agentID: nil, cursor: "0", depth: 0)
+        }
+        let room = try await store.missingRecentPages(
+            [page, long, recent("agent:main:0"), recent("agent:main:new"), recent("agent:main:newer")], unread: [key])
+        XCTAssertEqual(room.map(\.key), ["agent:main:0", "agent:main:new"])
     }
 
     func testResetChatIsReadAheadOnlyOnce() async throws {

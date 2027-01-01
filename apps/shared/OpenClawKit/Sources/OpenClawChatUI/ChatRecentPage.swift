@@ -86,23 +86,23 @@ extension OpenClawChatViewModel {
         guard !self.recentPageDenied, page.key == self.sessionKey, !messages.isEmpty,
               !self.isShowingCachedTranscript else { return }
         self.showRestoredTranscript(messages)
-        if self.isShowingCachedTranscript { self.displayedRecentPage = page }
+        if self.isShowingCachedTranscript { self.displayedRecentPage = (page, Set(messages.map(\.id))) }
     }
 
     func discardDeniedRecentPage() async {
         self.recentPageDenied = true
         let store = self.transcriptCache as? OpenClawChatSQLiteTranscriptCache
         let key = self.sessionKey
-        if let page = self.displayedRecentPage, page.key == key,
+        if let (page, recent) = self.displayedRecentPage, page.key == key,
            self.isShowingCachedTranscript, !self.hasAppliedLiveHistory
         {
             self.displayedRecentPage = nil
-            self.isShowingCachedTranscript = false
-            self.replaceMessages(self.messages.filter { self.outboxCommandIDsByMessageID[$0.id] != nil })
+            let kept = self.messages.filter {
+                !recent.contains($0.id) || self.outboxCommandIDsByMessageID[$0.id] != nil
+            }
+            self.isShowingCachedTranscript = kept.contains { self.outboxCommandIDsByMessageID[$0.id] == nil }
+            self.replaceMessages(kept)
             try? await store?.discardRecentPage(page)
-            let session = self.currentSessionSnapshot()
-            let saved = await store?.loadTranscript(sessionKey: key, agentID: page.agentID) ?? []
-            if !saved.isEmpty { self.paintCachedTranscript(saved, session: session) }
         } else if let page = await self.confirmedRecentPage?(key), page.key == key {
             try? await store?.discardRecentPage(page)
         }
@@ -195,7 +195,6 @@ extension OpenClawChatSQLiteTranscriptCache {
                 arguments: [gateway]) else { return [] }
             let bytes = Self.maxHistoryPageBytesPerInstallation - (usage["bytes"] as Int)
             let free = min(
-                Self.maxCachedTranscripts - older.count,
                 Self.maxHistoryPagesPerInstallation - (usage["pages"] as Int),
                 bytes / Self.maxHistoryPageBytesPerSession)
             guard free > 0 else { return [] }
@@ -206,12 +205,16 @@ extension OpenClawChatSQLiteTranscriptCache {
                 WHERE gateway_id = ? AND depth = \(Self.recentPageDepth)
                 """,
                 arguments: [gateway])
+            var newChats = Self.maxCachedTranscripts - older.count
             let wanted = pages.filter { page in
                 let agent = Self.normalizedAgentID(page.agentID)
-                guard opened.contains(.init(sessionKey: page.key, agentID: agent)) else { return true }
-                return unread.contains(page.key) && !older.contains {
-                    $0["session_key"] == page.key && $0["agent_id"] == agent && $0["is_full"] == true
+                guard unread.contains(page.key) ||
+                    !opened.contains(.init(sessionKey: page.key, agentID: agent)) else { return false }
+                if let pages = older.first(where: { $0["session_key"] == page.key && $0["agent_id"] == agent }) {
+                    return pages["is_full"] == false
                 }
+                newChats -= 1
+                return newChats >= 0
             }
             return wanted.prefix(free).filter { page in
                 let agent = Self.normalizedAgentID(page.agentID)
