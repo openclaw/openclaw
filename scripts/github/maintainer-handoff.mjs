@@ -277,7 +277,7 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (
     marker.at < time(pr.created_at) ||
     marker.at > now ||
-    marker.publishedAt < marker.at ||
+    Math.floor(marker.publishedAt / 1000) < Math.floor(marker.at / 1000) ||
     marker.publishedAt > now
   ) {
     return { state: "unknown", reason: "invalid-review-time" };
@@ -410,7 +410,7 @@ function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
   if (check.app?.slug !== "github-actions") {
     return true;
   }
-  if (!useMerge && check.check_suite?.id === gate.check_suite.id) {
+  if (!useMerge && check.name === gate.name && check.check_suite?.id === gate.check_suite.id) {
     return true;
   }
   const history = useMerge ? snapshot.mergeResults.workflowRuns : snapshot.workflowRuns;

@@ -803,6 +803,23 @@ describe("protected contributor capacity", () => {
     assert.deepEqual(closed(h), []);
     assert.ok(h.writes.some((write) => write.body?.includes("20/20 active, 1/10 protected")));
   });
+  for (const open of [30, 31]) {
+    it(`bounds a protected reopening that displaces another handoff: ${open} open`, async () => {
+      const h = harness(inventory(open, 11), 1, "reopened");
+      const s = h.state.get(1);
+      s.pr.updated_at = "2026-12-25T00:00:00Z";
+      s.timeline.push({ id: 990, event: "reopened", actor: author, created_at: s.pr.updated_at });
+      h.context.payload.pull_request = structuredClone(s.pr);
+      const decision = await h.read();
+      assert.equal(decision.protected, 10);
+      assert.equal(decision.active, open - 10);
+      assert.equal(decision.status, open === 30 ? "admit" : "restrict");
+      await h.run();
+      assert.deepEqual(closed(h), open === 30 ? [] : [1]);
+      assert.equal(h.state.get(11).pr.state, "open");
+    });
+  }
+
   it("does not accept a contributor-authored admission marker", async () => {
     const h = harness(inventory(21));
     h.state.get(21).comments.push({
@@ -1873,6 +1890,50 @@ describe("protected contributor capacity", () => {
       assert.equal(quotaReadiness(s, NOW).state, "unknown");
     });
   }
+
+  it("compares same-second review publication at GitHub timestamp precision", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
+    s.comments[0].body = s.comments[0].body.replaceAll(
+      "2026-12-20T00:00:00Z",
+      "2026-12-20T00:00:00.250Z",
+    );
+    assert.equal((await h.read()).status, "admit");
+    s.comments[0].body = s.comments[0].body
+      .replaceAll(".250Z", "Z")
+      .replaceAll("2026-12-20T00:00:00Z", "2026-12-20T00:00:01Z");
+    assert.equal((await h.read()).status, "reconcile");
+  });
+
+  it("verifies additional gate-suite checks against a newer omitted-job suite", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
+    h.github.request = async () => ({
+      data: [
+        {
+          type: "required_status_checks",
+          parameters: {
+            required_status_checks: [
+              { context: "openclaw/ci-gate", integration_id: 15368 },
+              { context: "extra", integration_id: 15368 },
+            ],
+          },
+        },
+      ],
+    });
+    s.runs.push({ ...structuredClone(s.runs[0]), id: 900, name: "extra" });
+    assert.equal((await h.read()).status, "admit");
+    s.workflowRuns.push({
+      ...structuredClone(s.workflowRuns[0]),
+      id: 901,
+      check_suite_id: 901,
+      created_at: "2026-12-21T00:00:00Z",
+      conclusion: "skipped",
+    });
+    assert.equal((await h.read()).status, "reconcile");
+    s.workflowRuns.pop();
+    assert.equal((await h.read()).status, "admit");
+  });
 
   it("ignores a delayed wholly skipped run but not a newer runnable CI attempt", () => {
     const s = entry(1, true);

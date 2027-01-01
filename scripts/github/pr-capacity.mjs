@@ -131,8 +131,7 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
   return {
     status:
       admittedCapacity(candidate) ||
-      protectedNumbers.includes(candidateNumber) ||
-      earlierActive < ACTIVE_PR_LIMIT
+      earlierActive + (protectedNumbers.includes(candidateNumber) ? 0 : 1) <= ACTIVE_PR_LIMIT
         ? "admit"
         : "restrict",
     open: snapshots.length,
