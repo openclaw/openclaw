@@ -166,6 +166,8 @@ internal fun ChatSessionEntry.declaresAttention(nowMs: Long): Boolean = agentSta
 
 internal val ChatSessionEntry.activityAtMs: Long? get() = lastActivityAt ?: updatedAtMs
 
+private fun clockPattern(use24Hour: Boolean) = if (use24Hour) "H:mm" else "h:mm"
+
 internal fun sessionTimeLabel(
   atMs: Long,
   nowMs: Long,
@@ -179,7 +181,7 @@ internal fun sessionTimeLabel(
   val pattern =
     when {
       days <= 0L -> {
-        if (use24Hour) "H:mm" else "h:mm"
+        clockPattern(use24Hour)
       }
 
       days == 1L -> {
