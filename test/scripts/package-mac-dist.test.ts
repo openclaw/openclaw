@@ -250,7 +250,7 @@ else: sys.exit("unexpected fake tool: " + name)
     auditPath,
     `import fs from "node:fs";
 import path from "node:path";
-fs.appendFileSync("events", path.basename(process.argv[1]) + " " + process.argv[2] + "\\n");
+fs.appendFileSync("events", "async-frame-audit " + process.argv[2] + "\\n");
 if (fs.existsSync("reject-audit")) throw new Error("async frame allocation is undersized");
 if (fs.existsSync("reassign-audit-device") && fs.existsSync("attached-mount")) {
   const previous = fs.readFileSync("attached-mount", "utf8");
@@ -292,7 +292,7 @@ it("resumes a signed DMG without build or signing credentials", () => {
   expect(f.events()).toContain("--sign Developer ID Application: Fixture --timestamp");
   expect(f.read("dist/macos-notarization-recovery/app.dmg")).toBe("dmgsigned");
   expect(f.events()).not.toContain("notarize-mac-artifact.sh");
-  const audit = f.events().indexOf(path.basename(auditPath));
+  const audit = f.events().indexOf("async-frame-audit ");
   expect(audit).toBeGreaterThanOrEqual(0);
   expect(audit).toBeLessThan(f.events().indexOf("create-dmg.sh"));
   f.remove("apps/macos/.build", "scripts/package-mac-app.sh", "scripts/create-dmg.sh");
