@@ -48,12 +48,16 @@ it("reads a unique skill name case-insensitively and returns its canonical name"
 
 it("prefers an exact skill name and rejects ambiguous case variants before reading", async () => {
   const reader = vi.fn(async () => "Other instructions");
+  const exactReader = vi.fn(async () => "List files");
   const { load } = skillTools([
     skill({ name: "Ls", reader }),
-    skill({ name: "ls", reader: async () => "List files" }),
+    skill({ name: "ls", reader: exactReader }),
   ]);
   await expect(load("ambiguous", "LS")).rejects.toThrow("is not available to this agent");
+  expect(reader).not.toHaveBeenCalled();
+  expect(exactReader).not.toHaveBeenCalled();
   expect((await load("exact", "ls")).details).toMatchObject({ name: "ls", content: "List files" });
+  expect(exactReader).toHaveBeenCalledOnce();
   expect(reader).not.toHaveBeenCalled();
 });
 

@@ -52,7 +52,10 @@ import { getBeforeToolCallSourceTool } from "./before-tool-call-metadata.js";
 import { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import { resolveAgentRunAbortLifecycleFields } from "./run-termination.js";
 import { expandFileToolPath, resolveLocalPathToCwd } from "./sessions/tools/path-utils.js";
-import { getSkillInstructionFingerprint } from "./skill-instruction-result.js";
+import {
+  getSkillInstructionFingerprint,
+  getSkillReadIdentity,
+} from "./skill-instruction-result.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { resolveToolExecutionErrorKind } from "./tool-execution-error.js";
 import type { ToolOutcomeObservation, ToolOutcomeObserver } from "./tool-outcome-observation.js";
@@ -357,6 +360,7 @@ export function findSkillReadMatch(
 export function findSkillUsageMatch(params: {
   toolName: string;
   toolParams: unknown;
+  result?: unknown;
   ctx?: HookContext;
 }): SkillUsageMatch | undefined {
   const command = params.ctx?.skillCommand;
@@ -385,10 +389,16 @@ export function findSkillUsageMatch(params: {
       return undefined;
     }
     const snapshot = params.ctx?.skillsSnapshot;
-    const skill = resolveSkillReadEntry(
-      snapshot?.discoverySkills ?? snapshot?.resolvedSkills ?? [],
-      name.trim(),
-    );
+    const skills = snapshot?.discoverySkills ?? snapshot?.resolvedSkills ?? [];
+    const selected = getSkillReadIdentity(params.result);
+    const skill = selected
+      ? skills.find(
+          (entry) =>
+            entry.name === selected.name &&
+            entry.filePath === selected.filePath &&
+            !entry.disableModelInvocation,
+        )
+      : resolveSkillReadEntry(skills, name.trim());
     if (!skill) {
       return undefined;
     }

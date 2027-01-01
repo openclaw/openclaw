@@ -126,6 +126,7 @@ it("normalizes a requested skill name once while searching the discovery invento
       findSkillUsageMatch({
         toolName: "skills_read",
         toolParams: { name: requestedName },
+        result: { details: { name: "other-skill-0", location: target.filePath } },
         ctx: { skillsSnapshot: { prompt: "", skills: [], discoverySkills } },
       }),
     ).toEqual({
