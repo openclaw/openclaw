@@ -39,6 +39,7 @@ import {
 } from "./dynamic-tools.js";
 import { filterCodexDynamicTools } from "./filter-dynamic-tools.js";
 import { buildCodexHookRequester } from "./hook-requester.js";
+import { canDiscoverHostManagedCodexTools } from "./host-code-mode-discovery.js";
 import type {
   NativePendingChild,
   CaptureNativeWaitDecisions,
@@ -665,6 +666,9 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         }
       }
     }
+    const hostCodeModeDiscovery = await canDiscoverHostManagedCodexTools(runtime, {
+      hasPreparedChatgptAuth: preparedChatgptAuth !== undefined,
+    });
     const toolBridge = createCodexDynamicToolBridge({
       readAudio: takeRecording?.enabled ? createReadAudioStore(takeRecording) : undefined,
       assertCurrentAsync: runtime.nativeExecutionPolicy.assertCurrent,
@@ -683,6 +687,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           : resolveCodexDynamicToolsLoadingForRuntime(pluginConfig, effectiveRuntimeModelId, {
               connectionClass: connection.appServer.connectionClass,
               nativeToolSurfaceEnabled,
+              hostCodeModeDiscovery,
             }),
       directToolNames: resolveCodexDynamicToolDirectNames(
         params,
@@ -810,6 +815,9 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       toolBridge,
       toolState,
       directToolEndpoint,
+      hostCodeModeDiscovery:
+        hostCodeModeDiscovery &&
+        flattenCodexDynamicToolFunctions(toolBridge.specs).some((tool) => tool.deferLoading),
       toolOutcomeOrdinals,
       suppressedDynamicToolOutcomeOrdinals,
       allocateCodexToolOutcomeOrdinal,

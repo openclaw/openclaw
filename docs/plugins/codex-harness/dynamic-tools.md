@@ -24,7 +24,11 @@ By default (`codexDynamicToolsLoading: "searchable"`), Codex finds most OpenClaw
 
 Direct-only tools, including the Labs reader, use `openclaw_direct` except with Responses OAuth, where they appear as top-level functions. With [split storage](/nodes/file-transfers#split-storage-setup), the Labs reader does not open a same-named Gateway recording for a remote workspace path.
 
-OpenClaw loads every tool directly when the native tools are disabled, on a remote app-server, and for `gpt-5.4-nano`. Set `codexDynamicToolsLoading: "direct"` yourself only for a custom app-server that can't search deferred tools, or to debug the full tool list.
+OpenClaw loads every tool directly on a remote app-server, for `gpt-5.4-nano`, and normally when native tools are disabled. Set `codexDynamicToolsLoading: "direct"` for a custom app-server that can't search deferred tools, or to debug the full tool list.
+
+If OpenClaw must run commands itself (for example, to manage GitHub identity) but the tool policy otherwise allows native tools, you can keep discovery on a local ChatGPT subscription turn. Set both `appServer.codeModeOnly: true` and `codexDynamicToolsLoading: "searchable"` explicitly under `plugins.entries.codex.config`. Use this only with a model that supplies Code Mode on its own. Codex can then find tools through `ALL_TOOLS` without enabling native shell execution.
+
+This requires a local stdio app-server with an agent-scoped home and a fresh Codex model cache that reports Code Mode only and search support for the exact model. If the cache is missing, stale, or incompatible, OpenClaw loads tools directly. Switching between direct and deferred loading can start a new Codex thread. Tool policy still applies.
 
 When a finite allowlist disables native Code Mode, OpenClaw offers its own `exec` and `process` instead, within that allowlist. See [Restricted turns](/plugins/codex-harness/restricted-turns).
 
