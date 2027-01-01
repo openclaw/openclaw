@@ -3,7 +3,7 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { createModelSetup, type ModelSetupPageProps } from "./model-setup-owner.ts";
 import { ModelSetupView } from "./view.tsx";
 
-export function ModelSetupPageBody(props: ModelSetupPageProps & { host: HTMLElement }) {
+function ModelSetupPageBody(props: ModelSetupPageProps & { host: HTMLElement }) {
   const setup = createModelSetup(props, useApplication());
   const current = createMemo(setup.view);
   onSettled(() => props.onSetup?.(current));
@@ -27,8 +27,4 @@ export function ModelSetupPage(props: ModelSetupPageProps) {
       <ModelSetupPageBody {...props} host={host} />
     </openclaw-model-setup-page>
   );
-}
-
-export function FirstRunModelSetup(props: Omit<ModelSetupPageProps, "routeData">) {
-  return <ModelSetupPage {...props} routeData={{ firstRun: true }} />;
 }

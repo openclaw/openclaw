@@ -88,16 +88,13 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
             loading = false;
           }
           const [retrySetup, setRetrySetup] = createSignal<(() => void) | undefined>();
-          const ModelSetup = lazy(
-            async () => {
-              const module = await import("../model-setup/model-setup-page.tsx");
-              if (owner === target) {
-                loading = false;
-              }
-              return module;
-            },
-            { export: "ModelSetupPage" },
-          );
+          const ModelSetup = lazy(async () => {
+            const { ModelSetupPage } = await import("../model-setup/model-setup-page.tsx");
+            if (owner === target) {
+              loading = false;
+            }
+            return { default: ModelSetupPage };
+          });
           return (
             <>
               {renderCatalog?.(() => setup()?.(), retrySetup)}
