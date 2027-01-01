@@ -227,6 +227,15 @@ it.each(["manual form", "failed wizard", "Escape"])(
     }
     page.container.querySelector<HTMLButtonElement>(".model-provider-flow__close")!.click();
     await waitForSolid(() =>
+      expect(page.container.querySelector<HTMLElement>("[data-models-catalog]")?.hidden).toBe(
+        false,
+      ),
+    );
+    expect(key()).toBeNull();
+    page.container
+      .querySelector<HTMLButtonElement>("[data-models-catalog] .oc-dialog__close")!
+      .click();
+    await waitForSolid(() =>
       expect(page.container.querySelector("openclaw-modal-dialog")).toBeNull(),
     );
     expect(page.container.querySelector("[data-models-add-provider]")).toBe(trigger);
@@ -411,8 +420,10 @@ it.each([
 async function openDetectedCatalog(options: Partial<typeof detection> = {}, failInventory = false) {
   let inventoryReads = 0;
   const harness = createHarness("main");
+  harness.snapshot.hello!.auth!.recoveryScope = "catalog-account-reconnect";
   harness.snapshot.hello!.features!.methods!.push(
     "openclaw.setup.detect",
+    "openclaw.setup.prepare.start",
     "openclaw.setup.activate.start",
   );
   const original = harness.request.getMockImplementation()!;
@@ -525,6 +536,328 @@ it.each([
   expect(catalog.querySelector('[data-candidate-kind="provider-auto:ollama"]')).toBe(result);
   expect(page.querySelector("[data-models-login-api-key]")).toBeNull();
 });
+
+const dismissals = ["Back", "footer", "Escape", "outer"] as const;
+const terminalStates = [
+  "success",
+  "error",
+  "Gateway cancelled",
+  "user cancelled",
+  "timeout",
+  "disconnect",
+] as const;
+const catalogPaths = [
+  "account methods",
+  "sign-in",
+  "manual key",
+  "local setup",
+  "detected model",
+] as const;
+
+it.each(
+  catalogPaths.flatMap((surface) =>
+    terminalStates.flatMap((outcome) => {
+      if (
+        (surface === "account methods" || surface === "manual key") &&
+        outcome !== "user cancelled" &&
+        outcome !== "disconnect"
+      ) {
+        return [];
+      }
+      return dismissals
+        .filter((dismissal) => {
+          if (
+            dismissal === "footer" &&
+            (surface === "account methods" ||
+              surface === "manual key" ||
+              (surface === "detected model" && outcome === "success"))
+          ) {
+            return false;
+          }
+          return !(surface === "local setup" && outcome === "success" && dismissal !== "Back");
+        })
+        .map((dismissal) => ({ surface, outcome, dismissal }));
+    }),
+  ),
+)(
+  "keeps the catalog for $surface / $outcome / $dismissal",
+  async ({ surface, outcome, dismissal }) => {
+    onTestFinished(installDialogPolyfill());
+    const { page, request, publishPhase } = await openDetectedCatalog({
+      candidates: [localModel],
+      prepareOptions: [{ id: "llama-cpp", brandId: "llama-cpp", label: "Ollama local setup" }],
+      manualProviders: [{ id: "other", brandId: "ollama", label: "Ollama manual" }],
+    });
+    const original = request.getMockImplementation()!;
+    const active = outcome === "user cancelled" || outcome === "disconnect";
+    request.mockImplementation(async (method, ...args) => {
+      if (
+        [
+          "models.authLogin",
+          "openclaw.setup.activate.start",
+          "openclaw.setup.prepare.start",
+        ].includes(method)
+      ) {
+        if (active) {
+          return { done: false, status: "running" };
+        }
+        if (outcome === "success") {
+          return {
+            done: true,
+            status: "done",
+            preparedModelRef: localModel.modelRef,
+            modelActivation: { modelRef: localModel.modelRef },
+          };
+        }
+        return {
+          done: true,
+          status: outcome === "Gateway cancelled" ? "cancelled" : "error",
+          error: outcome,
+          activationRejection: {
+            disposition: "rejected-before-promotion",
+            status: outcome === "timeout" ? "timeout" : "auth",
+          },
+        };
+      }
+      if (method === "wizard.next") {
+        return {
+          done: false,
+          status: "running",
+          step: { id: "verify", type: "text", executor: "client", message: "Confirm this account" },
+        };
+      }
+      if (method === "wizard.cancel" || method === "wizard.status") {
+        return { done: true, status: "cancelled" };
+      }
+      return original(method, ...args);
+    });
+    const catalog = page.querySelector<HTMLElement>("[data-models-catalog]")!;
+    const search = catalog.querySelector<HTMLInputElement>("input[type=search]")!;
+    const local = Array.from(catalog.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (tab) => tab.textContent === "Local models",
+    )!;
+    local.click();
+    search.value = "ollama";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitForSolid(() => expect(local.getAttribute("aria-selected")).toBe("true"));
+    const selector =
+      surface === "detected model"
+        ? 'button[data-candidate-kind="provider-auto:ollama"]'
+        : surface === "local setup"
+          ? 'button[data-prepare-choice="llama-cpp"]'
+          : surface === "manual key"
+            ? '[data-models-catalog-provider="manual:other"] button'
+            : '[data-models-catalog-provider="account:ollama"] button';
+    const trigger = () => catalog.querySelector<HTMLButtonElement>(selector);
+    await waitForSolid(() => expect(trigger()?.disabled).toBe(false));
+    trigger()!.focus();
+    trigger()!.click();
+    const click = async (action: string) => {
+      const button = () => page.querySelector<HTMLButtonElement>(action);
+      await waitForSolid(() => expect(button()?.disabled).toBe(false));
+      button()!.click();
+    };
+    if (surface === "sign-in") {
+      await click("[data-models-login-choice] button");
+    }
+    if (surface === "local setup" && outcome === "success") {
+      await waitForSolid(() =>
+        expect(
+          request.mock.calls.some(([method]) => method === "openclaw.setup.prepare.start"),
+        ).toBe(true),
+      );
+    } else {
+      await waitForSolid(() => expect(catalog.hidden).toBe(true));
+      if (surface !== "account methods" && surface !== "manual key") {
+        await waitForSolid(() =>
+          expect(
+            page.querySelector(
+              active
+                ? ".wizard-step__form"
+                : outcome === "success"
+                  ? ".model-setup-wizard__success, .model-setup-success"
+                  : ".model-setup-wizard [role=alert]",
+            ),
+          ).not.toBeNull(),
+        );
+      }
+      if (outcome === "disconnect") {
+        publishPhase("reconnecting");
+        await page.updateComplete;
+        publishPhase("connected");
+        await page.updateComplete;
+        if (surface === "manual key") {
+          await waitForSolid(() =>
+            expect(
+              page.querySelector('.model-setup__manual input[type="password"]'),
+            ).not.toBeNull(),
+          );
+        } else if (surface !== "account methods") {
+          await waitForSolid(() =>
+            expect(request.mock.calls.filter(([m]) => m === "wizard.next").length).toBeGreaterThan(
+              1,
+            ),
+          );
+          await waitForSolid(() => expect(page.querySelector(".wizard-step__form")).not.toBeNull());
+          expect(
+            request.mock.calls.filter(
+              ([m]) =>
+                m === "models.authLogin" ||
+                m === "openclaw.setup.activate.start" ||
+                m === "openclaw.setup.prepare.start",
+            ),
+          ).toHaveLength(1);
+        }
+      }
+      if (dismissal === "Escape") {
+        page
+          .querySelector("openclaw-modal-dialog")!
+          .dispatchEvent(new CustomEvent("modal-cancel", { cancelable: true }));
+      } else {
+        await click(
+          dismissal === "Back"
+            ? ".model-provider-flow__breadcrumbs button"
+            : dismissal === "outer"
+              ? ".model-provider-flow__close"
+              : ".model-setup-wizard__footer button, openclaw-modal-actions button:not(.primary)",
+        );
+      }
+    }
+    await waitForSolid(() =>
+      expect(page.querySelector<HTMLElement>("[data-models-catalog]")?.hidden).toBe(false),
+    );
+    expect(page.querySelector("[data-models-catalog]")).toBe(catalog);
+    expect(search.value).toBe("ollama");
+    expect(local.getAttribute("aria-selected")).toBe("true");
+    expect(page.querySelectorAll("openclaw-modal-dialog")).toHaveLength(1);
+  },
+);
+
+it.each([
+  [false, "Verify this saved sign-in to use it.", "Sign-in needed"],
+  [
+    true,
+    "Saved but inactive. Test this sign-in again, then choose whether to activate it.",
+    "Detected",
+  ],
+] as const)(
+  "shows saved credential recovery before testing (credentials: %s)",
+  async (credentials, detail, status) => {
+    const { page, request } = await openDetectedCatalog({
+      candidates: [
+        {
+          ...localModel,
+          kind: "saved-auth:ollama",
+          label: "Saved Ollama sign-in",
+          credentials,
+          detail,
+        },
+      ],
+    });
+    const row = () =>
+      page.querySelector(
+        '[data-models-catalog-provider="candidate:saved-auth:ollama:ollama/example"]',
+      );
+    await waitForSolid(() => expect(row()?.textContent).toContain(localModel.modelRef));
+    expect(row()?.textContent).toContain(status);
+    expect(row()?.textContent).toContain(detail);
+    expect(row()?.querySelector("button")?.disabled).toBe(false);
+    expect(request.mock.calls.some(([method]) => method === "openclaw.setup.activate.start")).toBe(
+      false,
+    );
+  },
+);
+
+it.each(["Settings", "first run", "configured setup assistant"])(
+  "uses the same local filter, retry and clean reopen in %s",
+  async (entry) => {
+    onTestFinished(installDialogPolyfill());
+    const harness = createHarness("main");
+    harness.snapshot.hello!.features!.methods!.push(
+      "openclaw.setup.detect",
+      "openclaw.setup.prepare.start",
+    );
+    const original = harness.request.getMockImplementation()!;
+    let attempts = 0;
+    const configured = entry === "configured setup assistant";
+    harness.request.mockImplementation(async (method, ...args) => {
+      if (method === "openclaw.setup.options") {
+        return detection;
+      }
+      if (method !== "openclaw.setup.detect") {
+        return original(method, ...args);
+      }
+      if (++attempts === 1) {
+        throw new Error("Local scan failed");
+      }
+      return {
+        ...detection,
+        setupComplete: configured,
+        ...(configured ? { configuredModel: "example/model", utilityModel: "ollama/setup" } : {}),
+        prepareOptions: [{ id: "llama-app", brandId: "llama-app", label: "Llama.app" }],
+      };
+    });
+    const { container } = mountSolid(
+      () => (
+        <ModelProvidersPage
+          routeData={{
+            ...createEmptyModelProvidersRouteData(harness.context),
+            firstRun: entry === "first run",
+          }}
+        />
+      ),
+      { wrapper: createSolidApplicationContextProvider(harness.context).wrapper },
+    );
+    const open = async () => {
+      const trigger = () =>
+        container.querySelector<HTMLButtonElement>("[data-models-add-provider]");
+      await waitForSolid(() => expect(trigger()?.disabled).toBe(false));
+      trigger()!.focus();
+      trigger()!.click();
+      await waitForSolid(() =>
+        expect(container.querySelector<HTMLElement>("[data-models-catalog]")?.hidden).toBe(false),
+      );
+      return container.querySelector<HTMLElement>("[data-models-catalog]")!;
+    };
+    const catalog = await open();
+    const local = Array.from(catalog.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (tab) => tab.textContent === "Local models",
+    )!;
+    local.click();
+    const search = catalog.querySelector<HTMLInputElement>('input[type="search"]')!;
+    search.value = "llama";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    const retry = () => catalog.querySelector<HTMLButtonElement>('[role="alert"] button');
+    await waitForSolid(() => expect(retry()?.disabled).toBe(false));
+    retry()!.click();
+    await waitForSolid(() =>
+      expect(catalog.querySelector('[data-prepare-choice="llama-app"]')).not.toBeNull(),
+    );
+    expect(local.getAttribute("aria-selected")).toBe("true");
+    expect(search.value).toBe("llama");
+    expect(catalog.querySelector('[data-models-catalog-provider^="account:"]')).toBeNull();
+    expect(attempts).toBe(2);
+    catalog.querySelector<HTMLButtonElement>(".oc-dialog__close")!.click();
+    await waitForSolid(() => expect(container.querySelector("openclaw-modal-dialog")).toBeNull());
+    const reopened = await open();
+    expect(reopened.querySelector<HTMLInputElement>('input[type="search"]')?.value).toBe("");
+    expect(reopened.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(
+      "All providers",
+    );
+    await waitForSolid(() =>
+      expect(
+        reopened.querySelector('[data-models-catalog-provider="account:anthropic"]'),
+      ).not.toBeNull(),
+    );
+    if (configured) {
+      await waitForSolid(() =>
+        expect(reopened.querySelector(".model-setup__utility")?.textContent).toContain(
+          "ollama/setup",
+        ),
+      );
+    }
+  },
+);
 
 it("retries account inventory inside the catalog without losing local results or search", async () => {
   const { page } = await openDetectedCatalog({ candidates: [localModel] }, true);

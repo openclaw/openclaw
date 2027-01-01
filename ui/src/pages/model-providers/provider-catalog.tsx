@@ -8,11 +8,12 @@ import { IconButton } from "../../components/solid/icon-button.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsEmpty } from "../../components/solid/settings-ui.tsx";
 import { Tabs } from "../../components/solid/tabs.tsx";
+import { formatUiExternalText } from "../../lib/format-error.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
-import { visibleModelCandidates } from "../model-setup/candidate-models.tsx";
+import { candidateStatus, visibleModelCandidates } from "../model-setup/candidate-models.tsx";
 import { ConfiguredUtilityModel } from "../model-setup/configured-model.tsx";
 import { ModelDialog } from "../model-setup/model-dialog.tsx";
 import { renderProviderIcon } from "../model-setup/model-setup-icon-loader.tsx";
@@ -44,7 +45,9 @@ type CatalogEntry = {
   authChoice?: string;
   prepareChoice?: string;
   candidateKind?: string;
+  saved?: { status: string; detail: string };
   custom?: boolean;
+  absent?: boolean;
 };
 
 function optionLabel(entry: CatalogEntry): string {
@@ -215,6 +218,9 @@ export function ProviderCatalog(props: {
         ...candidate,
         id: `candidate:${candidate.kind}:${candidate.modelRef}`,
         candidateKind: candidate.kind,
+        saved: candidate.kind.startsWith("saved-auth:")
+          ? { status: candidateStatus(candidate), detail: formatUiExternalText(candidate.detail) }
+          : undefined,
         hint: candidate.modelRef,
         action: t(
           candidate.modelTarget === "utility"
@@ -231,65 +237,98 @@ export function ProviderCatalog(props: {
     }
     return rows;
   });
-  const popular = createMemo(() => {
-    if (query().trim() || localOnly()) {
-      return [];
-    }
-    const rows = entries();
-    const promoted: CatalogEntry[] = [];
-    const preferred = [
-      ["account:openai"],
-      ["account:anthropic"],
-      ["account:google", "account:gemini"],
-      ["account:openrouter"],
-      ["account:github-copilot", "account:copilot"],
-      ["account:xai"],
-      ["account:deepseek"],
-    ];
-    for (const ids of preferred) {
-      const match = rows.find((entry) => ids.includes(entry.id));
-      if (match) {
-        promoted.push(match);
+  const groups = createMemo(
+    (
+      previous: { filter: string; popular: CatalogEntry[]; remaining: CatalogEntry[] } | undefined,
+    ) => {
+      const rows = entries();
+      const filter = JSON.stringify([query(), localOnly()]);
+      const retain = previous?.filter === filter ? previous : undefined;
+      const available = new Map(rows.map((entry) => [entry.id, entry]));
+      const promoted: CatalogEntry[] = [];
+      const remaining: CatalogEntry[] = [];
+      const keep = (group: CatalogEntry[], previousGroup: CatalogEntry[] | undefined) => {
+        for (const old of previousGroup ?? []) {
+          const entry = available.get(old.id);
+          if (entry) {
+            group.push(entry);
+            available.delete(entry.id);
+          } else {
+            group.push({ ...old, disabled: true, absent: true, select: () => {} });
+          }
+        }
+      };
+      keep(promoted, retain?.popular);
+      keep(remaining, retain?.remaining);
+      const add = (group: CatalogEntry[], entry: CatalogEntry) => {
+        const vacancy = group.findIndex((item) => item.absent);
+        if (vacancy === -1) {
+          group.push(entry);
+        } else {
+          group[vacancy] = entry;
+        }
+        available.delete(entry.id);
+      };
+      if (!query().trim() && !localOnly()) {
+        const accounts = rows.filter((row) => row.id.startsWith("account:"));
+        const preferred = [
+          ["account:openai"],
+          ["account:anthropic"],
+          ["account:google", "account:gemini"],
+          ["account:openrouter"],
+          ["account:github-copilot", "account:copilot"],
+          ["account:xai"],
+          ["account:deepseek"],
+        ];
+        for (const entry of [
+          ...preferred.map((ids) => rows.find((row) => ids.includes(row.id))),
+          ...accounts.filter((row) => row.featured),
+          ...accounts,
+          ...rows.filter((row) => row.id === "prepare:ollama" || row.featured),
+          ...rows,
+        ]) {
+          if (promoted.length === 8 && !promoted.some((item) => item.absent)) {
+            break;
+          }
+          if (entry && !entry.custom && available.has(entry.id)) {
+            add(promoted, entry);
+          }
+        }
       }
-    }
-    const accounts = rows.filter((row) => row.id.startsWith("account:"));
-    for (const entry of [
-      ...accounts.filter((option) => option.featured),
-      ...accounts,
-      ...rows.filter((option) => option.id === "prepare:ollama" || option.featured),
-      ...rows,
-    ]) {
-      if (promoted.length === 8) {
-        break;
-      }
-      if (!promoted.includes(entry) && !entry.custom) {
-        promoted.push(entry);
-      }
-    }
-    return promoted;
-  });
-  const remaining = createMemo(() => {
-    const promoted = new Set(popular().map((entry) => entry.id));
-    return entries()
-      .filter((entry) => !promoted.has(entry.id))
-      .toSorted(
+      for (const entry of [...available.values()].toSorted(
         (left, right) =>
           Number(right.id.startsWith("account:")) - Number(left.id.startsWith("account:")) ||
           Number(left.custom === true) - Number(right.custom === true) ||
           optionLabel(left).localeCompare(optionLabel(right)) ||
           left.id.localeCompare(right.id),
-      );
-  });
+      )) {
+        add(remaining, entry);
+      }
+      while (remaining.at(-1)?.absent) {
+        remaining.pop();
+      }
+      if (!remaining.length) {
+        while (promoted.at(-1)?.absent) {
+          promoted.pop();
+        }
+      }
+      return { filter, popular: promoted, remaining };
+    },
+  );
+  const popular = () => groups().popular;
+  const remaining = () => groups().remaining;
   const manual = () =>
     result()?.manualProviders.find((entry) => entry.id === props.setup?.manualProviderId);
   const manualLabel = () => {
     const provider = manual();
     return provider ? manualProviderName(provider) : t("modelSetup.manual.title");
   };
-  const row = (entry: () => CatalogEntry) => (
+  const renderEntry = (entry: () => CatalogEntry) => (
     <article
       class="plugin-catalog-card plugin-catalog-row model-provider-catalog__option"
-      data-models-catalog-provider={entry().id}
+      data-models-catalog-provider={entry().absent ? undefined : entry().id}
+      aria-hidden={entry().absent ? "true" : undefined}
+      style={{ visibility: entry().absent ? "hidden" : undefined }}
     >
       <div class="plugin-catalog-card__content">
         <div class="plugin-catalog-row__main">
@@ -310,9 +349,9 @@ export function ProviderCatalog(props: {
             <button
               type="button"
               class="btn btn--sm plugin-catalog-card__install oc-action oc-action-secondary"
-              data-auth-choice={entry().authChoice}
-              data-prepare-choice={entry().prepareChoice}
-              data-candidate-kind={entry().candidateKind}
+              data-auth-choice={entry().absent ? undefined : entry().authChoice}
+              data-prepare-choice={entry().absent ? undefined : entry().prepareChoice}
+              data-candidate-kind={entry().absent ? undefined : entry().candidateKind}
               aria-label={t("modelProviders.actionNamed", {
                 action: entry().action,
                 name: entry().candidateKind
@@ -329,6 +368,13 @@ export function ProviderCatalog(props: {
             </button>
           </div>
         </div>
+        <Show when={entry().saved}>
+          {(saved) => (
+            <div class="settings-row__desc">
+              <span class="model-setup__chip">{saved().status}</span> {saved().detail}
+            </div>
+          )}
+        </Show>
       </div>
     </article>
   );
@@ -423,6 +469,12 @@ export function ProviderCatalog(props: {
               placeholder={t("modelProviders.search")}
               value={query()}
               onInput={(event) => setQuery(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !event.isComposing) {
+                  event.preventDefault();
+                  props.onClose();
+                }
+              }}
             />
           </CatalogDiscoverySearch>
           <Tabs
@@ -445,21 +497,15 @@ export function ProviderCatalog(props: {
               setLocalOnly(value === "local");
             }}
           />
-          <ProviderInventoryError
-            {...props.inventory}
-            retryLabel={t("modelProviders.actionNamed", {
-              action: t("common.retry"),
-              name: t("modelProviders.accessTitle"),
-            })}
-          />
           <Show when={props.setup}>{(setup) => <ActivationNotices {...setup()} />}</Show>
           <Show when={popular().length}>
             <h3>
-              {t("modelProviders.catalog.popular")} ({popular().length})
+              {t("modelProviders.catalog.popular")} ({popular().filter((row) => !row.absent).length}
+              )
             </h3>
             <div class="model-provider-catalog__popular">
               <For each={popular()} keyed={(entry) => entry.id}>
-                {row}
+                {renderEntry}
               </For>
             </div>
           </Show>
@@ -470,11 +516,11 @@ export function ProviderCatalog(props: {
                   ? "modelProviders.catalog.localModels"
                   : "modelProviders.catalog.allProviders",
               )}{" "}
-              ({remaining().length})
+              ({remaining().filter((row) => !row.absent).length})
             </h3>
             <div class="model-provider-catalog__remaining">
               <For each={remaining()} keyed={(entry) => entry.id}>
-                {row}
+                {renderEntry}
               </For>
             </div>
           </Show>
@@ -537,6 +583,13 @@ export function ProviderCatalog(props: {
             )}
           </Show>
         </div>
+        <ProviderInventoryError
+          {...props.inventory}
+          retryLabel={t("modelProviders.actionNamed", {
+            action: t("common.retry"),
+            name: t("modelProviders.accessTitle"),
+          })}
+        />
         <Show when={props.retrySetup}>
           {(retry) => (
             <InlineAlert tone="warning" role="alert">

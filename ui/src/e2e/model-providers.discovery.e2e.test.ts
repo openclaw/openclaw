@@ -18,7 +18,131 @@ const suite = createControlUiE2eSuite({
   startServerBeforeBrowser: true,
 });
 
+async function settleCatalog(page: import("playwright").Page) {
+  const dialog = page.locator('dialog.oc-modal-dialog[data-phase="open"]');
+  await dialog.waitFor();
+  await dialog.evaluate(async (element) => {
+    await document.fonts.ready;
+    await Promise.all(element.getAnimations().map((animation) => animation.finished));
+  });
+}
+
 suite.define(() => {
+  it.each([400, 820, 1280])(
+    "holds enabled controls through late account, local and reconnect events at %i px",
+    async (width) => {
+      await suite.withPage({ viewport: { width, height: 900 } }, async ({ page }) => {
+        const accounts = {
+          ts: 2,
+          providers: [],
+          providerCapabilities: [
+            capability("openai", { quickApiKeySetup: true }),
+            capability("anthropic", { quickApiKeySetup: true }),
+          ],
+        };
+        const detected = setup.makeDetection({
+          prepareOptions: setup.localPrepareOptions().filter((option) => option.id === "llama-cpp"),
+        });
+        const gateway = await installSetupGateway(page, {
+          featureMethods: [rpc.detect, rpc.prepare],
+          deferredMethods: [rpc.detect],
+          methodResponses: {
+            "models.authStatus": {
+              __mockError: { code: "UNAVAILABLE", message: "Inventory unavailable" },
+            },
+            [rpc.detect]: detected,
+          },
+        });
+        await openModelSetup(page, suite.server.baseUrl);
+        const catalog = page.locator("[data-models-catalog]");
+        const accountRetry = catalog.getByRole("button", { name: "Retry: Providers", exact: true });
+        await accountRetry.waitFor();
+        await gateway.waitForRequest(rpc.detect);
+        await settleCatalog(page);
+        const boxes = () =>
+          catalog.locator("button:enabled").evaluateAll((buttons) =>
+            Object.fromEntries(
+              buttons
+                .filter((button) => button.getClientRects().length)
+                .map((button) => {
+                  const { x, y, width: buttonWidth, height } = button.getBoundingClientRect();
+                  return [
+                    button
+                      .closest("[data-models-catalog-provider]")
+                      ?.getAttribute("data-models-catalog-provider") ??
+                      button.getAttribute("aria-label") ??
+                      button.textContent,
+                    [x, y, buttonWidth, height],
+                  ];
+                }),
+            ),
+          );
+        const stable = async (name: string, change: () => Promise<void>) => {
+          const before = await boxes();
+          expect(Object.keys(before).length).toBeGreaterThan(0);
+          await change();
+          await settleCatalog(page);
+          const after = await boxes();
+          for (const id of Object.keys(before)) {
+            if (id in after) {
+              expect.soft(after[id], name + ": " + id).toEqual(before[id]);
+            }
+          }
+        };
+        const local = catalog.locator('[data-prepare-choice="llama-cpp"]');
+        await stable("local results", async () => {
+          await gateway.resolveDeferred(rpc.detect, detected);
+          await local.waitFor();
+        });
+        await stable("account retry fails", async () => {
+          await gateway.deferNext("models.authStatus");
+          await accountRetry.click();
+          await gateway.waitForRequest("models.authStatus", { after: 1 });
+          await gateway.rejectDeferred("models.authStatus", {
+            code: "UNAVAILABLE",
+            message: "Inventory still unavailable",
+          });
+          await expect.poll(() => accountRetry.isEnabled()).toBe(true);
+        });
+        await stable("accounts arrive", async () => {
+          await gateway.setMethodResponse("models.authStatus", accounts);
+          await accountRetry.click();
+          await catalog.locator('[data-models-catalog-provider="account:openai"]').waitFor();
+          await local.waitFor();
+        });
+        const check = catalog.getByRole("button", { name: "Check again", exact: true });
+        await stable("empty detection", async () => {
+          await gateway.deferNext(rpc.detect);
+          await check.click();
+          await gateway.waitForRequest(rpc.detect, { after: 1 });
+          await gateway.resolveDeferred(rpc.detect, setup.makeDetection({}));
+          await local.waitFor({ state: "hidden" });
+          await expect.poll(() => check.isEnabled()).toBe(true);
+        });
+        await stable("failed detection", async () => {
+          await gateway.deferNext(rpc.detect);
+          await check.click();
+          await gateway.waitForRequest(rpc.detect, { after: 2 });
+          await gateway.rejectDeferred(rpc.detect, {
+            code: "UNAVAILABLE",
+            message: "Could not scan local models",
+          });
+          await catalog.getByRole("alert").waitFor();
+        });
+        await stable("local retry", async () => {
+          await catalog.getByRole("button", { name: "Retry", exact: true }).click();
+          await local.waitFor();
+        });
+        await stable("reconnect", async () => {
+          await reconnectMockGateway(page, gateway);
+          await gateway.waitForRequest(rpc.detect, { after: 4 });
+          await local.waitFor();
+          await expect.poll(() => check.isEnabled()).toBe(true);
+        });
+      });
+    },
+  );
+
   it.each([true, false])(
     "does not activate a prepared model before an explicit switch (prepared ref: %s)",
     async (preparedRef) => {
@@ -93,76 +217,82 @@ suite.define(() => {
     });
   });
 
-  it("reports a discovery load failure once without starting setup", async () => {
-    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
-      const module = controlUiE2eBuiltModuleRequest(
-        "ui/src/pages/model-setup/model-setup-page.tsx",
-      );
-      const failSetup = Promise.withResolvers<void>();
-      await page.route(module, async (route) => {
-        await failSetup.promise;
-        await route.abort("failed");
-      });
-      const gateway = await installSetupGateway(page, {
-        featureMethods: [rpc.detect],
-        methodResponses: {
-          "models.authStatus": {
-            ts: 1,
-            providers: [],
-            providerCapabilities: [capability("openai", { quickApiKeySetup: true })],
+  it.each([400, 820, 1280])(
+    "reports a discovery load failure once without moving controls at %i px",
+    async (width) => {
+      await suite.withPage({ viewport: { width, height: 900 } }, async ({ page }) => {
+        const module = controlUiE2eBuiltModuleRequest(
+          "ui/src/pages/model-setup/model-setup-page.tsx",
+        );
+        const failSetup = Promise.withResolvers<void>();
+        await page.route(module, async (route) => {
+          await failSetup.promise;
+          await route.abort("failed");
+        });
+        const gateway = await installSetupGateway(page, {
+          featureMethods: [rpc.detect],
+          methodResponses: {
+            "models.authStatus": {
+              ts: 1,
+              providers: [],
+              providerCapabilities: [capability("openai", { quickApiKeySetup: true })],
+            },
+            [rpc.detect]: setup.makeDetection({ setupComplete: true }),
           },
-          [rpc.detect]: setup.makeDetection({ setupComplete: true }),
-        },
+        });
+        await page.goto(suite.server.baseUrl + "settings/model-providers");
+        const discover = page.locator("[data-models-add-provider]");
+        await discover.click();
+        const account = page.locator('[data-models-catalog-provider="account:openai"] button');
+        await account.waitFor();
+        await settleCatalog(page);
+        expect(await account.isEnabled()).toBe(true);
+        const beforeFailure = await account.boundingBox();
+        expect(beforeFailure).not.toBeNull();
+        failSetup.resolve();
+        const error = /Couldn’t complete the request/u;
+        const toast = page.locator("openclaw-toast-host .app-toast").filter({ hasText: error });
+        await expect.poll(() => toast.count()).toBe(1);
+        await page.getByRole("button", { name: "Retry: Local models", exact: true }).waitFor();
+        expect(await account.boundingBox()).toEqual(beforeFailure);
+        expect(await page.locator(".callout.danger").filter({ hasText: error }).count()).toBe(0);
+        expect(await page.getByRole("dialog", { name: "Add a provider" }).count()).toBe(1);
+        await page.locator("[data-models-catalog-search]").waitFor();
+        expect(await discover.isEnabled()).toBe(true);
+        expect(await gateway.getRequests(rpc.detect)).toHaveLength(0);
+        const failed = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [toast], {
+          animations: "disabled",
+        });
+        await writeFile(
+          path.join(suite.artifactDir, "recovery-module-error-" + width + ".png"),
+          failed.png,
+        );
+        const catalog = page.locator("[data-models-catalog]");
+        const search = catalog.getByRole("searchbox");
+        await search.fill("llama");
+        const local = catalog.getByRole("tab", { name: "Local models", exact: true });
+        await local.click();
+        const retry = catalog.getByRole("button", { name: "Retry: Local models", exact: true });
+        await retry.waitFor();
+        await page.unroute(module);
+        await retry.click();
+        await gateway.waitForRequest(rpc.detect);
+        await catalog.getByText("No providers match your search.", { exact: true }).waitFor();
+        expect(await retry.count()).toBe(0);
+        expect(await search.inputValue()).toBe("llama");
+        expect(await local.getAttribute("aria-selected")).toBe("true");
+        expect(await gateway.getRequests(rpc.detect)).toHaveLength(1);
+        await page.getByRole("button", { name: "Close provider setup", exact: true }).click();
+        await expect.poll(() => page.getByRole("dialog").count()).toBe(0);
+        await discover.click();
+        await page.locator("[data-models-catalog-search]").waitFor();
+        await gateway.waitForRequest(rpc.detect, { after: 1 });
+        expect(await gateway.getRequests(rpc.detect)).toHaveLength(2);
+        expect(await page.getByRole("dialog").count()).toBe(1);
+        expect(await toast.count()).toBe(1);
       });
-      await page.goto(suite.server.baseUrl + "settings/model-providers");
-      const discover = page.locator("[data-models-add-provider]");
-      await discover.click();
-      const account = page.locator('[data-models-catalog-provider="account:openai"] button');
-      await account.waitFor();
-      await page.evaluate(() => document.fonts.ready);
-      expect(await account.isEnabled()).toBe(true);
-      const beforeFailure = await account.boundingBox();
-      expect(beforeFailure).not.toBeNull();
-      failSetup.resolve();
-      const error = /Couldn’t complete the request/u;
-      const toast = page.locator("openclaw-toast-host .app-toast").filter({ hasText: error });
-      await expect.poll(() => toast.count()).toBe(1);
-      await page.getByRole("button", { name: "Retry: Local models", exact: true }).waitFor();
-      expect(await account.boundingBox()).toEqual(beforeFailure);
-      expect(await page.locator(".callout.danger").filter({ hasText: error }).count()).toBe(0);
-      expect(await page.getByRole("dialog", { name: "Add a provider" }).count()).toBe(1);
-      await page.locator("[data-models-catalog-search]").waitFor();
-      expect(await discover.isEnabled()).toBe(true);
-      expect(await gateway.getRequests(rpc.detect)).toHaveLength(0);
-      const failed = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [toast], {
-        animations: "disabled",
-      });
-      await writeFile(path.join(suite.artifactDir, "recovery-module-error.png"), failed.png);
-      const catalog = page.locator("[data-models-catalog]");
-      const search = catalog.getByRole("searchbox");
-      await search.fill("llama");
-      const local = catalog.getByRole("tab", { name: "Local models", exact: true });
-      await local.click();
-      const retry = catalog.getByRole("button", { name: "Retry: Local models", exact: true });
-      await retry.waitFor();
-      await page.unroute(module);
-      await retry.click();
-      await gateway.waitForRequest(rpc.detect);
-      await catalog.getByText("No providers match your search.", { exact: true }).waitFor();
-      expect(await retry.count()).toBe(0);
-      expect(await search.inputValue()).toBe("llama");
-      expect(await local.getAttribute("aria-selected")).toBe("true");
-      expect(await gateway.getRequests(rpc.detect)).toHaveLength(1);
-      await page.getByRole("button", { name: "Close provider setup", exact: true }).click();
-      await expect.poll(() => page.getByRole("dialog").count()).toBe(0);
-      await discover.click();
-      await page.locator("[data-models-catalog-search]").waitFor();
-      await gateway.waitForRequest(rpc.detect, { after: 1 });
-      expect(await gateway.getRequests(rpc.detect)).toHaveLength(2);
-      expect(await page.getByRole("dialog").count()).toBe(1);
-      expect(await toast.count()).toBe(1);
-    });
-  });
+    },
+  );
 
   it.each([
     { kind: "auth", loseAccess: false },

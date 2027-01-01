@@ -12,7 +12,7 @@ registerModelSetupEnglish();
 
 type Candidate = SystemAgentSetupDetectResult["candidates"][number];
 
-function candidateStatus(candidate: Candidate): string {
+export function candidateStatus(candidate: Candidate): string {
   if (candidate.modelTarget === "utility") {
     return t("modelSetup.utility.role");
   }
