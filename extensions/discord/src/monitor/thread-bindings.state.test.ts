@@ -250,6 +250,36 @@ it.each(["startup", "write"])("keeps an in-memory fallback after failed %s", asy
   expect(stores.openSyncKeyedStore).not.toHaveBeenCalled();
 });
 
+it.each(["bindingId", "targetSessionKey"] as const)(
+  "keeps a binding whose queued removal by %s was revoked",
+  async (by) => {
+    const saved = persistedBinding();
+    const rows = installCanonicalRows([saved]);
+    const manager = await persistentManager();
+    const { entered, finish } = pauseNextWrite(rows);
+    const touching = manager.touchThread({ threadId: "thread-1", at: 200 });
+    await entered.promise;
+    let current = true;
+    const removal = getSessionBindingService().unbind({
+      [by]: by === "bindingId" ? saved.key : saved.value.targetSessionKey,
+      scope: bindingScope,
+      reason: "manual",
+      assertCurrent: () => {
+        if (!current) {
+          throw new Error("Command revoked");
+        }
+      },
+    });
+    const refused = expect(removal).rejects.toThrow("Command revoked");
+    current = false;
+    finish.resolve();
+    await touching;
+    await refused;
+    const kept = { ...saved.value, lastActivityAt: 200 };
+    expect([rows.get(saved.key), manager.getByThreadId("thread-1")]).toEqual([kept, kept]);
+  },
+);
+
 it("does not turn revoked bind authority into an in-memory fallback", async () => {
   const manager = await persistentManager([persistedBinding()]);
   const { entered, finish } = pauseNextWrite();

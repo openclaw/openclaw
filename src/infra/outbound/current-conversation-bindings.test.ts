@@ -496,6 +496,19 @@ it("drops persisted bindings with invalid expiration timestamps", async () => {
   expect(resolveGeneric(workspaceConversation("user:U123"))).toBeNull();
 });
 
+it("keeps a durable generic binding without an expiry when both lifetime limits are off", async () => {
+  vi.setSystemTime(new Date("2026-03-06T10:00:00.000Z"));
+  const binding = await bindGeneric({
+    targetSessionKey: "agent:main:bound",
+    targetKind: "session",
+    conversation: workspaceConversation("user:U123"),
+    lifetime: { idleTimeoutMs: 0, maxAgeMs: 0 },
+  });
+  expect(binding?.expiresAt).toBeUndefined();
+  vi.setSystemTime(new Date("2027-03-06T10:00:00.000Z"));
+  expect(resolveWorkspace("user:U123")).toMatchObject({ targetSessionKey: "agent:main:bound" });
+});
+
 it("does not bind generic current conversations when ttl expiry overflows", async () => {
   vi.setSystemTime(new Date(8_640_000_000_000_000));
 

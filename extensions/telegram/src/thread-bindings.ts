@@ -185,7 +185,11 @@ async function initializeThreadBindingManager(
         return nextRecord;
       });
     },
-    unbindConversation: ({ conversationId: conversationIdRaw, throwOnPersistError }) =>
+    unbindConversation: ({
+      conversationId: conversationIdRaw,
+      throwOnPersistError,
+      assertCurrent,
+    }) =>
       mutate(async () => {
         const mutation = captureConversationMutation(conversationIdRaw);
         if (!mutation?.previous) {
@@ -196,10 +200,15 @@ async function initializeThreadBindingManager(
           remove: true,
           reason: "unbind-conversation",
           throwOnError: throwOnPersistError,
+          assertCurrent,
         });
         return removed;
       }),
-    unbindBySessionKey: ({ targetSessionKey: targetSessionKeyRaw, throwOnPersistError }) =>
+    unbindBySessionKey: ({
+      targetSessionKey: targetSessionKeyRaw,
+      throwOnPersistError,
+      assertCurrent,
+    }) =>
       mutate(() =>
         updateTelegramBindingsBySessionKey({
           manager,
@@ -209,6 +218,7 @@ async function initializeThreadBindingManager(
             remove: true,
             reason: "unbind-session",
             throwOnError: throwOnPersistError,
+            assertCurrent,
           },
         }),
       ),
@@ -459,19 +469,21 @@ async function initializeThreadBindingManager(
       manager.updateConversationSync(conversationId, (current) => ({ ...current, lastActivityAt }));
     },
     touchConversationAsync: manager.touchConversation,
-    unbindConversation: (conversationId, reason) =>
+    unbindConversation: (conversationId, reason, assertCurrent) =>
       manager.unbindConversation({
         conversationId,
         reason,
         sendFarewell: false,
         throwOnPersistError: true,
+        assertCurrent,
       }),
-    unbindBySessionKey: (targetSessionKey, reason) =>
+    unbindBySessionKey: (targetSessionKey, reason, assertCurrent) =>
       manager.unbindBySessionKey({
         targetSessionKey,
         reason,
         sendFarewell: false,
         throwOnPersistError: true,
+        assertCurrent,
       }),
   });
 
@@ -532,7 +544,12 @@ async function updateTelegramBindingsBySessionKey(params: {
   runtime: TelegramRuntime;
   targetSessionKey: string;
   update?: (entry: TelegramThreadBindingRecord, now: number) => TelegramThreadBindingRecord;
-  mutationOptions: { reason: string; remove?: boolean; throwOnError?: boolean };
+  mutationOptions: {
+    reason: string;
+    remove?: boolean;
+    throwOnError?: boolean;
+    assertCurrent?: () => void;
+  };
 }): Promise<TelegramThreadBindingRecord[]> {
   const targetSessionKey = params.targetSessionKey.trim();
   if (!targetSessionKey) {

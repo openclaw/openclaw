@@ -65,8 +65,16 @@ function createAccountScopedBindingAdapter<T>(params: {
   listBySessionKey: (targetSessionKey: string) => T[];
   getByConversation: (ref: ConversationRef) => T | null | undefined;
   touchConversation: (conversationId: string, at?: number) => unknown;
-  unbindConversation: (conversationId: string, reason: string) => T | null | Promise<T | null>;
-  unbindBySessionKey: (targetSessionKey: string, reason: string) => T[] | Promise<T[]>;
+  unbindConversation: (
+    conversationId: string,
+    reason: string,
+    assertCurrent?: () => void,
+  ) => T | null | Promise<T | null>;
+  unbindBySessionKey: (
+    targetSessionKey: string,
+    reason: string,
+    assertCurrent?: () => void,
+  ) => T[] | Promise<T[]>;
 }): SessionBindingAdapter {
   const conversationIdFromBinding = (bindingId?: string) =>
     resolveThreadBindingConversationIdFromBindingId({ accountId: params.accountId, bindingId });
@@ -93,13 +101,16 @@ function createAccountScopedBindingAdapter<T>(params: {
     },
     unbind: async (input) => {
       if (input.targetSessionKey?.trim()) {
-        return (await params.unbindBySessionKey(input.targetSessionKey, input.reason)).map(
-          params.project,
+        const removed = await params.unbindBySessionKey(
+          input.targetSessionKey,
+          input.reason,
+          input.assertCurrent,
         );
+        return removed.map(params.project);
       }
       const conversationId = conversationIdFromBinding(input.bindingId);
       const removed = conversationId
-        ? await params.unbindConversation(conversationId, input.reason)
+        ? await params.unbindConversation(conversationId, input.reason, input.assertCurrent)
         : null;
       return removed ? [params.project(removed)] : [];
     },

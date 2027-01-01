@@ -69,7 +69,7 @@ let lateUnbindFailure: string | Error | undefined;
 let unbindRemovesNothing = false;
 let unbindSupported = true;
 let bindingsDurable = true;
-let onRouteStep: ((step: "read" | "bind" | "removed") => void) | undefined;
+let onRouteStep: ((step: "read" | "bind" | "unbind" | "removed") => void) | undefined;
 let previousRegistry: ReturnType<typeof captureActivePluginRegistrySnapshot>;
 
 const unknownOutcome = () =>
@@ -179,6 +179,8 @@ beforeEach(() => {
       return record;
     },
     unbind: async (input) => {
+      onRouteStep?.("unbind");
+      input.assertCurrent?.();
       if (unbindFailure) {
         throw typeof unbindFailure === "string" ? new Error(unbindFailure) : unbindFailure;
       }
@@ -725,9 +727,11 @@ it.each([
   { body: "/private on", step: "read", from: dmKey, blocked: "creating the session" },
   { body: "/private on", step: "bind", from: dmKey, blocked: "binding the DM" },
   { body: "/private off", step: "read", from: dmKey, blocked: "removing the route" },
+  { body: "/private off", step: "unbind", from: dmKey, blocked: "the route removal is saved" },
   { body: "/private off", step: "removed", from: dmKey, blocked: "resetting the session" },
   { body: "/private off", step: "bind", from: "agent:main:focus", blocked: "restoring a route" },
   { body: "/session unbind", step: "read", from: dmKey, blocked: "removing the route" },
+  { body: "/session unbind", step: "unbind", from: dmKey, blocked: "the route removal is saved" },
 ] as const)(
   "$body changes nothing when the sender loses access before $blocked",
   async ({ body, step, from }) => {
@@ -758,7 +762,9 @@ it.each([
       if (leaving) {
         command.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
       }
+      const steps: string[] = [];
       onRouteStep = (current) => {
+        steps.push(current);
         if (current === step) {
           setRuntimeConfigSnapshot({
             ...cfg,
@@ -774,6 +780,7 @@ it.each([
       );
       expect(records.map((record) => record.targetSessionKey)).toEqual(routes);
       expect(privateSessionKeys(cfg)).toEqual(sessions);
+      expect(steps.includes("removed")).toBe(step === "removed");
       expect(resetCommit.count).toBe(0);
     });
   },

@@ -282,6 +282,38 @@ describe("telegram thread bindings", () => {
     expect(await storedBindings()).toEqual([]);
   });
 
+  it.each([
+    { persist: true, by: "bindingId" },
+    { persist: true, by: "targetSessionKey" },
+    { persist: false, by: "bindingId" },
+    { persist: false, by: "targetSessionKey" },
+  ] as const)(
+    "keeps a binding whose queued removal was revoked (persist=$persist, by=$by)",
+    async ({ persist, by }) => {
+      const manager = await createManager({ accountId: "authority", persist });
+      const service = getSessionBindingService();
+      const bound = await bind(manager.accountId, "agent:main:subagent:kept");
+      const stored = await storedBindings();
+      let current = true;
+      const removal = service.unbind({
+        [by]: bound[by],
+        scope: bound.conversation,
+        reason: "manual",
+        assertCurrent: () => {
+          if (!current) {
+            throw new Error("Command revoked");
+          }
+        },
+      });
+      current = false;
+      await expect(removal).rejects.toThrow("Command revoked");
+      expect(manager.getByConversationId("thread")).toMatchObject({
+        targetSessionKey: bound.targetSessionKey,
+      });
+      expect(await storedBindings()).toEqual(stored);
+    },
+  );
+
   it.each(["before-commit", "after-commit", "after-commit-readonly"] as const)(
     "preserves synchronous SDK touch ordering with a worker binding (%s)",
     async (phase) => {

@@ -64,6 +64,7 @@ export type ThreadBindingManager = {
     farewellText?: string;
   }) => Promise<ThreadBindingRecord | null>;
   unbindBySessionKey: (params: {
+    assertCurrent?: () => void;
     targetSessionKey: string;
     targetKind?: ThreadBindingTargetKind;
     reason?: string;

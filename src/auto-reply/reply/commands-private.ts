@@ -251,11 +251,11 @@ export async function closePrivateSession(
     if (!bound) {
       return;
     }
-    assertCurrent();
     const removed = await bindings.unbind({
       bindingId: bound.bindingId,
       scope: bound.conversation,
       reason: "private-off",
+      assertCurrent,
     });
     if (!removed.some((record) => record.bindingId === bound.bindingId)) {
       throw new Error("the private route could not be removed");

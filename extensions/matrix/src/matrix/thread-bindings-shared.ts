@@ -46,6 +46,7 @@ export type MatrixThreadBindingManagerV2 = MatrixThreadBindingManager & {
   touchBindingAsync: (bindingId: string, at?: number) => Promise<void>;
   removeBindingsAsync: (
     records: readonly MatrixThreadBindingRecord[],
+    assertCurrent?: () => void,
   ) => Promise<MatrixThreadBindingRecord[]>;
   setIdleTimeoutBySessionKeyAsync: (params: {
     targetSessionKey: string;

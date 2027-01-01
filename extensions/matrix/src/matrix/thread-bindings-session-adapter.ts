@@ -115,8 +115,9 @@ export function createMatrixSessionBindingAdapter(
     records: MatrixThreadBindingRecord[],
     reason: string | ((record: MatrixThreadBindingRecord) => string | undefined),
     onRemoved?: (record: MatrixThreadBindingRecord) => void,
+    assertCurrent?: () => void,
   ) => {
-    const removed = await removeBindingsAsync(records);
+    const removed = await removeBindingsAsync(records, assertCurrent);
     if (removed.length === 0) {
       return [];
     }
@@ -329,6 +330,8 @@ export function createMatrixSessionBindingAdapter(
           return false;
         }),
         input.reason,
+        undefined,
+        input.assertCurrent,
       );
     },
   };

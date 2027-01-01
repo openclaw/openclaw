@@ -394,7 +394,10 @@ export async function createMatrixThreadBindingManager(params: {
     void persistQueue.catch(() => {});
     return operation;
   };
-  const removeBindingsAsync = async (records: readonly MatrixThreadBindingRecord[]) => {
+  const removeBindingsAsync = async (
+    records: readonly MatrixThreadBindingRecord[],
+    assertInputCurrent?: () => void,
+  ) => {
     const requested = new Map(records.map((record) => [resolveBindingKey(record), record]));
     let removed: MatrixThreadBindingRecord[] = [];
     await mutateBindings((current) => {
@@ -406,7 +409,7 @@ export async function createMatrixThreadBindingManager(params: {
       return removed.length
         ? current.filter((record) => !removedKeys.has(resolveBindingKey(record)))
         : null;
-    });
+    }, assertInputCurrent);
     return removed;
   };
   const touchBinding = (bindingId: string, at?: number) => {

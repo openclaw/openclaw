@@ -561,6 +561,7 @@ function createLoadedThreadBindingManager(
             continue;
           }
           const entry = await unbindThread({
+            assertCurrent: unbindParams.assertCurrent,
             threadId: binding.threadId,
             reason: unbindParams.reason,
             sendFarewell: unbindParams.sendFarewell,

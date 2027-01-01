@@ -890,6 +890,37 @@ describe("matrix thread bindings", () => {
     expect(await readPersistedLastActivityAt(bindingsPath)).toBe(binding.boundAt + 15_000);
   });
 
+  it.each(["bindingId", "targetSessionKey"] as const)(
+    "keeps a binding whose queued removal by %s was revoked",
+    async (by) => {
+      const manager = await createBindingManager();
+      const bound = await bindCurrentThread();
+      const earlier = bindCurrentThread({
+        conversationId: "$earlier",
+        targetSessionKey: "agent:ops:subagent:earlier",
+      });
+      let current = true;
+      const removal = getSessionBindingService().unbind({
+        [by]: bound[by],
+        scope: bound.conversation,
+        reason: "manual",
+        assertCurrent: () => {
+          if (!current) {
+            throw new Error("Command revoked");
+          }
+        },
+      });
+      const refused = expect(removal).rejects.toThrow("Command revoked");
+      current = false;
+      await earlier;
+      await refused;
+      const kept = { conversationId: "$thread", targetSessionKey: bound.targetSessionKey };
+      expect(manager.listBindings()).toContainEqual(expect.objectContaining(kept));
+      const persisted = await readPersistedBindings(await resolveBindingsFilePath());
+      expect(persisted.bindings).toContainEqual(expect.objectContaining(kept));
+    },
+  );
+
   it.each(["bind", "unbind"] as const)(
     "captures an explicit persistence snapshot after a queued %s settles",
     async (operation) => {

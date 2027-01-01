@@ -52,6 +52,7 @@ export type SessionBindingUnbindInput = {
   targetSessionKey?: string;
   scope?: SessionBindingScope;
   reason: string;
+  assertCurrent?: () => void;
 };
 
 export type SessionBindingCapabilities = {
