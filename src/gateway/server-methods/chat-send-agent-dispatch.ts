@@ -56,6 +56,7 @@ import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/age
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
 import { updateChatRunProvider } from "../chat-abort.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
+import { isRestoredInputPaused } from "../queued-chat-input-admission.js";
 import { recordSessionOperatorSource } from "../session-operator-sources.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { prepareGatewaySkillLibraryTurn } from "../skill-library-authoring.js";
@@ -282,16 +283,22 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
   });
   bindReplySourcePreparationRetry(admission.sourceRef.input, retryDispatch);
   let waitingEntry = admission.admittedSessionEntry ?? admission.initialSessionEntry;
+  const readWaitingEntry = () =>
+    (waitingEntry =
+      getSessionRowProjection(context)?.readCapabilityEntry({
+        agentId,
+        storePath,
+        key: sessionKey,
+      })?.entry ?? waitingEntry);
+  runWithoutSessionActorStorage(() => {
+    if (isRestoredInputPaused(session.clientRunId, readWaitingEntry()?.queuePausedAt)) {
+      admission.sourceRef.input.paused = true;
+    }
+  });
   admission.sourceRef.input.chatAwaitsResult = () =>
-    runWithoutSessionActorStorage(() => {
-      waitingEntry =
-        getSessionRowProjection(context)?.readCapabilityEntry({
-          agentId,
-          storePath,
-          key: sessionKey,
-        })?.entry ?? waitingEntry;
-      return isChatSendSessionAwaitingResult(session, waitingEntry);
-    });
+    runWithoutSessionActorStorage(() =>
+      isChatSendSessionAwaitingResult(session, readWaitingEntry()),
+    );
   const {
     emit: emitServerTiming,
     emitFirstAssistant: emitFirstAssistantServerTiming,

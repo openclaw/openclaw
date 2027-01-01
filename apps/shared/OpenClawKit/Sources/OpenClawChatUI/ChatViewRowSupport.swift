@@ -104,6 +104,29 @@ struct ChatRowPassInputs {
     var replyLines: [UUID: ChatReplyLine] = [:]
     /// Consecutive messages forwarded from one chat, by row.
     var forwarded: [UUID: ChatForwardedPlacement] = [:]
+    var actionSources: [OpenClawChatMessage]
+
+    var forHistoricalText: Self {
+        var inputs = self
+        inputs.actionSources = []
+        return inputs
+    }
+
+    func actionMessage(for message: OpenClawChatMessage) -> OpenClawChatMessage {
+        guard message.presentationBlockIndex != nil else { return message }
+        return self.actionSources.first { $0.id == message.id } ?? message
+    }
+
+    func isOwn(_ message: OpenClawChatMessage) -> Bool {
+        message.role.lowercased() == "user" && self.peers[message.presentationID] == nil
+    }
+
+    #if os(iOS)
+    func isOwnMessage(_ cell: ChatAssistantListCell) -> Bool {
+        guard case let .row(.message(message)) = cell.part else { return false }
+        return self.isOwn(message)
+    }
+    #endif
 
     @MainActor
     func tools(for message: OpenClawChatMessage, model: OpenClawChatViewModel) -> [OpenClawChatPendingToolCall] {

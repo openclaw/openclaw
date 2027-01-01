@@ -52,7 +52,10 @@ import { beginAgentJob } from "../agent-turn/agent-job.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
 import type { ClaimedChatImage } from "../chat-image-upload.js";
 import { captureIosCompletion } from "../notification-run-facts.js";
-import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
+import {
+  isRestoredInputPaused,
+  readQueuedChatInputAdmission,
+} from "../queued-chat-input-admission.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
@@ -520,6 +523,7 @@ export async function admitChatSend(
             sessionId: admittedSessionId,
             sessionKeys: [sessionKey],
           }) === undefined &&
+          !isRestoredInputPaused(clientRunId, latestEntry?.queuePausedAt) &&
           !isChatSendSessionAwaitingResult(session, latestEntry);
         if (p.requireIdle && !idleForInput) {
           throw new Error(CHAT_SESSION_BUSY);
@@ -716,10 +720,17 @@ export async function admitChatSend(
       handler?.takeSessionInterventionDecision?.()?.();
     }
   } catch (err) {
+    const retryAdopted =
+      (await params.adoptConcurrentSession?.(err)) === true &&
+      !admittedRunAbort.controller.signal.aborted &&
+      isPendingReservationCurrent();
     const pendingReservationAtFailure = reservation.clear();
     admittedRunAbort.cleanup();
     gatewayWorkAdmission?.release();
     releaseCapturedOperator();
+    if (retryAdopted) {
+      throw err;
+    }
     respondChatSendWorkAdmissionFailure(
       params,
       err,
@@ -888,8 +899,13 @@ export async function admitChatSend(
       chatSendTraceAttributes,
       assertInitialSkillSelection,
       cleanupAdmittedRun,
-      finishAbortedChatSend: () =>
+      finishAbortedChatSend: (phase?: "preparing") =>
         publishAbortedChatSend({
+          unsubmittedRecording:
+            phase === "preparing" &&
+            !request.p.requireIdle &&
+            !readQueuedChatInputAdmission(clientRunId) &&
+            request.normalizedAttachments.some((attachment) => attachment.type === "native-audio"),
           context,
           respond,
           runId: clientRunId,

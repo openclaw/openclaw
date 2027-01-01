@@ -13,6 +13,7 @@ import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
 import { getExistingFollowupQueue } from "../../auto-reply/reply/queue/state.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.js";
 import {
+  loadSessionEntry,
   patchSessionEntryCore,
   replaceSessionEntrySync,
   upsertSessionEntryCore,
@@ -28,6 +29,7 @@ import {
 import {
   beginSessionControllerSourceInjection,
   claimSessionControllerTask,
+  isSessionControllerSourceQueued,
   retireSessionControllerInput,
   releaseSessionControllerClaim,
   trackSessionControllerSourceWork,
@@ -72,8 +74,12 @@ afterEach(async () => {
 });
 
 async function setup(
-  params: { clearQueued?: true } = { clearQueued: true },
-  options: { roleScopes?: readonly OperatorScope[]; activeState?: "running" | "preparing" } = {},
+  params: { clearQueued?: true; pauseQueued?: true; runId?: string } = { clearQueued: true },
+  options: {
+    roleScopes?: readonly OperatorScope[];
+    activeState?: "running" | "preparing";
+    startedBy?: string;
+  } = {},
 ) {
   const { roleScopes, activeState = "running" } = options;
   const client = roleClient("view", "queued-stop-owner");
@@ -103,7 +109,7 @@ async function setup(
       queued,
       agentId: "main",
       sessionId,
-      owner: { connId: client.connId },
+      owner: { connId: options.startedBy ?? client.connId },
     });
     registerRpcSource(runId, run);
     return run;
@@ -286,6 +292,71 @@ it.each([
     }
   },
 );
+
+const readPausedAt = () => loadSessionEntry({ agentId: "main", sessionKey: key })?.queuePausedAt;
+
+it("Stop with pauseQueued holds the waiting messages", async () => {
+  const fixture = await setup({ pauseQueued: true });
+  await fixture.stop();
+  expect(fixture.respond.mock.calls[0]?.[0]).toBe(true);
+  expect([fixture.active, fixture.queued].map(aborted)).toEqual([true, false]);
+  expect(fixture.queued.input.paused).toBe(true);
+  expect(readPausedAt()).toEqual(expect.any(Number));
+});
+
+it("Stop with pauseQueued holds a steer the stopped reply did not take", async () => {
+  const fixture = await setup({ pauseQueued: true });
+  const { input } = fixture.queued;
+  input.policy = { ...input.policy, mode: "steer" };
+  const injection = beginSessionControllerSourceInjection(input);
+  expect(await injection.admit()).toBe(true);
+  await fixture.stop();
+  injection.finish(false);
+  expect(isSessionControllerSourceQueued(input)).toBe(true);
+  expect(input.paused).toBe(true);
+});
+
+it("Stop with pauseQueued releases the messages again when the pause cannot be saved", async () => {
+  const fixture = await setup({ pauseQueued: true });
+  fixture.active.input.abortSignal.addEventListener("abort", fixture.revoke, { once: true });
+  await fixture.stop().catch(() => undefined);
+  await vi.waitFor(() => expect(fixture.queued.input.paused).toBeUndefined());
+  expect(readPausedAt()).toBeUndefined();
+});
+
+it("Stop with pauseQueued stops the own reply but does not hold someone else's message", async () => {
+  const fixture = await setup({ pauseQueued: true });
+  const foreign = createActiveRun(key, {
+    runId: "foreign",
+    queued: true,
+    agentId: "main",
+    sessionId,
+    owner: { connId: "another-connection" },
+  });
+  registerRpcSource("foreign", foreign);
+  await fixture.stop();
+  expect(fixture.respond.mock.calls[0]?.[0]).toBe(true);
+  expect([fixture.active, fixture.queued, foreign].map(aborted)).toEqual([true, false, false]);
+  expect(foreign.input.paused).toBeUndefined();
+  expect(readPausedAt()).toBeUndefined();
+});
+
+it.each([
+  { name: "the run belongs to someone else", params: {}, startedBy: "another-connection" },
+  { name: "it names a single run", params: { runId: "active" }, startedBy: undefined },
+  {
+    name: "it also clears the queue",
+    params: { clearQueued: true as const },
+    startedBy: undefined,
+  },
+])("a refused Stop with pauseQueued holds nothing when $name", async ({ params, startedBy }) => {
+  const fixture = await setup({ pauseQueued: true, ...params }, { startedBy });
+  await fixture.stop();
+  expect(fixture.respond.mock.calls[0]?.[0]).toBe(false);
+  expect([fixture.active, fixture.queued].map(aborted)).toEqual([false, false]);
+  expect(fixture.queued.input.paused).toBeUndefined();
+  expect(readPausedAt()).toBeUndefined();
+});
 
 it("Stop without clearQueued preserves an agent request waiting for compaction", async () => {
   const fixture = await setup({}, { activeState: "preparing" });

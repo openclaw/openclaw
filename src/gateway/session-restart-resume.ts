@@ -252,6 +252,7 @@ async function persistRunningSessions(
               sourceRunId: recoverRetainedRequester
                 ? entry.resumeAfterRestart?.sourceRunId
                 : session.sourceRunId,
+              traceparent: recoverRetainedRequester ? undefined : session.traceparent,
               ...(directChat ? { directChat: true } : {}),
               operatorSource: recoverRetainedRequester
                 ? { kind: "unavailable", reason: "no-source" }
@@ -975,6 +976,7 @@ async function resumeRestartStore(
                     agentId,
                     sessionKey,
                     source: "restart",
+                    restartTraceparent: marker.traceparent,
                     restartProgress: showProgress ? context.lifecycleRuntime : undefined,
                     sourceRunId: marker.sourceRunId,
                     memoryImport,
