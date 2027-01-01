@@ -1596,10 +1596,12 @@ describe("protected contributor capacity", () => {
       assert.deepEqual(closed(h), [22]);
     });
   }
-  for (const [action, incomplete] of ["opened", "reopened"].flatMap((event) =>
-    ["inventory", "history"].map((source) => [event, source]),
+  for (const [action, incomplete, settled] of ["opened", "reopened"].flatMap((event) =>
+    ["inventory", "history"].flatMap((source) =>
+      ["receipt", "retained-override"].map((evidence) => [event, source, evidence]),
+    ),
   )) {
-    it(`reconciles ${action} after incomplete ${incomplete} while later settled admissions occupy capacity`, async () => {
+    it(`reconciles ${action} after incomplete ${incomplete} while a later ${settled} occupies capacity`, async () => {
       const h = harness(inventory(20, 1), 20, action);
       const target = h.state.get(20);
       if (action === "reopened") {
@@ -1631,9 +1633,25 @@ describe("protected contributor capacity", () => {
       h.github.rest.issues.listComments = comments;
       const next = entry(21);
       h.state.set(21, next);
-      h.context.payload = { action: "opened", pull_request: structuredClone(next.pr) };
-      await h.run();
-      assert.match(next.comments[0].body, /episode=initial admitted/);
+      if (settled === "receipt") {
+        h.context.payload = { action: "opened", pull_request: structuredClone(next.pr) };
+        await h.run();
+        assert.match(next.comments[0].body, /episode=initial admitted/);
+      } else {
+        next.pr.labels.push({ name: "r: too-many-prs-override" });
+        next.pr.updated_at = at(30);
+        next.timeline.push(
+          {
+            id: 901,
+            event: "labeled",
+            created_at: at(22),
+            actor: author,
+            label: { name: "r: too-many-prs-override" },
+          },
+          { id: 902, event: "reopened", created_at: at(30), actor: author },
+        );
+        assert.equal(next.comments.length, 0);
+      }
       h.state.get(1).pr.labels = [];
       h.state.get(1).timeline.push({
         id: 9999,

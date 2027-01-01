@@ -88,12 +88,13 @@ export function admittedCapacity(snapshot) {
   const episode = capacityEpisode(snapshot);
   if (
     episode &&
-    capacityProtectionEvents(snapshot).some(
-      (event) =>
-        event.label?.name === CAPACITY_OVERRIDE &&
-        (time(event.created_at) > episode.at ||
-          (time(event.created_at) === episode.at && event.id > episode.eventId)),
-    )
+    (labelsOf(snapshot.pr).includes(CAPACITY_OVERRIDE) ||
+      capacityProtectionEvents(snapshot).some(
+        (event) =>
+          event.label?.name === CAPACITY_OVERRIDE &&
+          (time(event.created_at) > episode.at ||
+            (time(event.created_at) === episode.at && event.id > episode.eventId)),
+      ))
   ) {
     return true;
   }
