@@ -18,11 +18,12 @@ const sessionKey = "agent:main:queue-control";
 const prompt = "Read the sample project.";
 const messages = ["First: list the files.", "Second: run the tests.", "Third: write a summary."];
 const edited = "First: list only the source files.";
+const editedWhilePaused = "Second: edited while the queue was paused.";
 
 async function startProvider() {
   const asked: string[] = [];
   let held: ServerResponse | undefined;
-  const known = [prompt, ...messages, edited];
+  const known = [prompt, ...messages, edited, editedWhilePaused];
   const reserved = await reserveTestPortListener({
     offsets: [0],
     createListener: () =>
@@ -175,16 +176,21 @@ describe.skipIf(!enabled)("Queue control through a real Gateway", () => {
                 await expect.poll(() => page.locator(".session-glyph__ring").count()).toBe(0);
                 await picture("queue-paused.png");
 
+                await rows.filter({ hasText: second }).dblclick();
+                await rows.locator(".chat-queue__edit-input").fill(editedWhilePaused);
+                await rows.locator(".chat-queue__edit-input").press("Enter");
+                await expect.poll(texts).toEqual([third, edited, editedWhilePaused]);
+
                 await page.reload();
                 await waitForControlUiGatewayReady(page);
                 await paused.waitFor();
-                await expect.poll(texts).toEqual([third, edited, second]);
+                await expect.poll(texts).toEqual([third, edited, editedWhilePaused]);
                 expect(provider.asked).toEqual([prompt]);
 
                 await paused.locator(".chat-queue__resume").click();
                 await expect
                   .poll(() => provider.asked, { timeout: 60_000 })
-                  .toEqual([prompt, third, edited, second]);
+                  .toEqual([prompt, third, edited, editedWhilePaused]);
                 await expect.poll(() => rows.count()).toBe(0);
                 await picture("queue-done.png");
               },

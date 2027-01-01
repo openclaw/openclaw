@@ -65,6 +65,7 @@ import kotlinx.serialization.json.jsonPrimitive
 @Composable
 internal fun ProviderSignInDialog(
   controller: ProviderAuthController,
+  initialSearch: String = "",
   onDismiss: () -> Unit,
 ) {
   val state by controller.state.collectAsState()
@@ -85,7 +86,7 @@ internal fun ProviderSignInDialog(
     }
   var apiKeyProvider by remember(controller) { mutableStateOf<String?>(null) }
   var apiKey by remember(controller) { mutableStateOf("") }
-  var search by remember(controller) { mutableStateOf("") }
+  var search by remember(controller) { mutableStateOf(initialSearch) }
   val loginOptions =
     state.loginOptions
       .filter {

@@ -59,6 +59,10 @@ it("keeps the learning state off the hub tabs row in native embeds at phone widt
       tabs.top < state.bottom;
     expect(intersects).toBe(false);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+    find(".sw-learning__state").style.fontSize = "28px";
+    expect(find(".sw-learning__gear").getBoundingClientRect().right).toBeLessThanOrEqual(
+      window.innerWidth,
+    );
   } finally {
     mounted.unmount();
     vi.unstubAllGlobals();

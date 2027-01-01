@@ -185,10 +185,10 @@ class ChatModelPickerTest {
     }
     assertEquals("O", providerFallbackLabel(" openai"))
     assertEquals("", providerFallbackLabel(" -- "))
-    assertEquals(0xFF10A37FL, providerBrandTintArgb("codex"))
-    assertEquals(0xFFD97757L, providerBrandTintArgb("claude"))
-    assertEquals(0xFF4285F4L, providerBrandTintArgb("gemini"))
-    assertEquals(null, providerBrandTintArgb("openrouter"))
+    assertEquals(null, providerBrandTintArgb("codex", dark = true))
+    assertEquals(listOf(0xFFB54B24L, 0xFFFFAB82L), listOf(false, true).map { providerBrandTintArgb("claude", it) })
+    assertEquals(listOf(0xFF335DA5L, 0xFF9BBFFFL), listOf(false, true).map { providerBrandTintArgb("gemini", it) })
+    assertEquals(null, providerBrandTintArgb("openrouter", dark = false))
   }
 
   @Test

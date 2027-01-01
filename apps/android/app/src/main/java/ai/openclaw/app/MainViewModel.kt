@@ -3,9 +3,13 @@ package ai.openclaw.app
 import ai.openclaw.app.chat.ChatActiveRunPresentation
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatConnectorCatalog
 import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatDisplayOptions
+import ai.openclaw.app.chat.ChatEndPullDestination
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
+import ai.openclaw.app.chat.ChatMentionCandidate
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatPendingToolCall
@@ -49,7 +53,13 @@ import ai.openclaw.app.ui.GatewayProxyAuthAction
 import ai.openclaw.app.ui.GatewaySavedAuthAction
 import ai.openclaw.app.ui.LaunchBrowserSignIn
 import ai.openclaw.app.ui.SettingsRoute
+import ai.openclaw.app.ui.SetupMethodPage
+import ai.openclaw.app.ui.chat.AttachmentPreparation
+import ai.openclaw.app.ui.chat.AttachmentTooLargeException
 import ai.openclaw.app.ui.chat.CHAT_COMPOSER_MAX_ATTACHMENTS
+import ai.openclaw.app.ui.chat.ChatAttachmentSource
+import ai.openclaw.app.ui.chat.ChatComposerAttachmentNotice
+import ai.openclaw.app.ui.chat.ChatComposerSendRequest
 import ai.openclaw.app.ui.chat.ChatComposerSendStartResult
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
 import ai.openclaw.app.ui.chat.PendingAttachment
@@ -58,6 +68,7 @@ import ai.openclaw.app.ui.chat.matchesSession
 import ai.openclaw.app.ui.chat.shouldMigrateComposerDraft
 import ai.openclaw.app.ui.chat.toOutgoingAttachment
 import ai.openclaw.app.ui.gatewayProxyAccountLockedMessage
+import ai.openclaw.app.ui.savedGatewayAddress
 import ai.openclaw.app.voice.AndroidAudioInputSession
 import ai.openclaw.app.voice.AudioInputDeviceOption
 import ai.openclaw.app.voice.TalkChime
@@ -82,6 +93,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
@@ -94,6 +106,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -101,6 +114,7 @@ import java.util.concurrent.atomic.AtomicLong
 enum class ChatDraftPlacement {
   Replace,
   BeforeExisting,
+  AfterExisting,
 }
 
 internal data class ChatDraft(
@@ -334,15 +348,21 @@ class MainViewModel internal constructor(
   private val requestedSettingsRouteState = MutableStateFlow<SettingsRoute?>(null)
   internal val requestedSettingsRoute: StateFlow<SettingsRoute?> get() = requestedSettingsRouteState
 
-  internal class GatewayAdditionRequest {
+  internal class GatewayAdditionRequest(
+    val start: SetupMethodPage = SetupMethodPage.Methods,
+    val manual: Boolean = false,
+  ) {
     val proxySaveFailure = MutableStateFlow<GatewayProxySaveResult?>(null)
   }
 
   private val gatewayAdditionRequestState = MutableStateFlow<GatewayAdditionRequest?>(null)
   internal val gatewayAdditionRequest: StateFlow<GatewayAdditionRequest?> = gatewayAdditionRequestState
 
-  internal fun openGatewayAddition() {
-    gatewayAdditionRequestState.compareAndSet(null, GatewayAdditionRequest())
+  internal fun openGatewayAddition(
+    start: SetupMethodPage = SetupMethodPage.Methods,
+    manual: Boolean = false,
+  ) {
+    gatewayAdditionRequestState.compareAndSet(null, GatewayAdditionRequest(start, manual))
   }
 
   internal fun dismissGatewayAddition(request: GatewayAdditionRequest) {
@@ -480,6 +500,7 @@ class MainViewModel internal constructor(
     prefs.setAppearanceThemeMode(AppearanceThemeMode.Dark)
     prefs.setAppearanceThemeFamily(AppearanceThemeFamily.Claw)
     prefs.setAppearanceAccentArgb(null)
+    prefs.clearGatewayAccent()
     prefs.setDisplayName("Pixel")
     prefs.setSpeakerEnabled(true)
     prefs.setVoiceWakeEnabled(scene == AndroidScreenshotScene.VoiceWake)
@@ -545,6 +566,7 @@ class MainViewModel internal constructor(
 
   val gatewayControlPage: StateFlow<GatewayControlPage?> =
     runtimeState(initial = null) { it.gatewayControlPage }
+  val gatewayMethods: StateFlow<Set<String>?> = runtimeState(initial = null) { it.gatewayMethods }
   val desktopObserveAvailable: StateFlow<Boolean> =
     runtimeState(initial = false) { it.desktopObserveAvailable }
   val isNodeConnected: StateFlow<Boolean> = runtimeState(initial = false) { it.nodeConnected }
@@ -567,6 +589,7 @@ class MainViewModel internal constructor(
   val providerModelCatalogRefreshing: StateFlow<Boolean> = runtimeState(initial = false) { it.providerModelCatalogRefreshing }
   val providerModelCatalogErrorText: StateFlow<String?> = runtimeState(initial = null) { it.providerModelCatalogErrorText }
   val modelAuthProviders: StateFlow<List<GatewayModelProviderSummary>> = runtimeState(initial = emptyList()) { it.modelAuthProviders }
+  val providerSignInMethods: StateFlow<List<GatewayProviderSignInMethod>> = runtimeState(initial = emptyList()) { it.providerSignInMethods }
   val modelFavorites: StateFlow<List<String>> = prefs.modelFavorites
   val modelRecents: StateFlow<List<String>> = prefs.modelRecents
   internal val sessionGroupCatalog: StateFlow<SessionGroupCatalogSnapshot> =
@@ -631,8 +654,8 @@ class MainViewModel internal constructor(
   internal val channelsState = runtimeState(initial = GatewaySummaryState<GatewayChannelsSummary>()) { it.channelsState }
   internal val healthLogsState = runtimeState(initial = GatewaySummaryState<GatewayHealthLogsSummary>()) { it.healthLogsState }
   val pendingGatewayTrust: StateFlow<NodeRuntime.GatewayTrustPrompt?> = runtimeState(initial = null) { it.pendingGatewayTrust }
-  val gatewayAccentArgb: StateFlow<Long?> = runtimeState(initial = null) { it.gatewayAccentArgb }
-  val gatewaySourcePreviewConfig: StateFlow<ai.openclaw.app.gateway.GatewaySourcePreviewConfig?> = runtimeState(initial = null) { it.gatewaySourcePreviewConfig }
+  val gatewayMediaBasePath: StateFlow<String?> = runtimeState(initial = null) { it.gatewayMediaBasePath }
+  val gatewayAllowsEmbedScripts: StateFlow<Boolean> = runtimeState(initial = false) { it.gatewayAllowsEmbedScripts }
   val mainSessionKey: StateFlow<String> = runtimeState(initial = "main") { it.mainSessionKey }
 
   val instanceId: StateFlow<String> = prefs.instanceId
@@ -684,6 +707,10 @@ class MainViewModel internal constructor(
   val appearanceThemeMode: StateFlow<AppearanceThemeMode> = prefs.appearanceThemeMode
   val appearanceThemeFamily: StateFlow<AppearanceThemeFamily> = prefs.appearanceThemeFamily
   val appearanceAccentArgb: StateFlow<Long?> = prefs.appearanceAccentArgb
+  val gatewayAccentArgb: StateFlow<Long?> = prefs.gatewayAccentArgb
+  internal val appearanceSync: StateFlow<AppearanceSyncState> =
+    combine(prefs.appearanceSyncRecord, prefs.gatewayRegistry.activeStableId, isConnected, ::appearanceSyncState)
+      .stateIn(viewModelScope, SharingStarted.Eagerly, AppearanceSyncState())
   val voiceCaptureMode: StateFlow<VoiceCaptureMode> = runtimeState(initial = VoiceCaptureMode.Off) { it.voiceCaptureMode }
   val activeAudioInputDevicePreference: StateFlow<String?> =
     runtimeState(initial = null) { it.activeAudioInputDevicePreference }
@@ -757,6 +784,11 @@ class MainViewModel internal constructor(
   val chatOutboxPresentationRestored: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.outboxPresentationRestored }
   internal val chatMessageSpeech: StateFlow<MessageSpeechState?> =
     runtimeState(initial = null) { it.messageSpeechState }
+  internal val chatDisplayOptions: StateFlow<ChatDisplayOptions> = prefs.chatDisplayOptions
+  val chatWrapCodeLines: StateFlow<Boolean> = prefs.chatWrapCodeLines
+  val chatEndPullEnabled: StateFlow<Boolean> = prefs.chatEndPullEnabled
+  val chatEndPullDestination: StateFlow<ChatEndPullDestination> = prefs.chatEndPullDestination
+  internal val chatVerbosity: StateFlow<ChatVerbosityState> = runtimeState(initial = ChatVerbosityState()) { it.chatSettings.verbosity }
   internal val execApprovalInbox: StateFlow<GatewayExecApprovalInboxState> =
     runtimeState(initial = GatewayExecApprovalInboxState()) { it.execApprovalInbox }
 
@@ -928,8 +960,9 @@ class MainViewModel internal constructor(
     stableId: String,
     runtime: NodeRuntime,
     operation: NodeRuntime.GatewayConnectionOperation,
+    reviewed: GatewayEndpoint? = null,
   ): Boolean {
-    val selected = runtime.switchToGateway(stableId, operation)
+    val selected = runtime.switchToGateway(stableId, operation, reviewed)
     if (selected == GatewayTargetSelection.Unavailable) showUnavailableGateway(operation)
     return selected is GatewayTargetSelection.Selected
   }
@@ -1308,6 +1341,16 @@ class MainViewModel internal constructor(
     setChatDraft(ChatDraft(text = value, placement = ChatDraftPlacement.BeforeExisting, owner = owner))
   }
 
+  /** Adds a passage below what is already written, without sending. */
+  internal fun quoteInChatDraft(
+    text: String,
+    owner: ChatComposerOwner,
+  ) {
+    if (!isCurrentChatComposerOwner(owner)) return
+    pendingAssistantAutoSendMutable.value = null
+    setChatDraft(ChatDraft(text = text, placement = ChatDraftPlacement.AfterExisting, owner = owner))
+  }
+
   /** Claims an assistant prompt before sending so Compose effect restarts cannot dispatch it twice. */
   internal fun dispatchPendingAssistantAutoSend(
     pending: PendingAssistantAutoSend,
@@ -1502,6 +1545,10 @@ class MainViewModel internal constructor(
 
   fun loadGatewaySettings(): Unit = queueRuntimeStartup()
 
+  fun rescanGateways() {
+    viewModelScope.launch(Dispatchers.Default) { ensureRuntime().rescanGateways() }
+  }
+
   fun startGatewayDiscovery(): Job =
     viewModelScope.launch(Dispatchers.Default) {
       ensureRuntime().discoverGateways()
@@ -1535,12 +1582,15 @@ class MainViewModel internal constructor(
     _requestedHomeDestination.value = HomeDestination.Settings
   }
 
-  internal fun switchGatewayFromSidebar(stableId: String) {
+  internal fun switchGatewayFromSidebar(
+    stableId: String,
+    reviewed: GatewayEndpoint? = null,
+  ) {
     val runtime = ensureRuntime()
     // Read owners now; Compose's last enabled state is not admission authority.
     if (stableId == runtime.gatewayConnectionHandoff.value.focusedStableId) return
     if (!canBeginQuickGatewayConnection(runtime)) return
-    launchGatewayConnectionOperation(quickSwitch = true) { owner, operation -> selectGateway(stableId, owner, operation) }
+    launchGatewayConnectionOperation(quickSwitch = true) { owner, operation -> selectGateway(stableId, owner, operation, reviewed) }
   }
 
   private fun canBeginQuickGatewayConnection(runtime: NodeRuntime): Boolean {
@@ -1552,8 +1602,25 @@ class MainViewModel internal constructor(
     return true
   }
 
-  fun switchToGateway(stableId: String) {
-    launchGatewayConnectionOperation { runtime, operation -> selectGateway(stableId, runtime, operation) }
+  fun switchToGateway(
+    stableId: String,
+    reviewed: GatewayEndpoint? = null,
+  ) {
+    launchGatewayConnectionOperation { runtime, operation -> selectGateway(stableId, runtime, operation, reviewed) }
+  }
+
+  /** Switches only if [address] is still where [stableId] would connect, so a late change cannot redirect a confirmed review. */
+  internal fun switchToReviewedGateway(
+    stableId: String,
+    address: String,
+    fromSidebar: Boolean = false,
+  ): Boolean {
+    val entry = pairedGateways.value.firstOrNull { it.stableId == stableId } ?: return false
+    val target = gatewaySettingsEntry(entry, gateways.value)
+    if (savedGatewayAddress(target) != address) return false
+    val reviewed = GatewayEndpoint(stableId, target.displayName, target.host ?: return false, target.port ?: return false, tlsEnabled = target.tls, contextPath = target.contextPath)
+    if (fromSidebar) switchGatewayFromSidebar(stableId, reviewed) else switchToGateway(stableId, reviewed)
+    return true
   }
 
   private suspend fun showUnavailableGateway(isCurrent: () -> Boolean) =
@@ -1658,11 +1725,6 @@ class MainViewModel internal constructor(
     failedResource: ChatWidgetResource?,
   ) = ensureRuntime().resolveInlineWidgetResource(path, failedResource)
 
-  internal suspend fun loadChatSourceFavicon(
-    config: ai.openclaw.app.gateway.GatewaySourcePreviewConfig,
-    hostname: String,
-  ) = ensureRuntime().loadChatSourceFavicon(config, hostname)
-
   internal suspend fun loadChatImageArtifact(artifactId: String) = ensureRuntime().chat.loadImageArtifact(artifactId)
 
   internal suspend fun loadChatOutboxImagePreview(attachment: ai.openclaw.app.chat.ChatOutboxAttachment) = ensureRuntime().chat.loadOutboxImagePreview(attachment)
@@ -1731,6 +1793,8 @@ class MainViewModel internal constructor(
 
   fun refreshNodesDevices(): Unit = ensureRuntime().refreshNodesDevices()
 
+  fun requestNodeAccess(): Unit = ensureRuntime().requestNodeAccess()
+
   fun approveNodeCapabilities(requestId: String): Unit = ensureRuntime().approveNodeCapabilities(requestId)
 
   fun approveDevicePairing(
@@ -1743,6 +1807,28 @@ class MainViewModel internal constructor(
   fun removePairedDevice(deviceId: String): Unit = ensureRuntime().removePairedDevice(deviceId)
 
   fun refreshExecApprovals(): Unit = ensureRuntime().refreshExecApprovals()
+
+  fun setChatWrapCodeLines(value: Boolean): Unit = prefs.setChatWrapCodeLines(value)
+
+  fun setChatEndPullEnabled(value: Boolean): Unit = prefs.setChatEndPullEnabled(value)
+
+  fun setChatEndPullDestination(value: ChatEndPullDestination): Unit = prefs.setChatEndPullDestination(value)
+
+  internal fun setChatDisplayPreference(
+    preference: ChatDisplayPreference,
+    value: Boolean,
+  ) {
+    prefs.setChatDisplayPreference(preference, value)
+    val runtime = runtimeRef.value ?: return
+    viewModelScope.launch(Dispatchers.Default) { runtime.chatSettings.share(preference) }
+  }
+
+  fun refreshChatVerbosity() {
+    val runtime = ensureRuntime()
+    viewModelScope.launch(Dispatchers.Default) { runtime.chatSettings.refresh() }
+  }
+
+  internal suspend fun saveChatVerbosity(value: ChatVerbosity): Boolean = withContext(Dispatchers.Default) { ensureRuntime().chatSettings.saveVerbosity(value) }
 
   fun resolveExecApproval(
     id: String,
@@ -1887,6 +1973,13 @@ class MainViewModel internal constructor(
     expectedGatewayStableId: String,
   ): SessionDiffSnapshot = ensureRuntime().loadSessionDiff(sessionKey, agentId, expectedGatewayStableId)
 
+  internal suspend fun readSessionPageAccess(
+    sessionKey: String,
+    agentId: String?,
+  ): SessionPageAccess = ensureRuntime().readSessionPageAccess(sessionKey, agentId)
+
+  internal suspend fun resolveSession(lookup: JsonObject): String? = ensureRuntime().resolveSession(lookup)
+
   suspend fun listWorkspaceFiles(
     path: String?,
     offset: Int? = null,
@@ -1917,6 +2010,32 @@ class MainViewModel internal constructor(
     sessionKey: String,
     permissionMode: ChatPermissionMode?,
   ): Unit = ensureRuntime().chat.setSessionPermissionMode(sessionKey = sessionKey, permissionMode = permissionMode)
+
+  internal suspend fun chatMentionCandidates(
+    sessionKey: String,
+    query: String,
+  ): List<ChatMentionCandidate> = ensureRuntime().chat.loadMentionCandidates(sessionKey, query)
+
+  internal fun setChatToolOverrides(
+    sessionKey: String,
+    update: (JsonObject?) -> JsonObject?,
+  ): Unit = ensureRuntime().chat.updateSessionToolOverrides(sessionKey, update)
+
+  private val chatConnectorsState = MutableStateFlow<ChatConnectorCatalog>(ChatConnectorCatalog.Loading)
+  internal val chatConnectors: StateFlow<ChatConnectorCatalog> = chatConnectorsState.asStateFlow()
+  private var chatConnectorsJob: Job? = null
+
+  internal fun clearChatConnectors() {
+    chatConnectorsJob?.cancel()
+    chatConnectorsState.value = ChatConnectorCatalog.Loading
+  }
+
+  /** Reads connectors alone, so a failure here never holds files, drafts or sending. */
+  internal fun refreshChatConnectors(sessionKey: String) {
+    chatConnectorsJob?.cancel()
+    chatConnectorsState.value = ChatConnectorCatalog.Loading
+    chatConnectorsJob = viewModelScope.launch { chatConnectorsState.value = ensureRuntime().chat.loadSessionConnectors(sessionKey) }
+  }
 
   fun toggleModelFavorite(ref: String): Unit = prefs.toggleModelFavorite(ref)
 
@@ -2002,8 +2121,16 @@ class MainViewModel internal constructor(
     val runtime = ensureRuntime()
     if (!owner.routingVerified || !isCurrentChatComposerOwner(owner) || !runtime.operatorAdminScopeAvailable.value) return null
     val selectionGeneration = runtime.chat.selectionGeneration.value
-    return runtime.createProviderAuthController(owner) {
+    return runtime.createProviderAuthController(owner.gatewayStableId, owner.agentId) {
       runtimeRef.value === runtime && isCurrentChatSelection(owner, selectionGeneration) && runtime.operatorAdminScopeAvailable.value
+    }
+  }
+
+  internal fun createProviderAuthController(): ProviderAuthController? {
+    val runtime = ensureRuntime()
+    val gatewayStableId = activeGatewayStableId.value ?: return null
+    return runtime.createSelectedAgentProviderAuthController(gatewayStableId) {
+      runtimeRef.value === runtime && activeGatewayStableId.value == gatewayStableId && runtime.operatorAdminScopeAvailable.value
     }
   }
 
@@ -2040,44 +2167,101 @@ class MainViewModel internal constructor(
     owner: ChatComposerOwner,
     mediaAuthorizationId: String,
     mainSessionKey: String,
-    uris: List<Uri>,
-    maxAttempts: Int = uris.size,
-    load: suspend (Uri) -> PendingAttachment,
+    sources: List<ChatAttachmentSource>,
+    maxAttempts: Int = sources.size,
   ): Job? {
-    val importId =
-      chatComposerState.beginMediaImport(owner, mediaAuthorizationId, mainSessionKey) ?: return null
-    return viewModelScope.launch(Dispatchers.IO) {
+    val importId = chatComposerState.beginMediaImport(owner, mediaAuthorizationId, mainSessionKey)
+    if (importId == null) {
+      sources.forEach { it.release() }
+      return null
+    }
+    return prepareChatAttachments(importId, sources, maxAttempts)
+  }
+
+  /** For files that arrive without a picker lease, such as a share already bound to this composer. */
+  internal fun importChatComposerAttachments(
+    owner: ChatComposerOwner,
+    sources: List<ChatAttachmentSource>,
+  ): Job = prepareChatAttachments(chatComposerState.beginImport(owner), sources, sources.size)
+
+  internal fun retryChatComposerAttachment(id: String): Job? {
+    val source = chatComposerState.retryPreparation(id) ?: return null
+    return viewModelScope.launch(attachmentPreparation) { prepareChatAttachment(id, source) }
+  }
+
+  // Two readers keep one slow provider from holding the rest without buffering every file at once.
+  private val attachmentPreparation = Dispatchers.IO.limitedParallelism(2)
+
+  private fun prepareChatAttachments(
+    importId: Long,
+    sources: List<ChatAttachmentSource>,
+    maxAttempts: Int,
+  ): Job =
+    viewModelScope.launch(Dispatchers.IO) {
       try {
         var unsupportedCount = 0
         var unreadableMetadataCount = 0
-        val loaded = mutableListOf<PendingAttachment>()
-        for (index in 0 until minOf(uris.size, maxAttempts)) {
-          if (loaded.size == CHAT_COMPOSER_MAX_ATTACHMENTS) break
+        val items = mutableListOf<Pair<PendingAttachment, ChatAttachmentSource>>()
+        for (source in sources.take(maxAttempts)) {
+          if (items.size == CHAT_COMPOSER_MAX_ATTACHMENTS) break
           ensureActive()
-          try {
-            loaded += load(uris[index])
-          } catch (err: CancellationException) {
-            throw err
-          } catch (_: AttachmentMetadataReadException) {
-            unreadableMetadataCount += 1
-          } catch (_: UnsupportedSharedAttachmentException) {
-            unsupportedCount += 1
-          } catch (_: Exception) {
-            continue
-          }
+          val label =
+            try {
+              source.describe()
+            } catch (_: AttachmentMetadataReadException) {
+              unreadableMetadataCount += 1
+              continue
+            } catch (_: UnsupportedSharedAttachmentException) {
+              unsupportedCount += 1
+              continue
+            } catch (err: CancellationException) {
+              throw err
+            } catch (_: Exception) {
+              // Reading it decides; a provider that cannot name a file may still open it.
+              null
+            }
+          items +=
+            PendingAttachment(
+              id = UUID.randomUUID().toString(),
+              fileName = label?.fileName.orEmpty(),
+              mimeType = label?.mimeType ?: "application/octet-stream",
+              base64 = "",
+              preparation = AttachmentPreparation.Preparing,
+              declaredBytes = label?.bytes,
+              previewUri = label?.previewUri,
+            ) to source
         }
         ensureActive()
-        chatComposerState.completeMediaImport(
-          importId = importId,
-          candidates = loaded,
-          failedCount = uris.size - loaded.size,
-          unsupportedCount = unsupportedCount,
-          unreadableMetadataCount = unreadableMetadataCount,
-        )
+        (sources - items.mapTo(mutableSetOf()) { it.second }).forEach { it.release() }
+        val staged = chatComposerState.stageImport(importId, items, sources.size - items.size, unsupportedCount, unreadableMetadataCount).toSet()
+        for ((item, source) in items) {
+          if (item.id in staged) launch(attachmentPreparation) { prepareChatAttachment(item.id, source) }
+        }
       } catch (err: CancellationException) {
         chatComposerState.cancelMediaImport(importId)
         throw err
       }
+    }
+
+  private suspend fun prepareChatAttachment(
+    id: String,
+    source: ChatAttachmentSource,
+  ) {
+    try {
+      chatComposerState.completePreparation(id, source.read())
+    } catch (err: CancellationException) {
+      throw err
+    } catch (_: AttachmentMetadataReadException) {
+      chatComposerState.rejectPreparation(id, ChatComposerAttachmentNotice.UnreadableMetadata)
+    } catch (_: UnsupportedSharedAttachmentException) {
+      chatComposerState.rejectPreparation(id, ChatComposerAttachmentNotice.UnsupportedType)
+    } catch (_: AttachmentTooLargeException) {
+      chatComposerState.rejectPreparation(id, ChatComposerAttachmentNotice.Attachment)
+    } catch (_: SecurityException) {
+      // The sender's access ended, so another attempt would be refused as well.
+      chatComposerState.rejectPreparation(id, ChatComposerAttachmentNotice.Attachment)
+    } catch (_: Exception) {
+      chatComposerState.failPreparation(id)
     }
   }
 
@@ -2108,6 +2292,8 @@ class MainViewModel internal constructor(
   }
 
   fun selectChatAgent(agentId: String): Unit = ensureRuntime().selectChatAgent(agentId)
+
+  fun openAgentHome(agentId: String): Unit = ensureRuntime().selectChatAgent(agentId, openMain = true)
 
   suspend fun fetchChatSessionList(
     search: String?,
@@ -2153,6 +2339,25 @@ class MainViewModel internal constructor(
     if (!isCurrentChatComposerOwner(owner)) return ChatComposerSendStartResult.Unavailable
     val start = chatComposerState.beginSend(owner)
     val request = start.request ?: return start.result
+    dispatchChatComposerSend(request, thinking)
+    return ChatComposerSendStartResult.Started
+  }
+
+  internal fun sendChatVoiceNote(
+    owner: ChatComposerOwner,
+    mediaAuthorizationId: String,
+    recording: PendingAttachment,
+    thinking: String,
+  ): Boolean {
+    val request = chatComposerState.beginVoiceNoteSend(owner, mediaAuthorizationId, recording) ?: return false
+    dispatchChatComposerSend(request, thinking)
+    return true
+  }
+
+  private fun dispatchChatComposerSend(
+    request: ChatComposerSendRequest,
+    thinking: String,
+  ) {
     val outgoing = request.attachments.map(PendingAttachment::toOutgoingAttachment)
     viewModelScope.launch {
       var accepted: Boolean? = null
@@ -2164,6 +2369,7 @@ class MainViewModel internal constructor(
               message = request.message,
               thinking = thinking,
               attachments = outgoing,
+              mentions = request.mentions,
               idempotencyKey = request.commandId,
             )
           }.getOrDefault(false)
@@ -2171,7 +2377,6 @@ class MainViewModel internal constructor(
         chatComposerState.completeSend(request, accepted)
       }
     }
-    return ChatComposerSendStartResult.Started
   }
 
   internal fun acknowledgeChatComposerSendAdmission(

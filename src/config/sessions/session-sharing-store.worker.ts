@@ -1,5 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
+import { isPostgresSqlConnection, sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { createSqliteCommitReceipt } from "../../infra/sqlite-commit-receipt.js";
 import {
   prepareSqliteTransactionCommit,
@@ -125,13 +125,16 @@ export function bindSqliteWorkerBackend(
             }
             dispatch({ ...request, facts: { ...request.facts, publication: candidate } });
           });
-          return runSqliteSingleStatementSync(db, () => {
+          const write = () => {
             contribution.stage();
             deferSqliteWorkerCommitReceipt(db, candidate);
             prepareSqliteTransactionCommit(sqlPublicationAnchor(db));
             contribution.statement();
             return contribution.result;
-          });
+          };
+          return isPostgresSqlConnection(db)
+            ? db.runTransaction(write, { postgresSessionKey: scope.sessionKey })
+            : runSqliteSingleStatementSync(db, write);
         }
       }
       let candidate: SessionSharingCommitReceipt | undefined;
@@ -332,6 +335,7 @@ export function bindSqliteWorkerBackend(
           },
           {
             operationLabel: `sessions.${command.type}`,
+            postgresSessionKey: command.type === "participant" ? scope.sessionKey : undefined,
             busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
             databaseLabel: context.databasePath,
           },

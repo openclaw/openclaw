@@ -1315,7 +1315,7 @@ const startupEnglish = {
     offlineChangesReloadBlocked:
       "Reload blocked to keep your unsent changes. Wait for them to be sent, then reload.",
     sessionMoveRefreshFailed: {},
-    sessionMoveUncertain: {},
+    sessionMoveFailed: {},
     sessionOperationCompletedPreviousConnection: {},
     sessionOperationCompletedPreviousConnectionWithRefreshError: {},
     scopeUpgrade: {},

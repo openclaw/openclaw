@@ -35,7 +35,7 @@ import {
   bindSandboxPersistentExecCapability,
   getSandboxPersistentExecCapability,
 } from "./persistent-exec.types.js";
-import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
+import { acquireSandboxRuntimeUse, type SandboxRuntimeUse } from "./registry-lifecycle.js";
 import type { SandboxStateOwnerPath } from "./state-owner-path.js";
 import type { SandboxConfig, SandboxContext } from "./types.js";
 
@@ -111,7 +111,10 @@ export async function prepareLocalSandboxWorkspace(params: {
   try {
     const projectionPath = await localWorkspaceProjectionPath(owner);
     assertCurrent();
-    lifetime.use(await acquireSandboxRuntimeUse({ workspaceDir: projectionPath }));
+    const workspaceUse = lifetime.use(
+      await acquireSandboxRuntimeUse({ workspaceDir: projectionPath }),
+    );
+    let scopeUse: SandboxRuntimeUse | undefined;
     assertCurrent();
     markManagedWorktreePreparation();
     assertLocalSandboxWorkspaceBackend(params.sandbox.backend);
@@ -259,10 +262,25 @@ export async function prepareLocalSandboxWorkspace(params: {
         try {
           assertCurrent();
           lifetime.use(use);
+          scopeUse = use;
         } catch (error) {
           use[Symbol.dispose]();
           throw error;
         }
+      },
+      retireUnusedRuntime: async (run: (assertCurrent: () => void) => Promise<void>) => {
+        if (!scopeUse) {
+          return;
+        }
+        await workspaceUse.retireUnused(async (assertWorkspaceCurrent) => {
+          await scopeUse!.retireUnused(async (assertScopeCurrent) => {
+            await run(() => {
+              assertCurrent();
+              assertWorkspaceCurrent();
+              assertScopeCurrent();
+            });
+          });
+        });
       },
       retain: () => {
         assertCurrent();

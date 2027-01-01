@@ -429,6 +429,9 @@ extension OpenClawChatViewModel {
         /// message is sent linked to it, with its own text only (web `chat-send-submit.ts`).
         var outgoingMessageText: String {
             guard let replyTarget, self.replyToID == nil else { return self.trimmed }
+            if let question = ChatReplyQuote.sideQuestion(in: self.trimmed) {
+                return "/btw\n" + ChatReplyQuote.prepend(message: question, replyTarget: replyTarget)
+            }
             return ChatReplyQuote.prepend(message: self.trimmed, replyTarget: replyTarget)
         }
 
@@ -670,7 +673,8 @@ extension OpenClawChatViewModel {
             preparationIDs: preparationIDs,
             trimmed: trimmed,
             session: currentSessionSnapshot(),
-            replyTarget: Self.isSlashCommandDraft(trimmed) ? nil : replyTarget,
+            replyTarget: Self.isSlashCommandDraft(trimmed) && ChatReplyQuote.sideQuestion(in: trimmed) == nil
+                ? nil : replyTarget,
             queueMode: queueMode ?? (
                 self.sendsFollowUp && self.canSendDuringRun && !Self.isSlashCommandDraft(trimmed)
                     ? defaultFollowUpMode : nil),
@@ -703,6 +707,8 @@ extension OpenClawChatViewModel {
                 errorText = String(localized: "Commands can’t include attachments.")
                 return false
             }
+            guard message.isEmpty || !self.isCreatingSession && self.canCreateSessionForImmediateSwitch()
+            else { return false }
             self.openingNewChatMessage = message
             if !message.isEmpty, !Self.isSlashCommandDraft(message), let target = self.replyTarget {
                 self.openingNewChatMessage = ChatReplyQuote.prepend(message: message, replyTarget: target)
@@ -714,6 +720,7 @@ extension OpenClawChatViewModel {
                 draft.trimmed,
                 submittedRevision: draft.composerRevision,
                 sessionKey: draft.composerSessionKey)
+            if !message.isEmpty { draft.onLocalAcceptance?() }
             openNewChat()
             return false
         }

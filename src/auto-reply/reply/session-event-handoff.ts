@@ -307,6 +307,7 @@ export function enqueueSessionEventForHost(
   let nextCheckMs: number | undefined;
   let sourceDeliveryOutcome: SourceDeliveryOutcome | undefined;
   let sourceReplyDelivery: ReplyDeliveryState = "missing";
+  let sentBeforeFailure: ReplyDeliveryState = "missing";
   let answerOwed = false;
   let reportFinished = false;
   let automationResult: SessionEventOutcome["automationResult"];
@@ -635,7 +636,18 @@ export function enqueueSessionEventForHost(
         !answered &&
         (delivery.answerConfirmed === false || sourceReplyDelivery === "pending");
       waitProgress?.leave(
-        status === "failed" || unconfirmed ? "failed" : answered ? "answered" : undefined,
+        (delivery.deliveryAmbiguous && delivery.answerMayArrive) ||
+          sentBeforeFailure === "pending" ||
+          (status === "failed" && !answered && delivery.answerMayArrive) ||
+          (unconfirmed && sourceReplyDelivery === "pending")
+          ? "unclear"
+          : sentBeforeFailure === "delivered"
+            ? "answered"
+            : status === "failed" || unconfirmed
+              ? "failed"
+              : answered
+                ? "answered"
+                : undefined,
       );
       if (
         options.scheduledAutomation &&
@@ -663,6 +675,7 @@ export function enqueueSessionEventForHost(
         errorReason: status === "failed" ? errorReason : undefined,
         interruptedByRestart: terminalOutcome.stopReason === "restart",
         delivered: delivery.delivered,
+        answered: answered || sentBeforeFailure !== "missing" || delivery.answerMayArrive,
         conversationResultCommitted,
         deliveryAttempted: delivery.deliveryAttempted,
         deliveryAmbiguous: delivery.deliveryAmbiguous,
@@ -1063,6 +1076,7 @@ export function enqueueSessionEventForHost(
           ...(options.source === "exec" && options.execResultStored !== undefined
             ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
             : {}),
+          suppressErrorNotice: options.execResultStored && options.suppressErrorDelivery,
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
           restartTraceparent:
             options.source === "restart" || options.source === "exec"
@@ -1188,6 +1202,8 @@ export function enqueueSessionEventForHost(
             ) {
               sourceReplyDelivery = resolveSourceReplyDelivery(deliveryEvidence);
               reportFinished = options.execDelivery?.reportRoute !== undefined;
+            } else if (outcome === "failed" && deliveryEvidence) {
+              sentBeforeFailure = resolveSourceReplyDelivery(deliveryEvidence);
             }
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,
@@ -1289,7 +1305,7 @@ export function enqueueSessionEventForHost(
           try {
             for (const payload of batch.payloads) {
               if (batch.completion.kind === "progress" && batch.completion.toolResult) {
-                await deliver(payload, "block");
+                await deliver(payload, "tool");
               } else {
                 const deliveryResult = await deliverReply(
                   payload,
