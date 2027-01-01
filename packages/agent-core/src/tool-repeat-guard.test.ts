@@ -1,12 +1,15 @@
+import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 import { describe, expect, it } from "vitest";
 import {
   captureAgent,
   createTurnSequenceStream,
+  finishMessageStream,
   makeAssistantMessage,
   makeCall,
   makeLabeledTool,
   makeTool,
   reply,
+  startToolCalls,
   user,
 } from "./agent-loop.test-support.js";
 import {
@@ -507,15 +510,10 @@ describe("opt-in tool repeat recovery", () => {
           return stream(...args);
         }
         if (request === 20) {
-          return reply(
-            message,
-            calls.map((toolCall, contentIndex) => ({
-              type: "toolcall_end",
-              toolCall,
-              contentIndex,
-              partial: makeAssistantMessage(calls.slice(0, contentIndex + 1)),
-            })),
-          );
+          const response = createAssistantMessageEventStream();
+          startToolCalls(response, calls);
+          finishMessageStream(response, message);
+          return response;
         }
         return reply(makeAssistantMessage(answer));
       },
@@ -532,9 +530,9 @@ describe("opt-in tool repeat recovery", () => {
     expect(terminal).toEqual([]);
     expect(requests).toHaveLength(21);
     expect(requests.at(-1)?.filter((m) => m.role === "toolResult" && m.isError)).toMatchObject(
-      calls.map(({ id }) => ({
+      calls.map(({ id }, index) => ({
         toolCallId: id,
-        details: { status: "blocked", deniedReason: "tool_repeat_limit" },
+        details: { status: "blocked", deniedReason: "tool_repeat_limit", count: 20 + index },
       })),
     );
     expect(recoveryBudget.recoveriesUsed).toBe(1);
