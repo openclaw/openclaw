@@ -45,7 +45,7 @@ internal data class ChatComposerSuggestion(
   val key: String,
   @param:DrawableRes val icon: Int,
   val title: String,
-  val detail: String = "",
+  val detail: String,
 )
 
 /** Follows what is being typed. Only this list scrolls, so the field and the keyboard stay where they are. */

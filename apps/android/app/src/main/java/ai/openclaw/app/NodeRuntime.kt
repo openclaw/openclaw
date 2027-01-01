@@ -5,7 +5,6 @@ import ai.openclaw.app.chat.ChatAgentSessionSelectionOwner
 import ai.openclaw.app.chat.ChatCacheScope
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
-import ai.openclaw.app.chat.ChatHumanMention
 import ai.openclaw.app.chat.ChatReactionAccess
 import ai.openclaw.app.chat.ChatSessionDeletion
 import ai.openclaw.app.chat.ChatSessionEntry
@@ -47,7 +46,6 @@ import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
-import ai.openclaw.app.gateway.GatewaySourcePreviewConfig
 import ai.openclaw.app.gateway.GatewayTlsParams
 import ai.openclaw.app.gateway.GatewayTlsProbeFailure
 import ai.openclaw.app.gateway.GatewayTlsProbeResult
@@ -75,7 +73,8 @@ import ai.openclaw.app.gateway.normalizeGatewayTlsFingerprintInput
 import ai.openclaw.app.gateway.parseChatSendAck
 import ai.openclaw.app.gateway.parseGatewayUpdateAvailableSummary
 import ai.openclaw.app.gateway.probeGatewayTlsFingerprint
-import ai.openclaw.app.gateway.resolveGatewaySourcePreviewConfig
+import ai.openclaw.app.gateway.resolveGatewayAllowsEmbedScripts
+import ai.openclaw.app.gateway.resolveGatewayMediaBasePath
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.nativeText
@@ -968,6 +967,12 @@ class NodeRuntime internal constructor(
   val location = LocationCaptureManager(appContext)
   val sms = SmsManager(appContext)
   private val json = Json { ignoreUnknownKeys = true }
+  internal val chatSettings =
+    GatewayChatSettings(json, prefs) {
+      captureGatewayDataScope()?.let { gatewayScope ->
+        GatewayChatSettings.Connection(gatewayScope.stableId, canEdit = operatorScopesAllowAdmin(_operatorScopes.value)) { method, params -> requestGatewayData(gatewayScope, method, params) }
+      }
+    }
 
   private val voiceWakeManager =
     VoiceWakeManager(
@@ -1158,6 +1163,8 @@ class NodeRuntime internal constructor(
 
   private val _gatewayControlPage = MutableStateFlow<GatewayControlPage?>(null)
   val gatewayControlPage: StateFlow<GatewayControlPage?> = _gatewayControlPage.asStateFlow()
+  private val _gatewayMethods = MutableStateFlow<Set<String>?>(null)
+  val gatewayMethods: StateFlow<Set<String>?> = _gatewayMethods.asStateFlow()
   private val _desktopObserveAvailable = MutableStateFlow(false)
   val desktopObserveAvailable: StateFlow<Boolean> = _desktopObserveAvailable.asStateFlow()
   private val _nodeConnected = MutableStateFlow(false)
@@ -1206,8 +1213,10 @@ class NodeRuntime internal constructor(
   private val _gatewayUpdateAvailable = MutableStateFlow<GatewayUpdateAvailableSummary?>(null)
   val gatewayUpdateAvailable: StateFlow<GatewayUpdateAvailableSummary?> = _gatewayUpdateAvailable.asStateFlow()
 
-  private val _gatewaySourcePreviewConfig = MutableStateFlow<GatewaySourcePreviewConfig?>(null)
-  val gatewaySourcePreviewConfig: StateFlow<GatewaySourcePreviewConfig?> = _gatewaySourcePreviewConfig.asStateFlow()
+  private val _gatewayMediaBasePath = MutableStateFlow<String?>(null)
+  val gatewayMediaBasePath: StateFlow<String?> = _gatewayMediaBasePath.asStateFlow()
+  private val _gatewayAllowsEmbedScripts = MutableStateFlow(false)
+  val gatewayAllowsEmbedScripts: StateFlow<Boolean> = _gatewayAllowsEmbedScripts.asStateFlow()
 
   @Volatile
   private var appearancePreferenceScopeOwner: GatewayAppearanceScopeOwner? = null
@@ -1239,8 +1248,6 @@ class NodeRuntime internal constructor(
   private var providerModelCatalogNeedsStatusRefresh = true
   private val _modelAuthProviders = MutableStateFlow<List<GatewayModelProviderSummary>>(emptyList())
   val modelAuthProviders: StateFlow<List<GatewayModelProviderSummary>> = _modelAuthProviders.asStateFlow()
-  private val _providerSignInMethods = MutableStateFlow<List<GatewayProviderSignInMethod>>(emptyList())
-  val providerSignInMethods: StateFlow<List<GatewayProviderSignInMethod>> = _providerSignInMethods.asStateFlow()
   private val talkSetupRefreshGuard = LatestGatewayRefreshGuard()
   private val _talkSetupReadiness = MutableStateFlow(GatewayTalkSetupReadiness.unverified())
   val talkSetupReadiness: StateFlow<GatewayTalkSetupReadiness> = _talkSetupReadiness.asStateFlow()
@@ -1473,7 +1480,8 @@ class NodeRuntime internal constructor(
         // Pairing capabilities require positive hello advertisement; an unknown catalog grants none.
         _devicePairingCapabilities.value =
           selectGatewayDevicePairingCapabilities(hello.methods.orEmpty(), operatorScopes)
-        _gatewaySourcePreviewConfig.value = null
+        _gatewayMediaBasePath.value = null
+        _gatewayAllowsEmbedScripts.value = false
         refreshGatewayControlPage(
           operatorReady = true,
           browserFocusAvailable = hello.capabilities?.contains("control-ui-browser-focus") == true,
@@ -1853,10 +1861,12 @@ class NodeRuntime internal constructor(
     _operatorRoleAllowsAdmin.value = null
     chat.setReactionAccess(ChatReactionAccess())
     _devicePairingCapabilities.value = GatewayDevicePairingCapabilities()
-    _gatewaySourcePreviewConfig.value = null
+    _gatewayMediaBasePath.value = null
+    _gatewayAllowsEmbedScripts.value = false
     // Offline edits retain their profile or device-local policy; the expired
     // physical lease still prevents requests and response publication.
     appearancePreferenceRefreshGuard.invalidate()
+    chatSettings.reset()
     _gatewayAgents.value = emptyList()
     resetLegacyMetadataRefresh()
     modelCatalogRefreshGuard.invalidate()
@@ -1870,7 +1880,6 @@ class NodeRuntime internal constructor(
     _providerModelCatalogRefreshing.value = false
     _providerModelCatalogErrorText.value = null
     _modelAuthProviders.value = emptyList()
-    _providerSignInMethods.value = emptyList()
     talkSetupRefreshGuard.invalidate()
     _talkSetupReadiness.value = GatewayTalkSetupReadiness.unverified()
     voiceWakeWordsSaveSeq.incrementAndGet()
@@ -2097,7 +2106,7 @@ class NodeRuntime internal constructor(
           gatewayAdvertisesMethod = ::gatewayAdvertisesMethod,
           gatewayAdvertisesCapability = ::gatewayAdvertisesCapability,
           currentGatewayCatalogRevision = { gatewayMethodsEpoch.value },
-          inboundMediaBasePath = { _gatewaySourcePreviewConfig.value?.basePath },
+          inboundMediaBasePath = { _gatewayMediaBasePath.value },
           commandOutbox = chatCommandOutbox,
           recordModelRecent = prefs::recordModelRecent,
           onSessionDeleted = ::publishChatSessionDeletion,
@@ -2488,7 +2497,6 @@ class NodeRuntime internal constructor(
       _modelCatalog.value = emptyList()
       _providerModelCatalog.value = emptyList()
       _modelAuthProviders.value = emptyList()
-      _providerSignInMethods.value = emptyList()
       _providerModelCatalogRefreshing.value = false
       _providerModelCatalogErrorText.value = null
       _mainSessionKey.value = sessionKey
@@ -2850,6 +2858,11 @@ class NodeRuntime internal constructor(
 
   fun refreshNodesDevices() = launchGatewayRefresh { refreshNodesDevicesFromGateway() }
 
+  /** The Gateway files the approval request when the node connects, so a paused node has nothing to approve. */
+  fun requestNodeAccess() {
+    if (!_nodeConnected.value) nodeSession.reconnect()
+  }
+
   fun approveNodeCapabilities(expectedRequestId: String) {
     if (mode == NodeRuntimeMode.ScreenshotFixture) return
     scope.launch {
@@ -3030,7 +3043,6 @@ class NodeRuntime internal constructor(
         tlsFingerprintSha256 = null,
         browserFocusAvailable = AndroidScreenshotFixture.browserFocusAvailable,
       )
-    _gatewaySourcePreviewConfig.value = AndroidScreenshotFixture.sourcePreviewConfig
     updateGatewayDefaultAgentId("main")
     _gatewayAgents.value = AndroidScreenshotFixture.agents
     _modelCatalog.value = AndroidScreenshotFixture.models
@@ -3226,6 +3238,14 @@ class NodeRuntime internal constructor(
         gatewayDiscoveryConsumers--
         refreshGatewayDiscovery()
       }
+    }
+  }
+
+  /** Asks the network again, because one continuous scan can miss a Gateway that was asleep when it started. */
+  fun rescanGateways() {
+    synchronized(gatewayStatusLock) {
+      discovery.setActive(false)
+      refreshGatewayDiscovery()
     }
   }
 
@@ -3535,12 +3555,15 @@ class NodeRuntime internal constructor(
   internal suspend fun switchToGateway(
     stableId: String,
     isCurrent: () -> Boolean = { true },
+    reviewed: GatewayEndpoint? = null,
   ): GatewayTargetSelection {
+    // A confirmed address holds until the connection starts; anything else would reach a Gateway nobody approved.
+    fun moved() = reviewed != null && !matchesGatewayProxyEditDestination(reviewed)
     val intent =
       synchronized(gatewayLifecycleIntentLock) {
         if (!isCurrent()) return GatewayTargetSelection.Retired
         // Unavailable notifications must not retire another caller's valid switch.
-        if (resolveGatewaySwitchEndpoint(stableId) == null) return GatewayTargetSelection.Unavailable
+        if (resolveGatewaySwitchEndpoint(stableId) == null || moved()) return GatewayTargetSelection.Unavailable
         // Selecting an unchanged attempt must not retire its pending credential handoff.
         if (isCurrentConnectAttempt(connectAttemptSeq.get()) &&
           (connectedEndpoint?.stableId == stableId || connectingEndpoint?.stableId == stableId)
@@ -3555,6 +3578,7 @@ class NodeRuntime internal constructor(
           synchronized(gatewayLifecycleIntentLock) {
             if (!intent()) return@withLock GatewayTargetSelection.Retired
             // Registry/discovery can change while another switch owns the mutex.
+            if (moved()) return@withLock GatewayTargetSelection.Unavailable
             (resolveGatewaySwitchEndpoint(stableId) ?: return@withLock GatewayTargetSelection.Unavailable).also {
               resumeSecondaryProxyConnectionLocked(stableId)
             }
@@ -5998,26 +6022,6 @@ class NodeRuntime internal constructor(
     }
   }
 
-  internal suspend fun loadChatSourceFavicon(
-    config: GatewaySourcePreviewConfig,
-    hostname: String,
-  ): ai.openclaw.app.gateway.GatewayLoadedImage? {
-    if (_gatewaySourcePreviewConfig.value !== config || !config.automaticallyFetchFavicons) return null
-    if (mode == NodeRuntimeMode.ScreenshotFixture) return AndroidScreenshotFixture.loadSourceFavicon(hostname)
-    val gatewayScope = captureGatewayDataScope() ?: return null
-    val image =
-      operatorSession.loadSourceFavicon(gatewayScope.stableId, config, hostname) { enqueue ->
-        if (!publishGatewayData(gatewayScope) {
-            if (_gatewaySourcePreviewConfig.value !== config) throw GatewayRequestNotEnqueued("source preview config changed")
-            enqueue()
-          }
-        ) {
-          throw GatewayRequestNotEnqueued("source preview gateway changed")
-        }
-      }
-    return image.takeIf { isGatewayDataScopeCurrent(gatewayScope) && _gatewaySourcePreviewConfig.value === config }
-  }
-
   fun loadCurrentChat(): Unit = chat.loadCurrent(resolveMainSessionKey())
 
   suspend fun rewindChatAtEntry(entryId: String): SessionRewindResult? = chat.rewindSessionAtEntryResult(chat.sessionKey.value, entryId)
@@ -6056,7 +6060,10 @@ class NodeRuntime internal constructor(
     chat.switchSession(sessionKey, ownerAgentId)
   }
 
-  fun selectChatAgent(agentId: String) {
+  fun selectChatAgent(
+    agentId: String,
+    openMain: Boolean = false,
+  ) {
     val normalizedAgentId = agentId.trim()
     if (normalizedAgentId.isEmpty()) return
     val selectionSequence: Long
@@ -6070,6 +6077,10 @@ class NodeRuntime internal constructor(
       selectedChatAgentId = normalizedAgentId
       prepareMainSessionKey(normalizedAgentId, MainSessionUpdate.Select)
       selectedMainSessionKey = mainSessionKey.value
+      if (openMain) {
+        chat.switchSession(chat.homeSessionKey(normalizedAgentId) ?: "agent:$normalizedAgentId:main", normalizedAgentId)
+        return
+      }
     }
     scope.launch {
       val selection = chat.resolveSessionSelection(selectionOwner, selectedMainSessionKey) ?: return@launch
@@ -6127,7 +6138,6 @@ class NodeRuntime internal constructor(
     thinking: String,
     attachments: List<OutgoingAttachment>,
     idempotencyKey: String,
-    mentions: List<ChatHumanMention> = emptyList(),
     canAdmit: () -> Boolean = { true },
   ): Boolean =
     chat.sendMessageAwaitAcceptance(
@@ -6136,7 +6146,6 @@ class NodeRuntime internal constructor(
       attachments = attachments,
       expectedOwner = owner,
       idempotencyKey = idempotencyKey,
-      mentions = mentions,
       canAdmit = canAdmit,
     )
 
@@ -6174,32 +6183,15 @@ class NodeRuntime internal constructor(
       },
     )
 
-  internal fun createSelectedAgentProviderAuthController(
-    gatewayStableId: String,
-    isCurrent: () -> Boolean,
-  ): ProviderAuthController? {
-    val agentId = selectedChatAgentId ?: gatewayDefaultAgentId.value ?: return null
-    return captureProviderAuthController(gatewayStableId, agentId) { isCurrent() && (selectedChatAgentId ?: gatewayDefaultAgentId.value) == agentId }
-  }
-
   internal fun createProviderAuthController(
-    gatewayStableId: String?,
-    agentId: String,
-    isCurrent: () -> Boolean,
-  ): ProviderAuthController? {
-    if (gatewayAdvertisesMethod(GatewayMethod.ModelsAuthLogin.rawValue) != true) return null
-    return captureProviderAuthController(gatewayStableId, agentId, isCurrent)
-  }
-
-  private fun captureProviderAuthController(
-    gatewayStableId: String?,
-    agentId: String,
+    owner: ChatComposerOwner,
     isCurrent: () -> Boolean,
   ): ProviderAuthController? {
     val gatewayScope = captureGatewayDataScope() ?: return null
-    if (gatewayScope.stableId != gatewayStableId || !isCurrent()) return null
+    if (gatewayScope.stableId != owner.gatewayStableId || !isCurrent()) return null
+    if (gatewayAdvertisesMethod(GatewayMethod.ModelsAuthLogin.rawValue) != true) return null
     val lease = operatorSession.captureRequestLease(gatewayScope.stableId) ?: return null
-    return ProviderAuthController(scope, lease, agentId, json, isCurrent) {
+    return ProviderAuthController(scope, lease, owner.agentId, json, isCurrent) {
       if (isCurrent() && lease.isCurrent()) {
         refreshModelCatalogFromGateway()
         if (isCurrent() && lease.isCurrent()) {
@@ -7074,12 +7066,15 @@ class NodeRuntime internal constructor(
       val config = root?.get("config").asObjectOrNull()
       publishAppearancePreferences(gatewayScope, lease, refreshGeneration) {
         // A profile lookup failure does not invalidate the configured Gateway fallback.
-        prefs.setGatewayAccentArgb(resolveGatewayAccentArgb(config))
-        _gatewaySourcePreviewConfig.value =
+        prefs.setGatewayAccentArgb(gatewayScope.stableId, resolveGatewayAccentArgb(config))
+        chatSettings.adopt(config)
+        _gatewayAllowsEmbedScripts.value = resolveGatewayAllowsEmbedScripts(config, adminView = operatorScopesAllowAdmin(_operatorScopes.value))
+        _gatewayMediaBasePath.value =
           connectedEndpoint?.let { endpoint ->
-            resolveGatewaySourcePreviewConfig(config, gatewayControlPageBaseUrl(endpoint), gatewayScope.generation)
+            resolveGatewayMediaBasePath(config, gatewayControlPageBaseUrl(endpoint))
           }
       }
+      scope.launch { chatSettings.shareOwed() }
       val profileRead = pinProfileRead ?: fetchProfileAppearancePreferences(gatewayScope, lease, refreshGeneration)
       if (profileRead is GatewayAppearancePreferencesRead.Unavailable) return
       val profile =
@@ -7421,6 +7416,25 @@ class NodeRuntime internal constructor(
     return snapshot
   }
 
+  internal suspend fun readSessionPageAccess(
+    sessionKey: String,
+    agentId: String?,
+  ): SessionPageAccess {
+    val gatewayScope = captureGatewayDataScope() ?: return SessionPageAccess.Open
+    val params =
+      buildJsonObject {
+        put("key", JsonPrimitive(sessionKey))
+        agentId?.takeIf { it.isNotBlank() }?.let { put("agentId", JsonPrimitive(it)) }
+      }
+    return readSessionPageAccess { requestGatewayData(gatewayScope, GatewayMethod.SessionsDescribe.rawValue, params.toString()) }
+  }
+
+  /** Finds the one chat that [lookup] matches, or null when the Gateway has no single match. */
+  internal suspend fun resolveSession(lookup: JsonObject): String? {
+    val gatewayScope = captureGatewayDataScope() ?: return null
+    return requestGatewayObject(gatewayScope, "sessions.resolve", lookup.toString())?.get("key").asStringOrNull()
+  }
+
   /** Lists one directory of the active agent's workspace (read-only RPC). */
   suspend fun listWorkspaceFiles(
     path: String?,
@@ -7519,7 +7533,6 @@ class NodeRuntime internal constructor(
         if (!operatorConnected) {
           _modelCatalog.value = emptyList()
           _modelAuthProviders.value = emptyList()
-          _providerSignInMethods.value = emptyList()
           return
         }
         ModelCatalogRefresh(modelCatalogRefreshGuard.begin()).also { modelCatalogRefresh = it }
@@ -7581,7 +7594,6 @@ class NodeRuntime internal constructor(
       providerModelCatalogRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {
         _providerModelCatalog.value = emptyList()
         _modelAuthProviders.value = emptyList()
-        _providerSignInMethods.value = emptyList()
         _providerModelCatalogRefreshing.value = false
         providerModelCatalogRefresh = null
       }
@@ -7596,7 +7608,7 @@ class NodeRuntime internal constructor(
           _providerModelCatalog.value = catalog.models
           providerModelCatalogNeedsStatusRefresh = catalog.refreshFailed || catalog.hasPendingProviders
           _providerModelCatalogErrorText.value =
-            if (catalog.refreshFailed) nativeText("Some providers didn’t refresh") else null
+            if (catalog.refreshFailed) nativeText("Some models could not be refreshed. Tap Refresh to retry.") else null
         }
       } catch (err: CancellationException) {
         throw err
@@ -7607,7 +7619,7 @@ class NodeRuntime internal constructor(
             if (err is ProviderModelConfigUnsupported) {
               nativeText("Update your Gateway to view provider model config.")
             } else {
-              nativeText("Some providers didn’t refresh")
+              nativeText("Could not load provider model config.")
             }
         }
       }
@@ -7618,16 +7630,14 @@ class NodeRuntime internal constructor(
         val params = buildJsonObject { if (agentId != null) put("agentId", JsonPrimitive(agentId)) }
         val root = requestGatewayObject(gatewayScope, "models.authStatus", params.toString())
         val providers = parseGatewayModelProviders(root?.get("providers") as? JsonArray)
-        val signInMethods = parseProviderSignInMethods(root?.get("providerCapabilities") as? JsonArray)
         providerModelCatalogRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {
           _modelAuthProviders.value = providers
-          _providerSignInMethods.value = signInMethods
         }
       } catch (_: Throwable) {
         providerModelCatalogRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {
           if (_providerModelCatalogErrorText.value == null) {
             _providerModelCatalogErrorText.value =
-              nativeText("Some providers didn’t refresh")
+              nativeText("Provider models loaded, but readiness is unavailable.")
           }
         }
       }
@@ -9050,6 +9060,7 @@ class NodeRuntime internal constructor(
       gatewayMethodCatalogPresent = present
       val advertisedMethods = methods.orEmpty()
       gatewayAdvertisedMethods = methods
+      _gatewayMethods.value = methods
       chatPermissionSettingsAvailableState.value = chat.canSetSessionPermissionMode()
       gatewayApprovalRpcFamily = selectGatewayApprovalRpcFamily(advertisedMethods)
       _clawHubSkillMethodsAvailable.value = supportsClawHubSkillManagement(advertisedMethods)
@@ -9339,6 +9350,18 @@ class NodeRuntime internal constructor(
     return if (level in setOf("trace", "debug", "info", "warn", "error", "fatal")) level else null
   }
 
+  private fun parseGatewayModelProviders(providers: JsonArray?): List<GatewayModelProviderSummary> =
+    providers
+      .mapObjects { obj ->
+        val id = obj.nonBlankString("provider") ?: return@mapObjects null
+        GatewayModelProviderSummary(
+          id = id,
+          displayName = obj.nonBlankString("displayName") ?: providerDisplayName(id),
+          status = obj.nonBlankString("status") ?: "unknown",
+          profileCount = ((obj["profiles"] as? JsonArray)?.size ?: 0),
+        )
+      }
+
   private fun parseUsageProviders(providers: JsonArray?): List<GatewayUsageProviderSummary> =
     providers
       .mapObjects { obj ->
@@ -9594,6 +9617,13 @@ internal suspend fun requestProviderModelConfig(
     if (err.gatewayError.code != "INVALID_REQUEST") throw err
     throw ProviderModelConfigUnsupported()
   }
+
+data class GatewayModelProviderSummary(
+  val id: String,
+  val displayName: String,
+  val status: String,
+  val profileCount: Int,
+)
 
 data class GatewayUsageSummary(
   val updatedAtMs: Long?,

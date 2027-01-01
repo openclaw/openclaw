@@ -8,6 +8,7 @@ import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawSearchField
 import ai.openclaw.app.ui.design.ClawSheet
 import ai.openclaw.app.ui.design.ClawTheme
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -31,6 +32,7 @@ internal fun ChatSkillSheet(
   var query by remember { mutableStateOf("") }
   val skills = remember(commands, query) { matchingSkills(query, commands) }
   ClawSheet(title = nativeString("Use a skill"), onDismissRequest = onDismiss, modifier = modifier, onBack = onBack) {
+    BackHandler(onBack = onBack)
     ClawSearchField(query, { query = it }, nativeString("Search skills"), Modifier.padding(8.dp), containerColor = ClawTheme.colors.surfacePressed)
     if (skills.isEmpty()) ClawEmptyState(nativeString("No skills found"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_search_off))
     for (skill in skills) {

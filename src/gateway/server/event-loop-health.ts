@@ -23,6 +23,9 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 
 const EVENT_LOOP_MONITOR_RESOLUTION_MS = 20;
 const EVENT_LOOP_DELAY_WARN_MS = 1_000;
+const REPEATED_STALL_MS = 250;
+const REPEATED_STALL_WINDOW_MS = 60_000;
+const REPEATED_STALL_SAMPLES_WARN = 12;
 const EVENT_LOOP_UTILIZATION_WARN = 0.95;
 const CPU_CORE_RATIO_WARN = 0.9;
 const PERSISTENT_DEGRADATION_WARN_AFTER_MS = 60_000;
@@ -150,13 +153,14 @@ function classifyGatewayEventLoopHealthReasons(
   metrics: Pick<
     GatewayEventLoopHealth,
     "intervalMs" | "delayP99Ms" | "delayMaxMs" | "utilization" | "cpuCoreRatio"
-  >,
+  > & { stalledSamples: number },
 ): GatewayEventLoopHealthReason[] {
   const reasons: GatewayEventLoopHealthReason[] = [];
 
   if (
     metrics.delayP99Ms >= EVENT_LOOP_DELAY_WARN_MS ||
-    metrics.delayMaxMs >= EVENT_LOOP_DELAY_WARN_MS
+    metrics.delayMaxMs >= EVENT_LOOP_DELAY_WARN_MS ||
+    metrics.stalledSamples >= REPEATED_STALL_SAMPLES_WARN
   ) {
     reasons.push("event_loop_delay");
   }
@@ -210,6 +214,8 @@ export function createGatewayEventLoopHealthMonitor(deps: {
   let lastEventLoopUtilization: EventLoopUtilization = readEventLoopUtilization();
   let lastSnapshot: GatewayEventLoopHealth | undefined;
   let firstDegradedAtMs: number | null = null;
+  const stalledSampleTimes: number[] = [];
+  let watchStallsUntilMs = 0;
   type WorkerCpuWindow = {
     at: number;
     revision: number;
@@ -419,12 +425,22 @@ export function createGatewayEventLoopHealthMonitor(deps: {
     const mainThreadCpuUsage = readMainThreadCpuUsage();
     const mainThreadDelta = cpuUsageDelta(mainThreadCpuUsage, lastMainThreadCpuUsage);
     lastMainThreadCpuUsage = mainThreadCpuUsage;
+    if (delayMaxMs >= REPEATED_STALL_MS) {
+      stalledSampleTimes.push(now);
+    }
+    if (!histogramEnabled && utilization * intervalMs >= REPEATED_STALL_MS) {
+      watchStallsUntilMs = now + IDLE_SAMPLE_INTERVAL_MS;
+    }
+    while (now - (stalledSampleTimes[0] ?? now) >= REPEATED_STALL_WINDOW_MS) {
+      stalledSampleTimes.shift();
+    }
     const reasons = classifyGatewayEventLoopHealthReasons({
       intervalMs,
       delayP99Ms,
       delayMaxMs,
       utilization,
       cpuCoreRatio,
+      stalledSamples: stalledSampleTimes.length,
     });
     const degraded = reasons.length > 0;
     if (degraded) {
@@ -467,6 +483,8 @@ export function createGatewayEventLoopHealthMonitor(deps: {
     }
     samplingJob = scheduleSample(
       !degraded &&
+        stalledSampleTimes.length === 0 &&
+        now >= watchStallsUntilMs &&
         deps.isIdle?.() &&
         !hasInternalDiagnosticEventInterest("gateway.event_loop.sample")
         ? IDLE_SAMPLE_INTERVAL_MS
@@ -519,6 +537,8 @@ export function createGatewayEventLoopHealthMonitor(deps: {
     lastEventLoopUtilization = readEventLoopUtilization();
     lastSnapshot = undefined;
     firstDegradedAtMs = null;
+    stalledSampleTimes.length = 0;
+    watchStallsUntilMs = 0;
     cancelWorkerCpuSample?.();
     lastWorkerCpuWindow = undefined;
     if (histogram) {

@@ -12,6 +12,7 @@ private func queuedCommand(
     text: String,
     agentID: String = "main",
     attachments: [OpenClawChatOutboxAttachment] = [],
+    newChatSettings: OpenClawChatSessionSettingsPatch? = nil,
     createdAt: Double = Date().timeIntervalSince1970,
     status: OpenClawChatOutboxCommand.Status = .queued,
     retryCount: Int = 0,
@@ -27,6 +28,7 @@ private func queuedCommand(
         attachments: attachments,
         thinking: "off",
         expectedSessionSettings: OpenClawChatSessionSettingsExpectation(permissionMode: nil, toolOverrides: nil),
+        newChatSettings: newChatSettings,
         createdAt: createdAt,
         status: status,
         retryCount: retryCount,
@@ -125,7 +127,7 @@ private func reloadHistory(_ vm: OpenClawChatViewModel, request: OpenClawChatVie
 /// Lets every flush pass, including its post-flush history read, and the draft writes it started finish.
 @MainActor
 private func settleOutboxFlushes(_ vm: OpenClawChatViewModel) async {
-    while let flush = vm.outboxFlushTask {
+    while !Task.isCancelled, let flush = vm.outboxFlushTask {
         await flush.value
         if vm.outboxFlushTask == flush { break }
     }
@@ -203,6 +205,202 @@ extension ChatViewModelOutboxTests {
         #expect(await transport.state.sentAttachmentFileNames.isEmpty)
         #expect(await transport.state.sentIdempotencyKeys.isEmpty)
         #expect(await store.loadCommands().isEmpty)
+    }
+
+    @Test(arguments: ["/compact", "! date", "one clip", "big photo", "first with settings"])
+    @MainActor func `a cut-off message with no safe resend waits for the user`(
+        text: String) async throws
+    {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let attachments = switch text {
+        case "one clip": [fileAttachment("clip.mp4", bytes: 12)]
+        case "big photo": [OpenClawChatOutboxAttachment(
+                type: "file", mimeType: "image/jpeg", fileName: "photo.jpg", data: Data(repeating: 7, count: 12))]
+        default: [OpenClawChatOutboxAttachment]()
+        }
+        #expect(await store.enqueueCommand(queuedCommand(
+            id: "cut-off",
+            text: text,
+            attachments: attachments,
+            newChatSettings: text == "first with settings" ? .init(model: "openai/other") : nil,
+            createdAt: Date().timeIntervalSince1970 - 10,
+            status: .sending)))
+        let transport = OutboxTestTransport(healthy: false)
+        let model = try await loadedModel(store, transport: transport)
+        defer { model.detachTransport() }
+        let messageID = try outboxMessageID(model, text: text)
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.inlineLimit = 8
+        }
+        await transport.goOnline()
+        try await waitForOutboxState { model.healthOK && model.outboxState(for: messageID)?.isFailed == true }
+        await settleOutboxFlushes(model)
+        #expect(await transport.state.sentIdempotencyKeys.isEmpty)
+        #expect(await store.loadCommands().map(\.lastError)
+            == [OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError])
+    }
+
+    @Test(arguments: ["text", "settings", "video"])
+    @MainActor
+    func `only messages that write first look up the target`(kind: String) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: false)
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.sessionRoutingContract = "per-sender|main|other"
+            $0.routingContractLoads = 0
+        }
+        let video = OpenClawChatOutboxAttachment(
+            type: "file", mimeType: "video/mp4", fileName: "clip.mp4", data: Data(repeating: 7, count: 12))
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "earlier", text: "earlier", createdAt: Date().timeIntervalSince1970 - 60, sessionKey: "calm",
+            routingContract: "per-sender|main|other")))
+        try #require(await store.enqueueCommand(queuedCommand(
+            id: kind, text: kind, attachments: kind == "video" ? [video] : [],
+            newChatSettings: kind == "settings" ? .init(model: "openai/other") : nil)))
+        let untouched = try #require(await store.loadCommands().first { $0.id == kind }).attemptVersion
+        await transport.state.update {
+            $0.onRoutingContractLoad = {
+                let waiting = await store.loadCommands().first { $0.id == kind }
+                #expect(waiting?.status == .queued)
+                #expect(waiting?.attemptVersion == untouched)
+            }
+        }
+        let model = try await loadedModel(store, transport: transport)
+        defer { model.detachTransport() }
+        await transport.goOnline()
+        await transport.state.waitForState { $0.startedMessages.contains("earlier") }
+        await settleOutboxFlushes(model)
+        #expect(await transport.state.sentIdempotencyKeys
+            .sorted() == (kind == "text" ? ["earlier", kind] : ["earlier"]))
+        #expect(await transport.state.routingContractLoads == (kind == "text" ? 0 : 1))
+        #expect(await transport.state.patchedModels.isEmpty)
+        #expect(await transport.state.sentRoutingContracts["earlier"] == "per-sender|main|other")
+        #expect(await transport.state.sentRoutingContracts[kind] == (kind == "text" ? "per-sender|main|main" : nil))
+        if kind != "text" {
+            #expect(await store.loadCommands().filter { $0.id == kind }.map(\.lastError)
+                == [OpenClawChatSQLiteTranscriptCache.outboxChangedTargetError])
+        }
+    }
+
+    @Test @MainActor func `a cut-off message to a selected person waits for the user`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true, sendFails: true)
+        await transport.state.update { $0.supportsInputCustody = true }
+        let model = try await loadedModel(store, transport: transport)
+        defer { model.detachTransport() }
+        try await waitForOutboxState { model.healthOK && model.hasRestoredOutboxMessages }
+        model.input = "@Sam please look"
+        model.sessionPresence.mentionPicks = [ChatMentionPick(profileID: "sam", name: "Sam", start: 0)]
+        await model.send()?.value
+        #expect(await store.loadCommands().map(\.lastError)
+            == [OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError])
+        await transport.state.update { $0.sendFails = false }
+        await transport.goOnline()
+        try await waitForOutboxState { model.healthOK }
+        await settleOutboxFlushes(model)
+        #expect(await transport.state.sentIdempotencyKeys.isEmpty)
+        #expect(await store.loadCommands().map(\.status) == [.failed])
+    }
+
+    @Test @MainActor func `an older Gateway leaves a send cut off by closing the app to the user`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        #expect(await store.enqueueCommand(queuedCommand(id: "cut-off", text: "cut off", status: .sending)))
+        let transport = OutboxTestTransport(
+            healthy: true, routeUnavailableReason: OpenClawChatTransportUpgradeMessage.routingContract)
+        let model = try await loadedModel(store, transport: transport)
+        defer { model.detachTransport() }
+        try await waitForOutboxState {
+            model.messages.contains { model.outboxState(for: $0.id)?.isFailed == true }
+        }
+
+        let command = try #require(await store.loadCommands().first)
+        #expect(command.status == .failed)
+        #expect(command.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
+        #expect(await transport.state.sentIdempotencyKeys.isEmpty)
+    }
+
+    @Test(arguments: [true, false, nil] as [Bool?])
+    @MainActor func `a send cut off by closing the app settles from its receipt`(arrived: Bool?) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        #expect(await store.enqueueCommand(queuedCommand(
+            id: "cut-off",
+            text: "sent an hour ago",
+            createdAt: Date().timeIntervalSince1970 - 60 * 60,
+            status: .sending)))
+        let transport = OutboxTestTransport(healthy: false)
+        let model = try await loadedModel(store, transport: transport)
+        defer { model.detachTransport() }
+        let messageID = try outboxMessageID(model, text: "sent an hour ago")
+        #expect(model.outboxState(for: messageID) == .sending)
+        let receipts = arrived
+            .map { $0 ? #","inputReceipts":[{"runId":"cut-off","state":"consumed"}]"# : #","inputReceipts":[]"# }
+        let history = Data(#"{"sessionKey":"agent:main:main","messages":[]\#(receipts ?? "")}"#.utf8)
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.historyForRequestedInput = ("cut-off", history)
+        }
+        await transport.goOnline()
+        try await waitForOutboxState { model.outboxState(for: messageID) != .sending }
+        await settleOutboxFlushes(model)
+        #expect(await transport.state.historyForRequestedInput == nil)
+        guard let arrived else {
+            #expect(await transport.state.sentIdempotencyKeys.isEmpty)
+            #expect(model.outboxState(for: messageID)?.isFailed == true)
+            model.retryOutboxMessage(messageID)
+            try await waitForOutboxState { model.outboxState(for: messageID)?.isFailed != true }
+            await settleOutboxFlushes(model)
+            #expect(await transport.state.sentIdempotencyKeys == ["cut-off"])
+            return
+        }
+        #expect(await transport.state.sentIdempotencyKeys == (arrived ? [] : ["cut-off"]))
+        let waiting = await store.loadCommands()
+        #expect(waiting.allSatisfy { $0.status == .awaitingConfirmation })
+        if arrived {
+            #expect(waiting.map(\.id) == ["cut-off"])
+            #expect(model.outboxState(for: messageID) != nil)
+        }
+        #expect(model.outboxState(for: messageID)?.isFailed != true)
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func `a receipt that can't be read doesn't hold up later messages`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let start = Date().timeIntervalSince1970 - 60 * 60
+        #expect(await store.enqueueCommand(queuedCommand(
+            id: "cut-off", text: "sent an hour ago", createdAt: start, status: .sending)))
+        #expect(await store.enqueueCommand(queuedCommand(id: "later", text: "later", createdAt: start + 1)))
+        let transport = OutboxTestTransport(healthy: false)
+        let model = try await loadedModel(store, transport: transport)
+        defer { model.detachTransport() }
+        let messageID = try outboxMessageID(model, text: "sent an hour ago")
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.failsRequestedInput = true
+        }
+        for check in 1...2 {
+            await transport.goOnline()
+            while (model.outboxFailedReceiptChecks["cut-off"] ?? 0) < check,
+                  model.outboxState(for: messageID)?.isFailed != true
+            {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            await settleOutboxFlushes(model)
+            #expect(model.outboxFailedReceiptChecks["cut-off"] == check)
+        }
+        await transport.goOnline()
+        try await waitForOutboxState { model.outboxState(for: messageID)?.isFailed == true }
+        await transport.goOnline()
+        await transport.state.waitForState { !$0.sentIdempotencyKeys.isEmpty }
+        await settleOutboxFlushes(model)
+        #expect(await transport.state.sentIdempotencyKeys == ["later"])
     }
 
     @Test @MainActor func `discard receipt retires interrupted video before replay`() async throws {
@@ -428,7 +626,7 @@ extension ChatViewModelOutboxTests {
         await transport.state.update { $0.staleHistoryRows = [canonicalRow("one clip", idempotencyKey: "video:user")] }
         await reloadHistory(vm)
         let confirmationDeadline = ContinuousClock.now + .seconds(30)
-        while !(await store.loadCommands().isEmpty), ContinuousClock.now < confirmationDeadline {
+        while await !(store.loadCommands().isEmpty), ContinuousClock.now < confirmationDeadline {
             try Task.checkCancellation()
             try await Task.sleep(for: .milliseconds(10))
         }

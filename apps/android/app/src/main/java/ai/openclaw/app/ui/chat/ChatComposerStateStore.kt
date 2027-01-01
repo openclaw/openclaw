@@ -1,9 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatComposerOwner
-import ai.openclaw.app.chat.ChatHumanMention
 import ai.openclaw.app.chat.SessionEditorAttachment
-import ai.openclaw.app.chat.afterTrim
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,7 +28,6 @@ internal data class ChatComposerSendRequest(
   val owner: ChatComposerOwner,
   val message: String,
   val attachments: List<PendingAttachment>,
-  val mentions: List<ChatHumanMention> = emptyList(),
   /** Carries only [attachments]; the draft it was sent from keeps its text and files. */
   val standalone: Boolean = false,
 )
@@ -147,19 +144,7 @@ internal class ChatComposerStateStore(
         sendStatesState.value + (owner to ChatComposerSendState(activeOperationIds = setOf(commandId)))
       ChatComposerSendStart(
         result = ChatComposerSendStartResult.Started,
-        request =
-          ChatComposerSendRequest(
-            commandId,
-            owner,
-            message = inputSnapshot.trim(),
-            attachments = attachments,
-            mentions =
-              textDrafts
-                .pendingAdmission(commandId)
-                ?.mentions
-                .orEmpty()
-                .afterTrim(inputSnapshot),
-          ),
+        request = ChatComposerSendRequest(commandId, owner, inputSnapshot.trim(), attachments),
       )
     }
 

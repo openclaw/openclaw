@@ -50,7 +50,6 @@ class RoomChatCommandOutboxTest {
     idempotencyKey: String? = null,
     attachments: List<OutboxAttachmentPayload> = emptyList(),
     gatedEpoch: Long? = null,
-    mentions: List<ChatHumanMention> = emptyList(),
   ): ChatOutboxEnqueueResult =
     enqueue(
       gatewayId = gatewayId,
@@ -62,7 +61,6 @@ class RoomChatCommandOutboxTest {
       idempotencyKey = idempotencyKey,
       attachments = attachments,
       gatedEpoch = gatedEpoch,
-      mentions = mentions,
     )
 
   private suspend fun ChatCommandOutbox.enqueueQueued(
@@ -75,7 +73,6 @@ class RoomChatCommandOutboxTest {
     idempotencyKey: String? = null,
     attachments: List<OutboxAttachmentPayload> = emptyList(),
     gatedEpoch: Long? = null,
-    mentions: List<ChatHumanMention> = emptyList(),
   ): ChatOutboxItem =
     (
       enqueueResult(
@@ -88,7 +85,6 @@ class RoomChatCommandOutboxTest {
         idempotencyKey = idempotencyKey,
         attachments = attachments,
         gatedEpoch = gatedEpoch,
-        mentions = mentions,
       ) as ChatOutboxEnqueueResult.Queued
     ).item
 
@@ -509,15 +505,14 @@ class RoomChatCommandOutboxTest {
     }
 
   @Test
-  fun freshRetryIdentityKeepsAttachmentsAndMentionedPeople() =
+  fun freshRetryIdentityKeepsAttachmentMetadataAndChunksReachable() =
     runTest {
       val bytes = ByteArray(OUTBOX_ATTACHMENT_CHUNK_BYTES + 17) { (it % 251).toByte() }
       val queued =
         store.enqueueQueued(
-          text = "@Sam retry",
+          text = "attachment retry",
           nowMs = 10,
           attachments = listOf(payload(bytes, fileName = "proof.jpg")),
-          mentions = listOf(ChatHumanMention("sam-1", 0, 4)),
         )
       store.updateStatusIfAttempt(queued.id, 1, ChatOutboxStatus.Accepted, 0, null)
       store.confirmBranchChange("gateway-a", ChatOutboxScope("main", "main"), "leaf-new", OUTBOX_BRANCH_CHANGED_ERROR)
@@ -528,7 +523,6 @@ class RoomChatCommandOutboxTest {
         store.requeueCurrent(parked, nowMs = 20, replacementId = "fresh-attachment-id"),
       )
 
-      assertEquals(listOf(ChatHumanMention("sam-1", 0, 4)), store.load("gateway-a").single().mentions)
       val loaded = store.loadAttachments("fresh-attachment-id").single()
       assertEquals("proof.jpg", loaded.attachment.fileName)
       assertTrue(bytes.contentEquals(loaded.bytes))

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextLayoutResult
@@ -121,8 +122,7 @@ class ProviderSignInSensitivityTest {
     compose.setContent {
       ClawDesignTheme { ProviderSignInDialog(owner) {} }
     }
-    compose.onNodeWithText("Fixture login").performClick()
-    compose.onNodeWithText("Continue").performClick()
+    compose.onNodeWithText("Fixture login").performScrollTo().performClick()
 
     sensitivities.forEachIndexed { index, sensitive ->
       compose.onNodeWithText("Step $index").assertIsDisplayed()
@@ -153,7 +153,7 @@ class ProviderSignInSensitivityTest {
       )
       assertEquals(index, answers.size)
       assertFalse(authChanged)
-      compose.onNodeWithText("Continue").performClick()
+      compose.onNodeWithText("Continue").performScrollTo().performClick()
       assertEquals("step-$index", answers[index].getValue("stepId").jsonPrimitive.content)
       assertEquals(values[index], answers[index].getValue("value").jsonPrimitive.content)
     }

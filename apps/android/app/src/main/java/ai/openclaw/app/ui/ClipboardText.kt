@@ -14,3 +14,13 @@ internal fun Context.copyTextWithConfirmation(
   clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
   Toast.makeText(this, confirmation, Toast.LENGTH_SHORT).show()
 }
+
+/** The current clipboard as plain text, read only when the person asks to paste. */
+internal fun Context.clipboardText(): String? =
+  getSystemService(ClipboardManager::class.java)
+    ?.primaryClip
+    ?.takeIf { it.itemCount > 0 }
+    ?.getItemAt(0)
+    ?.coerceToText(this)
+    ?.toString()
+    ?.trim()

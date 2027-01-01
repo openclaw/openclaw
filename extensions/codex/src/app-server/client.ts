@@ -165,6 +165,8 @@ export class CodexAppServerClient {
   private initialized = false;
   private modelCatalogRevision = 0;
   private closed = false;
+  private readonly disconnect = new AbortController();
+  readonly disconnectSignal = this.disconnect.signal;
   private transportExited = false;
   private nativeExecutionObserved = false;
   private closeError: Error | undefined;
@@ -660,6 +662,7 @@ export class CodexAppServerClient {
       return false;
     }
     this.closed = true;
+    this.disconnect.abort();
     closeCodexCatalogClientSource(this);
     materializeErrorStack(error);
     this.closeError = error;

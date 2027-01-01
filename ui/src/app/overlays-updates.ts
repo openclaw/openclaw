@@ -7,6 +7,7 @@ import {
 } from "../../../src/infra/update-run-record.js";
 import { isReportableUpdateRun } from "../../../src/shared/update-outcome-classification.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
+import type { GatewayHelloOk } from "../api/gateway.ts";
 import type { UpdateHoldResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
@@ -49,7 +50,25 @@ export type ApplicationUpdateOverlayHooks = {
 };
 
 type UpdateHistory = { kind: "unknown" } | { kind: "known"; runId: string | null };
-type UpdateAdmissionAttempt = { history: UpdateHistory; requestSent: boolean };
+type UpdateAdmissionAttempt = {
+  history: UpdateHistory;
+  unanswered: boolean;
+  connection: number;
+  before: GatewayHelloOk["server"];
+  wantedVersion: string | undefined;
+  judge?: typeof import("./update-missing-run.runtime.ts").judgeMissingRun;
+};
+
+const GATEWAY_RETURN_TIMEOUT_MS = 5 * 60_000;
+
+async function loadMissingRunJudge() {
+  try {
+    const { judgeMissingRun } = await import("./update-missing-run.runtime.ts");
+    return judgeMissingRun;
+  } catch {
+    return undefined;
+  }
+}
 
 export function createApplicationUpdateOverlays(
   gateway: ApplicationGateway,
@@ -96,6 +115,7 @@ export function createApplicationUpdateOverlays(
   let runId: string | null = null;
   let updateHistory: UpdateHistory = { kind: "unknown" };
   let updateAttempt: UpdateAdmissionAttempt | null = null;
+  let gatewayReturnTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let currentFailure: UpdateFailureTriage | null = null;
   let diagnosticGeneration = 0;
 
@@ -180,6 +200,21 @@ export function createApplicationUpdateOverlays(
     });
   }
 
+  const lacksResult = () => Boolean(updateAttempt?.unanswered && !runId && !snapshot.updateRun);
+  const awaitsGateway = () =>
+    lacksResult() && connectedSource === null && !snapshot.updateStatusBanner;
+
+  const missingRunBanner = () =>
+    (updateAttempt &&
+      updateAttempt.connection !== connectionSerial &&
+      !snapshot.updateStatusCheckBanner &&
+      updateAttempt.judge?.(
+        updateAttempt.before,
+        activeHello?.server,
+        updateAttempt.wantedVersion,
+      )) ||
+    resolveUnknownUpdateOutcomeBanner();
+
   function publish(syncCampaign = false) {
     const campaign = snapshot.updateSchedule?.campaign;
     const applying =
@@ -188,7 +223,8 @@ export function createApplicationUpdateOverlays(
       ...snapshot,
       updateRunning: updateRequestRunning || snapshot.updateRun?.status === "running" || applying,
       updateReconciliationPending:
-        runId !== null && (!snapshot.updateRun || snapshot.updateRun.status === "running"),
+        awaitsGateway() ||
+        (runId !== null && (!snapshot.updateRun || snapshot.updateRun.status === "running")),
       updateRunLive:
         lastRead?.runId === snapshot.updateRun?.runId && lastRead?.connection === connectionSerial,
     };
@@ -307,11 +343,7 @@ export function createApplicationUpdateOverlays(
       } else {
         runId = null;
         setCurrentFailure(null);
-        snapshot = {
-          ...snapshot,
-          updateRun: null,
-          updateStatusBanner: resolveUnknownUpdateOutcomeBanner(),
-        };
+        snapshot = { ...snapshot, updateRun: null, updateStatusBanner: missingRunBanner() };
         publish();
       }
     } catch (error) {
@@ -388,6 +420,15 @@ export function createApplicationUpdateOverlays(
       publish();
     },
   });
+  const findMissingRun = async () => {
+    const attempt = updateAttempt;
+    const epoch = connectedEpoch;
+    await refreshUpdateStatus("completion");
+    if (attempt === updateAttempt && epoch === connectedEpoch && lacksResult()) {
+      snapshot = { ...snapshot, updateStatusBanner: missingRunBanner() };
+      publish();
+    }
+  };
   const hasPendingOcmRun = () => runId?.startsWith("ocm:") && snapshot.updateReconciliationPending;
   const updateCampaignPoller = createUpdateCampaignStatusPoller({
     canPoll: () =>
@@ -456,13 +497,9 @@ export function createApplicationUpdateOverlays(
       connectionSerial++;
       updateFailureReporter.invalidate();
       snapshot = { ...snapshot, updateFailureReportBusy: false, updateStatusRefreshing: false };
-      if (
-        updateAttempt?.requestSent &&
-        !runId &&
-        !snapshot.updateRun &&
-        !snapshot.updateStatusBanner
-      ) {
-        snapshot = { ...snapshot, updateStatusBanner: resolveUnknownUpdateOutcomeBanner() };
+      globalThis.clearTimeout(gatewayReturnTimer);
+      if (connected && lacksResult()) {
+        snapshot = { ...snapshot, updateStatusBanner: null };
       }
       connectedEpoch++;
       updateRunGeneration++;
@@ -477,6 +514,19 @@ export function createApplicationUpdateOverlays(
         updateCampaignStatusHydrated: true,
       };
       updateCampaignPoller.stop();
+      if (awaitsGateway()) {
+        if (["offline", "stopped", "reload-required"].includes(next.phase)) {
+          snapshot = { ...snapshot, updateStatusBanner: resolveUnknownUpdateOutcomeBanner() };
+        } else if (connectedSourceChanged) {
+          gatewayReturnTimer = globalThis.setTimeout(() => {
+            if (awaitsGateway()) {
+              const text = t("updates.failureReasons.restartUnhealthy");
+              snapshot = { ...snapshot, updateStatusBanner: { tone: "danger", text } };
+              publish();
+            }
+          }, GATEWAY_RETURN_TIMEOUT_MS);
+        }
+      }
       if (next.phase === "reload-required") {
         snapshot = { ...snapshot, controlUiRefreshRequired: true };
       } else if (!next.client) {
@@ -498,7 +548,7 @@ export function createApplicationUpdateOverlays(
     publish(true);
     if ((connectedSourceChanged || scopeChanged || accessGranted) && operatorAccess.canAdmin) {
       void runConnectionBootstrap("update-run", () =>
-        runId ? refreshRun() : refreshUpdateStatus("background"),
+        runId ? refreshRun() : lacksResult() ? findMissingRun() : refreshUpdateStatus("background"),
       );
     }
   };
@@ -583,9 +633,15 @@ export function createApplicationUpdateOverlays(
         history: snapshot.updateRun
           ? { kind: "known", runId: snapshot.updateRun.runId }
           : updateHistory,
-        requestSent: false,
+        unanswered: false,
+        connection: connectionSerial,
+        before: activeHello?.server,
+        wantedVersion: snapshot.updateAvailable?.latestVersion,
       };
       updateAttempt = attempt;
+      void loadMissingRunJudge().then((judge) => {
+        attempt.judge = judge;
+      });
       runId = null;
       updateRequestRunning = true;
       setCurrentFailure(null);
@@ -609,13 +665,14 @@ export function createApplicationUpdateOverlays(
           {},
           {
             onSent: () => {
-              attempt.requestSent = true;
+              attempt.unanswered = true;
             },
           },
         );
         if (!isCurrent()) {
           return;
         }
+        attempt.unanswered = false;
         if (response.runId) {
           runId = response.runId;
           await refreshRun();
@@ -636,7 +693,9 @@ export function createApplicationUpdateOverlays(
       } catch (error) {
         if (isCurrent()) {
           publishError(error);
-          if (attempt.requestSent && !(error instanceof GatewayRequestError)) {
+          if (error instanceof GatewayRequestError) {
+            attempt.unanswered = false;
+          } else if (attempt.unanswered) {
             await refreshUpdateStatus("completion");
           }
         }
@@ -701,6 +760,7 @@ export function createApplicationUpdateOverlays(
     reportUpdateFailure: updateFailureReporter.report,
     dispose() {
       disposed = true;
+      globalThis.clearTimeout(gatewayReturnTimer);
       updateFailureReporter.invalidate();
       updateRunGeneration++;
       updateCampaignPoller.stop();

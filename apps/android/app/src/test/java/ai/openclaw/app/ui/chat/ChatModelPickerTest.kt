@@ -187,10 +187,10 @@ class ChatModelPickerTest {
     }
     assertEquals("O", providerFallbackLabel(" openai"))
     assertEquals("", providerFallbackLabel(" -- "))
-    assertEquals(null, providerBrandTintArgb("codex", dark = true))
-    assertEquals(listOf(0xFFB54B24L, 0xFFFFAB82L), listOf(false, true).map { providerBrandTintArgb("claude", it) })
-    assertEquals(listOf(0xFF335DA5L, 0xFF9BBFFFL), listOf(false, true).map { providerBrandTintArgb("gemini", it) })
-    assertEquals(null, providerBrandTintArgb("openrouter", dark = false))
+    assertEquals(0xFF10A37FL, providerBrandTintArgb("codex"))
+    assertEquals(0xFFD97757L, providerBrandTintArgb("claude"))
+    assertEquals(0xFF4285F4L, providerBrandTintArgb("gemini"))
+    assertEquals(null, providerBrandTintArgb("openrouter"))
   }
 
   @Test
@@ -231,7 +231,6 @@ class ChatModelPickerTest {
     assertFalse(limit.appliesTo("main", "anthropic/claude"))
     assertFalse(limit.appliesTo("other", "openai/gpt-5.5"))
     assertTrue(failure("""{"failoverReason":"rate_limit","rateLimitResetAt":3600000}""") != null)
-    assertTrue(failure("""{"provider":"claude-cli","failoverReason":"rate_limit","providerErrorCode":"claude_five_hour_limit"}""") != null)
     for (temporary in listOf("""{"failoverReason":"rate_limit","rateLimitResetAt":31000}""", """{"failoverReason":"rate_limit"}""", """{"failoverReason":"overloaded"}""", "{}")) {
       assertEquals(null, failure(temporary))
     }

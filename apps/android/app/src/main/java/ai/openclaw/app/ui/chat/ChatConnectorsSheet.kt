@@ -17,6 +17,7 @@ import ai.openclaw.app.ui.design.ClawSheet
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawSwitch
 import ai.openclaw.app.ui.design.ClawTheme
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.padding
@@ -65,6 +66,7 @@ internal fun ChatConnectorsSheet(
     modifier = modifier,
     onBack = { if (connector != null) open = null else onBack() },
   ) {
+    BackHandler { if (connector != null) open = null else onBack() }
     if (connector != null) {
       ConnectorTools(connector, overrides, enabled, (catalog as ChatConnectorCatalog.Ready).toolsLoaded, onRetry = { viewModel.refreshChatConnectors(sessionKey) }, onChange = { change(it) })
     } else {
