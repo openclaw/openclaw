@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import {
@@ -10,6 +12,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -103,7 +106,8 @@ beforeAll(async () => {
   });
   runtimeConfig.value = {
     agents: { defaults: { workspace: state.workspaceDir, skipBootstrap: true } },
-    tools: { allow: ["message"] },
+    tools: { allow: ["message", "read"] },
+    channels: { zulip: { groups: { private: { tools: { deny: ["read"] } } } } },
   };
   setRuntimeConfigSnapshot(runtimeConfig.value);
   registry = captureActivePluginRegistrySnapshot();
@@ -132,7 +136,11 @@ afterAll(async () => {
   }
 });
 
-async function sendMessage(args: Record<string, unknown>, options?: { revokeTurn: boolean }) {
+async function sendMessage(
+  args: Record<string, unknown>,
+  options?: { revokeTurn?: boolean; provider?: "webchat" },
+) {
+  const webchat = options?.provider === "webchat";
   const toolContext = buildThreadingToolContext({
     config: runtimeConfig.value,
     sessionCtx: {
@@ -162,7 +170,8 @@ async function sendMessage(args: Record<string, unknown>, options?: { revokeTurn
         provider: "claude-cli",
         prompt: "Send an update",
         timeoutMs: 1000,
-        messageProvider: "zulip",
+        messageProvider: options?.provider ?? "zulip",
+        ...(webchat ? { sourceReplyDeliveryMode: "message_tool_only" as const } : {}),
         currentChannelId: toolContext.currentChannelId,
         currentMessagingTarget: toolContext.currentMessagingTarget,
         currentThreadTs: toolContext.currentThreadTs,
@@ -256,4 +265,34 @@ it("rejects a revoked capability instead of using the projected fallback", async
     "message action turn capability is no longer active",
   );
   expect(sendText).not.toHaveBeenCalled();
+});
+
+it.each([
+  { send: "a reply", args: {} },
+  { send: "a channel message", args: { channel: "zulip", target: "stream:18" } },
+])("sends $send from a saved web chat", async ({ args }) => {
+  const scope = { agentId: identity.agentId, sessionKey: identity.sessionKey };
+  await replaceSessionEntry(scope, { sessionId: identity.sessionId, updatedAt: 1 });
+  const payload = await sendMessage(args, { provider: "webchat" });
+  expect(payload.result?.isError, JSON.stringify(payload)).toBe(false);
+  expect(sendText).toHaveBeenCalledTimes("target" in args ? 1 : 0);
+});
+
+it.each([
+  { chat: "a web chat", entry: {}, refused: false },
+  {
+    chat: "a helper of a room without file access",
+    entry: { spawnedBy: "agent:main:zulip:group:private" },
+    refused: true,
+  },
+])("sends text and applies file access from $chat", async ({ entry, refused }) => {
+  const scope = { agentId: identity.agentId, sessionKey: identity.sessionKey };
+  await replaceSessionEntry(scope, { sessionId: identity.sessionId, updatedAt: 1, ...entry });
+  const media = path.join(state.workspaceDir, "report.txt");
+  await fs.writeFile(media, "report");
+
+  const text = await sendMessage({}, { provider: "webchat" });
+  expect(text.result?.isError, JSON.stringify(text)).toBe(false);
+  const file = await sendMessage({ media }, { provider: "webchat" });
+  expect(file.result?.isError, JSON.stringify(file)).toBe(refused);
 });
