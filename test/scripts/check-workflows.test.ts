@@ -404,6 +404,7 @@ describe("check-workflows", () => {
     ["- id: zizmor\n        files: 123", "files"],
     ["- id: actionlint\n        exclude: '['", "exclude"],
     ["- id: actionlint\n        args: [false]", "args"],
+    ["- id: zizmor\n        alias: [false]", "alias"],
     ["- id: actionlint\n        files: '(?P=unknown)'", "files"],
     ["- id: zizmor\n        files: '(?P<bad-name>test)'", "files"],
     ["- id: zizmor\n        additional_dependencies: [false]", "additional_dependencies"],
@@ -584,7 +585,23 @@ describe("check-workflows", () => {
 
   const whitespace = ["\u001c", "\u001f", "\u0085", "\u00a0", "\u2007", "\u3000"];
   const nonWhitespace = ["\u200b", "\ufeff", "🦞"];
-  const workflowNames = (chars: string[]) => chars.toSorted().map((char) => "gap" + char + ".yml");
+  const word = ["x", "_", "東", "²"];
+  const nonWord = [
+    "!",
+    "]",
+    "\u0301",
+    "\u203f",
+    "\u2040",
+    "\u2054",
+    "\ufe33",
+    "\ufe34",
+    "\ufe4d",
+    "\ufe4e",
+    "\ufe4f",
+    "\uff3f",
+  ];
+  const workflowNames = (chars: string[], prefix = "gap") =>
+    chars.toSorted().map((char) => prefix + char + ".yml");
   it
     .skipIf(process.platform === "win32")
     .each([
@@ -595,6 +612,10 @@ describe("check-workflows", () => {
             workflowNames(index < 3 ? whitespace : nonWhitespace),
           ] as const,
       ),
+      ["files: '/word[\\W]\\.yml$'", workflowNames(nonWord, "word")],
+      ["files: '/word[^]\\W]\\.yml$'", workflowNames(word, "word")],
+      ["files: '/word[^\\W]\\.yml$'", workflowNames(word, "word")],
+      ["files: '/word[x\\W]\\.yml$'", workflowNames([...nonWord, "x"], "word")],
       ["files: '/(?P<stem>\\w+)-(?P=stem)\\.yml$'", ["東京-東京.yml"]],
       [
         "files: '/(?P<prefix>release-)?build-(?P=prefix)checks\\.yml$'",
@@ -652,6 +673,7 @@ describe("check-workflows", () => {
     if (filter.startsWith("files:")) {
       for (const name of [
         ...workflowNames([...whitespace, ...nonWhitespace]),
+        ...workflowNames([...word, ...nonWord], "word"),
         "東京-東京.yml",
         "東京-別.yml",
         "build-checks.yml",
@@ -712,7 +734,9 @@ describe("check-workflows", () => {
     { files: "(?m)\\A\\.github/workflows/a\\.yaml\\Z", always: false, run: true },
     { files: "(?m)\\Aother", always: false, run: false },
     { files: "\\Aother", always: true, run: true },
-    { files: "\\Aother", always: true, skip: true, run: false },
+    { files: "\\Aother", always: true, skip: "actionlint,zizmor", run: false },
+    { files: "\\Aother", always: true, skip: " , ci-actionlint ,ci-zizmor ", run: false },
+    { files: "\\Aother", always: true, skip: "ci-actionlint-extra,CI-ZIZMOR", run: true },
     { files: "\\A\\.github", always: false, run: true, failure: true },
   ])("selects hooks before omitting filenames for $files ($always/$skip/$failure)", (options) => {
     const { temp, workflowDir, config, configPath } = workflowFixture();
@@ -727,12 +751,17 @@ describe("check-workflows", () => {
       const hook = settings.repos.flatMap((repo) => repo.hooks).find((entry) => entry.id === tool)!;
       Object.assign(hook, {
         files: options.files,
+        alias: "ci-" + tool,
         args: ["--fixture", "two words"],
         pass_filenames: false,
         always_run: options.always,
       });
       writeCommand(temp, tool, [
-        'if [ "$1" = --version ]; then echo "' + version + '"; exit 0; fi',
+        'if [ "$1" = --version ]; then echo probe > "' +
+          tool +
+          '.probe"; echo "' +
+          version +
+          '"; exit 0; fi',
         'printf "%s\\n" "$@" >> "' + tool + '.args"',
         tool === "zizmor" && options.failure ? "exit 14" : "exit 0",
       ]);
@@ -742,10 +771,11 @@ describe("check-workflows", () => {
     const result = spawnSync(testNodeExecPath, [scriptPath], {
       cwd: temp,
       encoding: "utf8",
-      env: { HOME: temp, PATH: temp, SKIP: options.skip ? "actionlint,zizmor" : "" },
+      env: { HOME: temp, PATH: temp, SKIP: options.skip ?? "" },
     });
     expect(result.status, result.stderr).toBe(options.failure ? 1 : 0);
     for (const tool of ["actionlint", "zizmor"]) {
+      expect(existsSync(path.join(temp, tool + ".probe"))).toBe(options.run);
       const marker = path.join(temp, tool + ".args");
       expect(existsSync(marker) ? readFileSync(marker, "utf8") : "").toBe(
         options.run ? "--fixture\ntwo words\n" : "",
@@ -1215,6 +1245,28 @@ describe("check-workflows", () => {
         const compiler = path.join(goBin, "go");
         mkdirSync(goBin, { recursive: true });
         writeFileSync(compiler, "fixture");
+        const env = path.dirname(bin);
+        const marker = path.join(env, ".prek-hook.json");
+        const record = (envPath: string, toolchain: string) =>
+          writeFileSync(
+            marker,
+            JSON.stringify({ language: "golang", env_path: envPath, toolchain }),
+          );
+        record(env, compiler);
+        expect(preparePrekConfig("one")).toEqual(first);
+        const external = path.join(base, "external", "bin");
+        mkdirSync(external, { recursive: true });
+        const systemGo = path.join(external, "go");
+        record(env, systemGo);
+        expect(preparePrekConfig("one")).toEqual(first);
+        chmodSync(external, 0o770);
+        expect(preparePrekConfig("one")).toEqual(other);
+        chmodSync(external, 0o700);
+        record(path.join(base, "previous", "hooks", "fixture"), compiler);
+        expect(preparePrekConfig("one")).toEqual(other);
+        record(env, "relative/go");
+        expect(preparePrekConfig("one")).toEqual(other);
+        record(env, compiler);
         const source = path.join(repo, "cmd", "actionlint", "main.go");
         const buildTool = path.join(version, "pkg", "tool", "linux_amd64", "compile");
         const dependency = path.join(

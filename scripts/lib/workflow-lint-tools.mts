@@ -817,6 +817,43 @@ function privateZizmor(file: string, bytes: Buffer) {
   };
 }
 
+function protectedGoHook(dir: string, scanner: string) {
+  const file = join(dir, ".prek-hook.json");
+  const marker = lstatSync(file, { throwIfNoEntry: false });
+  if (!marker) {
+    return true;
+  }
+  if (!marker.isFile() || !cacheEntryAllowed(file, marker, "execute")) {
+    return false;
+  }
+  try {
+    const info: { language?: unknown; env_path?: unknown; toolchain?: unknown } | null = JSON.parse(
+      readFileSync(file, "utf8"),
+    );
+    if (info?.language !== "golang") {
+      return typeof info?.language === "string";
+    }
+    const toolchain = info.toolchain;
+    if (info.env_path !== dir || typeof toolchain !== "string" || !isAbsolute(toolchain)) {
+      return false;
+    }
+    const bin = dirname(toolchain);
+    return (
+      resolve(toolchain) === toolchain &&
+      lstatSync(bin, { throwIfNoEntry: false })?.isDirectory() === true &&
+      cachePathAllowed(bin, bin) &&
+      protectedCacheEntry(join(bin, scanner))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function protectedCacheEntry(file: string) {
+  const entry = lstatSync(file, { throwIfNoEntry: false });
+  return !entry || cacheEntryAllowed(file, entry, "execute");
+}
+
 function protectedPrekHome(dir: string) {
   let parent = dir;
   while (!lstatSync(parent, { throwIfNoEntry: false }) && dirname(parent) !== parent) {
@@ -837,14 +874,10 @@ function protectedPrekHome(dir: string) {
   ) {
     return undefined;
   }
-  const safe = (file: string) => {
-    const entry = lstatSync(file, { throwIfNoEntry: false });
-    return !entry || cacheEntryAllowed(file, entry, "execute");
-  };
   const state = new Set(["prek.log", "config-tracking.json", ".lock", ".write.lock"]);
   for (const entry of readdirSync(home, { withFileTypes: true })) {
     const file = join(home, entry.name);
-    if (!safe(file)) {
+    if (!protectedCacheEntry(file)) {
       return undefined;
     }
     if (state.has(entry.name)) {
@@ -862,12 +895,14 @@ function protectedPrekHome(dir: string) {
   const hooks = join(home, "hooks");
   if (existsSync(hooks)) {
     const scanner = process.platform === "win32" ? "actionlint.exe" : "actionlint";
-    const files = [".prek-hook.json", "bin", join("bin", scanner)];
     for (const entry of readdirSync(hooks, { withFileTypes: true })) {
       const child = join(hooks, entry.name);
       if (
-        !safe(child) ||
-        (entry.isDirectory() && !files.every((file) => safe(join(child, file))))
+        !protectedCacheEntry(child) ||
+        (entry.isDirectory() &&
+          (!protectedCacheEntry(join(child, "bin")) ||
+            !protectedCacheEntry(join(child, "bin", scanner)) ||
+            !protectedGoHook(child, scanner)))
       ) {
         return undefined;
       }

@@ -118,6 +118,7 @@ const workflowConfig = filters.extend({
       hooks: z.array(
         filters.extend({
           id: z.string(),
+          alias: z.string().optional(),
           args: z.array(z.string()).optional(),
           pass_filenames: z.boolean().default(true),
           always_run: z.boolean().default(false),
@@ -132,31 +133,28 @@ const workflowConfig = filters.extend({
   ),
 });
 
-const pythonSpaces = {
+const pythonClasses = {
+  w: "\\p{L}\\p{N}_",
+  W: "\\W\\p{Mn}\\u203f-\\u2040\\u2054\\ufe33-\\ufe34\\ufe4d-\\ufe4f\\uff3f",
   s: "\\p{White_Space}\\x1c-\\x1f",
   S: "\\x00-\\x08\\x0e-\\x1b\\x21-\\x84\\x86-\\x9f\\xa1-\\u167f\\u1681-\\u1fff\\u200b-\\u2027\\u202a-\\u202e\\u2030-\\u205e\\u2060-\\u2fff\\u3001-\\u{10ffff}",
 };
-const unicodeWord = "\\p{L}\\p{N}_";
-const word = `[${unicodeWord}]`;
+const word = `[${pythonClasses.w}]`;
 const boundary = `(?:(?<!${word})(?=${word})|(?<=${word})(?!${word}))`;
 
 function hookPattern(engine: PCRE2, source: string, files: string[]) {
   const verbose = /^\(\?[ims]*x[imsx]*\)/u.test(source);
   let pattern = "";
-  let inClass = false;
+  let firstMember = -1;
   for (let i = 0; i < source.length; i++) {
+    const inClass = firstMember >= 0;
     const char = source[i]!;
     if (char === "\\" && i + 1 < source.length) {
       const next = source[++i]!;
       if (!inClass && (next === "b" || next === "B")) {
         pattern += next === "b" ? boundary : "(?!" + boundary + ")";
-      } else if (next === "w" || next === "W") {
-        if (inClass && next === "W") {
-          throw new Error("Use a negated word class instead of nested \\W");
-        }
-        pattern += inClass ? unicodeWord : "[" + (next === "W" ? "^" : "") + unicodeWord + "]";
-      } else if (next === "s" || next === "S") {
-        const ranges = pythonSpaces[next];
+      } else if (next === "w" || next === "W" || next === "s" || next === "S") {
+        const ranges = pythonClasses[next];
         pattern += inClass ? ranges : "[" + ranges + "]";
       } else {
         pattern += char + next;
@@ -169,8 +167,10 @@ function hookPattern(engine: PCRE2, source: string, files: string[]) {
       i = end;
       pattern += "\n";
     } else {
-      if (char === "[" || char === "]") {
-        inClass = char === "[";
+      if (!inClass && char === "[") {
+        firstMember = i + (source[i + 1] === "^" ? 2 : 1);
+      } else if (char === "]" && i !== firstMember) {
+        firstMember = -1;
       }
       pattern += char;
     }
@@ -236,7 +236,10 @@ function selectPinnedHook(
   };
   const include = patterns("files");
   const exclude = patterns("exclude");
-  const skipped = process.env.SKIP?.split(",").some((value) => value.trim() === id);
+  const skipped = process.env.SKIP?.split(",").some((value) => {
+    const token = value.trim();
+    return token.length > 0 && (token === id || token === hook.alias);
+  });
   const selected = skipped
     ? []
     : files.filter((name) => {

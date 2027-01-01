@@ -334,8 +334,6 @@ It also looks for `getconf` in `/usr/bin` and `/bin` when the tool path is
 restricted. If the query fails, Linux uses the process stack limit on glibc or
 the 128 KiB limit on musl. macOS queries `kern.argmax` with `sysctl`. If the
 checker cannot determine the limit, restore `getconf` and retry.
-Use `[^\w]` for a non-word character instead of nesting `\W` inside a
-character class.
 
 The checker inspects the indexed hook checkout even when Git supplies a different
 working tree or index. It uses the hook’s `language_version` first, then the
@@ -345,7 +343,7 @@ completed environments from the v2026.12.26 workflow (`python3.14` for zizmor an
 in descending natural order. The cache index does not record which interpreter
 a previous local run used.
 
-It applies `SKIP` to exact hook IDs before looking for any executable.
+It applies `SKIP` to exact hook IDs and aliases before looking for any executable.
 For example, `SKIP=actionlint pnpm check:workflows` still runs zizmor and
 the repository checks with either a cold or a warm cache.
 It clears `SKIP`, `PREK_SKIP` and `PREK_BINARY` for that call so prek cannot
@@ -357,7 +355,10 @@ The checker applies file filters once with [PCRE2](https://www.pcre.org/current/
 This keeps Python named groups and backreferences working inside repeats and
 lookaheads. A reference to a skipped group fails. An empty capture can match
 again, and a later iteration can still see a previous capture.
-The checker adjusts the word and whitespace classes to match Python.
+The checker adjusts word and whitespace classes to match Python, including
+`[\W]` and `[^\W]`. Only letters, numbers and the underscore count as word
+characters. Combining marks and other connector punctuation count as
+non-word characters.
 The checker gives prek a config with the pinned Go hook, its arguments,
 dependencies, language version and filename setting. This keeps a second
 regular expression engine from dropping selected workflows.
@@ -365,7 +366,9 @@ regular expression engine from dropping selected workflows.
 The checker uses the configured `PREK_HOME` or the platform default when the
 store and its cached actionlint binary are protected against writes by
 other users. This includes the staging area, hook sources, managed Go
-toolchain and module cache used for rebuilds. On Unix the checker runs
+toolchain and module cache used for rebuilds. A cached Go hook must point
+back to its own installation and a protected toolchain directory. A moved
+cache with stale paths falls back to a private store. On Unix the checker runs
 prek with a private file creation mask so the next run can reuse those
 files. If a check fails or prek cannot write its log, locks or config
 tracking file, the checker tries a private workflow cache. It keeps one
