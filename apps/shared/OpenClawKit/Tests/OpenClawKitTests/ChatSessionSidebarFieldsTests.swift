@@ -25,6 +25,22 @@ struct ChatSessionSidebarFieldsTests {
             .deviceFolder == nil)
     }
 
+    @Test func `linked folders keep explicit paths and ordinary worktrees group by repository`() throws {
+        let sessions = try JSONDecoder().decode([OpenClawChatSessionEntry].self, from: Data(#"""
+        [
+          {"key":"linked-a","deviceFolder":{"deviceId":"device-a","path":"/srv/atlas/.claude/worktrees/a"}},
+          {"key":"linked-b","deviceFolder":{"deviceId":"device-a","path":"/srv/atlas/.claude/worktrees/b"}},
+          {"key":"checkout","spawnedCwd":"/srv/atlas/.claude/worktrees/a"}
+        ]
+        """#.utf8))
+        let projects = sessions.map { ChatSessionSidebarModel.projectIdentity(for: $0, preferDeviceFolder: true) }
+
+        #expect(projects.map { $0?.path } == [
+            "/srv/atlas/.claude/worktrees/a", "/srv/atlas/.claude/worktrees/b", "/srv/atlas",
+        ])
+        #expect(projects.map { $0?.deviceID } == ["device-a", "device-a", nil])
+    }
+
     static let rosterFixture = Data(#"""
     {
       "count": 1, "totalCount": 202, "offset": 200, "nextOffset": 201, "hasMore": true,

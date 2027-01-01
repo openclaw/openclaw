@@ -198,12 +198,12 @@ extension ChatSessionSidebarModel {
         for session: OpenClawChatSessionEntry,
         preferDeviceFolder: Bool = false) -> ProjectIdentity?
     {
-        let folder = preferDeviceFolder ? session.deviceFolder : nil
-        let devicePath = ChatPayloadDecoding.trimmedNonEmptyString(folder?.path)
-        let deviceID = devicePath == nil ? nil : folder?.deviceId
-        return self.projectPath(session, devicePath: devicePath).map {
-            ProjectIdentity(path: $0, deviceID: deviceID)
+        if preferDeviceFolder, let folder = session.deviceFolder,
+           let path = ChatPayloadDecoding.trimmedNonEmptyString(folder.path)
+        {
+            return ProjectIdentity(path: path, deviceID: folder.deviceId)
         }
+        return self.projectPath(session).map { ProjectIdentity(path: $0, deviceID: nil) }
     }
 
     /// The same project label shown when grouping sessions in the sidebar.
@@ -211,13 +211,12 @@ extension ChatSessionSidebarModel {
         self.projectIdentity(for: session)?.name
     }
 
-    private static func projectPath(_ row: OpenClawChatSessionEntry, devicePath: String?) -> String? {
+    private static func projectPath(_ row: OpenClawChatSessionEntry) -> String? {
         // ui/src/lib/session-display.ts:91 and sessions/catalog-project-grouping.ts:32 share repo/worktree identity.
         let repository = (row.repository?["url"]?.value as? String).map {
             $0.hasSuffix(".git") ? String($0.dropLast(4)) : $0
         }
-        let path = devicePath ??
-            ChatPayloadDecoding.trimmedNonEmptyString(repository) ??
+        let path = ChatPayloadDecoding.trimmedNonEmptyString(repository) ??
             (row.execNode == nil ? ChatPayloadDecoding.trimmedNonEmptyString(row.worktree?.repoRoot) : nil) ??
             (row.execNode != nil ? ChatPayloadDecoding.trimmedNonEmptyString(row.execCwd) :
                 ChatPayloadDecoding.trimmedNonEmptyString(row.spawnedWorkspaceDir) ??
