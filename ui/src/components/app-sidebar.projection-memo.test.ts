@@ -50,7 +50,11 @@ import {
   SidebarSessionRowProjection,
 } from "./sidebar-projection-cache.ts";
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
-import { snapshotSessions } from "./sidebar-snapshot-model.ts";
+import {
+  parseSidebarSnapshot,
+  snapshotSections,
+  snapshotSessions,
+} from "./sidebar-snapshot-model.ts";
 
 type Sidebar = AppSidebarSessionNavigationElement & HTMLElement;
 
@@ -1138,6 +1142,89 @@ describe("sidebar projection memo", () => {
       expect(
         sidebar.querySelector('[data-session-section="ungrouped"] .sidebar-session-group-toggle'),
       ).toBeNull();
+    },
+  );
+
+  it("keeps a saved Other collapse without hiding the lone list on cached startup", async () => {
+    const { sidebar, sessions, gateway, row } = await mount([
+      session("notes", { owner: undefined }),
+    ]);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    gateway.publish({
+      phase: "connected",
+      client: createQuestionClient(),
+      hello: gatewayHelloForMethods(["sessions.catalog.list"]),
+    });
+    await update(sidebar, () => {
+      setSessionsGrouping(owner.sessionOrganizer, "project");
+      owner.sessionOrganizer.collapsedSessionSections = new Set(["ungrouped"]);
+      sidebar.sessionData.sessionCatalogRefreshStatus = {
+        ...sidebar.sessionData.sessionCatalogRefreshStatus,
+        hasLoaded: true,
+      };
+    });
+    const sections = owner.zonedVisibleSections(
+      owner.selectedAgentSessionRows(owner.getSessionNavigationState()),
+    ).sections;
+    const saved = parseSidebarSnapshot({
+      ...sidebarBootSnapshot(captureBootRoster(sessions.sessions.state)),
+      mode: "chip",
+      grouping: "project",
+      ...snapshotSections(sections, owner.collapsedSessionSections),
+    })!;
+    expect(saved.collapsedSections).toContain("ungrouped");
+    vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
+    await update(sidebar, () => {
+      owner.restoreSidebarSnapshot(saved);
+      owner.invalidate();
+    });
+    expect(sidebar.querySelector("aside.sidebar")?.getAttribute("data-snapshot-state")).toBe(
+      "cached",
+    );
+    expect(row(key("notes"))).not.toBeNull();
+    expect(saved.sections[0]).toMatchObject({ renderHeader: false, visibleRowCount: 1 });
+    await update(sidebar, () => {
+      owner.releaseSidebarSnapshot();
+      sidebar.sessionData.sessionCatalogs = catalogPage([
+        { threadId: "external", name: "Reference" },
+      ]).catalogs;
+      owner.invalidate();
+    });
+    expect(row(key("notes"))).toBeNull();
+    expect(owner.collapsedSessionSections.has("ungrouped")).toBe(true);
+  });
+
+  it.each([0, 1])(
+    "restores %i visible Other rows despite a saved collapse",
+    async (visibleRowCount) => {
+      const notes = session("notes");
+      const { sidebar, sessions, row } = await mount([notes]);
+      const owner = getAppSidebarOwner(sidebar.hostElement)!;
+      vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
+      const saved = sidebarBootSnapshot(captureBootRoster(sessions.sessions.state));
+      const rows = snapshotSessions([sidebar.getSessionNavigationState().toSidebarSession(notes)]);
+      await update(sidebar, () => {
+        owner.restoreSidebarSnapshot({
+          ...saved,
+          mode: "chip",
+          grouping: "project",
+          collapsedSections: ["ungrouped"],
+          sections: [
+            {
+              id: "ungrouped",
+              renderHeader: true,
+              rows,
+              visibleRowCount,
+              visibleLimit: 15,
+              collapsedVisibleRowCount: 1,
+              totalRowCount: 1,
+            },
+          ],
+        });
+        owner.invalidate();
+      });
+      expect(Boolean(row(notes.key))).toBe(visibleRowCount > 0);
+      expect(owner.collapsedSessionSections.has("ungrouped")).toBe(true);
     },
   );
 

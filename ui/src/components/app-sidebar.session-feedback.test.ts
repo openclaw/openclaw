@@ -535,6 +535,60 @@ describe("sidebar session feedback", () => {
     expect(sidebar.querySelectorAll("[data-catalog-session-key]")).toHaveLength(2);
   });
 
+  it("rediscovers paired nodes before continuing a healthy host after inventory failure", async () => {
+    const { sidebar, request, enableCatalog, reply } = await emptyCatalogFixture();
+    const first = matchingCatalog();
+    const catalog = first.catalogs[0]!;
+    const local = catalog.hosts[0]!;
+    local.nextCursor = "local-next";
+    local.sessions[0]!.status = "running";
+    catalog.hosts.push({
+      hostId: "node:registry",
+      kind: "node",
+      label: "Paired nodes",
+      connected: false,
+      sessions: [],
+      error: { code: "NODE_LIST_FAILED", message: "Unavailable" },
+    });
+    reply(async () => first);
+    enableCatalog();
+    await pageButton(sidebar, catalogMore);
+    sidebar.toggleRunningSessions();
+    await expectHint(sidebar);
+    const retry = await pageButton(sidebar, catalogMore);
+    expect(retry.textContent).toContain("Retry");
+    const recovered = matchingCatalog();
+    recovered.catalogs[0]!.hosts = [
+      local,
+      {
+        hostId: "node:found",
+        kind: "node",
+        label: "Remote",
+        connected: true,
+        sessions: [{ ...local.sessions[0]!, threadId: "remote", name: "Remote build" }],
+      },
+    ];
+    reply(async () => recovered);
+    request.mockClear();
+    retry.click();
+    await vi.waitFor(() => expect(sidebar.textContent).toContain("Remote build"));
+    const reads = () => request.mock.calls.filter(([method]) => method === "sessions.catalog.list");
+    expect(reads()).toHaveLength(1);
+    expect(reads()[0]![1]).not.toHaveProperty("hostIds");
+    expect(reads()[0]![1]).not.toHaveProperty("cursors");
+    expect(sidebar.textContent).toContain("Catalog conversation");
+    const more = await pageButton(sidebar, catalogMore);
+    expect(more.textContent).toContain("Show more");
+    reply(async () => catalogPage([]));
+    more.click();
+    await vi.waitFor(() => expect(sidebar.querySelector(catalogMore)).toBeNull());
+    expect(reads()[1]![1]).toMatchObject({
+      hostIds: ["gateway:local"],
+      cursors: { "gateway:local": "local-next" },
+    });
+    expect(sidebar.querySelectorAll("[data-catalog-session-key]")).toHaveLength(2);
+  });
+
   it("keeps a ready cursor usable while a different catalog host is pending", async () => {
     const { sidebar, enableCatalog, reply, request } = await emptyCatalogFixture();
     const first = matchingCatalog();

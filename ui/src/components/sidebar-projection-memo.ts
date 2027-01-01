@@ -313,13 +313,12 @@ export function memoizedSidebarSections(
   const reserveOtherHeader =
     grouping !== "none" &&
     (catalogs.length > 0 ||
-      canCallGatewayMethod(context?.gateway.snapshot, "sessions.catalog.list", "operator.read"));
+      (!host.collapsedSessionSections.has("ungrouped") &&
+        canCallGatewayMethod(context?.gateway.snapshot, "sessions.catalog.list", "operator.read")));
   const loneOther =
     reserveOtherHeader &&
     catalogs.length === 0 &&
-    (catalogStatus.hasLoaded ||
-      Boolean(catalogStatus.error) ||
-      host.collapsedSessionSections.has("ungrouped"));
+    (catalogStatus.hasLoaded || Boolean(catalogStatus.error));
   const dragged = host.sessionOrganizer.draggingSession;
   const draggingPinToOther = host.sessionOrganizer.draggingPinToOther;
   const showEmptyOther =

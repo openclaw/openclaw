@@ -25,6 +25,7 @@ import {
 import { loadSidebarSessionCatalog } from "./app-sidebar-session-catalog-loader.ts";
 import {
   excludeSessionCatalogRows,
+  isNodeInventoryFailure,
   preserveExpandedCatalogHost,
   refetchExpandedSessionCatalogPages,
   sessionCatalogRequestError,
@@ -451,6 +452,9 @@ export async function loadMoreSessionCatalog(
     return;
   }
   const failed = selection === "retry" ? catalog.hosts.filter((host) => host.error) : [];
+  if (failed.some(isNodeInventoryFailure)) {
+    return owner.refreshSessionCatalogs();
+  }
   const initial = new Set(failed.filter((host) => !host.nextCursor));
   const selectedHostIds = typeof selection === "string" ? undefined : new Set(selection);
   const cursors = Object.fromEntries(

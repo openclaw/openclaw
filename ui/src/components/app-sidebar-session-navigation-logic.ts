@@ -331,6 +331,13 @@ export function buildSidebarSessionNavigationState(input: {
 export function restoreSnapshotNavigation(model: SidebarSnapshotModel) {
   const sections = model.sections.map((section) => ({
     ...section,
+    renderHeader:
+      section.renderHeader &&
+      !(
+        section.id === "ungrouped" &&
+        section.visibleRowCount > 0 &&
+        model.collapsedSections.includes(section.id)
+      ),
     rows: section.rows.map(restoreSnapshotSession),
   }));
   const visibleRows = sections.flatMap((section) => section.rows);

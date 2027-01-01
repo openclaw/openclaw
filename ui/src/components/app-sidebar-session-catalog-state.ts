@@ -82,6 +82,14 @@ export function sessionCatalogPageFailed(host: Pick<SessionCatalogHost, "error">
   );
 }
 
+export function isNodeInventoryFailure(host: SessionCatalogHost): boolean {
+  return (
+    host.kind === "node" &&
+    host.hostId === "node:registry" &&
+    host.error?.code === "NODE_LIST_FAILED"
+  );
+}
+
 export function preserveExpandedCatalogHost(
   freshHost: SessionCatalogHost,
   previous: SessionCatalogHost | undefined,
@@ -122,12 +130,7 @@ export async function refetchExpandedSessionCatalogPages(params: {
         previousCatalog?.hosts.map((host) => [host.hostId, host]) ?? [],
       );
       const catalogError = sessionCatalogPageFailed(catalog) ? catalog.error : undefined;
-      const nodeInventoryError = catalog.hosts.find(
-        (host) =>
-          host.kind === "node" &&
-          host.hostId === "node:registry" &&
-          host.error?.code === "NODE_LIST_FAILED",
-      )?.error;
+      const nodeInventoryError = catalog.hosts.find(isNodeInventoryFailure)?.error;
       const catalogHosts = new Map(catalog.hosts.map((host) => [host.hostId, host]));
       if (catalog.pending || catalogError || nodeInventoryError) {
         for (const host of previousHosts.values()) {
