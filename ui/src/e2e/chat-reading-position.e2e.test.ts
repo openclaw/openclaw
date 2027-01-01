@@ -612,7 +612,7 @@ suite.define(() => {
             await scrollUp(page, thread, engine, 400);
             await waitForTranscriptScrollIdle(thread);
           }
-          const tool = thread.locator(".chat-tool-row").first();
+          const tool = thread.locator("button.chat-tool-row[aria-expanded]");
           const edge =
             anchor === "tool row"
               ? await thread.evaluate((element) => Math.round(element.clientHeight / 3) - 8)

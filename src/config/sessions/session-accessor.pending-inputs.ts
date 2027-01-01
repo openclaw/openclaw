@@ -275,6 +275,7 @@ export function bindSessionPendingInputSources(
 }
 
 type PendingInputStageOptions = PendingInputRequest & {
+  recordingLeaf?: string | null;
   lifecycleAdmission?: SessionInputLifecycleAdmission;
   inputAlreadyAccepted?: boolean;
   onCommitted?: (receipt: SessionPendingInputReceipt) => void;
@@ -500,7 +501,7 @@ async function stagePreparedPendingInput(
         existing.request_hash !== recovery.request_hash ||
         existing.message_json !== recovery.message_json ||
         existing.consumed_event_id != null ||
-        previous ||
+        (previous && isFinalInputCompletion(previous.outcome)) ||
         committed)
     ) {
       return undefined;
@@ -806,10 +807,15 @@ async function stagePreparedPendingInput(
           replayOwner.assertCurrent();
           if (!options.trackCompletion && !previous && !existing) {
             await assertCurrent();
-            resolveCommittedPendingInputRequestHash({ ...options, message }, committed.message);
+            if (
+              !resolveCommittedPendingInputRequestHash({ ...options, message }, committed.message)
+            ) {
+              return undefined;
+            }
             await assertCurrent();
           }
           replayOwner.assertCurrent();
+          return committed.messageId;
         },
       });
     }
@@ -862,6 +868,7 @@ async function stagePreparedPendingInput(
             ...settlementIdentity(),
             kind: "stage",
             expected: snapshot,
+            recordingLeaf: options.recordingLeaf,
             trackCompletion: options.trackCompletion === true,
             inputId,
             messageJson,

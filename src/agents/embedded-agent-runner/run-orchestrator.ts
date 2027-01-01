@@ -261,6 +261,11 @@ async function runEmbeddedAgentForSession(
         if (cliDispatched) {
           return cliDispatched;
         }
+        if (params.selectedCliBackend) {
+          throw new Error(
+            `The selected CLI backend "${params.selectedCliBackend}" cannot run this fork.`,
+          );
+        }
         const preReply = { ...runSessionTarget, ...params.sessionTarget };
         const preReplyGeneration = await acquireCronRootTranscriptLease(
           chatRef({ ...preReply, sessionKey: params.sessionKey ?? preReply.sessionKey }),
@@ -708,7 +713,7 @@ async function runEmbeddedAgentForSession(
         }
         const error = result.meta.error?.message ?? terminal?.getDeferredError();
         terminal?.emit(error ? "error" : "end", error ? new Error(error) : result, {
-          ...resolveAgentLifecycleTerminalMetadata(result.meta),
+          ...resolveAgentLifecycleTerminalMetadata(result.meta, terminal),
           ...(result.meta.agentMeta?.terminalReceipt
             ? {
                 assistantTranscriptIdempotencyKey:

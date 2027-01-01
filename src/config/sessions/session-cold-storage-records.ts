@@ -235,7 +235,7 @@ export function writeSessionColdRecordsInTransaction(
         }
         ftsRows.push({
           messageId: record.row.message_id,
-          text: record.row.text,
+          text: record.row.text?.normalize("NFC") ?? null,
           role: record.row.role,
           timestamp: record.row.timestamp,
         });

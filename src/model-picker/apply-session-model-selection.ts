@@ -393,6 +393,7 @@ export async function applySessionModelSelectionInternal(
   };
   if (params.storePath) {
     const persistence = await persistReplySessionEntry({
+      agentId: params.agentId,
       storePath: params.storePath,
       sessionKey: params.sessionKey,
       initialEntry,

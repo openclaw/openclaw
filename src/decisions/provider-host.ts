@@ -18,12 +18,7 @@ import type { PluginRecord, PluginRegistry } from "../plugins/registry-types.js"
 import { getActiveSecretsRuntimeSnapshotRevisionState } from "../secrets/runtime-state.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { supportsDecisionRequirements, type DecisionRouteFacts } from "./capabilities.js";
-import {
-  decisionBatchV1ToV2,
-  decisionBatchV2ToV1,
-  decisionResultV1ToV2,
-  decisionResultV2ToV1,
-} from "./compatibility.js";
+import { decisionBatchV1ToV2, decisionBatchV2ToV1, decisionResultV1ToV2 } from "./compatibility.js";
 import { DecisionContractError } from "./contract-error.js";
 import {
   decisionDebugEnabled,
@@ -40,13 +35,54 @@ import type { DecisionOutcome, DecisionOutcomeV2, UnavailableReason } from "./ho
 import type { DecisionReasoning } from "./input-types.js";
 import type { ProviderFailureReason } from "./provider-outcomes.js";
 import type { DecisionProviderV2, DecisionProviderV1 } from "./provider-types.js";
-import type { DecisionBatchV2 } from "./types-v2.js";
+import type { DecisionBatchResultV2, DecisionBatchV2 } from "./types-v2.js";
 import type { DecisionBatch } from "./types.js";
 import { validateDecisionBatch, validateDecisionResult } from "./validation.js";
 
 type Options = DecisionEvaluateOptionsV2;
 type Batch = DecisionBatch | DecisionBatchV2;
 type Outcome = DecisionOutcome | DecisionOutcomeV2;
+
+function projectV1Result(batch: DecisionBatch, native: DecisionBatchResultV2) {
+  if (
+    Object.values(native.answers).some(
+      (answer) => answer.type === "boolean" && answer.answer === null,
+    )
+  ) {
+    return undefined;
+  }
+  const result = {
+    model: native.model,
+    answers: Object.fromEntries(
+      Object.entries(native.answers).map(([id, answer]) => [
+        id,
+        answer.type === "boolean"
+          ? { type: answer.type, probabilityTrue: answer.probabilityTrue }
+          : answer.type === "choice" || answer.type === "score"
+            ? {
+                type: answer.type,
+                ...(answer.type === "choice" ? { choice: answer.choice } : { score: answer.score }),
+                probabilities: answer.probabilities,
+                ...(answer.confidence != null ? { confidence: answer.confidence } : {}),
+              }
+            : answer,
+      ]),
+    ),
+    ...(native.usage !== undefined
+      ? {
+          usage: {
+            ...(native.usage.inputTokens !== undefined
+              ? { inputTokens: native.usage.inputTokens }
+              : {}),
+            ...(native.usage.outputTokens !== undefined
+              ? { outputTokens: native.usage.outputTokens }
+              : {}),
+          },
+        }
+      : {}),
+  };
+  return validateDecisionResult(batch, result) ? result : undefined;
+}
 
 export type DecisionProfileRoute = {
   config: OpenClawConfig;
@@ -293,6 +329,7 @@ export class DecisionProviderHost {
     isAdmissible?: () => boolean,
     onPreparedBilling?: (facts: PreparedDecisionBillingFacts) => void,
     preparation?: DecisionPreparation,
+    onResultUsage?: (usage: DecisionBatchResultV2["usage"]) => void,
   ): Promise<Outcome> {
     const evaluationStarted = performance.now();
     const facts: DecisionEvaluationFacts = { dispatched: false };
@@ -412,12 +449,11 @@ export class DecisionProviderHost {
           return this.unavailable("unsupported-input");
         }
         const offeredV1 =
-          provider.contractVersion === 1 && v1Batch
+          (version === 1 || provider.contractVersion === 1) && v1Batch
             ? version === 1
               ? { ...v1Batch, questions: structuredClone(v1Batch.questions) }
               : structuredClone(v1Batch)
             : undefined;
-        const offeredV2 = version === 1 && v2Batch ? structuredClone(v2Batch) : undefined;
         const admissible = () => {
           observedInterruption ??= interrupted();
           return observedInterruption === undefined;
@@ -537,14 +573,16 @@ export class DecisionProviderHost {
             version === provider.contractVersion
               ? nativeResult
               : version === 1
-                ? decisionResultV2ToV1(
-                    offeredV2!,
-                    nativeResult as import("./types-v2.js").DecisionBatchResultV2, // SAFETY: The provider V2 branch validated this native result against offeredV2.
-                  )
+                ? projectV1Result(offeredV1!, nativeResult)
                 : decisionResultV1ToV2(
                     offeredV1!,
                     nativeResult as import("./types.js").DecisionBatchResult, // SAFETY: The provider V1 branch validated this native result against offeredV1.
                   );
+          if (result || version === 1) {
+            onResultUsage?.(structuredClone(nativeResult.usage));
+            this.inputTokens += nativeResult.usage?.inputTokens ?? 0;
+            this.outputTokens += nativeResult.usage?.outputTokens ?? 0;
+          }
           if (!result) {
             return this.unavailable("unsupported-input");
           }
@@ -552,8 +590,6 @@ export class DecisionProviderHost {
           health.openUntil = 0;
           health.lastSuccessAt = Date.now();
           this.successCount++;
-          this.inputTokens += result.usage?.inputTokens ?? 0;
-          this.outputTokens += result.usage?.outputTokens ?? 0;
           return {
             status: "ok",
             result: structuredClone(result),
