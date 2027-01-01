@@ -180,6 +180,110 @@ class ChatControllerSessionSearchTest {
     }
 
   @Test
+  fun fetchSessionPageFollowsTheServerOffsetWithoutTouchingTheActiveRoster() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respond("sessions.list") { params ->
+        val row = """{"key":"agent:main:old","archived":true}"""
+        when (paramField(params, "offset")) {
+          null -> """{"sessions":[$row],"totalCount":9,"hasMore":true,"nextOffset":5}"""
+          "5" -> """{"sessions":[$row],"totalCount":7}"""
+          "6" -> """{"sessions":[$row],"totalCount":7}"""
+          "7" -> """{"sessions":[$row],"hasMore":true,"nextOffset":7}"""
+          else -> """{"sessions":[],"hasMore":true,"nextOffset":20}"""
+        }
+      }
+      val controller = newController(gateway)
+      val activeRows = controller.sessions.value
+
+      suspend fun page(offset: Int?) = requireNotNull(controller.fetchSessionPage(search = " trip ", archived = true, offset = offset))
+
+      val first = page(offset = null)
+      assertEquals(listOf("main"), first.entries.map { it.ownerAgentId })
+      assertEquals(5 to true, first.nextOffset to first.isTruncated)
+      // Without explicit metadata the total and the requested offset decide.
+      assertEquals(6 to true, page(offset = 5).let { it.nextOffset to it.isTruncated })
+      assertEquals(null to false, page(offset = 6).let { it.nextOffset to it.isTruncated })
+      // A cursor that cannot advance leaves the window incomplete instead of looping.
+      assertEquals(null to true, page(offset = 7).let { it.nextOffset to it.isTruncated })
+      assertEquals(null to true, page(offset = 8).let { it.nextOffset to it.isTruncated })
+
+      val calls = gateway.calls.filter { it.method == "sessions.list" }.map { it.paramsJson }
+      assertEquals(listOf(null, "5", "6", "7", "8"), calls.map { paramField(it, "offset") })
+      assertTrue(calls.all { paramField(it, "limit") == "200" && paramField(it, "search") == "trip" && paramField(it, "archived") == "true" && paramField(it, "agentId") == "main" })
+      assertEquals(activeRows, controller.sessions.value)
+    }
+
+  @Test
+  fun archivedPagesInferTheNextOffsetOnlyWithoutPaginationFields() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val rows = (201..400).joinToString { """{"key":"agent:main:archived-$it","archived":true}""" }
+      var pagination = ""
+      gateway.respond("sessions.list") { """{"sessions":[$rows]$pagination}""" }
+      val controller = newController(gateway)
+
+      suspend fun cursor(fields: String): Pair<Int?, Boolean> {
+        pagination = fields
+        val page = requireNotNull(controller.fetchSessionPage(search = null, archived = true, offset = 200))
+        assertEquals(200, page.entries.size)
+        return page.nextOffset to page.isTruncated
+      }
+
+      assertEquals(null to true, cursor(""","totalCount":401,"hasMore":true,"nextOffset":null"""))
+      assertEquals(null to true, cursor(""","hasMore":true,"nextOffset":null"""))
+      assertEquals(null to true, cursor(""","totalCount":401,"nextOffset":null"""))
+      assertEquals(null to true, cursor(""","totalCount":401,"hasMore":true"""))
+      assertEquals(null to true, cursor(""","hasMore":true,"nextOffset":"later""""))
+      assertEquals(null to false, cursor(""","totalCount":400,"hasMore":false,"nextOffset":null"""))
+      assertEquals(400 to true, cursor(""","totalCount":401,"hasMore":true,"nextOffset":400"""))
+      // Gateways that predate both fields report only the total.
+      assertEquals(400 to true, cursor(""","totalCount":401"""))
+      assertEquals(null to false, cursor(""","totalCount":400"""))
+    }
+
+  @Test
+  fun activePagesInferTheNextOffsetWhenTheCursorIsMissing() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val rows = (201..400).joinToString { """{"key":"agent:main:active-$it"}""" }
+      var pagination = ""
+      gateway.respond("sessions.list") { """{"sessions":[$rows]$pagination}""" }
+      val controller = newController(gateway)
+
+      suspend fun cursor(fields: String): Pair<Int?, Boolean> {
+        pagination = fields
+        val page = requireNotNull(controller.fetchSessionPage(search = null, archived = false, offset = 200))
+        assertEquals(200, page.entries.size)
+        return page.nextOffset to page.isTruncated
+      }
+
+      assertEquals(400 to true, cursor(""","hasMore":true"""))
+      assertEquals(400 to true, cursor(""","hasMore":true,"nextOffset":null"""))
+      assertEquals(400 to true, cursor(""","totalCount":401"""))
+      assertEquals(350 to true, cursor(""","hasMore":true,"nextOffset":350"""))
+      assertEquals(null to true, cursor(""","hasMore":true,"nextOffset":200"""))
+      assertEquals(null to false, cursor(""","hasMore":false"""))
+    }
+
+  @Test
+  fun failedContinuationNeverFallsBackToCachedRows() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respond("sessions.list") { params ->
+        if (paramField(params, "offset") != null) error("offline")
+        sessionsListJson(sessionRowJson(key = "agent:main:topic-a", updatedAt = 1))
+      }
+      val controller = newController(gateway)
+      controller.refreshSessions()
+      advanceUntilIdle()
+
+      assertNull(controller.fetchSessionPage(search = null, archived = true, offset = 200))
+      assertNull(controller.fetchSessionPage(search = null, archived = false, offset = 200))
+      assertEquals(listOf("agent:main:topic-a"), controller.sessions.value.map { it.key })
+    }
+
+  @Test
   fun sessionNavigationUsesGatewayProvenanceWithoutChangingPins() =
     runTest {
       val gateway = ScriptedGateway(json)
@@ -441,7 +545,7 @@ class ChatControllerSessionSearchTest {
             currentDefaultAgentId = { defaultAgentId },
             currentGatewayCatalogRevision = { operatorEpoch },
           )
-        val pending = async { controller.fetchSessionList(search = "trip", archived = true) }
+        val pending = async { controller.fetchSessionPage(search = "trip", archived = true, offset = 200) }
         runCurrent()
         assertEquals(1, gateway.callCount("sessions.list"))
         when (change) {

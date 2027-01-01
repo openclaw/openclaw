@@ -295,6 +295,31 @@ class ChatControllerCatalogTest {
     }
 
   @Test
+  fun activeRosterKeepsPagingWhenTheGatewayOmitsTheNextOffset() =
+    runTest {
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("sessions.list") { raw ->
+            val params = chatControllerTestJson.parseToJsonElement(raw!!).jsonObject
+            val offset = params["offset"]?.toString()?.toInt() ?: 0
+            val end = minOf(offset + 200, 205)
+            val rows = (offset until end).joinToString(",") { """{"key":"agent:main:item-$it"}""" }
+            """{"sessions":[$rows],"hasMore":${end < 205}}"""
+          }
+        }
+      controller.refreshSessions(limit = 200)
+      advanceUntilIdle()
+      assertEquals(200, controller.sessions.value.size)
+      assertTrue(controller.sessionRosterHasMore.value)
+
+      assertTrue(controller.loadMoreSessions())
+      val last = requests.last { it.first == "sessions.list" }.second!!
+      assertEquals(JsonPrimitive(200), chatControllerTestJson.parseToJsonElement(last).jsonObject["offset"])
+      assertEquals(205, controller.sessions.value.size)
+      assertFalse(controller.sessionRosterHasMore.value)
+    }
+
+  @Test
   fun metadataRejectionNamesMetadataAndKeepsModelChoices() =
     runTest {
       var metadataRejected = false
