@@ -24,13 +24,20 @@ export const GatewayProcessNamespaceSchema = z.discriminatedUnion("platform", [
 type ProcessNamespace = z.infer<typeof GatewayProcessNamespaceSchema>;
 let processNamespace: { platform: NodeJS.Platform; value: ProcessNamespace | null } | undefined;
 
+function withCurrentHost(value: ProcessNamespace | null): ProcessNamespace | null {
+  const currentHost = value ? os.hostname() : undefined;
+  return value && currentHost && currentHost !== value.host
+    ? { ...value, host: currentHost }
+    : value;
+}
+
 export function readGatewayLockProcessNamespace(): ProcessNamespace | null {
   if (
     processNamespace?.platform === process.platform &&
     (processNamespace.value !== null ||
       (process.platform !== "linux" && process.platform !== "android"))
   ) {
-    return processNamespace.value;
+    return withCurrentHost(processNamespace.value);
   }
   try {
     const boot =
@@ -81,7 +88,7 @@ function isForeignLinuxNamespace(
 export function describeGatewayLockHolder(
   holder: GatewayLockHolder,
   lockPath?: string,
-  localState?: "live" | "unknown" | "unverifiable",
+  localState?: "live" | "finishing" | "unknown" | "unverifiable",
 ) {
   const namespace = GatewayProcessNamespaceSchema.safeParse(holder.processNamespace).data;
   const heartbeatAt = (lockPath ? readLockHeartbeat(lockPath) : undefined) ?? holder.heartbeatAt;
@@ -90,13 +97,15 @@ export function describeGatewayLockHolder(
   const action =
     localState === "live"
       ? `The holder ${holder.pid} is alive on this host, stop it first`
-      : localState === "unknown"
-        ? "Stop the holder before retrying"
-        : localState === undefined && namespace?.platform === "linux"
-          ? "Run this command inside the Gateway container or with a shared PID namespace"
-          : process.platform === "win32"
-            ? "Check whether that process still runs. If it does, for example as a Gateway in another Windows session or account, stop it there or run this command there"
-            : "Confirm that no Gateway, Doctor or other OpenClaw command is using this state on any host or in any container sharing it";
+      : localState === "finishing"
+        ? `The holder ${holder.pid} is alive on this host, let it finish`
+        : localState === "unknown"
+          ? "Stop the holder before retrying"
+          : localState === undefined && namespace?.platform === "linux"
+            ? "Run this command inside the Gateway container or with a shared PID namespace"
+            : process.platform === "win32"
+              ? "Check whether that process still runs. If it does, for example as a Gateway in another Windows session or account, stop it there or run this command there"
+              : "Confirm that no Gateway, Doctor or other OpenClaw command is using this state on any host or in any container sharing it";
   return `holder ${holder.pid ?? "unknown"} at ${location}, last renewed ${ageMs === undefined ? "at an unknown time" : `${Math.max(0, Math.floor(ageMs / 1000))} s ago`}. ${action}.`;
 }
 
@@ -155,7 +164,13 @@ export function classifyGatewayOwnerProcessNamespace(
   ) {
     return "unknown";
   }
-  if (options.readGatewayHeartbeat && isForeignLinuxNamespace(owner, current)) {
+  const sameKernelBoot =
+    owner.identity === current.identity &&
+    ((owner.platform === "darwin" && current.platform === "darwin") ||
+      (owner.platform === "linux" &&
+        current.platform === "linux" &&
+        owner.pidNsInode === current.pidNsInode));
+  if (options.readGatewayHeartbeat && !sameKernelBoot && isForeignLinuxNamespace(owner, current)) {
     if (
       owner.host === current.host &&
       /^[a-f0-9]{12}$/u.test(current.host) &&
@@ -180,12 +195,6 @@ export function classifyGatewayOwnerProcessNamespace(
       }
     }
   }
-  const sameKernelBoot =
-    owner.identity === current.identity &&
-    ((owner.platform === "darwin" && current.platform === "darwin") ||
-      (owner.platform === "linux" &&
-        current.platform === "linux" &&
-        owner.pidNsInode === current.pidNsInode));
   if (owner.host !== current.host && !sameKernelBoot) {
     return "unknown";
   }

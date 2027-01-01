@@ -285,6 +285,10 @@ const dollars = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 2,
   roundingMode: "halfEven",
 });
+const subcentDollars = new Intl.NumberFormat("en-US", {
+  maximumSignificantDigits: 3,
+  roundingMode: "halfEven",
+});
 function usd(amount) {
   if (amount === null) {
     return "—";
@@ -292,9 +296,11 @@ function usd(amount) {
   if (Number.isInteger(amount)) {
     return `$${dollars.format(amount === 0 ? amount : BigInt(amount))}`;
   }
-  // Keep the binary value's side of a half cent for Intl's half-even rounding.
+  // Preserve the binary value's side of a rounding tie, even for costs
+  // too small for fixed-point conversion to retain any significant digits.
+  const formatter = Math.abs(amount) < 0.005 ? subcentDollars : dollars;
   // oxlint-disable-next-line oxc/number-arg-out-of-range -- Node accepts up to 100 fractional digits.
-  return `$${dollars.format(amount.toFixed(100))}`;
+  return `$${formatter.format(amount.toExponential(99))}`;
 }
 
 function render(result, { format, pretty }) {

@@ -435,7 +435,7 @@ describePosix("incoming READY workflow succession", () => {
     writeFileSync(
       join(f.root, "bin/node"),
       `#!/bin/sh
-if [ "$#" -eq 8 ] && [ "$1" = --input-type=module ] && [ "$2" = - ]; then
+if [ "$1" = --input-type=module ] && [ "$2" = - ]; then
   case "$3" in
     */materialize-dependencies.mjs)
     bootstrap_cache=$("$OPENCLAW_PR_GIT" hash-object --no-filters "$7") || exit
@@ -776,33 +776,77 @@ describePosix("ordinary READY workflow succession", () => {
     "retains source and fails closed on %s interruption",
     (phase) => {
       const f = readyFixture();
-      let extra: NodeJS.ProcessEnv = {};
+      const gate = f.readLocal("gates.env");
+      const previousArchives = new Set(readdirSync(join(f.worktree, ".local")));
       if (phase === "archive") {
-        const cp = spawnSync("sh", ["-c", "command -v cp"], {
-          env: f.env,
-          encoding: "utf8",
-        }).stdout.trim();
         writeFileSync(
           join(f.root, "bin/cp"),
-          `#!/bin/sh\ncase "$*" in *pr-meta.json*prep-evidence*) exit 74 ;; esac\nexec '${cp}' "$@"\n`,
+          `#!/bin/sh
+if [ "$#" -eq 3 ] && [ "$1" = -p ] && [ "$2" = .local/pr-meta.json ]; then
+  case "$3" in
+    .local/prep-evidence.*/)
+      echo 'fixture READY metadata archive interruption' >&2
+      exit 74 ;;
+  esac
+fi
+command -p cp "$@"
+`,
           { mode: 0o700 },
         );
-      } else {
-        extra = gitFault(f, phase);
       }
+      const extra = phase === "archive" ? {} : gitFault(f, phase);
       const result = f.run("prepare-workflow-successor", f.args, extra);
-      expect(result.status, result.stdout + result.stderr).not.toBe(0);
-      f.expectSnapshot(f.files);
-      expect(f.prepGit("rev-parse", "HEAD")).toBe(f.head);
-      expect(f.git(f.repo, "rev-parse", "topic")).toBe(f.head);
-      const next = f.git(f.repo, "rev-parse", bindingRef);
-      expect(next === f.binding).toBe(phase !== "after CAS");
-      expect(existsSync(f.local("gates.env"))).toBe(phase === "archive");
-      if (phase === "after CAS") {
-        expect(JSON.parse(f.git(f.repo, "show", `${next}:binding.json`)).version).toBe(3);
-        expect(f.run("prepare-workflow-successor", f.args).status).not.toBe(0);
+      expectExit(result, 1);
+      if (phase === "archive") {
+        expect(result.stderr).toContain("fixture READY metadata archive interruption");
+        expect(f.readLocal("gates.env")).toEqual(gate);
+      } else {
+        const reached = readFileSync(join(f.root, "fault-reached"), "utf8");
+        if (phase === "lock race") {
+          const trace = JSON.parse(reached);
+          expect(trace.transactionExit).toBeGreaterThan(0);
+          expect(trace.replacement).not.toBe(trace.admitted);
+          expect(f.git(f.repo, "rev-parse", lockRef)).toBe(trace.replacement);
+        } else {
+          expect(reached).toBe(phase);
+        }
         f.expectAbsent("gates.env");
       }
+      const archives = readdirSync(join(f.worktree, ".local")).filter(
+        (name) => name.startsWith("prep-evidence.") && !previousArchives.has(name),
+      );
+      expect(archives).toHaveLength(1);
+      expect(f.readLocal(`${archives[0]}/gates.env`)).toEqual(gate);
+      const expectRetained = () => {
+        f.expectSnapshot(f.files);
+        expect(f.prepGit("rev-parse", "HEAD")).toBe(f.head);
+        expect(f.git(f.repo, "rev-parse", "topic")).toBe(f.head);
+      };
+      expectRetained();
+      const next = f.git(f.repo, "rev-parse", bindingRef);
+      if (phase !== "after CAS") {
+        expect(next).toBe(f.binding);
+        return;
+      }
+      expect(next).not.toBe(f.binding);
+      expect(JSON.parse(f.git(f.repo, "show", `${next}:binding.json`))).toMatchObject({
+        version: 3,
+        predecessor: f.binding,
+        source: f.current,
+        continuation: {
+          reviewKind: "ready",
+          head: f.head,
+          tree: f.tree,
+          hostedHead: f.head,
+          review: f.review,
+        },
+      });
+      const retry = f.run("prepare-workflow-successor", f.args);
+      expectExit(retry, 1);
+      expect(retry.stderr).toContain("Workflow successor identity changed");
+      expect(f.git(f.repo, "rev-parse", bindingRef)).toBe(next);
+      f.expectAbsent("gates.env");
+      expectRetained();
     },
   );
 });

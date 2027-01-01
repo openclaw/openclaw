@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import {
   type AgentProfileV2BindingSelector,
   type AgentProfileV2Resource,
@@ -42,17 +43,6 @@ const baseProfile = parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML);
 const baseProfileId = profileId(baseProfile);
 const packIdentity = `${baseProfile.metadata.namespace}/built-in`;
 const profiles = [...new Set([baseProfile, ...hostBindings.map(([profile]) => profile)])];
-const profilesWithReasoningDefault = profiles.filter(
-  (profile) => profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
-);
-
-export function hasBuiltInReasoningDefault(provider: string, runtime: string): boolean {
-  return profilesWithReasoningDefault.some(
-    (profile) =>
-      (profile.appliesTo?.providers?.includes(provider) ?? true) &&
-      (profile.appliesTo?.runtimes?.includes(runtime) ?? true),
-  );
-}
 
 const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
   {
@@ -71,6 +61,27 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
     ),
   },
 );
+
+export const builtInProfileRegistry = resolvePreparedBuiltInProfile.prepared;
+const profilesWithReasoningDefault = profiles.flatMap((profile) => {
+  const id = profileId(profile);
+  const ancestry = expectDefined(builtInProfileRegistry.data.chains[id], `profile chain for ${id}`);
+  return ancestry.some(
+    (ancestor) => ancestor.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
+  )
+    ? [ancestry]
+    : [];
+});
+
+export function hasBuiltInReasoningDefault(provider: string, runtime: string): boolean {
+  return profilesWithReasoningDefault.some((ancestry) =>
+    ancestry.every(
+      (profile) =>
+        (profile.appliesTo?.providers?.includes(provider) ?? true) &&
+        (profile.appliesTo?.runtimes?.includes(runtime) ?? true),
+    ),
+  );
+}
 
 type BuiltInContext = ModelProfileContext<"chat"> & {
   catalogCanonicalModelId?: string;

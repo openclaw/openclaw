@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import type { DirectoryIdentity } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSandboxPath } from "../../agents/sandbox-paths.js";
 import { admitSandboxSkillRuntime } from "../../agents/sandbox/skill-runtime.js";
@@ -45,6 +47,7 @@ import {
   type BundledSandboxSkillSource,
 } from "./bundled-sandbox-runtime.js";
 import { resolveBundledAllowlist, resolveSkillConfig } from "./config.js";
+import { shouldSyncSkillPath } from "./skill-paths.js";
 import { resolveSkillTelemetrySource } from "./source.js";
 import {
   prepareWorkspaceSkills,
@@ -78,7 +81,9 @@ const syncedSkillsUsageCache = new Map<
     manifest: SyncedSkillsManifest;
     manifestKey: string;
     skillUsagePaths: SkillUsagePath[];
-    runtimeRequired: boolean;
+    runtimeAdmission: boolean;
+    targetIdentity: DirectoryIdentity;
+    readOnlyTarget: boolean;
   }
 >();
 
@@ -174,6 +179,109 @@ function resolveSyncedSkillsManifestKey(
   ]);
 }
 
+async function validateSyncedSkillPath(directoryPath: string, readPath: string): Promise<boolean> {
+  const directory = await fsp.lstat(directoryPath).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
+      return undefined;
+    }
+    throw error;
+  });
+  if (!directory?.isDirectory()) {
+    return false;
+  }
+  const file = await fsp.lstat(readPath).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
+      return undefined;
+    }
+    throw error;
+  });
+  return file?.isFile() === true;
+}
+
+async function validateSyncedSkillUsagePaths(
+  targetSkillsDir: string,
+  skillUsagePaths: SkillUsagePath[],
+): Promise<boolean> {
+  for (const usage of skillUsagePaths) {
+    const destination = path.relative(targetSkillsDir, usage.readPath).split(path.sep)[0];
+    if (
+      !destination ||
+      !(await validateSyncedSkillPath(path.join(targetSkillsDir, destination), usage.readPath))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+type SyncedSkillTreeFingerprint = { source: string; destination: string };
+
+function parseSyncedSkillsFingerprint(value: string): {
+  roots: string;
+  trees: Record<string, SyncedSkillTreeFingerprint>;
+} {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === "string" &&
+      isRecord(parsed[1])
+    ) {
+      const trees: Record<string, SyncedSkillTreeFingerprint> = {};
+      for (const [identity, entry] of Object.entries(parsed[1])) {
+        if (
+          !isRecord(entry) ||
+          typeof entry.source !== "string" ||
+          typeof entry.destination !== "string"
+        ) {
+          return { roots: value, trees: {} };
+        }
+        trees[identity] = { source: entry.source, destination: entry.destination };
+      }
+      return { roots: parsed[0], trees };
+    }
+  } catch {}
+  return { roots: value, trees: {} };
+}
+
+async function fingerprintSkillTree(
+  directory: string,
+  filterIgnored = false,
+): Promise<string | undefined> {
+  const hash = createHash("sha256");
+  const visit = async (relative: string): Promise<void> => {
+    const file = path.join(directory, relative);
+    const stat = await fsp.lstat(file, { bigint: true });
+    hash.update(
+      JSON.stringify([
+        relative,
+        stat.dev.toString(),
+        stat.ino.toString(),
+        stat.mode.toString(),
+        stat.isDirectory() ? null : stat.size.toString(),
+        stat.isDirectory() ? null : stat.mtimeNs.toString(),
+        stat.isDirectory() ? null : stat.ctimeNs.toString(),
+      ]),
+    );
+    if (stat.isDirectory()) {
+      for (const child of (await fsp.readdir(file)).toSorted()) {
+        if (!filterIgnored || shouldSyncSkillPath(path.join(file, child))) {
+          await visit(path.join(relative, child));
+        }
+      }
+    } else if (stat.isSymbolicLink()) {
+      hash.update(JSON.stringify(await fsp.readlink(file)));
+    }
+  };
+  try {
+    await visit("");
+    return hash.digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
 export async function syncWorkspaceSkills(params: {
   sourceWorkspaceDir: string;
   targetWorkspaceDir: string;
@@ -265,12 +373,31 @@ export async function syncWorkspaceSkills(params: {
     const manifestKey = manifest
       ? resolveSyncedSkillsManifestKey(manifest, Object.keys(manifest.destinations).toSorted())
       : undefined;
+    const previousFingerprint = manifest
+      ? parseSyncedSkillsFingerprint(manifest.skillRootsFingerprint)
+      : undefined;
     if (
-      (!params.sandboxRuntime || cachedUsage?.runtimeRequired === false) &&
       expectedManifestKey &&
-      manifestKey === expectedManifestKey &&
-      cachedUsage?.manifestKey === manifestKey
+      manifest &&
+      // Ordinary discovery cannot establish guest readiness. Recheck every
+      // generation and repeat discovery on the first admission-enabled sync.
+      !manifest.runtime &&
+      previousFingerprint &&
+      resolveSyncedSkillsManifestKey(
+        { ...manifest, skillRootsFingerprint: previousFingerprint.roots },
+        Object.keys(manifest.destinations).toSorted(),
+      ) === expectedManifestKey &&
+      cachedUsage &&
+      cachedUsage.runtimeAdmission === Boolean(params.sandboxRuntime) &&
+      cachedUsage.readOnlyTarget === Boolean(params.readOnlyTarget) &&
+      cachedUsage.manifestKey === manifestKey &&
+      cachedUsage.targetIdentity.dev === target.identity.dev &&
+      cachedUsage.targetIdentity.ino === target.identity.ino &&
+      cachedUsage.targetIdentity.realPath === target.identity.realPath &&
+      (!params.readOnlyTarget ||
+        (await validateSyncedSkillUsagePaths(targetSkillsDir, cachedUsage.skillUsagePaths)))
     ) {
+      assertCurrent?.();
       return cachedUsage.skillUsagePaths;
     }
 
@@ -490,7 +617,6 @@ export async function syncWorkspaceSkills(params: {
       plans.push({ destinationPath, entry, identity, pin });
     }
 
-    const retainedRuntime = params.sandboxRuntime ? manifest?.runtime : undefined;
     const preservedRuntime = new Set([
       ...knownRuntimeDestinations,
       ...preservedLegacyDestinations.values(),
@@ -672,6 +798,7 @@ export async function syncWorkspaceSkills(params: {
           preservedRuntime.add(previousDestination);
         }
         plan.destinationPath = path.join(targetSkillsDir, destination);
+        preservedRuntime.add(destination);
         const generation = {
           contextKey: params.sandboxRuntime.contextKey,
           identity: plan.identity,
@@ -690,17 +817,7 @@ export async function syncWorkspaceSkills(params: {
     // Provisional basenames must not take a suffix from an established ordinary
     // helper or let the stale sweep remove that helper during a live cutover.
     const destinationKey = (name: string) => (prepared.caseSensitive ? name : name.toLowerCase());
-    const usedDirNames = new Set(
-      [
-        SANDBOX_NODE_DIRECTORY,
-        ...preservedRuntime,
-        ...plans.flatMap((plan) =>
-          runtimeSources.has(plan.entry) && plan.destinationPath
-            ? [path.basename(plan.destinationPath)]
-            : [],
-        ),
-      ].map(destinationKey),
-    );
+    const usedDirNames = new Set([SANDBOX_NODE_DIRECTORY, ...preservedRuntime].map(destinationKey));
     // Unicode filesystem aliases are not equivalent to JavaScript lowercase.
     // Reserve the actual existing entries too, so an alias cannot claim a live helper.
     const entryIdentity = async (name: string) => {
@@ -738,14 +855,15 @@ export async function syncWorkspaceSkills(params: {
       return identity !== undefined && usedEntries.has(identity);
     };
     const ordinaryPlans = plans.filter(
-      (plan) => plan.destinationPath && !runtimeSources.has(plan.entry),
+      (plan): plan is typeof plan & { destinationPath: string } =>
+        plan.destinationPath !== undefined && !runtimeSources.has(plan.entry),
     );
-    const priorOrdinaryPlans = new Set<(typeof plans)[number]>();
+    const priorOrdinaryPlans = new Set<(typeof ordinaryPlans)[number]>();
     // Reuse only this source basename or its numeric allocator suffix. A prior
     // binding must not redirect an ordinary copy into a runtime generation.
     if (params.sandboxRuntime) {
       for (const plan of ordinaryPlans) {
-        const base = path.basename(plan.destinationPath!);
+        const base = path.basename(plan.destinationPath);
         const previous = manifest?.destinations[plan.identity];
         if (
           typeof previous === "string" &&
@@ -765,7 +883,7 @@ export async function syncWorkspaceSkills(params: {
       if (priorOrdinaryPlans.has(plan)) {
         continue;
       }
-      const base = path.basename(plan.destinationPath!);
+      const base = path.basename(plan.destinationPath);
       let name = base;
       for (let index = 2; await destinationUsed(name); index += 1) {
         name = `${base}-${index}`;
@@ -773,6 +891,19 @@ export async function syncWorkspaceSkills(params: {
       usedDirNames.add(destinationKey(name));
       await reserveEntry(name);
       plan.destinationPath = path.join(targetSkillsDir, name);
+    }
+    const hasNonAsciiDestination = plans.some(
+      (plan) =>
+        plan.destinationPath !== undefined &&
+        !/^[\x20-\x7e]+$/u.test(path.basename(plan.destinationPath)),
+    );
+    const foldedDestinationCounts = new Map<string, number>();
+    for (const plan of plans) {
+      if (!plan.destinationPath) {
+        continue;
+      }
+      const folded = path.basename(plan.destinationPath).toLowerCase();
+      foldedDestinationCounts.set(folded, (foldedDestinationCounts.get(folded) ?? 0) + 1);
     }
 
     assertCurrent?.();
@@ -782,31 +913,72 @@ export async function syncWorkspaceSkills(params: {
     }
     assertCurrent?.();
     const previousManifest =
-      cachedUsage && cachedUsage.manifestKey === manifestKey
+      cachedUsage &&
+      cachedUsage.readOnlyTarget === Boolean(params.readOnlyTarget) &&
+      cachedUsage.manifestKey === manifestKey
         ? cachedUsage.manifest
-        : params.readOnlyTarget
-          ? manifest
-          : undefined;
+        : undefined;
     syncedSkillsUsageCache.delete(targetSkillsDir);
-    const preservedDestinations = new Set(
-      plans.flatMap((plan) => {
-        const destination = plan.destinationPath ? path.basename(plan.destinationPath) : null;
-        return destination &&
-          previousManifest?.skillRootsFingerprint === skillRootsFingerprint &&
-          previousManifest.destinations[plan.identity] === destination &&
-          previousManifest.skillsVersion === skillsVersion &&
-          previousManifest.sourceVersion === sourceVersion
-          ? [destination]
-          : [];
-      }),
-    );
     phases.mark("attempt.setup.sandbox.layout.skills_sync.target_scan");
     const children = new Set(await fsp.readdir(targetSkillsDir));
     assertCurrent?.();
+    const sourceFingerprints = new Map<string, string>();
+    const trees: Record<string, SyncedSkillTreeFingerprint> = {};
+    const preservedDestinations = new Set<string>(
+      params.readOnlyTarget || !previousManifest
+        ? []
+        : ordinaryPlans.flatMap((plan) => {
+            const destination = path.basename(plan.destinationPath);
+            return children.has(destination) &&
+              previousManifest.skillRootsFingerprint === skillRootsFingerprint &&
+              previousManifest.destinations[plan.identity] === destination &&
+              previousManifest.skillsVersion === skillsVersion &&
+              previousManifest.sourceVersion === sourceVersion
+              ? [destination]
+              : [];
+          }),
+    );
+    if (params.readOnlyTarget) {
+      phases.mark("attempt.setup.sandbox.layout.skills_sync.inventory");
+      for (const plan of ordinaryPlans) {
+        const source = plan.entry.syncSourceDir ?? plan.entry.skill.baseDir;
+        const sourceFingerprint = plan.pin
+          ? sha256Hex(JSON.stringify(plan.pin))
+          : await fingerprintSkillTree(source, true);
+        assertCurrent?.();
+        if (!sourceFingerprint) {
+          continue;
+        }
+        sourceFingerprints.set(plan.identity, sourceFingerprint);
+        const destination = path.basename(plan.destinationPath);
+        const previousTree = previousFingerprint?.trees[plan.identity];
+        if (
+          children.has(destination) &&
+          !hasNonAsciiDestination &&
+          foldedDestinationCounts.get(destination.toLowerCase()) === 1 &&
+          previousFingerprint?.roots === skillRootsFingerprint &&
+          manifest?.destinations[plan.identity] === destination &&
+          previousTree?.source === sourceFingerprint &&
+          previousTree.destination === (await fingerprintSkillTree(plan.destinationPath)) &&
+          (plan.pin || sourceFingerprint === (await fingerprintSkillTree(source, true))) &&
+          (await validateSyncedSkillPath(
+            plan.destinationPath,
+            path.join(
+              plan.destinationPath,
+              path.relative(plan.entry.skill.baseDir, plan.entry.skill.filePath),
+            ),
+          ))
+        ) {
+          preservedDestinations.add(destination);
+          trees[plan.identity] = previousTree;
+        }
+        assertCurrent?.();
+      }
+    }
     const incrementalDestinations = new Set(
-      plans.flatMap((plan) => {
-        const destination = plan.destinationPath ? path.basename(plan.destinationPath) : null;
-        return destination && children.has(destination) && !plan.pin ? [destination] : [];
+      ordinaryPlans.flatMap((plan) => {
+        const destination = path.basename(plan.destinationPath);
+        return children.has(destination) && !plan.pin ? [destination] : [];
       }),
     );
     phases.mark("attempt.setup.sandbox.layout.skills_sync.remove_stale");
@@ -839,7 +1011,7 @@ export async function syncWorkspaceSkills(params: {
             // next sync. New allocations remain uncommitted until publication.
             ...[...priorOrdinaryPlans].map((plan) => [
               plan.identity,
-              path.basename(plan.destinationPath!),
+              path.basename(plan.destinationPath),
             ]),
             ...preservedLegacyDestinations,
             ...plans
@@ -885,19 +1057,6 @@ export async function syncWorkspaceSkills(params: {
       copyFailed = true;
       skillsLogger.warn(`Failed to copy ${skillName} to sandbox: ${message}`);
     };
-    const hasNonAsciiDestination = plans.some(
-      (plan) =>
-        plan.destinationPath !== undefined &&
-        !/^[\x20-\x7e]+$/u.test(path.basename(plan.destinationPath)),
-    );
-    const foldedDestinationCounts = new Map<string, number>();
-    for (const plan of plans) {
-      if (!plan.destinationPath) {
-        continue;
-      }
-      const folded = path.basename(plan.destinationPath).toLowerCase();
-      foldedDestinationCounts.set(folded, (foldedDestinationCounts.get(folded) ?? 0) + 1);
-    }
     const batchCopies: Array<{
       planIndex: number;
       entry: SkillEntry;
@@ -1025,9 +1184,11 @@ export async function syncWorkspaceSkills(params: {
           if (!publication.generation.ok) {
             runtimePending.set(
               entry.skill.name,
-              publication.generation.error === "write-failed"
-                ? "Sandbox skill files could not be published. Check available storage and file access, then retry."
-                : "Sandbox skill files did not match their packaged source. Repair this installation and retry.",
+              publication.generation.error === "publication-unavailable"
+                ? "Sandbox skill publication needs native fs-safe support on the host. Enable or repair the native addon, then retry."
+                : publication.generation.error === "write-failed"
+                  ? "Sandbox skill files could not be published. Check available storage and file access, then retry."
+                  : "Sandbox skill files did not match their packaged source. Repair this installation and retry.",
             );
             selectedRuntime.delete(plan.identity);
             failedPlanIndices.add(planIndex);
@@ -1152,6 +1313,30 @@ export async function syncWorkspaceSkills(params: {
       bumpSkillsSnapshotVersion({ workspaceDir: targetDir, reason: "manual" });
     }
     if (!copyFailed || selectedRuntime.size > 0) {
+      if (!copyFailed && params.readOnlyTarget) {
+        for (const plan of ordinaryPlans) {
+          if (trees[plan.identity]) {
+            continue;
+          }
+          const before = sourceFingerprints.get(plan.identity);
+          if (
+            !before ||
+            (!plan.pin &&
+              before !==
+                (await fingerprintSkillTree(
+                  plan.entry.syncSourceDir ?? plan.entry.skill.baseDir,
+                  true,
+                )))
+          ) {
+            continue;
+          }
+          const destination = await fingerprintSkillTree(plan.destinationPath);
+          if (destination) {
+            trees[plan.identity] = { source: before, destination };
+          }
+          assertCurrent?.();
+        }
+      }
       const nextManifest: SyncedSkillsManifest = {
         ...(params.sandboxRuntime && runtimeState(generations)
           ? { runtime: runtimeState(generations) }
@@ -1169,7 +1354,10 @@ export async function syncWorkspaceSkills(params: {
                 ],
           ),
         ]),
-        skillRootsFingerprint,
+        skillRootsFingerprint:
+          !copyFailed && params.readOnlyTarget
+            ? JSON.stringify([skillRootsFingerprint, trees])
+            : skillRootsFingerprint,
         // Ready runtime paths need durable custody even when an ordinary copy
         // fails. Invalid versions preserve the ordinary retry without caching it.
         skillsVersion: copyFailed ? -1 : skillsVersion,
@@ -1184,7 +1372,19 @@ export async function syncWorkspaceSkills(params: {
         durable: Boolean(params.sandboxRuntime),
       });
       assertCurrent?.();
-      if (!copyFailed) {
+      const canCacheUsage = params.readOnlyTarget
+        ? ordinaryPlans.every((plan) => trees[plan.identity]) &&
+          skillsVersion === getSkillsSnapshotVersion(sourceWorkspace) &&
+          sourceVersion === getSkillsResourceVersion(sourceWorkspace)
+        : true;
+      // Remote skills use node:// paths. Only local copies have a tree that
+      // can validate usage without asking discovery for the current selection.
+      if (
+        canCacheUsage &&
+        !failedPlanIndices.size &&
+        !runtimePending.size &&
+        plans.every((plan) => plan.destinationPath)
+      ) {
         syncedSkillsUsageCache.set(targetSkillsDir, {
           manifest: nextManifest,
           manifestKey: resolveSyncedSkillsManifestKey(
@@ -1192,7 +1392,9 @@ export async function syncWorkspaceSkills(params: {
             plans.map((plan) => plan.identity).toSorted(),
           ),
           skillUsagePaths,
-          runtimeRequired: runtimeSources.size > 0 || Boolean(retainedRuntime),
+          targetIdentity: target.identity,
+          readOnlyTarget: Boolean(params.readOnlyTarget),
+          runtimeAdmission: Boolean(params.sandboxRuntime),
         });
         pruneMapToMaxSize(syncedSkillsUsageCache, 100);
       }

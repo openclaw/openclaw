@@ -1,4 +1,5 @@
 import { observeAsyncIterator } from "@openclaw/llm-core";
+import { getEventStreamEndTime } from "@openclaw/llm-core/event-stream";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
@@ -96,6 +97,9 @@ function createSharedResultObserver(
       cached = Promise.resolve()
         .then(() => lifecycle.runInTransportContext(resultFn))
         .then((resolved) => {
+          if (lifecycle.observer.request.observeOutputTiming) {
+            lifecycle.observer.request.completionEndAt = getEventStreamEndTime(stream);
+          }
           lifecycle.observer.observeFinalResult(lifecycle.eventBase, lifecycle.startedAt, resolved);
           lifecycle.emitCompleted();
           return resolved;
@@ -111,6 +115,7 @@ function observeModelCallStream(
   stream: MutableAssistantMessageEventStream,
   lifecycle: ModelCallLifecycle,
 ): MutableAssistantMessageEventStream {
+  lifecycle.bindStream(stream);
   const observedResult = createSharedResultObserver(stream, lifecycle);
   const observedIterator = () => {
     try {
@@ -145,7 +150,7 @@ export function wrapStreamFnWithDiagnosticModelCallEvents(
     );
     const lifecycle = createModelLifecycle({
       ctx,
-      modelReasoning: model.reasoning,
+      model,
       options,
       requestTimeoutMs,
       createObserver: (capturePromptStats, captureByteStats) =>

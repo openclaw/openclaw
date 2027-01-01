@@ -2,7 +2,7 @@ import type { PluginCompatRecord } from "./types.js";
 
 export const TRANSCRIPT_STATS_COMPAT_RECORD = {
   code: "session-transcript-sync-statistics",
-  status: "deprecated",
+  status: "removal-pending",
   owner: "sdk",
   removeAfter: "2026-12-31",
   deprecated: "2026-10-11",

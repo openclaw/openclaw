@@ -1,9 +1,17 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { validateCronListParams } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  type CronJob as CronJobWire,
+  validateCronListParams,
+} from "../../../packages/gateway-protocol/src/index.js";
+import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import { resolveCronDeliveryPreviews } from "../../cron/delivery-preview.js";
-import { resolveCronJobSessionBindings } from "../../cron/job-session-bindings.js";
+import {
+  matchesAutomationCreator,
+  resolveCronJobSessionBindings,
+} from "../../cron/job-session-bindings.js";
+import { retiredJobRetentionMs } from "../../cron/retired-jobs.js";
 import type { CronListPageResult } from "../../cron/service/list-page-types.js";
-import type { CronJob } from "../../cron/types.js";
+import type { CronJob, CronStoredJob } from "../../cron/types.js";
 import { normalizeAgentIdStrict } from "../../routing/session-key.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { SerializedJsonPayload } from "../serialized-json.js";
@@ -64,7 +72,7 @@ export const cronListHandler = createPreparedReadHandler((options) => {
     const release = (outcome: "returned" | "threw") => {
       diagnostics?.finish(outcome);
     };
-    const shareable = !callerScope && !visibilityRead.resolve();
+    const shareable = !p.sessionId && !callerScope && !visibilityRead.resolve();
     diagnostics?.setRequestMode({
       compact: p.compact === true,
       previewsRequested: p.compact !== true && p.includeDeliveryPreviews !== false,
@@ -127,7 +135,7 @@ export const cronListHandler = createPreparedReadHandler((options) => {
           sortDir: p.sortDir,
           agentId: callerScope ? undefined : requestedAgentId?.value,
         };
-        const matchesCurrentJob = (job: CronJob) => {
+        const matchesAccess = (job: CronJob) => {
           const scope = readCronCallerScope(client);
           const currentScope = scope?.manageAll ? undefined : scope;
           const currentDefault = context.cron.getDefaultAgentId();
@@ -165,11 +173,42 @@ export const cronListHandler = createPreparedReadHandler((options) => {
             cronJobIsVisible(job, visibilityRead.resolve(), currentDefault)
           );
         };
-        await visibilityRead.prepare();
+        await visibilityRead.prepare({
+          sessionDetails: Boolean(p.sessionId && p.sessionKey),
+        });
+        const matchesCreator = (job: CronStoredJob) => {
+          if (
+            !p.sessionKey ||
+            !p.sessionId ||
+            job.sourceConversation?.sessionKey !== p.sessionKey
+          ) {
+            return false;
+          }
+          const entry = visibilityRead.sessionEntry(p.sessionKey, p.sessionAgentId);
+          return (
+            entry !== undefined &&
+            isSameSessionOccurrence(
+              {
+                sessionId: p.sessionId,
+                lifecycleRevision: job.sourceConversation.lifecycleRevision,
+              },
+              entry,
+            ) &&
+            matchesAutomationCreator(job.sourceConversation, p.sessionKey, entry)
+          );
+        };
         const cronVisibility = visibilityRead.resolve();
         diagnostics?.mark("listing");
-        const matchesJob =
-          callerScope || cronVisibility || p.sessionKey ? matchesCurrentJob : undefined;
+        const scoped = callerScope || cronVisibility || p.sessionKey;
+        const matchesCurrentJob = (job: CronStoredJob) =>
+          (!scoped || matchesAccess(job)) &&
+          (!p.archiveEffects ||
+            (p.sessionKey !== undefined &&
+              (job.enabled ||
+                (job.lifetime === "temporary" &&
+                  job.state.retiredAtMs === undefined &&
+                  matchesCreator(job)))));
+        const matchesJob = scoped || p.archiveEffects ? matchesCurrentJob : undefined;
         if (matchesJob) {
           diagnostics?.startScopeAttempt();
         }
@@ -215,7 +254,37 @@ export const cronListHandler = createPreparedReadHandler((options) => {
         };
         diagnostics?.setReturnedCount(page.jobs.length);
         diagnostics?.mark("projection");
-        const projected = projectCronListPage(context.cron, page, p.compact === true);
+        const projection = projectCronListPage(context.cron, page, p.compact === true);
+        const retentionMs = p.sessionId
+          ? retiredJobRetentionMs(context.getRuntimeConfig().cron?.retiredJobRetention)
+          : undefined;
+        const projected =
+          p.sessionKey && p.sessionId
+            ? {
+                ...projection,
+                jobs: projection.jobs.map((job, index) => {
+                  const stored: CronStoredJob | undefined = page.jobs[index];
+                  const source = stored?.sourceConversation;
+                  const sessionRelation: CronJobWire["sessionRelation"] =
+                    stored?.id !== job.id
+                      ? "unresolved"
+                      : source?.sessionKey === p.sessionKey
+                        ? matchesCreator(stored)
+                          ? "source"
+                          : "unresolved"
+                        : "target";
+                  if (
+                    sessionRelation === "source" &&
+                    stored?.lifetime === "temporary" &&
+                    stored.state.retiredAtMs === undefined &&
+                    retentionMs
+                  ) {
+                    return { ...job, sessionRelation, retirementRetentionMs: retentionMs };
+                  }
+                  return { ...job, sessionRelation };
+                }),
+              }
+            : projection;
         if (p.compact === true || p.includeDeliveryPreviews === false) {
           assertPageCurrent();
           respond(true, projected, undefined);

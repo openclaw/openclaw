@@ -1,10 +1,12 @@
-import { chmodSync, readdirSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sha256File } from "@openclaw/fs-safe/durability";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as nodeFiles from "../../shared/sandbox-node-runtime-files.js";
+import { SANDBOX_NODE_DIRECTORY } from "../../shared/sandbox-node-runtime.js";
 import { prepareSkillBundle } from "../library/bundle.js";
 import { runSkillsSyncFilesystem } from "./workspace-skill-sync-files.js";
 
@@ -13,6 +15,13 @@ vi.mock("@openclaw/fs-safe/durability", async (importOriginal) => ({
   sha256File: vi.fn(),
 }));
 const temporary = useAutoCleanupTempDirTracker(afterEach);
+
+function stagingContains(directory: string, file: string) {
+  return readdirSync(directory).some(
+    (name) =>
+      name.startsWith(".skill-stage-") && existsSync(path.join(directory, name, "payload", file)),
+  );
+}
 
 it("hashes one file at a time and leaves no hash running after a failure", async () => {
   const directory = temporary.make("skills-hash-settlement-");
@@ -79,15 +88,19 @@ it.for(["permission", "mismatch", "authority"])(
         revision: failure === "mismatch" ? "0".repeat(64) : revision,
       },
       () => {
+        if (failure === "authority") {
+          guarded ||= stagingContains(directory, "SKILL.md");
+          if (guarded) {
+            throw refused;
+          }
+          return;
+        }
         if (guarded || failure === "mismatch") {
           return;
         }
         const staging = readdirSync(directory).find((name) => name.startsWith(".skill-stage-"));
         if (staging) {
           guarded = true;
-          if (failure === "authority") {
-            throw refused;
-          }
           chmodSync(path.join(directory, staging), 0o555);
         }
       },
@@ -115,5 +128,45 @@ it.for(["permission", "mismatch", "authority"])(
       ),
     ).resolves.toEqual({ generation: { ok: true, value: undefined } });
     expect(await fs.readFile(path.join(destination, "helper.mjs"), "utf8")).toBe("qualified");
+  },
+);
+
+it.each(["bin", "bin/node"])(
+  "retires private Node staging after permanent cancellation at %s",
+  async (step) => {
+    const directory = temporary.make("skills-node-cancel-");
+    const { target } = await runSkillsSyncFilesystem(
+      { operation: "prepare", directory },
+      () => {},
+      () => {},
+    );
+    const payload = vi.spyOn(nodeFiles, "readSandboxNodePayload").mockResolvedValue({
+      executable: Buffer.from("staged executable"),
+      license: Buffer.from("staged license"),
+    });
+    const refused = new Error("Publication cancelled");
+    let cancelled = false;
+    try {
+      await expect(
+        runSkillsSyncFilesystem(
+          { operation: "stage-node", target, packageRoot: directory, arch: "x64" },
+          () => {
+            cancelled ||= stagingContains(directory, step);
+            if (cancelled) {
+              throw refused;
+            }
+          },
+          () => {},
+        ),
+      ).rejects.toBe(refused);
+      expect(payload).toHaveBeenCalledTimes(1);
+      expect((await fs.readdir(directory)).toSorted()).toEqual([
+        ".gitignore",
+        SANDBOX_NODE_DIRECTORY,
+      ]);
+      expect(await fs.readdir(path.join(directory, SANDBOX_NODE_DIRECTORY))).toEqual([]);
+    } finally {
+      payload.mockRestore();
+    }
   },
 );

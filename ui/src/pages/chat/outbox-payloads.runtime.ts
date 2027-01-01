@@ -9,7 +9,7 @@ import {
   type OutboxPayloadFailure,
 } from "../../lib/chat/outbox-payload-store.runtime.ts";
 
-type PayloadUpdate = Pick<ChatQueueItem, "attachments" | "attachmentPayload"> & {
+type PayloadUpdate = Pick<ChatQueueItem, "attachments" | "attachmentPayload" | "savedRecording"> & {
   attachmentStorageError?: undefined;
 };
 export type PayloadResult =
@@ -75,7 +75,7 @@ export async function prepareRecoveredPayload(
       attachmentStorageError: undefined,
     };
     if (purpose === "send" && reference.tabId !== owner.tabId) {
-      const copy = await writeOutboxPayload(owner, result.value);
+      const copy = await writeOutboxPayload(owner, result.value, item);
       if (copy.status === "failed") {
         return copy;
       }

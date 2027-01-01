@@ -270,7 +270,7 @@ export async function prepareBundledSandboxSkillSources(
     declared.map(async (entry) => {
       const directory = entry.syncSourceDir ?? entry.skill.baseDir;
       let source: string;
-      let missingDirectory = false;
+      let missingDocument = false;
       try {
         source = await fs.realpath(directory);
       } catch {
@@ -281,7 +281,7 @@ export async function prepareBundledSandboxSkillSources(
         // manifest entry below; a vanished path alone cannot retain authority.
         try {
           source = path.join(await fs.realpath(path.dirname(directory)), path.basename(directory));
-          missingDirectory = true;
+          missingDocument = true;
         } catch {
           return undefined;
         }
@@ -301,45 +301,55 @@ export async function prepareBundledSandboxSkillSources(
         ) {
           return undefined;
         }
+        missingDocument = true;
       }
-      return { entry, source, relativePath, missingDirectory };
+      return { entry, source, relativePath, missingDocument };
     }),
   );
-  const owned = candidates.filter((candidate) => candidate !== undefined);
-  if (!owned.length) {
-    return prepared;
-  }
-  const pending = (relativePath: string, entry: SkillEntry): BundledSandboxSkillSource => ({
-    kind: "pending",
-    packageRoot,
-    relativePath,
-    ...(coldGenerations.has(entry)
-      ? coldGenerations.get(entry) === null
-        ? { retentionUnavailable: true as const }
-        : { retained: coldGenerations.get(entry)! }
-      : {}),
-    reason:
-      "Packaged skill runtime identity is unavailable. Repair this OpenClaw installation before upgrading its sandbox skills.",
-  });
-  for (const { entry, source, relativePath, missingDirectory } of owned) {
-    const recorded = manifest?.skills[relativePath];
-    if (missingDirectory) {
-      if (recorded?.name === entry.skill.name) {
-        prepared.set(entry, pending(relativePath, entry));
-      }
+  for (const candidate of candidates) {
+    if (!candidate) {
       continue;
     }
-    try {
-      const files = await readSkillBundleTree(source, shouldSyncSkillPath, packagedTreeOptions);
-      const revision = prepareSkillBundle(files).revision;
-      if (!recorded || recorded.name !== entry.skill.name || revision !== recorded.revision) {
-        prepared.set(entry, pending(relativePath, entry));
+    const { entry, source, relativePath } = candidate;
+    const recorded = manifest?.skills[relativePath];
+    let missing = candidate.missingDocument;
+    if (!missing) {
+      try {
+        const files = await readSkillBundleTree(source, shouldSyncSkillPath, packagedTreeOptions);
+        const revision = prepareSkillBundle(files).revision;
+        if (recorded?.name === entry.skill.name && revision === recorded.revision) {
+          prepared.set(entry, { kind: "ready", packageRoot, relativePath, revision, files });
+          continue;
+        }
+        missing = !files.some((file) => file.path === "SKILL.md");
+      } catch {
+        missing = await isAbsentEntry(entry.skill.filePath);
+      }
+    }
+    // Disappearance after discovery has the same revision requirement as cold
+    // recovery. Only a still-present source may keep an interrupted prior update.
+    let exact = coldGenerations.get(entry);
+    if (missing && exact === undefined) {
+      if (recorded?.name !== entry.skill.name) {
         continue;
       }
-      prepared.set(entry, { kind: "ready", packageRoot, relativePath, revision, files });
-    } catch {
-      prepared.set(entry, pending(relativePath, entry));
+      const identity = JSON.stringify([resolveSkillKey(entry), entry.skill.name]);
+      exact =
+        retained?.generations.findLast(
+          (generation) =>
+            generation.identity === identity &&
+            generation.origin === relativePath &&
+            generation.sourceRevision === recorded.revision,
+        ) ?? null;
     }
+    prepared.set(entry, {
+      kind: "pending",
+      packageRoot,
+      relativePath,
+      ...(exact === null ? { retentionUnavailable: true } : { retained: exact }),
+      reason:
+        "Packaged skill runtime identity is unavailable. Repair this OpenClaw installation before upgrading its sandbox skills.",
+    });
   }
   return prepared;
 }

@@ -306,3 +306,55 @@ it("still gives a compaction handler entries it can edit", async () => {
   });
   expect(edited).toBe(24);
 });
+
+it.each(["in the same session", "after a restart"])(
+  "names unanswered photos again in a second summary %s",
+  async (when) => {
+    const dir = tempDirs.make("openclaw-unanswered-photos-");
+    const scope = sessionScope(path.join(dir, "sessions.json"), "unanswered-photos");
+    await upsertSessionEntryCore(scope, { sessionId: "unanswered-photos", updatedAt: 1 });
+    const open = () => SessionManager.openAsync(scope, dir, { maxBytes: 64 * 1024, maxEvents: 8 });
+    let timestamp = 1;
+    const ask = async (manager: SessionManager, content: string, photo = false) => {
+      const message = makeUserMessage(content, timestamp++);
+      const id = await manager.appendMessageAsync(
+        photo
+          ? {
+              ...message,
+              content: [
+                { type: "text", text: content },
+                { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+              ],
+            }
+          : message,
+      );
+      await manager.appendMessageAsync(createAssistant(testModel, "", "error"));
+      return id!;
+    };
+    streamMocks.streamSimple.mockImplementation((activeModel: Model) =>
+      createAssistantResultStream(createAssistant(activeModel, checkpointText())),
+    );
+    const compact = async (manager: SessionManager) => {
+      const { session } = await createTestSession({
+        sessionManager: manager,
+        settingsManager: createAutoCompactionSettings(),
+      });
+      try {
+        return (await session.compact()).summary;
+      } finally {
+        session.dispose();
+      }
+    };
+    const first = await open();
+    const photoId = await ask(first, "What is on this photo?", true);
+    for (let index = 0; index < 3; index++) {
+      await ask(first, `early ${index} ${"history ".repeat(40)}`);
+    }
+    expect(await compact(first)).toContain(`[image omitted, message ${photoId}]`);
+    for (let index = 0; index < 6; index++) {
+      await ask(first, `late ${index} ${"recent ".repeat(40)}`);
+    }
+    const second = when === "after a restart" ? await open() : first;
+    expect(await compact(second)).toContain(`[image omitted, message ${photoId}]`);
+  },
+);

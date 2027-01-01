@@ -37,6 +37,7 @@ that work to a coding agent. Opt in for each target on the requesting agent:
 ```json5
 {
   agents: {
+    ownership: "explicit",
     entries: {
       intake: {
         tools: { deny: ["exec", "process", "write", "edit", "apply_patch"] },

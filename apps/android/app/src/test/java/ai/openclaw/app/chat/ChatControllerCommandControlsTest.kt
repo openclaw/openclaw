@@ -207,6 +207,8 @@ class ChatControllerCommandControlsTest {
       assertFalse(create.second.orEmpty().contains("\"label\""))
       assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
       assertEquals("fresh-session", controller.sessionId.value)
+      assertTrue(controller.takeNewChatFocus(controller.selectionGeneration.value))
+      assertFalse(controller.takeNewChatFocus(controller.selectionGeneration.value))
       assertTrue(requests.any { it.first == "chat.history" })
       assertTrue(requests.any { it.first == "sessions.list" })
     }
@@ -1095,9 +1097,11 @@ class ChatControllerCommandControlsTest {
 
       val second = async { controller.startNewChatAwait() }
       advanceUntilIdle()
+      controller.cancelNewChatFocus()
       releaseCreate.complete(Unit)
 
       assertTrue(first.await())
+      assertFalse(controller.takeNewChatFocus(controller.selectionGeneration.value))
       assertEquals(false, second.await())
       assertEquals(1, createCount)
       assertEquals(1, requests.count { it.first == "sessions.create" })
