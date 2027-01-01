@@ -10,6 +10,7 @@ import { createGatewayHarness } from "../../app/overlays-access.test-support.ts"
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import {
@@ -21,7 +22,7 @@ import {
 } from "./chat-composer.test-support.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
 import { releaseIdleChatOutboxRetry, scheduleChatOutboxRetry } from "./chat-outbox-retry.ts";
-import { createTestChatPane } from "./chat-pane.test-support.ts";
+import { connectPaneTestView, createTestChatPane } from "./chat-pane.test-support.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { keepVolatileQueuedMessage, removeQueuedMessage } from "./chat-queue.ts";
 import { getChatComposerState as composer } from "./components/chat-composer-state.ts";
@@ -499,6 +500,52 @@ it.each(["this", "another"])("gates Talk while %s pane edits a queued row", asyn
   }
   await v.check(1, 2);
   expect(editor.chatQueuedEdit?.id).toBe(row.id);
+});
+
+it("updates Talk in a mounted peer when a queued edit starts and ends", async () => {
+  const { request } = catalogClient(true, true);
+  const client = createGatewayBrowserClientFixture({
+    auth: { role: "operator", scopes: ["operator.admin"] },
+    request: (method) => {
+      if (method === "sessions.list") {
+        return sessionsResult([], 1);
+      }
+      return method.startsWith("talk.") ? request(method) : {};
+    },
+  });
+  const { pane: editor } = createTestChatPane({ client });
+  const { pane: peer } = createTestChatPane({ client });
+  const row = keepVolatileQueuedMessage(
+    editor.state,
+    editor.state.sessionKey,
+    { id: "shared", text: "Follow up", createdAt: 1, sendState: "waiting-idle" },
+    undefined,
+    { retryable: true },
+  );
+  onTestFinished(() => {
+    cancelQueuedMessageEdit(editor.state);
+    removeQueuedMessage(editor.state, row.id);
+  });
+  editor.presentationId = "editor";
+  peer.presentationId = "peer";
+  peer.active = true;
+  for (const pane of [editor, peer]) {
+    connectPaneTestView(pane);
+    await pane.updateComplete;
+    expect(pane.querySelector(".agent-chat__composer-shell")).not.toBeNull();
+    expect(pane.state.chatQueue[0]?.id).toBe(row.id);
+  }
+  await focus();
+  expect(request).not.toHaveBeenCalled();
+  expect(beginQueuedMessageEdit(editor.state, row.id)).toBe("started");
+  await peer.updateComplete;
+  await waitForSolid(() => expect(peer.querySelector(".chat-send-btn--talk-idle")).not.toBeNull());
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["talk.catalog", "talk.config"]);
+  expect(cancelQueuedMessageEdit(editor.state)).toBe(true);
+  await peer.updateComplete;
+  freeze(30_001);
+  await focus();
+  expect(request).toHaveBeenCalledTimes(2);
 });
 
 it("offers Talk during outbox backoff without taking over a peer's retry", async () => {

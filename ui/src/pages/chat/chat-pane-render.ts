@@ -37,6 +37,7 @@ import { chatHistoryOlderSelector } from "./chat-history-request.ts";
 import { chatHistoryRequests, isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { resolveChatModelSetup } from "./chat-model-setup.ts";
 import { findAdvancingChatInput } from "./chat-outbox-drain.ts";
+import { chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import { ChatPaneLayoutRender } from "./chat-pane-layout-render.ts";
 import { synchronizeChatPanePublication, syncPublicationTasks } from "./chat-pane-publication.ts";
 import { createChatPaneResourceProps } from "./chat-pane-resource-presentation.ts";
@@ -84,6 +85,17 @@ const emptyTranscriptItems: [] = [];
 
 export class ChatPaneRuntime extends ChatPaneLayoutRender {
   private readonly resourceProps = createChatPaneResourceProps();
+  private publishedQueuedEditId?: string;
+
+  protected override syncQueuedEditRetention(): void {
+    super.syncQueuedEditRetention();
+    const state = this.state;
+    if (state && state.chatQueuedEdit?.id !== this.publishedQueuedEditId) {
+      const previous = this.publishedQueuedEditId;
+      this.publishedQueuedEditId = state.chatQueuedEdit?.id;
+      chatOutboxPaneBinding(state)?.owner.publishEditEligibility(state, previous);
+    }
+  }
 
   render(
     readProviderReview?: () => ChatProviderReviewOwner | undefined,
