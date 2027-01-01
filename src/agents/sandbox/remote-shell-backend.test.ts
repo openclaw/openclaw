@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { spawnCommand } from "../../process/exec.js";
+import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { createRemoteShellSandboxBackend } from "./remote-shell-backend.js";
@@ -576,7 +577,7 @@ it.runIf(process.platform === "linux" || process.platform === "darwin")(
       kind: "pending",
       reason: expect.stringContaining("non-interactive SSH"),
     });
-    await fs.symlink(process.execPath, node);
+    await fs.symlink(resolveTestNodeExecPath(), node);
     const requiredRuntime = { kind: "installed", family: "node", executable: node } as const;
     expect(await admitSandboxSkillRuntime(params)).toMatchObject(requiredRuntime);
     await fs.unlink(node);
