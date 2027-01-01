@@ -1236,15 +1236,17 @@ it.each([
   "foreign child",
   "daemon change",
   "other registered parent",
+  "other registered parent via TCP",
   "workspace settlement",
 ] as const)(
   "retires previous shared stream orphans before releasing original Docker custody (%s)",
   async (scenario) => {
     const browser = scenario === "browser";
+    const remote = scenario === "other registered parent via TCP";
     if (browser) {
       await updateBrowserRegistry({ ...legacy(), cdpPort: 0 });
     } else {
-      await updateRegistry(legacy());
+      await updateRegistry(remote ? { ...legacy(), backendTarget: undefined } : legacy());
     }
     const store = createSandboxPersistentExecStore();
     const scope = store.custodyScope;
@@ -1255,7 +1257,7 @@ it.each([
     const otherChild = "d".repeat(64);
     const otherAttempt = "00000000-0000-4000-8000-000000000002";
     const otherName = "other-registered-shared";
-    const other = scenario === "other registered parent";
+    const other = scenario === "other registered parent" || remote;
     const firstBlocked =
       scenario === "first cleanup failure" || scenario === "first inspection failure";
     const daemonChange = scenario === "daemon change";
@@ -1278,7 +1280,8 @@ it.each([
       expect(reservation.ok).toBe(true);
     }
     const alternate = "unix:///tmp/alternate-shared-test.sock";
-    vi.stubEnv("DOCKER_HOST", browser ? target.globalArgs[1] : alternate);
+    const tcp = "tcp://docker.test:2375";
+    vi.stubEnv("DOCKER_HOST", remote ? tcp : browser ? target.globalArgs[1] : alternate);
     vi.spyOn(localStateOwner, "runWithLocalStateOwner").mockImplementation(async ({ runLocal }) =>
       runLocal({
         config,
@@ -1287,13 +1290,13 @@ it.each([
         assertCurrent() {},
       }),
     );
-    let childRunning = true;
+    let childRunning = !remote;
     let secondRunning = partial;
     let refuseSecond = partial && !firstBlocked && !daemonChange;
     let refuseRemoval = scenario === "cleanup failure" || scenario === "first cleanup failure";
     let failInspection = scenario === "first inspection failure";
     let failRefresh = false;
-    let foreignChild = scenario === "foreign child";
+    let foreignChild = scenario === "foreign child" || remote;
     let changeDaemon = daemonChange;
     let failAfterInventory = false;
     let inventorySeen = false;
@@ -1302,7 +1305,8 @@ it.each([
     const original = vi.mocked(execContainer).getMockImplementation()!;
     vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
       options?.assertCurrent?.();
-      const originalEngine = engine.globalArgs?.[1] === target.globalArgs[1];
+      const originalEngine =
+        engine.globalArgs?.[1] === target.globalArgs[1] || engine.globalArgs?.[1] === tcp;
       if (args[0] === "info") {
         if (originalEngine && failAfterInventory && inventorySeen) {
           return result("replacement-daemon");
@@ -1401,7 +1405,7 @@ it.each([
           browser,
           force: true,
           runtime: name,
-          ...(browser ? { originalDockerDaemon: "original" } : {}),
+          ...(browser || remote ? { originalDockerDaemon: "original" } : {}),
         },
         runtime,
       );
@@ -1412,6 +1416,18 @@ it.each([
       expect(failed.exit).toHaveBeenCalledWith(1);
       return failed.error.mock.calls.flat().join("\n");
     };
+    if (remote) {
+      const notice = await failedNotice();
+      expect
+        .soft(notice)
+        .toContain(`foreign-stream (${"e".repeat(64)}) still depends on this registration`);
+      expect.soft(notice).not.toContain(otherChild);
+      expect(removed).toEqual([]);
+      const entry = await readRegistryEntry(name);
+      expect(entry).toMatchObject({ containerName: name });
+      expect(entry?.runtimeState).toBeUndefined();
+      foreignChild = false;
+    }
     if (foreignChild) {
       failAfterInventory = true;
       const changed = await failedNotice();
@@ -1545,7 +1561,7 @@ it.each([
     expect(removed).toEqual(
       scenario === "missing"
         ? [childId]
-        : scenario === "foreign child"
+        : scenario === "foreign child" || remote
           ? [id]
           : [partial && !firstBlocked ? otherChild : childId, id],
     );

@@ -431,12 +431,12 @@ export async function retirePreviousSharedStreams(params: {
   const owns = (row: (typeof rows)[number]) => scope !== undefined && row.streamStore === scope;
   const relevant = (row: (typeof rows)[number]) => !row.current && (owns(row) || linked(row));
   const owned = rows.filter((row) => !row.current && owns(row));
-  const first = owned[0];
   const failures: unknown[] = [];
-  if (first) {
-    if (target.globalArgs[0] !== "--host" || !target.globalArgs[1]?.startsWith("unix:///")) {
-      throw unresolvedStream(runtime, first);
-    }
+  if (
+    owned.length &&
+    target.globalArgs[0] === "--host" &&
+    target.globalArgs[1]?.startsWith("unix:///")
+  ) {
     const { recoverSandboxPersistentExecOrphans } = await import("./persistent-exec.js");
     try {
       await recoverSandboxPersistentExecOrphans({
