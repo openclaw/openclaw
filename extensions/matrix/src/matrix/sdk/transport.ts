@@ -97,6 +97,16 @@ function withoutMatrixStateAfterSyncParam(rawUrl: string): string {
   return url.toString();
 }
 
+export function isMatrixRoomKeyBackupUpload(
+  resource: RequestInfo | URL,
+  init?: RequestInit,
+): boolean {
+  return (
+    init?.method?.toUpperCase() === "PUT" &&
+    new URL(toFetchUrl(resource)).pathname.endsWith("/_matrix/client/v3/room_keys/keys")
+  );
+}
+
 async function consumeMatrixResponse<T>(
   response: Response,
   release: () => Promise<void>,

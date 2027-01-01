@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { CryptoEvent } from "matrix-js-sdk/lib/crypto-api/CryptoEvent.js";
 import {
   Filter,
   createClient as createMatrixJsClient,
@@ -51,7 +52,7 @@ import { MatrixMessageWireDispatchGuards } from "./message-wire-dispatch.js";
 import { MatrixRecoveryKeyStore } from "./recovery-key-store.js";
 import { captureMatrixSendCurrentness, withoutMatrixSendCurrentness } from "./send-currentness.js";
 import { MatrixSendScheduler } from "./send-scheduler.js";
-import { createMatrixGuardedFetch } from "./transport.js";
+import { createMatrixGuardedFetch, isMatrixRoomKeyBackupUpload } from "./transport.js";
 import type { MatrixClientEventMap, MatrixCryptoBootstrapApi, MatrixRawEvent } from "./types.js";
 
 type MatrixCryptoRuntime = typeof import("./crypto-runtime.js");
@@ -160,6 +161,17 @@ export abstract class MatrixClientBase {
     );
   }
 
+  private withKeyBackupWork<T>(run: () => T): T {
+    return this.withClientCryptoWork(run, this.cryptoRequestOwner.getStore()?.requestSignal);
+  }
+
+  private recheckKeyBackup(): void {
+    const crypto = this.client.getCrypto();
+    if (crypto && !this.requestAbortController.signal.aborted) {
+      void this.withKeyBackupWork(() => crypto.checkKeyBackupAndEnable()).catch(noop);
+    }
+  }
+
   readonly dms = {
     update: async (): Promise<boolean> => {
       return await this.refreshDmCache();
@@ -241,7 +253,10 @@ export abstract class MatrixClientBase {
       deviceId: opts.deviceId,
       logger: createMatrixJsSdkClientLogger("MatrixClient"),
       localTimeoutMs: this.localTimeoutMs,
-      fetchFn: guardedFetch,
+      fetchFn: async (resource, init) =>
+        isMatrixRoomKeyBackupUpload(resource, init)
+          ? await this.withKeyBackupWork(() => guardedFetch(resource, init))
+          : await guardedFetch(resource, init),
       scheduler: new MatrixSendScheduler((event) =>
         this.messageWireDispatchGuards.wasCurrentnessRejected(event.getTxnId()),
       ),
@@ -254,6 +269,7 @@ export abstract class MatrixClientBase {
         VerificationMethod.Reciprocate,
       ],
     });
+    this.client.on(CryptoEvent.KeyBackupFailed, () => this.recheckKeyBackup());
     const decryptEventIfNeeded = this.client.decryptEventIfNeeded.bind(this.client);
     this.client.decryptEventIfNeeded = (event, options) => {
       this.captureRequestAuthority()?.();
