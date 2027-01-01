@@ -55,6 +55,7 @@ export function mountReferenceComposerEditor(
         pastedWebLink = true;
         return false;
       }
+      return undefined;
     });
   }
   const pasteHistory = paste && pastedWebLink ? { ...paste.before, steps: paste.steps } : undefined;
