@@ -34,6 +34,7 @@ it.each([
     dom.fillInput(page, "#cron-name", "My unsaved name");
     await page.settle();
     if (leave === "the list") {
+      page.routeSearch = "";
       page.closePanel();
       await page.settle();
       expect(page.cron.cronEditingJob).toBeNull();
@@ -59,6 +60,7 @@ it.each([
 
     page.querySelector<HTMLButtonElement>(dom.testId("cron-cancel"))!.click();
     await page.settle();
+    page.routeSearch = "";
     page.closePanel();
     await page.settle();
     await harness.editJob(page, current.id);
