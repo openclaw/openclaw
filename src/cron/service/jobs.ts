@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../../config/types.cron.js";
+import { readOperatorRefusalCause } from "../../gateway/operator-refusal.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
 import { resolveScheduledPrincipal } from "../execution-context.js";
@@ -59,12 +60,18 @@ type DeliveryValidationOptions = { configuredChannels?: readonly string[] };
 
 function resetJobFailureState(job: CronStoredJob): void {
   delete job.state.autoDisabled;
-  job.state.consecutiveErrors = 0;
+  const { consecutiveErrors, lastError } = job.state;
+  const sourceWaits =
+    (job.schedule.kind === "stream" || job.schedule.kind === "on-exit") &&
+    Boolean(consecutiveErrors && readOperatorRefusalCause(lastError));
+  if (!sourceWaits) {
+    job.state.consecutiveErrors = 0;
+  }
   job.state.scheduleErrorCount = 0;
   if (job.schedule.kind === "stream") {
     job.state.streamRestartExhausted = undefined;
     job.state.streamConsecutiveFailures = 0;
-    job.state.streamError = undefined;
+    job.state.streamError = sourceWaits ? lastError : undefined;
   }
 }
 

@@ -137,6 +137,7 @@ afterEach(() => {
 });
 
 const kinds = ["command", "watched command", "stream", "sandbox stream"] as const;
+const watched = ["watched command", "stream", "sandbox stream"] as const;
 const causes = ["role-denies", "requester-access-ended", "agent-not-in-role"] as const;
 type Kind = (typeof kinds)[number];
 type Access = "allowed" | (typeof causes)[number];
@@ -462,6 +463,24 @@ it.each(kinds)(
   },
 );
 
+it.each(watched)(
+  "a %s paused and switched on while access is missing tells someone once",
+  { timeout: 60_000 },
+  async (kind) => {
+    await withAutomations(async ({ marker, allow, add, pause, resume, read, until }) => {
+      allow("role-denies");
+      const id = await add(definition(kind, marker));
+      await until(() => expect(observed.alerts).toHaveLength(1));
+      await pause(id);
+      await resume(id);
+      const checks = observed.checks;
+      await until(() => expect(observed.checks).toBeGreaterThanOrEqual(checks + 3));
+      expect(waitingCause(await read(id))).toBe("role-denies");
+      expect(observed.alerts).toHaveLength(1);
+    }, kind === "sandbox stream");
+  },
+);
+
 it.each(kinds)(
   "a %s does not run once its owner's profile is removed",
   { timeout: 60_000 },
@@ -551,8 +570,6 @@ it.each([
     }, kind === "sandbox stream");
   },
 );
-
-const watched = ["watched command", "stream", "sandbox stream"] as const;
 
 it.each(watched)(
   "a %s reports a second wait after it ran again",
