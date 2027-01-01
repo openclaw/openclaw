@@ -66,7 +66,8 @@ it("reports actionable corrections for each new profile violation, including unt
   );
   write(
     "test/scripts/demo-profile.test.ts",
-    `it('checks YAML', () => expect(parseYaml(input).spec).toEqual({}));
+    `const classes = ['openclaw:demo'];
+    it('checks YAML', () => expect(parseYaml(input).spec).toEqual({}));
     it('checks class', () => expect(classes).toEqual(['openclaw:demo']));
     it('selects a route', () => expect(resolveModelProfileClasses(input)).toEqual(['caller', 'openclaw:demo']));
     it('selects into a local variable', () => { const classes = resolveModelProfileClasses(input); expect(classes).toEqual(['caller', 'openclaw:demo']); });
@@ -205,6 +206,38 @@ it("accepts assertions that production code preserves its inputs", () => {
   check(0);
 });
 
+it("requires a static origin and separates assertion bookkeeping from input preservation", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/origin-profile.test.ts";
+  write(
+    file,
+    `let classes = ['openclaw:demo'];
+    beforeEach(() => { classes = resolveModelProfileClasses(input); });
+    it('checks the hook result', () => expect(classes).toEqual(['openclaw:demo']));
+    it('checks a caller value', () => expect(importedClasses).toEqual(['openclaw:demo']));`,
+  );
+  check(0);
+  write(
+    file,
+    `const classes = ['openclaw:demo'];
+    it('counts assertions', () => {
+      expect.assertions(1);
+      expect(classes).toEqual(['openclaw:demo']);
+    });
+    it('makes an unrelated call', () => {
+      const list = ['openclaw:demo'];
+      setupEnvironment();
+      expect(list).toEqual(['openclaw:demo']);
+    });
+    it('reads a real profile', () => {
+      expect.hasAssertions();
+      const profile = parseAgentProfileV2Yaml(readFileSync('model-profiles/demo.yml', 'utf8'));
+      expect(profile.metadata.name).toBe('demo');
+    });`,
+  );
+  expect(check(1)).toContain("origin-profile.test.ts: 3 > 0");
+});
+
 it("distinguishes frozen class literals from resolver members and aliases", () => {
   const { write, check } = repo();
   const file = "test/scripts/selection-profile.test.ts";
@@ -259,7 +292,7 @@ it("moves existing mirror debt only with a verified rename in the same directory
   const { write, check, read, commit, git } = repo();
   const before = "test/scripts/old-profile.test.ts";
   const after = "test/scripts/new-profile.test.ts";
-  const mirror = `it('checks class', () => expect(classes).toEqual(['openclaw:demo']));`;
+  const mirror = `it('checks class', () => { const classes = ['openclaw:demo']; expect(classes).toEqual(['openclaw:demo']); });`;
   write(before, mirror);
   write(baseline, `no-tautological-profile-mirror-test ${before}\t1\n`);
   commit();

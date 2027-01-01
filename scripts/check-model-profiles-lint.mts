@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { parse } from "@babel/parser";
+import traverse, { type Scope } from "@babel/traverse";
 import { traverseFast, type Node } from "@babel/types";
 import { parse as parseYaml } from "yaml";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
@@ -94,91 +95,107 @@ function mirrorTests(file: string, source: string) {
   let count = 0;
   const text = (node: Node) => source.slice(node.start ?? 0, node.end ?? 0);
   const ast = parse(source, { sourceType: "module", plugins: ["typescript"] });
-  traverseFast(ast, (node) => {
-    if (node.type !== "CallExpression" || !/^(?:it|test)(?:\.|$)/u.test(text(node.callee))) {
-      return;
-    }
-    const callback = node.arguments.find(
-      (arg) => arg.type === "ArrowFunctionExpression" || arg.type === "FunctionExpression",
-    );
-    if (!callback) {
-      return;
-    }
-    let mirror = false;
-    let behavior = false;
-    const staticClasses = new Set<Node>();
-    const initializers = new Map<string, Node>();
-    const parsesProfile = (name: string, call: Node) =>
-      /^(?:\w+\.)?(?:parse\w*Yaml\w*|yaml\.parse)$/iu.test(name) ||
-      (/readFile/u.test(name) && /\.ya?ml/u.test(text(call))) ||
-      (name === "parse" && /from ["']yaml["']/u.test(source));
-    traverseFast(callback.body, (call) => {
-      if (call.type === "VariableDeclarator" && call.id.type === "Identifier" && call.init) {
-        initializers.set(call.id.name, call.init);
-      }
-      if (call.type !== "CallExpression") {
-        return;
-      }
-      const name = text(call.callee);
-      if (parsesProfile(name, call)) {
-        mirror = true;
+  const parsesProfile = (name: string, call: Node) =>
+    /^(?:\w+\.)?(?:parse\w*Yaml\w*|yaml\.parse)$/iu.test(name) ||
+    (/readFile/u.test(name) && /\.ya?ml/u.test(text(call))) ||
+    (name === "parse" && /from ["']yaml["']/u.test(source));
+  function originOf(value: Node, scope: Scope) {
+    let origin = value;
+    let current = scope;
+    const seen = new Set<Node>();
+    while (!seen.has(origin)) {
+      seen.add(origin);
+      if (origin.type === "MemberExpression" || origin.type === "OptionalMemberExpression") {
+        origin = origin.object;
+      } else if (origin.type === "AwaitExpression") {
+        origin = origin.argument;
       } else if (
-        name !== "expect" &&
-        !name.startsWith("expect(") &&
-        name !== "Object.freeze" &&
-        !/^(?:(?:nodePath|path)\.)?(?:join|resolve)$/u.test(name) &&
-        !/^(?:\w+\.)?readFile(?:Sync)?$/u.test(name)
+        origin.type === "TSAsExpression" ||
+        origin.type === "TSNonNullExpression" ||
+        origin.type === "TSSatisfiesExpression"
       ) {
-        behavior = true;
-      }
-      if (
-        call.callee.type === "MemberExpression" &&
-        call.callee.object.type === "CallExpression" &&
-        text(call.callee.object.callee) === "expect" &&
-        call.arguments.some((arg) => /["'`]openclaw:[\w.-]+["'`]/u.test(text(arg)))
-      ) {
-        staticClasses.add(call.callee.object);
-      }
-      if (name !== "expect" || !call.arguments[0]) {
-        return;
-      }
-      const actual = text(call.arguments[0]);
-      let origin: Node = call.arguments[0];
-      const seen = new Set<Node>();
-      while (!seen.has(origin)) {
-        seen.add(origin);
-        if (origin.type === "MemberExpression" || origin.type === "OptionalMemberExpression") {
-          origin = origin.object;
-        } else if (origin.type === "AwaitExpression") {
-          origin = origin.argument;
-        } else if (origin.type === "TSAsExpression" || origin.type === "TSNonNullExpression") {
-          origin = origin.expression;
-        } else if (origin.type === "Identifier" && initializers.has(origin.name)) {
-          origin = initializers.get(origin.name) ?? origin;
-        } else if (
-          origin.type === "CallExpression" &&
-          text(origin.callee) === "Object.freeze" &&
-          origin.arguments[0]
+        origin = origin.expression;
+      } else if (origin.type === "Identifier") {
+        const binding = current.getBinding(origin.name);
+        if (
+          !binding?.constant ||
+          !binding.path.isVariableDeclarator() ||
+          binding.path.node.id.type !== "Identifier" ||
+          !binding.path.node.init
         ) {
-          origin = origin.arguments[0];
-        } else {
           break;
         }
-      }
-      const parsed = origin.type === "CallExpression" && parsesProfile(text(origin.callee), origin);
-      const literal = isLiteralData(origin);
-      const staticProfile = literal && /\.(?:spec|metadata|appliesTo)\b/u.test(actual);
-      const classList =
-        origin.type === "Identifier" && /^(?:classes|classIds?)$/iu.test(origin.name);
-      if (parsed || staticProfile || (staticClasses.has(call) && (literal || classList))) {
-        mirror = true;
+        current = binding.path.scope;
+        origin = binding.path.node.init;
+      } else if (
+        origin.type === "CallExpression" &&
+        text(origin.callee) === "Object.freeze" &&
+        origin.arguments[0]
+      ) {
+        origin = origin.arguments[0];
       } else {
-        behavior = true;
+        break;
       }
-    });
-    if (mirror && !behavior) {
-      count += 1;
     }
+    return origin;
+  }
+  traverse(ast, {
+    CallExpression(test) {
+      if (!/^(?:it|test)(?:\.|$)/u.test(text(test.node.callee))) {
+        return;
+      }
+      const callback = test
+        .get("arguments")
+        .find((arg) => arg.isArrowFunctionExpression() || arg.isFunctionExpression());
+      if (!callback) {
+        return;
+      }
+      let mirror = false;
+      let behavior = false;
+      const passedValues = new Set<Node>();
+      callback.traverse({
+        CallExpression({ node: call, scope, parentPath }) {
+          const name = text(call.callee);
+          if (parsesProfile(name, call)) {
+            mirror = true;
+            return;
+          }
+          if (name !== "expect") {
+            if (!/^expect(?:\.|\()/u.test(name) && name !== "Object.freeze") {
+              for (const arg of call.arguments) {
+                if (arg.type === "Identifier") {
+                  passedValues.add(originOf(arg, scope));
+                }
+              }
+            }
+            return;
+          }
+          const actual = call.arguments[0];
+          if (!actual) {
+            return;
+          }
+          const origin = originOf(actual, scope);
+          const matcher = parentPath.parentPath?.node;
+          const classAssertion =
+            matcher?.type === "CallExpression" &&
+            matcher.arguments.some((arg) => /["'`]openclaw:[\w.-]+["'`]/u.test(text(arg)));
+          const parsed =
+            origin.type === "CallExpression" && parsesProfile(text(origin.callee), origin);
+          const profileField = /\.(?:spec|metadata|appliesTo)\b/u.test(text(actual));
+          if (
+            !passedValues.has(origin) &&
+            (parsed || (isLiteralData(origin) && (profileField || classAssertion)))
+          ) {
+            mirror = true;
+          } else {
+            behavior = true;
+          }
+        },
+      });
+      if (mirror && !behavior) {
+        count += 1;
+      }
+    },
   });
   return count;
 }
