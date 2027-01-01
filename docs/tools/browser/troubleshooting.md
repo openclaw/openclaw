@@ -57,8 +57,10 @@ openclaw browser --browser-profile openclaw open https://example.com
 - `Port <port> is in use for profile "<name>" but not by openclaw`: you run your own CDP
   service on loopback. Set `attachOnly: true` for that profile.
 
-**Policy blocks:** the action fails with a browser or network policy error, or the tab shows
-an "is blocked" page with `ERR_BLOCKED_BY_CLIENT`. OpenClaw blocks private destinations by
+**Policy blocks:** when OpenClaw blocks a page, the action fails with a browser or network
+policy error, or the tab shows an "is blocked" page with `ERR_BLOCKED_BY_CLIENT`. When it
+blocks only an iframe, it normally cancels that request and still returns the agent's result.
+Browser panel input and downloads report the error. OpenClaw blocks private destinations by
 default, even without a `browser.ssrfPolicy` block. To allow a host, add it to
 `browser.ssrfPolicy.allowedHostnames`. Use `dangerouslyAllowPrivateNetwork: true` only in
 environments you trust. See [SSRF policy](/tools/browser/configuration#ssrf-policy).

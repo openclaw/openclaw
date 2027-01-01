@@ -113,7 +113,7 @@ export function createNativeSessionInitializationOwner<TStore, TIdentity, TBindi
           }
           initialization.assertCurrent();
         },
-        /** @deprecated Await linkAsync; removed in the first January 2027 stable release, after the final compatibility day 2026-12-31. */
+        /** @deprecated Await linkAsync; removal is pending until published plugins have migrated. */
         link(input: Parameters<typeof upsertSessionUpstreamLink>[0]) {
           warnPluginSdkDeprecation({
             family: "native-session-binding",

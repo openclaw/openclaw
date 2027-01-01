@@ -15,6 +15,7 @@ import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.j
 import { startChatSendDiagnostics } from "../server-methods/chat-send-diagnostics.js";
 import { prepareSandboxCheckpointFixture } from "./local-workspace-incremental.test-support.js";
 import { withLocalWorkspaceProjection } from "./local-workspace-projection.js";
+import * as workspaceStores from "./local-workspace-store.js";
 import { readLocalWorkspaceProjection } from "./local-workspace-store.test-support.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 
@@ -360,9 +361,17 @@ export async function proveWarmWorkspaceReuse(owner: LocalWorkspaceOwner) {
   await expectText(guestEdit.workspaceDir, "source.txt", "modified\n");
 
   quiesce.mockClear();
+  const trace = path.join(path.dirname(canonical), "warm-reuse-git.trace");
+  await fs.writeFile(trace, "");
+  vi.stubEnv("GIT_TRACE", trace);
   using unchanged = await prepareSandboxCheckpointFixture(owner);
   expect(unchanged.workspaceDir).toBe(first.workspaceDir);
   expect(quiesce).not.toHaveBeenCalled();
+  expect(
+    (await fs.readFile(trace, "utf8"))
+      .split("\n")
+      .filter((line) => /\bbuilt-in: git .*ls-files --cached(?: |$)/u.test(line)),
+  ).toHaveLength(1);
 
   await writeText(canonical, "source.txt", "host edit\n");
   const events: diagnostics.DiagnosticPhaseSnapshot[] = [];
@@ -454,6 +463,39 @@ export async function proveWarmWorkspaceReuseFailure(
   expect(failed).toBe(true);
   await expectText(owner.worktree.path, "source.txt", "original\n");
   await expectText(first.workspaceDir, "source.txt", "original\n");
+}
+
+export async function proveWarmWorkspaceProbeConflict(owner: LocalWorkspaceOwner) {
+  using first = await prepareSandboxCheckpointFixture(owner);
+  await writeText(first.workspaceDir, "source.txt", "observed guest edit\n");
+  const withStore = workspaceStores.withLocalWorkspaceStore;
+  let changed = false;
+  vi.spyOn(workspaceStores, "withLocalWorkspaceStore").mockImplementation((params, run) =>
+    withStore(params, (store) =>
+      run({
+        ...store,
+        manifest: async (...args) => {
+          const result = await store.manifest(...args);
+          if (!changed && args[1].kind === "probe" && result.kind === "rescan") {
+            changed = true;
+            await writeText(first.workspaceDir, "source.txt", "newer guest edit\n");
+            await writeText(owner.worktree.path, "source.txt", "concurrent host edit\n");
+          }
+          return result;
+        },
+      }),
+    ),
+  );
+  await expect(prepareSandboxCheckpointFixture(owner)).rejects.toThrow("conflict");
+  expect(changed).toBe(true);
+  await expectText(first.workspaceDir, "source.txt", "newer guest edit\n");
+  await expectText(owner.worktree.path, "source.txt", "concurrent host edit\n");
+  expect((await readLocalWorkspaceProjection(owner.worktree.id))?.pending_ref).toBeTruthy();
+  await writeText(owner.worktree.path, "source.txt", "original\n");
+  using recovered = await prepareSandboxCheckpointFixture(owner);
+  expect(recovered.workspaceDir).toBe(first.workspaceDir);
+  await expectText(owner.worktree.path, "source.txt", "newer guest edit\n");
+  expect((await readLocalWorkspaceProjection(owner.worktree.id))?.pending_ref).toBeNull();
 }
 
 export async function proveWarmWorkspaceConflictRecovery(owner: LocalWorkspaceOwner) {

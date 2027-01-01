@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/matrix",
-  "version": "2026.12.24",
+  "version": "2026.12.25",
   "description": "OpenClaw Matrix channel plugin for rooms and direct messages.",
   "repository": {
     "type": "git",
@@ -22,7 +22,7 @@
     "openclaw": "workspace:*"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.12.24"
+    "openclaw": ">=2026.12.25"
   },
   "peerDependenciesMeta": {
     "openclaw": {
@@ -173,11 +173,11 @@
       "allowInvalidConfigRecovery": true
     },
     "compat": {
-      "pluginApi": ">=2026.12.24"
+      "pluginApi": ">=2026.12.25"
     },
     "build": {
       "bundledDist": false,
-      "openclawVersion": "2026.12.24"
+      "openclawVersion": "2026.12.25"
     },
     "release": {
       "publishToClawHub": true,

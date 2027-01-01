@@ -29,6 +29,7 @@ import {
   assertSubagentRegistryWriteOutcomeKnown,
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
+  type SubagentRetirementBatch,
 } from "./subagent-registry-persistence.js";
 import { SubagentLaunchManager } from "./subagent-registry-run-launch.js";
 import type { SubagentManagerOptions } from "./subagent-registry-run-wait.js";
@@ -85,6 +86,7 @@ class SubagentRunManager extends SubagentLaunchManager {
   };
 
   readonly claimSubagentRunKill = async (claimParams: {
+    batch?: SubagentRetirementBatch;
     runId: string;
     expected: SubagentRunRecord;
     sessionId?: string;
@@ -130,6 +132,7 @@ class SubagentRunManager extends SubagentLaunchManager {
         runs: this.options.runs,
         context,
         pendingKillClaim: claimParams.expected,
+        commit: claimParams.batch?.commitKillIntent,
         assertCurrent: assertClaimCurrent,
       },
     );

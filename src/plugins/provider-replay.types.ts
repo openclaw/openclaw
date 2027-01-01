@@ -50,10 +50,10 @@ export type ProviderReplaySessionEntry = {
   data?: unknown;
 };
 
-/** @deprecated Use ProviderReplaySessionStateV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use ProviderReplaySessionStateV2; removal is pending until published plugins have migrated. */
 export type ProviderReplaySessionState = {
   getCustomEntries(): ProviderReplaySessionEntry[];
-  /** @deprecated Use ProviderReplaySessionStateV2.appendCustomEntryAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use ProviderReplaySessionStateV2.appendCustomEntryAsync; removal is pending until published plugins have migrated. */
   appendCustomEntry(customType: string, data: unknown): void;
 };
 
@@ -66,7 +66,7 @@ export type ProviderReplaySessionStateV2 = ProviderReplaySessionState & {
  *
  * Runs after core applies generic transcript cleanup so plugins can make
  * provider-specific replay rewrites without owning the whole compaction flow.
- * @deprecated Use ProviderSanitizeReplayHistoryContextV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
+ * @deprecated Use ProviderSanitizeReplayHistoryContextV2; removal is pending until published plugins have migrated.
  */
 export type ProviderSanitizeReplayHistoryContext = ProviderReplayPolicyContext & {
   sessionId: string;

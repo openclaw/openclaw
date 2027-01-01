@@ -246,7 +246,7 @@ it.each(["arrival", "admission", "four flights", "late arrival", "takeover", "si
       if (outcome === "takeover") {
         request.mockResolvedValueOnce({ ...page(1, 3, false), sessionId: "current" });
         expect(await pane.loadOlderMessages()).toBe(true);
-        expect(request.mock.calls.map(([, p]) => p.limit)).toEqual([8, 16, 1000]);
+        expect(request.mock.calls.map(([, p]) => p.limit)).toEqual([8, 16, 200]);
         expect(request.mock.calls[1]?.[2].signal.aborted).toBe(true);
       }
       if (outcome === "silence") {

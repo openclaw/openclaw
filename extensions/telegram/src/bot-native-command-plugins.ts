@@ -128,9 +128,11 @@ export async function executeTelegramPluginCommand(
     isAuthorizedSender: dispatch.commandAuthorized,
     senderIsOwner: dispatch.senderIsOwner,
     agentId: dispatch.route.agentId,
-    sessionKey: dispatch.targetSessionKey,
+    sessionKey: dispatch.transcript.sessionKey,
     sessionId,
-    sessionTarget: boundId ? { ...identity, sessionKey: dispatch.targetSessionKey } : undefined,
+    sessionTarget: boundId
+      ? { ...identity, sessionKey: dispatch.transcript.sessionKey }
+      : undefined,
     sessionFile: formatSqliteSessionFileMarker(identity),
     authProfileId: normalizeOptionalString(authProfileId),
     commandBody,
