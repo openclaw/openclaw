@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { setTimeout } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { findSubagentSpawnReceipt } from "../src/gateway/server.subagent-stop-settlement.product.test-support.js";
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
 import { shellEscape } from "../src/shared/shell-quote.js";
 import { reserveTestPortListener } from "../src/test-utils/port-claims.js";
@@ -66,9 +67,10 @@ it.skipIf(process.platform === "win32").for([
                 };
               }),
             );
-          const hasOutput = input.some(
+          const outputs = input.filter(
             (item) => isRecord(item) && item.type === "function_call_output",
           );
+          const hasOutput = outputs.length > 0;
           if (!tools.length) {
             reply("Title");
           } else if (text.includes("ROOT_TASK")) {
@@ -76,7 +78,7 @@ it.skipIf(process.platform === "win32").for([
               reply("RESULT_READ");
               parentRead = true;
             } else if (hasOutput) {
-              childRunId ??= /runId\W+([\da-f-]{36})/u.exec(text)?.[1];
+              childRunId ??= findSubagentSpawnReceipt(outputs)?.runId;
               reply("ROOT_REPLY");
             } else {
               call([{ name: "sessions_spawn", args: { task: "CHILD_TASK", context: "isolated" } }]);
