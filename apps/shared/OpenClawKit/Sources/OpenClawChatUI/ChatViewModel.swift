@@ -27,6 +27,8 @@ public final class OpenClawChatViewModel {
     var resolvedFailureRunID: String?
     let inlineVideos = ChatInlineVideos()
     let forwardedSharingChanges = PassthroughSubject<String?, Never>()
+    @ObservationIgnored let sessionChanges = PassthroughSubject<String, Never>()
+    var settledSends: [String: String] = [:]
     final class PendingRewind {
         var inFlight = 0
         var historyRevision: String?
@@ -57,6 +59,7 @@ public final class OpenClawChatViewModel {
     public var defaultFollowUpMode: OpenClawChatQueueMode?
     public var agentPresentation: (@MainActor (String) -> (name: String?, image: OpenClawPlatformImage?)?)?
     public var openNewChat: (@MainActor () -> Void)?
+    @ObservationIgnored var openingNewChatMessage = ""
 
     public internal(set) var replyTarget: OpenClawChatReplyTarget?
     public let webConversation: OpenClawWebConversation?
@@ -176,6 +179,8 @@ public final class OpenClawChatViewModel {
     public var errorText: String?
     /// The last failed history read, while `errorText` still shows its text.
     var chatLoadFailure: ChatLoadFailure?
+    @ObservationIgnored var chatLoadRecovery: UUID?
+    @ObservationIgnored var chatLoadRecoveryDelay: Duration = .seconds(10)
     public var hasChatLoadFailure: Bool {
         self.errorText != nil && self.chatLoadFailure?.errorText == self.errorText
     }
@@ -997,6 +1002,8 @@ public final class OpenClawChatViewModel {
 
     @discardableResult
     public func startNewChatDraft(agentID: String? = nil, focusComposer: Bool = false) -> Bool {
+        let message = self.openingNewChatMessage
+        self.openingNewChatMessage = ""
         let composer = agentID != nil && self.canCarryNewChatDraft ? self.newChatComposer : nil
         guard !self.isCreatingSession,
               composer != nil || self.canCreateSessionForImmediateSwitch() else { return false }
@@ -1004,9 +1011,15 @@ public final class OpenClawChatViewModel {
             ?? self.selectedAgentID
         let key = self.generatedNewSessionKey(agentID: agentID)
         if composer?.excerpt != nil { self.clearReplyTarget() }
-        let draft = NewChatDraft(key: key, agentID: agentID, requestsComposerFocus: focusComposer)
+        let draft = NewChatDraft(
+            key: key, agentID: agentID, requestsComposerFocus: focusComposer && message.isEmpty)
         self.applySessionSwitch(to: key, intent: .userInitiated, newChat: (draft, composer))
-        return self.sessionKey == key
+        guard self.sessionKey == key else { return false }
+        if !message.isEmpty {
+            self.input = message
+            self.send()
+        }
+        return true
     }
 
     public func switchSession(to sessionKey: String, agentID: String? = nil) {
