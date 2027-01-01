@@ -50,29 +50,26 @@ shift 7
 "$@"`,
   );
   tool("rm", 'exec /bin/rm "$@"');
-  const run = (...args: string[]) =>
-    spawnSync(
-      bun,
-      [
-        "--no-install",
-        snapshot,
-        "--root",
-        root,
-        "--files",
-        "4",
-        "--file-bytes",
-        "16",
-        "--samples",
-        "2",
-        "--bytes-per-hour",
-        "1800000",
-        "--interval",
-        "0.005",
-        ...args,
-      ],
-      { encoding: "utf8", timeout: 15000, env: { PATH: base, HOME: base } },
-    );
-  return { root, tool, run };
+  const env = { PATH: base, HOME: base };
+  const args = [
+    "--no-install",
+    snapshot,
+    "--root",
+    root,
+    "--files",
+    "4",
+    "--file-bytes",
+    "16",
+    "--samples",
+    "2",
+    "--bytes-per-hour",
+    "1800000",
+    "--interval",
+    "0.005",
+  ];
+  const run = (...extra: string[]) =>
+    spawnSync(bun, [...args, ...extra], { encoding: "utf8", timeout: 15000, env });
+  return { root, tool, run, bun, env, args };
 }
 
 describe.runIf(process.platform === "linux")("Btrfs diagnostic commands", () => {
@@ -115,6 +112,28 @@ describe.runIf(process.platform === "linux")("Btrfs diagnostic commands", () => 
       expect(row.snapshotCpuMs).toBeGreaterThan(0);
       expect(readFileSync(row.trace, "utf8")).toBe("ioctl\n");
     }
+  });
+  it("removes the source when interrupted during a paced write", async () => {
+    const { root, bun, env, args } = fixture();
+    const probe = spawn(bun, [...args, "--interval", "20", "--bytes-per-hour", "60"], {
+      env,
+      timeout: 10000,
+    });
+    let output = "";
+    let stderr = "";
+    probe.stderr.setEncoding("utf8").on("data", (data) => {
+      stderr += data;
+    });
+    probe.stdout.setEncoding("utf8").on("data", (data) => {
+      output += data;
+      if (output.includes('"regime":"steady"')) {
+        probe.kill("SIGINT");
+      }
+    });
+    const [code] = await once(probe, "close");
+    expect(code, stderr).toBe(130);
+    expect(stderr).toContain("FAILED (exit 130)");
+    expect(readdirSync(root).filter((file) => !file.endsWith(".strace"))).toEqual([]);
   });
   it("cleans the source and the new capture if the traced command fails", () => {
     const { run, tool, root } = fixture();

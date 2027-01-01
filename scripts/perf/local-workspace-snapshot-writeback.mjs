@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { loadavg } from "node:os";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
+import { setImmediate as yieldToSignals, setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { syncfs } from "./local-workspace-syncfs.mjs";
 
@@ -151,6 +151,16 @@ async function main() {
   );
   const steady = nearestEven((bytesPerHour * interval) / 3600);
   assert(steady <= bytes, "Steady writes exceed the fixture size");
+  const cancellation = new AbortController();
+  for (const [signal, status] of [
+    ["SIGINT", 130],
+    ["SIGTERM", 143],
+  ]) {
+    process.once(signal, () => {
+      process.exitCode = status;
+      cancellation.abort();
+    });
+  }
   mkdirSync(root, { mode: 0o700 });
   create(source);
   let fd;
@@ -162,6 +172,8 @@ async function main() {
     }
     fd = openSync(source, constants.O_RDONLY | constants.O_DIRECTORY);
     async function measure(regime, sample, writeBytes, presync) {
+      await yieldToSignals();
+      cancellation.signal.throwIfAborted();
       syncfs(fd);
       const began = performance.now();
       for (let offset = 0; offset < writeBytes; offset += size) {
@@ -232,7 +244,9 @@ async function main() {
         isolation: "passed",
       });
       if (regime === "steady") {
-        await sleep(Math.max(0, began + interval * 1_000 - performance.now()));
+        await sleep(Math.max(0, began + interval * 1_000 - performance.now()), undefined, {
+          signal: cancellation.signal,
+        });
       }
     }
     report({
@@ -268,6 +282,6 @@ try {
   await main();
 } catch (error) {
   console.error(error.message);
-  console.error("[" + name + "] FAILED (exit 1)");
-  process.exitCode = 1;
+  process.exitCode ||= 1;
+  console.error("[" + name + "] FAILED (exit " + process.exitCode + ")");
 }
