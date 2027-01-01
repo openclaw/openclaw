@@ -362,8 +362,17 @@ export function finalizeOpenAICompletionsToolCalls(
   }
   try {
     finalizeTerminalToolCallArguments(toolCalls, (call) => call.partialJson);
-  } catch {
+  } catch (error) {
     rejectToolCalls();
+    if (
+      error instanceof Error &&
+      error.errorCode !== undefined &&
+      output.errorMessage !== undefined
+    ) {
+      output.errorCode = error.errorCode;
+      output.errorBody = error.errorBody;
+      output.errorMessage = error.message;
+    }
     return;
   }
 
