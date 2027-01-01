@@ -1654,6 +1654,10 @@ describe("mutable file operand binding", () => {
       await expectRevalidation(compiled, cwd, false);
       const updated = await bind(command, cwd);
       await expectRevalidation(updated, cwd);
+      fs.mkdirSync(entry);
+      expect(scriptPaths(await bind(command, cwd))).toEqual([bytecode]);
+      await expectRevalidation(updated, cwd);
+      fs.rmdirSync(entry);
       const neighbor = path.join(app, "__main__");
       fs.mkdirSync(neighbor);
       const windows = process.platform === "win32";
@@ -1661,8 +1665,8 @@ describe("mutable file operand binding", () => {
       const native = windows ? "pyd" : "so";
       const alternate = path.join(app, windows ? "__main__.pyw" : "__MAIN__.py");
       fs.writeFileSync(alternate, "print(0)");
-      await expectRevalidation(updated, cwd, false);
       if (windows) {
+        await expectRevalidation(updated, cwd, false);
         const windowed = await bind(command, cwd);
         expect(scriptPaths(windowed)).toEqual([alternate]);
         await expectRevalidation(windowed, cwd);
@@ -1672,6 +1676,12 @@ describe("mutable file operand binding", () => {
         fs.writeFileSync(entry, "print(2)");
         await expectRevalidation(reviewed, cwd, false);
         expect(scriptPaths(await bind(command, cwd))).toEqual([entry]);
+      } else if (process.platform === "darwin" && fs.existsSync(entry)) {
+        await expectRevalidation(updated, cwd, false);
+      } else {
+        expect(scriptPaths(await bind(command, cwd))).toEqual([bytecode]);
+        fs.writeFileSync(alternate, "print(1)");
+        await expectRevalidation(updated, cwd);
       }
       fs.unlinkSync(alternate);
       fs.writeFileSync(path.join(app, `__main__.${foreign}`), "");

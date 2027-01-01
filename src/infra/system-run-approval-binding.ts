@@ -427,10 +427,26 @@ export async function resolveMutableFileOperandSnapshot(params: {
       const names = windows
         ? ["__main__.py", "__main__.pyw", "__main__.pyc"]
         : ["__main__.py", "__main__.pyc"];
-      const entry = names.find((name) => entries.some((item) => item.name.toLowerCase() === name));
+      const mayIgnoreCase = windows || process.platform === "darwin";
+      let entry: string | undefined;
+      for (const name of names) {
+        const exact = entries.some((item) => item.name === name);
+        if (!exact && !mayIgnoreCase) {
+          continue;
+        }
+        const candidate = await stat(path.join(filePath, name)).catch((error: unknown) =>
+          isMissingPathError(error) ? undefined : null,
+        );
+        if (candidate === null) {
+          break;
+        }
+        if (candidate?.isFile()) {
+          entry = exact ? name : undefined;
+          break;
+        }
+      }
       if (
         !entry ||
-        !entries.some((item) => item.name === entry) ||
         !neighbor ||
         neighbor.some((item) => !item.isDirectory() && packageSource.test(item.name)) ||
         extensions.some((item) => {
