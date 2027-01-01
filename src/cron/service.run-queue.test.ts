@@ -797,6 +797,76 @@ it("shares capped drain retries until committed runs activate", async ({ signal 
   }
 });
 
+it.for([1, 2])(
+  "settles a committed stream fire when cron stops during drain attempt %i",
+  async (stopAt, { signal }) => {
+    const job = commandJob("stopped-drain");
+    const clock = createGatewaySchedulerClock(NOW);
+    const armed = createDeferred();
+    const scheduler = createTestGatewayScheduler({
+      ...clock.clock,
+      arm: (run, delay) => {
+        armed.resolve();
+        return clock.clock.arm(run, delay);
+      },
+    });
+    const runCommandJob = successfulCommand();
+    const { cron } = service(await storeJobs([job]), { scheduler, runCommandJob });
+    const entered = createDeferred();
+    const blocked = createDeferred<never>();
+    const locked = Object.assign(new Error("locked"), { errcode: 5 });
+    const runOperation = stateWorker.runOpenClawStateWorkerOperation;
+    let submissions = 0;
+    let attempts = 0;
+    const drains = vi
+      .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
+      .mockImplementation((context, operation, options) =>
+        runOperation(
+          context,
+          (scope) =>
+            operation({
+              ...scope,
+              execute: (command, executeOptions) => {
+                if (command.type === "cron.requestRuns") {
+                  submissions++;
+                }
+                if (command.type !== "cron.drainQueue") {
+                  return scope.execute(command, executeOptions);
+                }
+                if (++attempts === stopAt) {
+                  entered.resolve();
+                  return blocked.promise;
+                }
+                return Promise.reject(locked);
+              },
+            }),
+          options,
+        ),
+      );
+    try {
+      const fired = fireStreamJob(job, {
+        run: (id, onTriggerDisposition) => cron.run(id, "force", { onTriggerDisposition }),
+      });
+      if (stopAt === 2) {
+        await withinTest(awaitGateBeforeSettlement(armed.promise, fired, "missing retry"), signal);
+        void clock.advanceBy(5_000);
+      }
+      await withinTest(awaitGateBeforeSettlement(entered.promise, fired, "missing drain"), signal);
+      cron.stop();
+      blocked.reject(locked);
+      await expect(withinTest(fired, signal)).resolves.toBe("not-run");
+      await cron.waitForIdle();
+      expect(submissions).toBe(1);
+      expect(attempts).toBe(stopAt);
+      expect(runCommandJob).not.toHaveBeenCalled();
+      expect(clock.armedAtMs).toBeNull();
+    } finally {
+      drains.mockRestore();
+      await scheduler.stop();
+    }
+  },
+);
+
 it("retries a committed drain on the scope installed while resuming suspension", async ({
   signal,
 }) => {

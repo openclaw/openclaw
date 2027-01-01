@@ -45,8 +45,8 @@ function isDrainContention(error: unknown): boolean {
 
 function retryCommittedRunDrain(
   state: CronServiceState,
-  requested: RequestedCronRun,
-): RequestedCronRun {
+  rejectWait: (error: unknown) => void,
+): () => void {
   const scope = state.schedulerScope;
   let retry = drainRetries.get(scope);
   if (!retry) {
@@ -77,18 +77,14 @@ function retryCommittedRunDrain(
     drainRetries.set(scope, group);
     retry = group;
   }
-  const waiting = createDeferredCore();
-  retry.pending.add(waiting.reject);
-  void requested.activation.then(waiting.resolve);
-  void requested.completion.then(() => waiting.resolve(), waiting.reject);
-  const activation = waiting.promise.finally(() => {
-    retry.pending.delete(waiting.reject);
+  retry.pending.add(rejectWait);
+  return () => {
+    retry.pending.delete(rejectWait);
     if (!retry.pending.size) {
       retry.timer.cancel();
       drainRetries.delete(scope);
     }
-  });
-  return { ...requested, activation, completion: activation.then(() => requested.completion) };
+  };
 }
 
 async function requestManualCronRun(
@@ -121,19 +117,46 @@ async function requestManualCronRun(
           reason: tracking.terminalTracker.emitted ? "ownerless" : "already-running",
         } as const);
   });
+  const requested = "requested" in result ? result.requested : undefined;
+  if (!requested || options.event) {
+    await drainCronRunQueue(state);
+    return result;
+  }
+  const waiting = createDeferredCore();
+  let completion = requested.completion;
+  const stop = () => {
+    completion = Promise.resolve({ ok: true, ran: false, reason: "stopped" });
+    waiting.resolve();
+  };
+  const activate = () => {
+    scope.signal.removeEventListener("abort", stop);
+    waiting.resolve();
+  };
+  if (scope.signal.aborted) {
+    stop();
+  } else {
+    scope.signal.addEventListener("abort", stop, { once: true });
+  }
+  void requested.activation.then(activate);
+  void requested.completion.then(activate, activate);
+  let cancelRetry: (() => void) | undefined;
   try {
     await drainCronRunQueue(state);
   } catch (error) {
-    const requested = "requested" in result ? result.requested : undefined;
-    if (!requested || options.event || !isDrainContention(error)) {
+    if (!isDrainContention(error)) {
+      scope.signal.removeEventListener("abort", stop);
       throw error;
     }
     if (!scope.signal.aborted && scope === state.schedulerScope) {
       state.deps.log.warn({ jobId: id, err: String(error) }, "cron: queue drain delayed");
-      return { requested: retryCommittedRunDrain(state, requested) };
+      cancelRetry = retryCommittedRunDrain(state, waiting.reject);
     }
   }
-  return result;
+  const activation = waiting.promise.finally(() => {
+    scope.signal.removeEventListener("abort", stop);
+    cancelRetry?.();
+  });
+  return { requested: { ...requested, activation, completion: activation.then(() => completion) } };
 }
 
 export async function run(
