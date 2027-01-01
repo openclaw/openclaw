@@ -242,7 +242,9 @@ Use a scope from the table above, an existing session key owned by the routed
 agent, or `none` to keep the call connected without agent consultation or fast
 lookup. `per-phone` shares history in both directions. A wildcard pin shares
 history across everyone who matches it. Caller ID is not authentication.
-Mapped calls skip fast context. Mapped per-phone and per-call sessions start with separate
+Mapped calls skip fast context and standard workspace bootstrap files.
+Mapped per-phone sessions require a sandbox from the first call so a later
+sandboxed call can use the same history safely. Mapped per-phone and per-call sessions start with separate
 history; existing phone chats stay intact. A mapped `main` route refuses a
 global session. Choose Main or a pin only if every matching caller may hear
 its history and add phone turns. Mapped Main and named chats allow only

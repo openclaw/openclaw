@@ -604,7 +604,12 @@ describe("createVoiceCallRuntime lifecycle", () => {
     };
     await ask("inbound", "+15550001234");
     expect(mocks.managerGetCall.mock.results.at(-1)?.value.sessionKey).toBe("agent:main:original");
-    await ask("outbound", "+15550001234");
+    await ask("outbound", "+15550001234", {
+      sessionCreation: { sandbox: "required" },
+    });
+    expect(runAgentTurn.mock.calls[1]?.[0].sessionId).toEqual(
+      runAgentTurn.mock.calls[0]?.[0].sessionId,
+    );
     await ask("inbound", "+15550009999");
     await ask("inbound", "+15550008888");
     expect(runAgentTurn.mock.calls.at(-1)?.[0].toolsAllow).toEqual(["voice_call"]);
@@ -626,6 +631,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
     ]);
     expect(runAgentTurn.mock.calls.at(-1)?.[0]).toMatchObject({
       sessionId: "desk-id",
+      bootstrapContextMode: "lightweight",
       toolsAllow: ["voice_call"],
       senderIsOwner: false,
       toolPolicyCeilingSessionKey: "agent:main:private",

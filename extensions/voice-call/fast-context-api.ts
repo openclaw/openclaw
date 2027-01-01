@@ -57,6 +57,9 @@ export async function readsVoiceCallSessions(
   ) {
     return false;
   }
+  if (realtime.consultSessions) {
+    return inCall && config.inboundPolicy === "allowlist" && config.callbacks.enabled;
+  }
   if (inCall) {
     return true;
   }

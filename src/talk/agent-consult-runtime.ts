@@ -238,6 +238,7 @@ function assertRealtimeVoiceConsultNotInterrupted(
 }
 
 type ConsultRealtimeVoiceAgentParams = SessionWorkTargetOptions & {
+  bootstrapContextMode?: "lightweight";
   cfg: OpenClawConfig;
   agentRuntime: RealtimeVoiceAgentConsultRuntime;
   logger: Pick<RuntimeLogger, "warn">;
@@ -641,6 +642,7 @@ async function runRealtimeVoiceAgentConsult(
           runPromise = params.agentRuntime.runCommandFromIngress(
             {
               message: buildRealtimeVoiceAgentConsultPrompt(params),
+              bootstrapContextMode: params.bootstrapContextMode,
               agentId,
               sessionKey: params.sessionKey,
               ...(target ? { sessionId: target.requiredSessionId } : {}),

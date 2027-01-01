@@ -409,7 +409,9 @@ export async function createVoiceCallRuntime(params: {
           };
           await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);
           assertCallCurrent();
-          const sessionCreation = readCallSessionCreation(call);
+          const sessionCreation =
+            readCallSessionCreation(call) ??
+            (scope === "per-phone" ? { sandbox: "required" as const } : undefined);
           if (sessionCreation) {
             await ensureRequiredCallSession({
               agentRuntime,
@@ -473,6 +475,10 @@ export async function createVoiceCallRuntime(params: {
               sessionKey,
               ...consultTarget,
               messageProvider: "voice",
+              bootstrapContextMode:
+                scope || (pinnedKey && effectiveConfig.realtime.consultSessions)
+                  ? "lightweight"
+                  : undefined,
               senderId: (call.direction === "inbound" ? call.from : call.to).trim() || undefined,
               senderIsOwner: false,
               lane: "voice",
