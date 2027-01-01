@@ -3,6 +3,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { prepareCompaction } from "../../../packages/agent-core/src/harness/compaction/compaction.js";
 import {
   BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   isPendingBackgroundResultMessage,
@@ -21,6 +22,7 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import { sessionManagerReadCompactionBranch } from "./session-manager-current-turn.js";
 import { assistantText, sessionScope } from "./session-manager-fixtures.test-support.js";
 import { SessionManager } from "./session-manager.js";
 import { cleanupTrackedSessionState } from "./session-state-cleanup.test-support.js";
@@ -88,6 +90,50 @@ async function fixture(data: unknown, prefixEntries = 0) {
 }
 
 describe("bounded cleanup retaining opaque custom data", () => {
+  it.each([1, 2])("keeps durable placement boundaries for %s background results", async (count) => {
+    const f = await fixture({ value: "metadata" }, 25);
+    const resultEntryIds: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const pending = {
+        ...assistantText("Background result " + i),
+        provider: "openclaw",
+        model: "automation-result",
+        excludeFromContext: true,
+        openclawModelPlacement: "pending",
+      };
+      resultEntryIds.push((await f.manager.appendMessageAsync(pending))!);
+    }
+    await f.manager.appendMessageAsync({
+      role: "user",
+      content: "Later request " + "x".repeat(2000),
+      timestamp: 3,
+    });
+    await f.manager.appendCustomEntryAsync(BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE, {
+      afterEntryId: f.manager.getAppendParentId(),
+      resultEntryIds,
+    });
+    const full = await SessionManager.openAsync(f.scope);
+    const limited = await SessionManager.openBoundedAsync(f.scope, {
+      maxBytes: 4096,
+      maxEvents: 2,
+    });
+    const branch = await limited[sessionManagerReadCompactionBranch](
+      4000,
+      new AbortController().signal,
+    );
+    assert(branch);
+    const settings = { enabled: true, reserveTokens: 0, keepRecentTokens: 1 };
+    const expected = prepareCompaction(full.getBranch(), settings);
+    const actual = prepareCompaction(branch, settings);
+    assert(expected.ok && expected.value && actual.ok && actual.value);
+    expect(actual.value.firstKeptEntryId).toBe(expected.value.firstKeptEntryId);
+    const original = full.getPersistedEntries();
+    await limited.appendCompactionAsync("Completed work", actual.value.firstKeptEntryId, 1000);
+    const fresh = await SessionManager.openAsync(f.scope);
+    expect(fresh.getPersistedEntries().slice(0, original.length)).toEqual(original);
+    expect(fresh.buildSessionContext().messages).toEqual(limited.buildSessionContext().messages);
+  });
+
   it.each([false, true])(
     "keeps a background result active through aborted-output cleanup (placed: %s)",
     async (placed) => {

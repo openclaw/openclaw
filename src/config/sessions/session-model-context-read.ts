@@ -1,4 +1,5 @@
 import type { SessionTreeEntry } from "@openclaw/agent-core";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   projectPlacedBackgroundResultMessage,
   selectUnplacedBackgroundResults,
@@ -156,6 +157,17 @@ export function projectSessionModelContext(
       retired.add(entry);
     }
   }
+  if (limits?.forCompaction) {
+    return {
+      events: [
+        ...(header ? [header] : []),
+        ...entries.flatMap((entry) =>
+          retired.has(entry) ? [] : [payloads.get(entry) ?? { ...entry }],
+        ),
+      ],
+      version,
+    };
+  }
   if (!limits) {
     for (const entry of entries.toReversed()) {
       if (entry.type === "reset") {
@@ -266,8 +278,26 @@ export function projectSessionModelContext(
       }));
     }
   }
+  const inheritedThrough = asOptionalRecord(header)?.inheritedThrough;
+  let inheritedMessageIds: string[] | undefined;
+  if (Array.isArray(inheritedThrough)) {
+    const through = new Set(inheritedThrough.filter((id): id is string => typeof id === "string"));
+    const end = entries.findLastIndex((entry) => through.has(entry.id));
+    const copied = new Set(
+      end < 0 ||
+        entries
+          .slice(end + 1)
+          .some((entry) => entry.type === "compaction" || entry.type === "reset")
+        ? []
+        : entries.slice(0, end + 1).map((entry) => entry.id),
+    );
+    inheritedMessageIds = contextEntries.flatMap((entry) =>
+      entry.type === "message" && copied.has(entry.id) ? [entry.id] : [],
+    );
+  }
   return {
     events: [...(header ? [header] : []), ...contextEntries],
     version,
+    ...(inheritedMessageIds ? { inheritedMessageIds } : {}),
   };
 }

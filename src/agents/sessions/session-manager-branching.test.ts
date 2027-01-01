@@ -21,6 +21,10 @@ import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { textAssistant } from "../test-helpers/sparse-transcript.test-support.js";
+import {
+  sessionManagerInheritedMessages,
+  sessionManagerReadInitialContext,
+} from "./session-manager-current-turn.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
 import { SessionManager } from "./session-manager.js";
 import { cleanupTrackedSessionState } from "./session-state-cleanup.test-support.js";
@@ -163,6 +167,32 @@ it("marks only the source's active path as inherited when branching from an inac
   await manager.createBranchedSession("inactive");
   expect(manager.getHeader()?.inheritedThrough).toEqual(["root"]);
 });
+
+it.each([false, true])(
+  "retains inherited history outside bounded navigation (metadata=%s)",
+  async (metadata) => {
+    const { scope, manager } = await branchSource("inherited-window", {});
+    if (metadata) {
+      await manager.appendCustomEntryAsync("fork-metadata", { value: 1 });
+    }
+    await manager.createBranchedSession(manager.getLeafId()!);
+    await manager.appendMessageAsync({ role: "user", content: "New request", timestamp: 4 });
+    for (let i = 0; i < 5; i++) {
+      await manager.appendCustomEntryAsync("later-metadata", { i });
+    }
+    const bounded = await SessionManager.openBoundedAsync(
+      { ...scope, sessionId: manager.getSessionId() },
+      { maxBytes: 4096, maxEvents: 2 },
+    );
+    const context = await bounded[sessionManagerReadInitialContext]({ modelToolMaxChars: 4000 });
+    const inherited = bounded[sessionManagerInheritedMessages]?.();
+    expect(context.messages.map((item) => inherited?.has(item) ?? false)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+  },
+);
 
 it("creates SQLite-backed branch sessions without rewriting the source transcript", async () => {
   const { scope, userId, replyId, manager } = await branchSource("branch-source", {

@@ -31,6 +31,7 @@ import {
   streamMocks,
   testModel,
 } from "./agent-session-loop-correctness.test-support.js";
+import { agentSessionRunWarmCompaction } from "./agent-session-types.js";
 import { checkpointText } from "./compaction/checkpoint.test-support.js";
 import { withSessionCompactionPersistenceAsync } from "./session-compaction-persistence.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
@@ -41,18 +42,27 @@ import { SessionManager } from "./session-manager.js";
 registerAgentSessionLoopTestLifecycle();
 const dirs = useSessionStoreTempDirs(afterAll, "openclaw-concurrent-compaction-");
 
-it.each([
-  { change: "append", incognito: false },
-  { change: "rewrite", incognito: false },
-  { change: "branch", incognito: false },
-  { change: "reset", incognito: false },
-  { change: "side", incognito: false },
-  { change: "append", incognito: true },
-  { change: "rewrite", incognito: true },
-  { change: "side", incognito: true },
-] as const)(
-  "settles manual compaction across $change (incognito=$incognito)",
-  async ({ change, incognito }) => {
+it.each(
+  [
+    { change: "append", incognito: false },
+    { change: "rewrite", incognito: false },
+    { change: "branch", incognito: false },
+    { change: "reset", incognito: false },
+    { change: "side", incognito: false },
+    { change: "append", incognito: true },
+    { change: "rewrite", incognito: true },
+    { change: "side", incognito: true },
+  ].flatMap((row) =>
+    row.change === "append"
+      ? [
+          { ...row, bounded: false },
+          { ...row, bounded: true },
+        ]
+      : [{ ...row, bounded: false }],
+  ),
+)(
+  "settles compaction across $change (incognito=$incognito, bounded=$bounded)",
+  async ({ change, incognito, bounded }) => {
     const dir = dirs.make();
     const scope = sessionScope(path.join(dir, "sessions.json"), "dashboard:concurrent-compaction");
     if (incognito) {
@@ -68,7 +78,7 @@ it.each([
       updatedAt: 1,
       ...(incognito ? { incognito: true } : {}),
     });
-    const manager = await SessionManager.openAsync(scope, dir);
+    let manager = await SessionManager.openAsync(scope, dir);
     const firstId = expectDefined(
       await manager.appendMessageAsync(makeUserMessage("Earlier request", 1)),
       "Expected first message",
@@ -80,6 +90,9 @@ it.each([
     await manager.appendMessageAsync(createAssistant(testModel, "Earlier answer"));
     await manager.appendMessageAsync(makeUserMessage("Recent request", 3));
     await manager.appendMessageAsync(createAssistant(testModel, "Retained answer"));
+    if (bounded) {
+      manager = await SessionManager.openBoundedAsync(scope, { maxBytes: 4096, maxEvents: 2 });
+    }
     const writer = await SessionManager.openAsync(scope, dir);
     const entered = createDeferred();
     const held = holdAssistantResponse(checkpointText({ Goal: "Continue the work." }));
@@ -109,7 +122,11 @@ it.each([
           prepared,
           transcriptByteCompactionLatch: null,
         }),
-      async () => (await session.compact()).summary,
+      async () =>
+        bounded
+          ? ((await session[agentSessionRunWarmCompaction](undefined, { timeoutMs: 30_000 }))
+              ?.result.summary ?? "")
+          : (await session.compact()).summary,
     );
     try {
       await awaitGateBeforeSettlement(entered.promise, pending, "Summary did not wait");

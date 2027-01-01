@@ -227,20 +227,30 @@ export class SessionManager extends SessionManagerBranching {
     historyGuard?: boolean;
     modelToolMaxChars?: number;
   }) {
-    const restore = (branch: SessionEntry[]) => {
+    const restore = (branch: SessionEntry[], inheritedMessageIds?: string[]) => {
       const through = this.getHeader()?.inheritedThrough;
-      this[sessionManagerInheritedMessages] = through?.length
-        ? () => {
-            const end = findInheritedBranchEnd(this, branch, through);
-            return end < 0
-              ? undefined
-              : new WeakSet(
-                  branch
-                    .slice(0, end + 1)
-                    .flatMap((entry) => (entry.type === "message" ? [entry.message] : [])),
-                );
-          }
-        : undefined;
+      const inherited = inheritedMessageIds && new Set(inheritedMessageIds);
+      this[sessionManagerInheritedMessages] = inherited
+        ? () =>
+            inherited.size
+              ? new WeakSet(
+                  branch.flatMap((entry) =>
+                    entry.type === "message" && inherited.has(entry.id) ? [entry.message] : [],
+                  ),
+                )
+              : undefined
+        : through?.length
+          ? () => {
+              const end = findInheritedBranchEnd(this, branch, through);
+              return end < 0
+                ? undefined
+                : new WeakSet(
+                    branch
+                      .slice(0, end + 1)
+                      .flatMap((entry) => (entry.type === "message" ? [entry.message] : [])),
+                  );
+            }
+          : undefined;
       return buildCoreSessionContext(branch);
     };
     const prepared = this.preparedInitialContext;
@@ -303,6 +313,7 @@ export class SessionManager extends SessionManagerBranching {
       (snapshot) => ({
         manager: SessionManager.fromSelectedEntries(snapshot.events, cwd, snapshot.version),
         hashes: snapshot.toolSourceHashes,
+        inheritedMessageIds: snapshot.inheritedMessageIds,
       }),
       this,
     );
@@ -317,7 +328,7 @@ export class SessionManager extends SessionManagerBranching {
       this.byId,
       (branch) => {
         if (!context.hashes) {
-          return restore(branch);
+          return restore(branch, context.inheritedMessageIds);
         }
         return restore(
           branch.map((entry) => {
@@ -334,6 +345,7 @@ export class SessionManager extends SessionManagerBranching {
               message: Object.freeze({ ...entry.message, [TOOL_RESULT_SOURCE_HASH]: source }),
             };
           }),
+          context.inheritedMessageIds,
         );
       },
     );
@@ -349,7 +361,7 @@ export class SessionManager extends SessionManagerBranching {
     const initial = this.captureTranscriptView();
     const branch = await readSessionManagerModelContextAsync(
       target,
-      { limits: { ...limits, modelToolMaxChars }, signal },
+      { limits: { ...limits, modelToolMaxChars, forCompaction: true }, signal },
       (snapshot) => {
         if (
           !version ||
