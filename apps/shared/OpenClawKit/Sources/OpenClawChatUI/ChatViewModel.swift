@@ -1261,7 +1261,9 @@ extension OpenClawChatViewModel {
         self.invalidateSessionMetadataReadiness()
         self.resetSessionReactions()
         self.invalidateProgressCardTarget()
+        let answeredCommandIDs = self.answeredOutboxCommandIDs
         self.invalidateOutboxBranchReconciliation()
+        if requestedSessionKey != nil { self.answeredOutboxCommandIDs = answeredCommandIDs }
         self.healthOK = false
         clearPendingRuns()
         self.clearStreamingActivity()
