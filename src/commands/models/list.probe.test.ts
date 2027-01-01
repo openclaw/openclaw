@@ -173,7 +173,9 @@ it("checks the Memory embedding model with an embeddings request when its creden
       artifactBasename: "runtime-api.js",
     });
     const keyless = await check(cfg({}), {});
-    expect(keyless).toMatchObject([{ model: "embedding/bge-m3", status: "ok", check: "embedding" }]);
+    expect(keyless).toMatchObject([
+      { model: "embedding/bge-m3", status: "ok", check: "embedding" },
+    ]);
     expect(keyless[0]?.latencyMs).toBeUndefined();
     expect([requests, mocks.runner.mock.calls.length]).toEqual([
       ["POST /v1/embeddings no-auth"],

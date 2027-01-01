@@ -243,10 +243,7 @@ export function isChatOnlyProbeFailure(result: ModelsProbeResult): boolean {
   return active.length > 0 && active.every((target) => target.check === "chat");
 }
 
-export function probeStatusLabel(
-  status: ModelsProbeResult["status"],
-  chatCheck: boolean,
-): string {
+export function probeStatusLabel(status: ModelsProbeResult["status"], chatCheck: boolean): string {
   if (chatCheck && (status === "timeout" || status === "unknown")) {
     return t(`modelProviders.probe.chatStatus.${status}`);
   }
