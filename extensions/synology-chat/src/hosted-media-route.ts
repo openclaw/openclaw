@@ -1,6 +1,5 @@
 export const SYNOLOGY_HOSTED_MEDIA_TOKEN_PARAM_PREFIX = "__openclaw_synology_media_token";
 
-/** An attachment failure whose message this plugin wrote, so logs may show it. */
 export class SynologyAttachmentError extends Error {}
 
 function normalizeExactPath(path: string): string {

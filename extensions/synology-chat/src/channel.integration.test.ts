@@ -1,5 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  createChannelPartialDeliveryError,
+  isChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -323,15 +326,17 @@ describe("Synology channel wiring integration", () => {
     async function deliverReply(
       payload: object,
       options: {
-        load?: (file: string) => void;
-        sendText?: () => void;
+        load?: (file: string, signal?: AbortSignal) => void;
+        sendText?: (text: string) => { messageIds: string[] } | false | void;
+        beforeNotice?: () => void;
         abortSignal?: AbortSignal;
+        kind?: "block" | "final";
       } = {},
     ) {
       const posts: unknown[] = [];
       const cleanup = vi.fn(async () => undefined);
-      vi.mocked(prepareSynologyHostedMedia).mockImplementation(async ({ mediaUrl }) => {
-        options.load?.(mediaUrl);
+      vi.mocked(prepareSynologyHostedMedia).mockImplementation(async ({ mediaUrl, signal }) => {
+        options.load?.(mediaUrl, signal);
         return { url: `https://gateway.example.com/${mediaUrl}` as Prepared["url"], cleanup };
       });
       vi.mocked(sendHostedFileUrl).mockImplementation(async (...args) => {
@@ -339,10 +344,13 @@ describe("Synology channel wiring integration", () => {
         posts.push({ file: args[1].split("/").at(-1), to: args[2] });
         return { status: "accepted" };
       });
-      vi.mocked(sendMessage).mockImplementation(async (_url, text) => {
-        posts.push(text);
-        options.sendText?.();
-        return { messageIds: [] };
+      vi.mocked(sendMessage).mockImplementation(async (...args) => {
+        if (args[4]) {
+          options.beforeNotice?.();
+          await args[4]();
+        }
+        posts.push(args[1]);
+        return options.sendText?.(args[1]) ?? { messageIds: [] };
       });
       let outcome: unknown;
       dispatchReplyWithBufferedBlockDispatcher.mockImplementationOnce(async (params) => {
@@ -350,7 +358,7 @@ describe("Synology channel wiring integration", () => {
           dispatcherOptions: { deliver: (payload: object, info: object) => Promise<unknown> };
         };
         outcome = await dispatcherOptions
-          .deliver(payload, { kind: "final", abortSignal: options.abortSignal })
+          .deliver(payload, { kind: options.kind ?? "final", abortSignal: options.abortSignal })
           .catch((error: unknown) => error);
         return { counts: {} };
       });
@@ -421,7 +429,7 @@ describe("Synology channel wiring integration", () => {
           },
         },
       );
-      expect(errors).toEqual([`Reply attachment failed for 123: ${logged}`]);
+      expect(errors).toEqual([`Reply attachment failed: ${logged}`]);
     });
 
     it("still sends files when a later text chunk is refused", async () => {
@@ -437,6 +445,51 @@ describe("Synology channel wiring integration", () => {
       expect(outcome).toBe(refusedChunk);
     });
 
+    it.each([
+      { name: "a file arrives", missing: false, sent: ["Both files.", file("chart")] },
+      { name: "only the notice arrives", missing: true, sent: ["Both files.", notice] },
+    ])("reports a final reply partial when its text is refused but $name", async (scenario) => {
+      const { posts, outcome } = await deliverReply(
+        { text: "Both files.", mediaUrls: ["chart"] },
+        {
+          sendText: (text) => (text === "Both files." ? false : undefined),
+          load: () => {
+            if (scenario.missing) {
+              throw new Error("unavailable");
+            }
+          },
+        },
+      );
+      expect(posts).toEqual(scenario.sent);
+      expect(isChannelPartialDeliveryError(outcome)).toBe(true);
+      expect(outcome).toMatchObject({ deliveryResult: { visibleReplySent: true, content: "" } });
+    });
+
+    it("leaves a streamed reply to the final one when its text is refused", async () => {
+      const { posts, outcome } = await deliverReply(
+        { text: "Both files.", mediaUrls: ["chart"] },
+        { kind: "block", sendText: () => false },
+      );
+      expect(posts).toEqual(["Both files."]);
+      expect(outcome).toEqual({ visibleReplySent: false });
+    });
+
+    it("sends no notice when the turn stops while the notice waits to be sent", async () => {
+      const turn = new AbortController();
+      const { posts, outcome } = await deliverReply(
+        { text: "Hi.", mediaUrls: ["chart"] },
+        {
+          abortSignal: turn.signal,
+          beforeNotice: () => turn.abort(),
+          load: () => {
+            throw new Error("unavailable");
+          },
+        },
+      );
+      expect(posts).toEqual(["Hi."]);
+      expect(outcome).toEqual({ visibleReplySent: true });
+    });
+
     it.each(["loads", "fails to load"])(
       "sends no file or notice once the turn stops while a file %s",
       async (result) => {
@@ -445,8 +498,9 @@ describe("Synology channel wiring integration", () => {
           { text: "Both files.", mediaUrls: ["chart", "map"] },
           {
             abortSignal: turn.signal,
-            load: () => {
+            load: (_file, signal) => {
               turn.abort();
+              expect(signal?.aborted).toBe(true);
               if (result !== "loads") {
                 throw new Error("unavailable");
               }

@@ -1,5 +1,8 @@
 import { DEFAULT_ACCOUNT_ID, type OpenClawConfig } from "openclaw/plugin-sdk/account-resolution";
-import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  createChannelPartialDeliveryError,
+  isChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-roots";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
@@ -219,17 +222,19 @@ function describeAttachmentFailure(error: unknown): string {
 async function deliverSynologyReply(
   params: Omit<Parameters<typeof sendSynologyAttachment>[0], "mediaUrl" | "caption"> & {
     payload: ReplyPayload;
+    isFinal: boolean;
     log?: WebhookHandlerDeps["log"];
   },
 ) {
-  const { payload, log, ...target } = params;
-  const sendText = async (text: string) =>
+  const { payload, isFinal, log, ...target } = params;
+  const sendText = async (text: string, beforePost?: () => Promise<void>) =>
     Boolean(
       await sendMessage(
         target.account.incomingUrl,
         text,
         target.to,
         target.account.allowInsecureSsl,
+        beforePost,
       ),
     );
   let visibleReplySent = false;
@@ -237,11 +242,21 @@ async function deliverSynologyReply(
   if (payload.text) {
     try {
       visibleReplySent = await sendText(payload.text);
+      if (!visibleReplySent) {
+        if (!isFinal) {
+          return { visibleReplySent };
+        }
+        partialTextError = createChannelPartialDeliveryError(
+          new Error("Synology Chat did not accept the reply text"),
+          { visibleReplySent: true, content: "" },
+        );
+      }
     } catch (error) {
       if (!isChannelPartialDeliveryError(error)) {
         throw error;
       }
       partialTextError = error;
+      visibleReplySent = true;
     }
   }
   let attachmentFailed = false;
@@ -257,13 +272,22 @@ async function deliverSynologyReply(
         break;
       }
       attachmentFailed = true;
-      log?.error?.(`Reply attachment failed for ${target.to}: ${describeAttachmentFailure(error)}`);
+      log?.error?.(`Reply attachment failed: ${describeAttachmentFailure(error)}`);
     }
   }
-  if (attachmentFailed && !target.signal?.aborted && (await sendText(ATTACHMENT_FAILURE_NOTICE))) {
-    visibleReplySent = true;
+  if (attachmentFailed) {
+    try {
+      const noticeSent = await sendText(ATTACHMENT_FAILURE_NOTICE, async () =>
+        target.signal?.throwIfAborted(),
+      );
+      visibleReplySent ||= noticeSent;
+    } catch (error) {
+      if (!target.signal?.aborted) {
+        throw error;
+      }
+    }
   }
-  if (partialTextError) {
+  if (partialTextError && visibleReplySent) {
     throw partialTextError;
   }
   return { visibleReplySent };
@@ -395,6 +419,7 @@ export async function registerSynologyWebhookRoute(params: {
                         account,
                         to: sendUserId,
                         payload,
+                        isFinal: info.kind === "final",
                         log: logAdapter,
                         signal: info.abortSignal,
                         mediaAccess: resolveOutboundMediaAccessForConfig(currentCfg),
