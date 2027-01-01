@@ -3,6 +3,19 @@ import { readFileSync, realpathSync, statSync, writeFile } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
+const supervise = `
+read -r self name state parent group session rest </proc/self/stat || exit 125
+[ "$self" = "$$" ] && [ "$group" = "$$" ] && [ "$session" = "$$" ] || exit 125
+trap 'trap "" TERM; kill -TERM 0; /bin/sleep 0.5; kill -KILL 0' TERM
+"$@" </dev/null &
+command=$!
+exec 1>&- 2>&-
+wait "$command"
+status=$?
+read -r release || :
+exit "$status"
+`;
+
 function parseOptions(args) {
   let limits = [20, 4, 8];
   const options = [];
@@ -35,12 +48,13 @@ function parseOptions(args) {
       scope: { type: "boolean", default: false },
       "cgroup-manager": { type: "string" },
       "skills-source": { type: "string" },
+      "interrupt-grace-ms": { type: "string", default: "1000" },
       help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) {
     console.log(
-      "bun scripts/perf/sandbox-container-burst-measure.mjs ROOT [--mode provision|start|inspect-start] [--scope] [--sessions 20] [--samples 5] [--limits 20 4 8] [--image IMAGE] [--cgroup-manager systemd|cgroupfs] [--skills-source DIR]\nUse a prepared task-private rootless Podman fixture. See sandbox-container-burst-measure.md.",
+      "bun scripts/perf/sandbox-container-burst-measure.mjs ROOT [--mode provision|start|inspect-start] [--scope] [--sessions 20] [--samples 5] [--limits 20 4 8] [--image IMAGE] [--cgroup-manager systemd|cgroupfs] [--skills-source DIR] [--interrupt-grace-ms 1000]\nUse a prepared task-private rootless Podman fixture. See sandbox-container-burst-measure.md.",
     );
     process.exit(0);
   }
@@ -57,6 +71,8 @@ function parseOptions(args) {
     return n;
   }
   assert(values.image && !values.image.startsWith("-"), "Invalid --image");
+  const interruptGrace = positive(values["interrupt-grace-ms"]);
+  assert(5 * interruptGrace + 1000 <= 2147483647, "Invalid --interrupt-grace-ms");
   const source = values["skills-source"];
   assert(source !== "", "Invalid --skills-source");
   return {
@@ -67,15 +83,15 @@ function parseOptions(args) {
     samples: positive(values.samples),
     limits,
     scope: values.scope,
+    interruptGrace,
     manager,
     skills: source === undefined ? undefined : realpathSync(source),
   };
 }
 
 async function measure() {
-  const { root, mode, image, sessions, samples, limits, scope, manager, skills } = parseOptions(
-    process.argv.slice(2),
-  );
+  const { root, mode, image, sessions, samples, limits, scope, manager, skills, interruptGrace } =
+    parseOptions(process.argv.slice(2));
   assert(process.platform === "linux" && process.getuid() !== 0, "Run as a rootless Linux user");
   assert(process.versions.bun, "Run with Bun for per-command resource usage");
   const engine = [
@@ -137,7 +153,7 @@ async function measure() {
   }
 
   const stop = new AbortController();
-  for (const signal of ["SIGINT", "SIGTERM"]) {
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     process.on(signal, () => stop.abort(new Error(`Received ${signal}`)));
   }
 
@@ -161,17 +177,15 @@ async function measure() {
     const deadline = Promise.withResolvers();
     const timers = [];
     function interrupt() {
-      const grace = cleanup ? 5000 : 1000;
-      const send = (signal) => {
-        try {
-          child.kill(signal);
-        } catch (error) {
-          deadline.reject(error);
-        }
-      };
+      const grace = cleanup ? 5 * interruptGrace : interruptGrace;
       timers.push(
-        setTimeout(() => send("SIGTERM"), grace),
-        setTimeout(() => send("SIGKILL"), grace + 500),
+        setTimeout(() => {
+          try {
+            child.kill("SIGTERM");
+          } catch (error) {
+            deadline.reject(error);
+          }
+        }, grace),
         setTimeout(
           () => deadline.reject(new Error("Podman did not drain after interruption")),
           grace + 1000,
@@ -184,10 +198,14 @@ async function measure() {
       stop.signal.addEventListener("abort", interrupt, { once: true });
     }
     try {
-      return await Promise.race([
-        Promise.all([child.exited, child.stdout.text(), child.stderr.text()]),
+      const output = Promise.all([child.stdout.text(), child.stderr.text()]).finally(() =>
+        child.stdin.end(),
+      );
+      const [status, [stdout, stderr]] = await Promise.race([
+        Promise.all([child.exited, output]),
         deadline.promise,
       ]);
+      return [status, stdout, stderr];
     } finally {
       stop.signal.removeEventListener("abort", interrupt);
       for (const timer of timers) {
@@ -202,9 +220,9 @@ async function measure() {
     if (!cleanup) {
       stop.signal.throwIfAborted();
     }
-    const child = Bun.spawn([...engine, ...argv], {
+    const child = Bun.spawn(["/bin/sh", "-c", supervise, "sandbox-burst", ...engine, ...argv], {
       detached: true,
-      stdin: "ignore",
+      stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
     });

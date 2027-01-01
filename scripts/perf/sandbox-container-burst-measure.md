@@ -64,9 +64,10 @@ For a nested fixture without a user manager, omit
 `--scope` and use `--cgroup-manager cgroupfs`. This skips systemd qualification.
 
 `--scope` wraps each command with the Gateway's `systemd-run --user --scope`
-launcher. Scope mode execs the command in the launcher process; child CPU includes
-that launcher and its waited command descendants. Detached conmon/runtime cleanup
-is excluded. Bun reports command CPU in microseconds and peak RSS in bytes.
+launcher. Each command also has a small shell supervisor. The measured command
+time and child CPU include that supervisor, the launcher and waited descendants.
+Detached conmon/runtime cleanup is excluded. Bun reports command CPU in
+microseconds and peak RSS in bytes.
 The driver writes CPU in milliseconds, separates its own CPU, and records the
 largest child RSS in KiB across the run up to each timed interval's end.
 That peak includes earlier setup, validation and cleanup processes. Each create,
@@ -77,11 +78,15 @@ This workload leaves out the agent database, JavaScript allocation, template
 preparation, registry admission, setup commands and full-Gateway contention.
 The last `--limits` list replaces earlier lists. Each sample is written before
 the next sample starts. A failed write stops the run with a nonzero exit code.
-Ctrl-C stops new work even when a pipe or terminal stops reading output.
-Each command runs in its own process group. On interruption the driver allows
-one second for commands to return container IDs and five seconds per removal.
-It then sends SIGTERM to the remaining command, escalates to SIGKILL after
-500 ms and stops waiting for inherited pipes after another 500 ms. If stderr
+Ctrl-C, SIGTERM and terminal hangup stop new work even when output is blocked.
+Each supervisor verifies that it leads its own Linux session and process group.
+It waits for both the command and its output pipes, so a descendant holding
+a pipe open stays under the same supervisor after the command exits.
+
+`--interrupt-grace-ms` allows commands to return their IDs after interruption.
+The default is 1,000 ms. Removals get five times that interval. After the grace
+period the supervisor sends SIGTERM to its own group and escalates to SIGKILL
+500 ms later. The driver allows a final 500 ms to drain the pipes. If stderr
 stalls, the driver still exits with status 1. Discard an incomplete final line.
 Check the private store even if a stopped create never returned its ID.
 

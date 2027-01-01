@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   closeSync,
@@ -14,6 +14,7 @@ import {
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { requirePinnedBun } from "../../scripts/lib/pinned-bun.mts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -21,9 +22,13 @@ const dirs = useAutoCleanupTempDirTracker(afterEach);
 const script = path.resolve("scripts/perf/sandbox-container-burst-measure.mjs");
 const linuxUser = process.platform === "linux" && process.getuid?.() !== 0;
 const bun = linuxUser
-  ? spawnSync("bun", ["--no-install", "-e", "process.stdout.write(process.execPath)"], {
-      encoding: "utf8",
-    }).stdout
+  ? execFileSync(
+      requirePinnedBun(),
+      ["--no-install", "-e", "process.stdout.write(process.execPath)"],
+      {
+        encoding: "utf8",
+      },
+    )
   : undefined;
 
 const podman = `#!/bin/sh
@@ -61,7 +66,21 @@ case "$verb" in
   inspect)
     if [ "$1" = -f ]; then printf '%s false true\\n' "$3"; exit; fi
     if [ "$FAIL" = inspect ]; then echo '[]'; exit; fi
-    if [ "$FAIL" = stall ]; then
+    if [ "$FAIL" = orphan ]; then
+      (
+        trap ': > "$ROOT/terminated"' TERM
+        n=0
+        while [ ! -f "$ROOT/release" ]; do
+          n=$((n+1))
+          [ "$n" -lt 500 ] || exit 35
+          if [ -f "$ROOT/removing" ]; then : > "$ROOT/late"; fi
+          /bin/sleep 0.02
+        done
+      ) &
+      echo "$!" > "$ROOT/waiting"
+      exit 0
+    fi
+    if [ "$FAIL" = stall ] || [ "$FAIL" = hangup ]; then
       trap ': > "$ROOT/terminated"' TERM
       echo $$ > "$ROOT/waiting"
       n=0
@@ -81,7 +100,16 @@ case "$verb" in
     printf ']\\n' ;;
   exec)
     if [ "$2" = cat ]; then printf 'skill'; else printf 'readonly'; fi ;;
-  rm|start|kill|wait) ;;
+  rm)
+    if [ "$FAIL" = orphan ]; then
+      : > "$ROOT/removing"
+      read -r descendant < "$ROOT/waiting"
+      if [ -r "/proc/$descendant/stat" ]; then
+        read -r pid command state rest < "/proc/$descendant/stat" || :
+        if [ "$state" != Z ]; then : > "$ROOT/late"; fi
+      fi
+    fi ;;
+  start|kill|wait) ;;
   *) exit 20 ;;
 esac
 `;
@@ -206,7 +234,7 @@ describe.runIf(Boolean(bun))("rootless Podman burst", () => {
       for (const sample of samples) {
         const ready = sample.rows.map((row) => row.readyMs);
         expect(sample.rows.map((row) => row.index)).toEqual([0, 1]);
-        expect(sample.p50ReadyMs).toBe((ready[0] + ready[1]) / 2);
+        expect(sample.p50ReadyMs).toBe((ready[0]! + ready[1]!) / 2);
         expect(sample.p95ReadyMs).toBe(Math.max(...ready));
         expect(sample.p90ReadyMs).toBe(sample.maxReadyMs);
         expect(sample.wallMs).toBeGreaterThanOrEqual(sample.maxReadyMs);
@@ -323,7 +351,7 @@ describe.runIf(Boolean(bun))("rootless Podman burst", () => {
     }
   });
 
-  it.each(["readable", "blocked-stderr"])(
+  it.each(["readable", "blocked-stderr", "hangup"])(
     "exits before a paused terminal resumes with %s diagnostics",
     (diagnostics) => {
       const f = fixture(["--samples", "1", "--limits", "2"], diagnostics);
@@ -343,61 +371,67 @@ describe.runIf(Boolean(bun))("rootless Podman burst", () => {
         exitCode: 1,
         signal: 0,
       });
-      if (diagnostics === "readable") {
-        expect(readFileSync(path.join(f.root, "err"), "utf8")).toContain("Received SIGINT");
+      if (diagnostics !== "blocked-stderr") {
+        expect(readFileSync(path.join(f.root, "err"), "utf8")).toContain(
+          diagnostics === "hangup" ? "Received SIGHUP" : "Received SIGINT",
+        );
       }
       expectPairRemoved(f.root);
     },
   );
 
-  it.each(["interrupt", "stall"])("drains active commands after a terminal %s", async (failure) => {
-    const f = fixture(["--mode", "start", "--scope"], failure);
-    const child = spawn(f.bun, f.args, {
-      env: f.env,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: 8000,
-      killSignal: "SIGKILL",
-    });
-    const closed = once(child, "close");
-    let stdout = "",
-      stderr = "";
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk;
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk;
-    });
-    try {
-      await expect
-        .poll(() => existsSync(path.join(f.root, "waiting")), { timeout: 4000 })
-        .toBe(true);
-      const pid = child.pid;
-      if (!pid || pid < 2 || child.exitCode !== null) {
-        throw new Error("Expected a running benchmark");
+  it.each(["interrupt", "stall", "orphan"])(
+    "drains active commands after a terminal %s",
+    async (failure) => {
+      const f = fixture(["--mode", "start", "--scope"], failure);
+      const child = spawn(f.bun, f.args, {
+        env: f.env,
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 8000,
+        killSignal: "SIGKILL",
+      });
+      const closed = once(child, "close");
+      let stdout = "",
+        stderr = "";
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk;
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk;
+      });
+      try {
+        await expect
+          .poll(() => existsSync(path.join(f.root, "waiting")), { timeout: 4000 })
+          .toBe(true);
+        const pid = child.pid;
+        if (!pid || pid < 2 || child.exitCode !== null) {
+          throw new Error("Expected a running benchmark");
+        }
+        const stat = readFileSync("/proc/" + pid + "/stat", "utf8");
+        expect(Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2])).toBe(pid);
+        process.kill(-pid, "SIGINT");
+        if (failure === "interrupt") {
+          writeFileSync(path.join(f.root, "return-id"), "");
+        } else {
+          const command = readFileSync(path.join(f.root, "waiting"), "utf8").trim();
+          expect(command).toMatch(/^[1-9][0-9]*$/);
+          await expect.poll(() => child.exitCode, { timeout: 5500 }).toBe(1);
+          expect(existsSync(path.join(f.root, "terminated"))).toBe(true);
+          await expect.poll(() => existsSync("/proc/" + command)).toBe(false);
+          expect(existsSync(path.join(f.root, "late"))).toBe(false);
+        }
+      } finally {
+        writeFileSync(path.join(f.root, failure === "interrupt" ? "return-id" : "release"), "");
+        await closed;
       }
-      const stat = readFileSync("/proc/" + pid + "/stat", "utf8");
-      expect(Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2])).toBe(pid);
-      process.kill(-pid, "SIGINT");
-      if (failure === "interrupt") {
-        writeFileSync(path.join(f.root, "return-id"), "");
-      } else {
-        const command = readFileSync(path.join(f.root, "waiting"), "utf8").trim();
-        expect(command).toMatch(/^[1-9][0-9]*$/);
-        await expect.poll(() => child.exitCode, { timeout: 5500 }).toBe(1);
-        expect(existsSync(path.join(f.root, "terminated"))).toBe(true);
-        expect(existsSync("/proc/" + command)).toBe(false);
-      }
-    } finally {
-      writeFileSync(path.join(f.root, failure === "stall" ? "release" : "return-id"), "");
-      await closed;
-    }
-    expect(child.exitCode, stderr).toBe(1);
-    expect(stdout).toBe("");
-    expect(stderr).toContain("Received SIGINT");
-    expect(stderr).toContain("FAILED (exit 1)");
-    expectPairRemoved(f.root);
-  });
+      expect(child.exitCode, stderr).toBe(1);
+      expect(stdout).toBe("");
+      expect(stderr).toContain("Received SIGINT");
+      expect(stderr).toContain("FAILED (exit 1)");
+      expectPairRemoved(f.root);
+    },
+  );
 
   it.each(["create", "inspect", "id"])(
     "drains callers and removes only captured IDs after a failed %s",

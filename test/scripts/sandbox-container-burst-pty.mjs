@@ -27,7 +27,11 @@ const data = terminal.onData((chunk) => {
 const interrupt = setInterval(() => {
   if (existsSync(log) && readFileSync(log, "utf8").includes("inspect ")) {
     clearInterval(interrupt);
-    terminal.kill("SIGINT");
+    if (process.env.FAIL === "hangup") {
+      terminal.destroy();
+    } else {
+      terminal.kill("SIGINT");
+    }
   }
 }, 50);
 const deadline = setTimeout(() => terminal.kill("SIGKILL"), 8000);
