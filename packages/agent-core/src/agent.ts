@@ -456,6 +456,7 @@ export class Agent {
         },
       },
     );
+    const repeatPolicy = getInternalToolRepeatPolicy(this);
     const config: AgentLoopConfig = {
       toolInterruptions: this.toolInterruptions,
       model: this.mutableState.model,
@@ -473,8 +474,11 @@ export class Agent {
       maxRetryDelayMs: this.maxRetryDelayMs,
       toolExecution: this.toolExecution,
       beforeToolCall: this.beforeToolCall,
-      toolRepeatGuard: getInternalToolRepeatPolicy(this)?.enabled,
-      onToolRepeat: getInternalToolRepeatPolicy(this)?.onVerdict,
+      toolRepeatGuard: repeatPolicy?.enabled,
+      toolRepeatRecovery: repeatPolicy?.recoveryAttempts
+        ? { attempts: repeatPolicy.recoveryAttempts, budget: repeatPolicy.recoveryBudget }
+        : undefined,
+      onToolRepeat: repeatPolicy?.onVerdict,
       completesToolTurn: getInternalToolTurnCompletion(this),
       toolRepeatState: this.toolRepeatState,
       resolveDeferredTool: this.resolveDeferredTool,

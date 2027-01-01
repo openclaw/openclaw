@@ -3,6 +3,7 @@ import {
   withSessionEntriesFromStoreInWorker,
   withSessionEntryReadOnlyInWorker,
 } from "../../../config/sessions/session-entry-read-runtime.js";
+import { collectSessionEntryLookupKeys } from "../../../config/sessions/store-entry.js";
 import type { InternalSessionEntry as SessionEntry } from "../../../config/sessions/types.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
 import { readDatabasePathIdentitySync } from "../../../infra/sqlite-worker-identity.js";
@@ -167,7 +168,10 @@ async function prepareNativeSessionRuntime(
         assertCallerCurrent,
         (read) => ({
           entry: read.entries.find((row) => row.sessionKey === admission.sessionKey)?.entry,
-          assertNativeCurrent: captureSessionEntryNativeMutationWitness([reader.database]),
+          assertNativeCurrent: captureSessionEntryNativeMutationWitness(
+            [reader.database],
+            collectSessionEntryLookupKeys(admission.sessionKey),
+          ),
         }),
       );
       return await consume(prepared.entry, () => {

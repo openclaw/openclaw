@@ -73,6 +73,11 @@ sidebarTitle: "Setup"
 
     `--custom-base-url` and `--custom-model-id` are optional. The defaults are the
     local host and an installed model with tool support and at least 16K of context.
+    Without `--reset`, setup excludes models below the 4,000-token chat minimum
+    from that automatic ranking, including when a saved model limit is lower.
+    If this leaves no ranked model, setup keeps your current Ollama model when it
+    is installed and meets the chat minimum, rather than replacing it or downloading
+    another model.
 
     - Without `--custom-model-id`, setup downloads `gemma4` if no installed model
       qualifies. If the installed models cannot chat, setup stops instead. Pull a
