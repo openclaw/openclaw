@@ -70,6 +70,7 @@ export function createUsageProps(overrides: Partial<UsageProps> = {}): UsageProp
       sessions: [],
       creatorOptions: [],
       creatorModelScope: null,
+      creatorBreakdown: null,
       filterOptions: undefined,
       totals: null,
       aggregates: null,
@@ -133,6 +134,7 @@ export function createUsageProps(overrides: Partial<UsageProps> = {}): UsageProp
       },
       display: {
         onCreatorModelChange: noop,
+        onToggleCreatorBreakdown: undefined,
         onExportJson: noop,
         onExportCsv: noop,
         onPageChange: noop,

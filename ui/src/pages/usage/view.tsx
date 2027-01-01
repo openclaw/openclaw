@@ -289,6 +289,8 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
             groups={activeAggregates().byCreator ?? []}
             models={activeAggregates().byModel}
             modelScope={props.data.creatorModelScope}
+            breakdown={props.data.creatorBreakdown}
+            onToggleBreakdown={props.callbacks.display.onToggleCreatorBreakdown}
             onModelChange={props.callbacks.display.onCreatorModelChange}
             selectedKey={props.filters.creatorKey}
             mode={props.display.chartMode}

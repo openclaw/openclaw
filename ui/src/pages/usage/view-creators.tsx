@@ -21,6 +21,8 @@ type UsageCreatorsProps = {
   analyticsVisible?: boolean;
   models: SessionsUsageAggregates["byModel"];
   modelScope: UsageProps["data"]["creatorModelScope"];
+  breakdown?: UsageProps["data"]["creatorBreakdown"];
+  onToggleBreakdown?: (key: string, total: number) => void;
   onModelChange: (model: CreatorModel | undefined) => void;
   selectedKey: string | null;
   mode: "tokens" | "cost";
@@ -271,54 +273,135 @@ export function UsageCreators(props: UsageCreatorsProps) {
       <tbody>
         <For each={tableProps.rows} keyed={(group) => group.key}>
           {(group) => (
-            <tr
-              class={{
-                selected: group().key === props.selectedKey,
-                "usage-creator-row--unrecorded": !group().actor,
-              }}
-              title={group().actor ? undefined : t("usage.creators.unattributedHint")}
-            >
-              <th scope="row">
-                <button
-                  type="button"
-                  class="usage-creator-select"
-                  aria-pressed={group().key === props.selectedKey ? "true" : "false"}
-                  onClick={() => props.onSelect(group().key)}
-                >
-                  <span class="usage-creator-name">
-                    <span aria-hidden="true">
-                      {group().actor?.id ? (
-                        <SessionOwnerChip owner={group().actor} size="row" />
-                      ) : undefined}
-                    </span>
-                    <span>{creatorLabel(group())}</span>
-                  </span>
-                  <span class="usage-creator-track" aria-hidden="true">
-                    <span
-                      style={{
-                        width: `${total() > 0 ? (metric()(group()) / total()) * 100 : 0}%`,
-                      }}
-                    />
-                  </span>
-                </button>
-              </th>
-              <td
+            <>
+              <tr
                 class={{
-                  "usage-creator-primary": byTokens(),
+                  selected: group().key === props.selectedKey,
+                  "usage-creator-row--unrecorded": !group().actor,
                 }}
+                title={group().actor ? undefined : t("usage.creators.unattributedHint")}
               >
-                {formatUsageTokens(tokens(group()))}
-              </td>
-              <Show when={!props.modelScope}>
-                <td class={{ "usage-creator-primary": props.mode === "cost" }}>
-                  {formatPartialCost(
-                    group().totals.totalCost,
-                    group().totals.missingCostEntries > 0,
-                  )}
+                <th scope="row">
+                  <button
+                    type="button"
+                    class="usage-creator-select"
+                    aria-pressed={group().key === props.selectedKey ? "true" : "false"}
+                    onClick={() => props.onSelect(group().key)}
+                  >
+                    <span class="usage-creator-name">
+                      <span aria-hidden="true">
+                        {group().actor?.id ? (
+                          <SessionOwnerChip owner={group().actor} size="row" />
+                        ) : undefined}
+                      </span>
+                      <span>{creatorLabel(group())}</span>
+                    </span>
+                    <span class="usage-creator-track" aria-hidden="true">
+                      <span
+                        style={{
+                          width: `${total() > 0 ? (metric()(group()) / total()) * 100 : 0}%`,
+                        }}
+                      />
+                    </span>
+                  </button>
+                </th>
+                <td
+                  class={{
+                    "usage-creator-primary": byTokens(),
+                  }}
+                >
+                  <Show
+                    when={!props.modelScope && props.onToggleBreakdown && tokens(group()) > 0}
+                    fallback={formatUsageTokens(tokens(group()))}
+                  >
+                    <button
+                      type="button"
+                      class="usage-creator-tokens"
+                      aria-label={t("usage.creators.tokensByModel", {
+                        name: creatorLabel(group()),
+                        tokens: formatUsageTokens(tokens(group())),
+                      })}
+                      aria-expanded={props.breakdown?.key === group().key ? "true" : "false"}
+                      onClick={() => props.onToggleBreakdown?.(group().key, tokens(group()))}
+                    >
+                      {formatUsageTokens(tokens(group()))}
+                      <Icon name="chevronDown" />
+                    </button>
+                  </Show>
                 </td>
-                <td>{group().sessionCount}</td>
+                <Show when={!props.modelScope}>
+                  <td class={{ "usage-creator-primary": props.mode === "cost" }}>
+                    {formatPartialCost(
+                      group().totals.totalCost,
+                      group().totals.missingCostEntries > 0,
+                    )}
+                  </td>
+                  <td>{group().sessionCount}</td>
+                </Show>
+              </tr>
+              <Show when={props.breakdown?.key === group().key && !props.modelScope}>
+                <tr class="usage-creator-models">
+                  <td colspan={4}>
+                    <Show
+                      when={props.breakdown?.status === "ready" ? props.breakdown.rows : undefined}
+                      fallback={
+                        <span role="status">
+                          {props.breakdown?.status === "loading"
+                            ? t("usage.loading.badge")
+                            : props.breakdown?.status === "partial"
+                              ? t("usage.partialShort")
+                              : props.breakdown?.status === "error"
+                                ? t("lazyView.errorTitle")
+                                : t("usage.creators.breakdownUnavailable")}
+                          <Show
+                            when={
+                              props.breakdown?.status === "error" ||
+                              props.breakdown?.status === "partial"
+                            }
+                          >
+                            {" "}
+                            <button
+                              type="button"
+                              class="btn btn--sm"
+                              aria-label={t("usage.creators.retryBreakdown", {
+                                name: creatorLabel(group()),
+                              })}
+                              onClick={() => props.breakdown?.retry()}
+                            >
+                              {t("common.retry")}
+                            </button>
+                          </Show>
+                        </span>
+                      }
+                    >
+                      {(rows) => (
+                        <ul
+                          class="daily-chart-legend"
+                          aria-label={t("usage.creators.tokensByModel", {
+                            name: creatorLabel(group()),
+                            tokens: formatUsageTokens(tokens(group())),
+                          })}
+                        >
+                          <For each={rows()}>
+                            {(entry) => (
+                              <li>
+                                <span>{entry.model}</span>{" "}
+                                <b>
+                                  {formatUsageTokens(entry.tokens)} ·{" "}
+                                  {entry.tokens === tokens(group())
+                                    ? formatRate(1, 0)
+                                    : formatProviderShare(entry.tokens / tokens(group()))}
+                                </b>
+                              </li>
+                            )}
+                          </For>
+                        </ul>
+                      )}
+                    </Show>
+                  </td>
+                </tr>
               </Show>
-            </tr>
+            </>
           )}
         </For>
       </tbody>

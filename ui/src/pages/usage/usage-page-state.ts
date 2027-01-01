@@ -13,6 +13,7 @@ import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-erro
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import type { SessionUsageQuery } from "../../lib/sessions/usage.ts";
 import { isUsageCacheIncomplete, resolveUsagePublication } from "./cache-status.ts";
+import { createCreatorBreakdown } from "./creator-breakdown.ts";
 import { createCreatorModelScope, type CreatorModel } from "./creator-model.ts";
 import { createUsageExportRequest } from "./export.ts";
 import {
@@ -37,6 +38,7 @@ export function createUsagePage(context: ApplicationContext) {
   let publish = () => {};
   const notify = () => {
     creatorModels.reconcile();
+    creatorBreakdown.reconcile();
     publish();
   };
   let rankingFreshness = 0;
@@ -153,6 +155,36 @@ export function createUsagePage(context: ApplicationContext) {
         (usageSnapshot.connectionEpoch === connectionEpoch || !usageRequest.pending),
       ),
     primaryLoading: usageLoading,
+  });
+
+  function canLoadCreatorBreakdown() {
+    return Boolean(
+      !filters.selectedDays.length &&
+      !usageSelectedSessions.length &&
+      gateway.connected &&
+      usageSnapshot?.connectionEpoch === connectionEpoch &&
+      usageSnapshot.result &&
+      !usageSnapshot.result.partial &&
+      (!usageSnapshot.result.cacheStatus || usageSnapshot.result.cacheStatus.status === "fresh") &&
+      isCurrentQuery(usageSnapshot.query, "ranking"),
+    );
+  }
+
+  const creatorBreakdown = createCreatorBreakdown(notify, {
+    client: () => gateway.client,
+    canRead: () => canReadUsage(),
+    currentQuery,
+    freshness: () => rankingFreshness,
+    onAccessLoss: applyUsageError,
+    isCurrent: (target) =>
+      Boolean(
+        !creatorModels.read() &&
+        canLoadCreatorBreakdown() &&
+        isCurrentQuery(target.query, "ranking") &&
+        usageSnapshot?.result?.aggregates.byCreator?.some(
+          (creator) => creator.key === target.key && creator.totals.totalTokens === target.total,
+        ),
+      ),
   });
 
   const usageRequest = createPageRequest(notify, {
@@ -632,6 +664,7 @@ export function createUsagePage(context: ApplicationContext) {
         sessionPage: usageRosterResult()?.overview,
         creatorOptions: usageCreatorOptions(),
         creatorModelScope: creatorModels.read(),
+        creatorBreakdown: creatorBreakdown.read(),
         filterOptions:
           usageSnapshot && isCurrentQuery(usageSnapshot.query, "filterOptions")
             ? usageSnapshot.result?.overview?.filterOptions
@@ -724,6 +757,7 @@ export function createUsagePage(context: ApplicationContext) {
         },
         display: {
           onCreatorModelChange: (model: CreatorModel | undefined) => creatorModels.select(model),
+          onToggleCreatorBreakdown: canLoadCreatorBreakdown() ? creatorBreakdown.toggle : undefined,
           onExportJson: () => void usageExportRequest.run("json"),
           onExportCsv: (format: "sessions-csv" | "daily-csv") =>
             void usageExportRequest.run(format),
@@ -793,6 +827,7 @@ export function createUsagePage(context: ApplicationContext) {
     clearDebounce("dateDebounceTimer");
     clearDebounce("queryDebounceTimer");
     refreshPolicy.dispose();
+    creatorBreakdown.dispose();
     creatorModels.dispose();
     usageRequest.reset();
     providerUsage.cancel();

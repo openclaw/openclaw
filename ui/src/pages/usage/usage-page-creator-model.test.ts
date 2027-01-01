@@ -794,6 +794,210 @@ it("shows the selected empty message outside hidden analytics", async () => {
   expect(page.querySelector(selector)?.textContent).toContain("Atlas · cloud");
 });
 
+it("explains one creator’s tokens without filtering the report or mixing other creators", async () => {
+  const { page, actions, reads } = await fixture([
+    session("Avery", [
+      ["first", 80, "model-6.0"],
+      ["second", 10, "model-6.0"],
+      ["first", 10, "model-6.3"],
+    ]),
+    session("Jordan", [["first", 60, "model-6.3"]]),
+  ]);
+  const trigger = page.querySelector<HTMLButtonElement>(".usage-creators-table td button");
+  expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+  expect(reads).toHaveLength(1);
+  trigger!.click();
+  expect(reads[1]?.params).toMatchObject({ creatorKey: "Avery", projection: "overview" });
+  actions.accepted();
+  const mix = () => texts(page.element, ".usage-creators li");
+  await waitForSolid(() => expect(mix()).toEqual(["model-6.0 90 · 90%", "model-6.3 10 · 10%"]));
+  expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+  expect(page.read().filters.creatorKey).toBeNull();
+  expect(page.read().data.totals?.totalTokens).toBe(160);
+  expect(texts(page.element, ".usage-creator-name > span:last-child")).toEqual(["Avery", "Jordan"]);
+  trigger!.click();
+  await waitForSolid(() => expect(mix()).toEqual([]));
+  expect(reads).toHaveLength(2);
+});
+
+it("keeps the report search when explaining a creator’s matching sessions", async () => {
+  const { page, actions, reads } = await fixture([
+    {
+      ...session("Avery", [
+        ["first", 90, "Alpha"],
+        ["first", 10, "Beta"],
+      ]),
+      key: "agent:main:work-a",
+    },
+    { ...session("Avery", [["first", 300, "Beta"]]), key: "agent:main:personal" },
+    { ...session("Jordan", [["first", 60, "Beta"]]), key: "agent:main:work-b" },
+  ]);
+  const query = "key:agent:main:work-*";
+  const { filters } = page.read().callbacks;
+  filters.onQueryDraftChange(query);
+  filters.onApplyQuery();
+  actions.accepted();
+  await waitForSolid(() => expect(page.read().data.totals?.totalTokens).toBe(160));
+  page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+  expect(reads.at(-1)?.params).toMatchObject({ creatorKey: "Avery", query });
+  actions.accepted();
+  await waitForSolid(() =>
+    expect(texts(page.element, ".usage-creator-models li")).toEqual([
+      "Alpha 90 · 90%",
+      "Beta 10 · 10%",
+    ]),
+  );
+  expect(reads).toHaveLength(3);
+  expect(page.read().filters.query).toBe(query);
+});
+
+it("does not offer a breakdown on a partial report", async () => {
+  const { page, actions } = await fixture();
+  actions.refresh();
+  actions.incomplete();
+  await waitForSolid(() => expect(page.read().data.loading).toBe(false));
+  expect(page.querySelector(".usage-creator-tokens")).toBeNull();
+  expect(page.querySelector(".usage-creators-table")).not.toBeNull();
+});
+
+it("ignores an unknown model row with zero tokens", async () => {
+  const rows = [
+    session("Avery", [["cloud", 100, "Atlas"]]),
+    session("Jordan", [["cloud", 60, "Nova"]]),
+  ];
+  const { page, reads } = await fixture(rows);
+  page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+  const call = reads.at(-1)!;
+  const result = report(call.params, rows);
+  result.aggregates.byModel.push({
+    ...result.aggregates.byModel[0]!,
+    model: "unknown",
+    totals: usageTotals(0, 0),
+  });
+  call.settled = true;
+  call.reply.resolve(result);
+  await waitForSolid(() =>
+    expect(texts(page.element, ".usage-creator-models li")).toEqual(["Atlas 100 · 100%"]),
+  );
+});
+
+it.each(["day", "session"] as const)("keeps totals plain for a %s selection", async (selection) => {
+  const rows = [
+    session("Avery", [["first", 100, "Alpha"]]),
+    session("Jordan", [["second", 60, "Beta"]]),
+  ];
+  for (const row of rows) {
+    const tokens = row.usage!.totalTokens;
+    row.usage!.activityDates = ["2026-05-01"];
+    row.usage!.dailyBreakdown = [
+      { ...usageTotals(tokens, 0), date: "2026-05-01", tokens, cost: 0 },
+    ];
+  }
+  const { page, actions, reads } = await fixture(rows);
+  expect(page.querySelectorAll(".usage-creator-tokens")).toHaveLength(2);
+  if (selection === "day") {
+    actions.day();
+  } else {
+    const keys = rows.map((row) => row.key);
+    page.read().callbacks.details.onSelectSession(keys[0]!, false, keys);
+    actions.accepted();
+    await waitForSolid(() => expect(page.usageLoading).toBe(false));
+    page.read().callbacks.details.onSelectSession(keys[1]!, true, keys);
+  }
+  actions.accepted();
+  await waitForSolid(() => expect(page.usageLoading).toBe(false));
+  expect(cells(page.element).filter((_, i) => i % 3 === 0)).toEqual(["100", "60"]);
+  expect(page.querySelector(".usage-creator-tokens")).toBeNull();
+  expect(reads.every(({ params }) => !params.creatorKey && !params.creatorModel)).toBe(true);
+});
+
+it.each(["partial", "stale", "missing", "unknown", "wrong creator"] as const)(
+  "does not show a model share when the creator result is %s",
+  async (condition) => {
+    const rows = [
+      session("Avery", [
+        ["cloud", 90, "Atlas"],
+        ["local", 10, "Nova"],
+      ]),
+      session("Jordan", [["cloud", 60, "Nova"]]),
+    ];
+    const { page, reads } = await fixture(rows);
+    page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+    const call = reads.at(-1)!;
+    const result = report(call.params, rows);
+    if (condition === "partial") {
+      result.partial = partial;
+    } else if (condition === "stale") {
+      result.cacheStatus = cacheSnapshot("stale").result.cacheStatus;
+    } else if (condition === "missing") {
+      result.aggregates.byModel = result.aggregates.byModel.slice(0, 1);
+    } else if (condition === "unknown") {
+      result.aggregates.byModel[0]!.model = "unknown";
+    } else {
+      result.aggregates.byCreator![0]!.key = "Jordan";
+    }
+    call.settled = true;
+    call.reply.resolve(result);
+    await waitForSolid(() =>
+      expect(page.read().data.creatorBreakdown?.status).toBe(
+        condition === "partial" || condition === "stale" ? "partial" : "unavailable",
+      ),
+    );
+    expect(page.querySelectorAll(".usage-creator-models li")).toHaveLength(0);
+  },
+);
+
+it("clears the report if a breakdown read loses operator access", async () => {
+  const { page, reads } = await fixture();
+  page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+  reads[1]!.settled = true;
+  reads[1]!.reply.reject(gatewayRequestError("INVALID_REQUEST", "missing scope: operator.read"));
+  await waitForSolid(() => expect(page.read().data.totals).toBeNull());
+  expect(page.read().data.creatorBreakdown).toBeNull();
+});
+
+it("retries a failed breakdown without reloading the report", async () => {
+  const { page, reads } = await fixture();
+  page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+  reads[1]!.settled = true;
+  reads[1]!.reply.reject(new Error("breakdown failed"));
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("error"));
+  page.querySelector<HTMLButtonElement>('[aria-label="Retry model breakdown for 0"]')!.click();
+  expect(reads).toHaveLength(3);
+  expect(reads[2]?.params.creatorKey).toBe("0");
+  reads[2]!.settled = true;
+  reads[2]!.reply.resolve(report(reads[2]!.params));
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+  expect(page.read().data.error).toBeNull();
+});
+
+it.each(["date", "disconnect", "identity", "select", "unmount"] as const)(
+  "cancels a pending breakdown on %s and ignores its late reply",
+  async (event) => {
+    const { page, actions, reads } = await fixture();
+    page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+    const call = reads[1]!;
+    actions[event]();
+    expect(call.signal?.aborted).toBe(true);
+    call.settled = true;
+    call.reply.resolve(report(call.params));
+    if (event !== "unmount") {
+      await waitForSolid(() => expect(page.read().data.creatorBreakdown).toBeNull());
+    }
+  },
+);
+
+it("closes a breakdown after an accepted refresh", async () => {
+  const { page, actions, reads } = await fixture();
+  page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+  actions.accepted();
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+  actions.refresh();
+  expect(reads).toHaveLength(3);
+  actions.updated();
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown).toBeNull());
+});
+
 it("shows only the selected model’s provider shares from the comparison, not whole sessions", async () => {
   const { page, actions, reads } = await fixture([
     session("Avery", [
