@@ -117,9 +117,7 @@ Values in the example are the defaults, with these exceptions:
 
 Per-agent settings override these. With `scope: "shared"`, per-agent `docker`, `ssh`, `browser`, and `prune` settings are ignored.
 
-Sandboxes past an idle or age limit are removed in the background, at most every five minutes. A sandbox in use is kept.
-
-The default limits do not apply to the sandbox of a configured agent (scope `agent`) with the `ssh` backend and `workspaceAccess: "rw"`. Limits you set always apply. See [what stays on the remote machine](/gateway/sandboxing/ssh-backend#remote-workspace).
+Sandboxes past an idle or age limit are removed in the background, at most every five minutes. A sandbox in use is kept. With [`ssh`](/gateway/sandboxing/ssh-backend#remote-workspace) and with OpenShell in `remote` mode, the removal also deletes the remote workspace, which is the only copy of what the agent wrote there. A limit of `0` is off.
 
 <a id="sandbox-details" />
 

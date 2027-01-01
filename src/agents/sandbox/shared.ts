@@ -62,10 +62,6 @@ export function isSandboxScopeOfSession(scopeKey: string, sessionKey: string): b
   );
 }
 
-export function isAgentSandboxScope(scopeKey: string): boolean {
-  return /^agent:[^:]+$/.test(scopeKey.replace(WORKSPACE_SCOPE_SUFFIX_RE, ""));
-}
-
 function resolveSandboxScopeKey(
   scope: "session" | "agent" | "shared",
   sessionKey: string,

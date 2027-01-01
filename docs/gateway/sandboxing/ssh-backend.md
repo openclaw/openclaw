@@ -30,6 +30,10 @@ non-interactive SSH commands. The Gateway can run on macOS or Windows.
 }
 ```
 
+<Warning>
+What the agent writes on the remote machine exists only there, and OpenClaw deletes it after 24 hours without use or at 7 days of age. To keep it, add `prune: { idleHours: 0, maxAgeDays: 0 }` to `sandbox`. Read [Remote workspace](#remote-workspace) before you do.
+</Warning>
+
 Keys under `agents.defaults.sandbox.ssh`:
 
 | Key                                                 | Default                     | Meaning                                                                         |
@@ -46,11 +50,13 @@ Keys under `agents.defaults.sandbox.ssh`:
 
 - OpenClaw copies the local workspace to the remote machine once, on first use. After that, tools and reply attachments use the remote copy.
 - Changes are not copied back to the Gateway. Later local edits are not visible on the remote machine.
+- By default, the automatic clean-up **deletes the remote workspace** after 24 hours without use or at 7 days of age, for every `scope` and `workspaceAccess`. The chat does not tell you, and the next message starts from the local workspace.
+- With both [`prune` limits](/gateway/config-agents/sandbox) at `0`, a remote workspace stays until you run [`openclaw sandbox recreate`](/cli/sandbox#openclaw-sandbox-recreate):
+  - With scope `session`, every chat leaves its own copy of the workspace on the remote machine.
+  - After you change `workspaceAccess`, it keeps the files it was made with. From `none` to `rw`, the other files of the agent's local workspace are missing. From `rw` to `none`, they are still there.
+  - With `ro` or `none`, changed skills do not reach it.
+  - It also stays when you delete the agent. Before you delete an agent whose ID you want to use again, run `openclaw sandbox recreate --agent <id>`. Otherwise the new agent works in the old files.
 - `openclaw sandbox recreate` **deletes the remote workspace** and copies the local one again on the next use. Save remote changes first.
-- The automatic clean-up also **deletes the remote workspace**, after 24 hours without use or at 7 days of age. To keep all remote workspaces, set [`prune.idleHours` and `prune.maxAgeDays`](/gateway/config-agents/sandbox) to `0`.
-- With `workspaceAccess: "rw"` and scope `agent` (the default), the clean-up keeps the agent's remote workspace unless you set a limit or delete the agent. Chats with a sandbox of their own are still cleaned up. These are chats that use [library skills](/tools/skills#personal-skills-on-a-shared-gateway) and sessions whose creator's role requires a sandbox.
-- After you change sandbox settings, in the defaults or for one agent, stop the Gateway and run `openclaw sandbox recreate --agent <id>`. A workspace that the clean-up keeps is not rebuilt with the new settings. Do this before you change `ssh.target` or `ssh.workspaceRoot`, because OpenClaw does not remove the workspace in the old place.
-- Deleting an agent does not remove its remote workspace, and a new agent with the same ID would work in the old files. If you want to use the ID again, stop the Gateway and run `openclaw sandbox recreate --agent <id>` before you delete the agent.
-- The default `workspaceRoot` is below `/tmp`, which the remote machine may empty itself. Choose another directory for files that must last.
+- The default `workspaceRoot` is below `/tmp`, which the remote machine may empty itself. For files that must last, choose another directory before the first use. OpenClaw does not move or delete files in the old directory.
 - `unsafe remote sandbox workspace path` means other users can change a directory in the path. The workspace root and its parents must belong to root or the SSH user, and must not be writable by others, except for sticky directories such as `/tmp`. Fix the directory in the error or choose another `workspaceRoot`.
 - The sandboxed browser and `sandbox.docker.*` settings do not work with this backend.
