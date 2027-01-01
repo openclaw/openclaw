@@ -850,14 +850,15 @@ export async function runAcpHarnessAttempt(params: {
   const steerGateDecided = new Promise<void>((resolve) => {
     resolveSteerGate = resolve;
   });
+  const closeSteerGate = () => decideSteerGate("closed");
   const decideSteerGate = (next: "ready" | "closed") => {
     if (steerGate === "closed" || steerGate === next) {
       return;
     }
     steerGate = next;
+    signal.removeEventListener("abort", closeSteerGate);
     resolveSteerGate();
   };
-  signal.addEventListener("abort", () => decideSteerGate("closed"), { once: true });
   const waitForSteerGate = async (
     options: Parameters<ActiveRunInjection["queueMessage"]>[1],
     deadline: AbortSignal | undefined,
@@ -1233,6 +1234,7 @@ export async function runAcpHarnessAttempt(params: {
   }
   try {
     assertActive();
+    signal.addEventListener("abort", closeSteerGate, { once: true });
     const binding = await params.bindings?.read(bindingKey);
     assertActive();
     refresh = binding?.pending;

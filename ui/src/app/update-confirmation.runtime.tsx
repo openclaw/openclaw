@@ -544,6 +544,10 @@ export async function confirmAndStartUpdateRuntime(
           draw();
           return;
         }
+        if (progress.updated && !staleFailure) {
+          close();
+          return;
+        }
         const failure =
           progress.failure && progress.readError
             ? `${progress.failure}\n${progress.readError}`
