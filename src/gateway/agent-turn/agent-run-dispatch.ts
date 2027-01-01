@@ -15,7 +15,10 @@ import {
 } from "../../agents/cron-creator-authority-context.js";
 import { findReplaySafeRunAbort } from "../../agents/embedded-agent-runner/transcript-conflict.js";
 import { isTimeoutError } from "../../agents/failover-error.js";
-import { isHostMissingReplyNoticeText } from "../../agents/reply-completion.js";
+import {
+  ACP_OUTPUT_LIMIT_NOTICE_TEXT,
+  isHostMissingReplyNoticeText,
+} from "../../agents/reply-completion.js";
 import { isAgentRunDeadlineError } from "../../agents/run-termination.js";
 import type {
   FollowupCompletionOwner,
@@ -461,7 +464,9 @@ export function dispatchAgentRunFromGateway(params: {
               : "completed",
         ...(responseStatus !== "ok" &&
         (watchdogStop ||
-          (responseStatus === "error" && isHostMissingReplyNoticeText(terminalOutcome.error)))
+          (responseStatus === "error" &&
+            (isHostMissingReplyNoticeText(terminalOutcome.error) ||
+              terminalOutcome.error === ACP_OUTPUT_LIMIT_NOTICE_TEXT)))
           ? { error: terminalOutcome.error }
           : {}),
         ...(responseStatus !== "ok" && terminalOutcome.stopReason

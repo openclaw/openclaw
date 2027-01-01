@@ -39,7 +39,11 @@ import {
   withAgentQuestionAnswerAuthority,
 } from "../harness/host-private-capabilities.js";
 import { prepareInternalSessionEffectsSession } from "../internal-session-effects.js";
-import { resolveCommandReplyExpectation, resolveReplyCompletion } from "../reply-completion.js";
+import {
+  ACP_OUTPUT_LIMIT_NOTICE_TEXT,
+  resolveCommandReplyExpectation,
+  resolveReplyCompletion,
+} from "../reply-completion.js";
 import { resolveRequesterPrincipalKey } from "../requester-origin.js";
 import type { AgentRunSessionTarget } from "../run-session-target.types.js";
 import { isAgentRunRestartAbortReason } from "../run-termination.js";
@@ -427,7 +431,7 @@ export async function runAcpAgentCommand(params: {
       : ({
           stopReason: "max_tokens",
           status: "failed",
-          error: "The agent reached its output limit, so the answer was cut off.",
+          error: ACP_OUTPUT_LIMIT_NOTICE_TEXT,
         } as const);
   const finalTextRaw = visibleTextAccumulator.finalizeRaw();
   const finalText = visibleTextAccumulator.finalize();

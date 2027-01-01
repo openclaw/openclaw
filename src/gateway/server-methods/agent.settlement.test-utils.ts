@@ -106,6 +106,7 @@ export function registerAgentTerminalDiagnosticCases(makeStateDir: () => string)
       recordedError: undefined,
       expectedError: "Provider rejected this request.",
       expectedWaitError: "failed",
+      expectedPublicError: undefined,
     },
     {
       name: "resolved timeout",
@@ -113,6 +114,7 @@ export function registerAgentTerminalDiagnosticCases(makeStateDir: () => string)
       recordedError: undefined,
       expectedError: "Request timed out before a response was generated.",
       expectedWaitError: "aborted",
+      expectedPublicError: undefined,
     },
     {
       name: "producer lifecycle guidance",
@@ -120,6 +122,7 @@ export function registerAgentTerminalDiagnosticCases(makeStateDir: () => string)
       recordedError: "Reconnect the selected provider, then try again.",
       expectedError: "Reconnect the selected provider, then try again.",
       expectedWaitError: "failed",
+      expectedPublicError: undefined,
     },
     {
       name: "missing reply after a tool action",
@@ -127,6 +130,17 @@ export function registerAgentTerminalDiagnosticCases(makeStateDir: () => string)
       recordedError: MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
       expectedError: MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
       expectedWaitError: MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+      expectedPublicError: MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+    },
+    {
+      name: "ACP output limit",
+      timeout: false,
+      recordedError: "The agent reached its output limit, so the answer was cut off.",
+      expectedError: "The agent reached its output limit, so the answer was cut off.",
+      expectedWaitError: "The agent reached its output limit, so the answer was cut off.",
+      expectedPublicError: "The agent reached its output limit, so the answer was cut off.",
+      stopReason: "max_tokens",
+      payloads: [{ text: "Partial answer" }],
     },
   ])("retains the $name diagnostic on the terminal outcome", async (scenario) => {
     useTestStateDir(makeStateDir());
@@ -135,7 +149,7 @@ export function registerAgentTerminalDiagnosticCases(makeStateDir: () => string)
     mocks.agentCommand.mockResolvedValueOnce(
       recordAgentRunTerminalOutcome(
         {
-          payloads: [],
+          payloads: "payloads" in scenario ? scenario.payloads : [],
           meta: {
             durationMs: 1,
             error: {
@@ -144,7 +158,7 @@ export function registerAgentTerminalDiagnosticCases(makeStateDir: () => string)
             },
             ...(scenario.timeout
               ? { timeoutPhase: "provider", providerStarted: true }
-              : { stopReason: "error" }),
+              : { stopReason: "stopReason" in scenario ? scenario.stopReason : "error" }),
           },
         },
         "failed",
@@ -152,6 +166,7 @@ export function registerAgentTerminalDiagnosticCases(makeStateDir: () => string)
       ),
     );
     const onSettled = vi.fn(() => true);
+    const respond = vi.fn();
     await dispatchAgentRunFromGateway({
       admittedRunEntry: undefined,
       ingressOpts: {
@@ -163,7 +178,7 @@ export function registerAgentTerminalDiagnosticCases(makeStateDir: () => string)
       dedupeKeys: [`agent:${runId}`],
       abortController: new AbortController(),
       cleanupAbortController: vi.fn(),
-      io: createAgentTurnIo(vi.fn()),
+      io: createAgentTurnIo(respond),
       context: makeContext(),
       onSettled,
     });
@@ -172,6 +187,7 @@ export function registerAgentTerminalDiagnosticCases(makeStateDir: () => string)
         terminalOutcome: expect.objectContaining({ error: scenario.expectedError }),
       }),
     );
+    expect(asOptionalRecord(respond.mock.lastCall?.[1])?.error).toBe(scenario.expectedPublicError);
     await expect(waitForAgentJob({ runId, source: "agent", timeoutMs: 0 })).resolves.toMatchObject({
       status: scenario.timeout ? "timeout" : "error",
       error: scenario.expectedWaitError,

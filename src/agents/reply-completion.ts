@@ -51,6 +51,8 @@ export type ReplyDeliveryFactsObserver = (
 
 export const CUT_OFF_SUMMARY_NOTICE_TEXT =
   "⚠️ The model reached a length limit. The summary above was written afterwards without tools. Some work may be unfinished — check before relying on it.";
+export const ACP_OUTPUT_LIMIT_NOTICE_TEXT =
+  "The agent reached its output limit, so the answer was cut off.";
 export const MISSING_REPLY_NOTICE_TEXT = "No answer was returned. Ask again if you still need one.";
 export const MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT = `${MISSING_REPLY_NOTICE_TEXT} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
 
