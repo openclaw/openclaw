@@ -1758,6 +1758,9 @@ it("retires a recorded runtime independently of a previous browser with no recor
   const original = vi.mocked(execContainer).getMockImplementation()!;
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
     if (engine.id === "podman") {
+      if (args[0] === "inspect" && args.at(-1) === "previous-podman") {
+        return { stdout: "", stderr: "No such container: previous-podman", code: 1 };
+      }
       return result(args[0] === "info" ? "false\tfalse\t\t5.0.0" : "");
     }
     if (engine.globalArgs?.[1] === "unix:///tmp/other-shared-test.sock") {
@@ -1783,8 +1786,21 @@ it("retires a recorded runtime independently of a previous browser with no recor
     return original(engine, args, options);
   });
   await expectSandboxWorkspaceRecovery(prepare(), /owned-stream.*no matching registry owner/u);
+  await updateRegistry({
+    ...legacy(),
+    containerName: "previous-podman",
+    backendId: "podman",
+    backendTarget: { key: "local", globalArgs: [] },
+  });
+  await expectSandboxWorkspaceRecovery(
+    prepare(),
+    /owned-stream.*no matching registry owner.*previous-podman --original-podman-store <path>/su,
+  );
   ownedStream = false;
-  await expectSandboxWorkspaceRecovery(prepare(), /--original-docker-daemon <id>/u);
+  await expectSandboxWorkspaceRecovery(
+    prepare(),
+    /--original-docker-daemon <id>.*previous-podman --original-podman-store <path>/su,
+  );
   await expectSandboxWorkspaceRecovery(
     prepare("agent:shared:chat"),
     /old-browser-shared.*--original-docker-daemon <id>/su,

@@ -90,17 +90,25 @@ function recovery(runtime: Runtime, cause: unknown, confirmPodmanStore = false):
   );
 }
 
-function unpinnedDockerRecovery(runtimes: Runtime[], other?: { error: unknown }): Error {
+function unpinnedDockerRecovery(
+  runtimes: Runtime[],
+  ...others: ({ error: unknown } | undefined)[]
+): Error {
   const commands = runtimes.map(
     ({ kind, entry }) =>
       `openclaw sandbox recreate --runtime ${entry.containerName}${kind === "browser" ? " --browser" : ""} --original-docker-daemon <id>`,
   );
-  const detail = other
-    ? `\n\nAdditional recovery is required.\n${(other.error instanceof Error ? other.error.message : String(other.error)).replace(`\n\n${previousWorkspaceWarning}`, "")}`
+  const errors = others.flatMap((other) => (other ? [other.error] : []));
+  const messages = errors.map((error) => {
+    const message = error instanceof Error ? error.message : String(error);
+    return message.replace(`\n\n${previousWorkspaceWarning}`, "");
+  });
+  const detail = messages.length
+    ? `\n\nAdditional recovery is required.\n${messages.join("\n\n")}`
     : "";
   return new Error(
     `Shared sandbox recovery is required.\n\n${previousWorkspaceWarning}\n\nStop the Gateway. For each listed runtime, select its original Docker daemon and confirm its ID with docker info --format '{{.ID}}'. Verify that the runtime belongs to this installation and save any files you need.\n\nRun the matching commands below.\n• ${commands.join("\n• ")}${detail}\n\nRestart the Gateway after completing recovery.`,
-    other && { cause: other.error },
+    errors.length ? { cause: errors[0] } : undefined,
   );
 }
 
@@ -582,6 +590,7 @@ export async function retireLegacySharedSandboxes(
     allowPrivatePrune();
   }
   let failure: { error: unknown } | undefined;
+  let missingPodman: { error: Error } | undefined;
   let scopedFailure: { error: unknown; checks: Set<WorkspaceEngineCheck> } | undefined;
   const retainFailure = (error: unknown, check?: WorkspaceEngineCheck) => {
     assertCurrent();
@@ -839,14 +848,15 @@ export async function retireLegacySharedSandboxes(
         selected.engine.id === "podman" &&
         !owner.entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX)
       ) {
-        retainFailure(
-          selected.target.key === "local"
-            ? missingLocalPodman(owner)
-            : recovery(
-                owner,
-                new Error("Check the original Podman account and storage configuration."),
-              ),
-        );
+        missingPodman ??= {
+          error:
+            selected.target.key === "local"
+              ? missingLocalPodman(owner)
+              : recovery(
+                  owner,
+                  new Error("Check the original Podman account and storage configuration."),
+                ),
+        };
       }
     }
   };
@@ -874,9 +884,10 @@ export async function retireLegacySharedSandboxes(
       }
     }
     throw new SandboxWorkspaceRecoveryError(
-      unpinnedDockerRecovery(unpinned, failure ?? scopedFailure),
+      unpinnedDockerRecovery(unpinned, failure ?? scopedFailure, missingPodman),
     );
   }
+  failure ??= missingPodman;
   if (failure) {
     throw new SandboxWorkspaceRecoveryError(failure.error);
   }
