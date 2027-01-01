@@ -180,9 +180,21 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it("keeps ordinary copies and previously published generations usable without native moves", async () => {
+it("publishes and upgrades a helper beside ordinary and legacy copies without native moves", async () => {
   const f = await createFixture();
   await writeSkillFixture(path.join(f.workspace, "skills", "ordinary"), "ordinary", "Plain helper");
+  const legacy = path.join(f.target, "skills", "demo");
+  await fs.mkdir(legacy, { recursive: true });
+  await fs.writeFile(path.join(legacy, "helper.py"), "previous helper");
+  await fs.writeFile(
+    path.join(f.target, "skills", ".openclaw-sync.json"),
+    JSON.stringify({
+      destinations: { '["demo","demo"]': "demo" },
+      skillRootsFingerprint: "old",
+      skillsVersion: 0,
+      sourceVersion: 0,
+    }),
+  );
   f.admission.mockResolvedValue({
     kind: "installed",
     image: "image",
@@ -194,23 +206,29 @@ it("keeps ordinary copies and previously published generations usable without na
   try {
     configureFsSafeNative({ mode: "off" });
     const first = await f.sync();
-    expect(first.map((entry) => entry.skillName)).toEqual(["ordinary"]);
-    expect(f.pending).toHaveBeenCalledWith(expect.stringContaining("native fs-safe"), "demo");
-    expect(await fs.readFile(first[0]!.readPath, "utf8")).toContain("Plain helper");
-    configureFsSafeNative(native);
-    const available = await f.sync();
-    expect(available.find((entry) => entry.skillName === "demo")?.sourceRevision).toBe(f.revision);
-    f.pending.mockClear();
-    configureFsSafeNative({ mode: "off" });
-    expect(await f.sync()).toEqual(available);
+    const ordinary = first.find((entry) => entry.skillName === "ordinary")!;
+    const demo = first.find((entry) => entry.skillName === "demo")!;
+    expect(demo.sourceRevision).toBe(f.revision);
+    expect(await fs.readFile(ordinary.readPath, "utf8")).toContain("Plain helper");
+    expect(await f.sync()).toEqual(first);
     await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("new version");\n');
     const next = await f.publish();
     expect(next).not.toBe(f.revision);
-    expect(await f.sync()).toEqual(available);
+    const upgraded = await f.sync();
+    expect(upgraded).toContainEqual(ordinary);
+    const replacement = upgraded.find((entry) => entry.skillName === "demo")!;
+    expect(replacement.sourceRevision).toBe(next);
+    expect(replacement.readPath).not.toBe(demo.readPath);
+    expect(
+      await fs.readFile(path.join(path.dirname(replacement.readPath), "helper.mjs"), "utf8"),
+    ).toContain("new version");
+    expect(
+      await fs.readFile(path.join(path.dirname(demo.readPath), "helper.mjs"), "utf8"),
+    ).toContain("original");
+    expect(await fs.readFile(path.join(legacy, "helper.py"), "utf8")).toBe("previous helper");
     expect(f.pending).not.toHaveBeenCalled();
     configureFsSafeNative(native);
-    const upgraded = await f.sync();
-    expect(upgraded.find((entry) => entry.skillName === "demo")?.sourceRevision).toBe(next);
+    expect(await f.sync()).toEqual(upgraded);
   } finally {
     configureFsSafeNative(native);
   }

@@ -105,7 +105,12 @@ export async function stageSandboxNode(
       throw error;
     }
   }
-  const { staging, publish, cleanup } = await createSandboxSkillStage(target, assertCurrent);
+  await target.mkdir(SANDBOX_NODE_DIRECTORY, { mutationSymlinks: "reject" });
+  const { create, publish, cleanup } = await createSandboxSkillStage(
+    target,
+    relative,
+    assertCurrent,
+  );
   return settleWithCleanup(
     (async () => {
       assertCurrent();
@@ -114,12 +119,9 @@ export async function stageSandboxNode(
         arch,
       );
       assertCurrent();
-      await target.mkdir(SANDBOX_NODE_DIRECTORY);
-      await target.mkdir(`${staging}/bin`);
-      await target.create(`${staging}/bin/node`, payload.executable, { mode: 0o555 });
-      await target.create(`${staging}/LICENSE`, payload.license, { mode: 0o444 });
-      assertCurrent();
-      await publish(relative);
+      await create("LICENSE", payload.license, 0o444);
+      await create("bin/node", payload.executable, 0o555);
+      await publish();
       assertCurrent();
       return await verifyExistingSandboxNode(target, arch, assertCurrent);
     })(),

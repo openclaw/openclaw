@@ -1207,11 +1207,9 @@ export async function syncWorkspaceSkills(params: {
             }
             runtimePending.set(
               entry.skill.name,
-              publication.generation.error === "publication-unavailable"
-                ? "Sandbox skill publication needs native fs-safe support on the host. Enable or repair the native addon, then retry."
-                : publication.generation.error === "write-failed"
-                  ? "Sandbox skill files could not be published. Check available storage and file access, then retry."
-                  : "Sandbox skill files did not match their packaged source. Repair this installation and retry.",
+              publication.generation.error === "write-failed"
+                ? "Sandbox skill files could not be published. Check available storage and file access, then retry."
+                : "Sandbox skill files did not match their packaged source. Repair this installation and retry.",
             );
             selectedRuntime.delete(plan.identity);
             failedPlanIndices.add(planIndex);

@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, readdirSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { configureFsSafeNative, getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { sha256File } from "@openclaw/fs-safe/durability";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
@@ -251,6 +252,114 @@ it("retires older helpers only after the replacement runtime and its license ver
   expect(await fs.readFile(path.join(directory, current.destination, "SKILL.md"), "utf8")).toBe(
     document,
   );
+});
+
+it.each(["existing", "canceled", "mismatch"])(
+  "protects portable publication and allows retry after %s",
+  async (failure) => {
+    const directory = temporary.make("skills-exclusive-");
+    const native = getFsSafeNativeConfig();
+    try {
+      configureFsSafeNative({ mode: "off" });
+      const { target } = await runSkillsSyncFilesystem(
+        { operation: "prepare", directory },
+        () => {},
+        () => {},
+      );
+      const destination = path.join(directory, "replacement");
+      const files = [
+        {
+          path: "SKILL.md",
+          encoding: "utf8" as const,
+          content: "---\nname: demo\ndescription: Demo helper\n---\n",
+        },
+        { path: "scripts/helper.mjs", encoding: "utf8" as const, content: "helper" },
+      ];
+      const revision = prepareSkillBundle(files).revision;
+      const helper = path.join(destination, "scripts/helper.mjs");
+      const document = path.join(destination, "SKILL.md");
+      const refused = new Error("Publication canceled");
+      let cancel = failure === "canceled";
+      const run = (expected = revision) =>
+        runSkillsSyncFilesystem(
+          { operation: "generation", target, destination, files, revision: expected },
+          () => {
+            if (cancel && existsSync(helper)) {
+              expect(existsSync(document)).toBe(false);
+              throw refused;
+            }
+          },
+          () => {},
+        );
+      if (failure === "existing") {
+        await fs.mkdir(destination);
+        await fs.writeFile(document, "in use");
+        await expect(run()).rejects.toMatchObject({ code: "already-exists" });
+        expect(await fs.readFile(document, "utf8")).toBe("in use");
+        expect(await fs.readdir(destination)).toEqual(["SKILL.md"]);
+        await fs.rename(destination, path.join(directory, "prior"));
+      } else if (failure === "canceled") {
+        await expect(run()).rejects.toBe(refused);
+        cancel = false;
+      } else {
+        await expect(run("0".repeat(64))).resolves.toMatchObject({
+          generation: { ok: false, error: "content-mismatch" },
+        });
+      }
+      expect(existsSync(destination)).toBe(false);
+      await expect(run()).resolves.toMatchObject({ generation: { ok: true } });
+      expect(await fs.readFile(helper, "utf8")).toBe("helper");
+      expect(await fs.readFile(document, "utf8")).toEqual(files[0]!.content);
+    } finally {
+      configureFsSafeNative(native);
+    }
+  },
+);
+
+it("publishes the portable runtime only with its license and removes a canceled first attempt", async () => {
+  const directory = temporary.make("skills-portable-node-");
+  const native = getFsSafeNativeConfig();
+  const payload = { executable: Buffer.from("runtime"), license: Buffer.from("notice") };
+  using source = vi.spyOn(nodeFiles, "readSandboxNodePayload").mockResolvedValue(payload);
+  using digest = vi.spyOn(nodeFiles, "verifySandboxNodePayload").mockImplementation(() => {});
+  try {
+    configureFsSafeNative({ mode: "off" });
+    const { target } = await runSkillsSyncFilesystem(
+      { operation: "prepare", directory },
+      () => {},
+      () => {},
+    );
+    const relative = sandboxNodeExecutable("arm64");
+    const executable = path.join(directory, relative);
+    const generation = path.dirname(path.dirname(executable));
+    const license = path.join(generation, "LICENSE");
+    const refusal = new Error("Canceled during runtime publication");
+    let stop = true;
+    const stage = () =>
+      runSkillsSyncFilesystem(
+        { operation: "stage-node", target, packageRoot: directory, arch: "arm64" },
+        () => {
+          if (existsSync(executable)) {
+            expect(existsSync(license)).toBe(true);
+          }
+          if (stop && existsSync(license)) {
+            throw refusal;
+          }
+        },
+        () => {},
+      );
+    await expect(stage()).rejects.toBe(refusal);
+    expect(existsSync(generation)).toBe(false);
+    stop = false;
+    await expect(stage()).resolves.toMatchObject({ executable: relative });
+    await expect(stage()).resolves.toMatchObject({ executable: relative });
+    expect(source).toHaveBeenCalledTimes(2);
+    expect(digest).toHaveBeenCalledWith(payload, "arm64");
+    expect(await fs.readFile(executable)).toEqual(payload.executable);
+    expect(await fs.readFile(license)).toEqual(payload.license);
+  } finally {
+    configureFsSafeNative(native);
+  }
 });
 
 it.each(["bin", "bin/node"])(
