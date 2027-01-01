@@ -31,7 +31,6 @@ import {
   resolveUnknownUpdateOutcomeBanner,
   resolveUpdateStatusBanner,
   resolveUpdateStatusCheckBanner,
-  type ApplicationStatusBanner,
   type UpdateRestartStatusResponse,
   type UpdateRunResponse,
   type UpdateFailureTriage,
@@ -57,9 +56,19 @@ type UpdateAdmissionAttempt = {
   connection: number;
   before: GatewayHelloOk["server"];
   wantedVersion: string | undefined;
+  judge: ReturnType<typeof loadMissingRunJudge>;
 };
 
 const GATEWAY_RETURN_TIMEOUT_MS = 5 * 60_000;
+
+async function loadMissingRunJudge() {
+  try {
+    const { judgeMissingRun } = await import("./update-missing-run.runtime.ts");
+    return judgeMissingRun;
+  } catch {
+    return undefined;
+  }
+}
 
 export function createApplicationUpdateOverlays(
   gateway: ApplicationGateway,
@@ -195,24 +204,17 @@ export function createApplicationUpdateOverlays(
   const awaitsGateway = () =>
     lacksResult() && connectedSource === null && !snapshot.updateStatusBanner;
 
-  function resolveMissingRunBanner(): ApplicationStatusBanner {
-    const running = activeHello?.server;
-    if (
-      updateAttempt &&
-      running?.version &&
-      updateAttempt.connection !== connectionSerial &&
-      !snapshot.updateStatusCheckBanner
-    ) {
-      const { before, wantedVersion } = updateAttempt;
-      if (running.version === wantedVersion && running.version !== before?.version) {
-        return { tone: "info", text: t("updates.nowRunning", { version: running.version }) };
-      }
-      if (running.version === before?.version && running.buildId === before.buildId) {
-        return { tone: "danger", text: t("updates.notApplied", { version: running.version }) };
-      }
-    }
-    return resolveUnknownUpdateOutcomeBanner();
-  }
+  const missingRunBanner = async () => {
+    const attempt = updateAttempt;
+    const judge = await attempt?.judge;
+    return (
+      (attempt &&
+        attempt.connection !== connectionSerial &&
+        !snapshot.updateStatusCheckBanner &&
+        judge?.(attempt.before, activeHello?.server, attempt.wantedVersion)) ||
+      resolveUnknownUpdateOutcomeBanner()
+    );
+  };
 
   function publish(syncCampaign = false) {
     const campaign = snapshot.updateSchedule?.campaign;
@@ -340,13 +342,13 @@ export function createApplicationUpdateOverlays(
           void refreshUpdateStatus("completion");
         }
       } else {
+        const updateStatusBanner = await missingRunBanner();
+        if (!isCurrent()) {
+          return;
+        }
         runId = null;
         setCurrentFailure(null);
-        snapshot = {
-          ...snapshot,
-          updateRun: null,
-          updateStatusBanner: resolveMissingRunBanner(),
-        };
+        snapshot = { ...snapshot, updateRun: null, updateStatusBanner };
         publish();
       }
     } catch (error) {
@@ -427,8 +429,9 @@ export function createApplicationUpdateOverlays(
     const attempt = updateAttempt;
     const epoch = connectedEpoch;
     await refreshUpdateStatus("completion");
+    const updateStatusBanner = await missingRunBanner();
     if (attempt === updateAttempt && epoch === connectedEpoch && lacksResult()) {
-      snapshot = { ...snapshot, updateStatusBanner: resolveMissingRunBanner() };
+      snapshot = { ...snapshot, updateStatusBanner };
       publish();
     }
   };
@@ -640,6 +643,7 @@ export function createApplicationUpdateOverlays(
         connection: connectionSerial,
         before: activeHello?.server,
         wantedVersion: snapshot.updateAvailable?.latestVersion,
+        judge: loadMissingRunJudge(),
       };
       updateAttempt = attempt;
       runId = null;

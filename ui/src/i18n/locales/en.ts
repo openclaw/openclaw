@@ -600,8 +600,6 @@ const startupEnglish = {
     skippedGuidance: "Update skipped. {guidance}",
     outcomeUnknown:
       "Couldn’t find the result of this update. Check its status before trying again.",
-    nowRunning: "OpenClaw is now running {version}.",
-    notApplied: "The update didn’t go through. OpenClaw is still running {version}. Try again.",
     triage: {
       hostHint:
         "If Ask OpenClaw is unavailable, run `openclaw triage` on the computer running OpenClaw to open a local coding agent for diagnosis and repair. Diagnose the cause before retrying.",

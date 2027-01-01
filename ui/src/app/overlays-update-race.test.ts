@@ -14,6 +14,7 @@ import {
   methodRequest,
   requestCalls,
 } from "./overlays-update.test-support.ts";
+import "./update-missing-run.runtime.ts";
 
 function admissionTest(status: (sent: boolean) => unknown, getRun: () => unknown = () => ({})) {
   const admission = pendingReply({});
@@ -246,6 +247,30 @@ describe("update run response races", () => {
       expect(requestCalls(request, "update.run")).toHaveLength(2);
     },
   );
+
+  it("still updates and reports an unknown result when the result check cannot be loaded", async () => {
+    vi.doMock("./update-missing-run.runtime.ts", () => {
+      throw new Error("chunk unavailable");
+    });
+    try {
+      const { harness, overlays, expectState, admission, request } = admissionTest(() => ({}));
+      await flushMicrotasks();
+      const operation = settleAtCleanup(overlays.runUpdate());
+      await waitForFast(() => expect(requestCalls(request, "update.run")).toHaveLength(1));
+      harness.update({ phase: "reconnecting" });
+      admission.reject(new Error("socket closed"));
+      await operation;
+      harness.update({ phase: "connected" });
+      await waitForFast(() =>
+        expectState({
+          updateReconciliationPending: false,
+          updateStatusBanner: { tone: "danger", text: unknownOutcome },
+        }),
+      );
+    } finally {
+      vi.doUnmock("./update-missing-run.runtime.ts");
+    }
+  });
 
   it("ends the wait when a run announced before the reply has no record after reconnecting", async () => {
     const firstRead = pendingReply({});
