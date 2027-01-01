@@ -388,12 +388,12 @@ export function collectRecoveryInventory(params: {
         ({ target, run, move }) =>
           target.databaseIdentity &&
           !(
-            Math.max(
-              move.artifact?.reason === "pre-cron-repair-backup"
-                ? startedSupersededBefore
-                : supersededBefore,
-              settledHistory ? (latestOriginalAt.get(target.sqlitePath) ?? 0) : 0,
-            ) > Date.parse(run.manifest.completedAt!)
+            (move.artifact?.reason === "pre-cron-repair-backup"
+              ? startedSupersededBefore
+              : Math.max(
+                  supersededBefore,
+                  settledHistory ? (latestOriginalAt.get(target.sqlitePath) ?? 0) : 0,
+                )) > Date.parse(run.manifest.completedAt!)
           ),
       )
     ) {

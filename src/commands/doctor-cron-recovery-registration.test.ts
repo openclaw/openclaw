@@ -321,14 +321,18 @@ it.each(["env", "trial", "standalone"] as const)(
           expect(result.warnings).toEqual([]);
         };
         if (mode === "trial") {
-          const { withAgentDatabaseStartupAdmission } =
-            await import("../state/agent-database-startup.js");
-          await withAgentDatabaseStartupAdmission(
-            async () => {
-              await withDoctorConfigMaintenance(runRepair);
-            },
-            { updateCanary: true },
+          const { resolvePrefix } = await import("../update/store.js");
+          const symbol = Symbol.for("openclaw.gitReleaseLauncher");
+          Reflect.set(
+            globalThis,
+            symbol,
+            path.join(resolvePrefix(state.env), "openclaw-launcher.mjs"),
           );
+          try {
+            await withDoctorConfigMaintenance(runRepair);
+          } finally {
+            Reflect.deleteProperty(globalThis, symbol);
+          }
         } else {
           await withDoctorConfigMaintenance(runRepair);
         }
