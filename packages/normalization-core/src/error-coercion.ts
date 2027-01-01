@@ -145,7 +145,7 @@ export function formatErrorMessage(
     formatted = readErrorText(value, "message") || readErrorText(value, "name") || "Error";
     const seenMessages = new Set<string>([formatted]);
     const appendCauseMessage = (message: string | undefined): void => {
-      if (!message || seenMessages.has(message)) {
+      if (!message || seenMessages.has(message) || formatted.split(" | ").includes(message)) {
         return;
       }
       formatted += ` | ${message}`;

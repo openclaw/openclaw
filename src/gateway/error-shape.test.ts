@@ -43,6 +43,20 @@ it("omits the sandbox classification from wrapped recovery text while retaining 
   expect(provisioning.code).toBe("sandbox_provisioning");
 });
 
+it("keeps a native exit code once when sandbox recovery text is formatted again", () => {
+  const native = Object.assign(new Error("Engine unavailable"), { code: 1 });
+  const recovery = new Error("Could not check engine 1. Engine unavailable", { cause: native });
+  const provisioning = toSandboxProvisioningError(recovery, "docker");
+  const message = "Could not check engine 1. Engine unavailable | 1";
+  expect(errorShapeFromError(ErrorCodes.UNAVAILABLE, provisioning).message).toBe(message);
+  expect(
+    errorShapeFromError(
+      ErrorCodes.UNAVAILABLE,
+      new Error("Files unavailable", { cause: provisioning }),
+    ).message,
+  ).toBe(`Files unavailable | ${message}`);
+});
+
 it("omits the sandbox classification from serialized recovery errors", () => {
   const serialized = {
     name: "SandboxProvisioningError",
