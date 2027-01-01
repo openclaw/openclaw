@@ -301,8 +301,9 @@ suite.define(() => {
     "keeps local setup available after the account form fails: %s",
     async (mode) => {
       const picker = mode === "picker";
+      const width = picker ? 400 : mode === "key" ? 820 : 1280;
       await suite.withPage(
-        { viewport: { width: 820, height: 900 }, reducedMotion: "reduce" },
+        { viewport: { width, height: 900 }, reducedMotion: "reduce" },
         async ({ page }) => {
           const login = controlUiE2eBuiltModuleRequest(
             "ui/src/pages/model-providers/login-view.tsx",
@@ -360,9 +361,13 @@ suite.define(() => {
           };
           await capture("independent-catalog");
           const footer = dialog.locator("openclaw-modal-actions:visible");
+          const close = footer.getByRole("button", { name: "Close", exact: true });
+          let before;
           try {
             await account.click();
-            await setup.expectFocused(footer.getByRole("button", { name: "Close", exact: true }));
+            await setup.expectFocused(close);
+            before = await close.boundingBox();
+            expect(before).not.toBeNull();
             await capture("account-load-pending");
           } finally {
             release.resolve();
@@ -371,6 +376,7 @@ suite.define(() => {
           expect(requests).toBe(1);
           const retry = footer.getByRole("button", { name: "Retry: Add an account", exact: true });
           await setup.expectFocused(retry);
+          expect(await close.boundingBox()).toEqual(before);
           await capture("account-load-failure");
           if (mode === "retry") {
             await page.unroute(login);
@@ -382,7 +388,7 @@ suite.define(() => {
           } else if (picker) {
             await page.keyboard.press("Escape");
           } else {
-            await footer.getByRole("button", { name: "Close", exact: true }).click();
+            await close.click();
           }
           await search.waitFor();
           expect(await search.inputValue()).toBe("ollama");
