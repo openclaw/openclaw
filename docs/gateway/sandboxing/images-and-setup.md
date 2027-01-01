@@ -108,6 +108,11 @@ Scopes sharing that directory share the executable. It remains available for sto
 and retained skill selections; removing a container does not remove its skills backing directory.
 Reclaim that storage only when the backing directory and its consumers are no longer needed.
 
+If a pending helper reports an incomplete or changed Node runtime, stop the Gateway and all
+sandboxes sharing its skills directory. Move only the named subdirectory of `.openclaw-runtime`
+outside the skills directory and keep it for inspection. Restart the Gateway and resume a
+sandboxed turn. OpenClaw stages a fresh copy from the installed package and verifies it before use.
+
 ### Packages, network, and certificates
 
 Sandboxes have **no network** by default. Change this with

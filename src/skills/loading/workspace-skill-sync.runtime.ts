@@ -18,6 +18,7 @@ import { normalizeAgentId } from "../../routing/session-key.js";
 import type { LinuxNodeRuntimeArch } from "../../shared/node-runtime-release.js";
 import {
   SANDBOX_NODE_DIRECTORY,
+  SANDBOX_NODE_REPAIR_REQUIRED,
   sandboxNodeExecutable,
   type SandboxSkillRuntimeInvocation,
 } from "../../shared/sandbox-node-runtime.js";
@@ -645,7 +646,9 @@ export async function syncWorkspaceSkills(params: {
       return {
         kind: "pending" as const,
         reason:
-          "Sandbox skill runtime admission failed. Resume the sandbox after repairing its runtime or preserving its data and recreating it.",
+          error instanceof Error && hasErrnoCode(error, SANDBOX_NODE_REPAIR_REQUIRED)
+            ? error.message
+            : "Sandbox skill runtime admission failed. Resume the sandbox after repairing its runtime or preserving its data and recreating it.",
       };
     };
     const admit = (requiredRuntime?: SandboxSkillRuntimeInvocation) =>

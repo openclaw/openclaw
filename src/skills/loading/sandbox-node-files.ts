@@ -14,11 +14,22 @@ import {
   SANDBOX_NODE_ASSETS,
   SANDBOX_NODE_ARCHIVE,
   SANDBOX_NODE_DIRECTORY,
+  SANDBOX_NODE_REPAIR_REQUIRED,
   sandboxNodeExecutable,
   sandboxNodeGeneration,
   type VerifiedSandboxNode,
 } from "../../shared/sandbox-node-runtime.js";
 import { createSandboxSkillStage } from "./sandbox-skill-stage.js";
+
+function repairRequired(relative: string, problem: string, cause: unknown) {
+  return Object.assign(
+    new Error(
+      `Prepared sandbox Node ${problem}. Stop the Gateway and all sandboxes sharing this skills directory, move ${relative} outside it, then restart and resume a sandboxed turn.`,
+      { cause },
+    ),
+    { code: SANDBOX_NODE_REPAIR_REQUIRED },
+  );
+}
 
 function fileStamp({ exactIdentity, stat }: Pick<OpenResult, "exactIdentity" | "stat">) {
   return [
@@ -71,10 +82,7 @@ export async function verifyExistingSandboxNode(
   try {
     verifySandboxNodePayload({ executable: executable.buffer, license: license.buffer }, arch);
   } catch (error) {
-    throw new Error(
-      "Prepared sandbox Node bytes changed; recreate this sandbox after preserving its data.",
-      { cause: error },
-    );
+    throw repairRequired(relative, "bytes changed", error);
   }
   assertCurrent();
   return { executable: nodePath, stamp: `${stamp}/${fileStamp(license)}` };
@@ -93,6 +101,10 @@ export async function stageSandboxNode(
   } catch (error) {
     if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "not-found")) {
       throw error;
+    }
+    assertCurrent();
+    if (await target.exists(relative)) {
+      throw repairRequired(relative, "is incomplete", error);
     }
   }
   const { staging, publish, cleanup } = await createSandboxSkillStage(target, assertCurrent);
