@@ -25,7 +25,7 @@ import {
   resolveUpdateInstallationIdentity,
   updateInstallationMismatch,
 } from "./installation-identity.js";
-import { switchLink, writeTrial, type Trial } from "./store.js";
+import { switchLink, type Trial } from "./store.js";
 
 export type ServingRelease = {
   root: string;
@@ -59,17 +59,17 @@ export async function captureServingRelease(params: {
   const selected = readPackageReleaseSlotSync(slot);
   const finished = trial?.phase === "committed" || trial?.phase === "rolled-back";
   const canRevert = trial?.phase === "pending" || (trial?.phase === "rolled-back" && !selected);
-  let rollbackRoot =
-    canRevert && (await fs.realpath(path.resolve(prefix, trial.previous)).catch(ignoreMissingPath));
-  if (canRevert && !rollbackRoot && !(await fs.stat(slot).catch(ignoreMissingPath))) {
-    trial.previous = rollbackRoot = await fs.realpath(params.runningRoot);
+  const running = await fs.realpath(params.runningRoot);
+  const rollbackRoot =
+    canRevert &&
+    ((await fs.realpath(path.resolve(prefix, trial.previous)).catch(ignoreMissingPath)) ?? running);
+  if (rollbackRoot === running && !(await fs.stat(slot).catch(ignoreMissingPath))) {
     await fs.rm(slot, { force: true });
-    await switchLink(trial.previous, prefix);
-    await writeTrial(trial, prefix);
+    await switchLink(running, prefix);
   }
   if (!selected && !trial) {
     return {
-      root: await fs.realpath(params.runningRoot),
+      root: running,
       version: params.runningVersion,
       sha: resolveLoadedCommitHash(),
       schemas: { state: OPENCLAW_STATE_SCHEMA_VERSION, agent: OPENCLAW_AGENT_SCHEMA_VERSION },

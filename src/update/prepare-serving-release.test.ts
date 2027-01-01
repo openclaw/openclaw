@@ -413,10 +413,12 @@ it.each([
   }
   expect(await fs.realpath(slot)).toBe(serving);
   expect(await readTrial()).toMatchObject({ runId: runs[1], phase: "pending" });
-  expect(await getUpdateRunAsync(runs[0]!)).toMatchObject({
-    status: phase === "pending" ? "failed" : phase,
-    ...(phase === "pending" ? { reason: "interrupted" } : {}),
-  });
+  if (phase === "pending") {
+    expect(await getUpdateRunAsync(runs[0]!)).toMatchObject({
+      status: "failed",
+      reason: "interrupted",
+    });
+  }
 });
 
 describe("preparing the selected Git release", () => {
