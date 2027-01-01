@@ -109,7 +109,8 @@ it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
           const read = (key: string) =>
             Promise.race([
               history(key).then(
-                (messages) => JSON.stringify(messages).slice(-3_000),
+                (messages) =>
+                  messages.map((message) => (message as { role?: string }).role).join(", "),
                 (error: unknown) => String(error),
               ),
               new Promise<string>((resolve) => {

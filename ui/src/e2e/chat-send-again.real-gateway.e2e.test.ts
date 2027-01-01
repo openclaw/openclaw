@@ -18,7 +18,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const SENDER = "agent:main:dashboard:sender";
 const RECEIVER = "agent:main:dashboard:receiver";
-const TEXT = "Please add the new setting. /think high";
+const TEXT = "/help add the new setting.";
 const BUSY = "agent:main:dashboard:busy";
 const COORDINATOR = "agent:main:dashboard:coordinator";
 const WAITING = ["Please check the login page.", "Please skip the old page."] as const;
@@ -122,7 +122,7 @@ describe("sending an undelivered message again through a real Gateway", () => {
                       type: "toolCall",
                       id: "call_1",
                       name: "sessions_send",
-                      arguments: { sessionKey: RECEIVER, message: TEXT },
+                      arguments: { sessionKey: RECEIVER, message: `\u0007${TEXT}` },
                     },
                   ],
                 },
@@ -178,7 +178,7 @@ describe("sending an undelivered message again through a real Gateway", () => {
               expect(requests).toHaveLength(1);
               expect(requests[0]!.split(TEXT)).toHaveLength(2);
               await page.goto(controlUiSessionUrl(suite.server.baseUrl, RECEIVER, "chat"));
-              await page.getByText("Setting added.", { exact: true }).waitFor();
+              await page.locator(".chat-group.assistant").getByText("Setting added.").waitFor();
               await page.screenshot({ path: path.join(suite.artifactDir, "real-receiver.png") });
             },
           ),
