@@ -27,6 +27,7 @@ type ConversationWindow = {
   complete?: boolean;
   exhausted?: boolean;
   exhaustedOffset?: number;
+  refusedOffset?: number;
   truncatedCount?: number;
   released?: boolean;
   hasMessages?: boolean;
@@ -104,6 +105,8 @@ export class ConversationScribeWork {
   private readonly carryover = new Set<string>();
   private readonly windows = new Map<string, ConversationWindow>();
   private published = 0;
+  private refusedRead = false;
+  private readonly writing = new Set<string>();
   private learned = 0;
   private refreshed = 0;
   private truncated = 0;
@@ -525,6 +528,7 @@ export class ConversationScribeWork {
       ) {
         delete window.released;
         window.state = isPartial ? "partial" : "published";
+        this.writing.delete(data.sessionKey);
         if (!isPartial && window.updatedAt !== this.listed.get(data.sessionKey)) {
           this.invalidatePlan();
         }
@@ -785,6 +789,44 @@ export class ConversationScribeWork {
     );
   }
 
+  finishWindow(key: string, through: number, partial = false) {
+    const window = this.windows.get(key);
+    if (
+      this.trackingBatch &&
+      window &&
+      !window.released &&
+      outstanding(window) &&
+      !window.complete &&
+      (!partial ||
+        window.state === "incomplete" ||
+        window.nextOffset === undefined ||
+        window.through !== through)
+    ) {
+      const offset = window.nextOffset ?? 0;
+      this.refusedRead = true;
+      if (
+        window.state === "incomplete" ||
+        window.refusedOffset === offset ||
+        (partial && window.through !== through)
+      ) {
+        window.state = "incomplete";
+        window.exhausted = true;
+        throw new Error(
+          "No complete read of this planned source matches the proposed checkpoint. Nothing was published. Leave it incomplete and continue with the next pending chat.",
+        );
+      }
+      window.refusedOffset = offset;
+      throw new Error(
+        `No complete read of this planned source matches the proposed checkpoint. Nothing was published. Continue sessions_history at offset: ${offset}.`,
+      );
+    }
+    const result = this.publicationWindow(key, through, partial);
+    if (this.trackingBatch && window?.state === "pending") {
+      this.writing.add(key);
+    }
+    return result;
+  }
+
   publicationWindow(
     key: string,
     through: number,
@@ -933,7 +975,11 @@ export class ConversationScribeWork {
   checkReply(finalText: string) {
     const { text } = prepareAgentRunTerminalReply({ rawText: finalText });
     const status = scribeStatusLine(text);
-    if (status && /^scribe status\s*:\s*failed\b/i.test(status)) {
+    if (
+      status &&
+      /^scribe status\s*:\s*failed\b/i.test(status) &&
+      (!this.refusedRead || this.writing.size)
+    ) {
       return undefined;
     }
     return this.check(
@@ -1061,6 +1107,6 @@ export function createConversationScribeToolBindings(
     knowledge_plan_conversations: (key: string, updatedAt: number) =>
       getWork()?.isListedAt(key, updatedAt) ?? true,
     knowledge_finish_conversation: (key: string, through: number, partial?: boolean) =>
-      getWork()?.publicationWindow(key, through, partial),
+      getWork()?.finishWindow(key, through, partial),
   };
 }

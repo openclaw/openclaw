@@ -1438,3 +1438,58 @@ it("aligns defaultAfter with earliestDay for midnight carryover and supports wid
   expect(w2Texts).not.toContain("scoped covered");
   expect(widenRun2.publicationWindow(key, 1000)).toBe(1050);
 });
+
+it("keeps readable rows ahead of a clipped row and defers only the refused source", async () => {
+  const key = "agent:main:long";
+  const other = "agent:main:other";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\n- Each run: learn up to 2 pending conversations.\nUse knowledge_plan_conversations.",
+  )!;
+  work.observe(
+    "sessions_list",
+    {
+      details: { sessions: [key, other].map((id) => ({ key: id, updatedAt: 10 })), hasMore: false },
+    },
+    false,
+  );
+  work.inventory();
+  work.observe(
+    "knowledge_plan_conversations",
+    { details: { pending: [key, other], covered: [], coveredCount: 0, remaining: 0 } },
+    false,
+  );
+  const { tool } = resumedHistory(
+    work,
+    ["x".repeat(65000), "first", "second"].map((content, i) => ({
+      content,
+      role: "user",
+      timestamp: i + 1,
+    })),
+  );
+  const read = async (offset: number, sessionKey = key, limit = 200) => {
+    const page = await tool.execute("read", {
+      sessionKey,
+      offset,
+      limit,
+      maxChars: 64000,
+      conversationOnly: true,
+    });
+    work.observe("sessions_history", page, false);
+    return page.details;
+  };
+  expect(await read(0)).toMatchObject({
+    contentTruncated: false,
+    nextOffset: 2,
+    messages: [{ content: "first" }, { content: "second" }],
+  });
+  expect(() => work.finishWindow(key, 3)).toThrow("offset: 2");
+  expect(await read(2)).toMatchObject({ contentTruncated: true });
+  expect(() => work.finishWindow(key, 3)).toThrow("Nothing was published");
+  expect(work.inventory()?.outstanding).toEqual([other]);
+  expect(work.checkReply("Scribe status: failed")).toContain(other);
+  await read(0, other, 1);
+  expect(work.finishWindow(other, 3, true)).toMatchObject({ partialBefore: 3 });
+  work.observe("knowledge_finish_conversation", {}, true);
+  expect(work.checkReply("Scribe status: failed")).toBeUndefined();
+});
