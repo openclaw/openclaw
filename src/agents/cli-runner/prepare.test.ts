@@ -3953,8 +3953,8 @@ describe("prepareCliRunContext", () => {
     "gives a fresh %s fork the screenshots from answered parent turns",
     async (provider) => {
       const { dir, sessionTarget } = fixture.session;
-      setCliBackendForPrepareTest({
-        ...(provider === "claude-cli"
+      setCliBackendForPrepareTest(
+        provider === "claude-cli"
           ? { prepareExecution: async () => ({ executeV2: vi.fn<CliBackendExecuteV2>() }) }
           : {
               id: "google-gemini-cli",
@@ -3962,8 +3962,8 @@ describe("prepareCliRunContext", () => {
               modelProvider: "google",
               imageArg: "@",
               reseedFromRawTranscriptWhenUncompacted: true,
-            }),
-      });
+            },
+      );
       const parent = SessionManager.open(sessionTarget, dir);
       const png = createSolidPngBuffer(1, 1, { r: 200, g: 40, b: 90 });
       const saved = await saveMediaBuffer(png, "image/png");
@@ -4015,7 +4015,12 @@ describe("prepareCliRunContext", () => {
       expect(fresh.openClawHistoryPrompt).toContain("[Screenshot 1]");
       expect(fresh.historyImages?.map((image) => image.data)).toEqual([png.toString("base64")]);
 
+      setCliRunnerPrepareTestDeps({
+        claudeCliSessionTranscriptHasContent: vi.fn(async () => true),
+        claudeCliSessionTranscriptHasOrphanedToolUse: vi.fn(async () => false),
+      });
       const resumed = await fixture.prepare({ ...child, cliSessionId: "child-native-session" });
+      expect(resumed.reusableCliSession.mode).toBe("reuse");
       expect(resumed.historyImages).toBeUndefined();
     },
   );
