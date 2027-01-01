@@ -55,7 +55,7 @@ it.each([
     }
     await harness.editJob(page, current.id);
     await harness.waitForCronPage(() => expect(name()).toBe("My unsaved name"));
-    const warning = "Saving again replaces their change.";
+    const warning = "except where they clash with yours.";
     expect(page.textContent?.includes(warning)).toBe(changed);
 
     page.querySelector<HTMLButtonElement>(dom.testId("cron-cancel"))!.click();
@@ -199,6 +199,59 @@ it("doesn't offer a submitted automation again when an earlier one finishes firs
   await dom.waitForElement(next, "#cron-payload-text");
   expect(next.cron.cronForm.payloadText).toBe("");
   next.remove();
+});
+
+it("keeps your edit and takes over the other person's when both save", async () => {
+  const command = scheduledJob("shared-job", {
+    name: "Old name",
+    payload: { kind: "command", argv: ["echo", "hi"] },
+    configRevision: "first",
+  });
+  let current: CronJob = command;
+  const request = cronRpc({
+    "cron.list": () => harness.cronListResponse([current]),
+    "cron.get": () => current,
+    "cron.update": (params) => {
+      const { expectedConfigRevision, patch } = params as {
+        expectedConfigRevision?: string;
+        patch: Partial<CronJob>;
+      };
+      if (expectedConfigRevision !== current.configRevision) {
+        throw changedDefinition();
+      }
+      current = { ...current, ...patch, configRevision: "third" };
+      return current;
+    },
+  });
+  const { page } = mountCronPage(createTestGatewayClient(request));
+  await harness.editJob(page, current.id);
+  dom.fillInput(page, "#cron-name", "My name");
+  await page.settle();
+  current = {
+    ...command,
+    payload: { kind: "agentTurn", message: "Their prompt" },
+    schedule: { kind: "every", everyMs: 7_200_000 },
+    configRevision: "second",
+  };
+  page.submitForm();
+  await harness.waitForCronPage(() =>
+    expect(page.cron.cronEditingJob?.configRevision).toBe("second"),
+  );
+  expect(page.cron.cronForm).toMatchObject({
+    name: "My name",
+    payloadKind: "agentTurn",
+    payloadText: "Their prompt",
+    everyAmount: "2",
+    everyUnit: "hours",
+  });
+  page.submitForm();
+  await harness.waitForCronPage(() => expect(current.configRevision).toBe("third"));
+  expect(current).toMatchObject({
+    name: "My name",
+    payload: { kind: "agentTurn", message: "Their prompt" },
+    schedule: { kind: "every", everyMs: 7_200_000 },
+  });
+  page.remove();
 });
 
 it("forgets a name you typed and put back before leaving", async () => {
@@ -358,7 +411,7 @@ it.each([
         ? "Sam took over this automation while you were editing."
         : "The owner or an administrator changed this automation while you were editing.",
     );
-    expect(page.textContent).toContain("Your text is still here.");
+    expect(page.textContent).toContain("Your edits are still here");
     expect(updates).toBe(1);
     await harness.waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
     dom.click(page, action);

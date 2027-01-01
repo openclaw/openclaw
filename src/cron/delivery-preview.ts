@@ -2,7 +2,9 @@ import type { Result } from "@openclaw/normalization-core/result";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { resolveOutboundChannelPlugin } from "../infra/outbound/channel-resolution.js";
 import { getRuntimeVisibleChannelPlugin } from "../infra/outbound/runtime-visible-channels.js";
+import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import { SessionMetadataUnavailableError } from "../state/session-metadata-unavailable-error.js";
 import {
@@ -13,6 +15,8 @@ import { resolveCronDeliveryDefaultsScope } from "./delivery-defaults.js";
 import { resolveCronDeliveryPlan } from "./delivery-plan.js";
 import {
   cronChatTarget,
+  type CronReportDestination,
+  type CronReportSnapshotPlan,
   type CronDeliveryChannelRead,
   hasExplicitCronDeliveryTarget,
 } from "./delivery-target-validation.js";
@@ -33,6 +37,67 @@ import type { CronDeliveryPreview, CronStoredJob } from "./types.js";
 
 type CronDeliveryPreviewJob = Pick<CronStoredJob, "delivery" | "payload" | "sessionTarget"> &
   Partial<Pick<CronStoredJob, "agentId" | "sessionKey" | "sourceConversation" | "createdActor">>;
+
+export async function resolveCronReportDestination(params: {
+  cfg: OpenClawConfig;
+  defaultAgentId?: string;
+  job: CronStoredJob;
+  plan: CronReportSnapshotPlan;
+}): Promise<CronReportDestination | null> {
+  const agentId = tryResolveCronJobEffectiveAgentId(
+    params.job,
+    params.defaultAgentId ?? tryResolveAmbientOwnerAgentId(params.cfg),
+  );
+  if (!agentId) {
+    throw new TypeError(CRON_AGENT_SELECTION_REQUIRED_MESSAGE);
+  }
+  const { onlyIfEmbedded, directPolicy: _directPolicy, ...plan } = params.plan;
+  const destination = params.job.delivery?.failureDestination;
+  const clearThread =
+    destination && Object.hasOwn(destination, "threadId") && destination.threadId === undefined;
+  const conversationFor = (channel: string, rawId: string) =>
+    resolveOutboundChannelPlugin({
+      cfg: params.cfg,
+      channel,
+      agentId,
+      allowBootstrap: true,
+    })?.messaging?.resolveSessionConversation?.({ kind: "group", rawId });
+  if (
+    onlyIfEmbedded &&
+    (!plan.channel || !plan.to || !conversationFor(plan.channel, plan.to)?.threadId)
+  ) {
+    return null;
+  }
+  const resolved = await resolveDeliveryTarget(
+    params.cfg,
+    agentId,
+    cronChatTarget(params.job, plan),
+    { dryRun: true },
+  );
+  if (!resolved.ok) {
+    throw new TypeError(
+      "cron failure destination could not resolve the report chat: " +
+        formatErrorMessage(resolved.error),
+    );
+  }
+  const conversation =
+    clearThread && resolved.threadId != null
+      ? conversationFor(resolved.channel, resolved.to)
+      : undefined;
+  const base =
+    conversation?.threadId && conversation.threadId === String(resolved.threadId)
+      ? conversation.baseConversationId
+      : undefined;
+  if (onlyIfEmbedded && !base) {
+    return null;
+  }
+  return {
+    channel: resolved.channel,
+    to: base ?? resolved.to,
+    accountId: resolved.accountId ?? DEFAULT_ACCOUNT_ID,
+    threadId: clearThread ? undefined : resolved.threadId,
+  };
+}
 
 function formatTarget(channel?: string, to?: string | null, threadId?: string | number): string {
   if (!channel) {
