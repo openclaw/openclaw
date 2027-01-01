@@ -65,6 +65,13 @@ const entries = Array.from({ length: 9 }, (_, i) =>
   ]),
 );
 const one = entries[0]!;
+const newer = [
+  session("0", [
+    ["cloud", 99, "Atlas"],
+    ["local", 90, "Atlas"],
+  ]),
+  ...entries.slice(1),
+];
 type Params = UsageOverviewOptions & {
   key?: string;
   creatorKey?: string;
@@ -183,6 +190,13 @@ async function fixture(rows = entries) {
     session: () => details.onSelectSession(one.key, false, [one.key]),
     agent: () => context.agentSelection.setScope("other"),
     accepted: () => primary(),
+    updated: () => primary(undefined, newer),
+    reranked: () => comparison(undefined, newer),
+    superseded: () => {
+      const original = ordinary()[1]!;
+      expect(original.signal?.aborted).toBe(true);
+      answer(original);
+    },
     noSessions: () => primary(undefined, []),
     failed: () => primary(new Error("ordinary failure")),
     denied: () => primary(gatewayRequestError("INVALID_REQUEST", "missing scope: operator.read")),
@@ -247,7 +261,18 @@ const scopeChanges: EventName[] = ["range", "scope", "zone", "creator", "day", "
 function extend(steps: Step[], ...tail: Step[]): Step[] {
   return steps.concat(tail);
 }
-const matrix: [number, string, Step[][]][] = [
+function replaceRefresh(event: "page" | "sort" | "scope"): Step[] {
+  const status = event === "scope" ? "loading" : "ready";
+  return [
+    ...R,
+    ["refresh", "ready", "O"],
+    [event, status, "O"],
+    ["updated", status, "C"],
+    ["reranked", "ready"],
+    ["superseded", "ready"],
+  ];
+}
+const matrix: [number | "19b" | "19c" | "19d", string, Step[][]][] = [
   [1, "select on an accepted report", [R]],
   [
     2,
@@ -333,6 +358,9 @@ const matrix: [number, string, Step[][]][] = [
   [17, "page after failure or partial", roster("page").slice(2)],
   [18, "sort without changing the ranking", [...roster("sort"), ...roster("direction")]],
   [19, "manual refresh retains rows", [[...R, ["refresh", "ready", "O"], ...refresh]]],
+  ["19b", "carry refresh through a replacing sort", [replaceRefresh("sort")]],
+  ["19c", "carry refresh through a replacing page", [replaceRefresh("page")]],
+  ["19d", "discard the old refresh when changing scope", [replaceRefresh("scope")]],
   [
     20,
     "retire in-flight only after accepted refresh",
@@ -495,7 +523,7 @@ const messages = {
   unavailable: "Comparison unavailable",
 };
 
-it.each(matrix)("%i: %s", async (number, _name, variants) => {
+it.each(matrix)("%s: %s", async (number, _name, variants) => {
   vi.useFakeTimers();
   for (const steps of variants) {
     const rows = number === 36 || number === 37 ? [one] : entries;
@@ -534,11 +562,12 @@ it.each(matrix)("%i: %s", async (number, _name, variants) => {
       if (["clear", "denied", "identity"].includes(event)) {
         selected = undefined;
       }
-      if (send === "O") {
+      if (send === "O" && !["sort", "direction", "page"].includes(event)) {
         refreshing = ["refresh", "focus", "reconnect", "publish", "agent"].includes(event);
       }
-      if (refreshing && ["accepted", "incomplete"].includes(event)) {
+      if (refreshing && ["accepted", "incomplete", "updated"].includes(event)) {
         freshness++;
+        refreshing = false;
       }
       if (!selected || event === "retry" || event === "doubleRetry" || live?.signal?.aborted) {
         lastKey = undefined;
@@ -606,6 +635,8 @@ it.each(matrix)("%i: %s", async (number, _name, variants) => {
       if (
         [
           "success",
+          "reranked",
+          "superseded",
           "empty",
           "late",
           "reject",
@@ -618,6 +649,9 @@ it.each(matrix)("%i: %s", async (number, _name, variants) => {
       ) {
         expect(snapshot.data.error, label).toBe(previous.data.error);
         expect(page.usageResult, label).toBe(previous.result);
+      }
+      if (event === "updated") {
+        expect(snapshot.data.totals?.totalTokens).toBe(917);
       }
       if (event === "failed") {
         expect(snapshot.data.error).toContain("ordinary failure");
@@ -654,6 +688,13 @@ it.each(matrix)("%i: %s", async (number, _name, variants) => {
             tokens: selected === other ? 90 - i : i + 1,
           }));
         }
+        if (event === "reranked") {
+          expectedRows = rows.map((row, i) => ({
+            key: row.creatorKey!,
+            tokens: i === 0 ? 99 : i + 1,
+          }));
+          expect(cells(page.element)[0]).toBe("99");
+        }
         expect(scope?.rows, label).toEqual(expectedRows);
         expect(visible(table), label).toBe(true);
         expect(cells(page.element), label).toEqual(
@@ -679,7 +720,7 @@ it.each(matrix)("%i: %s", async (number, _name, variants) => {
           "Sessions",
         ]);
       }
-      if ([8, 10, 13, 15, 18, 19, 22, 33].includes(number)) {
+      if (typeof number === "number" && [8, 10, 13, 15, 18, 19, 22, 33].includes(number)) {
         if (!more && state === "ready") {
           more = page.querySelector<HTMLDetailsElement>(moreSelector)!;
           more.open = true;

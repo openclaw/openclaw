@@ -40,6 +40,7 @@ export function createUsagePage(context: ApplicationContext) {
     publish();
   };
   let rankingFreshness = 0;
+  let pendingRefresh = false;
 
   let usageSnapshot: {
     connectionEpoch: object;
@@ -160,9 +161,7 @@ export function createUsagePage(context: ApplicationContext) {
         client,
         query,
         refreshSessionKey,
-        refresh,
       }: {
-        refresh: boolean;
         client: GatewayBrowserClient;
         query: SessionUsageQuery;
         refreshSessionKey?: string;
@@ -172,7 +171,6 @@ export function createUsagePage(context: ApplicationContext) {
       refreshPolicy.beginSessionsLoad();
       return {
         query,
-        refresh,
         refreshSessionKey,
         snapshot: await requestUsageSnapshot(client, query, signal),
       };
@@ -189,8 +187,9 @@ export function createUsagePage(context: ApplicationContext) {
           result,
         };
         usageError = null;
-        if (value.refresh) {
+        if (pendingRefresh) {
           rankingFreshness++;
+          pendingRefresh = false;
         }
         const sessionKey =
           usageSelectedSessions.length === 1 ? usageSelectedSessions[0] : undefined;
@@ -290,6 +289,7 @@ export function createUsagePage(context: ApplicationContext) {
   }
 
   function resetForClientChange() {
+    pendingRefresh = false;
     clearDebounce("dateDebounceTimer");
     manualRefreshQuery = null;
     usageRequest.reset();
@@ -452,6 +452,11 @@ export function createUsagePage(context: ApplicationContext) {
       return Promise.resolve();
     }
     const query = currentQuery();
+    pendingRefresh =
+      Boolean(refresh) ||
+      (pendingRefresh &&
+        latestUsageRead !== null &&
+        isCurrentQuery(latestUsageRead.query, "ranking", query));
     const pending = usageRequest.pending ? usageRequest.read : null;
     if (
       pending &&
@@ -473,7 +478,7 @@ export function createUsagePage(context: ApplicationContext) {
     routeDataEnabled = false;
     usageError = null;
     latestUsageRead = { query, querySubmission };
-    return usageRequest.run({ client, query, refreshSessionKey, refresh: Boolean(refresh) });
+    return usageRequest.run({ client, query, refreshSessionKey });
   }
 
   function setFilters(next: Partial<typeof filters>) {
