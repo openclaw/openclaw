@@ -95,6 +95,53 @@ struct ChatViewModelOlderHistoryTests {
         model.messages.flatMap { $0.content.compactMap(\.text) }
     }
 
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        ("m9", "recent", [String]()),
+        ("m5", "older", ["page-1"]),
+        ("m1", "oldest", ["page-1", "page-2"]),
+        ("gone", nil, ["page-1", "page-2"]),
+    ] as [(String, String?, [String])]) @MainActor
+    func `an opened message loads only the pages up to it`(
+        id: String, text: String?, cursors: [String]) async throws
+    {
+        let (log, reader) = self.fixture(
+            newest: [historyPage([historyRow("recent", id: "m9", seq: 9)], olderCursor: "page-1")],
+            older: [
+                "page-1": historyPage([historyRow("older", id: "m5", seq: 5)], olderCursor: "page-2"),
+                "page-2": historyPage([historyRow("oldest", id: "m1", seq: 1)]),
+            ])
+        try #require(await reader.refreshHistoryAfterRun().applied)
+
+        let found = await reader.loadHistory(through: id)
+
+        #expect(reader.messages.first { $0.id == found }?.content.first?.text == text)
+        #expect(await log.cursors == cursors)
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func `an opened message stops at a page that fails`() async throws {
+        let (log, reader) = self.fixture(
+            newest: [historyPage([historyRow("recent", id: "m9", seq: 9)], olderCursor: "missing")],
+            older: [:])
+        try #require(await reader.refreshHistoryAfterRun().applied)
+
+        #expect(await reader.loadHistory(through: "m1") == nil)
+        #expect(await log.cursors == ["missing"])
+        #expect(reader.olderHistoryLoadFailed)
+    }
+
+    @Test @MainActor func `an opened message waits for its chat and is dropped by any other`() {
+        let (_, reader) = self.fixture(newest: [historyPage([], olderCursor: nil)], older: [:])
+        defer { reader.detachTransport() }
+        reader.openedMessage = ("agent:main:pricing", "m1")
+        #expect(reader.openedMessageID == nil)
+        reader.syncSession(to: "agent:main:pricing")
+        #expect(reader.openedMessageID == "m1")
+        reader.syncSession(to: "agent:main:garden")
+        reader.syncSession(to: "agent:main:pricing")
+        #expect(reader.openedMessageID == nil)
+    }
+
     enum PageChange: CaseIterable {
         case removeB, removeC, insertAnotherB, evictB
     }

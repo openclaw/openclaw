@@ -57,6 +57,29 @@ extension OpenClawChatViewModel {
         return await task.value
     }
 
+    var openedMessageID: String? {
+        self.openedMessage?.sessionKey == self.sessionKey ? self.openedMessage?.messageID : nil
+    }
+
+    func loadHistory(through transcriptMessageID: String) async -> UUID? {
+        let session = self.currentSessionSnapshot()
+        var failed = false
+        while !Task.isCancelled, self.isCurrentSession(session) {
+            if let message = self.messages.first(where: { $0.transcriptMessageID == transcriptMessageID }) {
+                return message.id
+            }
+            if let active = self.olderHistoryLoad {
+                _ = await active.task.value
+                continue
+            }
+            guard !failed, let cursor = self.historyOlderCursor else { return nil }
+            let prepended = await self.loadOlderHistory()
+            guard prepended || self.historyOlderCursor != cursor else { return nil }
+            failed = self.olderHistoryLoadFailed
+        }
+        return nil
+    }
+
     private func loadOlderHistoryPage(cursor: String, session: SessionSnapshot) async -> OlderHistoryPage {
         let cursorGeneration = self.historyCursorGeneration
         let depth = self.olderHistoryDepth

@@ -268,6 +268,7 @@ public final class OpenClawChatViewModel {
         didSet {
             syncContextUsageFraction()
             syncActiveSessionMetadata()
+            if self.openedMessage?.sessionKey != self.sessionKey { self.openedMessage = nil }
         }
     }
 
@@ -360,6 +361,8 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored public var openedRow: OpenClawChatSessionEntry? {
         didSet { self.adoptOpenedRow() }
     }
+
+    public var openedMessage: (sessionKey: String, messageID: String)?
 
     var legacySessions: [OpenClawChatSessionEntry] = []
     var openSessionRowRevision = 0
