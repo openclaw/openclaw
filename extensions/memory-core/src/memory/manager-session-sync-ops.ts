@@ -603,8 +603,13 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
             }
           }
         }
-        if (this.formatUpgradeRequested && (interrupted || this.reindexProgress?.yielded)) {
-          this.sessionRecoveryAt = performance.now();
+        if (this.formatUpgradeRequested) {
+          const retryAt = Math.max(this.sessionRetryAt, this.fullReindexRetryBackoff.retryAt);
+          if (interrupted || this.reindexProgress?.yielded) {
+            this.sessionRecoveryAt = performance.now();
+          } else if (!completed && retryAt > performance.now()) {
+            this.sessionRecoveryAt = Math.min(this.sessionRecoveryAt, retryAt);
+          }
         }
         this.sessionBackgroundIndexing = false;
         this.sessionFullSyncActive = false;

@@ -334,6 +334,46 @@ describe("session index scheduling", () => {
     sync.mockRestore();
   });
 
+  it("retries a requested upgrade on time when the running pass fails during a turn", async () => {
+    const sync = vi.spyOn(
+      harness as unknown as { sync: (params: { reason?: string }) => Promise<void> },
+      "sync",
+    );
+    sync.mockImplementationOnce(async () => {
+      activity.listener?.(true);
+      harness["requestIndexRecovery"](true);
+      throw new Error("provider outage");
+    });
+    harness.formatUpgradePending = true;
+    harness["sessionFullSyncPending"] = true;
+    await append("startup");
+    await advanceSessionTime(30_000);
+    expect(sync).toHaveBeenCalledOnce();
+
+    await advanceSessionTime(59_999);
+    expect(harness.syncCalls).toEqual([]);
+    await advanceSessionTime(1);
+    expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
+    sync.mockRestore();
+  });
+
+  it("waits for the next recovery pass when a requested upgrade fails without a retry time", async () => {
+    harness["sources"].clear();
+    harness["sources"].add("memory");
+    harness.formatUpgradePending = true;
+    const sync = vi.spyOn(
+      harness as unknown as { sync: (params: { reason?: string }) => Promise<void> },
+      "sync",
+    );
+    sync.mockRejectedValue(new Error("provider outage"));
+    harness["requestIndexRecovery"](true);
+    await advanceSessionTime(299_999);
+    expect(sync).toHaveBeenCalledOnce();
+    await advanceSessionTime(2);
+    expect(sync).toHaveBeenCalledTimes(2);
+    sync.mockRestore();
+  });
+
   it("lets a search restart the rebuild after automatic retries stop", async () => {
     await append("stopped");
     harness["sessionRetryAt"] = Infinity;
