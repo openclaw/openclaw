@@ -466,7 +466,6 @@ type SessionEntryCore = SessionEntryProvenance &
     boardFace?: SessionBoardFace;
     boardPresentation?: NonNullable<SessionRow["boardPresentation"]>;
     displayName?: string;
-    autoTitle?: string;
     delivery?: SessionDeliveryState;
     groupId?: string;
     subject?: string;

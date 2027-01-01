@@ -607,14 +607,17 @@ export async function maybeRefineSessionTitle(
     "cfg" | "agentId" | "sessionId" | "sessionKey" | "storePath" | "onTitleStateChanged"
   >,
 ): Promise<boolean> {
-  if (!params.cfg.session?.refineTitles) {
+  if (
+    !params.cfg.session?.refineTitles ||
+    autoTitleSessionKind(params.sessionKey) !== "dashboard"
+  ) {
     return false;
   }
   const sessionKey = resolveStoredSessionKeyForAgentStore(params);
   const scope = { agentId: params.agentId, sessionKey, storePath: params.storePath };
   const isAutomatic = (entry: SessionEntry) =>
-    entry.autoTitle !== undefined &&
-    entry.autoTitle === entry.displayName &&
+    entry.titleFallbackReady === true &&
+    Boolean(entry.displayName) &&
     !entry.label?.trim() &&
     !entry.incognito;
   return await sessionTitleRequests.run(
@@ -629,8 +632,22 @@ export async function maybeRefineSessionTitle(
         role: "user",
         limit: 20,
       });
-      const messages = recent.flatMap(({ text }) => resolveSessionTitleSource(text) ?? []);
+      const sources = recent.flatMap(({ text }) => resolveSessionTitleSource(text) ?? []);
+      const opening = sources.findIndex((text) => !isThinTitleOpening(text));
+      const messages = opening < 0 ? [] : sources.slice(opening);
       if (messages.length <= SESSION_TITLE_REFINE_AFTER) {
+        return false;
+      }
+      let claimed = false;
+      await patchSessionEntryCore(
+        scope,
+        (current) => {
+          claimed = isSameSessionOccurrence(current, entry) && isAutomatic(current);
+          return claimed ? { titleFallbackReady: undefined } : null;
+        },
+        { preserveActivity: true, requireWriteSuccess: true },
+      );
+      if (!claimed) {
         return false;
       }
       const title = await generateDashboardSessionTitle({
@@ -644,15 +661,18 @@ export async function maybeRefineSessionTitle(
         ].join("\n"),
         budget: new SessionTitleBudget(sessionTitleModelDeadline(params.cfg)),
       });
+      if (!title || title === entry.displayName) {
+        return false;
+      }
       let changed = false;
       await patchSessionEntryCore(
         scope,
         (current) => {
-          if (!isSameSessionOccurrence(current, entry) || !isAutomatic(current)) {
-            return null;
-          }
-          changed = Boolean(title && title !== current.displayName);
-          return { displayName: title ?? current.displayName, autoTitle: undefined };
+          changed =
+            isSameSessionOccurrence(current, entry) &&
+            current.displayName === entry.displayName &&
+            !current.label?.trim();
+          return changed ? { displayName: title } : null;
         },
         { preserveActivity: true, requireWriteSuccess: true },
       );
@@ -755,8 +775,8 @@ async function requestSessionTitle(
               persisted = "title";
               return {
                 displayName,
-                ...(timelyTitle && params.cfg.session?.refineTitles
-                  ? { autoTitle: timelyTitle }
+                ...(timelyTitle && dashboard && params.cfg.session?.refineTitles
+                  ? { titleFallbackReady: true as const }
                   : {}),
               };
             }

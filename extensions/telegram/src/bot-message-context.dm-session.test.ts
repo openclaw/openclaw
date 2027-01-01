@@ -31,7 +31,6 @@ import {
   normalizeSessionDeliveryState,
   upsertSessionEntry,
 } from "openclaw/plugin-sdk/session-store-runtime";
-import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -49,7 +48,6 @@ import {
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
-import { peekTopicName, resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
 
 let cfg: OpenClawConfig;
 let storePath: string;
@@ -124,8 +122,6 @@ function expectDelivery(sessionKey: string, context: Record<string, unknown>) {
   expect(entry(sessionKey)?.delivery).toMatchObject({ kind: "external", context });
 }
 const privateTopicKey = "agent:main:main:thread:42001:77";
-const topicScope = () =>
-  resolveTelegramTopicNameCacheScope({ cfg, accountId: "default", direct: true });
 function serviceMessage(fields: Partial<NonNullable<Update["message"]>>) {
   return { message_id: ++updateId, date: 1736380700, chat, from, ...fields };
 }
@@ -503,77 +499,6 @@ describe("Telegram recorded session destinations", () => {
       entry: { ...session, lifecycleRevision: "after-reset", systemSent: false },
     });
   }
-
-  it.each([
-    ["the subject changed", "Team offsite", ["Invoice review", "Team offsite"], 2],
-    ["the name still fits", "Invoice review", ["Invoice review"], 2],
-    ["the user typed the name again", "Team offsite", ["Invoice review"], 1],
-    ["the setting is off", "Team offsite", ["Invoice review"], 1],
-  ] as const)(
-    "reviews an automatic topic name once after six follow-ups: %s",
-    async (scenario, secondName, names, labelCalls) => {
-      cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
-      if (scenario !== "the setting is off") {
-        cfg.session = { ...cfg.session, refineTitles: true };
-      }
-      const label = vi
-        .spyOn(replyRuntime, "generateConversationLabel")
-        .mockResolvedValueOnce("Invoice review")
-        .mockResolvedValue(secondName);
-      onTestFinished(() => label.mockRestore());
-      const bot = await createBot(false, true, cfg, true);
-      const topic = { message_thread_id: 77, is_topic_message: true };
-      const send = async (text: string) => {
-        await receive(bot, { ...commandMessage(text), ...topic });
-        await harness.settleUpdates();
-      };
-      const seed = async (...texts: string[]) => {
-        for (const text of texts) {
-          await appendSessionTranscriptMessageByIdentity({
-            storePath,
-            sessionKey: privateTopicKey,
-            sessionId: entry(privateTopicKey)!.sessionId,
-            message: { role: "user", content: [{ type: "text", text }], timestamp: 1 },
-          });
-        }
-      };
-      const edits = () =>
-        apiCalls.mock.calls.flatMap(([method, payload]) =>
-          method === "editForumTopic" ? [(payload as { name: string }).name] : [],
-        );
-      await send("Review an invoice");
-      await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Invoice review"));
-      if (scenario === "the user typed the name again") {
-        for (const name of ["My name", "Invoice review"]) {
-          await receive(bot, serviceMessage({ ...topic, forum_topic_edited: { name } }));
-        }
-      }
-      await seed("Review an invoice", ...Array.from({ length: 5 }, (_, i) => `Offsite ${i + 1}`));
-      await send("Offsite 5");
-      expect(label).toHaveBeenCalledOnce();
-
-      await seed("Offsite 6");
-      await send("Offsite 6");
-      await vi.waitFor(() => expect(label).toHaveBeenCalledTimes(labelCalls));
-      const finalName = names.at(-1);
-      await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe(finalName));
-      await vi.waitFor(async () =>
-        expect((await peekTopicName(chat.id, 77, topicScope()))?.autoNamed ?? false).toBe(false),
-      );
-      if (labelCalls === 2) {
-        expect(label.mock.lastCall?.[0].userMessage).toBe(
-          [
-            "Current topic name: Invoice review",
-            "User: Review an invoice",
-            ...Array.from({ length: 6 }, (_, i) => `User: Offsite ${i + 1}`),
-          ].join("\n"),
-        );
-      }
-      await send("Offsite 7");
-      expect(label).toHaveBeenCalledTimes(labelCalls);
-      expect(edits()).toEqual(names);
-    },
-  );
 
   it("names the first task when reply preparation rolls an idle topic session", async () => {
     cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };

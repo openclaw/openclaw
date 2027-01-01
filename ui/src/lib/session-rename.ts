@@ -19,8 +19,8 @@ export function resolveSessionRenamePatch(
   storedLabel: string | undefined,
 ): { label: string | null } | null {
   const label = normalizeOptionalString(value) ?? null;
-  return label === (normalizeOptionalString(initialValue) ?? null) ||
-    label === (normalizeOptionalString(storedLabel) ?? null)
-    ? null
-    : { label };
+  const stored = normalizeOptionalString(storedLabel) ?? null;
+  const keepsStoredName =
+    stored !== null && label === (normalizeOptionalString(initialValue) ?? null);
+  return label === stored || keepsStoredName ? null : { label };
 }

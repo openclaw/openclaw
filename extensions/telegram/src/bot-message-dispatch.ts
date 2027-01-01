@@ -14,11 +14,9 @@ import {
   resolveChunkMode,
 } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import { readReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
-import { resolveAgentIdFromSessionKey } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger, danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
   getSessionEntryAsync,
-  readRecentUserAssistantTextForSession,
   recordSessionMetaFromInbound,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -61,7 +59,6 @@ import {
 } from "./topic-name-cache.js";
 
 const EMPTY_RESPONSE_FALLBACK = "No response generated. Please try again.";
-const TOPIC_LABEL_REFINE_AFTER = 6;
 const dmTopicEdits = new KeyedAsyncQueue();
 const silentReplyDispatchLogger = createSubsystemLogger("telegram/silent-reply-dispatch");
 
@@ -568,38 +565,16 @@ export const dispatchTelegramMessage = async (
     const eligible =
       initialTopic?.nameIsImplicit ??
       (!topicNameBeforeLabel || topicNameBeforeLabel === "New Thread");
-    const refine =
-      !eligible && cfg.session?.refineTitles === true && initialTopic?.autoNamed === true;
-    if ((!eligible && !refine) || entry?.label?.trim()) {
+    if (!eligible || entry?.label?.trim()) {
       return;
     }
     void runInDetachedAsyncContext(async () => {
       try {
-        let labelInput = userMessage;
-        if (refine) {
-          const recent = await readRecentUserAssistantTextForSession({
-            agentId: resolveAgentIdFromSessionKey(sessionKey),
-            storePath,
-            sessionKey,
-            role: "user",
-            limit: 20,
-          });
-          const messages = recent.filter(({ text }) => !text.startsWith("/"));
-          if (messages.length <= TOPIC_LABEL_REFINE_AFTER) {
-            return;
-          }
-          labelInput = [
-            `Current topic name: ${topicNameBeforeLabel}`,
-            ...messages.map(({ text }) => `User: ${truncateUtf16Safe(text, 300)}`),
-          ].join("\n");
-        }
         const label = await generateTopicLabel({
-          userMessage: labelInput,
-          prompt: refine
-            ? `${autoTopicConfig.prompt} The input has the current topic name and the user's messages, oldest first. If the name still covers the subject, even broadly, return it unchanged.`
-            : media?.length
-              ? autoTopicConfig.prompt
-              : `${autoTopicConfig.prompt} If the message is only a greeting or small talk with no topic or task, return exactly NO_TOPIC instead. A greeting with a task should be labeled by its task.`,
+          userMessage,
+          prompt: media?.length
+            ? autoTopicConfig.prompt
+            : `${autoTopicConfig.prompt} If the message is only a greeting or small talk with no topic or task, return exactly NO_TOPIC instead. A greeting with a task should be labeled by its task.`,
           maxLength: 128,
           cfg,
           agentId: dispatchContext.route.agentId,
@@ -640,8 +615,7 @@ export const dispatchTelegramMessage = async (
           );
           if (
             observed &&
-            (observed.name !== topicNameBeforeLabel ||
-              (refine ? !observed.autoNamed : observed.nameIsImplicit === false))
+            (observed.name !== topicNameBeforeLabel || observed.nameIsImplicit === false)
           ) {
             logVerbose("auto-topic-label: topic name changed, skipping rename");
             return false;
@@ -662,7 +636,7 @@ export const dispatchTelegramMessage = async (
           await updateTopicName(
             dispatchContext.chatId,
             topicThreadId,
-            { name: label, autoNamed: cfg.session?.refineTitles === true && !refine },
+            { name: label },
             topicNameScope,
           );
           if (
