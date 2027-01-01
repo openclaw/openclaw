@@ -6,7 +6,10 @@ import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
-import { readScheduledRequesterProfileId } from "../../cron/execution-context-registry.js";
+import {
+  readScheduledRequesterCeiling,
+  readScheduledRequesterProfileId,
+} from "../../cron/execution-context-registry.js";
 import { createCronMutationCompletion } from "../../cron/mutation-completion.js";
 import type { AgentRuntimeIdentity } from "../../gateway/agent-runtime-identity-token.js";
 import type { CallGatewayOptions } from "../../gateway/call.js";
@@ -544,6 +547,7 @@ export async function callInProcessGatewayToolWithCreation<T = Record<string, un
   const scheduledProfileId = operatorProfileId
     ? undefined
     : readScheduledRequesterProfileId(caller);
+  const scopeLimit = scheduledProfileId && readScheduledRequesterCeiling(caller)?.scopes;
   const requesterProfileId =
     operatorProfileId ??
     scheduledProfileId ??
@@ -555,6 +559,7 @@ export async function callInProcessGatewayToolWithCreation<T = Record<string, un
           ...creation,
           requesterProfileId,
           ...(scheduledProfileId ? { startedByAutomation: true as const } : {}),
+          ...(scopeLimit ? { scopeLimit } : {}),
         }
       : creation;
   return await callInProcessGatewayToolBound(method, params, {

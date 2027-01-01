@@ -37,6 +37,7 @@ type Case = {
   name: string;
   creator?: string;
   startedByAutomation?: true;
+  scopeLimit?: string[];
   assignedBy?: "agent" | "person";
   assignedAt?: number;
   config?: OpenClawConfig;
@@ -99,6 +100,7 @@ async function startedChat(stateDir: string, chat: Omit<Case, "name">) {
       requesterSenderIsOwner: true,
       spawnDepth: 1,
       ...(chat.startedByAutomation && { startedByAutomation: true }),
+      ...(chat.scopeLimit && { scopeLimit: chat.scopeLimit }),
     },
   });
   assignSessionOwner(target, {
@@ -181,6 +183,24 @@ it.each<Case>([
     creator: "agent:main:dashboard:other",
     startedByAutomation: true,
     assignedAt: createdAt + 1,
+  },
+  {
+    name: "started by an automation saved with fewer scopes",
+    scopeLimit: ["operator.cron", "operator.sessions.write"],
+    continuesWith: ["operator.cron", "operator.sessions.write"],
+  },
+  {
+    name: "started by an automation saved with fewer scopes that runs in another chat",
+    creator: "agent:main:dashboard:other",
+    startedByAutomation: true,
+    scopeLimit: ["operator.cron", "operator.sessions.write"],
+    continuesWith: ["operator.cron", "operator.sessions.write"],
+  },
+  {
+    name: "started by an administrator's automation saved with fewer scopes",
+    config: role(["operator.admin"]),
+    scopeLimit: ["operator.write"],
+    continuesWith: ["operator.write"],
   },
   {
     name: "started from another chat",
