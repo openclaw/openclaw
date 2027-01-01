@@ -1,10 +1,12 @@
 import { createSignal, onSettled } from "solid-js";
 import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
-import type { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
-import type { watchSentMessage } from "./chat-sent-state.runtime.ts";
+import type { watchSentMessage } from "./chat-sent-state.runtime.tsx";
 
-export function createSentState(sent: () => ReturnType<typeof readSentTo>) {
+export function createSentState(
+  sent: () => unknown,
+  message: Parameters<typeof watchSentMessage>[1],
+) {
   const gateway = useOptionalApplication()?.gateway;
   const [live, setLive] = createSignal<ReturnType<typeof watchSentMessage>>();
   onSettled(() => {
@@ -13,10 +15,10 @@ export function createSentState(sent: () => ReturnType<typeof readSentTo>) {
     }
     let disposed = false;
     let stop: (() => void) | undefined;
-    void retryControlUiImport(() => import("./chat-sent-state.runtime.ts")).then(
+    void retryControlUiImport(() => import("./chat-sent-state.runtime.tsx")).then(
       (runtime) => {
         if (!disposed) {
-          const watched = runtime.watchSentMessage(gateway, sent);
+          const watched = runtime.watchSentMessage(gateway, message);
           stop = watched.stop;
           setLive(watched);
         }
@@ -28,9 +30,5 @@ export function createSentState(sent: () => ReturnType<typeof readSentTo>) {
       stop?.();
     };
   });
-  return {
-    state: () => live()?.state() ?? sent()?.state,
-    canResend: () => live()?.canResend() ?? false,
-    resend: () => live()?.resend(),
-  };
+  return live;
 }

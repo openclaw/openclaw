@@ -1,8 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  normalizeOptionalString,
-  readNonBlankString,
-} from "@openclaw/normalization-core/string-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ChatItem, ToolCard } from "./chat-types.ts";
 import { readMessageSenderSession } from "./message-normalizer.ts";
 import { extractToolCardsCached, readSentSessionMessage } from "./tool-cards.ts";
@@ -25,8 +22,6 @@ export function readSentTo(message: unknown) {
     recipient,
     state,
     runId: normalizeOptionalString(sentTo.runId),
-    runEnded: sentTo.runEnded === true,
-    text: readNonBlankString(sentTo.text),
     error: normalizeOptionalString(sentTo.error),
   };
 }
@@ -76,8 +71,6 @@ export function sentSessionMessages(
             ...sent.recipient,
             state: sent.state,
             runId: sent.runId,
-            runEnded: sent.runEnded,
-            text: sent.text,
             error: sent.error,
           },
         },

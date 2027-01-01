@@ -135,11 +135,12 @@ export function ForwardedAttribution(props: {
         props.options.agents?.some((agent) => agent.id === agentId)),
     );
   };
-  const sent = createMemo(() => readSentTo(props.group.messages?.[0]?.message));
-  const sentState = createSentState(sent);
+  const message = () => props.group.messages?.[0]?.message;
+  const sent = createMemo(() => readSentTo(message()));
+  const live = createSentState(sent, message);
   const from = () =>
     sent()
-      ? t(`chat.toolCards.sessionSend.${sentState.state()!}`)
+      ? t(`chat.toolCards.sessionSend.${live()?.state() ?? sent()!.state}`)
       : props.group.recipientSession
         ? t("chat.messages.replyTo")
         : props.options.updateCount === undefined
@@ -195,7 +196,7 @@ export function ForwardedAttribution(props: {
           </Show>
         }
       >
-        <span title={sentState.state() === "failed" ? sent()?.error : undefined}>{from()}</span>{" "}
+        <span title={live()?.title()}>{from()}</span>{" "}
         <Show
           when={source().sourceIsOtherAgent}
           fallback={<ForwardedLink source={source()} basePath={props.options.basePath} />}
@@ -220,18 +221,7 @@ export function ForwardedAttribution(props: {
           </Show>
         </Show>
       </Show>
-      <Show when={sentState.canResend()}>
-        <button
-          type="button"
-          class="btn btn--xs btn--ghost"
-          aria-label={t("chat.toolCards.sessionSend.sendAgainNamed", {
-            name: initialPlainLabel(),
-          })}
-          onClick={() => void sentState.resend()}
-        >
-          {t("chat.toolCards.sessionSend.sendAgain")}
-        </button>
-      </Show>
+      {live()?.action()}
     </span>
   );
 }

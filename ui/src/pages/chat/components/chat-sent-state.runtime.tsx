@@ -1,18 +1,28 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { createSignal } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import type { ApplicationContext } from "../../../app/context.ts";
-import type { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
+import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
 import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
 import { showToast } from "../../../lib/toast.ts";
 
-type Settled = { runId: string; state?: "sent" | "queued" | "failed"; resent: boolean };
+type Settled = {
+  runId: string;
+  state?: "sent" | "queued" | "failed" | "deleted";
+  resent: boolean;
+};
 
 export function watchSentMessage(
   gateway: ApplicationContext["gateway"] | undefined,
-  sent: () => ReturnType<typeof readSentTo>,
+  message: () => { timestamp?: unknown; content?: unknown } | undefined,
 ) {
+  const sent = () => readSentTo(message());
+  const text = () => {
+    const content = message()?.content;
+    const first = Array.isArray(content) ? asNullableRecord(content[0]) : null;
+    return typeof first?.text === "string" ? first.text : "";
+  };
   const [settled, setSettled] = createSignal<Settled>();
   const [resending, setResending] = createSignal(false);
   const receipt = () => {
@@ -24,29 +34,25 @@ export function watchSentMessage(
     state() === "failed" &&
     receipt()?.resent === false &&
     !resending() &&
-    /^\s*[^\s/!]/u.test(sent()?.text ?? "") &&
+    /^\s*[^\s/!]/u.test(text()) &&
     Boolean(
       gateway && canCallGatewayMethod(gateway.snapshot, "chat.send", "operator.sessions.write"),
     );
   const read = async (): Promise<Settled | undefined> => {
     const send = sent();
     const runId = send?.runId;
-    if (
-      !runId ||
-      receipt()?.state === "sent" ||
-      !["queued", "sent", "failed"].includes(state() ?? "")
-    ) {
+    if (!runId || !["queued", "sent", "failed"].includes(state() ?? "")) {
       return undefined;
     }
     const reply = await gateway?.snapshot.client
-      ?.request<{ inputReceipts?: { runId: string; state: string; cancelled?: true }[] }>(
-        "sessions.get",
-        {
-          key: send.recipient.sessionKey,
-          limit: 1,
-          inputRunIds: [runId, resendRunId(runId)],
-        },
-      )
+      ?.request<{
+        inputReceipts?: { runId: string; state: string; cancelled?: true }[];
+        sessionCreatedAt?: number | null;
+      }>("sessions.get", {
+        key: send.recipient.sessionKey,
+        limit: 1,
+        inputRunIds: [runId, resendRunId(runId)],
+      })
       .catch(() => undefined);
     if (!reply?.inputReceipts) {
       return undefined;
@@ -54,17 +60,19 @@ export function watchSentMessage(
     const find = (id: string) => reply.inputReceipts?.find((entry) => entry.runId === id);
     const second = find(resendRunId(runId));
     const latest = second ?? find(runId);
+    const createdAt = reply.sessionCreatedAt;
+    const deleted = createdAt === null || Number(createdAt) > Number(message()?.timestamp);
     const next: Settled = {
       runId,
       resent: Boolean(second),
-      state: latest?.cancelled
-        ? "failed"
-        : latest?.state === "consumed"
-          ? "sent"
-          : latest?.state === "pending"
-            ? "queued"
-            : send.runEnded
-              ? "sent"
+      state: deleted
+        ? "deleted"
+        : latest?.cancelled
+          ? "failed"
+          : latest?.state === "consumed"
+            ? "sent"
+            : latest?.state === "pending"
+              ? "queued"
               : undefined,
     };
     setSettled(next);
@@ -85,7 +93,7 @@ export function watchSentMessage(
       if (!current.resent && (current.state ?? send.state) === "failed") {
         await client.request("chat.send", {
           sessionKey: send.recipient.sessionKey,
-          message: send.text,
+          message: text(),
           deliver: false,
           widgetPrompt: true,
           idempotencyKey: resendRunId(send.runId),
@@ -113,7 +121,26 @@ export function watchSentMessage(
       void read();
     }
   });
-  return { state, canResend, resend, stop };
+  const action = () => (
+    <Show when={canResend()}>
+      <button
+        type="button"
+        class="btn btn--xs btn--ghost"
+        aria-label={t("chat.toolCards.sessionSend.sendAgainNamed", {
+          name: sent()?.recipient.label ?? sent()?.recipient.sessionKey ?? "",
+        })}
+        onClick={() => void resend()}
+      >
+        {t("chat.toolCards.sessionSend.sendAgain")}
+      </button>
+    </Show>
+  );
+  return {
+    state,
+    title: () => (state() === "failed" ? sent()?.error : undefined),
+    action,
+    stop,
+  };
 }
 
 function resendRunId(runId: string): string {

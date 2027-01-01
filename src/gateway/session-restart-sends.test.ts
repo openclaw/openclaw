@@ -177,7 +177,11 @@ it.each(cases)("settles an interrupted send only from proof: $name", async (test
         ),
         cards: messages
           .flatMap((message, index) => project({ kind: "message", key: String(index), message }))
-          .map((item) => readSentTo(item.message)),
+          .map((item) =>
+            Object.assign({}, readSentTo(item.message), {
+              text: (item.message as { content: { text: string }[] }).content[0]!.text,
+            }),
+          ),
       };
     };
     await settle();

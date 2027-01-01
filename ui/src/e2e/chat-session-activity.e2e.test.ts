@@ -223,17 +223,20 @@ suite.define(() => {
         await expect.poll(async () => (await labels())[3]).toMatch(/^Sent message/u);
         expect(await again.count()).toBe(0);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        await gateway.setMethodResponse("sessions.get", { messages: [], inputReceipts: [] });
-        await page.reload();
-        await cards.nth(3).waitFor();
-        await expect
-          .poll(labels)
-          .toEqual([
-            expect.stringMatching(/^Sent message/u),
-            expect.stringMatching(/^Queued message/u),
-            expect.stringMatching(/^Sent message/u),
-            expect.stringMatching(/^Queued message/u),
-          ]);
+        for (const sessionCreatedAt of [null, 5_000]) {
+          await gateway.setMethodResponse("sessions.get", {
+            messages: [],
+            inputReceipts: [],
+            sessionCreatedAt,
+          });
+          await page.reload();
+          await cards.nth(3).waitFor();
+          await expect
+            .poll(labels)
+            .toEqual(sends.map(() => expect.stringMatching(/^Chat deleted/u)));
+          expect(await again.count()).toBe(0);
+        }
+        await picture("deleted");
       },
     );
   });

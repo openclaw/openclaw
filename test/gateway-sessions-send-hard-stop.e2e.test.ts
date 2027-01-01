@@ -144,7 +144,11 @@ it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
       );
       const card = (await history(sender))
         .flatMap((message, index) => project({ kind: "message", key: String(index), message }))
-        .map((item) => readSentTo(item.message))
+        .map((item) =>
+          Object.assign({}, readSentTo(item.message), {
+            text: (item.message as { content: { text: string }[] }).content[0]?.text,
+          }),
+        )
         .at(-1);
       const copies = (await history(receiver)).filter((message) => {
         const { role } = message as { role?: string };
@@ -153,7 +157,7 @@ it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
       return {
         state: card?.state,
         text: card?.text,
-        to: card?.recipient.sessionKey,
+        to: card?.recipient?.sessionKey,
         copies,
       };
     };
