@@ -236,7 +236,7 @@ describe("session category mutations", () => {
     await h.sessions.refresh({ agentId: "main", force: true });
     h.describe.mockResolvedValue({ session: { ...hidden, updatedAt: 9 } });
     h.replies[0]!.reject(new Error("answer lost"));
-    h.replies[1]!.reject(new Error("answer lost"));
+    h.confirm(1, "Alpha");
     await h.sessions
       .patch(initial.key, { sidebarRoot: true }, { ...options, deferListRefresh: true })
       .catch(() => undefined);
@@ -244,6 +244,23 @@ describe("session category mutations", () => {
     expect(patches.map(([, params]) => params)).not.toContainEqual(
       expect.objectContaining({ expectedSidebarParentKey: { hiddenAt: 9 } }),
     );
+  });
+
+  it("keeps the place a drag started from when it is sent again", async () => {
+    h.describe.mockResolvedValue({ session: initial });
+    h.replies[0]!.reject(new Error("answer lost"));
+    h.confirm(1, "Beta");
+    await h.sessions.patch(
+      initial.key,
+      { category: "Beta", expectedCategory: "Before the drag" },
+      { ...options, deferListRefresh: true },
+    );
+    const patches = h.request.mock.calls.filter(([method]) => method === "sessions.patch");
+    expect(patches).toHaveLength(2);
+    expect(patches[1]?.[1]).toMatchObject({
+      category: "Beta",
+      expectedCategory: "Before the drag",
+    });
   });
 
   it.each(["session", "connection"])(

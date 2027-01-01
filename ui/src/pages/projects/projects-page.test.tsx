@@ -697,7 +697,9 @@ describe("ProjectsPage", () => {
         request.mock.calls.filter(([method]) => method === "projects.list").length,
       ).toBeGreaterThan(1),
     );
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 50);
+    });
     expect(request.mock.calls.filter(([method]) => method === "projects.remove")).toHaveLength(1);
   });
 

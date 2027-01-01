@@ -97,7 +97,8 @@ async function readPlacementForRetry(
   if (!session || (!saved && !unchanged)) {
     throw lost;
   }
-  return { saved, patch: { ...patch, ...expectedPlacement(session) } };
+  const current = expectedPlacement(session);
+  return { saved, patch: saved ? { ...patch, ...current } : { ...current, ...patch } };
 }
 
 function finishPlacementAfterReconnect(
