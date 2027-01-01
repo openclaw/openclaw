@@ -19,7 +19,12 @@ export function readSentTo(message: unknown) {
   }
   // SAFETY: Only sentSessionMessages writes this field, from readSentSessionMessage's state.
   const state = sentTo.state as SentState;
-  return { recipient, state, runId: normalizeOptionalString(sentTo.runId) };
+  return {
+    recipient,
+    state,
+    runId: normalizeOptionalString(sentTo.runId),
+    error: normalizeOptionalString(sentTo.error),
+  };
 }
 
 export function sentSessionMessages(
@@ -69,7 +74,12 @@ export function sentSessionMessages(
           timestamp: entry.timestamp,
           runId: card.runId,
           content: [{ type: "text", text: sent.text }],
-          [SENT_TO]: { ...sent.recipient, state: sent.state, runId: sent.runId },
+          [SENT_TO]: {
+            ...sent.recipient,
+            state: sent.state,
+            runId: sent.runId,
+            error: sent.error,
+          },
         },
       };
       cache.set(key, message);

@@ -207,6 +207,7 @@ export async function executeWorkspaceFilesystemOperation(
             break;
           case "create":
             await root.create(absolutePath, effect.content, {
+              mode: effect.executableBits === undefined ? undefined : 0o600 | effect.executableBits,
               mutationSymlinks: "reject",
               assertBeforeMutation,
             });

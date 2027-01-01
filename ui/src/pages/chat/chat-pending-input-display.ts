@@ -61,7 +61,10 @@ export function preparePendingInputQueueItems(
         input.runId &&
         isRealUserInput(input.message),
     )
-    .toSorted((left, right) => left.acceptedAt - right.acceptedAt)
+    .toSorted(
+      (left, right) =>
+        (left.order ?? Infinity) - (right.order ?? Infinity) || left.acceptedAt - right.acceptedAt,
+    )
     .map<ChatQueueDisplayItem>((input) => {
       const text = describePendingInputMessage(input.message, preparation);
       const { normalizedMessage, displayMarkdown, humanMentions } = prepareChatMessageRender(
@@ -74,6 +77,12 @@ export function preparePendingInputQueueItems(
         createdAt: input.acceptedAt,
         pendingRunId: input.runId,
         serverQueued: true,
+        paused: input.paused,
+        orderKey: input.order,
+        editable:
+          asNullableRecord(asNullableRecord(input.message)?.["__openclaw"])?.truncated !== true &&
+          !readPersistedMediaFacts(asNullableRecord(input.message) ?? {})?.length &&
+          normalizedMessage.content.every((part) => part.type === "text"),
         unconfirmed: input.unconfirmed,
         waitingFor: input.waitingFor,
         steering: input.steering,

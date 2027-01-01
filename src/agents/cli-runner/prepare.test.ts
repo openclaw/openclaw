@@ -3954,6 +3954,7 @@ describe("prepareCliRunContext", () => {
     { provider: "claude-cli", requester: true, older: 1 },
     { provider: "claude-cli", requester: true, older: 8 },
     { provider: "google-gemini-cli", requester: false, older: 1 },
+    { provider: "google-gemini-cli", requester: true, older: 1 },
     { provider: "claude-cli", requester: false, older: 8, stopped: true },
     { provider: "claude-cli", requester: true, older: 8, stopped: true },
     { provider: "claude-cli", requester: true, older: 1, longCaption: true },
@@ -4088,6 +4089,12 @@ describe("prepareCliRunContext", () => {
           .map((png) => png.toString("base64")),
       );
 
+      if (provider === "google-gemini-cli") {
+        expect(fresh.openClawHistoryPrompt).toContain(`${olderCaption}\n[Screenshot 1]`);
+        if (requester) {
+          expect(fresh.openClawHistoryPrompt).toContain(`${requestCaption}\n[Screenshot 2]`);
+        }
+      }
       if (provider === "claude-cli") {
         const context = expectDefined(fresh.resumeContext, "image captions");
         const json = expectDefined(
