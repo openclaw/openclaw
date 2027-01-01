@@ -117,7 +117,7 @@ export function parseMemoryReferenceLookup(lookup: string): MemoryReference | nu
     (record.fragment !== undefined && typeof record.fragment !== "string")
   ) {
     throw new Error(
-      "Invalid memory reference. Run wiki_search again and pass the complete lookup to wiki_get.",
+      "Invalid memory reference. Search again and retry with the complete lookup from the matching result.",
     );
   }
   return {

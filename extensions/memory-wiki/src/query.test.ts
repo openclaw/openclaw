@@ -1107,7 +1107,7 @@ describe("native provider records", () => {
     useProvider({ get: vi.fn(), close: vi.fn() });
     const tool = createWikiGetTool(config, appConfig);
     await expect(tool.execute("wiki-get-incomplete", { lookup })).rejects.toThrow(
-      "Invalid memory reference. Run wiki_search again and pass the complete lookup to wiki_get.",
+      "Invalid memory reference. Search again and retry with the complete lookup from the matching result.",
     );
     expect(getActiveMemoryProviderMock).not.toHaveBeenCalled();
     expect(getActiveMemorySearchManagerMock).not.toHaveBeenCalled();
