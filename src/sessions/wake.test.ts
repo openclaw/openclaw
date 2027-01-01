@@ -304,8 +304,9 @@ test("Stop between two tries ends the result", async () => {
   await vi.advanceTimersByTimeAsync(1_000);
   expect(mocks.enqueue).toHaveBeenCalledOnce();
   expect([...rows.keys()]).toEqual(["a:retry-1"]);
-  captureExecRequestCancellation({ agentId: "main", sessionKey }).cancel();
-  await vi.advanceTimersByTimeAsync(0);
+  const stop = captureExecRequestCancellation({ agentId: "main", sessionKey });
+  stop.cancel();
+  await stop.settle();
   expect(withheld).toEqual([["a:retry-1", "user-stop"]]);
   await vi.advanceTimersByTimeAsync(10 * 60_000);
   expect(mocks.enqueue).toHaveBeenCalledOnce();
