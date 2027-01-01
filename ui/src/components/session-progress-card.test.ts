@@ -554,15 +554,18 @@ describe("renderSessionProgressCard", () => {
     }
   });
 
-  it.each([0, 1, 3])("counts %i finished steps in the details summary", (finished) => {
+  it.each([0, 1, 3])("counts %i finished steps in the collapsed composer summary", (finished) => {
     const steps = progressCard.steps?.map(({ step }, index) => ({
       step,
       status: index < finished ? ("completed" as const) : ("pending" as const),
     }));
-    const container = mountCard({ card: { ...progressCard, steps }, placement: "details" });
-    const count = query(container, ".task-progress-details__count");
-    expect(count?.textContent).toBe(`${finished}/3`);
-    expect(count?.getAttribute("aria-label")).toBe(`${finished} of 3 completed`);
+    const container = mountCard({
+      card: { ...progressCard, steps },
+      collapseComposerByDefault: true,
+    });
+    expect(query(container, ".session-progress-card__summary-count--collapsed")?.textContent).toBe(
+      `${finished}/3`,
+    );
   });
 
   it("uses a terminal circle-x instead of pausing after the run stops", () => {

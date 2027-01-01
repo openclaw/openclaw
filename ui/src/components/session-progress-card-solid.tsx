@@ -498,8 +498,14 @@ function DetailsCard(props: CardProps) {
                 : t("sessionProgressCard.composerTitle")}
           </span>
           <Show when={!props.desktopDetails && view().counts}>
-            <span class="task-progress-details__count" aria-label={view().countLabel}>
-              {view().counts?.completed}/{view().counts?.total}
+            <span
+              class="task-progress-details__count"
+              aria-label={t("sessionProgressCard.stepCount", {
+                current: String(view().currentPosition),
+                total: String(view().counts?.total),
+              })}
+            >
+              {view().currentPosition}/{view().counts?.total}
             </span>
           </Show>
         </span>
