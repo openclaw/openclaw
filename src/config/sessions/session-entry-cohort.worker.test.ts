@@ -280,7 +280,10 @@ it("keeps a turn's session read when other sessions are saved meanwhile, and ref
         },
         {
           change: () =>
-            assignSessionOwner(scope, { owner: newOwner, assignedBy: { type: "human", id: "admin" } }),
+            assignSessionOwner(scope, {
+              owner: newOwner,
+              assignedBy: { type: "human", id: "admin" },
+            }),
           expected: { entries: [{ sessionKey, entry: { owner: { actor: newOwner } } }] },
         },
         {
@@ -357,9 +360,7 @@ it("keeps a turn's session read when other sessions are saved meanwhile, and ref
       duringRead = (attempt) => {
         saveOther();
         if (attempt === 1) {
-          database.db
-            .prepare("DELETE FROM session_nodes WHERE session_key = ?")
-            .run(sessionKey);
+          database.db.prepare("DELETE FROM session_nodes WHERE session_key = ?").run(sessionKey);
         }
       };
       await expect(read()).rejects.toThrow("changed during read");

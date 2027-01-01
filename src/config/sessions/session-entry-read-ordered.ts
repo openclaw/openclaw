@@ -327,7 +327,7 @@ export async function withOrderedSessionEntriesInWorker<T>(
     return runOpenClawAgentWriteAdmissions(
       selected.map(({ database }) => database),
       async () => {
-        const sessionKeys = selected.map(({ input }) => input.sessionKeys);
+        const sessionKeys = selected.map((read) => read.input.sessionKeys);
         const assertNativeCurrent = captureSessionEntryNativeMutationWitness(
           selected.map(({ database }) => database),
           sessionKeys.every((keys) => keys !== undefined)
