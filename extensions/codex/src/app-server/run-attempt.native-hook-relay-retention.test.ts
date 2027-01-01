@@ -534,6 +534,17 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
       relay.authorizeRetentionAfterSuccessfulYield();
       relay.unregister();
       await expect(invoke("replacement-child")).resolves.toEqual(relaySuccess);
+      for (let i = 0; i < 31; i++) {
+        relay.rejectPendingDirectChild(`pending-${i}`, "Codex child turn completed");
+      }
+      releaseChild();
+      releaseChild = undefined;
+      expect(registration(relay.relayId)).toBeDefined();
+      await expect(invoke("replacement-child")).rejects.toThrow("retained invocation not allowed");
+      await expect(invoke("pending-31")).rejects.toThrow("retained invocation not allowed");
+
+      releaseChild = relay.claimDirectChild("pending-31");
+      await expect(invoke("pending-31")).resolves.toEqual(relaySuccess);
       releaseChild();
       releaseChild = undefined;
       await expect(invoke("replacement-child")).rejects.toThrow(/not found|inactive/);
