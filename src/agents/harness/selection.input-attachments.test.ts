@@ -113,6 +113,14 @@ async function prepareRememberedOwnerConsent() {
   };
 }
 
+it("rejects a runtime-registered Codex before a no-bootstrap attempt", async () => {
+  const { attempt, nativeStart } = await prepareRememberedOwnerConsent();
+  await expect(
+    runAgentHarnessAttempt({ ...attempt, bootstrapContextMode: "none" }),
+  ).rejects.toThrow("requires workspace isolation");
+  expect(nativeStart).not.toHaveBeenCalled();
+});
+
 it("runs a native harness in full mode under remembered owner consent", async () => {
   const { attempt, nativeStart } = await prepareRememberedOwnerConsent();
   await runAgentHarnessAttempt(attempt);
