@@ -384,7 +384,7 @@ async function capacityBaseChangedAt(io, github, pr, now) {
 async function capacityMergeResults(snapshot, io, github, checksGithub) {
   const { pr } = snapshot;
   const sha = pr.merge_commit_sha;
-  if (typeof sha !== "string" || !/^[a-f0-9]{40}$/.test(sha)) {
+  if (pr.mergeable !== true || typeof sha !== "string" || !/^[a-f0-9]{40}$/.test(sha)) {
     throw new Error("Current test merge commit is unavailable");
   }
   let count;
@@ -417,6 +417,7 @@ async function capacityMergeResults(snapshot, io, github, checksGithub) {
   );
   const { data: current } = await io.call(github.rest.pulls.get, { pull_number: pr.number });
   if (
+    current.mergeable !== true ||
     current.merge_commit_sha !== sha ||
     admissionKey(current) !== admissionKey(pr) ||
     current.base?.ref !== pr.base.ref ||
@@ -511,6 +512,7 @@ export async function readContributorCapacity({
           pr.state === "open" &&
           !pr.merged &&
           !pr.draft &&
+          pr.mergeable !== false &&
           labelsOf(pr).includes("status: 👀 ready for maintainer look"),
         "all-heads",
       );
@@ -524,6 +526,7 @@ export async function readContributorCapacity({
       if (
         PROTECTED_PR_LIMIT > 0 &&
         !snapshot.pr.draft &&
+        snapshot.pr.mergeable !== false &&
         labelsOf(snapshot.pr).includes("status: 👀 ready for maintainer look")
       ) {
         const branch = snapshot.pr.base?.ref;

@@ -34,6 +34,7 @@ function entry(number, ready = false) {
       merged: false,
       locked: false,
       draft: false,
+      mergeable: true,
       merge_commit_sha: number.toString(16).padStart(40, "e"),
       user: author,
       author_association: "CONTRIBUTOR",
@@ -555,13 +556,17 @@ describe("protected contributor capacity", () => {
     assert.equal((await h.read()).status, "reconcile");
   });
 
-  for (const draft of [false, true]) {
-    it(`does not read CI for ineligible PRs: draft=${draft}`, async () => {
-      const h = harness(inventory(21, draft ? 20 : 0));
+  for (const ineligible of ["unlabelled", "draft", "conflicted"]) {
+    it(`does not read CI for ineligible PRs: ${ineligible}`, async () => {
+      const h = harness(inventory(21, ineligible === "unlabelled" ? 0 : 20));
       for (const snapshot of h.state.values()) {
-        snapshot.pr.draft = draft;
+        snapshot.pr.draft = ineligible === "draft";
+        if (ineligible === "conflicted") {
+          snapshot.pr.mergeable = false;
+          snapshot.pr.merge_commit_sha = null;
+        }
       }
-      h.context.payload.pull_request.draft = draft;
+      h.context.payload.pull_request = structuredClone(h.state.get(21).pr);
       const unavailable = async () => {
         throw new Error("CI must not be read for an ineligible PR");
       };
@@ -1279,7 +1284,13 @@ describe("protected contributor capacity", () => {
     assert.equal((await h.read()).status, "admit");
   });
 
-  for (const fault of ["unavailable", "partial", "missing-ref", "changed-ref"]) {
+  for (const fault of [
+    "unavailable",
+    "partial",
+    "missing-ref",
+    "unknown-mergeability",
+    "changed-ref",
+  ]) {
     it(`reconciles unverifiable test-merge evidence: ${fault}`, async () => {
       const h = harness(inventory(21, 1));
       const s = h.state.get(1);
@@ -1300,6 +1311,9 @@ describe("protected contributor capacity", () => {
       };
       if (fault === "missing-ref") {
         s.pr.merge_commit_sha = null;
+      }
+      if (fault === "unknown-mergeability") {
+        s.pr.mergeable = null;
       }
       assert.equal((await h.read()).status, "reconcile");
       await h.run();

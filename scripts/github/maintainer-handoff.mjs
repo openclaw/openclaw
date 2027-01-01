@@ -204,6 +204,9 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (pr.state !== "open" || pr.merged || pr.draft) {
     return no("closed-or-draft");
   }
+  if (pr.mergeable === false) {
+    return no("merge-conflict");
+  }
   if (snapshot.unstable || snapshot.historyProtection || snapshot.activityProtection) {
     return { state: "unknown", reason: "incomplete-handoff-evidence" };
   }
@@ -422,7 +425,12 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
     return pending("ci-security-not-passing");
   }
   const merge = snapshot.mergeResults;
-  if (merge?.sha !== snapshot.pr.merge_commit_sha || !merge?.runs || !merge?.statuses) {
+  if (
+    snapshot.pr.mergeable !== true ||
+    merge?.sha !== snapshot.pr.merge_commit_sha ||
+    !merge?.runs ||
+    !merge?.statuses
+  ) {
     return unknown("unverified-test-merge-results");
   }
   const useMerge = merge.runs.length > 0 || merge.statuses.length > 0;
