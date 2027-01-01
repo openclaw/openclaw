@@ -610,6 +610,16 @@ afterEach(async () => {
 it.for([
   ["end", "end", {}, "done"],
   ["cancellation", "error", { aborted: true, stopReason: "aborted" }, "killed"],
+  [
+    "stall",
+    "end",
+    {
+      aborted: true,
+      stopReason: "aborted",
+      error: "the agent made no progress, so OpenClaw stopped it",
+    },
+    "killed",
+  ],
   ["settled failure", "error", { executionSettled: true, error: "Preparation failed" }, "failed"],
 ] as const)(
   "keeps an owner claim active until its queued %s write commits",

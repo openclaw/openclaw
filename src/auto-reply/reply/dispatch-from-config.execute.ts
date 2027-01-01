@@ -215,6 +215,8 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
               },
               onObservedReplyDelivery: state.markObservedReplyDelivery,
               onExecRequestOwnersCaptured: state.noteExecRequestOwners,
+              questionPromptsHidden:
+                state.sendPolicyDenied || state.suppressAcpChildUserDelivery || deferFinalTtsText,
               typingPolicy: typing.typingPolicy,
               suppressTyping: typing.suppressTyping,
               onPartialReply: deferFinalTtsText

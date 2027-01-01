@@ -15,10 +15,10 @@ import type { ExecHostRequest } from "../infra/exec-host.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { handleSystemRunInvoke } from "./invoke-system-run.js";
+import { handleSystemRunInvoke, resolveEffectiveSystemRunExecPolicy } from "./invoke-system-run.js";
 
 it.runIf(process.platform !== "win32")(
-  "does not replay locally when a completed execution loses its socket response",
+  "authenticates only the companion dispatch and does not replay after a lost response",
   async () => {
     await withTestDir({ prefix: "oc-run-", parentDir: "/tmp" }, async (dir) => {
       await withEnvAsync(
@@ -91,6 +91,13 @@ it.runIf(process.platform !== "win32")(
               defaults: { security: "full", ask: "off", autoAllowSkills: false },
               agents: {},
             });
+            const local = await resolveEffectiveSystemRunExecPolicy({
+              cfg: {},
+              agentId: "main",
+              requireSocket: false,
+            });
+            expect(local.approvals.token).toBe("");
+            expect(local.approvals.file.socket?.token).toBeUndefined();
             const runCommand = vi.fn<Parameters<typeof handleSystemRunInvoke>[0]["runCommand"]>();
             const sendInvokeResult = vi.fn();
             const sendNodeEvent = vi.fn();

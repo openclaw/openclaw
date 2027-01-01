@@ -66,7 +66,7 @@ import {
   applyChatAgentOwnerTransition,
   applySelectedChatAgent,
   refreshChatModelAuthStatus,
-  refreshChatMetadata,
+  resumeChatMetadata,
   retireChatMetadataRequests,
 } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
@@ -93,7 +93,7 @@ import { closeSlot } from "./sidebar-layout.ts";
 const adoptedWorkContextAttachments = new WeakSet<object>();
 
 export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
-  abstract focusComposerInput(): boolean;
+  private releaseOpeningHistory?: () => void;
   protected abstract forkConversation(title?: string): Promise<ChatCommandDispatchResult>;
   private panelActions: { syncLaunch: () => void; flush: () => void } | undefined;
 
@@ -110,7 +110,9 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
               sidebarRegion: this.sidebarRegionView,
               state,
               linkReaders: availableLinkReaders(this.context.gateway.snapshot),
-              pluginPanels: this.context.plugins.registrations("panels").map((entry) => entry.key),
+              pluginPanels: this.compact
+                ? []
+                : this.context.plugins.registrations("panels").map((entry) => entry.key),
               awaitDomCommit: () => this.awaitDomCommit(),
             }
           : null;
@@ -339,6 +341,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.resumeStagedAttachments();
     super.start();
     const mountGatewayOwner = this.context.gateway.snapshot.client;
+    this.releaseOpeningHistory = this.context.sessions.bindOpeningPane?.(this.sessionKey);
     this.stagedAttachmentGatewayOwner = mountGatewayOwner;
     this.paneResizeObserver = new ResizeObserver((entries) => {
       const width = entries.at(-1)?.contentRect.width;
@@ -373,7 +376,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     const refreshPresentedReads = () => {
       if (pageState.chatMetadataIsPresented?.()) {
         this.resumeTranscriptReads();
-        void refreshChatMetadata(pageState);
+        resumeChatMetadata(pageState);
         const row = selectedChatSessionRow(pageState);
         if (!this.resumeDeferredSessionHydration()) {
           this.catchUpPresentedRun(pageState, row);
@@ -388,14 +391,14 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     pageState.getWorkContext = () => this.workContext;
     pageState.isRouteSessionPending = () => this.routeResolutionPending;
     pageState.chatIsProgrammaticScroll = () => this.transcript.isProgrammaticScroll;
-    pageState.chatIsMaintenanceScroll = () => this.transcript.isMaintenanceScroll;
     pageState.chatIsTranscriptFiltered = () =>
       Boolean(getTranscriptState(this.presentationId).search.snapshot.query.trim());
     pageState.chatScrollElement = () => this.transcript.scrollElement;
     pageState.chatScrollToEnd = (options) => this.transcript.scrollToEnd(options);
     pageState.chatCancelScroll = () => this.transcript.cancelScroll();
     pageState.reviewQueuedMessageEdit = () => this.reviewQueuedMessageEdit(pageState);
-    pageState.createChatSession = () => this.createSession();
+    pageState.createChatSession = (newCommandText, newCommandAttachments) =>
+      this.createSession(undefined, newCommandText, newCommandAttachments);
     pageState.forkChatSession = (title) => this.forkConversation(title);
     pageState.confirmConversationReset = () => this.confirmConversationReset();
     pageState.exportCurrentChat = () =>
@@ -404,7 +407,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         () => this.state === pageState && this.presented && this.isConnected,
       );
     pageState.refreshSessionPullRequests = (options) => this.refreshSessionPullRequests(options);
-    pageState.openSessionCompanion = (question) => this.openSessionCompanion(pageState, question);
+    pageState.openSessionCompanion = (question, attachments) =>
+      this.openSessionCompanion(pageState, question, "", attachments);
     this.state = pageState;
     if (this.sessionKey) {
       const initialSessionKey = this.setPaneSessionKey(this.sessionKey);
@@ -461,6 +465,9 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     chatState.addCleanup(listen(window, BROWSER_ANNOTATION_EVENT, handleBrowserAnnotation));
     chatState.addCleanup(
       this.context.gateway.subscribe((next) => {
+        if (next.client !== pageState.client) {
+          this.releaseOpeningHistory = this.context.sessions.bindOpeningPane?.(this.sessionKey);
+        }
         this.applyGatewaySnapshot(next);
         this.activateComposerPresentation();
         this.synchronizeForegroundTranscript();
@@ -620,6 +627,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         resolveSessionKey(this.state.sessionKey, this.context.gateway.snapshot.hello) !==
           nextSessionKey
       ) {
+        this.releaseOpeningHistory?.();
         this.retireTranscriptReads();
       }
       if (nextSessionKey) {
@@ -712,9 +720,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         this.state.updateSidebarLayout(layout, { geometryOnly: true });
       }
     }
-    this.setConversationVisible(
-      Boolean(
-        this.state &&
+    if (this.state) {
+      this.setConversationVisible(
         this.isSlotShown(
           resolveSidebarLayoutForBoard({
             board: this.resolveBoardView(),
@@ -723,12 +730,14 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           }),
           "conversation",
         ),
-      ),
-    );
+      );
+    }
     void this.startPresentedWelcome();
   }
 
   override dispose() {
+    this.releaseOpeningHistory?.();
+    this.releaseOpeningHistory = undefined;
     this.forgetMobilePresentation();
     this.retireTranscriptReads();
     this.panelActions = undefined;

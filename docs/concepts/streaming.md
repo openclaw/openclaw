@@ -55,13 +55,18 @@ use `streaming.block.enabled` for that. Two channels differ:
 
 All five support `off`, `partial`, `block`, and `progress`.
 
-Preview size keys, under `channels.<channel>.streaming.preview.chunk`:
+Discord preview size keys, under `channels.discord.streaming.preview.chunk`:
 
 | Key               | Default                                        |
 | ----------------- | ---------------------------------------------- |
 | `minChars`        | `200`                                          |
 | `maxChars`        | `800`, limited by the channel `textChunkLimit` |
 | `breakPreference` | `"paragraph"`                                  |
+
+Telegram block previews rotate at the selected chunk object’s `maxChars`;
+`minChars` and `breakPreference` do not control rotation. An account’s chunk object
+replaces the channel object, so include `maxChars` there to keep a custom maximum.
+Mattermost, Slack, and MS Teams do not use `streaming.preview.chunk` sizes.
 
 <a id="runtime-behavior" />
 
@@ -145,8 +150,10 @@ This example shows tool progress in Telegram without command text:
 }
 ```
 
-The same keys work for `channels.discord`, `channels.matrix`, `channels.mattermost`,
-`channels.msteams`, and Slack.
+The same progress keys work for `channels.discord`, `channels.matrix`,
+`channels.mattermost`, `channels.msteams`, and Slack. On Matrix, use
+`streaming.progress.commandText` for command text in partial and progress previews;
+`streaming.preview.commandText` is not supported in the channel configuration.
 
 ## Progress draft rendering
 
@@ -202,7 +209,7 @@ Exceptions:
 
 - Matrix sends block replies only with `streaming.block.enabled: true`.
 - On Discord and Telegram, a preview mode that you set yourself wins over `blockStreamingDefault: "on"`. Set `streaming.block.enabled: true` to use block replies there.
-- QQ Bot has no `streaming.block` keys. It sends block replies unless `channels.qqbot.streaming.mode` is `"off"`.
+- QQ Bot has no `streaming.block` keys. While streaming is on in a DM, it doesn't send block replies.
 - If a hook that changes replies prevents Telegram previews, finished blocks are sent as normal messages, unless block streaming is explicitly off.
 
 <a id="chunking-algorithm-low-high-bounds" />
@@ -281,7 +288,7 @@ flat keys in the first row.
 | Discord      | `streamMode`, boolean `streaming`                       | `streaming.mode`                              |
 | Feishu       | boolean `streaming`                                     | `streaming.mode`                              |
 | Matrix       | text or boolean `streaming`                             | `streaming.mode`                              |
-| QQ Bot       | boolean `streaming`, `streaming.c2cStreamApi`           | `streaming.mode`, `streaming.nativeTransport` |
+| QQ Bot       | `streaming.nativeTransport`, `streaming.c2cStreamApi`   | `streaming.mode`                              |
 | Slack        | `streamMode`, boolean `streaming`, `nativeStreaming`    | `streaming.mode`, `streaming.nativeTransport` |
 | Telegram     | `streamMode`, text or boolean `streaming`               | `streaming.mode`                              |
 

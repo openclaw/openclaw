@@ -341,6 +341,8 @@ describe("registerChannelsCli", () => {
 
   it.each([
     ["--token tok telegram", {}, 2],
+    ["--token tok -- telegram", {}, 2],
+    ["--name -- --token tok -- telegram", { name: "--" }, 2],
     ["--account work telegram --token tok", { account: "work" }, 1],
   ] as const)("finds a positional channel in %s", async (args, expected, reads) => {
     for (let read = 0; read < reads; read++) {

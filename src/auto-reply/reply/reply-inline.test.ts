@@ -61,6 +61,12 @@ describe("extractInlineSimpleCommand", () => {
     },
   );
 
+  it("leaves a /commands search whole and still finds an embedded /commands", () => {
+    expect(extractInlineSimpleCommand("/commands model")).toBeNull();
+    expect(extractInlineSimpleCommand("/commands")?.command).toBe("/commands");
+    expect(extractInlineSimpleCommand("show me /commands please")?.command).toBe("/commands");
+  });
+
   it("returns null for empty body", () => {
     expect(extractInlineSimpleCommand("")).toBeNull();
     expect(extractInlineSimpleCommand(undefined)).toBeNull();

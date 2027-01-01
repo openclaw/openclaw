@@ -163,7 +163,7 @@ Peer names must begin with a lowercase letter or number and can also contain per
 
 ## Session isolation
 
-Each peer and `contextId` pair gets its own agent session, regardless of `session.dmScope`. Remote peer content never joins your main session, and one peer cannot read another peer's conversation.
+Each peer and `contextId` pair gets its own agent session, regardless of `session.dmScope`. Remote peer content never joins your main session, and one peer cannot read another peer's conversation. New sessions are titled `<peer>: <contextId>` unless renamed.
 
 For agent bindings, use the configured peer name as the direct-peer ID, such as `hermes`. A context-specific `hermes:<contextId>` binding wins over the peer binding, which wins over broader A2A account or channel routes.
 

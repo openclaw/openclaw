@@ -174,17 +174,20 @@ describe("anthropic provider replay hooks", () => {
     expect(classify({ code: "RATE_LIMIT_ERROR" })).toBe("rate_limit");
     expect(classify({ code: "API_ERROR" })).toBe("server_error");
     expect(classify({ errorType: "UNKNOWN_ERROR", code: "INSUFFICIENT_QUOTA" })).toBeUndefined();
-    expect(
-      classify({
-        status: 429,
-        errorType: "rate_limit_error",
-        errorMessage:
-          '429 {"error":{"type":"rate_limit_error","details":{"disabled_reason":"org_level_disabled","error_code":"credits_required","exhausted_included_allowance":false}}}',
-      }),
-    ).toBe("billing");
+    for (const errorMessage of [
+      '429 {"error":{"type":"rate_limit_error","details":{"disabled_reason":"org_level_disabled","error_code":"credits_required","exhausted_included_allowance":false}}}',
+      '429 {"error":{"type":"rate_limit_error","message":"You have reached your API usage limits: ...","details":{"error_code":"enforced_spend_limit_reached"}}}',
+    ]) {
+      expect(classify({ status: 429, errorType: "rate_limit_error", errorMessage })).toBe(
+        "billing",
+      );
+    }
     for (const errorMessage of [
       "The response did not include credits_required",
       '{"error":{"details":{"error_code":"credits_required_extra"}}}',
+      "The response did not include enforced_spend_limit_reached",
+      '{"error":{"details":{"error_code":"enforced_spend_limit_reached_extra"}}}',
+      '{"error":{"details":{"error_code":"schema_compilation_rate_limit_exceeded"}}}',
     ]) {
       expect(classify({ status: 429, errorType: "rate_limit_error", errorMessage })).toBe(
         "rate_limit",
@@ -427,12 +430,22 @@ describe("anthropic provider replay hooks", () => {
     ).toBeUndefined();
   });
 
+  it("uses the canonical output limit for a forward-compatible Claude alias", () => {
+    expectFields(resolveModel("claude-6-1"), { maxTokens: 128_000 });
+  });
+
   it.each([
     [makeModel("claude-mythos-preview"), { thinkingLevelMap: { max: "max" } }],
     [
       makeModel("claude-sonnet-4-6", { maxTokens: 128, maxTokensSource: "configured" }),
       { maxTokens: 128, maxTokensSource: "configured" },
     ],
+    [
+      makeModel("claude-opus-5-5", { maxTokens: 8192, maxTokensSource: "configured" }),
+      { maxTokens: 8192, maxTokensSource: "configured" },
+    ],
+    [makeModel("claude-opus-5-6", { maxTokens: 160_000 }), { maxTokens: 160_000 }],
+    [makeModel("claude-sonnet-5-20261101", { maxTokens: 64_000 }), { maxTokens: 128_000 }],
     [
       makeModel("claude-opus-4-7", { provider: "claude-cli", contextTokens: 200_000 }),
       { contextWindow: 200_000, contextTokens: 200_000, maxTokens: 128_000 },
