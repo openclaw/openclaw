@@ -94,6 +94,7 @@ internal fun EndPullShortcutSettingsScreen(
 internal fun chatEndPullTarget(
   viewModel: MainViewModel,
   onOpenSessions: () -> Unit,
+  onOpenChatInfo: () -> Unit,
 ): ChatEndPullTarget? {
   val enabled by viewModel.chatEndPullEnabled.collectAsState()
   if (!enabled) return null
@@ -104,12 +105,14 @@ internal fun chatEndPullTarget(
   val homeKey = viewModel.homeSessionKey()
   val destination = choice.availableFrom(isMainChat = homeKey == null || sessionKey == homeKey, hasMessages = hasMessages && connected, hasInfo = false)
   val openSessions by rememberUpdatedState(onOpenSessions)
+  val openChatInfo by rememberUpdatedState(onOpenChatInfo)
   return remember(viewModel, destination, homeKey) {
     ChatEndPullTarget(endPullLabel(destination)) {
       when (destination) {
         ChatEndPullDestination.NewChat -> viewModel.startNewChat(worktree = false)
         ChatEndPullDestination.MainChat -> homeKey?.let { viewModel.switchChatSession(it, viewModel.chatSessionOwnerAgentId.value) }
-        else -> openSessions()
+        ChatEndPullDestination.ChatInfo -> openChatInfo()
+        ChatEndPullDestination.Sessions -> openSessions()
       }
     }
   }

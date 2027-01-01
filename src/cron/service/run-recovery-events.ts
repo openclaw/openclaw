@@ -16,8 +16,11 @@ export function emitInterruptedCronRun(
     completionStatus: "failed",
     error: STARTUP_INTERRUPTED_ERROR,
     delivered: false,
-    deliveryStatus: "unknown",
-    deliveryError: STARTUP_INTERRUPTED_ERROR,
+    deliveryStatus: interrupted.deliveryStatus ?? "unknown",
+    deliveryError:
+      (interrupted.deliveryStatus ?? "unknown") === "unknown"
+        ? STARTUP_INTERRUPTED_ERROR
+        : undefined,
     failureNotificationDelivery: job ? failureNotificationDeliveryFromJobState(job) : undefined,
     runId: interrupted.runId,
     runAtMs: interrupted.runAtMs,

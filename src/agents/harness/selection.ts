@@ -872,6 +872,7 @@ function withoutPluginHarnessPrivateState(
     supportsTurnScopedToolRestrictions: _supportsTurnScopedToolRestrictions,
     prepareContinuationRetryCount: _prepareContinuationRetryCount,
     allowThinkLevelClamp: _allowThinkLevelClamp,
+    exchangedKeyHash: _exchangedKeyHash,
     typedInChatWindow: _typedInChatWindow,
     __openclawSourceReplyDeliveryRuntime: _sourceReplyDeliveryRuntime,
     ...pluginParams

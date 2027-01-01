@@ -209,6 +209,7 @@ extension RootSidebarModel {
             guard node.id != read.chat, node.session.hasActiveRun != true else { return nil }
             return self.recentPage(for: node.id, app: app)
         }
-        return try await store.missingRecentPages(pages)
+        let unread = Set(ordered.lazy.filter { $0.session.unread == true }.map(\.id))
+        return try await store.missingRecentPages(pages, unread: unread)
     }
 }

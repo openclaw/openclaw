@@ -135,9 +135,9 @@ class OverviewLayoutTest {
       .assertIsDisplayed()
       .assertHasClickAction()
     composeRule.onNodeWithText("Open Talk").assertHasClickAction()
-    composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("View all"))
     composeRule
       .onNodeWithText("View all")
+      .performScrollTo()
       .assertIsDisplayed()
       .assertHasClickAction()
     composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(AndroidScreenshotFixture.primarySessionTitle))
