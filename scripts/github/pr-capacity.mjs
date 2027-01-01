@@ -132,7 +132,10 @@ function unlabelledAtCapacityEpisode(snapshot, episode, now) {
   if (!ordered.length) {
     return !labelled;
   }
-  if ((ordered.at(-1).event === "labeled") !== labelled) {
+  if (
+    (ordered.at(-1).event === "labeled") !== labelled ||
+    ordered.some((event, index) => index > 0 && event.event === ordered[index - 1].event)
+  ) {
     return false;
   }
   const openingSecond = Math.floor(episode.at / 1000);
@@ -773,7 +776,30 @@ export async function readContributorCapacity({
           }
         }
       }
-      return evaluateCapacity(snapshots, candidate.number, now);
+      const decision = evaluateCapacity(snapshots, candidate.number, now);
+      if (decision.status === "restrict") {
+        const openingSecond = Math.floor(capacityEpisode(current).at / 1000);
+        const deletedAt = await lastCommentDeletion(io, candidate.number);
+        if (
+          (deletedAt && Math.floor(deletedAt / 1000) >= openingSecond) ||
+          current.comments.some(
+            (comment) =>
+              trustedBarnacle(comment) &&
+              (!time(comment.created_at) ||
+                Math.floor(time(comment.created_at) / 1000) >= openingSecond) &&
+              (comment.created_at !== comment.updated_at ||
+                current.edits.some((edit) => edit.commentId === comment.id)),
+          )
+        ) {
+          return {
+            ...decision,
+            status: "reconcile",
+            reason:
+              "An admission receipt for this opening may have been removed or edited; the PR stays open and counted for reconciliation.",
+          };
+        }
+      }
+      return decision;
     }
   } catch (error) {
     return {

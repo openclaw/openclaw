@@ -1180,6 +1180,8 @@ describe("protected contributor capacity", () => {
     "missing-name",
     "duplicate-id",
     "current-mismatch",
+    "missing-reapplication",
+    "missing-removal",
   ]) {
     it(`uses a conservative original-capacity bound with ${history} ready-label history`, async () => {
       const h = harness(inventory(21));
@@ -1217,6 +1219,10 @@ describe("protected contributor capacity", () => {
         removed.id = assigned.id;
       } else if (history === "current-mismatch") {
         earlier.timeline.pop();
+      } else if (history === "missing-reapplication") {
+        earlier.timeline.push({ ...removed, id: 12, created_at: "2026-12-22T00:00:00Z" });
+      } else if (history === "missing-removal") {
+        earlier.timeline.unshift({ ...assigned, id: 9, created_at: "2026-12-18T00:00:00Z" });
       }
       const proven = ["removed-before", "added-after"].includes(history);
       const result = await h.read();
@@ -1251,6 +1257,57 @@ describe("protected contributor capacity", () => {
     assert.deepEqual(closed(h), [22]);
     assert.equal(h.state.get(21).pr.state, "open");
   });
+  for (const mutation of ["deleted", "edited"]) {
+    it(`reconciles a potentially ${mutation} admission receipt without exempting later reopening`, async () => {
+      const h = harness(inventory(21, 1));
+      const target = h.state.get(21);
+      await h.run();
+      assert.match(target.comments[0].body, /episode=initial admitted/);
+      assert.deepEqual(closed(h), []);
+      const receipt = target.comments[0];
+      if (mutation === "deleted") {
+        target.comments = [];
+        target.deletedComments.push({
+          id: "deleted-receipt",
+          createdAt: new Date(NOW + 1000).toISOString(),
+        });
+      } else {
+        receipt.updated_at = new Date(NOW + 1000).toISOString();
+        receipt.body = "Admission receipt withdrawn.";
+      }
+      const handoff = h.state.get(1);
+      handoff.pr.labels = [];
+      handoff.timeline.push({
+        id: 900,
+        event: "unlabeled",
+        label: { name: READY },
+        actor: sweeper,
+        created_at: new Date(NOW + 1000).toISOString(),
+      });
+      const decision = await readContributorCapacity({
+        github: h.github,
+        context: h.context,
+        candidate: target.pr,
+        now: NOW + 2000,
+      });
+      assert.equal(decision.status, "reconcile");
+      assert.match(decision.reason, /admission.*receipt/i);
+      const writes = h.writes.length;
+      await h.run();
+      assert.equal(h.writes.length, writes);
+      assert.equal(target.pr.state, "open");
+      target.pr.updated_at = new Date(NOW + 3000).toISOString();
+      target.timeline.push({
+        id: 901,
+        event: "reopened",
+        actor: author,
+        created_at: target.pr.updated_at,
+      });
+      h.context.payload = { action: "reopened", pull_request: structuredClone(target.pr) };
+      await h.run();
+      assert.deepEqual(closed(h), [21]);
+    });
+  }
   it("preserves existing unreceipted PRs on activation without admitting new over-capacity work", async () => {
     const h = harness(inventory(21), 21, "synchronize");
     await h.label();
@@ -1818,13 +1875,18 @@ describe("protected contributor capacity", () => {
     });
   }
 
-  for (const failure of ["unavailable", "repeated-cursor", "invalid-event", "missing-page"]) {
-    it(`reconciles incomplete proof-deletion history: ${failure}`, async () => {
-      const h = harness(inventory(21, 1));
+  for (const [failure, target] of [
+    "unavailable",
+    "repeated-cursor",
+    "invalid-event",
+    "missing-page",
+  ].flatMap((mode) => [1, 21].map((number) => [mode, number]))) {
+    it(`reconciles incomplete deletion history for #${target}: ${failure}`, async () => {
+      const h = harness(inventory(21, target === 1 ? 1 : 0));
       const graphql = h.github.graphql;
       h.github.graphql = async (query, variables) => {
         const result = await graphql(query, variables);
-        if (query.includes("timelineItems")) {
+        if (query.includes("timelineItems") && variables.number === target) {
           if (failure === "unavailable") {
             throw new Error("Deletion history unavailable");
           }
@@ -1842,6 +1904,9 @@ describe("protected contributor capacity", () => {
       assert.equal((await h.read()).status, "reconcile");
       await h.run();
       assert.deepEqual(closed(h), []);
+      h.github.graphql = graphql;
+      await h.run();
+      assert.deepEqual(closed(h), target === 21 ? [21] : []);
     });
   }
 
