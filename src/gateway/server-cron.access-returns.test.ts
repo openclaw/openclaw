@@ -479,8 +479,18 @@ it.each(["stream", "sandbox stream"] as const)(
         expect(waitingCause(await read(id))).toBe("automation-owner-removed"),
       );
       await until(() => expect(observed.alerts).toHaveLength(1));
+      expect(observed.alerts[0]).toContain(
+        kind === "stream"
+          ? "An administrator can take it over on the Automations page."
+          : "Create this automation again from your own chat.",
+      );
+      const { consecutiveErrors } = (await read(id)).state;
+      expect(consecutiveErrors).toBeGreaterThan(0);
+      const { starts } = observed;
       await restart(() => undefined);
+      await until(() => expect(observed.starts).toBeGreaterThan(starts));
       await pass(5);
+      expect((await read(id)).state.consecutiveErrors).toBe(consecutiveErrors);
       expect(observed.alerts).toHaveLength(1);
       expect(existsSync(marker)).toBe(false);
     }, kind === "sandbox stream");

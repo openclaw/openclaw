@@ -36,6 +36,7 @@ import {
   job,
   settle,
 } from "./cron-stream-watchers.test-helpers.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 
 describe("cron stream watchers", () => {
   const createBroker = useSpawnBrokerTestFixture(afterEach);
@@ -143,6 +144,41 @@ describe("cron stream watchers", () => {
       }
     });
   });
+
+  it.each([
+    { recorded: false, failures: 1 },
+    { recorded: true, failures: 0 },
+  ])(
+    "reports a missing owner unless that failure is recorded (recorded: $recorded)",
+    async ({ recorded, failures }) => {
+      await withOpenClawTestState(
+        { scenario: "minimal", prepareProfileCatalog: true },
+        async () => {
+          const message = operatorRefusalText("automation-owner-removed", "run this automation");
+          const saved = job();
+          const missing = {
+            ...saved,
+            ownerProfileId: "removed-profile",
+            state: {
+              ...saved.state,
+              streamError: message,
+              ...(recorded ? { lastError: message } : {}),
+            },
+          };
+          const { fake, recordFailure, watchers } = createCronStreamWatcherFixture({
+            getJob: () => missing,
+          });
+          try {
+            await watchers.reconcile([missing], true);
+            expect(recordFailure).toHaveBeenCalledTimes(failures);
+            expect(fake.runs).toHaveLength(0);
+          } finally {
+            await watchers.stopAll("shutdown");
+          }
+        },
+      );
+    },
+  );
 
   it("marks a source stable once after a late scheduler wake", async () => {
     const clock = createGatewaySchedulerClock();

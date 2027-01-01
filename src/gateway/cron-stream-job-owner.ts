@@ -631,7 +631,8 @@ export class CronStreamJobOwner {
 
   private async persistOwnerFailure(message: string): Promise<void> {
     const patch = { streamStatus: "error", streamError: message } as const;
-    await (this.params.getJob?.(this.id)?.state.streamError === message
+    const { lastError, streamError } = this.params.getJob?.(this.id)?.state ?? {};
+    await (streamError === message && lastError === message
       ? this.persistState(patch)
       : this.persistFailure(message, patch));
   }
