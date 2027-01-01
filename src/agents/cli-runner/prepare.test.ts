@@ -3955,6 +3955,7 @@ describe("prepareCliRunContext", () => {
     { provider: "claude-cli", requester: true, older: 8 },
     { provider: "google-gemini-cli", requester: false, older: 1 },
     { provider: "google-gemini-cli", requester: true, older: 1 },
+    { provider: "google-gemini-cli", requester: false, older: 1, stopped: true },
     { provider: "claude-cli", requester: false, older: 8, stopped: true },
     { provider: "claude-cli", requester: true, older: 8, stopped: true },
     { provider: "claude-cli", requester: true, older: 1, longCaption: true },

@@ -306,14 +306,10 @@ export async function prepareCliSessionHistoryInput(
   }));
   const historyImages = media.some((image) => !image.hydrationSuppressed)
     ? (
-        await loadCliForkImages(
-          params,
-          media,
-          params.abortSignal,
-          params.forkRequesterImageUrls?.length
-            ? [...requesterImageIndexes, ...historyImageIndexes]
-            : undefined,
-        )
+        await loadCliForkImages(params, media, params.abortSignal, [
+          ...requesterImageIndexes,
+          ...historyImageIndexes.toReversed(),
+        ])
       ).images
     : undefined;
   return { openClawHistoryPrompt: prompt, historyImages };
