@@ -181,17 +181,43 @@ struct ChatSideChatTests {
 
         app.apply(.dropped, to: .operator, route: nil)
         #expect(visit.keepsVoiceNote(owned: true, in: app))
-        #expect(!visit.canSendAndSwitch(in: app))
+        #expect(!visit.canSendAndSwitch)
         app.apply(.connected(account), to: .operator, route: nil)
         #expect(visit.keepsVoiceNote(owned: true, in: app))
-        #expect(visit.canSendAndSwitch(in: app))
+        #expect(visit.canSendAndSwitch)
         #expect(!visit.keepsVoiceNote(owned: false, in: app))
         app.apply(.connected(GatewaySessionInfo(profileID: "ben")), to: .operator, route: nil)
         #expect(!visit.keepsVoiceNote(owned: true, in: app))
-        #expect(!visit.canSendAndSwitch(in: app))
+        #expect(!visit.canSendAndSwitch)
         app.connectedGatewayID = "gateway-b"
         app.apply(.connected(account), to: .operator, route: nil)
         #expect(!visit.keepsVoiceNote(owned: true, in: app))
+    }
+
+    @Test @MainActor func `a drop while loading a voice note leaves it local and out of the queue`() async throws {
+        let app = NodeAppModel()
+        defer { app.voiceWake.stop() }
+        let gateway = "side-chat-\(UUID())"
+        app.connectedGatewayID = gateway
+        let databases = try #require(await app.prepareClientDatabases())
+        defer { try? databases.removeGatewayData(gatewayID: gateway) }
+        let account = GatewaySessionInfo(profileID: "ana")
+        app.apply(.connected(account), to: .operator, route: nil)
+        let model = ChatSideChatVisit(key: "agent:main:dashboard:side", appModel: app, incognito: false).model
+        defer { model.detachTransport() }
+        model.syncSessionRoutingContract("per-sender|main|main")
+        let outbox = try #require(model.outbox)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("note-\(UUID()).m4a")
+        try Data([1, 2, 3]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let note = OpenClawVoiceNoteRecording(fileURL: url, durationSeconds: 1)
+
+        let drop = Task { @MainActor in app.apply(.dropped, to: .operator, route: nil) }
+        let accepted = await model.sendVoiceNote(note)
+        _ = await drop.value
+        #expect(!accepted)
+        #expect(await outbox.loadCommands().isEmpty)
+        #expect(FileManager.default.fileExists(atPath: url.path))
     }
 
     @Test func `side chats list the most recently used first and only for their own chat`() throws {
@@ -294,6 +320,21 @@ struct ChatSideChatTests {
         }
         #expect(response.runId == "r1")
         #expect(sent == [first.idempotencyKey, first.idempotencyKey])
+
+        let voice = OpenClawChatOpeningTurn(
+            message: "",
+            mentions: [],
+            attachments: [.init(type: "audio", mimeType: "audio/mp4", fileName: "note.m4a", content: "AAAA")],
+            idempotencyKey: "voice")
+        await #expect(throws: URLError.self) {
+            try await opening.open(voice) { request(voice) } exists: { _ in false } send: { _ in
+                throw URLError(.timedOut)
+            }
+        }
+        _ = try await opening.open(first) { request(first) } exists: { _ in false } send: { sentRequest in
+            #expect(sentRequest.params["attachments"] == nil)
+            return created
+        }
 
         let edited = ChatSideChatOpening(key: opening.key)
         let original = turn("Original")

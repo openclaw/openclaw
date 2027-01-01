@@ -373,10 +373,14 @@ extension OpenClawChatViewModel {
 
     func sendVoiceNote(_ recording: OpenClawVoiceNoteRecording) async -> Bool {
         let session = self.currentSessionSnapshot()
+        let connection = self.voiceNoteConnection?()
+        guard self.voiceNoteConnection == nil || connection != nil else { return false }
         let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
-        guard let attachment = await self.readVoiceNote(
+        guard var attachment = await self.readVoiceNote(
             recording.fileURL, duration: recording.durationSeconds, limits: limits),
-            self.canSendSeparateAttachment else { return false }
+            self.canSendSeparateAttachment, connection?.generation == self.voiceNoteConnection?()?.generation
+        else { return false }
+        attachment.voiceNoteConnection = connection
         guard await self.sendSeparateAttachment(attachment, in: session) else { return false }
         try? FileManager.default.removeItem(at: recording.fileURL)
         return true

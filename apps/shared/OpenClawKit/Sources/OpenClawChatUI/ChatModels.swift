@@ -1959,6 +1959,7 @@ public struct OpenClawPendingAttachment: Identifiable {
     public let preview: OpenClawPlatformImage?
     public let durationSeconds: Double?
     var videoPixelSize: CGSize?
+    var voiceNoteConnection: (owner: OpenClawChatVoiceNoteOwner, generation: UInt64)?
 
     public init(
         url: URL?,

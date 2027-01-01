@@ -967,6 +967,12 @@ extension OpenClawChatViewModel {
                 agentID: attempt.draft.session.deliveryAgentID,
                 expectedSessionRoutingContract: attempt.draft.session.sessionRoutingContract,
                 expectedSessionSettings: sendSessionSettingsExpectation)
+            if let voiceNote = attempt.draft.attachments.first?.voiceNoteConnection {
+                guard self.voiceNoteConnection?()?.generation == voiceNote.generation else {
+                    throw OpenClawChatTransportSendError.notDispatched
+                }
+                target.voiceNoteOwner = voiceNote.owner
+            }
             target.replyToId = attempt.draft.replyToID
             target.mentions = attempt.draft.outgoingMentions
             self.notifyComposerOfAcceptance(attempt.draft, revision: attempt.acceptedComposerRevision)

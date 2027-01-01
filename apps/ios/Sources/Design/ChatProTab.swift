@@ -319,9 +319,10 @@ struct ChatProTab: View {
         visit.model.opensSessionOnFirstSend { turn in
             do {
                 // The route is the one current at send time: a reconnect to the same owner keeps the draft.
-                guard self.sideChatOwner == owner, let gateway = self.appModel.chatTranscriptCacheGatewayID,
+                guard let gateway = self.appModel.chatTranscriptCacheGatewayID,
                       let route = await ChatSideChat.supportedRoute(
-                          on: self.appModel.operatorSession, gatewayID: gateway)
+                          on: self.appModel.operatorSession, gatewayID: gateway),
+                      self.sideChatOwner == owner
                 else { throw OpenClawChatTransportSendError.notDispatched }
                 return try await opening.open(turn) {
                     ChatSideChat.request(

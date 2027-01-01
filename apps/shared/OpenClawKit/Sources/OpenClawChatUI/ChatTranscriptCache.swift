@@ -811,7 +811,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                     db,
                     sql: """
                     SELECT session_key, agent_id, delivery_session_key, routing_contract, branch_epoch,
-                           parked_was_accepted, had_unacknowledged_send, last_error
+                           parked_was_accepted, had_unacknowledged_send, last_error, expected_settings_json
                     FROM outbox_commands
                     WHERE gateway_id = ? AND client_uuid = ? AND status = 'failed'
                       AND attempt_version = ? AND retry_count = ? AND last_error = ?
@@ -824,6 +824,9 @@ extension OpenClawChatSQLiteTranscriptCache {
                         expectation.lastError ?? "",
                     ])
                 else { return .superseded }
+                var expectedSessionSettings = expectedSessionSettings
+                expectedSessionSettings.voiceNoteOwner = try Self.decodeSessionSettingsExpectation(
+                    row["expected_settings_json"])?.voiceNoteOwner
                 let previousSessionKey: String = row["session_key"]
                 let retryScope = OpenClawChatOutboxScope(
                     sessionKey: previousSessionKey,

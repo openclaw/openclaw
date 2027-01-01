@@ -259,6 +259,11 @@ final class ChatSideChatOpening {
             throw OpenClawChatOpeningTurnRejected(message: String(
                 localized: "Side chat is ready. Check whether your message arrived before sending it again."))
         }
+        if let previous = self.unconfirmed?.turn, previous.attachments != turn.attachments,
+           previous.attachments.contains(where: { $0.mimeType.hasPrefix("audio/") })
+        {
+            self.unconfirmed = nil
+        }
         let replay = self.unconfirmed
         let request = replay?.request ?? makeRequest()
         let sent = replay?.turn ?? turn
@@ -307,9 +312,8 @@ struct ChatSideChatVisit: Identifiable {
     let model: OpenClawChatViewModel
     private let owner: ChatSideChatOwner?
 
-    func canSendAndSwitch(in appModel: NodeAppModel) -> Bool {
-        guard let owner else { return true }
-        return appModel.connection.operator.connectedInfo != nil && owner == ChatSideChatOwner.current(in: appModel)
+    var canSendAndSwitch: Bool {
+        self.owner == nil || self.model.voiceNoteConnection?() != nil
     }
 
     func keepsVoiceNote(owned: Bool, in appModel: NodeAppModel) -> Bool {
@@ -334,6 +338,13 @@ struct ChatSideChatVisit: Identifiable {
             },
             transcriptCache: store,
             outbox: store)
+        if let owner = self.owner {
+            self.model.voiceNoteConnection = { [weak appModel] in
+                guard let appModel, appModel.connection.operator.connectedInfo != nil,
+                      owner == ChatSideChatOwner.current(in: appModel) else { return nil }
+                return (.init(profileID: owner.profileID), appModel.operatorAuthorityGeneration)
+            }
+        }
         self.model.agentPresentation = appModel.chatAgentPresentation()
         self.model.statusStrip.toasts = appModel.toasts
     }
@@ -385,7 +396,6 @@ struct ChatSideChatSheet: View {
     /// The presenter decides whether a closed sheet's chat ends or is kept for a reconnect.
     let onClose: () -> Void
     var switcher: ChatSideChatSwitcher?
-    @Environment(NodeAppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
 
     private var title: String {
@@ -395,7 +405,7 @@ struct ChatSideChatSheet: View {
     }
 
     var body: some View {
-        let canSendAndSwitch = self.visit.canSendAndSwitch(in: self.appModel)
+        let canSendAndSwitch = self.visit.canSendAndSwitch
         NavigationStack {
             OpenClawChatView(
                 viewModel: self.visit.model,

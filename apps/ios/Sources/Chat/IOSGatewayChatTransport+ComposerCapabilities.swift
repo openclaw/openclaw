@@ -298,6 +298,9 @@ extension IOSGatewayChatTransport {
                   .chatSendRoutingContract,
                   ifCurrentRoute: route)
         else { throw OpenClawChatTransportSendError.notDispatched }
+        if let owner = target.voiceNoteOwner, await self.voiceNoteOwner(on: route) != owner {
+            throw OpenClawChatTransportSendError.notDispatched
+        }
         let guardedContract = OpenClawChatSessionRoutingContract.expectedValue(
             target.expectedSessionRoutingContract,
             serverSupportsGuard: supportsRoutingContract)

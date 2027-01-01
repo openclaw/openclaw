@@ -334,6 +334,7 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         OpenClawChatOutboxAttachment,
         Int,
         OpenClawChatOutboxCommand) async throws -> String
+    let voiceNoteOwner: @Sendable () async -> OpenClawChatVoiceNoteOwner?
     private let prepareVideo: PrepareVideo?
     private let inlineLimit: Int?
 
@@ -382,6 +383,7 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         supportsSessionSettingsCAS: Bool = false,
         supportsInputCustody: Bool = false,
         inlineLimit: Int? = nil,
+        voiceNoteOwner: @escaping @Sendable () async -> OpenClawChatVoiceNoteOwner? = { nil },
         prepareVideo: PrepareVideo? = nil,
         withdrawPendingInput: WithdrawPendingInput? = nil)
     {
@@ -389,6 +391,7 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         self.requestTargetedHistoryImpl = requestHistoryWithReceipts
         self.withdrawPendingInputImpl = withdrawPendingInput
         self.inlineLimit = inlineLimit
+        self.voiceNoteOwner = voiceNoteOwner
         self.prepareVideo = prepareVideo
         self.sessionRoutingContract = sessionRoutingContract
         self.supportsSessionSettingsCAS = supportsSessionSettingsCAS

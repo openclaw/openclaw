@@ -366,6 +366,7 @@ public struct OpenClawChatSessionSettingsPatch: Sendable, Hashable {
 
 /// Authority-bearing session settings a chat turn must still match at admission.
 public struct OpenClawChatSessionSettingsExpectation: Codable, Hashable, Sendable {
+    var voiceNoteOwner: OpenClawChatVoiceNoteOwner?
     public let permissionMode: OpenClawChatPermissionMode?
     public let toolOverrides: OpenClawChatSessionToolOverrides?
 
@@ -383,7 +384,16 @@ public enum OpenClawChatQueueMode: String, Codable, Hashable, Sendable {
     case followup
 }
 
+public struct OpenClawChatVoiceNoteOwner: Codable, Hashable, Sendable {
+    public let profileID: String?
+
+    public init(profileID: String?) {
+        self.profileID = profileID
+    }
+}
+
 public struct OpenClawChatSendTarget: Hashable, Sendable {
+    public internal(set) var voiceNoteOwner: OpenClawChatVoiceNoteOwner?
     public let agentID: String?
     public let expectedSessionRoutingContract: String?
     public let expectedSessionSettings: OpenClawChatSessionSettingsExpectation?

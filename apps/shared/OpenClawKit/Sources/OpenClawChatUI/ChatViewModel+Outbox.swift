@@ -634,6 +634,7 @@ extension OpenClawChatViewModel {
     public func canEditOutboxMessage(_ messageID: UUID) -> Bool {
         // A reply pill in the composer would claim the moved text; cancel it to edit.
         guard self.composerDraftKey != nil, self.replyTarget == nil,
+              !self.outboxVoiceNoteIDs.contains(messageID),
               let state = self.outboxStatesByMessageID[messageID] else { return false }
         guard state.isFailed else { return state == .queued }
         guard let lastError = self.outboxFailuresByMessageID[messageID]?.version.lastError else { return true }
@@ -880,7 +881,9 @@ extension OpenClawChatViewModel {
             return false
         }
         guard self.isCurrentSession(session) else { return false }
-        let expectedSessionSettings = self.durableSessionSettingsExpectation()
+        let voiceNote = draftAttachments.first?.voiceNoteConnection
+        var expectedSessionSettings = self.durableSessionSettingsExpectation()
+        expectedSessionSettings.voiceNoteOwner = voiceNote?.owner
         let thinking = self.effectiveThinkingLevelForSend(
             self.preferredThinkingLevel,
             sessionKey: session.key,
@@ -922,6 +925,10 @@ extension OpenClawChatViewModel {
                 attachments: draftAttachments)
         } else {
             nil
+        }
+        if let voiceNote {
+            guard await self.transport.hasLiveConnection() == true, self.isCurrentSession(session),
+                  self.voiceNoteConnection?()?.generation == voiceNote.generation else { return false }
         }
         let accepted = if let composerDraftStore {
             await composerDraftStore.enqueueCommand(command, consumingComposerDraft: draftConsumption)
@@ -1031,6 +1038,7 @@ extension OpenClawChatViewModel {
         self.outboxMessageIDsByCommandID.removeAll()
         self.outboxStatesByMessageID.removeAll()
         self.outboxSendContextByMessageID.removeAll()
+        self.outboxVoiceNoteIDs.removeAll()
         self.outboxFailuresByMessageID.removeAll()
     }
 
@@ -1275,6 +1283,7 @@ extension OpenClawChatViewModel {
     private func mapOutboxCommand(_ command: OpenClawChatOutboxCommand, to messageID: UUID) {
         self.outboxCommandIDsByMessageID[messageID] = command.id
         self.outboxMessageIDsByCommandID[command.id] = messageID
+        if command.expectedSessionSettings?.voiceNoteOwner != nil { self.outboxVoiceNoteIDs.insert(messageID) }
         self.outboxStatesByMessageID[messageID] = Self.outboxDisplayState(for: command)
         // An ACK and the previous reply ending can both precede canonical history. Keep the
         // reason for dimming on this row instead of consulting the current run at render time.
@@ -1315,6 +1324,7 @@ extension OpenClawChatViewModel {
             }
             self.outboxStatesByMessageID.removeValue(forKey: messageID)
             self.outboxSendContextByMessageID.removeValue(forKey: messageID)
+            self.outboxVoiceNoteIDs.remove(messageID)
             self.outboxFailuresByMessageID.removeValue(forKey: messageID)
         }
     }
@@ -1807,6 +1817,16 @@ extension OpenClawChatViewModel {
         let hasCustody = routeLease.hasTextOrPhotoCustody(for: command)
         let nextAttempt = routeLease.savesOnArrival(command) ? command.retryCount + 1 : nil
         do {
+            if let owner = command.expectedSessionSettings?.voiceNoteOwner {
+                guard let current = await routeLease.voiceNoteOwner() else {
+                    throw OpenClawChatTransportSendError.notDispatched
+                }
+                if current != owner {
+                    let parked = await self.parkOutboxCommand(
+                        command, outbox: outbox, reason: OpenClawChatSQLiteTranscriptCache.outboxChangedTargetError)
+                    return parked ? .continueFlush : .stop
+                }
+            }
             var target = OpenClawChatSendTarget(
                 agentID: command.agentID,
                 expectedSessionRoutingContract: command.routingContract,
@@ -2198,6 +2218,7 @@ extension OpenClawChatViewModel {
         self.outboxCommandIDsByMessageID.removeValue(forKey: messageID)
         self.outboxStatesByMessageID.removeValue(forKey: messageID)
         self.outboxSendContextByMessageID.removeValue(forKey: messageID)
+        self.outboxVoiceNoteIDs.remove(messageID)
         self.outboxFailuresByMessageID.removeValue(forKey: messageID)
     }
 
