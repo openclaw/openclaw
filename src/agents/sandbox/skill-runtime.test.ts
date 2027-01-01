@@ -175,6 +175,9 @@ it("rechecks guest limits on warm admission and recovers without staging or hash
   } as const;
   for (const input of [f.input, { ...f.input, requiredRuntime }]) {
     f.run.mockResolvedValueOnce({ code: 137, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
+    if (input === f.input) {
+      f.run.mockResolvedValueOnce({ code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
+    }
     expect(await admitSandboxSkillRuntime(input)).toMatchObject({
       kind: "pending",
       reason: expect.stringContaining("could not run"),
@@ -197,12 +200,15 @@ it("rechecks guest limits on warm admission and recovers without staging or hash
   await expect(admitSandboxSkillRuntime(f.input)).rejects.toThrow("executable identity");
   expect(await admitSandboxSkillRuntime(f.input)).toEqual(initial);
   expect(f.stage).toHaveBeenCalledOnce();
-  expect(f.exec).toHaveBeenCalledTimes(calls);
-  expect(f.run).toHaveBeenCalledTimes(7);
+  expect(f.exec).toHaveBeenCalledTimes(calls + 1);
+  expect(f.run).toHaveBeenCalledTimes(8);
   expect(f.run.mock.calls[1]![0].script).toContain("createHash");
-  for (const [probe] of f.run.mock.calls.slice(2)) {
-    expect(probe.script).not.toContain("createHash");
-    expect(probe.args).toEqual([initial.executable]);
+  expect(f.run.mock.calls[3]![0].script).toContain("for name in node bun");
+  for (const [index, [probe]] of f.run.mock.calls.entries()) {
+    if (index > 1 && index !== 3) {
+      expect(probe.script).not.toContain("createHash");
+      expect(probe.args).toEqual([initial.executable]);
+    }
   }
 });
 
@@ -309,11 +315,25 @@ it("joins cancellation to the in-flight guest probe", async () => {
   expect(f.stage).not.toHaveBeenCalled();
 });
 
-it.each(["node", "bun"] as const)(
-  "preserves a capable installed %s without staging",
-  async (family) => {
+it.each([
+  ["node", false],
+  ["bun", false],
+  ["node", true],
+  ["bun", true],
+] as const)(
+  "uses an installed %s without staging when a cached launch failed=%s",
+  async (family, cached) => {
     const f = setup();
-    f.run.mockReset().mockResolvedValue({
+    if (cached) {
+      expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({ kind: "bundled" });
+    }
+    f.run.mockReset();
+    f.exec.mockClear();
+    f.stage.mockClear();
+    if (cached) {
+      f.run.mockResolvedValueOnce({ code: 137, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
+    }
+    f.run.mockResolvedValue({
       code: 0,
       stderr: Buffer.alloc(0),
       stdout: Buffer.from(
@@ -331,6 +351,9 @@ it.each(["node", "bun"] as const)(
       executable: `/usr/bin/${family}`,
     });
     expect(f.stage).not.toHaveBeenCalled();
+    expect(f.exec).toHaveBeenCalledTimes(2);
+    expect(f.run).toHaveBeenCalledTimes(cached ? 2 : 1);
+    expect(f.run.mock.calls[0]![0].signal).toBe(f.run.mock.calls.at(-1)![0].signal);
   },
 );
 

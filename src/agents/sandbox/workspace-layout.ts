@@ -127,6 +127,7 @@ export async function ensureSandboxWorkspaceLayout(
     ...(cfg.workspaceAccess === "rw" ? MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS : []),
     "skills",
   );
+  let runtimeRequired = false;
   async function syncSandboxSkillsToWorkspace(
     backend?: SandboxBackendHandle,
     onQualified?: (qualified: SyncedSkillGeneration[]) => void,
@@ -184,8 +185,9 @@ export async function ensureSandboxWorkspaceLayout(
                 onPending: (reason: string, skillName: string) => {
                   pending.set(skillName, reason);
                 },
-                onSelection: () => {
+                onSelection: (mode) => {
                   skillsSelectionBound = true;
+                  runtimeRequired ||= mode === "qualify";
                 },
               },
             }
@@ -257,7 +259,7 @@ export async function ensureSandboxWorkspaceLayout(
     scopeKey,
     skillsWorkspaceDir,
     ...syncedSkills,
-    ...(params.deferRuntimeAdmission && syncedSkills.skillsSelectionBound
+    ...(params.deferRuntimeAdmission && runtimeRequired
       ? {
           completeSkillRuntime: async (backend: SandboxBackendHandle, setupUse?: () => void) => {
             let qualified: SyncedSkillGeneration[] = [];

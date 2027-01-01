@@ -102,17 +102,19 @@ in the build environment.
 A stopped sandbox keeps a previously qualified, still-authorized skill selection until its next
 sandboxed turn can qualify an update. `/context` and `/export-session` use the last live
 selection for that sandbox, including a pending result, without starting the guest.
-During an upgrade, a helper from an authorized release can stay available if the new files
-are incomplete or the replacement cannot run. OpenClaw checks the previous files against the
-release manifest and tests the interpreter in the guest. If neither version qualifies, OpenClaw
-reports that the runtime is pending instead of
-advertising a helper it cannot execute. Other ready skills remain available, with a recovery
-notice for each pending helper. Resume a sandboxed turn to qualify it.
+When a previously verified Node executable stops working, OpenClaw checks for a compatible
+Node or Bun in the guest before it reports a new helper as pending. A retained copy must
+still run with the executable named in its instructions.
 
-A narrower session selection hides a helper for that turn without deleting files still used by
-another authorized session. Removing it from the global bundled allowlist or disabling its
-skill configuration revokes its sandbox copies. A missing source can retain an older selection
-only when the current package identity, selection policy, and recorded runtime still qualify.
+During an upgrade, the previous helper can stay available even if the incoming `SKILL.md`
+is missing. OpenClaw checks the entire previous copy against the package manifest and tests
+the interpreter in the guest. If neither version qualifies, the skill stays pending with a
+recovery notice. Other ready skills remain available. Resume a sandboxed turn to try again.
+
+If multiple sandboxes use the same skills directory, each keeps its selection until its
+own replacement qualifies. A turn that excludes all runtime helpers can start the container
+in the background. It leaves the other sandboxes' selections intact. Removing a skill from
+the global bundled allowlist or disabling it revokes its sandbox copies.
 
 If the guest cannot run packaged Node, preserve data you need, build the current default
 image or add Node or a supported Bun to your custom image, stop the Gateway, and

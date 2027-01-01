@@ -34,10 +34,10 @@ type SyncedSkillSelection = Pick<SyncedSkillGeneration, "contextKey" | "identity
 export type SyncedSkillRuntime = {
   generations: SyncedSkillGeneration[];
   selections?: SyncedSkillSelection[];
-  legacyRetirements?: (SyncedSkillSelection & { destination: string; replacement: string })[];
+  legacyRetirements?: (SyncedSkillSelection & { destination: string; replacement?: string })[];
 };
 
-function validDestination(value: unknown): value is string {
+export function isSkillRuntimeDestination(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(value);
 }
 
@@ -49,7 +49,7 @@ function validSelection(row: unknown): row is SyncedSkillSelection & Record<stri
     typeof row.identity === "string" &&
     typeof row.skillName === "string" &&
     row.skillName.length > 0 &&
-    (row.destination === null || validDestination(row.destination))
+    (row.destination === null || isSkillRuntimeDestination(row.destination))
   );
 }
 
@@ -65,7 +65,8 @@ export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | un
           (retirement) =>
             !validSelection(retirement) ||
             retirement.destination === null ||
-            !validDestination(retirement.replacement),
+            (retirement.replacement !== undefined &&
+              !isSkillRuntimeDestination(retirement.replacement)),
         ))) ||
     value.generations.some(
       (generation) =>
@@ -95,6 +96,22 @@ export function generationSlot(row: Pick<SyncedSkillGeneration, "contextKey" | "
   return JSON.stringify([row.contextKey, row.identity]);
 }
 
+export function skillRuntimeDestinations(runtime?: SyncedSkillRuntime): Set<string> {
+  const paths = new Set<string>();
+  if (runtime) {
+    for (const row of [
+      ...runtime.generations,
+      ...(runtime.legacyRetirements ?? []),
+      ...(runtime.selections ?? []),
+    ]) {
+      if (row.destination !== null) {
+        paths.add(row.destination);
+      }
+    }
+  }
+  return paths;
+}
+
 export function skillRetirementCandidates(runtime: SyncedSkillRuntime) {
   const latest = new Map<string, SyncedSkillGeneration>();
   const candidates = new Map<string, SyncedSkillGeneration>();
@@ -108,7 +125,7 @@ export function skillRetirementCandidates(runtime: SyncedSkillRuntime) {
   for (const row of runtime.legacyRetirements ?? []) {
     const key = generationSlot(row);
     const replacement = latest.get(key);
-    if (replacement?.destination === row.replacement) {
+    if (replacement && replacement.destination === row.replacement) {
       candidates.set(key, replacement);
     }
   }
@@ -155,12 +172,14 @@ export async function planSkillRetirement(
     const replacement = verified.get(generationSlot(row));
     return !replacement || row === replacement;
   });
-  const replacedLegacy = new Set(
-    (runtime.legacyRetirements ?? [])
-      .filter((row) => verified.get(generationSlot(row))?.destination === row.replacement)
-      .map((row) => row.destination),
+  const legacyRetirements = runtime.legacyRetirements?.filter(
+    (row) => !row.replacement || verified.get(generationSlot(row))?.destination !== row.replacement,
   );
-  return { generations, replacedLegacy };
+  return {
+    generations,
+    ...(runtime.selections?.length ? { selections: runtime.selections } : {}),
+    ...(legacyRetirements?.length ? { legacyRetirements } : {}),
+  };
 }
 
 async function isIntactGeneration(directory: string, bundle: SyncedSkillGeneration) {

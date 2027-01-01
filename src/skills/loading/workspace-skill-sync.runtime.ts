@@ -53,6 +53,7 @@ import { resolveBundledSkillsDir } from "./bundled-dir.js";
 import {
   prepareBundledSandboxSkillSources,
   type BundledSandboxSkillSource,
+  type ReleasedSkill,
 } from "./bundled-sandbox-runtime.js";
 import { resolveBundledAllowlist, resolveSkillConfig } from "./config.js";
 import { shouldSyncSkillPath } from "./skill-paths.js";
@@ -64,10 +65,12 @@ import {
 } from "./workspace-skill-loader.js";
 import {
   generationSlot,
+  isSkillRuntimeDestination,
   parseSyncedSkillRuntime,
   projectSandboxSkillFiles,
   readSyncedSkillGeneration,
   skillRetirementCandidates,
+  skillRuntimeDestinations,
   type SyncedSkillGeneration,
   type SyncedSkillRuntime,
 } from "./workspace-skill-runtime-generation.js";
@@ -101,21 +104,23 @@ function resolveSyncedSkillIdentity(skillKey: string, skillName: string): string
   return JSON.stringify([skillKey, skillName]);
 }
 
-function readSyncedSkillKey(selection: {
-  identity: string;
-  skillName: string;
-}): string | undefined {
+function parseSkillIdentity(value: string) {
   try {
-    const identity: unknown = JSON.parse(selection.identity);
+    const identity: unknown = JSON.parse(value);
     return Array.isArray(identity) &&
       identity.length === 2 &&
       typeof identity[0] === "string" &&
-      identity[1] === selection.skillName
-      ? identity[0]
+      typeof identity[1] === "string"
+      ? { skillKey: identity[0], skillName: identity[1] }
       : undefined;
   } catch {
     return undefined;
   }
+}
+
+function readSyncedSkillKey(selection: { identity: string; skillName: string }) {
+  const parsed = parseSkillIdentity(selection.identity);
+  return parsed?.skillName === selection.skillName ? parsed.skillKey : undefined;
 }
 
 export async function retireWorkspaceSkillGenerations(params: {
@@ -329,7 +334,7 @@ export async function syncWorkspaceSkills(params: {
   > & {
     contextKey: string;
     onPending: (reason: string, skillName: string) => void;
-    onSelection: () => void;
+    onSelection: (mode: "bind" | "qualify") => void;
     onQualified?: (qualified: SyncedSkillGeneration[]) => void;
   };
 }): Promise<SkillUsagePath[]> {
@@ -449,13 +454,12 @@ export async function syncWorkspaceSkills(params: {
       executionWorkspaceFileHost,
     };
     const allowlist = resolveBundledAllowlist(params.config);
+    const isEnabled = (skillKey: string, skillName: string) =>
+      resolveSkillConfig(params.config, skillKey)?.enabled !== false &&
+      (!allowlist || allowlist.has(skillKey) || allowlist.has(skillName));
     const globallyAllowed = (selection: { identity: string; skillName: string }) => {
       const skillKey = readSyncedSkillKey(selection);
-      return (
-        skillKey !== undefined &&
-        resolveSkillConfig(params.config, skillKey)?.enabled !== false &&
-        (!allowlist || allowlist.has(skillKey) || allowlist.has(selection.skillName))
-      );
+      return skillKey !== undefined && isEnabled(skillKey, selection.skillName);
     };
     const generations = params.sandboxRuntime
       ? (manifest?.runtime?.generations ?? []).filter(globallyAllowed)
@@ -500,17 +504,17 @@ export async function syncWorkspaceSkills(params: {
             ...(legacyRetirements.length ? { legacyRetirements } : {}),
           }
         : undefined;
+    const knownRuntimeDestinations = skillRuntimeDestinations(runtimeState(generations));
     if (params.sandboxRuntime && manifest?.runtime) {
-      params.sandboxRuntime.onSelection();
-      const retainedDestinations = new Set(
-        [...generations, ...legacyRetirements].map((selection) => selection.destination),
-      );
-      const revokedDestinations = new Set(
-        [...manifest.runtime.generations, ...(manifest.runtime.legacyRetirements ?? [])]
-          .filter((generation) => !retainedDestinations.has(generation.destination))
-          .map((generation) => generation.destination),
-      );
-      if (revokedDestinations.size) {
+      params.sandboxRuntime.onSelection("bind");
+      const revokedDestinations = skillRuntimeDestinations(manifest.runtime);
+      for (const destination of knownRuntimeDestinations) {
+        revokedDestinations.delete(destination);
+      }
+      if (
+        revokedDestinations.size ||
+        selections.size !== (manifest.runtime.selections?.length ?? 0)
+      ) {
         for (const relativePath of revokedDestinations) {
           await filesystem({ operation: "remove", target, relativePath });
         }
@@ -560,20 +564,36 @@ export async function syncWorkspaceSkills(params: {
       );
     }
 
-    const knownRuntimeDestinations = new Set(
-      [...generations, ...legacyRetirements].map((selection) => selection.destination),
-    );
-    const legacyEntries = (discovery?.entries ?? []).filter((entry) => {
-      const identity = resolveSyncedSkillIdentity(resolveSkillKey(entry), entry.skill.name);
-      const destination = manifest?.destinations[identity];
-      return (
+    const released = new Map<string, ReleasedSkill>();
+    if (sandboxRuntime && manifest) {
+      const published = new Set(generations.map((row) => row.destination));
+      for (const [identity, destination] of Object.entries(manifest.destinations)) {
+        if (!isSkillRuntimeDestination(destination) || published.has(destination)) {
+          continue;
+        }
+        const parsed = parseSkillIdentity(identity);
+        if (parsed && isEnabled(parsed.skillKey, parsed.skillName)) {
+          released.set(identity, { identity, skillName: parsed.skillName, destination });
+        }
+      }
+      for (const { identity, skillName, destination, contextKey } of [
+        ...legacyRetirements,
+        ...selections.values(),
+      ]) {
+        if (
+          contextKey === sandboxRuntime.contextKey &&
+          destination &&
+          !published.has(destination)
+        ) {
+          released.set(identity, { identity, skillName, destination });
+        }
+      }
+    }
+    const legacyEntries = (discovery?.entries ?? []).filter(
+      (entry) =>
         entry.metadata?.sandboxRuntime === "node" &&
-        globallyAllowed({ identity, skillName: entry.skill.name }) &&
-        typeof destination === "string" &&
-        /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(destination) &&
-        !knownRuntimeDestinations.has(destination)
-      );
-    });
+        released.has(resolveSyncedSkillIdentity(resolveSkillKey(entry), entry.skill.name)),
+    );
     const omittedLegacyEntries = legacyEntries.filter((entry) => !entries.includes(entry));
     const preparedSources = discovery
       ? await prepareBundledSandboxSkillSources([...entries, ...omittedLegacyEntries], {
@@ -581,6 +601,7 @@ export async function syncWorkspaceSkills(params: {
           bundledRoot: params.bundledSkillsDir ?? resolveBundledSkillsDir(),
           custodianAllowed: Boolean(resolveCustodianSkillAgentId(params.config, params.agentId)),
           claimedNames: [...discovery.entries, ...libraryEntries].map((entry) => entry.skill.name),
+          released: [...released.values()],
           generations: generations.filter(
             (generation) => generation.contextKey === params.sandboxRuntime!.contextKey,
           ),
@@ -595,6 +616,7 @@ export async function syncWorkspaceSkills(params: {
                 key,
               )
             ) {
+              sandboxRuntime?.onSelection("qualify");
               recordSelection(generation.identity, generation.skillName, null);
               params.sandboxRuntime?.onPending(
                 "Packaged and retained skill files are unavailable. Repair this OpenClaw installation and recreate the sandbox before using this skill.",
@@ -624,11 +646,11 @@ export async function syncWorkspaceSkills(params: {
       [...preparedSources].filter(([entry]) => entries.includes(entry)),
     );
     const preservedLegacyDestinations = new Map<string, string>();
-    for (const entry of legacyEntries) {
+    for (const entry of preparedSources.keys()) {
       const identity = resolveSyncedSkillIdentity(resolveSkillKey(entry), entry.skill.name);
-      const destination = manifest?.destinations[identity];
-      if (preparedSources.has(entry) && typeof destination === "string") {
-        preservedLegacyDestinations.set(identity, destination);
+      const prior = released.get(identity);
+      if (prior) {
+        preservedLegacyDestinations.set(identity, prior.destination);
       }
     }
     assertCurrent?.();
@@ -684,8 +706,8 @@ export async function syncWorkspaceSkills(params: {
       string,
       { base: string; files: ReturnType<typeof projectSandboxSkillFiles> }
     >();
-    if (runtimeSources.size && !manifest?.runtime) {
-      params.sandboxRuntime?.onSelection();
+    if (runtimeSources.size) {
+      sandboxRuntime?.onSelection("qualify");
     }
     const packagedSource = [...runtimeSources.values()].find((source) => source.kind === "ready");
     const verifyExisting = async (
@@ -770,14 +792,7 @@ export async function syncWorkspaceSkills(params: {
       ) {
         return false;
       }
-      const destination =
-        preservedLegacyDestinations.get(plan.identity) ??
-        legacyRetirements.findLast(
-          (row) =>
-            row.contextKey === sandboxRuntime.contextKey &&
-            row.identity === plan.identity &&
-            row.skillName === plan.entry.skill.name,
-        )?.destination;
+      const destination = preservedLegacyDestinations.get(plan.identity);
       if (!destination || !canReport(plan.identity, destination)) {
         return false;
       }
@@ -895,15 +910,30 @@ export async function syncWorkspaceSkills(params: {
         if (!source || !plan.destinationPath) {
           continue;
         }
+        const predecessor = preservedLegacyDestinations.get(plan.identity);
+        if (
+          predecessor &&
+          (sandboxRuntime.backend || (admission && admission.kind !== "pending")) &&
+          !legacyRetirements.some(
+            (row) =>
+              row.contextKey === sandboxRuntime.contextKey &&
+              row.identity === plan.identity &&
+              row.destination === predecessor,
+          )
+        ) {
+          legacyRetirements.push({
+            contextKey: sandboxRuntime.contextKey,
+            identity: plan.identity,
+            destination: predecessor,
+            skillName: plan.entry.skill.name,
+          });
+        }
         if (!admission || admission.kind === "pending" || source.kind === "pending") {
           pendingRuntimePlans.add(plan.identity);
           if (!(await retainAvailable(plan, source))) {
             plan.destinationPath = undefined;
             const previousDestination = manifest?.destinations[plan.identity];
-            if (
-              typeof previousDestination === "string" &&
-              /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(previousDestination)
-            ) {
+            if (isSkillRuntimeDestination(previousDestination)) {
               preservedRuntime.add(previousDestination);
               plan.destinationPath = path.join(targetSkillsDir, previousDestination);
             }
@@ -939,23 +969,6 @@ export async function syncWorkspaceSkills(params: {
             generation.runtime.executable === runtime.executable,
         );
         const destination = published?.destination ?? base;
-        const previousDestination = manifest?.destinations[plan.identity];
-        if (
-          typeof previousDestination === "string" &&
-          /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(previousDestination) &&
-          previousDestination !== destination &&
-          !generations.some((generation) => generation.destination === previousDestination) &&
-          !legacyRetirements.some((retirement) => retirement.destination === previousDestination)
-        ) {
-          legacyRetirements.push({
-            contextKey: sandboxRuntime.contextKey,
-            identity: plan.identity,
-            destination: previousDestination,
-            replacement: destination,
-            skillName: plan.entry.skill.name,
-          });
-          preservedRuntime.add(previousDestination);
-        }
         plan.destinationPath = path.join(targetSkillsDir, destination);
         preservedRuntime.add(destination);
         const generation = {
