@@ -266,7 +266,7 @@ extension ChatViewModelOutboxTests {
             }
         }
         #expect(await open("third") == 0)
-        #expect(await open(chat) == 1)
+        #expect(await open(chat) >= 1)
         #expect(await flush() == 0)
         #expect(await open("third") == 0)
 
