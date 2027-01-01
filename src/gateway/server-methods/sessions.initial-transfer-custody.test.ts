@@ -10,7 +10,7 @@ import {
   observeParentSqlite,
 } from "../../../test/helpers/sqlite-parent-observer.js";
 import { createRequesterYieldCallback } from "../../agents/openclaw-tools.requester-yield.js";
-import { dropCronRight } from "../../agents/paused-turn-cron-right.js";
+import { dropCronRight, resumeCronRight } from "../../agents/paused-turn-cron-right.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import * as registryPersistence from "../../agents/subagents/registry/subagent-registry-persistence.js";
 import {
@@ -34,6 +34,22 @@ afterEach(() => {
   dropCronRight(requesterSessionKey);
   vi.useRealTimers();
 });
+
+function keptCronRight(pausedRunId: string) {
+  return (
+    resumeCronRight({
+      runId: "continuation",
+      sessionKey: requesterSessionKey,
+      agentId: "main",
+      resumesRunId: pausedRunId,
+      readSession: () => ({
+        sessionId: `${requesterSessionKey}-session`,
+        updatedAt: 1,
+        lifecycleRevision: "original",
+      }),
+    }) !== undefined
+  );
+}
 
 function yieldTool(requesterTurnRunId: string) {
   const onYield = vi.fn();
@@ -209,7 +225,7 @@ it.each(["unchanged", "empty"] as const)(
                 .requesterTurnYielded,
             ).toBe(true);
           }
-          expect(dropCronRight(requesterSessionKey)).toBe(mode !== "empty");
+          expect(keptCronRight(requesterTurnRunId)).toBe(mode !== "empty");
         } finally {
           releaseRestore.resolve();
           await yielding;
@@ -340,7 +356,7 @@ it("rejects an overlapping claim without releasing the first authority preparati
         await expect(first).resolves.toMatchObject({ details: { status: "yielded" } });
         expect(worker.writes).toBe(1);
         expect(onYield).toHaveBeenCalledOnce();
-        expect(dropCronRight(requesterSessionKey)).toBe(true);
+        expect(keptCronRight(requesterTurnRunId)).toBe(true);
       } finally {
         releaseAcknowledgement.resolve();
         await Promise.allSettled([first]);
