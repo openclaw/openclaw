@@ -50,6 +50,7 @@ import { discardPreparedInboundMedia } from "../chat-attachments.js";
 import { errorShapeFromError } from "../error-shape.js";
 import { createAgentRunModelSelectionHandler } from "../server-methods/agent-run-model-selection.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
+import { isDirectGatewayUserClient } from "../server-methods/cron-creator-authority-admission.js";
 import { resolveChatSendCallerContext } from "../server-methods/gateway-client-identity.js";
 import { emitSessionsChanged } from "../server-methods/session-change-event.js";
 import { prepareSessionWorkspaceForRun } from "../server-methods/session-create-project.js";
@@ -421,7 +422,14 @@ async function executeAgentRun(
           : params.agentId;
         const { runtimePluginToolGrant, pluginSubagentToolsAllow } =
           resolveGatewayPluginSubagentToolPolicy(params.client);
+        const directUserRequest =
+          isDirectGatewayUserClient(params.client) &&
+          !params.client?.internal?.agentToolCaller &&
+          !params.inputProvenance &&
+          !params.suppressVisibleSessionEffects &&
+          !params.request.swarmCollector;
         const runContext = {
+          ...(directUserRequest ? { currentInboundEventKind: "user_request" as const } : {}),
           messageChannel: params.delivery.originMessageChannel,
           accountId: params.delivery.resolvedAccountId,
           groupId: params.groupId,
@@ -487,6 +495,9 @@ async function executeAgentRun(
                   : {}),
               },
               cronCreatorAuthority: prepared.cronCreatorAuthority,
+              validateCommittedInput: directUserRequest
+                ? prepared.userTurn.recorder?.validateCommittedReplay
+                : undefined,
               ingressOpts: {
                 assertSourceCurrent: params.executionSource,
                 skillLibraryAuthoring,
@@ -585,6 +596,10 @@ async function executeAgentRun(
                 cleanupBundleMcpOnRunEnd: params.request.cleanupBundleMcpOnRunEnd,
                 abortSignal: prepared.activeRunAbort.controller.signal,
                 lifecycleGeneration: params.lifecycleGeneration,
+                getQueueDeadlineAtMs: () => {
+                  const timing = prepared.activeRunAbort.entry?.adapter.timing;
+                  return timing?.startedAtMs === undefined ? timing?.queueDeadlineAtMs : undefined;
+                },
                 onExecutionStarted: () => {
                   if (!prepared.activeRunAbort.markExecutionStarted()) {
                     return;

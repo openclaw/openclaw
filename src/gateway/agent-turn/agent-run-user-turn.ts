@@ -45,10 +45,13 @@ import {
   type OffloadedRef,
 } from "../chat-attachments.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
+import { decodeQueuedOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
 import { captureOrdinaryOperatorRecoverySource } from "../operator-run-recovery-source.js";
+import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
 import { gatewayClientSenderFields } from "../server-methods/gateway-client-identity.js";
+import { isAttendedSessionCreator } from "../server-methods/gateway-personal-caller.js";
 import { resolveGatewayInputParticipant } from "../session-input-participant.js";
 import {
   readSessionSendDeliveryAdmission,
@@ -57,6 +60,27 @@ import {
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { formatForLog } from "../ws-log.js";
 import type { AgentTurnContext, AgentTurnIo, AgentTurnPrincipal } from "./types.js";
+
+function captureQueuedAgentSource(params: Parameters<typeof prepareAgentRunUserTurn>[0]) {
+  if (
+    params.inputProvenance ||
+    !params.resolvedSessionKey ||
+    !isAttendedSessionCreator(params.client) ||
+    restartResumeSkipReason(params.resolvedSessionKey, params.sessionEntry)
+  ) {
+    return undefined;
+  }
+  const source = captureOrdinaryOperatorRecoverySource(params.admittedOperatorAuthority);
+  if (source?.kind !== "gateway" && source?.kind !== "local-owner") {
+    return undefined;
+  }
+  const { message: _message, ...agentRequest } = params.request;
+  try {
+    return decodeQueuedOperatorRecoverySource({ ...source, agentRequest });
+  } catch {
+    return undefined;
+  }
+}
 
 export type PreparedAgentRunUserTurn = {
   replyExpectation?: ReplyExpectation;
@@ -171,6 +195,7 @@ export async function prepareAgentRunUserTurn(params: {
 }): Promise<PreparedAgentRunUserTurn> {
   const caller = params.client?.internal?.agentToolCaller;
   const operatorAuthority = params.client?.internal?.operatorRunAuthority;
+  const requester = gatewayClientSenderFields(params.client).sender;
   let requesterOrigin = caller
     ? captureRequesterOrigin(caller)
     : operatorAuthority ||
@@ -179,6 +204,8 @@ export async function prepareAgentRunUserTurn(params: {
           sessionKey: params.resolvedSessionKey,
           operatorProfileId:
             operatorAuthority?.profileId ?? params.client?.authenticatedUserProfile?.profileId,
+          senderId: requester?.id,
+          senderName: requester?.name,
         })
       : undefined;
   const execApprovalFollowupHandoffClaimId = randomUUID();
@@ -358,7 +385,7 @@ export async function prepareAgentRunUserTurn(params: {
       const recoverySource =
         recoveryEntry && !restartResumeSkipReason(params.resolvedSessionKey, recoveryEntry)
           ? captureOrdinaryOperatorRecoverySource(params.admittedOperatorAuthority)
-          : undefined;
+          : captureQueuedAgentSource(params);
       if (
         !(await recorder.stageApproved!({
           runId: failedInput?.run_id ?? params.runId,
@@ -367,7 +394,9 @@ export async function prepareAgentRunUserTurn(params: {
               ? { ...recoverySource, permissionCeiling: caller.senderPermissionMode }
               : recoverySource,
           retryCancelled: failedInput !== undefined,
-          recoverQueuedInput: failedInput ? { ...failedInput, failedTask: true } : undefined,
+          recoverQueuedInput: failedInput
+            ? { ...failedInput, failedTask: true }
+            : readQueuedChatInputAdmission(params.runId)?.recoverQueuedInput,
           storageTarget: params.freshChildStorePath
             ? {
                 agentId: params.activeSessionAgentId,

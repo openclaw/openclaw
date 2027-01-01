@@ -101,7 +101,7 @@ export async function executeSessionsSend(
     params: Record<string, unknown>;
     mode: ReturnType<typeof readSessionsSendMode>;
     timeoutSeconds: number;
-    onAdmissionComplete: () => void;
+    onAdmissionComplete: (sessionKey: string) => void;
     onSteerPending: (sessionKey: string | undefined) => void;
   },
   retain?: ReturnType<typeof createSelfHeldSendRetainer>,
@@ -811,7 +811,7 @@ export async function executeSessionsSend(
         if (!start.ok && start.selfHeld && retainedSend && targetSessionEntry) {
           return retainedSend(start.selfHeld, "followup");
         }
-        onAdmissionComplete();
+        onAdmissionComplete(receiptKey);
         return await finishSessionsSendReply({
           start,
           registryCompletion,

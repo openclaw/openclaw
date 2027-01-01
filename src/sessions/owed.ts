@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ExecExitDelivery } from "../auto-reply/reply/session-event-contract.js";
@@ -9,12 +10,14 @@ import { readSessionQueuedInputPage } from "../config/sessions/session-pending-i
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
 import { preparePendingInputStore } from "../config/sessions/session-pending-input-store.js";
 import {
+  isMissingOwedExecRequester,
   readOwedKind,
   restagePendingInputMessageJson,
   type OwedKind,
 } from "../config/sessions/session-pending-input-value.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { parseDiagnosticTraceparent } from "../infra/diagnostic-trace-context.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeMediaFacts, type MediaFact } from "../media/media-facts.js";
@@ -72,6 +75,7 @@ export type Owed = {
   to: ChatRef;
   kind: OwedKind;
   text: string;
+  restartTraceparent?: string;
   originFacts?: OwedOriginFacts;
 };
 
@@ -118,6 +122,20 @@ const owedMessage = (item: Owed) => ({
   ...(item.originFacts ? { originFacts: item.originFacts } : {}),
 });
 
+function execWakeOrigin(restartTraceparent: string | undefined) {
+  return restartTraceparent ? JSON.stringify({ kind: "exec-wake", restartTraceparent }) : undefined;
+}
+
+function readExecWakeTraceparent(json: string | null) {
+  const origin = json && safeParseJsonRecord(json);
+  if (!origin || origin.kind !== "exec-wake" || typeof origin.restartTraceparent !== "string") {
+    return undefined;
+  }
+  return parseDiagnosticTraceparent(origin.restartTraceparent)
+    ? origin.restartTraceparent
+    : undefined;
+}
+
 /** False if the chat no longer exists, so nobody is left to read the result. */
 export async function owe(item: Owed): Promise<boolean> {
   const opened = await openOwed(item);
@@ -142,6 +160,9 @@ export async function owe(item: Owed): Promise<boolean> {
         lifecycleGeneration: getAgentEventLifecycleGeneration(),
         inputId: randomUUID(),
         messageJson: JSON.stringify(message),
+        originSourceJson: isMissingOwedExecRequester(item.originFacts?.operatorSource)
+          ? undefined
+          : execWakeOrigin(item.restartTraceparent),
       },
       () => {},
     );
@@ -172,6 +193,7 @@ export async function fold(first: Owed, others: readonly Owed[]): Promise<void> 
           lifecycleGeneration: pending.lifecycle_generation,
           inputId: pending.input_id,
           messageJson,
+          originSourceJson: execWakeOrigin(first.restartTraceparent),
           absorbedIdempotencyKeys: others.map((other) => other.id),
         },
         () => {},
@@ -205,8 +227,18 @@ export async function fold(first: Owed, others: readonly Owed[]): Promise<void> 
 export async function readPendingOwed(item: Owed): Promise<Owed | undefined> {
   const opened = await openOwed(item);
   await opened?.store.release();
-  const content = opened?.pending && JSON.parse(opened.pending.message_json).content;
-  return typeof content === "string" ? { ...item, text: content } : undefined;
+  const row = opened?.pending;
+  if (!row) {
+    return undefined;
+  }
+  const content = JSON.parse(row.message_json).content;
+  return typeof content === "string"
+    ? {
+        ...item,
+        text: content,
+        restartTraceparent: readExecWakeTraceparent(row.origin_source_json),
+      }
+    : undefined;
 }
 
 export async function retireOwedOutput(

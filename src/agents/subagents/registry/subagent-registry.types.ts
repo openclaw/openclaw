@@ -42,6 +42,7 @@ export type SubagentCompletionRequest = {
   startedAt?: number;
   suppressSessionEffects?: boolean;
   recoveryCurrent?: SubagentRecoveryCurrent;
+  recoveredAfterReadback?: boolean;
   sessionEffects?: SubagentSessionEffects;
   completionSnapshot?: { resultText: string | null; capturedAt: number };
   terminalReply?: AgentRunTerminalReplySnapshot;

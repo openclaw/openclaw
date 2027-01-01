@@ -36,7 +36,7 @@ import {
 import type { AuthProfileFailureReason, AuthProfileStore } from "../../auth-profiles.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-helpers/user-facing-text.js";
-import { isFailoverError, resolveFailoverReasonFromError } from "../../failover-error.js";
+import { describeFailoverError, resolveFailoverReasonFromError } from "../../failover-error.js";
 import {
   renderAssistantRequestFailureCopy,
   renderStorageFailureSummary,
@@ -214,6 +214,9 @@ export async function resolveEmbeddedRunTerminal(input: {
   const continuationPending =
     hasPendingSessionToolHandoff(runParams.replyOperation) ||
     shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
+  const toolUseWithoutCall =
+    input.attemptAssistant?.stopReason === "toolUse" &&
+    !input.attemptAssistant.content.some((block) => block.type === "toolCall");
   const replyRecoverySuppressed =
     continuationPending ||
     input.prepared.replyDeliveryState !== "missing" ||
@@ -221,7 +224,9 @@ export async function resolveEmbeddedRunTerminal(input: {
     (!authoredSilenceRequiresResult &&
       ((replyExpectation === "optional" &&
         !textToolCallAttempt &&
-        !isRejectedBeforeDispatch(attempt)) ||
+        !isRejectedBeforeDispatch(attempt) &&
+        !toolUseWithoutCall &&
+        retryState.emptyResponseAttempts === 0) ||
         emptyAssistantReplyIsSilent));
   const replyRecoveryAllowed = !replyRecoverySuppressed && !settledTurnFinalizationAttempted;
   const [nextReasoningOnlyRetryInstruction, nextEmptyResponseRetryInstruction] =
@@ -489,8 +494,7 @@ async function completeEmbeddedRun(
         providerFailure?.reason);
   const errorRateLimitResetAt =
     errorReason === "rate_limit"
-      ? ((isFailoverError(promptError) ? promptError.rateLimitResetAt : undefined) ??
-        providerFailure?.rateLimitResetAt)
+      ? (describeFailoverError(promptError).rateLimitResetAt ?? providerFailure?.rateLimitResetAt)
       : undefined;
   const error =
     input.incompleteTurnText !== undefined || terminalFailed

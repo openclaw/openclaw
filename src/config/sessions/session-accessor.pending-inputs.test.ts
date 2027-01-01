@@ -181,6 +181,19 @@ afterEach(async () => {
   clearRuntimeConfigSnapshot();
 });
 
+it("checks the original recording leaf on both fresh writes but not an accepted replay", async () => {
+  await append(message("initial"), { eventId: "original" });
+  const target = { recordingLeaf: "original" };
+  const first = await append(message("clip"), target);
+  expect(first.appended).toBe(true);
+  await expect(append(message("clip"), target)).resolves.toMatchObject({ appended: false });
+  await expect(append(message("stale"), target)).rejects.toThrow("active-leaf-changed");
+  await expect(stage("queued", target)).rejects.toThrow("active-leaf-changed");
+  await expect(stage("empty", { recordingLeaf: null })).rejects.toThrow("active-leaf-changed");
+  const valid = await stage("queued", { recordingLeaf: first.messageId });
+  expect(await pendingInputs()).toMatchObject(pendingPage([valid]));
+});
+
 it("keeps accepted input outside the active transcript and applies its hook once across replay and promotion", async () => {
   await append(message("active", "First task"));
   expect(await submitted("active:user")).toEqual(message("active", "First task"));

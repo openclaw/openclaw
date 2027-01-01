@@ -546,6 +546,31 @@ describe("subagent registry query regressions", () => {
     ).toEqual(["child-210", "child-220"]);
   });
 
+  it("keeps children from earlier turns of a continued requester task", () => {
+    const continuation = makeRun("continuation", {
+      createdAt: 300,
+      startedAt: 300,
+      endedAt: 360,
+      taskCreatedAt: 200,
+    });
+    const runs = toRunMap([
+      continuation,
+      ...[130, 210, 310, 370].map((createdAt) =>
+        makeRun(`child-${createdAt}`, {
+          requesterSessionKey: continuation.childSessionKey,
+          createdAt,
+        }),
+      ),
+    ]);
+    expect(
+      listRunsForRequesterFromRuns(runs, continuation.childSessionKey, {
+        requesterRunId: continuation.runId,
+      })
+        .map((entry) => entry.runId)
+        .toSorted(),
+    ).toEqual(["child-210", "child-310"]);
+  });
+
   it("gates late announces after run-mode parent cleanup", () => {
     const spawnMode = "run";
     const parent = makeRun("parent", { createdAt: 2, endedAt: 100, spawnMode });

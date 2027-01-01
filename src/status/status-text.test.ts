@@ -177,6 +177,23 @@ describe("prepared status", () => {
     await state.cleanup();
   });
 
+  it("shows queue details for a zero debounce override", async () => {
+    await expectText(
+      prepared({ sessionEntry: entry({ queueMode: "collect", queueDebounceMs: 0, queueCap: 5 }) }),
+      ["debounce 0ms", "cap 5"],
+    );
+  });
+
+  it.each([{}, { queueDebounceMs: null, queueCap: null, queueDrop: null }])(
+    "shows a plain collect queue line without option overrides: %j",
+    async (fields) => {
+      const sessionEntry = entry({ queueMode: "collect" });
+      Object.assign(sessionEntry, fields);
+      const { text } = await prepared({ sessionEntry });
+      expect(text.split("\n")).toContain("🪢 Queue: collect");
+    },
+  );
+
   it("renders session status without a configured model", async () => {
     const cfg = {};
     const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
@@ -357,14 +374,16 @@ describe("prepared status", () => {
     },
   );
 
-  it("still validates an explicitly named embedded profile on a native row", async () => {
+  it("still validates an agent's embedded profile on a native row", async () => {
     mocks.usage.mockResolvedValue(usageSummary(false));
     const provider = "google";
     const model = "gemini-3.5-flash";
     const nativeRuntime = "google-gemini-cli";
     await expect(
       prepared({
-        cfg: { agents: { defaults: { modelProfile: "openclaw/google-gemini-3-5-flash" } } },
+        cfg: {
+          agents: { entries: { main: { modelProfile: "openclaw/google-gemini-3-5-flash" } } },
+        },
         provider,
         model,
         resolvedHarness: nativeRuntime,

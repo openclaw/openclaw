@@ -557,6 +557,7 @@ it.each([
               }
             : undefined,
         );
+        params.onExecutionPhase?.({ phase: "process_spawned", backend: "claude-cli" });
         activeRunId = params.runId;
         started.resolve();
         try {

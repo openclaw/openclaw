@@ -110,6 +110,7 @@ export type EmbeddedRunAttemptTrajectoryRecorder = {
 type HarnessAttemptBase = Omit<EmbeddedRunAttemptBase, "toolsAllow"> & ToolGrantOptions;
 
 export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
+  promptCacheLifecycleRevision?: string;
   memoryFlushPin?: import("../session-fork-request.js").SessionForkPin & {
     dispatcher?: "tool-search" | "code-mode";
   };

@@ -1,4 +1,4 @@
-import { isAgentRunWaitingForCapacity } from "../../../infra/agent-run-capacity-wait.js";
+import { isAgentRunPendingAdmission } from "../../../infra/agent-run-capacity-wait.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -90,7 +90,7 @@ export function observeSubagentExecution(
     return { state: "unknown" };
   }
   if (isSubagentRunLive(current)) {
-    if (current.execution.status === "queued" || isAgentRunWaitingForCapacity(current.runId)) {
+    if (current.execution.status === "queued" || isAgentRunPendingAdmission(current.runId)) {
       return { state: "queued" };
     }
     const context = getAgentRunContext(current.runId);

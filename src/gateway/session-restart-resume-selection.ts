@@ -34,6 +34,7 @@ import {
   listLiveAgentRunIds,
 } from "../infra/agent-run-registry.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
@@ -64,6 +65,7 @@ export type SessionIdentity = {
   sessionId?: string;
   needsResume: boolean;
   sourceRunId?: string;
+  traceparent?: string;
   scheduledAutomation?: boolean;
   parked?: boolean;
   liveChild?: boolean;
@@ -134,6 +136,7 @@ export function resolveRestartSelectionForWrite(
     storePath: session.storePath,
     needsResume: session.needsResume,
     sourceRunId: writer,
+    traceparent: selected.context.harnessTraceparent,
     liveChild: Boolean(child),
     operatorSource: child?.requesterOperatorSource,
   };
@@ -157,14 +160,14 @@ export async function selectLiveRestartResumeSessions(
       input.agentId ??
       parseAgentSessionKey(input.sessionKey)?.agentId ??
       resolveDefaultAgentId(cfg);
-    const start = {
+    const start = chatRef({
       agentId: inputAgentId,
       sessionKey: input.sessionKey,
       storePath: await preparePhysicalSessionStorePath(
         { agentId: inputAgentId, sessionKey: input.sessionKey, storePath: input.storePath },
         cfg,
       ),
-    };
+    });
     const liveChildRow = liveChildren.find(
       (child) => child.sessionKey === input.sessionKey && child.agentId === inputAgentId,
     );
@@ -370,6 +373,9 @@ export async function selectLiveRestartResumeSessions(
       session.sourceRunId =
         liveSources.get(sourceKey(session.agentId, session.sessionKey, session.sessionId)) ??
         session.sourceRunId;
+    }
+    if (session.sourceRunId) {
+      session.traceparent = getAgentRunContext(session.sourceRunId)?.harnessTraceparent;
     }
   }
   return sessions;
