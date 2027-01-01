@@ -61,6 +61,7 @@ import ai.openclaw.app.ui.chat.matchesSession
 import ai.openclaw.app.ui.chat.shouldMigrateComposerDraft
 import ai.openclaw.app.ui.chat.toOutgoingAttachment
 import ai.openclaw.app.ui.gatewayProxyAccountLockedMessage
+import ai.openclaw.app.ui.savedGatewayAddress
 import ai.openclaw.app.voice.AndroidAudioInputSession
 import ai.openclaw.app.voice.AudioInputDeviceOption
 import ai.openclaw.app.voice.TalkChime
@@ -341,6 +342,7 @@ class MainViewModel internal constructor(
 
   internal class GatewayAdditionRequest(
     val start: SetupMethodPage = SetupMethodPage.Methods,
+    val manual: Boolean = false,
   ) {
     val proxySaveFailure = MutableStateFlow<GatewayProxySaveResult?>(null)
   }
@@ -348,8 +350,11 @@ class MainViewModel internal constructor(
   private val gatewayAdditionRequestState = MutableStateFlow<GatewayAdditionRequest?>(null)
   internal val gatewayAdditionRequest: StateFlow<GatewayAdditionRequest?> = gatewayAdditionRequestState
 
-  internal fun openGatewayAddition(start: SetupMethodPage = SetupMethodPage.Methods) {
-    gatewayAdditionRequestState.compareAndSet(null, GatewayAdditionRequest(start))
+  internal fun openGatewayAddition(
+    start: SetupMethodPage = SetupMethodPage.Methods,
+    manual: Boolean = false,
+  ) {
+    gatewayAdditionRequestState.compareAndSet(null, GatewayAdditionRequest(start, manual))
   }
 
   internal fun dismissGatewayAddition(request: GatewayAdditionRequest) {
@@ -945,8 +950,9 @@ class MainViewModel internal constructor(
     stableId: String,
     runtime: NodeRuntime,
     operation: NodeRuntime.GatewayConnectionOperation,
+    reviewed: GatewayEndpoint? = null,
   ): Boolean {
-    val selected = runtime.switchToGateway(stableId, operation)
+    val selected = runtime.switchToGateway(stableId, operation, reviewed)
     if (selected == GatewayTargetSelection.Unavailable) showUnavailableGateway(operation)
     return selected is GatewayTargetSelection.Selected
   }
@@ -1519,6 +1525,10 @@ class MainViewModel internal constructor(
 
   fun loadGatewaySettings(): Unit = queueRuntimeStartup()
 
+  fun rescanGateways() {
+    viewModelScope.launch(Dispatchers.Default) { ensureRuntime().rescanGateways() }
+  }
+
   fun startGatewayDiscovery(): Job =
     viewModelScope.launch(Dispatchers.Default) {
       ensureRuntime().discoverGateways()
@@ -1552,12 +1562,15 @@ class MainViewModel internal constructor(
     _requestedHomeDestination.value = HomeDestination.Settings
   }
 
-  internal fun switchGatewayFromSidebar(stableId: String) {
+  internal fun switchGatewayFromSidebar(
+    stableId: String,
+    reviewed: GatewayEndpoint? = null,
+  ) {
     val runtime = ensureRuntime()
     // Read owners now; Compose's last enabled state is not admission authority.
     if (stableId == runtime.gatewayConnectionHandoff.value.focusedStableId) return
     if (!canBeginQuickGatewayConnection(runtime)) return
-    launchGatewayConnectionOperation(quickSwitch = true) { owner, operation -> selectGateway(stableId, owner, operation) }
+    launchGatewayConnectionOperation(quickSwitch = true) { owner, operation -> selectGateway(stableId, owner, operation, reviewed) }
   }
 
   private fun canBeginQuickGatewayConnection(runtime: NodeRuntime): Boolean {
@@ -1569,8 +1582,25 @@ class MainViewModel internal constructor(
     return true
   }
 
-  fun switchToGateway(stableId: String) {
-    launchGatewayConnectionOperation { runtime, operation -> selectGateway(stableId, runtime, operation) }
+  fun switchToGateway(
+    stableId: String,
+    reviewed: GatewayEndpoint? = null,
+  ) {
+    launchGatewayConnectionOperation { runtime, operation -> selectGateway(stableId, runtime, operation, reviewed) }
+  }
+
+  /** Switches only if [address] is still where [stableId] would connect, so a late change cannot redirect a confirmed review. */
+  internal fun switchToReviewedGateway(
+    stableId: String,
+    address: String,
+    fromSidebar: Boolean = false,
+  ): Boolean {
+    val entry = pairedGateways.value.firstOrNull { it.stableId == stableId } ?: return false
+    val target = gatewaySettingsEntry(entry, gateways.value)
+    if (savedGatewayAddress(target) != address) return false
+    val reviewed = GatewayEndpoint(stableId, target.displayName, target.host ?: return false, target.port ?: return false, tlsEnabled = target.tls, contextPath = target.contextPath)
+    if (fromSidebar) switchGatewayFromSidebar(stableId, reviewed) else switchToGateway(stableId, reviewed)
+    return true
   }
 
   private suspend fun showUnavailableGateway(isCurrent: () -> Boolean) =

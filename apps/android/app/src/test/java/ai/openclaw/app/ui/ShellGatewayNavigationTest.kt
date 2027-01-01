@@ -112,7 +112,7 @@ class ShellGatewayNavigationTest {
       composeRule.onNodeWithTag("sidebar-gateway-control").performClick()
       composeRule.waitForIdle()
       if (gatewayCount > 1) {
-        composeRule.onNodeWithText("Manage Gateways").performClick()
+        composeRule.onNodeWithText("Manage").performClick()
         composeRule.waitForIdle()
       }
       composeRule.onNodeWithText("Scan QR code").assertIsDisplayed()

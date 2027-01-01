@@ -3236,6 +3236,14 @@ class NodeRuntime internal constructor(
     }
   }
 
+  /** Asks the network again, because one continuous scan can miss a Gateway that was asleep when it started. */
+  fun rescanGateways() {
+    synchronized(gatewayStatusLock) {
+      discovery.setActive(false)
+      refreshGatewayDiscovery()
+    }
+  }
+
   private fun refreshGatewayDiscovery() {
     // Sticky-service recovery must resolve its saved route without reviving foreground capabilities.
     val recoveringDiscoveredGateway =
@@ -3542,12 +3550,15 @@ class NodeRuntime internal constructor(
   internal suspend fun switchToGateway(
     stableId: String,
     isCurrent: () -> Boolean = { true },
+    reviewed: GatewayEndpoint? = null,
   ): GatewayTargetSelection {
+    // A confirmed address holds until the connection starts; anything else would reach a Gateway nobody approved.
+    fun moved() = reviewed != null && !matchesGatewayProxyEditDestination(reviewed)
     val intent =
       synchronized(gatewayLifecycleIntentLock) {
         if (!isCurrent()) return GatewayTargetSelection.Retired
         // Unavailable notifications must not retire another caller's valid switch.
-        if (resolveGatewaySwitchEndpoint(stableId) == null) return GatewayTargetSelection.Unavailable
+        if (resolveGatewaySwitchEndpoint(stableId) == null || moved()) return GatewayTargetSelection.Unavailable
         // Selecting an unchanged attempt must not retire its pending credential handoff.
         if (isCurrentConnectAttempt(connectAttemptSeq.get()) &&
           (connectedEndpoint?.stableId == stableId || connectingEndpoint?.stableId == stableId)
@@ -3562,6 +3573,7 @@ class NodeRuntime internal constructor(
           synchronized(gatewayLifecycleIntentLock) {
             if (!intent()) return@withLock GatewayTargetSelection.Retired
             // Registry/discovery can change while another switch owns the mutex.
+            if (moved()) return@withLock GatewayTargetSelection.Unavailable
             (resolveGatewaySwitchEndpoint(stableId) ?: return@withLock GatewayTargetSelection.Unavailable).also {
               resumeSecondaryProxyConnectionLocked(stableId)
             }

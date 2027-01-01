@@ -37,11 +37,12 @@ internal fun GatewayProxyConnectionReview(
   viewModel: MainViewModel,
   plan: GatewayConnectPlan,
   onCancel: () -> Unit,
+  note: String? = null,
   onConnect: (GatewayConnectPlan, LaunchBrowserSignIn?) -> Unit,
 ) {
   val review = rememberGatewayDestinationReview(viewModel, plan.config)
   ConnectDialog(onDismissRequest = { if (!review.back()) onCancel() }, title = nativeString("Connect to Gateway?")) {
-    GatewayDestinationReview(viewModel, review, onCancel = onCancel) { action, browser ->
+    GatewayDestinationReview(viewModel, review, onCancel = onCancel, note = note) { action, browser ->
       onConnect(if (browser == null) plan.copy(proxyAuthAction = action) else plan, browser)
     }
   }

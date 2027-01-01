@@ -42,6 +42,7 @@ import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -116,8 +117,8 @@ internal class ManualGatewayFormState(
   companion object {
     val Saver =
       listSaver<ManualGatewayFormState, String>(
-        save = { listOf(it.address, it.tlsChoice?.toString().orEmpty(), it.method.name) },
-        restore = { ManualGatewayFormState(it[0], it[1].toBooleanStrictOrNull(), GatewayCredentialMethod.valueOf(it[2])) },
+        save = { listOf(it.address, it.tlsChoice?.toString().orEmpty(), it.method.name, it.secureByDefault.toString()) },
+        restore = { ManualGatewayFormState(it[0], it[1].toBooleanStrictOrNull(), GatewayCredentialMethod.valueOf(it[2]), it[3].toBoolean()) },
       )
   }
 }
@@ -243,13 +244,14 @@ private fun GatewayTlsRow(form: ManualGatewayFormState) {
 
 /** Two joined choices whose widths follow their labels and share the space left over. */
 @Composable
-private fun CredentialMethodPicker(
+internal fun CredentialMethodPicker(
   selected: GatewayCredentialMethod,
   onSelect: (GatewayCredentialMethod) -> Unit,
+  inset: Dp = 12.dp,
 ) {
   val stacked = connectUsesLargeText()
   Layout(
-    modifier = SettingsMargin(top = 2.dp, bottom = 2.dp).then(Modifier.fillMaxWidth().padding(horizontal = 12.dp).selectableGroup()),
+    modifier = SettingsMargin(top = 2.dp, bottom = 2.dp).then(Modifier.fillMaxWidth().padding(horizontal = inset).selectableGroup()),
     content = {
       GatewayCredentialMethod.entries.forEachIndexed { index, method ->
         val active = method == selected

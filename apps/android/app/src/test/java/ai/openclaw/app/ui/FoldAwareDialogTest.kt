@@ -509,7 +509,7 @@ class FoldAwareDialogTest {
       val setupCode = Base64.getEncoder().encodeToString("""{"url":"wss://gateway.test","bootstrapToken":"synthetic-bootstrap"}""".toByteArray())
       composeRule.onNodeWithText("Enter setup code").performScrollTo().performClick()
       composeRule.onNode(hasSetTextAction()).performTextReplacement(setupCode)
-      composeRule.onNodeWithText("Connect").performClick()
+      composeRule.onNodeWithText("Replace setup").performScrollTo().performClick()
       val replace = latestDialog()
       emit(listOf(testFold(Rect(0, 490, 1000, 510))))
       for (label in listOf("Replace gateway setup?", "Cancel", "Replace setup")) {
