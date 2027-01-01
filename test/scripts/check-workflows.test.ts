@@ -107,7 +107,7 @@ describe("check-workflows", () => {
     { actionlint: "released", go: "pass", expected: "go" },
     { actionlint: "released", go: "wrong-build", expected: "install", status: 1 },
     { actionlint: "released", go: "acquire-fail", expected: "prek" },
-    { actionlint: "released", go: "cache-full", expected: "go" },
+    { actionlint: "released", go: "cache-blocked", expected: "go" },
     { actionlint: "released", go: "cache-file", expected: "go", status: 7 },
     { actionlint: "missing", expected: "prek" },
     { actionlint: "missing", expected: "pnpm", wrongPrek: true },
@@ -139,7 +139,7 @@ describe("check-workflows", () => {
       writeCommand(bin, "go", [
         'if [ "$1" = version ]; then exit 0; fi',
         'echo "$*" >> "$MARKER"',
-        ...(scenario.go === "cache-full" ? ['case "$GOBIN" in */.install-*) exit 2 ;; esac'] : []),
+        ...(scenario.go === "cache-blocked" ? ['echo occupied > "$XDG_CACHE_HOME/openclaw"'] : []),
         scenario.go === "acquire-fail"
           ? "exit 2"
           : '/bin/cp "$TEST_BIN/acquired" "$GOBIN/actionlint" && /bin/chmod 775 "$GOBIN/actionlint"',
@@ -198,9 +198,9 @@ describe("check-workflows", () => {
     const commands = readFileSync(marker, "utf8").trimEnd().split("\n");
     expect(commands.some((line) => line.split(" ")[0] === scenario.expected)).toBe(true);
     if (scenario.go) {
-      expect(commands).toContain(
+      expect(commands.filter((line) => line.startsWith("install "))).toEqual([
         "install github.com/rhysd/actionlint/cmd/actionlint@011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7",
-      );
+      ]);
     }
     if (scenario.expected === "prek" || scenario.expected === "pnpm") {
       const runner = scenario.expected === "pnpm" ? "pnpm dlx @j178/prek@0.6.2" : "prek";
@@ -213,14 +213,11 @@ describe("check-workflows", () => {
     } else {
       expect(commands.some((line) => /^(?:prek|pnpm) /u.test(line))).toBe(false);
     }
-    if (scenario.go === "cache-file" || scenario.go === "cache-full") {
+    if (scenario.go === "cache-file" || scenario.go === "cache-blocked") {
       const executable = readFileSync(`${marker}.binary`, "utf8").trim();
       expect(path.basename(path.dirname(executable))).toMatch(/^openclaw-actionlint-/u);
       expect(existsSync(path.dirname(executable))).toBe(false);
       expect(commands.filter((line) => line === "go")).toHaveLength(1);
-      expect(commands.filter((line) => line.startsWith("install "))).toHaveLength(
-        scenario.go === "cache-full" ? 2 : 1,
-      );
       expect(result.stderr).not.toContain("Trying the pinned hook");
     }
     if (scenario.go === "wrong-build") {
@@ -508,7 +505,10 @@ describe("check-workflows", () => {
         'printf "%s\\n" "$@" >> "$MARKER"',
         'if [ -e "$MARKER.first" ]; then code=$SECOND; else code=$FIRST; : > "$MARKER.first"; fi',
         'if [ "$code" = 13 ]; then printf "%131072s" " " >&2; fi',
-        'if [ "$code" = 3 ]; then echo "no inputs collected" >&2; else echo "tool diagnostic $code" >&2; fi',
+        'if [ "$code" = 3 ]; then',
+        '  for arg in "$@"; do case "$arg" in .github/workflows/*) echo "WARN skipped $arg" >&2 ;; esac; done',
+        '  printf "\\033[31mfatal\\033[0m: no audit was performed\\nerror: no inputs collected\\n" >&2',
+        'else echo "tool diagnostic $code" >&2; fi',
         'exit "$code"',
       ]);
       writeCommand(temp, "node", ['echo postcheck >> "$MARKER"']);
@@ -531,6 +531,15 @@ describe("check-workflows", () => {
         const emptyGroups =
           (first === 3 && second === 3) || (count === 840 && second === 3) ? 1 : 0;
         expect(result.stderr.match(/no inputs collected/gu) ?? []).toHaveLength(emptyGroups);
+        if (first === 3) {
+          expect(result.stderr).toContain("WARN skipped .github/workflows/" + files[0]);
+        }
+        if (second === 3) {
+          expect(result.stderr).toContain("WARN skipped .github/workflows/a.yaml");
+        }
+        if (first === 3 && second === 3) {
+          expect(result.stderr.match(/WARN skipped /gu)).toHaveLength(count + 1);
+        }
         for (const code of [first, second]) {
           if (code !== 3) {
             expect(result.stderr).toContain("tool diagnostic " + code);
@@ -550,30 +559,51 @@ describe("check-workflows", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32").each([0, 1])(
-    "uses the same zizmor group boundary on PATH and in a deep installation with %i extra byte",
-    (extra) => {
+  it.skipIf(process.platform === "win32").each([
+    { extra: 0, hook: false, status: 0 },
+    { extra: 1, hook: false, status: 1 },
+    { extra: 1, hook: true, status: 0 },
+  ])(
+    "uses the same zizmor boundary on PATH and in a deep installation ($extra extra byte, completed hook $hook)",
+    ({ extra, hook, status }) => {
       const { temp, workflowDir, config } = workflowFixture();
       const bin = path.join(temp, "bin");
       const cache = path.join(temp, "tool-cache-".repeat(10));
-      const installed = path.join(
-        cache,
-        "openclaw",
-        "check-workflows",
-        "cargo",
-        process.platform,
-        "s390x",
-        "zizmor",
-        "1.31.1",
-        "bin",
-      );
+      const hooks = path.join(temp, "hooks");
+      const checkout = path.join(hooks, "repo-fixture");
+      const installed = hook
+        ? path.join(checkout, "py_env-python3.11", "bin")
+        : path.join(
+            cache,
+            "openclaw",
+            "check-workflows",
+            "cargo",
+            process.platform,
+            "s390x",
+            "zizmor",
+            "1.31.1",
+            "bin",
+          );
       mkdirSync(bin);
       mkdirSync(installed, { recursive: true, mode: 0o700 });
-      const args = (
-        parse(config) as { repos: { hooks: { id: string; args?: string[] }[] }[] }
-      ).repos
-        .flatMap((row) => row.hooks)
-        .find((hook) => hook.id === "zizmor")!.args!;
+      const repos = (
+        parse(config) as {
+          repos: { repo: string; rev: string; hooks: { id: string; args?: string[] }[] }[];
+        }
+      ).repos;
+      const repo = repos.find((row) => row.hooks.some((entry) => entry.id === "zizmor"))!;
+      const args = repo.hooks.find((entry) => entry.id === "zizmor")!.args!;
+      if (hook) {
+        const db = new DatabaseSync(path.join(hooks, "db.db"));
+        try {
+          db.exec("CREATE TABLE repos (repo TEXT, ref TEXT, path TEXT)");
+          db.prepare("INSERT INTO repos VALUES (?, ?, ?)").run(repo.repo, repo.rev, checkout);
+        } finally {
+          db.close();
+        }
+        writeCommand(bin, "git", [`echo ${repo.rev}`]);
+        writeFileSync(path.join(installed, "..", ".install_state_v2"), "");
+      }
       const prefix = ".github/workflows/";
       const size = (arg: string) => Buffer.byteLength(arg) + 1;
       const last = "zz-last.yml";
@@ -594,7 +624,9 @@ describe("check-workflows", () => {
       const tool = [
         'if [ "$1" = --version ]; then echo "zizmor 1.31.1"; exit 0; fi',
         'printf "%s\\n" "$@" >> "$MARKER"',
-        'for arg in "$@"; do if [ "$arg" = .github/workflows/zz-last.yml ]; then exit 0; fi; done',
+        hook
+          ? 'for arg in "$@"; do case "$arg" in .github/workflows/000-*|.github/workflows/a.yaml) exit 0 ;; esac; done'
+          : 'for arg in "$@"; do if [ "$arg" = .github/workflows/zz-last.yml ]; then exit 0; fi; done',
         'echo "no inputs collected" >&2',
         "exit 3",
       ];
@@ -614,19 +646,20 @@ describe("check-workflows", () => {
             env: {
               HOME: temp,
               XDG_CACHE_HOME: cache,
+              PRE_COMMIT_HOME: hooks,
               PATH: bin,
               SKIP: "actionlint",
               MARKER: marker,
             },
           },
         );
-        expect(result.status, result.stderr).toBe(extra);
-        expect(result.stderr.match(/no inputs collected/gu) ?? []).toHaveLength(extra);
+        expect(result.status, result.stderr).toBe(status);
+        expect(result.stderr.match(/no inputs collected/gu) ?? []).toHaveLength(status);
         const logged = readFileSync(marker, "utf8").trimEnd().split("\n");
         expect(logged.filter((arg) => arg.startsWith(prefix))).toEqual(
           [...files, "a.yaml", last].map((file) => prefix + file),
         );
-        expect(logged.filter((arg) => arg === "postcheck")).toHaveLength(extra ? 0 : 3);
+        expect(logged.filter((arg) => arg === "postcheck")).toHaveLength(status ? 0 : 3);
       }
     },
   );
@@ -714,15 +747,16 @@ describe("check-workflows", () => {
       const exe = path.join(bin, process.platform === "win32" ? tool + ".exe" : tool);
       writeFileSync(exe, "synthetic hook");
       expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBeUndefined();
+      const expected = { command: realpathSync(exe), hookPath: realpathSync(exe) };
       const state = path.join(hookDir, ".install_state_v1");
       writeFileSync(state, '{"additional_dependencies":');
       expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBeUndefined();
       writeFileSync(state, '{"additional_dependencies": []}');
-      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBe(realpathSync(exe));
+      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toEqual(expected);
       writeFileSync(state, '{"additional_dependencies":["other"]}');
       expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBeUndefined();
       writeFileSync(path.join(hookDir, ".install_state_v2"), "");
-      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBe(realpathSync(exe));
+      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toEqual(expected);
       expect(cachedHookExecutable(repo, revision, tool, () => false, home)).toBeUndefined();
       const removed = path.join(home, "removed");
       const removeDuringProbe = (file: string) => {
@@ -741,9 +775,7 @@ describe("check-workflows", () => {
           const index = path.join(checkout, ".git/index");
           const original = readFileSync(index);
           utimesSync(source, 1, 1);
-          expect(cachedHookExecutable(repo, revision, tool, acceptBuild, home)).toBe(
-            realpathSync(exe),
-          );
+          expect(cachedHookExecutable(repo, revision, tool, acceptBuild, home)).toEqual(expected);
           expect(readFileSync(index)).toEqual(original);
           writeFileSync(source, "package modified\n");
           expect(cachedHookExecutable(repo, revision, tool, acceptBuild, home)).toBeUndefined();

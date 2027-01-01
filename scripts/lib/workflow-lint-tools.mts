@@ -4,6 +4,7 @@ import {
   accessSync,
   chmodSync,
   constants,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -359,60 +360,42 @@ export function goActionlint<T>(
   lint: (file: string) => T,
 ) {
   const file = buildPath("actionlint", revision);
-  const cached = existsSync(file);
-  const hasGo = () => spawnSync("go", ["version"], { stdio: "ignore" }).status === 0;
-  if (!cached && !hasGo()) {
-    return undefined;
-  }
-  const acquire = (stage: string) => {
-    const result = spawnSync(
-      "go",
-      ["install", `github.com/rhysd/actionlint/cmd/actionlint@${revision}`],
-      {
-        stdio: "inherit",
-        env: { ...process.env, GOBIN: stage },
-      },
-    );
-    if (result.status !== 0) {
-      return undefined;
-    }
-    return stagedBuild(stage, file);
-  };
   const verify = (exe: string) => {
     accessSync(exe, constants.X_OK);
     return validate(exe);
   };
   const mismatch = `Expected actionlint ${revision} at ${file}`;
-  const installed = tryActionlintBuild(
-    () =>
-      cacheExecutable(file, mismatch, verify, (stage) => {
-        if (process.platform !== "win32") {
-          const probe = join(stage, ".execute-check");
-          writeFileSync(probe, "", { flag: "wx", mode: 0o700 });
-          accessSync(probe, constants.X_OK);
-        }
-        return acquire(stage);
-      }),
-    cached,
-  );
-  if (installed) {
-    return lint(installed);
+  const cached = existsSync(file);
+  if (cached) {
+    const installed = tryActionlintBuild(
+      () => cacheExecutable(file, mismatch, verify, () => undefined),
+      true,
+    );
+    if (installed) {
+      return lint(installed);
+    }
   }
-  if (cached && !hasGo()) {
+  if (spawnSync("go", ["version"], { stdio: "ignore" }).status !== 0) {
     return undefined;
   }
-  console.warn("[check-workflows] Cannot use the actionlint cache. Trying a temporary Go build.");
   let stage: string | undefined;
   try {
     const temporary = tryActionlintBuild(() => {
       stage = mkdtempSync(join(tmpdir(), "openclaw-actionlint-"));
       const dir = realpathSync(stage);
-      const executable = acquire(dir);
+      const result = spawnSync(
+        "go",
+        ["install", `github.com/rhysd/actionlint/cmd/actionlint@${revision}`],
+        { stdio: "inherit", env: { ...process.env, GOBIN: dir } },
+      );
+      if (result.status !== 0) {
+        return undefined;
+      }
+      const executable = stagedBuild(dir, file);
       if (
-        executable &&
-        (!trustedCachePath(executable, dir) ||
-          !statSync(executable).isFile() ||
-          !verify(executable))
+        !trustedCachePath(executable, dir) ||
+        !statSync(executable).isFile() ||
+        !verify(executable)
       ) {
         throw new Error(`Expected actionlint ${revision} at ${executable}`);
       }
@@ -424,7 +407,20 @@ export function goActionlint<T>(
       );
       return undefined;
     }
-    return lint(temporary);
+    const installed =
+      !cached &&
+      tryActionlintBuild(() =>
+        cacheExecutable(file, mismatch, verify, (dir) => {
+          copyFileSync(temporary, join(dir, basename(file)), constants.COPYFILE_EXCL);
+          return stagedBuild(dir, file);
+        }),
+      );
+    if (!installed) {
+      console.warn(
+        "[check-workflows] Cannot use the actionlint cache. Using the private Go build.",
+      );
+    }
+    return lint(installed || temporary);
   } finally {
     if (stage) {
       rmSync(stage, { recursive: true, force: true });
@@ -516,10 +512,43 @@ export function cachedHookExecutable(
   revision: string,
   tool: "actionlint" | "zizmor",
   usable: (file: string, verifiedCheckout?: string) => boolean,
+  home?: string,
+) {
+  return findCachedHook(
+    repo,
+    revision,
+    tool,
+    (exe, checkout) => {
+      let candidate = exe;
+      const uid = process.getuid?.();
+      if (uid !== undefined && (statSync(exe).uid !== uid || statSync(checkout).uid !== uid)) {
+        const bytes = readFileSync(exe);
+        const digest = sha256(bytes);
+        candidate = installExecutable(
+          join(cacheHome(), "openclaw", "check-workflows", revision, digest, basename(exe)),
+          bytes,
+          digest,
+        );
+      }
+      return usable(candidate, checkout) ? candidate : undefined;
+    },
+    home,
+  );
+}
+
+export function cachedZizmorHookPath(repo: string, revision: string) {
+  return findCachedHook(repo, revision, "zizmor", (path) => path)?.hookPath;
+}
+
+function findCachedHook(
+  repo: string,
+  revision: string,
+  tool: "actionlint" | "zizmor",
+  select: (file: string, checkout: string) => string | undefined,
   home = process.env.PRE_COMMIT_HOME || join(cacheHome(), "pre-commit"),
-): string | undefined {
+) {
   try {
-    return readCachedHook(realpathSync(home), repo, revision, tool, usable);
+    return readCachedHook(realpathSync(home), repo, revision, tool, select);
   } catch (error) {
     if (types.isNativeError(error)) {
       if ("code" in error && error.code === "ENOENT") {
@@ -563,7 +592,7 @@ function readCachedHook(
   repo: string,
   revision: string,
   tool: "actionlint" | "zizmor",
-  usable: (file: string, verifiedCheckout?: string) => boolean,
+  select: (file: string, checkout: string) => string | undefined,
 ) {
   const index = join(root, "db.db");
   if (!trustedCachePath(index, root)) {
@@ -600,19 +629,9 @@ function readCachedHook(
       statSync(exe, { throwIfNoEntry: false })?.isFile() &&
       trustedCachePath(exe, root)
     ) {
-      let candidate = exe;
-      const uid = process.getuid?.();
-      if (uid !== undefined && (statSync(exe).uid !== uid || statSync(checkout).uid !== uid)) {
-        const bytes = readFileSync(exe);
-        const digest = sha256(bytes);
-        candidate = installExecutable(
-          join(cacheHome(), "openclaw", "check-workflows", revision, digest, basename(exe)),
-          bytes,
-          digest,
-        );
-      }
-      if (usable(candidate, checkout)) {
-        return candidate;
+      const command = select(exe, checkout);
+      if (command) {
+        return { command, hookPath: exe };
       }
     }
   }

@@ -292,11 +292,11 @@ composite action inputs and conflict markers.
 
 The command uses actionlint built from the revision in `.pre-commit-config.yaml`.
 If the installed version differs, it reuses a verified local build or tries
-`go install` for that revision, then the pinned Go hook. A successful build
-works offline, even without Go on PATH. A warm Go module cache alone can still
-require a registry lookup. If the cache fills up or prevents writing or running a build,
-the checker tries Go in a private temporary directory and removes it after the run.
-If Go cannot install there, the pinned hook can still run.
+`go install` for that revision, then the pinned Go hook. The checker builds once
+in a private temporary directory. It saves the verified executable for offline use
+when the cache permits and removes the temporary directory after the run. If the cache
+fills up, the temporary build still works. If Go cannot install the revision, the
+checker tries the pinned hook without a second download attempt.
 On Unix, new Go and Cargo builds use private
 permissions even with a shared umask. A mismatched cached build stops the run.
 Go can append `+dirty` when it builds inside that cache. The checker accepts
@@ -311,9 +311,10 @@ The repository filters support verbose patterns, Unicode word boundaries,
 word characters and decimal digits. The checker batches long paths to fit the
 Windows command line. It checks later batches after lint findings. For zizmor,
 each serial hook group needs at least one usable file, even when the checker
-splits a group across several commands. Grouping uses the hook name so the installation
-path cannot change the verdict. A group reports an empty input error only if none of its
-commands audited a file. Each group fits within 30,720 UTF-16
+splits a group across several commands. When a completed hook is available, its executable
+path counts toward the group size even if zizmor runs from PATH. Otherwise the
+checker counts the hook name. It prints every skipped-file warning and reports one
+empty-input error for a group only if none of its commands audited a file. Each group fits within 30,720 UTF-16
 code units on Windows or 128 KiB on Linux and macOS. Use `[^\w]` for a non-word
 character instead of nesting `\W` inside a character class.
 It applies `SKIP` to exact hook IDs before looking for any executable.

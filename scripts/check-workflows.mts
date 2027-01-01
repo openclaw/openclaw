@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
+import { stripVTControlCharacters } from "node:util";
 import { parse } from "yaml";
 import { z } from "zod";
 import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 import {
   cachedHookExecutable,
+  cachedZizmorHookPath,
   cargoLintTool,
   goActionlint,
   hasPrekPackage,
@@ -183,14 +185,31 @@ function selectPinnedHook(
 
 type SelectedHook = ReturnType<typeof selectPinnedHook>;
 
-function serialZizmorHookGroups(files: string[], args: string[]) {
+function serialZizmorHookGroups(files: string[], args: string[], hook: string) {
   const windows = process.platform === "win32";
   return chunkFormatFilesForCommand(
     files,
-    ["zizmor", ...args],
+    [hook, ...args],
     windows ? 30 * 1024 : 128 * 1024,
     (arg) => (windows ? arg.length : Buffer.byteLength(arg)) + 1,
   );
+}
+
+function emitSkippedFiles(stderr: Buffer): string | undefined {
+  const lines = stderr.toString("utf8").split("\n");
+  const start = lines.findIndex((line) =>
+    /^(?:fatal: no audit was performed|(?:error: )?no inputs collected)$/u.test(
+      stripVTControlCharacters(line).trimEnd(),
+    ),
+  );
+  if (start < 0) {
+    process.stderr.write(stderr);
+    return undefined;
+  }
+  if (start > 0) {
+    process.stderr.write(lines.slice(0, start).join("\n") + "\n");
+  }
+  return lines.slice(start).join("\n");
 }
 
 function runHookBatches(
@@ -198,18 +217,20 @@ function runHookBatches(
   command: string,
   args: string[],
   files: string[],
+  hook: string = tool,
 ) {
   const prefix = [command, ...args];
-  const groups = tool === "zizmor" ? serialZizmorHookGroups(files, args) : [files];
+  const groups = tool === "zizmor" ? serialZizmorHookGroups(files, args, hook) : [files];
   let highestStatus = 0;
   for (const group of groups) {
     let hasInputs = false;
     const batches = chunkFormatFilesForCommand(group, prefix);
-    let emptyDiagnostic: Buffer | undefined;
+    let emptyDiagnostic: string | undefined;
     const deferEmpty =
       tool === "zizmor" && batches.length > 1
         ? (stderr: Buffer) => {
-            emptyDiagnostic ??= stderr;
+            const summary = emitSkippedFiles(stderr);
+            emptyDiagnostic ??= summary;
           }
         : undefined;
     for (const batch of batches) {
@@ -262,7 +283,7 @@ function runActionlint({ args: hookArgs, selected }: SelectedHook) {
     hasPinnedActionlint,
   );
   if (cached) {
-    hookExit(lint(cached));
+    hookExit(lint(cached.command));
     return;
   }
   const args = ["run", "--config", configPath, "actionlint", "--files0-from", "-"];
@@ -314,17 +335,19 @@ async function runZizmor({ args: hookArgs, selected }: SelectedHook) {
     return;
   }
   const args = hookArgs ?? ["--no-progress"];
-  const lint = (command: string) => hookExit(runHookBatches("zizmor", command, args, selected));
+  const lint = (command: string, hook?: string) =>
+    hookExit(runHookBatches("zizmor", command, args, selected, hook));
   const version = `zizmor ${ZIZMOR_VERSION}`;
   if (matchesVersion("zizmor", version)) {
-    lint("zizmor");
+    const split = chunkFormatFilesForCommand(selected, ["zizmor", ...args]).length > 1;
+    lint("zizmor", split ? cachedZizmorHookPath(ZIZMOR_REPO, ZIZMOR_REVISION) : undefined);
     return;
   }
   const cached = cachedHookExecutable(ZIZMOR_REPO, ZIZMOR_REVISION, "zizmor", (file) =>
     matchesVersion(file, version),
   );
   if (cached) {
-    lint(cached);
+    lint(cached.command, cached.hookPath);
     return;
   }
   const platform = zizmorWheel();
