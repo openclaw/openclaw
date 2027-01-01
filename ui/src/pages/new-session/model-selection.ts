@@ -144,16 +144,10 @@ export abstract class NewSessionModelSelection {
     this.restoringPreference = false;
     this.thinkingLevel = value;
     this.markExplicitSelection();
-    if (!this.holdsSavedModel()) {
-      this.persistSelection();
-    }
+    this.persistSelection();
     this.onDraftSelectionChange?.();
     this.notify();
   };
-
-  protected holdsSavedModel(): boolean {
-    return false;
-  }
 
   protected readonly selectFastMode = (value: ChatFastModeSelectValue) => {
     this.selectionGeneration += 1;
@@ -301,7 +295,6 @@ export abstract class NewSessionModelSelection {
       return false;
     }
     const selection = reconcileDraftModelSelection({
-      recoverEffortLevels: true,
       model:
         options.linkedModel ??
         restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog),
@@ -330,7 +323,6 @@ export abstract class NewSessionModelSelection {
     catalogReady: boolean,
   ) {
     const selection = reconcileDraftModelSelection({
-      recoverEffortLevels: true,
       model,
       agentRuntime,
       thinkingLevel: this.thinkingLevel,

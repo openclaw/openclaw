@@ -35,6 +35,7 @@ import {
   type NewSessionModelLoadOptions,
 } from "./model-selection.ts";
 import {
+  confirmAgentEffortLevels,
   reconcileDraftModelSelection,
   createEmptyDraftModelMetadata,
   isDraftAccountModelAvailable,
@@ -141,7 +142,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
             this.initialModelPending = false;
             if (!this.draftAccount && result.modelSelectionPolicy?.restricted && this.selected) {
               const selection = reconcileDraftModelSelection({
-                recoverEffortLevels: true,
                 model: this.selected,
                 agentRuntime: this.agentRuntime,
                 thinkingLevel: this.thinkingLevel,
@@ -534,44 +534,25 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       !policy?.restricted && this.initialModel === this.pendingPreference?.model
         ? this.initialModel
         : undefined;
-    const persistRepair =
-      !linkedModel &&
-      !this.metadataState.refreshFailed &&
-      !this.metadataState.pendingProviders?.length &&
-      !policy?.restricted &&
-      this.modelDefaultsPolicy !== "configured" &&
-      this.modelDefaultsPolicy !== null;
     const changed = this.restoreModelPreference(
       this.pendingPreference,
       {
-        agent: this.pendingAgent,
+        agent: confirmAgentEffortLevels(this.pendingAgent, this.catalog),
         defaults: this.pendingContext?.sessions.state.result?.defaults,
         modelSelectionPolicy: policy,
         catalog: this.catalog,
         linkedModel,
       },
-      persistRepair,
+      !linkedModel &&
+        !this.metadataState.refreshFailed &&
+        !this.metadataState.pendingProviders?.length &&
+        !policy?.restricted &&
+        this.modelDefaultsPolicy !== "configured" &&
+        this.modelDefaultsPolicy !== null,
     );
-    if (persistRepair && this.pendingPreference) {
-      this.pendingPreference = {
-        ...this.pendingPreference,
-        model: this.selected || undefined,
-        agentRuntime: this.agentRuntime,
-        thinkingLevel: this.thinkingLevel || undefined,
-        fastMode: this.fastMode,
-      };
-    }
     if (changed) {
       this.notify();
     }
-  }
-
-  protected override holdsSavedModel(): boolean {
-    return Boolean(
-      !this.selected &&
-      this.pendingPreference?.model &&
-      (this.metadataState.refreshFailed || this.metadataState.pendingProviders?.length),
-    );
   }
 
   restoreDraftSelection(selection: DurableDraftModelSelection | undefined) {
@@ -640,12 +621,11 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     this.selectionGeneration += 1;
     this.initialModelPending = false;
     this.restoringPreference = false;
-    this.pendingPreference = undefined;
     const change = this.selectModelIntent(
       value,
       agentRuntime,
       {
-        agent: this.pendingAgent,
+        agent: confirmAgentEffortLevels(this.pendingAgent, this.catalog),
         defaults: this.pendingContext?.sessions.state.result?.defaults,
         catalog: this.catalog,
         modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
@@ -716,9 +696,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       model: this.effectiveModel,
       selection: this,
       metadata: this.metadataState,
-      agent: options.agent,
+      agent: confirmAgentEffortLevels(options.agent, this.catalog),
       defaults: sourceResult?.defaults,
-      recoverEffortLevels: true,
     });
     const client = snapshot?.client;
     const scope = this.metadataScope;
