@@ -335,7 +335,7 @@ it("releases an interrupted leg only on the matching terminal event and preserve
     agentId: "support",
     metadata: { requesterConsult: true, requesterSessionKey: "agent:support:desk" },
   });
-  vi.spyOn(store.provider, "hangupCall").mockRejectedValueOnce(new Error("unavailable"));
+  vi.spyOn(store.provider, "hangupCall").mockRejectedValue(new Error("unavailable"));
   await store.initialize();
   const ended = {
     type: "call.ended",
