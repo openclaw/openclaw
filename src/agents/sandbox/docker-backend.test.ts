@@ -8,6 +8,7 @@ import { createAbortError } from "../../infra/abort-signal.js";
 import { installAgentGitShim } from "../../infra/agent-git-shim-install.js";
 import { resolveGatewayServiceCgroupDirectory } from "../../process/linux-exec-cgroup.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
+import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { managedGitHubIdentityEnvironment } from "../github-tool-identity-env.js";
 import type { CreateSandboxBackendParams, SandboxBackendHandle } from "./backend.types.js";
@@ -100,7 +101,9 @@ it.skipIf(process.platform !== "linux").each(["profile", "image", "shadowed imag
   async (origin) => {
     const backend = await createDockerExecBackend();
     mocks.execContainer.mockResolvedValue(engineResult(`${"a".repeat(64)} true false`));
-    const directory = path.dirname(process.execPath);
+    const directory = tempDirs.make("sandbox-node-bin-");
+    const node = path.join(directory, "node");
+    fs.symlinkSync(resolveTestNodeExecPath(), node);
     const profile = origin === "profile" ? directory : tempDirs.make("sandbox-login-bin-");
     if (origin === "shadowed image") {
       fs.writeFileSync(path.join(profile, "node"), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
@@ -137,7 +140,7 @@ it.skipIf(process.platform !== "linux").each(["profile", "image", "shadowed imag
     const requiredRuntime = {
       kind: "installed",
       family: "node",
-      executable: path.join(directory, "node"),
+      executable: node,
     } as const;
     expect(await admitSandboxSkillRuntime(input)).toMatchObject(requiredRuntime);
     expect(await admitSandboxSkillRuntime({ ...input, requiredRuntime })).toMatchObject(
