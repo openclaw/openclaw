@@ -169,11 +169,13 @@ export async function resolveReplyDirectives(params: {
     surface: command.surface,
     commandSource: ctx.CommandSource,
   });
-  const sideQuestion = matchSlashCommandToken(command.commandBodyNormalized, "/btw") !== null;
+  const canDispatchTextCommands = allowTextCommands && ctx.CommandInterpretationSuppressed !== true;
+  const sideQuestion =
+    canDispatchTextCommands &&
+    matchSlashCommandToken(command.commandBodyNormalized, "/btw") !== null;
   const canInterpretTextDirectives =
-    allowTextCommands &&
+    canDispatchTextCommands &&
     command.isAuthorizedSender &&
-    ctx.CommandInterpretationSuppressed !== true &&
     !sideQuestion &&
     matchSlashCommandToken(command.commandBodyNormalized, "/followup") === null;
   const aliases = listCommandModelAliases(cfg, agentId, commandText);
