@@ -279,13 +279,6 @@ function findUnseenImageStart(
   return endIndex;
 }
 
-/** The entries that every compaction keeps because the model has not seen their images. */
-export function selectUnseenImageEntries<E extends SessionTreeEntry>(entries: readonly E[]): E[] {
-  const facts = entries.map((entry) => collectCompactionCutEntryFact(entry));
-  const { resolveCutPoint } = createEntryCutResolver(facts, 0, facts.length);
-  return entries.slice(findUnseenImageStart(facts, 0, facts.length, resolveCutPoint));
-}
-
 function adjacentMetadata(entry: CompactionCutEntryFact | undefined) {
   return (
     entry &&

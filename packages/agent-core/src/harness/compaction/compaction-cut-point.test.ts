@@ -5,7 +5,6 @@ import {
   collectCompactionCutEntryFact,
   findCutPointFromFacts,
   getMessageFromEntryForCompaction,
-  selectUnseenImageEntries,
 } from "./compaction-cut-point.js";
 import { estimateTokens, findCutPoint } from "./compaction.js";
 import { createMessageEntry as messageEntry } from "./compaction.test-support.js";
@@ -345,7 +344,6 @@ describe("findCutPoint", () => {
       userText("Focus on the table", 5),
     ].map(messageEntry);
     expect(findCutPoint(entries, 0, entries.length, 1).firstKeptEntryIndex).toBe(kept);
-    expect(selectUnseenImageEntries(entries)).toEqual(kept === 1 ? entries.slice(1) : []);
   });
 
   it("keeps an older call whose result arrived beside unseen images", () => {
@@ -359,7 +357,6 @@ describe("findCutPoint", () => {
       userText("Focus on the table", 4),
     ].map(messageEntry);
     expect(findCutPoint(entries, 0, entries.length, 1).firstKeptEntryIndex).toBe(1);
-    expect(selectUnseenImageEntries(entries)).toEqual(entries.slice(1));
   });
 
   it("trims the prefix instead of keeping the whole transcript", () => {
