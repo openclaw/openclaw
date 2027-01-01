@@ -20,7 +20,10 @@ If Hostinger manages the app for you, open it under **Managed apps** or
 ## Prerequisites
 
 You need SSH access to the VPS. In hPanel, check **Docker Manager** for an
-existing OpenClaw project before you install another copy.
+existing OpenClaw project before you install another copy. For a new installation,
+use Debian or Ubuntu with Git, [Docker Engine and the Compose plugin](https://docs.docker.com/engine/install/)
+(Compose v2). Before starting the container, allow SSH in the VPS firewall and
+block public access to the Gateway port.
 
 <a id="option-b%3A-openclaw-on-vps" />
 <a id="option-b-openclaw-on-vps" />
@@ -36,13 +39,16 @@ existing OpenClaw project before you install another copy.
 
 ## Open the dashboard privately
 
-1. Keep SSH allowed in the VPS firewall, but block public access to the mapped
-   Gateway port. Alternatively, publish that port only on `127.0.0.1`. Docker can
-   [bypass ordinary UFW rules](/gateway/security/network-exposure#docker-port-publishing-with-ufw).
-   Verify that the dashboard is unreachable at the public IP and mapped port.
-2. From your computer, use an [SSH tunnel](/gateway/remote#ssh-tunnel-cli-+-tools)
+For SSH-only dashboard access:
+
+1. Block public access to the mapped port in the VPS firewall or publish it only
+   on `127.0.0.1`. Keep SSH allowed. Docker can [bypass ordinary UFW rules](/gateway/security/network-exposure#docker-port-publishing-with-ufw).
+2. If Traefik or another reverse proxy serves the dashboard, disable its public
+   route for OpenClaw. From outside the VPS, confirm that neither the public IP
+   and mapped port nor the public HTTPS hostname opens the dashboard.
+3. From your computer, use an [SSH tunnel](/gateway/remote#ssh-tunnel-cli-+-tools)
    to forward local port `18789` to the mapped port on the VPS.
-3. Open `http://127.0.0.1:18789/` and [sign in](/web/control-ui#open-it).
+4. Open `http://127.0.0.1:18789/` and [sign in](/web/control-ui#open-it).
    For a Docker Catalog deployment, find `OPENCLAW_GATEWAY_TOKEN` under
    **Docker Manager → Projects → Manage → Environment**. Never enter it on
    a plain HTTP page at the server's public address.
@@ -66,8 +72,8 @@ code, [approve the request](/channels/pairing).
 ## Next steps
 
 [Back up your data and Docker settings](/vps#backups-and-migration) before updating.
-For a project deployed
-through hPanel, select **Update** in **Docker Manager** to pull the latest image.
+For a project deployed through hPanel, select **Update** in **Docker Manager**
+to pull the latest image.
 If you used the Docker VM guide, follow its [update steps](/install/docker-vm-runtime#update-openclaw).
 
 ## Related
