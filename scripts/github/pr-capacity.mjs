@@ -15,6 +15,13 @@ const PROTECTED_PR_LIMIT = 10;
 const CAPACITY_LABEL = "r: too-many-prs";
 const CAPACITY_OVERRIDE = "r: too-many-prs-override";
 
+export function capacityAdmissionKey(pr) {
+  return admissionKey({
+    ...pr,
+    labels: labelsOf(pr).filter((label) => !/^size: (xs|s|m|l|xl)$/.test(label)),
+  });
+}
+
 export function capacityEpisode(snapshot) {
   const events = snapshot.timeline.filter((event) => event.event === "reopened");
   if (
@@ -594,7 +601,7 @@ export async function readContributorCapacity({
       snapshots.push(snapshot);
     }
     const current = snapshots.find((snapshot) => snapshot.pr.number === candidate.number);
-    if (admissionKey(current.pr) !== admissionKey(candidate)) {
+    if (capacityAdmissionKey(current.pr) !== capacityAdmissionKey(candidate)) {
       throw new Error("Candidate changed while reading capacity");
     }
     if (

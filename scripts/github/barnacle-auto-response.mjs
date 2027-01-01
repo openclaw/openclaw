@@ -17,6 +17,7 @@ import {
 } from "./barnacle-state.mjs";
 import {
   admittedCapacity,
+  capacityAdmissionKey,
   capacityEpisode,
   capacityNotice,
   markCapacityRestriction,
@@ -272,7 +273,6 @@ const pingWarningMessage =
 const mentionRegex = /@([A-Za-z0-9-]+)/g;
 const triggerLabel = "trigger-response";
 const activePrLimitLabel = "r: too-many-prs";
-const activePrLimitOverrideLabel = "r: too-many-prs-override";
 const invalidLabel = "invalid";
 const spamLabel = "r: spam";
 const dirtyLabel = "dirty";
@@ -824,6 +824,7 @@ async function applyResponseRule(
   const io = reader(github, github, context, 4500);
   const live = await freshTarget(github, context, issueNumber);
   const kind = live.head ? "pull-request" : "issue";
+  const key = protectionPolicy === "capacity" ? capacityAdmissionKey : admissionKey;
   const observation = [github, github, io, issueNumber, kind, false];
   const observe = () => snapshotOf(...observation);
   const before = await observe();
@@ -856,7 +857,7 @@ async function applyResponseRule(
     protection(final) ||
     responseEpisode(final) !== responseEpisode(before) ||
     !verifiedResponseReceipt(final, stored.id, body, context.barnacleAppId, Boolean(existing)) ||
-    admissionKey(before.pr) !== admissionKey(final.pr) ||
+    key(before.pr) !== key(final.pr) ||
     humanActivityAt(before) !== humanActivityAt(final)
   ) {
     throw new Error("Barnacle target changed after notice; closure withheld");
@@ -954,6 +955,10 @@ export async function runBarnacleAutoResponse({
   }
   const io = reader(github, github, context, 4500);
   let expectedTarget;
+  const key =
+    context.payload.pull_request && ["opened", "reopened"].includes(context.payload.action)
+      ? capacityAdmissionKey
+      : admissionKey;
   const admit = async () => {
     const live = await freshTarget(github, context, target.number);
     const capacityEvent =
@@ -964,7 +969,7 @@ export async function runBarnacleAutoResponse({
     if (reason) {
       throw Object.assign(new Error(reason), { code: "BARNACLE_PROTECTED" });
     }
-    if (expectedTarget && admissionKey(live) !== admissionKey(expectedTarget)) {
+    if (expectedTarget && key(live) !== key(expectedTarget)) {
       throw new Error("Barnacle target changed during response admission");
     }
     return live;
@@ -1290,9 +1295,6 @@ async function runAdmittedAutoResponse({ github, checksGithub, context, core = c
     return;
   }
 
-  if (pullRequest && labelSet.has(activePrLimitOverrideLabel)) {
-    labelSet.delete(activePrLimitLabel);
-  }
   if (pullRequest && (isAutomationPullRequest(pullRequest) || isAutomationUser(pullRequest.user))) {
     await removeLabels(github, context, pullRequest.number, [activePrLimitLabel], labelSet);
   }

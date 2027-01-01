@@ -631,6 +631,64 @@ describe("protected contributor capacity", () => {
     );
     assert.equal([...h.state.values()].filter((item) => item.pr.state === "open").length, 20);
   });
+  for (const phase of ["candidate", "quota-label", "notice"]) {
+    for (const count of [20, 21]) {
+      it(`settles ${count}-PR admission when Labeler changes size labels at ${phase}`, async () => {
+        const h = harness(inventory(count));
+        const target = h.state.get(count);
+        target.pr.labels.push({ name: "size: S" });
+        let relabeled = false;
+        const relabel = () => {
+          relabeled = true;
+          target.pr.labels = target.pr.labels.filter((label) => !label.name.startsWith("size: "));
+          target.pr.labels.push({ name: "size: M" });
+          target.pr.updated_at = new Date(NOW).toISOString();
+        };
+        if (phase === "candidate") {
+          const read = h.github.rest.pulls.listFiles;
+          h.github.rest.pulls.listFiles = async (...args) => {
+            relabel();
+            return read(...args);
+          };
+        } else if (phase === "notice") {
+          h.onComment = relabel;
+        } else {
+          const read = h.github.rest.issues.getLabel;
+          h.github.rest.issues.getLabel = async (params) => {
+            if (params.name === "r: too-many-prs") {
+              relabel();
+            }
+            return read(params);
+          };
+        }
+        await h.run();
+        assert.deepEqual(closed(h), count === 21 ? [21] : []);
+        assert.ok(relabeled);
+        assert.ok(h.writes.some((write) => write.method === "comment"));
+        if (count === 20) {
+          assert.ok(target.comments.some((comment) => comment.body.includes(" admitted -->")));
+        }
+      });
+    }
+  }
+  for (const label of ["hold", "r: too-many-prs-override", READY]) {
+    it(`does not ignore a concurrent ${label} change as cosmetic`, async () => {
+      const h = harness(inventory(21));
+      const read = h.github.rest.issues.getLabel;
+      h.github.rest.issues.getLabel = async (params) => {
+        if (params.name === "r: too-many-prs") {
+          h.state.get(21).pr.labels.push({ name: label });
+        }
+        return read(params);
+      };
+      try {
+        await h.run();
+      } catch (error) {
+        assert.match(error.message, /target changed during response admission/);
+      }
+      assert.deepEqual(closed(h), []);
+    });
+  }
   it("admits 20 total with eight verified handoffs and records the remaining slots", async () => {
     const h = harness(inventory(20, 8));
     await h.run();
@@ -802,6 +860,30 @@ describe("protected contributor capacity", () => {
     });
   }
 
+  for (const action of ["opened", "reopened", "synchronize"]) {
+    it(`removes a stale quota label with an override on ${action}`, async () => {
+      const h = harness(inventory(21), 21, action);
+      const target = h.state.get(21);
+      target.pr.labels.push({ name: "r: too-many-prs" }, { name: "r: too-many-prs-override" });
+      if (action === "reopened") {
+        target.pr.updated_at = new Date(NOW).toISOString();
+        target.timeline.push({
+          id: 900,
+          event: "reopened",
+          created_at: target.pr.updated_at,
+          actor: author,
+        });
+      }
+      h.context.payload.pull_request = structuredClone(target.pr);
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.ok(!target.pr.labels.some((label) => label.name === "r: too-many-prs"));
+      assert.ok(target.pr.labels.some((label) => label.name === "r: too-many-prs-override"));
+      if (action !== "synchronize") {
+        assert.ok(target.comments.some((comment) => comment.body.includes(" admitted -->")));
+      }
+    });
+  }
   it("does not turn a bare ready label on a draft into a quota exemption", async () => {
     const h = harness(inventory(21));
     h.state.get(21).pr.draft = true;
@@ -1721,16 +1803,23 @@ describe("protected contributor capacity", () => {
     check.pull_requests = [];
     s.runs.push(check);
     assert.equal((await h.read()).status, "admit");
-    s.workflowRuns.at(-1).pull_requests = [];
+    const run = s.workflowRuns.at(-1);
+    run.pull_requests = [];
+    for (const event of ["push", "pull_request"]) {
+      run.event = event;
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+    }
+    run.pull_requests = structuredClone(s.workflowRuns[0].pull_requests);
     assert.equal((await h.read()).status, "admit");
-    const other = entry(999);
-    other.pr.head = structuredClone(s.pr.head);
-    other.pr.base.ref = "release";
-    other.pr.state = "closed";
-    h.state.set(999, other);
+    run.pull_requests[0].base.ref = "release";
     assert.equal((await h.read()).status, "reconcile");
-    await h.run();
-    assert.deepEqual(closed(h), []);
+    run.head_sha = s.pr.merge_commit_sha;
+    check.head_sha = s.pr.merge_commit_sha;
+    run.pull_requests = [];
+    s.mergeResults.runs.push(check);
+    assert.equal((await h.read()).status, "admit");
   });
 
   for (const source of ["ruleset", "classic"]) {

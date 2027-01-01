@@ -458,7 +458,6 @@ function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
         sourceMatches(pr, run) &&
         time(run.created_at) >= Math.max(baseChangedAt, time(pr.created_at)) &&
         (useMerge ||
-          run.pull_requests?.length === 0 ||
           run.pull_requests?.some(
             (item) =>
               item.number === pr.number &&
@@ -468,10 +467,7 @@ function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
           )),
     )
     .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id)[0];
-  return (
-    latest?.check_suite_id === check.check_suite?.id &&
-    (useMerge || latest.pull_requests?.length > 0 || snapshot.uniqueSource === true)
-  );
+  return latest?.check_suite_id === check.check_suite?.id;
 }
 
 function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
