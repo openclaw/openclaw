@@ -193,20 +193,6 @@ export function createFollowupRunner(
     let withheldError: unknown;
     let refusal: OperatorRefusalError | undefined;
     let refusalNotice: string | undefined;
-    const readQueuedChatIdentityChanged = async () => {
-      const sessionKey = queued.run.sessionKey ?? defaults.sessionKey;
-      const storePath =
-        queued.controllerInput?.target?.storeScope ??
-        defaults.storePath ??
-        resolveSessionStorePathCore(queued.run.config.session?.store, {
-          agentId: queued.run.agentId,
-        });
-      if (!sessionKey || !storePath || !queued.run.sessionId) {
-        return false;
-      }
-      const current = await readSessionEntryInWorker({ storePath, sessionKey });
-      return Boolean(current && current.sessionId !== queued.run.sessionId);
-    };
     const settleUnrecoverableQueuedInput = async (notice: string, error: unknown) => {
       const recorder = queued.userTurnTranscriptRecorder;
       refusalNotice = notice;
@@ -301,7 +287,7 @@ export function createFollowupRunner(
         if (
           recorder?.getPendingInputMessage?.() &&
           !recorder.hasPersisted() &&
-          (await readQueuedChatIdentityChanged())
+          admission.reason === "lifecycle-invalidated"
         ) {
           await settleUnrecoverableQueuedInput(
             "OpenClaw did not run your queued message. This chat changed before it could start. Send it again.",
@@ -530,27 +516,20 @@ export function createFollowupRunner(
         disposition = { kind: "consumed" };
         withheld = authorityLost || unrecoverableQueuedInput;
         withheldError = error;
-        completion = {
-          kind: "failed",
-          error: formatErrorMessage(error),
-          ...(authorityLost || unrecoverableQueuedInput
-            ? {
-                notice:
-                  refusalNotice ??
-                  `withheld: ${truncateSessionRunError(sanitizeSessionRunError(error), 512)}`,
-              }
-            : {}),
-        };
-        if (unrecoverableQueuedInput) {
-          try {
-            recorder?.markBlocked();
-            recorder?.finishPendingInput?.("cancelled", "failed");
-            await recorder?.waitForPendingInputSettlement?.();
-          } catch (settlementError) {
-            defaultRuntime.error?.(
-              `followup queue: pending input settlement failed: ${formatErrorMessage(settlementError)}`,
-            );
-          }
+        if (unrecoverableQueuedInput && refusalNotice) {
+          await settleUnrecoverableQueuedInput(refusalNotice, error);
+        } else {
+          completion = {
+            kind: "failed",
+            error: formatErrorMessage(error),
+            ...(authorityLost
+              ? {
+                  notice:
+                    refusalNotice ??
+                    "withheld: " + truncateSessionRunError(sanitizeSessionRunError(error), 512),
+                }
+              : {}),
+          };
         }
         if (!withheld) {
           defaultRuntime.error?.(

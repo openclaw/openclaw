@@ -716,15 +716,17 @@ describe("queued inputs across maintenance on the same database", () => {
       }),
   );
 
-  it.each(["overflow", "policy-refused"] as const)("settles a queued %s cancellation", (cause) =>
-    withQueuedInput(async (receipt, renew) => {
-      renew();
-      receipt.finish("cancelled", cause);
-      await receipt.settled?.();
-      expect((await listInputs(scope)).items).toMatchObject([
-        { runId: "waiting", state: "cancelled", endCause: cause },
-      ]);
-    }),
+  it.each(["overflow", "policy-refused", "failed"] as const)(
+    "settles a queued %s cancellation",
+    (cause) =>
+      withQueuedInput(async (receipt, renew) => {
+        renew();
+        receipt.finish("cancelled", cause);
+        await receipt.settled?.();
+        expect((await listInputs(scope)).items).toMatchObject([
+          { runId: "waiting", state: "cancelled", endCause: cause },
+        ]);
+      }),
   );
 
   it("refuses nested renewal but lets Stop settle the unconsumed input", () =>

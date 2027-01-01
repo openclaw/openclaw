@@ -585,6 +585,46 @@ describe("createFollowupRunner", () => {
     expect(state.execute).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["invalidated", "persistence"] as const)(
+    "settles %s under the original input owner and delivers a safe resend instruction",
+    async (phase) => {
+      const deliver = attachSource(turn);
+      const finish = vi.fn();
+      const settled = vi.fn(async () => {});
+      Object.assign(turn.queued, {
+        userTurnTranscriptRecorder: {
+          getPendingInputMessage: () => ({ role: "user", content: "hello" }),
+          hasPersisted: () => false,
+          markBlocked: vi.fn(),
+          finishPendingInput: finish,
+          waitForPendingInputSettlement: settled,
+        },
+      });
+      if (phase === "invalidated") {
+        state.admit.mockResolvedValueOnce({ kind: "skipped", reason: "lifecycle-invalidated" });
+      } else {
+        state.admit.mockRejectedValueOnce(
+          new Error("Session reader validation is no longer current"),
+        );
+      }
+      await createRunner({ sessionKey: "main" })(turn.queued);
+      expect(finish).toHaveBeenCalledExactlyOnceWith("cancelled", "failed");
+      expect(settled).toHaveBeenCalledOnce();
+      expect(state.execute).not.toHaveBeenCalled();
+      expect(deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          completion: expect.objectContaining({
+            kind: "failed",
+            error: expect.stringMatching(
+              /^OpenClaw did not run your queued message.*Send it again\.$/,
+            ),
+            notice: expect.stringContaining("Send it again."),
+          }),
+        }),
+      );
+    },
+  );
+
   it.each(["already-aborted", "unowned skip", "owned skip"] as const)(
     "settles terminal input without execution (%s)",
     async (kind) => {
