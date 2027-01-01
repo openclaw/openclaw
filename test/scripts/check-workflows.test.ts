@@ -1200,11 +1200,21 @@ describe("check-workflows", () => {
         writeFileSync(compiler, "fixture");
         const source = path.join(repo, "cmd", "actionlint", "main.go");
         const buildTool = path.join(version, "pkg", "tool", "linux_amd64", "compile");
-        for (const file of [source, buildTool]) {
+        const dependency = path.join(
+          requested,
+          "cache",
+          "go",
+          "pkg",
+          "mod",
+          "lib@v1.0.0",
+          "lib.go",
+        );
+        const inputs = [source, buildTool, dependency];
+        for (const file of inputs) {
           mkdirSync(path.dirname(file), { recursive: true });
           writeFileSync(file, "fixture");
         }
-        for (const file of [repo, manifest, source, go, version, goBin, compiler, buildTool]) {
+        for (const file of [repo, manifest, go, version, goBin, compiler, ...inputs]) {
           chmodSync(file, 0o770);
           expect(preparePrekConfig("one")).toEqual(other);
           chmodSync(file, 0o700);

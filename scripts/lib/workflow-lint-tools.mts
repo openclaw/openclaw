@@ -848,7 +848,7 @@ function protectedPrekHome(dir: string) {
   ) {
     return undefined;
   }
-  for (const tree of [join(home, "repos"), join(home, "tools", "go")]) {
+  for (const tree of [join(home, "repos"), join(home, "tools", "go"), join(home, "cache", "go")]) {
     if (lstatSync(tree, { throwIfNoEntry: false }) && !protectedCacheTree(tree)) {
       return undefined;
     }
