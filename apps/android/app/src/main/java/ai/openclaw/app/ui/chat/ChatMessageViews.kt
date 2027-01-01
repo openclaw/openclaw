@@ -10,7 +10,6 @@ import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.GatewayMediaKind
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.i18n.nativeStringResource
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -45,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
@@ -63,14 +64,16 @@ internal fun ChatBubbleContainer(
   user: Boolean,
   speaker: String,
   separateContent: Boolean = false,
+  peer: Boolean = false,
   messageActions: @Composable (Modifier, @Composable () -> Unit) -> Unit = { modifier, body ->
     Box(modifier = modifier) { body() }
   },
+  footer: (@Composable ColumnScope.() -> Unit)? = null,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   Row(
     modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = if (user) Arrangement.End else Arrangement.Start,
+    horizontalArrangement = if (user && !peer) Arrangement.End else Arrangement.Start,
   ) {
     // Measure the action host around actual content, never the empty row gutter.
     // Text keeps its own width budget; media can use a wider wrapping envelope.
@@ -79,13 +82,13 @@ internal fun ChatBubbleContainer(
         .semantics(mergeDescendants = true) { contentDescription = speaker },
     ) {
       if (separateContent) {
-        Column(
-          horizontalAlignment = if (user) Alignment.End else Alignment.Start,
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-          content = content,
-        )
+        val alignment = if (user && !peer) Alignment.End else Alignment.Start
+        Column(horizontalAlignment = alignment) {
+          Column(horizontalAlignment = alignment, verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+          footer?.let { Column(Modifier.spaceAboveContent(8.dp), horizontalAlignment = alignment, verticalArrangement = Arrangement.spacedBy(4.dp), content = it) }
+        }
       } else {
-        ChatMessageTextSurface(user, content)
+        ChatMessageTextSurface(user, peer, content)
       }
     }
   }
@@ -94,68 +97,59 @@ internal fun ChatBubbleContainer(
 @Composable
 internal fun ChatMessageTextSurface(
   user: Boolean,
+  peer: Boolean = false,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   Surface(
     modifier =
       Modifier.layout { measurable, constraints ->
-        val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = (constraints.maxWidth * chatBubbleWidthFraction(user)).roundToInt()))
+        val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = (constraints.maxWidth * chatBubbleWidthFraction(user, wide = constraints.maxWidth >= CHAT_WIDE_COLUMN.roundToPx())).roundToInt()))
         layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
       },
-    shape = RoundedCornerShape(if (user) CHAT_BUBBLE_CORNER_RADIUS_DP.dp else 0.dp),
+    shape =
+      if (peer) {
+        peerBubbleShape
+      } else if (user) {
+        userBubbleShape
+      } else {
+        RectangleShape
+      },
     color = if (user) ClawTheme.colors.userMessageSurface else Color.Transparent,
-    contentColor = ClawTheme.colors.text,
+    contentColor = if (user) ClawTheme.colors.selectedText else ClawTheme.colors.text,
     tonalElevation = 0.dp,
     shadowElevation = 0.dp,
   ) {
     Column(
-      modifier = Modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp, vertical = if (user) 8.dp else 4.dp),
-      verticalArrangement = Arrangement.spacedBy(4.dp),
+      modifier = if (user) Modifier.padding(horizontal = 16.dp, vertical = 12.dp) else Modifier,
+      verticalArrangement = Arrangement.spacedBy(if (user) 4.dp else 12.dp),
       content = content,
     )
   }
 }
 
-internal fun chatBubbleWidthFraction(isUser: Boolean): Float = if (isUser) 0.78f else 1f
-
-internal const val CHAT_MESSAGE_TEXT_INSET_DP = 12
-
-internal const val CHAT_BUBBLE_CORNER_RADIUS_DP = 24
-
-/** Assistant placeholder shown while a run is active but no text has streamed yet. */
-@Composable
-fun ChatTypingIndicatorBubble(
-  runKey: String,
-  observedAtElapsedMs: Long,
-  outputTokens: Long? = null,
-) {
-  val elapsedMs = rememberWorkingElapsedMs(observedAtElapsedMs)
-  val phrase = workingPhraseText(seed = runKey, elapsedMs = elapsedMs)
-  val tokens = outputTokens?.let { localizedChatOutputTokens(it) }
-  ChatBubbleContainer(
-    user = false,
-    speaker = nativeString("OpenClaw"),
-  ) {
-    Row(
-      modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = nativeString("Working") },
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      WorkingClawIcon(runKey = runKey, color = ClawTheme.colors.accent)
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        Text(formatLocalizedChatDurationCompact(elapsedMs), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-        tokens?.let {
-          Text(nativeStringResource("·"), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-          Text(it, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-        }
-        phrase?.let { Text(nativeStringResource("· \$phrase", it), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted) }
-      }
-    }
+/** Leaves a gutter beside a request, so the reading order stays clear without a label. */
+internal fun chatBubbleWidthFraction(
+  isUser: Boolean,
+  wide: Boolean = false,
+): Float =
+  when {
+    !isUser -> 1f
+    wide -> 0.68f
+    else -> 0.82f
   }
-}
+
+private val CHAT_WIDE_COLUMN = 564.dp
+
+private val userBubbleShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomEnd = 6.dp, bottomStart = 22.dp)
+private val peerBubbleShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomEnd = 22.dp, bottomStart = 6.dp)
+
+/** An empty footer must not leave a gap under the message. */
+private fun Modifier.spaceAboveContent(space: Dp): Modifier =
+  layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    val offset = if (placeable.height > 0) space.roundToPx() else 0
+    layout(placeable.width, placeable.height + offset) { placeable.placeRelative(0, offset) }
+  }
 
 /** Queued/failed offline command with inline retry/delete controls; rendered as a user bubble. */
 @Composable
@@ -363,7 +357,6 @@ internal fun ChatMessageAttachmentGroup(
 ) {
   val runs = remember(parts) { chatAttachmentRuns(parts) }
   Column(
-    modifier = Modifier.padding(horizontal = if (user) 0.dp else CHAT_MESSAGE_TEXT_INSET_DP.dp),
     horizontalAlignment = if (user) Alignment.End else Alignment.Start,
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {

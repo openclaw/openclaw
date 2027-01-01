@@ -49,7 +49,6 @@ const respawnSignals =
   process.platform === "win32"
     ? ["SIGTERM", "SIGINT", "SIGBREAK"]
     : ["SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT"];
-const respawnSignalForceKillGraceMs = RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS;
 
 /**
  * Startup-only bootstrap cannot depend on dist or installed packages, so this
@@ -96,6 +95,38 @@ export function resolveRespawnChildExitCode({
   return signal === "SIGTERM" ? 143 : 1;
 }
 
+export function createRespawnEscalation({ stopTimeoutMs, signalChild }) {
+  const signalExitGraceMs = stopTimeoutMs - RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS;
+  const state = { firstForwardedSignal: null, hardKillBackstopStarted: false };
+  let signalExitTimer = null;
+  let signalForceKillTimer = null;
+
+  function schedule(signal) {
+    state.firstForwardedSignal ??= signal;
+    if (signalExitTimer) {
+      return;
+    }
+    signalExitTimer = setTimeout(() => {
+      signalChild("SIGTERM");
+      signalForceKillTimer = setTimeout(() => {
+        state.hardKillBackstopStarted = true;
+        signalChild("SIGKILL");
+      }, RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS);
+      signalForceKillTimer.unref?.();
+    }, signalExitGraceMs);
+    signalExitTimer.unref?.();
+  }
+
+  function clear() {
+    clearTimeout(signalExitTimer);
+    clearTimeout(signalForceKillTimer);
+    signalExitTimer = null;
+    signalForceKillTimer = null;
+  }
+
+  return { schedule, clear, state };
+}
+
 /** Resolve true only after the replacement and its stdio close; the caller must return. */
 export const runRespawnedChild = ({ command, args, env }) => {
   // The serving Gateway owns drain and cleanup. Reap a stuck child only in the
@@ -107,7 +138,6 @@ export const runRespawnedChild = ({ command, args, env }) => {
     foreground: isForegroundGatewayRunArgv(process.argv),
     update: isUpdateCommandArgv(process.argv),
   });
-  const signalExitGraceMs = launcherStopTimeoutMs - respawnSignalForceKillGraceMs;
   const stdioIsTerminal = process.stdin.isTTY || process.stdout.isTTY;
   const child = spawn(command, args, {
     stdio: ["inherit", "inherit", "inherit", "ipc"],
@@ -123,62 +153,22 @@ export const runRespawnedChild = ({ command, args, env }) => {
     );
   }
   const listeners = new Map();
-  // Keep signal forwarding and bounded shutdown in sync with src/entry.compile-cache.ts,
-  // which drives src/process/respawn-child-runner.ts. That runner shares this escalation
-  // policy but never wraps a foreground Unix Gateway, so only this launcher's deadline
-  // is the one the serving Gateway derives.
-  let signalExitTimer = null;
-  let signalForceKillTimer = null;
-  let firstForwardedSignal = null;
-  let hardKillBackstopStarted = false;
   let childExited = false;
-  const clearEscalation = () => {
-    if (signalExitTimer) {
-      clearTimeout(signalExitTimer);
-      signalExitTimer = null;
-    }
-    if (signalForceKillTimer) {
-      clearTimeout(signalForceKillTimer);
-      signalForceKillTimer = null;
-    }
-  };
+  const escalation = createRespawnEscalation({
+    stopTimeoutMs: launcherStopTimeoutMs,
+    signalChild(signal) {
+      try {
+        child.kill(signal === "SIGKILL" && process.platform === "win32" ? "SIGTERM" : signal);
+      } catch {}
+    },
+  });
   const detach = () => {
-    clearEscalation();
+    escalation.clear();
     process.off("message", sendToChild).off("disconnect", answerForLostParent);
     for (const [signal, listener] of listeners) {
       process.off(signal, listener);
     }
     listeners.clear();
-  };
-  const forceKillChild = () => {
-    try {
-      child.kill(process.platform === "win32" ? "SIGTERM" : "SIGKILL");
-    } catch {
-      // Best-effort shutdown fallback.
-    }
-  };
-  const requestChildTermination = () => {
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      // Best-effort shutdown fallback.
-    }
-    signalForceKillTimer = setTimeout(() => {
-      hardKillBackstopStarted = true;
-      forceKillChild();
-      // Completion still belongs to close, after the owned child has been reaped.
-    }, respawnSignalForceKillGraceMs);
-    signalForceKillTimer.unref?.();
-  };
-  const scheduleParentExit = (signal) => {
-    firstForwardedSignal ??= signal;
-    if (signalExitTimer) {
-      return;
-    }
-    signalExitTimer = setTimeout(() => {
-      requestChildTermination();
-    }, signalExitGraceMs);
-    signalExitTimer.unref?.();
   };
   for (const signal of respawnSignals) {
     const listener = () => {
@@ -190,7 +180,7 @@ export const runRespawnedChild = ({ command, args, env }) => {
       } catch {
         // Best-effort signal forwarding.
       }
-      scheduleParentExit(signal);
+      escalation.schedule(signal);
     };
     try {
       process.on(signal, listener);
@@ -212,7 +202,7 @@ export const runRespawnedChild = ({ command, args, env }) => {
       // The process is gone, but its pipes may still be draining. Keep the
       // launcher alive and signal handlers installed until close, without
       // escalating against an exited child or changing its recorded outcome.
-      clearEscalation();
+      escalation.clear();
     });
     child.once("close", (code, signal) => {
       detach();
@@ -220,8 +210,7 @@ export const runRespawnedChild = ({ command, args, env }) => {
         code,
         signal,
         failed,
-        firstForwardedSignal,
-        hardKillBackstopStarted,
+        ...escalation.state,
       });
       // Preserve the Unix supervisor contract, but only after child and stdio settlement.
       if (!failed && signal && process.platform !== "win32") {
