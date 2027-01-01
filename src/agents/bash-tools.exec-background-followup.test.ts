@@ -2065,12 +2065,12 @@ test("a failure the chat app showed once does not stop the next tries", async ({
 });
 
 test.for([
-  { state: "delivered", ending: "retire" },
-  { state: "pending", ending: "fail" },
+  { sent: "delivered", ending: "retire" },
+  { sent: "pending", ending: "fail" },
 ] as const)(
-  "a $state message-tool answer is not repeated when its turn fails afterwards",
-  async ({ state, ending }, { signal }) => {
-    const wait = await startYieldedWait(`sent-${state}`, ["only"], signal);
+  "a $sent message-tool answer is not repeated when its turn fails afterwards",
+  async ({ sent, ending }, { signal }) => {
+    const wait = await startYieldedWait(`sent-${sent}`, ["only"], signal);
     expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
     let tries = 0;
     model.mockImplementation(async (params) => {
@@ -2083,7 +2083,7 @@ test.for([
           error: { kind: "incomplete_turn", message: "Model failed.", fallbackSafe: false },
         },
         didSendViaMessagingTool: true,
-        sourceReplyDeliveryState: state,
+        sourceReplyDeliveryState: sent,
       };
     });
     await wait.exit("only");
@@ -2094,42 +2094,45 @@ test.for([
 );
 
 test.for([
-  { part: "start of one message", firstRoute: undefined, delivered: true },
+  { id: "start", why: "its start arrived", route: { delivered: true } },
   {
-    part: "first of two messages",
+    id: "first",
+    why: "the first of two messages arrived",
     firstRoute: { ok: true, delivered: true },
-    delivered: false,
+    route: { delivered: false },
   },
-])(
-  "an answer is not repeated when only the $part arrived",
-  async ({ part, firstRoute, delivered }, { signal }) => {
-    const wait = await startYieldedWait(`part-${part.split(" ")[0]}`, ["only"], signal);
-    expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
-    if (firstRoute) {
-      wait.finalRoute.mockResolvedValueOnce(firstRoute);
-    }
-    wait.finalRoute.mockResolvedValueOnce({ ok: false, delivered, error: "chat unavailable" });
-    let tries = 0;
-    model.mockImplementation(async (params) => {
-      await admitModelTurn(params);
-      tries++;
-      return {
-        payloads: [{ text: "Finished." }, { text: "Full report." }],
-        meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
-      };
-    });
-    await wait.exit("only");
-    await wait.settled();
-    await vi.waitFor(
-      () =>
-        expect(wait.draft.fail.mock.calls).toEqual([
-          [expect.stringContaining("may not have reached you")],
-        ]),
-      WAKE_WAIT,
-    );
-    expect(tries).toBe(1);
+  {
+    id: "held",
+    why: "the send queue still holds it",
+    route: { delivered: false, queueCustody: "held" },
   },
-);
+])("an answer is not repeated when $why", async ({ id, firstRoute, route }, { signal }) => {
+  const wait = await startYieldedWait(`part-${id}`, ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  if (firstRoute) {
+    wait.finalRoute.mockResolvedValueOnce(firstRoute);
+  }
+  wait.finalRoute.mockResolvedValueOnce({ ok: false, error: "chat unavailable", ...route });
+  let tries = 0;
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    tries++;
+    return {
+      payloads: [{ text: "Finished." }, { text: "Full report." }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+    };
+  });
+  await wait.exit("only");
+  await wait.settled();
+  await vi.waitFor(
+    () =>
+      expect(wait.draft.fail.mock.calls).toEqual([
+        [expect.stringContaining("may not have reached you")],
+      ]),
+    WAKE_WAIT,
+  );
+  expect(tries).toBe(1);
+});
 
 test("an answer the chat app refused is sent again", async ({ signal }) => {
   const wait = await startYieldedWait("refused", ["only"], signal);
