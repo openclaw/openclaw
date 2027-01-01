@@ -543,6 +543,52 @@ describe("check-workflows", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32").each([
+    { files: "\\A\\.github/workflows/", always: false, run: true },
+    { files: "(?m)\\A\\.github/workflows/a\\.yaml\\Z", always: false, run: true },
+    { files: "(?m)\\Aother", always: false, run: false },
+    { files: "\\Aother", always: true, run: true },
+    { files: "\\Aother", always: true, skip: true, run: false },
+    { files: "\\A\\.github", always: false, run: true, failure: true },
+  ])("selects hooks before omitting filenames for $files ($always/$skip/$failure)", (options) => {
+    const { temp, workflowDir, config, configPath } = workflowFixture();
+    for (let i = 0; i < 200; i++) {
+      writeFileSync(path.join(workflowDir, i + "-" + "x".repeat(140) + ".yml"), "");
+    }
+    const settings = parse(config) as { repos: { hooks: { id: string }[] }[] };
+    for (const [tool, version] of [
+      ["actionlint", "v1.7.13-0.20260419144658-011a6d15e749"],
+      ["zizmor", "zizmor 1.31.1"],
+    ] as const) {
+      const hook = settings.repos.flatMap((repo) => repo.hooks).find((entry) => entry.id === tool)!;
+      Object.assign(hook, {
+        files: options.files,
+        args: ["--fixture", "two words"],
+        pass_filenames: false,
+        always_run: options.always,
+      });
+      writeCommand(temp, tool, [
+        'if [ "$1" = --version ]; then echo "' + version + '"; exit 0; fi',
+        'printf "%s\\n" "$@" >> "' + tool + '.args"',
+        tool === "zizmor" && options.failure ? "exit 14" : "exit 0",
+      ]);
+    }
+    writeFileSync(configPath, JSON.stringify(settings));
+    writeCommand(temp, "node", ["exit 0"]);
+    const result = spawnSync(testNodeExecPath, [scriptPath], {
+      cwd: temp,
+      encoding: "utf8",
+      env: { HOME: temp, PATH: temp, SKIP: options.skip ? "actionlint,zizmor" : "" },
+    });
+    expect(result.status, result.stderr).toBe(options.failure ? 1 : 0);
+    for (const tool of ["actionlint", "zizmor"]) {
+      const marker = path.join(temp, tool + ".args");
+      expect(existsSync(marker) ? readFileSync(marker, "utf8") : "").toBe(
+        options.run ? "--fixture\ntwo words\n" : "",
+      );
+    }
+  });
+
   it.each(["types", "types_or", "exclude_types"])(
     "rejects unknown %s tags before running hooks",
     (key) => {
@@ -650,6 +696,9 @@ describe("check-workflows", () => {
     .each([
       { extra: 0, hook: false, status: 0, smallHost: true },
       { extra: 1, hook: false, status: 1, smallHost: true },
+      ...(process.platform === "linux"
+        ? [{ extra: 1, hook: false, status: 1, smallHost: "no-getconf" }]
+        : []),
       { extra: 0, hook: false, status: 0 },
       { extra: 1, hook: false, status: 1 },
       { extra: 1, hook: "legacy", status: 0 },
@@ -725,7 +774,7 @@ describe("check-workflows", () => {
       const executable = multiple ? realpathSync(generic) + "/zizmor" : "zizmor";
       writeCommand(bin, "getconf", [
         'test "$1" = ARG_MAX || exit 1',
-        smallHost ? "echo 131072" : "echo 2097152",
+        smallHost === "no-getconf" ? "exit 1" : smallHost ? "echo 131072" : "echo 2097152",
       ]);
       const total =
         128 * 1024 -
@@ -777,6 +826,7 @@ describe("check-workflows", () => {
           MARKER: marker,
         };
         if (smallHost) {
+          env.PWD = temp;
           env.PADDING = "東京";
           const used = Object.entries(env).reduce(
             (sum, [key, value]) => sum + Buffer.byteLength(key + (value ?? "")) + 10,
@@ -784,9 +834,11 @@ describe("check-workflows", () => {
           );
           env.PADDING += "x".repeat(8192 - used);
         }
+        const limited = smallHost === "no-getconf";
         const result = spawnSync(
-          testNodeExecPath,
+          limited ? "/bin/sh" : testNodeExecPath,
           [
+            ...(limited ? ["-c", 'ulimit -s 512 && exec "$@"', "test", testNodeExecPath] : []),
             ...(hook === "unreadable"
               ? []
               : [
@@ -919,7 +971,9 @@ describe("check-workflows", () => {
   it.each(["actionlint", "zizmor"] as const)(
     "reads only a completed %s hook for the indexed checkout and revision",
     (tool) => {
-      const home = tempDirs.make("check-workflows-cache-");
+      const parent = tempDirs.make("check-workflows-cache-");
+      const home = path.join(parent, "private");
+      mkdirSync(home, { mode: 0o700 });
       const repo = "https://example.invalid/workflow-hook";
       const checkout = path.join(home, "repo-fixture");
       mkdirSync(checkout);
@@ -991,6 +1045,17 @@ describe("check-workflows", () => {
         git(["checkout", "--detach", "--quiet", revision]);
         const probe = vi.fn(() => true);
         const shared = tool === "zizmor" ? { hookPath: expected.hookPath } : undefined;
+        try {
+          chmodSync(parent, 0o775);
+          expect(resolveCachedHook(hook, probe)).toEqual(shared);
+          expect(probe).not.toHaveBeenCalled();
+          chmodSync(parent, 0o1777);
+          expect(resolveCachedHook(hook, probe)).toEqual(expected);
+          expect(probe).toHaveBeenCalledOnce();
+          probe.mockClear();
+        } finally {
+          chmodSync(parent, 0o700);
+        }
         for (const entry of [".git", ".git/config", ".git/refs/heads"]) {
           const metadata = path.join(checkout, entry);
           const mode = statSync(metadata).mode & 0o777;

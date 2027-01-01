@@ -120,6 +120,40 @@ function runtimeReport(): { glibc?: string; musl?: string } {
   return { musl: /^Version (\d+\.\d+)/mu.exec(stderr ?? "")?.[1] };
 }
 
+export function hostArgumentLimit() {
+  const result = spawnSync("getconf", ["ARG_MAX"], {
+    encoding: "utf8",
+    env: { PATH: [process.env.PATH, "/usr/bin", "/bin"].filter(Boolean).join(delimiter) },
+  });
+  const max = Number(result.stdout);
+  if (result.status === 0 && Number.isSafeInteger(max) && max > 0) {
+    return max;
+  }
+  if (process.platform === "linux") {
+    const minimum = 128 * 1024;
+    if (runtimeReport().glibc) {
+      const stack = /^Max stack size\s+(\d+|unlimited)\s/mu.exec(
+        readFileSync("/proc/self/limits", "utf8"),
+      )?.[1];
+      if (stack) {
+        const bytes = stack === "unlimited" ? Infinity : Number(stack);
+        return Math.min(6 * 1024 * 1024, Math.max(minimum, Math.floor(bytes / 4)));
+      }
+    }
+    return minimum;
+  }
+  if (process.platform === "darwin") {
+    const query = spawnSync("/usr/sbin/sysctl", ["-n", "kern.argmax"], { encoding: "utf8" });
+    const bytes = Number(query.stdout);
+    if (query.status === 0 && Number.isSafeInteger(bytes) && bytes > 0) {
+      return bytes;
+    }
+  }
+  throw new Error(
+    "Cannot determine ARG_MAX for workflow audits. Restore the system getconf utility.",
+  );
+}
+
 function supportsLibc(version: string, minimumMajor: number, minimumMinor: number) {
   const [major = 0, minor = 0] = version.split(".").map(Number);
   return major > minimumMajor || (major === minimumMajor && minor >= minimumMinor);
@@ -250,12 +284,20 @@ function windowsCacheEntryAllowed(file: string, ancestor = false) {
   }
 }
 
-function windowsCacheParentsAllowed(root: string) {
+function cacheParentsAllowed(root: string) {
   for (let current = root; dirname(current) !== current;) {
     current = dirname(current);
-    if (
-      !lstatSync(current, { throwIfNoEntry: false })?.isDirectory() ||
-      !windowsCacheEntryAllowed(current, true)
+    const parent = lstatSync(current, { throwIfNoEntry: false });
+    if (!parent?.isDirectory()) {
+      return false;
+    }
+    if (process.platform === "win32") {
+      if (!windowsCacheEntryAllowed(current, true)) {
+        return false;
+      }
+    } else if (
+      (parent.uid !== 0 && parent.uid !== process.getuid?.()) ||
+      ((parent.mode & 0o022) !== 0 && (parent.mode & 0o1000) === 0)
     ) {
       return false;
     }
@@ -284,9 +326,7 @@ function cachePathAllowed(file: string, root: string, use: CacheUse = "execute")
       return false;
     }
     if (current === root) {
-      return (
-        process.platform !== "win32" || use === "pinned-input" || windowsCacheParentsAllowed(root)
-      );
+      return use === "pinned-input" || cacheParentsAllowed(root);
     }
     if (dirname(current) === current) {
       return false;

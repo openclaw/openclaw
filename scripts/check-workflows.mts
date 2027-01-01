@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, lstatSync, readFileSync, readdirSync } from "node:fs";
-import { basename, delimiter } from "node:path";
+import { basename } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { parse } from "yaml";
 import { z } from "zod";
@@ -14,6 +14,7 @@ import {
   cargoLintTool,
   goActionlint,
   hasPrekPackage,
+  hostArgumentLimit,
   installedPrek,
   matchesVersion,
   pinnedActionlintBuild,
@@ -116,6 +117,8 @@ const workflowConfig = filters.extend({
         filters.extend({
           id: z.string(),
           args: z.array(z.string()).optional(),
+          pass_filenames: z.boolean().default(true),
+          always_run: z.boolean().default(false),
           types: typeTags.default(["yaml"]),
           types_or: typeTags.default([]),
           exclude_types: typeTags.default([]),
@@ -141,7 +144,11 @@ function hookPattern(source: string) {
     const char = pattern[i]!;
     if (char === "\\" && i + 1 < pattern.length) {
       const next = pattern[++i]!;
-      if (!inClass && (next === "b" || next === "B")) {
+      if (!inClass && next === "A") {
+        compact += "(?<![\\s\\S])";
+      } else if (!inClass && (next === "Z" || next === "z")) {
+        compact += "(?![\\s\\S])";
+      } else if (!inClass && (next === "b" || next === "B")) {
         compact += next === "b" ? boundary : `(?!${boundary})`;
       } else if (next === "w" || next === "W") {
         if (inClass && next === "W") {
@@ -231,7 +238,15 @@ function selectPinnedHook(
     hook.language_version && hook.language_version !== "default"
       ? hook.language_version
       : config.default_language_version?.[id === "zizmor" ? "python" : "golang"];
-  return { args: hook.args, selected, cache: { repo, revision, tool: id, languageVersion } };
+  if (skipped || (!hook.always_run && !selected.length)) {
+    return undefined;
+  }
+  return {
+    args: hook.args,
+    selected,
+    filenames: hook.pass_filenames ? selected : [],
+    cache: { repo, revision, tool: id, languageVersion },
+  };
 }
 
 type SelectedHook = ReturnType<typeof selectPinnedHook>;
@@ -241,15 +256,7 @@ function zizmorGroupLimit() {
     return 30 * 1024;
   }
   const cap = 128 * 1024;
-  const result = spawnSync("getconf", ["ARG_MAX"], {
-    encoding: "utf8",
-    env: { PATH: [process.env.PATH, "/usr/bin", "/bin"].filter(Boolean).join(delimiter) },
-  });
-  const max = Number(result.stdout);
-  if (result.status !== 0 || !Number.isSafeInteger(max) || max <= 0) {
-    return cap;
-  }
-  let available = max - 2048;
+  let available = hostArgumentLimit() - 2048;
   for (const [key, value] of Object.entries(process.env)) {
     available -= Buffer.byteLength(key) + Buffer.byteLength(value ?? "") + 10;
   }
@@ -279,6 +286,9 @@ function runHookBatches(
   args: string[],
   groups: string[][],
 ) {
+  if (!groups.length || !groups[0]?.length) {
+    return runChecked(command, args);
+  }
   const prefix = [command, ...args];
   let highestStatus = 0;
   for (const group of groups) {
@@ -321,12 +331,13 @@ function hookExit(failure: ReturnType<typeof runChecked>) {
   }
 }
 
-function runActionlint({ args: hookArgs, selected, cache }: SelectedHook) {
-  if (!selected.length) {
+function runActionlint(hook: SelectedHook) {
+  if (!hook) {
     return;
   }
+  const { args: hookArgs, selected, filenames, cache } = hook;
   const lint = (command: string) =>
-    runHookBatches("actionlint", command, hookArgs ?? [], [selected]);
+    runHookBatches("actionlint", command, hookArgs ?? [], [filenames]);
   const direct = hasPinnedActionlint()
     ? lint("actionlint")
     : goActionlint(ACTIONLINT_REVISION, hasPinnedActionlint, lint);
@@ -361,7 +372,7 @@ function runActionlint({ args: hookArgs, selected, cache }: SelectedHook) {
   const result = spawnSync(spec.command, spec.args, {
     ...spec.options,
     stdio: ["pipe", "inherit", "inherit"],
-    input: selected.join("\0") + "\0",
+    input: selected.length ? selected.join("\0") + "\0" : "",
   });
   if (result.error || result.status !== 0) {
     throw new WorkflowFailure({
@@ -384,22 +395,23 @@ function downloadTimeoutMs() {
   return timeout;
 }
 
-async function runZizmor({ args: hookArgs, selected, cache }: SelectedHook) {
-  if (!selected.length) {
+async function runZizmor(hook: SelectedHook) {
+  if (!hook) {
     return;
   }
+  const { args: hookArgs, filenames, cache } = hook;
   const args = hookArgs ?? ["--no-progress"];
   const version = `zizmor ${ZIZMOR_VERSION}`;
   const direct = matchesVersion("zizmor", version);
-  const limit = zizmorGroupLimit();
+  const limit = filenames.length ? zizmorGroupLimit() : 128 * 1024;
   const cached =
     direct &&
     limit >= 30 * 1024 &&
-    chunkFormatFilesForCommand(selected, ["zizmor", ...args]).length === 1
+    chunkFormatFilesForCommand(filenames, ["zizmor", ...args]).length <= 1
       ? undefined
       : resolveCachedHook(cache, direct ? undefined : (file) => matchesVersion(file, version));
   const groups = chunkFormatFilesForCommand(
-    selected,
+    filenames,
     [cached?.hookPath ?? "zizmor", ...args],
     limit,
     (arg) => (process.platform === "win32" ? arg.length : Buffer.byteLength(arg)) + 1,
