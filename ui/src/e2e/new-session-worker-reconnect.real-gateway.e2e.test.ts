@@ -88,10 +88,7 @@ const suite = createControlUiE2eSuite({
             },
           },
         }),
-      async () => {
-        await provider.cleanup();
-        await rm(root, { recursive: true, force: true });
-      },
+      [...provider.cleanup, () => rm(root, { recursive: true, force: true })],
     );
     instance = server.instance;
     return server;
