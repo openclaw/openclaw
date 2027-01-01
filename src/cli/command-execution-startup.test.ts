@@ -149,6 +149,48 @@ describe("command-execution-startup", () => {
   });
 
   it.each([
+    ["wiki status", true],
+    ["--log-level error wiki status", false],
+    ["wiki status --log-level error", false],
+    ["wiki ingest notes.md --title --log-level=silent", true],
+    ["wiki search -- --log-level=error", true],
+  ])(
+    "handles UTF-16 warnings when plugin discovery rejects config for %s",
+    async (command, warn) => {
+      const [{ runCli }, database, service] = await Promise.all([
+        import("./run-main.js"),
+        import("./database-engine-selection.js"),
+        import("./run-main-service-installation.js"),
+      ]);
+      const root = tempDirs.make("openclaw-cli-utf16-plugin-");
+      const stateEnvPath = path.join(root, ".env");
+      const configPath = path.join(root, "openclaw.json");
+      vi.stubEnv("OPENCLAW_STATE_DIR", root);
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+      vi.stubEnv("OPENCLAW_LOG_LEVEL", undefined);
+      fs.writeFileSync(configPath, JSON.stringify({ gateway: { port: "abc" } }));
+      fs.writeFileSync(stateEnvPath, "OPENCLAW_LOG_LEVEL=warn\r\n");
+      fs.appendFileSync(stateEnvPath, "OTHER_KEY=value\r\n", "utf16le");
+      const prepare = vi.spyOn(database, "prepareCliDatabaseEngine").mockResolvedValue(false);
+      const inspect = vi
+        .spyOn(service, "inspectCliGatewayServiceInstallation")
+        .mockResolvedValue(undefined);
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      try {
+        await expect(runCli(["node", "openclaw", ...command.split(" ")])).rejects.toThrow(
+          /Invalid config at .*gateway\.port/s,
+        );
+        const warning = `${stateEnvPath} seems to contain UTF-16 text`;
+        expect(stderr.mock.calls.join("").split(warning).length - 1).toBe(Number(warn));
+      } finally {
+        stderr.mockRestore();
+        inspect.mockRestore();
+        prepare.mockRestore();
+      }
+    },
+  );
+
+  it.each([
     ["config", true],
     ["--log-level error config", false],
     ["config unset gateway.port", true],

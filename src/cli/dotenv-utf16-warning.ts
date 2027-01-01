@@ -1,7 +1,7 @@
 import { takeUtf16DotEnvPaths } from "../infra/dotenv-global-paths.js";
-import { isLogLevelEnabled } from "../logging/levels.js";
+import { isLogLevelEnabled, type LogLevel } from "../logging/levels.js";
 
-export async function warnAboutUtf16DotEnvFiles(): Promise<void> {
+export async function warnAboutUtf16DotEnvFiles(logLevel?: LogLevel): Promise<void> {
   const filePaths = takeUtf16DotEnvPaths();
   if (filePaths.length === 0) {
     return;
@@ -10,7 +10,7 @@ export async function warnAboutUtf16DotEnvFiles(): Promise<void> {
     import("../logging/console.js"),
     import("../logging/json-console-line.js"),
   ]);
-  if (!isLogLevelEnabled("warn", resolveConsoleSettings().level)) {
+  if (!isLogLevelEnabled("warn", logLevel ?? resolveConsoleSettings().level)) {
     return;
   }
   for (const filePath of filePaths) {

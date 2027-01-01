@@ -11,6 +11,7 @@ import { resolveGatewayPort } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isLoopbackHost, isSecureWebSocketUrl } from "../gateway/net.js";
 import { normalizeWebSocketProtocol } from "../gateway/websocket-protocol.js";
+import { consumeRootOptionToken } from "../infra/cli-root-options.js";
 import { normalizeEnv } from "../infra/env.js";
 import {
   withGatewayServiceInstallation,
@@ -19,6 +20,7 @@ import {
 } from "../infra/gateway-service-installation-context.js";
 import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
 import { holdPackageReleaseLeaseForModule } from "../infra/package-release-lease.js";
+import { tryParseLogLevel } from "../logging/levels.js";
 import type { PluginCliLoadSession } from "../plugins/cli-registry-loader.js";
 import { getPluginCache } from "../plugins/plugin-cache.js";
 import { reportLauncherUsageError } from "../update/launcher-usage-error.js";
@@ -28,6 +30,7 @@ import {
   resolveCliArgvInvocation,
 } from "./argv-invocation.js";
 import {
+  getFlagValue,
   hasFlag,
   normalizeRootLogLevelArgv,
   normalizeRootNoColorArgv,
@@ -514,6 +517,19 @@ async function resolveCliCommandSurfaceOwner(params: {
   }
 }
 
+function resolvePluginDiscoveryLogLevel(argv: string[]) {
+  const normalized = normalizeRootLogLevelArgv(argv);
+  let end = 2;
+  while (end < normalized.length) {
+    const consumed = consumeRootOptionToken(normalized, end);
+    if (!consumed) {
+      break;
+    }
+    end += consumed;
+  }
+  return tryParseLogLevel(getFlagValue(normalized.slice(0, end), "--log-level") ?? undefined);
+}
+
 function resolveUnownedCliPrimaryCandidate(argv: string[]): string | null {
   const invocation = resolveCliArgvInvocation(rewriteUpdateFlagArgv(argv));
   const { primary } = invocation;
@@ -914,6 +930,7 @@ async function runCliWithPreparedOutputMode(
           configIo.readBestEffortConfigSnapshot(readOptions),
         );
         if (snapshot.configDiagnostics) {
+          await warnAboutUtf16DotEnvFiles(resolvePluginDiscoveryLogLevel(normalizedArgv));
           const { path: configPath, issues } = snapshot.configDiagnostics;
           throw createInvalidConfigError(configPath, formatInvalidConfigDetails(issues));
         }
