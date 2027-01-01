@@ -112,7 +112,7 @@ export async function planSkillRetirement(directory: string, runtime: SyncedSkil
     }
   }
   if (!verified.size) {
-    return;
+    return undefined;
   }
   const generations = runtime.generations.filter((generation) => {
     const replacement = verified.get(generationSlot(generation));

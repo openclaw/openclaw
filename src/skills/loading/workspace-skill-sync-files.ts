@@ -212,7 +212,7 @@ export async function runSkillsSyncFilesystem(
         }
       }
       const legacyRetirements = runtime.legacyRetirements?.filter(
-        (retirement) => !replacedLegacy.has(retirement.destination),
+        ({ destination }) => !replacedLegacy.has(destination),
       );
       assertCurrent();
       await target.writeJson(
