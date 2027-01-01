@@ -272,6 +272,19 @@ struct ExecAllowlistTests {
             path: "/bin/date",
             sha256: SHA256.hash(data: date).map { String(format: "%02x", $0) }.joined())
         let invocation = ["/usr/bin/env", alias, "-u"]
+        let launcher = root.appendingPathComponent("env").path
+        try manager.createSymbolicLink(atPath: launcher, withDestinationPath: reviewedDate.path)
+        let reviewedEnv = ExecReviewedExecutable(argvIndex: 0, path: reviewedDate.path, sha256: reviewedDate.sha256)
+        func acceptsPair(_ evidence: [ExecReviewedExecutable]) async -> Bool {
+            await ExecHostExecutor.wrappedExecutables(
+                ["/bin/sh", "-c", "'\(launcher)' '\(link)' report"],
+                cwd: cwd.path,
+                env: [:],
+                reviewed: files(evidence),
+                requireReview: true) != nil
+        }
+        #expect(await acceptsPair([reviewedEnv, reviewed]))
+        #expect(await !acceptsPair([reviewed, reviewedEnv]))
         let verified = try #require(await ExecHostExecutor.wrappedExecutables(
             invocation, cwd: cwd.path, env: [:], reviewed: files([reviewedDate]), requireReview: true))
         #expect(await ExecHostExecutor.wrappedExecutables(

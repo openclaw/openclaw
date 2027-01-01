@@ -738,8 +738,8 @@ async function evaluateSystemRunPolicyPhase(
     uncertainCwd: allowlistEvaluation.uncertainCwd,
     cwdBoundSegments:
       policy.approvedByAsk || exactCommand ? undefined : allowlistEvaluation.cwdBoundSegments,
-    relativeScriptSegments:
-      policy.approvedByAsk || exactCommand ? undefined : allowlistEvaluation.relativeScriptSegments,
+    boundScriptSegments:
+      policy.approvedByAsk || exactCommand ? undefined : allowlistEvaluation.boundScriptSegments,
     delegated:
       opts.preferMacAppExecHost &&
       (security === "allowlist" ||
@@ -809,7 +809,7 @@ async function revalidateSystemRunApprovedPathBindings(
     reviewed: phase.policy.approvedByAsk,
     segmentAllowlistEntries: phase.segmentAllowlistEntries,
     cwdBoundSegments: phase.cwdBoundSegments,
-    relativeScriptSegments: phase.relativeScriptSegments,
+    boundScriptSegments: phase.boundScriptSegments,
     authorizationPlan: phase.authorizationPlan,
   });
   if (!files.ok) {
@@ -847,7 +847,7 @@ async function resolveLauncherAccess(
     Pick<
       SystemRunPolicyPhase,
       | "cwdBoundSegments"
-      | "relativeScriptSegments"
+      | "boundScriptSegments"
       | "segmentAllowlistEntries"
       | "unscopedChildren"
       | "exactCommand"
@@ -866,7 +866,7 @@ async function resolveLauncherAccess(
           shellCommand: command.shellPayload && extractShellWrapperInlineCommand(argv),
           cwdBoundSegments: command.cwdBoundSegments,
           exactCommand: command.exactCommand,
-          relativeScriptSegments: command.relativeScriptSegments,
+          boundScriptSegments: command.boundScriptSegments,
           segmentAllowlistEntries: command.segmentAllowlistEntries,
           cwd: command.cwd,
           env: command.env,
@@ -955,9 +955,7 @@ export async function prepareLauncherAccess(
         ...command,
         exactCommand: evaluation.exactCommand,
         cwdBoundSegments: evaluation.exactCommand ? undefined : evaluation.cwdBoundSegments,
-        relativeScriptSegments: evaluation.exactCommand
-          ? undefined
-          : evaluation.relativeScriptSegments,
+        boundScriptSegments: evaluation.exactCommand ? undefined : evaluation.boundScriptSegments,
         segmentAllowlistEntries: evaluation.exactCommand ? [] : evaluation.segmentAllowlistEntries,
         unscopedChildren: evaluation.unscopedChildren,
       },
@@ -1128,7 +1126,7 @@ async function executeSystemRunPhase(
       files.reviewedScript ||
       files.reviewedDirectory ||
       phase.cwdBoundSegments?.size ||
-      phase.relativeScriptSegments?.size
+      phase.boundScriptSegments?.size
     ) {
       const stat = phase.approvedCwdSnapshot?.stat;
       if (!stat) {

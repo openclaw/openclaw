@@ -2475,7 +2475,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         });
         const { request } = readMacCall(run.requestExecHost);
         const result = await runLocalProcess(request.command, cwd, { PATH: "/usr/bin:/bin" }, 5000);
-        expect(request.reviewedFiles?.executables.map((file) => file.path).toSorted()).toEqual(
+        expect(request.reviewedFiles?.executables.map((file) => file.path)).toEqual(
           programs.map((name) => fs.realpathSync(path.join(bin, name))),
         );
         expect(result.stdout).toBe(
@@ -2509,6 +2509,21 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       }
       const absolute = await runLocal({ command: [shell, script], cwd, security: "allowlist" });
       expect(absolute.runCommand).toHaveBeenCalledOnce();
+      const scoped = {
+        pattern: script,
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern([script, "report"], cwd),
+      };
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [scoped] } }),
+      );
+      const invoke = (program: string) =>
+        runLocal({ command: [program, script, "report"], cwd, security: "allowlist" });
+      expect((await invoke(shell)).runCommand).not.toHaveBeenCalled();
+      expect((await invoke("/bin/sh")).runCommand).toHaveBeenCalledOnce();
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [scoped, { pattern: script }] } }),
+      );
+      expect((await invoke(shell)).runCommand).toHaveBeenCalledOnce();
     },
   );
 
@@ -4913,12 +4928,36 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const launcher = executable(cwd, "nice");
       const truncate = executable(cwd, "truncate");
       const install = executable(cwd, "install");
+      const sort = executable(cwd, "sort");
       const output = path.join(cwd, "output");
       const prepare = (...args: string[]) => prepareCwd([launcher, ...args], cwd);
       requireApprovalPlan(await prepare(truncate, "-cs", "1", "--", output));
       requireApprovalPlan(await prepare(truncate, `--reference=${output}`, output));
       requireApprovalPlan(await prepare(install, "-m", "640", "--", truncate, output));
+      if (process.platform === "linux") {
+        for (const query of ["--help", "--version"]) {
+          const command = [launcher, "/usr/bin/install", query];
+          approvalsStore.saveExecApprovals(
+            allowlistPolicy({ agents: { main: { allowlist: [] } } }),
+          );
+          const prepared = await prepareCwd(command, cwd);
+          requireApprovalPlan(prepared);
+          const saved = await runLocal({
+            preparedPlan: prepared.plan,
+            security: "allowlist",
+            approvalDecision: "allow-always",
+          });
+          expectOk(saved.sendInvokeResult);
+          const repeat = await runLocal({ command, cwd, security: "allowlist", ask: "off" });
+          expect(runArgv(repeat.runCommand)).toEqual(command);
+        }
+      }
+      requireApprovalPlan(await prepare(sort, "-k", "1", "-o", output, "/dev/null"));
+      requireApprovalPlan(await prepare(sort, `--output=${output}`, "/dev/null"));
       for (const args of [
+        [sort, "-o", "output", "/dev/null"],
+        [sort, "-rooutput", "/dev/null"],
+        [sort, "--output=output", "/dev/null"],
         [install, truncate, "output"],
         [install, "-m640", truncate, output, "second"],
         process.platform === "darwin"
@@ -4935,6 +4974,36 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           message: expect.stringContaining("approved directory"),
         });
       }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps a fresh PowerShell script grant bound through the selected launcher",
+    async () => {
+      const cwd = fixtureDir("pwsh-grant-");
+      const launcher = executable(cwd, "nice");
+      const interpreter = executable(cwd, "pwsh");
+      const script = path.join(cwd, "job.ps1");
+      fs.writeFileSync(script, "work");
+      using installed = vi.spyOn(commandResolution, "isInstalledPowerShell");
+      installed.mockResolvedValue(true);
+      const invoke = async (file: string, grant: ExecAllowlistEntry) => {
+        const allowlist = [{ pattern: launcher }, grant];
+        approvalsStore.saveExecApprovals(allowlistPolicy({ agents: { main: { allowlist } } }));
+        const command = [launcher, interpreter, "-NoProfile", "-File", file, "report"];
+        return await runLocal({ command, cwd, security: "allowlist", ask: "off" });
+      };
+      for (const file of ["./job.ps1", ".\\job.ps1"]) {
+        const denied = await invoke(file, { pattern: script });
+        expect(denied.runCommand).not.toHaveBeenCalled();
+        expectError(denied.sendInvokeResult, "approved directory");
+      }
+      expect((await invoke(script, { pattern: script })).runCommand).toHaveBeenCalledOnce();
+      const independent = await invoke("./job.ps1", {
+        pattern: interpreter,
+        argPattern: "^-NoProfile -File .* report$",
+      });
+      expect(independent.runCommand).toHaveBeenCalledOnce();
     },
   );
 

@@ -220,7 +220,7 @@ enum ExecHostExecutor {
         check: ExecApprovalExecutableSnapshot.Check = .content) async -> [ExecApprovalExecutableSnapshot]?
     {
         guard !command.isEmpty, let indices = self.wrappedProgramIndices(command) else { return nil }
-        var evidence = reviewed?.executables ?? []
+        var evidence = (reviewed?.executables ?? [])[...]
         var snapshots: [ExecApprovalExecutableSnapshot] = []
         let program = indices.last ?? 0
         let arguments = command.dropFirst(program + 1)
@@ -245,15 +245,15 @@ enum ExecHostExecutor {
         for (index, token) in selected {
             guard !Task.isCancelled,
                   let resolution = ExecCommandResolution.resolve(command: [token], cwd: cwd, env: env),
-                  let path = resolution.resolvedPath, let target = resolution.resolvedRealPath
+                  let path = resolution.resolvedPath, resolution.resolvedRealPath != nil
             else { return nil }
-            let match = evidence.firstIndex { $0.argvIndex == index && $0.path.utf8.elementsEqual(target.utf8) }
             let installed = ["/bin", "/usr/bin", "/sbin", "/usr/sbin"]
                 .contains((path as NSString).deletingLastPathComponent)
-            if match == nil, !installed, requireReview || reviewed != nil { return nil }
+            let match = installed ? nil : evidence.popFirst()
+            if !installed, requireReview || reviewed != nil, match?.argvIndex != index { return nil }
             let verification: ExecApprovalExecutableSnapshot.Check = if reviewed == nil {
                 check
-            } else if check == .protectedEnv || check == .identity, match != nil, !installed,
+            } else if check == .protectedEnv || check == .identity, match != nil,
                       index == program, indices.count == 2, snapshots.last?.path == "/usr/bin/env",
                       ExecEnvInvocationUnwrapper.unwrapWithMetadata(command)?.usesModifiers == false
             {
@@ -263,7 +263,7 @@ enum ExecHostExecutor {
             }
             guard let snapshot = ExecCommandResolution.approvalExecutable(resolution, check: verification)
             else { return nil }
-            if let match, !evidence.remove(at: match).matches(snapshot) { return nil }
+            if let match, !match.matches(snapshot) { return nil }
             snapshots.append(snapshot)
         }
         return evidence.isEmpty ? snapshots : nil

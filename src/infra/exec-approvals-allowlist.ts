@@ -171,7 +171,7 @@ export function execApprovalRenewalHint(
 export type ExecAllowlistEvaluation = {
   allowlistSatisfied: boolean;
   cwdBoundSegments?: Map<number, ShellLauncher | "child" | "saved-invocation">;
-  relativeScriptSegments?: Set<number>;
+  boundScriptSegments?: Set<number>;
   windowsScriptBinding?: string;
   powerShellRenewal?: boolean;
   allowlistMatches: Array<ExecAllowlistEntry & { resolvedPath?: string }>;
@@ -294,7 +294,7 @@ const MAX_SHELL_WRAPPER_INLINE_EVAL_DEPTH = 3;
 type SegmentMatchEvaluation = {
   scoped?: ShellLauncher;
   powerShellRenewal?: boolean;
-  relativeScript?: boolean;
+  boundScript?: boolean;
   windowsScriptBinding?: string;
   effectiveArgv: string[];
   inlineCommand: string | null;
@@ -567,9 +567,10 @@ async function resolveSegmentAllowlistMatch(params: {
     : invocationRules;
   const preferUnscoped = Boolean(
     (params.context.directNode &&
-      resolution?.dispatch?.length &&
-      (!isShellWrapperInvocation || powerShellFile || isPosixScriptShell(rawExecutable)) &&
-      !isWindowsPlatform(params.context.platform)) ||
+      !isWindowsPlatform(params.context.platform) &&
+      ((resolution?.dispatch?.length &&
+        (!isShellWrapperInvocation || powerShellFile || isPosixScriptShell(rawExecutable))) ||
+        (inlineCommand === null && isPosixScriptShell(rawExecutable)))) ||
     (params.context.transportArgv &&
       ((!isWindowsPlatform(params.context.platform) &&
         isPosixScriptShell(
@@ -700,7 +701,13 @@ async function resolveSegmentAllowlistMatch(params: {
     effectiveArgv,
     inlineCommand: opaquePosixShellWrapper ? null : inlineCommand,
     powerShellRenewal,
-    relativeScript: Boolean(shellScriptMatch && script?.relative),
+    boundScript: Boolean(
+      shellScriptMatch &&
+      (script?.relative ||
+        (script?.posix &&
+          !isWindowsPlatform(params.context.platform) &&
+          isCwdBoundHashedArgPattern(shellScriptMatch.argPattern))),
+    ),
     windowsScriptBinding:
       windowsScript &&
       launchers &&
@@ -835,8 +842,8 @@ async function evaluateSegments(
     allowlistMatches.push(...matches);
     if (params.directNode) {
       const index = segmentAllowlistEntries.length;
-      if (evaluation.relativeScript) {
-        (result.relativeScriptSegments ??= new Set()).add(index);
+      if (evaluation.boundScript) {
+        (result.boundScriptSegments ??= new Set()).add(index);
       }
       if (evaluation.scoped && !isWindowsPlatform(params.platform)) {
         (result.cwdBoundSegments ??= new Map()).set(index, evaluation.scoped);
@@ -1019,8 +1026,7 @@ async function evaluateAuthorizationPlan(params: {
         deferDispatch: true,
       });
       match = evaluation?.match ?? null;
-      const childBound =
-        evaluation?.relativeScript || isCwdBoundHashedArgPattern(match?.argPattern);
+      const childBound = evaluation?.boundScript || isCwdBoundHashedArgPattern(match?.argPattern);
       if (match && !childBound) {
         (result.unscopedChildren ??= new Set()).add(index);
       }
@@ -1054,8 +1060,8 @@ async function evaluateAuthorizationPlan(params: {
         match = null;
         satisfiedBy = null;
       } else if (evaluation) {
-        if (evaluation.relativeScript) {
-          (result.relativeScriptSegments ??= new Set()).add(index);
+        if (evaluation.boundScript) {
+          (result.boundScriptSegments ??= new Set()).add(index);
         }
         const scope = childBound ? "child" : dispatch?.scoped;
         if (scope) {
@@ -1426,7 +1432,9 @@ async function resolveShellScriptCandidate(
     posix,
     oneShot,
     launcherMatches,
-    relative: posix && !path.isAbsolute(token),
+    relative:
+      (posix || (powerShellFile !== undefined && process.platform !== "win32")) &&
+      !path.isAbsolute(token),
   };
 }
 

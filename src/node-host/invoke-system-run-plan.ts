@@ -280,6 +280,7 @@ const LOGIN_CWD_DENIED =
   "SYSTEM_RUN_DENIED: interactive startup or login can change the approved directory. Run the script directly without startup options.";
 
 const inputFlags = {
+  sort: /^-(?:[bcCdfghiMmnsRruVz]+|-(?:check(?:=diagnose-first|=quiet|=silent)?|debug|dictionary-order|general-numeric-sort|human-numeric-sort|ignore-case|ignore-leading-blanks|ignore-nonprinting|merge|month-sort|numeric-sort|random-sort|reverse|stable|unique|version-sort|zero-terminated|help|version))$/u,
   install:
     process.platform === "darwin"
       ? /^-[bCcdpSsUv]+$/u
@@ -318,6 +319,7 @@ function inputOption(
     const patternFile = name === "grep" && (key === "-f" || key === "--file");
     const file =
       patternFile ||
+      (name === "sort" && SAFE_BIN_PROFILES.sort?.deniedFlags?.has(key)) ||
       (name === "install" &&
         (process.platform === "darwin"
           ? ["-M", "-D", "-N"].includes(key)
@@ -326,6 +328,7 @@ function inputOption(
       ((name === "touch" || name === "truncate") && (key === "-r" || key === "--reference"));
     const takesValue =
       file ||
+      (name === "sort" && SAFE_BIN_PROFILES.sort?.allowedValueFlags?.has(key)) ||
       (name === "install" &&
         (process.platform === "darwin"
           ? ["-B", "-f", "-g", "-h", "-l", "-m", "-o", "-T"]
@@ -374,14 +377,16 @@ function hasOnlyAbsoluteInputs(name: keyof typeof inputFlags, args: string[]) {
       }
       needsPattern &&= !option.pattern;
     } else {
-      options = false;
+      if (name !== "sort") {
+        options = false;
+      }
       if (needsPattern) {
         needsPattern = false;
         continue;
       }
       inputs++;
       if (
-        !((name === "cat" || name === "grep") && token.kind === "stdin") &&
+        !((name === "cat" || name === "grep" || name === "sort") && token.kind === "stdin") &&
         !path.isAbsolute(arg)
       ) {
         return false;
@@ -393,7 +398,11 @@ function hasOnlyAbsoluteInputs(name: keyof typeof inputFlags, args: string[]) {
   }
   return name === "ln"
     ? inputs === 2
-    : name === "cat" || name === "tee" || (name === "grep" && !implicitDirectory) || inputs > 0;
+    : name === "cat" ||
+        name === "tee" ||
+        name === "sort" ||
+        (name === "grep" && !implicitDirectory) ||
+        inputs > 0;
 }
 
 function isDirectoryIndependentTest(args: string[]) {
@@ -436,6 +445,9 @@ function isDirectoryIndependentShellTest(argv: string[], step: Launch["step"]) {
 }
 
 function hasDirectoryIndependentInput(name: string, args: string[]) {
+  if (name === "install" && process.platform === "linux") {
+    return args.length === 1 && (args[0] === "--help" || args[0] === "--version");
+  }
   if (name === "sleep") {
     return true;
   }
@@ -470,7 +482,7 @@ function hasRelativeSelector(program: SystemRunReceiver["execution"]) {
   return hasPathSelector(program.rawExecutable) && !path.isAbsolute(program.rawExecutable);
 }
 
-async function canOpenRelativeScript(execution: SystemRunReceiver["execution"]) {
+async function canKeepScriptDirectory(execution: SystemRunReceiver["execution"]) {
   const name = normalizeExecutableToken(execution.rawExecutable);
   return (
     name !== "zsh" &&
@@ -480,7 +492,7 @@ async function canOpenRelativeScript(execution: SystemRunReceiver["execution"]) 
 }
 
 const SCRIPT_DIRECTORY_DENIED =
-  "SYSTEM_RUN_DENIED: shell startup can change the approved directory before opening the script. Prepare the command again with verified Bash or an equivalent absolute script path.";
+  "SYSTEM_RUN_DENIED: shell startup can change the approved directory before opening the script. Prepare the command again with verified Bash, or use an absolute script path if the script does not depend on the directory.";
 
 async function isDirectoryIndependentProgram(program: SystemRunReceiver["execution"]) {
   const { argv, rawExecutable, resolvedPath, resolvedRealPath } = program;
@@ -956,7 +968,7 @@ export async function resolveSystemRunFiles(params: {
   exactCommand?: ExecAllowlistEntry;
   segmentAllowlistEntries?: readonly (ExecAllowlistEntry | null)[];
   cwdBoundSegments?: ReadonlyMap<number, ShellLauncher | "child" | "saved-invocation">;
-  relativeScriptSegments?: ReadonlySet<number>;
+  boundScriptSegments?: ReadonlySet<number>;
   delegated?: boolean;
   authorizationPlan?: ExecAuthorizationPlan;
 }): Promise<
@@ -1006,7 +1018,7 @@ export async function resolveSystemRunFiles(params: {
   const bound =
     params.bindOperand ||
     params.reviewed ||
-    Boolean(params.cwdBoundSegments?.size || params.relativeScriptSegments?.size);
+    Boolean(params.cwdBoundSegments?.size || params.boundScriptSegments?.size);
   const posixScript = !transport && isPosixScriptShell(name);
   const direct = !transport && !posixScript;
   const script = posixScript ? posixScriptPath(shell) : undefined;
@@ -1014,7 +1026,7 @@ export async function resolveSystemRunFiles(params: {
   const inputIndex =
     direct && fileOperand && fileOperand.argvIndex > unwrapped.baseIndex
       ? fileOperand.argvIndex - unwrapped.baseIndex
-      : params.reviewed
+      : params.reviewed || params.boundScriptSegments?.has(0)
         ? powerShellFile?.index
         : undefined;
   const input =
@@ -1033,8 +1045,8 @@ export async function resolveSystemRunFiles(params: {
   const lookup = { cwd: params.cwd, env: params.env, shellCommand: false };
   const directScript = Boolean(
     script &&
-    (operand.snapshot || params.reviewed || params.relativeScriptSegments?.has(0)) &&
-    !path.isAbsolute(script),
+    (params.boundScriptSegments?.has(0) ||
+      ((operand.snapshot || params.reviewed) && !path.isAbsolute(script))),
   );
   const stat = params.approvedCwdSnapshot?.stat;
   const bindDirectory = (file: SystemRunApprovalFileOperand) =>
@@ -1106,10 +1118,12 @@ export async function resolveSystemRunFiles(params: {
       return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
   }
-  const launches: Launch[] = [];
+  let nextPosition = 0;
+  const launches: (Launch & { position: number })[] = [];
   let directoryInput = false;
   let bindLaunchDirectory = params.bindLaunchDirectory;
-  const append = (launch: Launch, file?: string) => {
+  const append = (receiver: Launch, file?: string) => {
+    const launch = { ...receiver, position: nextPosition++ };
     launches.push(launch);
     if (file && !path.isAbsolute(file)) {
       directoryInput = true;
@@ -1117,17 +1131,26 @@ export async function resolveSystemRunFiles(params: {
     }
     return launch;
   };
-  const files: { argvIndex: number; resolvedPath: string; reviewed?: boolean }[] = [];
+  const files: { argvIndex: number; resolvedPath: string; reviewPosition?: number }[] = [];
   const needsReview = (resolvedPath: string) =>
     params.delegated &&
     !["/bin", "/usr/bin", "/sbin", "/usr/sbin"].includes(path.dirname(resolvedPath));
   let boundArgv: string[] | undefined;
-  const bindProgram = (index: number, resolvedPath: string, pin = params.delegated) => {
+  const bindProgram = (
+    index: number,
+    resolvedPath: string,
+    pin = params.delegated,
+    position = nextPosition++,
+  ) => {
     if (pin && !path.isAbsolute(params.argv[index] ?? "")) {
       boundArgv ??= [...params.argv];
       boundArgv[index] = resolvedPath;
     }
-    files.push({ argvIndex: index, resolvedPath, reviewed: needsReview(resolvedPath) });
+    files.push({
+      argvIndex: index,
+      resolvedPath,
+      reviewPosition: needsReview(resolvedPath) ? position : undefined,
+    });
   };
   if (direct && (await isAmbiguousShellScriptPath(params.argv[argvIndex] ?? "", params.cwd))) {
     return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
@@ -1150,7 +1173,7 @@ export async function resolveSystemRunFiles(params: {
     }
   }
   if (directScript) {
-    if (!(await canOpenRelativeScript(outerLauncher))) {
+    if (!(await canKeepScriptDirectory(outerLauncher))) {
       return {
         ok: false,
         message: params.preparingAllowlist
@@ -1278,7 +1301,7 @@ export async function resolveSystemRunFiles(params: {
         !params.delegated &&
         !scoped &&
         !operand.snapshot &&
-        !(index !== undefined && params.relativeScriptSegments?.has(index));
+        !(index !== undefined && params.boundScriptSegments?.has(index));
       const pinLookup = owner.pinLookup && (params.delegated || !functionCall);
       const context = {
         argvIndex: null,
@@ -1318,11 +1341,11 @@ export async function resolveSystemRunFiles(params: {
         return { ok: false, message: unbound ?? APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
       }
       if (
-        relativeScript &&
-        (params.bindOperand ||
-          params.reviewed ||
-          (index !== undefined && params.relativeScriptSegments?.has(index))) &&
-        !(await canOpenRelativeScript(primary))
+        primary &&
+        relativeScript !== undefined &&
+        ((relativeScript && (params.bindOperand || params.reviewed)) ||
+          (index !== undefined && params.boundScriptSegments?.has(index))) &&
+        !(await canKeepScriptDirectory(primary))
       ) {
         return { ok: false, message: SCRIPT_DIRECTORY_DENIED };
       }
@@ -1550,7 +1573,7 @@ export async function resolveSystemRunFiles(params: {
     }
     const pin = params.delegated || launch.pin;
     if (index !== null) {
-      bindProgram(index, resolvedPath, pin);
+      bindProgram(index, resolvedPath, pin, launch.position);
       continue;
     }
     if (pin && !path.isAbsolute(rawExecutable)) {
@@ -1559,7 +1582,7 @@ export async function resolveSystemRunFiles(params: {
       }
       pins.push({ step: launch.step, argv: execution.argv, resolvedPath });
     }
-    bindProgram(argvIndex, resolvedPath, false);
+    bindProgram(argvIndex, resolvedPath, false, launch.position);
   }
   if ((direct && !bindDispatch) || (posixScript && !params.bindOperand && !params.delegated)) {
     return operand;
@@ -1590,12 +1613,12 @@ export async function resolveSystemRunFiles(params: {
   ) {
     files.push({ argvIndex, resolvedPath: outerLauncher.resolvedPath });
   }
-  const reviewedExecutables: SystemRunApprovalFileOperand[] = [];
+  const reviewedExecutables: { position: number; file: SystemRunApprovalFileOperand }[] = [];
   const runChildDirectly =
     direct &&
     params.plannedAllowlistArgv &&
     params.plannedAllowlistArgv.length < params.argv.length;
-  for (const { argvIndex: index, resolvedPath, reviewed } of files) {
+  for (const { argvIndex: index, resolvedPath, reviewPosition } of files) {
     let identity =
       direct && index === unwrapped.baseIndex && fileOperand?.argvIndex === index
         ? fileOperand
@@ -1604,7 +1627,7 @@ export async function resolveSystemRunFiles(params: {
       const file = await snapshotFileOperandAtPath({ argvIndex: index, filePath: resolvedPath });
       const protectedChild =
         !file.ok &&
-        reviewed &&
+        reviewPosition !== undefined &&
         direct &&
         index === argvIndex &&
         launches.length === 1 &&
@@ -1625,8 +1648,11 @@ export async function resolveSystemRunFiles(params: {
         ),
       };
     }
-    if (reviewed && (!runChildDirectly || index === argvIndex)) {
-      reviewedExecutables.push(runChildDirectly ? { ...identity, argvIndex: 0 } : identity);
+    if (reviewPosition !== undefined && (!runChildDirectly || index === argvIndex)) {
+      reviewedExecutables.push({
+        position: reviewPosition,
+        file: runChildDirectly ? { ...identity, argvIndex: 0 } : identity,
+      });
     }
   }
   if (snapshot && (directoryInput || isPosixScriptShell(name))) {
@@ -1638,7 +1664,7 @@ export async function resolveSystemRunFiles(params: {
     reviewedScript,
     reviewedDirectory: directoryInput || directScript,
     reviewedExecutables: reviewedExecutables.length
-      ? reviewedExecutables.toSorted((a, b) => a.argvIndex - b.argvIndex)
+      ? reviewedExecutables.toSorted((a, b) => a.position - b.position).map(({ file }) => file)
       : undefined,
     guardStartup,
     guardLogin,
