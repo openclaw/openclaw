@@ -172,11 +172,7 @@ export function scanLegacyBracketToolCallBlocks(
     !isInsideCode(pendingStart, codeRegions);
   for (const openMatch of text.matchAll(/\[\s*TOOL_(CALL|RESULT)\s*\]/gi)) {
     const openStart = openMatch.index;
-    if (
-      openStart < cursor ||
-      isInsideCode(openStart, protectedOpeners) ||
-      isInAssistantTraceLine(text, openStart)
-    ) {
+    if (openStart < cursor || isInsideCode(openStart, protectedOpeners)) {
       continue;
     }
     const payloadStart = openStart + openMatch[0].length;
@@ -204,6 +200,12 @@ export function scanLegacyBracketToolCallBlocks(
       closeMatch = closeRe.exec(text);
     }
     const payload = text.slice(payloadStart, closeMatch?.index);
+    if (
+      isInAssistantTraceLine(text, openStart) &&
+      (!closeMatch || LEGACY_BRACKET_TOOL_BLOCK_QUICK_RE.test(payload))
+    ) {
+      continue;
+    }
     const isToolPayload = isResult
       ? /^\s*[{[]/.test(payload) ||
         (payload.trimStart().startsWith('"') &&
@@ -393,7 +395,9 @@ export function stripRelevantMemoriesTags(
     lastIndex = idx + match[0].length;
   }
 
-  if (memoryStart === undefined || preserveUnclosed) {
+  if (traceStart !== undefined) {
+    result += text.slice(lastIndex, traceStart);
+  } else if (memoryStart === undefined || preserveUnclosed) {
     result += text.slice(memoryStart ?? lastIndex);
   }
 
@@ -421,24 +425,48 @@ export function structuredResultEnd(input: string, headerEnd: number): number | 
 
 function unfinishedTraceEnd(text: string, start: number): number {
   let end = text.indexOf("\n", start);
-  const containers = [text[start]];
+  const containers: string[] = [];
+  for (let i = start; i < end; i++) {
+    const token = text.charAt(i);
+    if (token === '"') {
+      i = (consumeJsonish(text, i) ?? end) - 1;
+    } else if (token === "[" || token === "{") {
+      containers.push(token);
+    } else if (token === "]" || token === "}") {
+      containers.pop();
+    }
+  }
   while (end !== -1) {
     const next = end + 1;
     const lineEnd = text.indexOf("\n", next);
     const line = text.slice(next, lineEnd === -1 ? text.length : lineEnd).trim();
-    if (line.startsWith('"')) {
+    if (
+      line &&
+      containers.at(-1) === "[" &&
+      line !== "[" &&
+      line !== "{" &&
+      !/^[}\]],?$/.test(line)
+    ) {
+      try {
+        JSON.parse(line.replace(/,\s*$/, ""));
+      } catch {
+        if (lineEnd === -1 && /^["[{]/.test(line) && consumeJsonish(line, 0) === null) {
+          return text.length;
+        }
+        return end;
+      }
+    } else if (line.startsWith('"')) {
       const keyEnd = consumeJsonish(line, 0);
       if (keyEnd === null) {
         return lineEnd === -1 ? text.length : end;
       }
-      const element = containers.at(-1) === "[";
-      if (!element && !/^\s*:/.test(line.slice(keyEnd))) {
+      if (!/^\s*:/.test(line.slice(keyEnd))) {
         return end;
       }
-      const value = (element ? line : line.slice(keyEnd).replace(/^\s*:\s*/, "")).replace(
-        /,\s*$/,
-        "",
-      );
+      const value = line
+        .slice(keyEnd)
+        .replace(/^\s*:\s*/, "")
+        .replace(/,\s*$/, "");
       if (value === "{" || value === "[") {
         containers.push(value);
       } else if (value) {

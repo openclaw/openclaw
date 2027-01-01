@@ -53,6 +53,30 @@ it("keeps signed narration out of a settled mixed tool answer on reopen", () => 
   expect(record).toEqual(saved);
 });
 
+it("keeps only the signed final text beside a mixed tool call", () => {
+  const call = { type: "toolCall", id: "lookup", name: "read", arguments: {} };
+  const record = {
+    role: "assistant",
+    stopReason: "stop",
+    openclawSplitAnswer: true,
+    content: [
+      call,
+      { type: "text", text: "Draft." },
+      {
+        type: "text",
+        text: "Confirmed.",
+        textSignature: JSON.stringify({ v: 1, id: "final", phase: "final_answer" }),
+      },
+    ],
+  };
+  const [row] = projectChatDisplayMessages([record]);
+  expect(extractText(row)).toBe("Confirmed.");
+  expect(row?.content).toMatchObject([
+    { type: "toolCall", id: "lookup" },
+    { type: "text", text: "Confirmed." },
+  ]);
+});
+
 it.each(["marked", "unmarked", "unsigned"])(
   "reopens a pending %s split answer as progress, not a completed reply",
   (kind) => {

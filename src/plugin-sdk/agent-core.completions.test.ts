@@ -301,3 +301,36 @@ it("keeps an unpublished tool prefix out of the response callback on a sink fail
   await expect(run).rejects.toBe(failure);
   expect(completed).toEqual([]);
 });
+
+it("continues a saved tool-use completion only with the matching result", async () => {
+  const saved: AgentMessage[] = [];
+  const executed: string[] = [];
+  const tools = [makeTool("read", executed)];
+  const agent = new Agent({
+    initialState: { model, tools },
+    streamFn: createTurnSequenceStream([[makeCall("read", "lookup")]]),
+    prepareNextTurnWithContext: () => ({ stop: true }),
+    onResponseCompleted: (message) => {
+      saved.push(structuredClone(message));
+    },
+  });
+  agent.subscribe((event) => {
+    if (event.type === "message_end" && event.message.role !== "assistant") {
+      saved.push(structuredClone(event.message));
+    }
+  });
+  await agent.prompt("Read.");
+  expect(saved.at(-1)).toMatchObject({ role: "assistant", stopReason: "toolUse" });
+  const reopen = (messages: AgentMessage[]) =>
+    new Agent({
+      initialState: { model, tools, messages },
+      streamFn: createTurnSequenceStream([[{ type: "text", text: "Done." }]]),
+    });
+  await expect(
+    reopen(saved.filter((row) => row.role !== "toolResult")).continue(),
+  ).rejects.toMatchObject({ code: "openclaw_transcript_not_continuable" });
+  const resumed = reopen(saved);
+  await resumed.continue();
+  expect(resumed.state.messages.at(-1)).toMatchObject({ content: [{ text: "Done." }] });
+  expect(executed).toEqual(["read"]);
+});

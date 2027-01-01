@@ -14,7 +14,12 @@ export function canResumeSplitAnswer(
   if (
     !isPendingSplitAnswer(message) ||
     message.openclawToolTurnEnded ||
-    message.endTurn !== false
+    (message.endTurn !== false &&
+      !(
+        message.stopReason === "toolUse" &&
+        message.endTurn === undefined &&
+        message.content.some((block) => block.type === "toolCall")
+      ))
   ) {
     return false;
   }

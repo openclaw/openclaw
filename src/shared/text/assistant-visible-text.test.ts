@@ -71,6 +71,9 @@ it.each(["word\u200bbreak", "👩‍💻", "می‌روم"])(
 describe("stripAssistantInternalScaffolding", () => {
   it.each([
     ["Hello\n<relevant-memories>\ninternal-only", "Hello\n"],
+    ["Tool result: <relevant-memories>\nprivate note", ""],
+    ['Tool result: [TOOL_RESULT]\n{"output":"internal"}\n[/TOOL_RESULT]\nDone.', "Done."],
+    ["Tool result: [TOOL_RESULT]\noutput: internal output\n[/TOOL_RESULT]\nDone.", "Done."],
     ["Tool result: <relevant-memories>\ninternal note\n</relevant-memories>\nDone.", "Done."],
     [
       "<thinking>\nsecret\n</thinking>\n   \n<relevant-memories>\ninternal note\n</relevant-memories>\n  Visible",
@@ -220,6 +223,8 @@ describe("sanitizeAssistantVisibleText", () => {
 
 it.each([
   ["Tool call: read {\nThe total is 42.", "The total is 42."],
+  ['Tool result: {"items": [\n  "internal value",\nThe total is 42.', "The total is 42."],
+  ['Tool result: [\n  {"path":"internal.txt"},\nDone.', "Done."],
   ['Tool result: [\n  "internal value",\nThe total is 42.', "The total is 42."],
   ['Tool result: [\n  "internal value",', ""],
   ['Tool result: {\n  "items": [\n "internal value",\nThe total is 42.', "The total is 42."],

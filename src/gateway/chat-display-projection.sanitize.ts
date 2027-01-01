@@ -288,7 +288,8 @@ function projectAssistantMixedToolContent(
       projectedContent.push(block);
       continue;
     }
-    if (pending || assistantBlockPhase(inferred, entry) === "commentary") {
+    const phase = assistantBlockPhase(inferred, entry);
+    if (pending || phase === "commentary" || (inferred === null && phase !== "final_answer")) {
       continue;
     }
     if (typeof entry.text !== "string" || !entry.text.trim()) {

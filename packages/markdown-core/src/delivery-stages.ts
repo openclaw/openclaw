@@ -15,8 +15,8 @@ export function orderDeliveryStages<T>(stages: DeliveryStages<T>): T[] {
     stages.modelTokens,
     stages.memories,
     stages.xml,
-    ...(stages.trace === undefined ? [] : [stages.trace]),
     stages.legacy,
+    ...(stages.trace === undefined ? [] : [stages.trace]),
     stages.plain,
     stages.downgraded,
   ];
