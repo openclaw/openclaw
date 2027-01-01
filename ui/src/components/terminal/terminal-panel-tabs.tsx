@@ -11,6 +11,8 @@ export type TerminalPanelTab = {
   shellName: string | null;
   agentId: string | null;
   cwd: string | null;
+  folderName?: string;
+  unread?: boolean;
   status: "connecting" | "live" | "exited";
   exitReason?: string;
   exitCode?: number | null;

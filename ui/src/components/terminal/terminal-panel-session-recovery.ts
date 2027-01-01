@@ -11,7 +11,10 @@ import type {
 import { observeTerminalRestoreInput } from "./terminal-restore-input.ts";
 import {
   loadPersistedTerminalSessionIds,
+  loadTerminalSessionDetails,
+  persistTerminalSessionDetails,
   persistTerminalSessionIds,
+  type TerminalSessionDetails,
 } from "./terminal-session-storage.ts";
 
 registerTerminalEnglish();
@@ -43,11 +46,16 @@ type TerminalSessionRecoveryHost = {
 export class TerminalPanelSessionRecovery {
   private batch: TerminalRestoreBatch | null = null;
   private readonly unresolvedSessionIds = new Set<string>();
+  private details = new Map<string, TerminalSessionDetails>();
 
   constructor(private readonly host: TerminalSessionRecoveryHost) {}
 
   get currentBatch(): TerminalRestoreBatch | null {
     return this.batch;
+  }
+
+  detailsFor(sessionId: string): TerminalSessionDetails | undefined {
+    return this.details.get(sessionId);
   }
 
   retireBatch(): void {
@@ -132,6 +140,9 @@ export class TerminalPanelSessionRecovery {
     ).filter((sessionId) => !this.host.tabs().some((tab) => tab.gatewaySessionId === sessionId));
     if (persisted.length === 0) {
       return false;
+    }
+    if (this.host.durable()) {
+      this.details = loadTerminalSessionDetails(this.host.storageScope());
     }
     for (const sessionId of persisted) {
       this.unresolvedSessionIds.add(sessionId);
@@ -234,5 +245,19 @@ export class TerminalPanelSessionRecovery {
       ids.add(sessionId);
     }
     persistTerminalSessionIds([...ids], this.host.storageScope(), this.host.durable());
+    if (this.host.durable()) {
+      for (const tab of this.host.tabs()) {
+        if (tab.gatewaySessionId && tab.folderName) {
+          this.details.set(tab.gatewaySessionId, {
+            id: tab.gatewaySessionId,
+            name: tab.folderName,
+          });
+        }
+      }
+      persistTerminalSessionDetails(
+        [...ids].flatMap((id) => this.details.get(id) ?? []),
+        this.host.storageScope(),
+      );
+    }
   }
 }

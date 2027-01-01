@@ -21,6 +21,7 @@ export function PhoneSheet(props: {
   triggerId?: string;
   triggerClass?: JSX.HTMLAttributes<HTMLButtonElement>["class"];
   triggerTitle?: string;
+  triggerAriaLabel?: string;
   children?: JSX.Element;
   onOpenChange?(open: boolean): void;
   ref?(handle: PopoverHandle): void;
@@ -83,6 +84,7 @@ export function PhoneSheet(props: {
       triggerId={props.triggerId}
       triggerClass={props.triggerClass}
       triggerTitle={props.triggerTitle}
+      triggerAriaLabel={props.triggerAriaLabel}
       class={["oc-sheet", props.class]}
       dismissOutsidePointer={false}
       dismissOutsideFocus={false}

@@ -4,6 +4,9 @@ import type { TerminalPanelAction } from "./terminal-panel-session-types.ts";
 
 const TERMINAL_SESSIONS_KEY = "openclaw.terminal.sessions.v1";
 const TERMINAL_ACTIONS_KEY = "openclaw.terminal.actions.v1";
+const TERMINAL_DETAILS_KEY = "openclaw.terminal.details.v1";
+
+export type TerminalSessionDetails = { id: string; name: string };
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
@@ -77,6 +80,25 @@ export function persistTerminalSessionIds(
 ): void {
   try {
     terminalStorage(durable)?.setItem(TERMINAL_SESSIONS_KEY + scope, JSON.stringify(ids));
+  } catch {}
+}
+
+export function loadTerminalSessionDetails(scope = ""): Map<string, TerminalSessionDetails> {
+  const details = new Map<string, TerminalSessionDetails>();
+  for (const value of loadPersistedArray(TERMINAL_DETAILS_KEY + scope, true)) {
+    if (isRecord(value) && nonEmptyString(value.id) && nonEmptyString(value.name)) {
+      details.set(value.id, { id: value.id, name: value.name });
+    }
+  }
+  return details;
+}
+
+export function persistTerminalSessionDetails(
+  details: readonly TerminalSessionDetails[],
+  scope = "",
+): void {
+  try {
+    terminalStorage(true)?.setItem(TERMINAL_DETAILS_KEY + scope, JSON.stringify(details));
   } catch {}
 }
 

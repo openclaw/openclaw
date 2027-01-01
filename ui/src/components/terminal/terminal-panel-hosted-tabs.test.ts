@@ -432,6 +432,78 @@ describe("Native terminal toolbar", () => {
   });
 });
 
+it("keeps folder names stable and marks output until the session is visited", async () => {
+  localStorage.clear();
+  createGhosttyTerminalMock.mockImplementation(async () => createTerminalController());
+  let sequence = 0;
+  let attached = 0;
+  let running: string[] = [];
+  const gateway = eventGateway((method) =>
+    method === "terminal.open"
+      ? { ...terminalOpenResult(`session-${++sequence}`), cwd: "/work/Launch notes" }
+      : method === "terminal.list"
+        ? {
+            sessions: running.map((id) => ({
+              ...terminalOpenResult(id),
+              attached: false,
+              createdAtMs: 1,
+            })),
+          }
+        : method === "terminal.attach"
+          ? {
+              ...terminalOpenResult(running[attached++]!),
+              cwd: "/work/Launch notes",
+              buffer: "",
+              seq: 0,
+            }
+          : { ok: true },
+  );
+  const toolbar = { back: vi.fn(), setVisible: vi.fn(), onHost: () => () => {} };
+  let panel = mountPanel(
+    tagName,
+    { client: gateway.client, available: true, fullscreen: true, toolbar },
+    false,
+  );
+  const bar = () => panel.querySelector<HTMLElement>(".tp-toolbar")!;
+  const tabs = () =>
+    [...bar().querySelectorAll<HTMLElement>('[role="tab"]')].map((tab) => [
+      tab.querySelector(".tabstrip-tab__label")!.textContent,
+      tab.querySelector(".tabstrip-tab__status")!.textContent,
+    ]);
+  await waitForFast(() => expect(bar().textContent).toContain("Launch notes"));
+  for (const count of [2, 3]) {
+    button(bar(), "New terminal session").click();
+    await waitForFast(() => expect(tabs()).toHaveLength(count));
+  }
+  await waitForFast(() => expect(tabs()[2]).toEqual(["Launch notes · 3", "Running"]));
+  gateway.emit("terminal.data", { sessionId: "session-2", seq: 4, data: "done" });
+  await waitForFast(() => expect(tabs()[1]).toEqual(["Launch notes · 2", "New output"]));
+  gateway.emit("terminal.exit", { sessionId: "session-1", exitCode: 0, reason: "process_exit" });
+  await waitForFast(() =>
+    expect(tabs()).toEqual([
+      ["Launch notes · 2", "New output"],
+      ["Launch notes · 3", "Running"],
+    ]),
+  );
+  bar().querySelector<HTMLElement>('[role="tab"]')!.click();
+  await waitForFast(() => expect(tabs()[0]).toEqual(["Launch notes · 2", "Running"]));
+  panel.remove();
+
+  sessionStorage.clear();
+  running = ["session-2", "session-3"];
+  panel = mountPanel(
+    tagName,
+    { client: gateway.client, available: true, fullscreen: true, toolbar },
+    false,
+  );
+  await waitForFast(() =>
+    expect(tabs().map(([name]) => name)).toEqual(["Launch notes · 2", "Launch notes · 3"]),
+  );
+  button(bar(), "New terminal session").click();
+  await waitForFast(() => expect(tabs()[2]?.[0]).toBe("Launch notes"));
+  panel.remove();
+});
+
 describe("OpenClawTerminalPanel accessibility", () => {
   beforeEach(() => {
     vi.useFakeTimers();
