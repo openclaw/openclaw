@@ -1569,7 +1569,7 @@ test.each(["stop", "reload"] as const)(
   },
 );
 
-test.each(["active", "restored"] as const)(
+test.each(["active", "restored", "child"] as const)(
   "preserves a standalone run parent for %s delivery after reload",
   async (mode) => {
     const { service, ctx } = await startOtelService({ traces: true });
@@ -1580,8 +1580,11 @@ test.each(["active", "restored"] as const)(
     const parent = sdk.exporter.getFinishedSpans().find((s) => s.name === "openclaw.run");
     expect(parent).toBeDefined();
     await service.start(ctx);
-    if (mode === "restored") {
-      await deliverAnnouncement(run.trace);
+    if (mode !== "active") {
+      const captured = mode === "child" ? createChildDiagnosticTraceContext(run.trace) : run.trace;
+      await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+        deliverAnnouncement(captured),
+      );
     } else {
       await runWithDiagnosticTraceContext(run.trace, () => deliverTestPayload("discord"));
     }
