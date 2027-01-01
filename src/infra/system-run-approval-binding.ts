@@ -736,11 +736,21 @@ async function shellExpansionSpans(source: string, shell: string) {
         span.literal = shell === "bash" || shell === "zsh" ? ansiCLiteral(part.text) : null;
       } else if (part.type === "command_substitution") {
         const command = part.firstNamedChild;
+        if (part.childCount !== 3 || (part.text.startsWith("`") && part.text.includes("\\"))) {
+          return null;
+        }
+        const redirect =
+          command?.type === "redirected_statement" && command.childCount === 1
+            ? command.firstChild
+            : command;
         if (
-          part.childCount !== 3 ||
-          command?.type !== "command" ||
-          (part.text.startsWith("`") && part.text.includes("\\"))
+          redirect?.type === "file_redirect" &&
+          redirect.childCount === 2 &&
+          redirect.firstChild?.type === "<"
         ) {
+          continue;
+        }
+        if (command?.type !== "command") {
           return null;
         }
         const name = command.firstNamedChild?.text;

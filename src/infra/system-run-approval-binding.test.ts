@@ -1457,6 +1457,10 @@ describe("mutable file operand binding", () => {
           ["zsh", 'sh >$PWD/report.log "report#1.sh" # daily', "report#1.sh"],
           ["bash", "sh >$PWD/report.log report.sh", "report.sh"],
           ["bash", 'sh report.sh >"${PWD}/report.log"', "report.sh"],
+          ["bash", 'sh report.sh "$(<input)" >report.log', "report.sh"],
+          ["bash", 'sh report.sh "`<input`" >report.log', "report.sh"],
+          ["bash", 'sh report.sh >"$(<destination)"', "report.sh"],
+          ["zsh", 'sh >"$(< "log name")" report.sh', "report.sh"],
           ["bash", 'sh >"$(printf report.log)" report.sh', "report.sh"],
           ["bash", 'sh report.sh >"`printf report.log`"', "report.sh"],
           ["bash", "sh >$'daily log' report.sh", "report.sh"],
@@ -1498,6 +1502,7 @@ describe("mutable file operand binding", () => {
         'sh >"`sh ./label.sh`" ./report.sh',
         'sh ./report.sh >"${OUTPUT:-$(sh ./label.sh)}"',
         'sh ./report.sh >"$(printf %s "$(sh ./label.sh)")"',
+        'sh ./report.sh >"$(<"$(sh ./label.sh)")"',
       ]) {
         const command = { kind: "argv" as const, argv: ["bash", "-lc", text] };
         fs.writeFileSync(report, "echo report");
@@ -1515,6 +1520,9 @@ describe("mutable file operand binding", () => {
         'sh ./report.sh >"${OUTPUT:-`sh ./label.sh`}"',
         'sh ./report.sh "$(true; sh ./label.sh)" >report.log',
         'sh ./report.sh "$(sh "$LABEL")" >report.log',
+        'sh ./report.sh "$(<input >other)" >report.log',
+        'sh ./report.sh "$(>other)" >report.log',
+        'sh ./report.sh >"$(<$(true; sh ./label.sh))"',
         "sh ./report.sh <(sh ./label.sh) >report.log",
       ]) {
         const command = { kind: "argv" as const, argv: ["bash", "-lc", text] };
