@@ -246,10 +246,12 @@ else: sys.exit("unexpected fake tool: " + name)
   for (const name of ["package-mac-app.sh", "create-dmg.sh", "notarize-mac-artifact.sh"]) {
     symlinkSync(fake, path.join(root, "scripts", name));
   }
+  f.write("dist/OpenClaw.app/Contents/MacOS/OpenClaw", "fixture executable");
   f.write(
     auditPath,
     `import fs from "node:fs";
 import path from "node:path";
+if (fs.readFileSync(process.argv[2], "utf8") !== "fixture executable") throw new Error("unexpected audit input");
 fs.appendFileSync("events", "async-frame-audit " + process.argv[2] + "\\n");
 if (fs.existsSync("reject-audit")) throw new Error("async frame allocation is undersized");
 if (fs.existsSync("reassign-audit-device") && fs.existsSync("attached-mount")) {
@@ -436,6 +438,15 @@ it.runIf(process.platform !== "win32").each([
   const f = makeCheckpointFixture(`openclaw-dist-${character}test-`);
   expectSuccess(f.run("--checkpoint-only"));
   expectSuccess(f.run("--resume-notarization"));
+  const audits = f
+    .events()
+    .split("\n")
+    .filter((line) => line.startsWith("async-frame-audit "));
+  expect(audits).toEqual([
+    expect.stringContaining("/dist/OpenClaw.app/Contents/MacOS/OpenClaw"),
+    expect.stringContaining("/dist/.notary-resume."),
+    expect.stringContaining("/dist/.notary-dmg."),
+  ]);
   expect(f.exists("attached-image")).toBe(false);
 });
 
