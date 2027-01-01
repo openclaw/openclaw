@@ -4176,7 +4176,7 @@ describe("prepareCliRunContext", () => {
     });
   });
 
-  it("places newest-first backend results after their questions and before their replies", async () => {
+  it.each([false, true])("orders newest-first fork results (overflow: %s)", async (overflow) => {
     await withAuthenticatedHistory("test-cli", async () => {
       setRawCliBackendForPrepareTest({
         ...buildDefaultTestCliBackend(),
@@ -4193,7 +4193,7 @@ describe("prepareCliRunContext", () => {
               toolName: "read_file",
               isError: false,
               timestamp: turn.completedAt,
-              text,
+              text: overflow && text !== "result-two-b" ? text.padStart(140_000, "x") : text,
             });
           }
           return true;
@@ -4241,6 +4241,13 @@ describe("prepareCliRunContext", () => {
         prompt: "Continue.",
       });
       const history = expectDefined(context.openClawHistoryPrompt, "fork history");
+      if (overflow) {
+        expect(history.match(/result-one|result-two-a|result-two-b/gu)).toEqual([
+          "result-two-a",
+          "result-two-b",
+        ]);
+        return;
+      }
       expect(
         history.match(
           /question-one|result-one|answer-one|question-two|result-two-a|result-two-b|answer-two/gu,

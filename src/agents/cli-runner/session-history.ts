@@ -964,16 +964,24 @@ async function includeCliForkToolResults(
     return;
   }
   const results = createCliForkResultBuffer<CliBackendForkToolResult & { index: number }>();
+  let latestReplyIndex = -1;
   const complete = await read((index, result) => {
     if (replies.has(index)) {
-      results.push({ ...result, index });
+      const next = { ...result, index };
+      if (index >= latestReplyIndex) {
+        results.push(next);
+        latestReplyIndex = index;
+      } else {
+        const retained = results.drain();
+        retained.push(next);
+        for (const entry of retained.toSorted((left, right) => left.index - right.index)) {
+          results.push(entry);
+        }
+      }
     }
   });
   if (complete) {
-    for (const { index, text, ...result } of results
-      .drain()
-      .toSorted((left, right) => left.index - right.index)
-      .toReversed()) {
+    for (const { index, text, ...result } of results.drain().toReversed()) {
       messages.splice(index, 0, {
         ...result,
         role: "toolResult",
