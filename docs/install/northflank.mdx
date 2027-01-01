@@ -32,6 +32,10 @@ Use the dashboard or the service shell to [configure a channel](/channels).
 
 ## Backups and migration
 
+An OpenClaw archive does not include settings stored only in Northflank.
+Keep required service variables in a secure store or provision replacements.
+Verify the replacement service can use them before retiring the original.
+
 If your archive includes PostgreSQL stores, use the [isolated restore drill](/gateway/postgresql#run-an-isolated-restore-drill)
 for testing. Point the restore at a staging database **before** running it:
 the import can write to production even if you never start the Gateway.

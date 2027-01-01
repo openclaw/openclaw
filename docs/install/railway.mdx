@@ -49,6 +49,11 @@ Use the dashboard or Railway shell to [configure a channel](/channels).
 
 ## Backups and migration
 
+An OpenClaw archive does not include settings stored only in Railway.
+Keep required service variables in a secure store or provision replacements,
+including any [sealed variables](https://docs.railway.com/variables#sealed-variables).
+Verify the replacement service can use them before retiring the original.
+
 If your archive includes PostgreSQL stores, use the [isolated restore drill](/gateway/postgresql#run-an-isolated-restore-drill)
 for testing. Point the restore at a staging database **before** running it:
 the import can write to production even if you never start the Gateway.
@@ -62,7 +67,7 @@ separate admin machine, and rehearse the restore before relying on it.
 
 Before starting any test Gateway, isolate it from production. Railway's
 [restore into a new service](https://docs.railway.com/volumes/backups#restore-into-a-new-service)
-copies the service variables. Even without a public domain, a copy can poll
+can copy service variables. Even without a public domain, a copy can poll
 live channels. Use separate test data, disable live integrations, and replace
 production credentials and endpoints in both the variables and restored state.
 If you cannot isolate the copy before startup, leave it stopped.
