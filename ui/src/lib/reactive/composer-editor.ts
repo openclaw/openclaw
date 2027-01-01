@@ -54,7 +54,7 @@ export function createReferenceComposerBinding(
           pendingPaste ?? previousInput,
         );
         if (editor) {
-          entryHistory = previousInput = undefined;
+          entryHistory = previousInput = pendingPaste = undefined;
           editing = undefined;
           native.abort();
           skillsLoader.dispose();
@@ -67,10 +67,7 @@ export function createReferenceComposerBinding(
     async function activate(reason?: "transfer") {
       try {
         mount(await loader.load(), reason);
-      } catch {
-      } finally {
-        pendingPaste = undefined;
-      }
+      } catch {}
     }
     const snapshot = () => ({
       value: node.value,
@@ -87,7 +84,7 @@ export function createReferenceComposerBinding(
       () => {
         if (!composing && !mentions().length) {
           entryHistory = snapshot();
-          previousInput = undefined;
+          previousInput = pendingPaste = undefined;
         }
       },
       { signal: native.signal },
@@ -105,8 +102,10 @@ export function createReferenceComposerBinding(
                 ? { kind: "delete", value: node.value }
                 : undefined;
           previousInput = entryHistory;
-          if (event.inputType === "insertFromPaste" && webScheme.test(node.value)) {
+          if (event.inputType === "insertFromPaste") {
             pendingPaste = entryHistory;
+          } else if (!editing) {
+            pendingPaste = undefined;
           }
           if (!skillProbe?.hasReferences()) {
             entryHistory = snapshot();
@@ -120,22 +119,33 @@ export function createReferenceComposerBinding(
       if (editor) {
         editor.sync();
       } else if (!composing) {
-        const slashSkill = node.value.trimStart().startsWith("/s_");
+        const value = node.value;
+        const slashSkill = value.trimStart().startsWith("/s_");
+        const hasWebLink = webScheme.test(value);
+        if (!hasWebLink) {
+          pendingPaste = undefined;
+        }
         if (
           mentions().length ||
-          node.value.includes("/chat?session=") ||
-          webScheme.test(node.value) ||
+          value.includes("/chat?session=") ||
+          hasWebLink ||
           (skillProbe && slashSkill) ||
           skillProbe?.hasReferences(editing?.kind === "type" ? editing.value : undefined)
         ) {
           void activate();
-        } else if (!skillProbe && (node.value.includes("$") || slashSkill)) {
+        } else if (!skillProbe && (value.includes("$") || slashSkill)) {
           void skillsLoader.load().catch(() => undefined);
         }
       }
     }
     const stopActivation = registerComposerActivation(node, {
-      request: requestActivation,
+      request: () => {
+        if (pendingPaste && entryHistory?.value !== node.value) {
+          entryHistory = previousInput = pendingPaste = undefined;
+          editing = undefined;
+        }
+        requestActivation();
+      },
       prepare: async () => {
         const feature = await loader.load();
         return () => mount(feature, "completion");

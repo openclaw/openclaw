@@ -159,6 +159,47 @@ describe.each(["chat", "new-session"] as const)(
       expect([input.selectionStart, input.selectionEnd]).toEqual([7, 16]);
     });
 
+    it.each(["complete", "replace"] as const)(
+      "keeps paste history tied to the native draft after a deferred mount: %s",
+      async (action) => {
+        const initial = "Review the draft today";
+        const raw = "https://example.org/";
+        const f = composerFixture(kind, initial, []);
+        vi.useRealTimers();
+        const input = f.query("textarea") as HTMLTextAreaElement;
+        focusComposerInput(input);
+        const at = 7 + raw.length;
+        f.edit(`Review ${raw} today`, {
+          start: 7,
+          end: 16,
+          caret: at,
+          inputType: "insertFromPaste",
+          data: raw,
+        });
+        f.edit(`Review ${raw}a today`, { start: at, caret: at + 1, data: "a" });
+        await vi.dynamicImportSettled();
+        await new Promise(requestAnimationFrame);
+        expect(readComposerEditor(input)).toBeUndefined();
+        expect(input.selectionStart).toBe(at + 1);
+        if (action === "replace") {
+          f.restoreDraft(`Review ${raw}b today`);
+        } else {
+          await userEvent.keyboard(" ");
+        }
+        await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+        for (let step = 0; step < 3 && input.value !== initial; step++) {
+          await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        }
+        f.refresh();
+        if (action === "replace") {
+          f.expectValue(`Review ${raw}b today`);
+        } else {
+          f.expectValue(initial);
+          expect([input.selectionStart, input.selectionEnd]).toEqual([7, 16]);
+        }
+      },
+    );
+
     it("undoes a first URL paste over selected prose with the original selection", async () => {
       const initial = "Review the draft today";
       const f = composerFixture(kind, initial, []);
