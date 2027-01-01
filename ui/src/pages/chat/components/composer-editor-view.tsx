@@ -59,8 +59,37 @@ export type ComposerEditorSnapshot = {
 
 export type ComposerEditorHistory = ComposerEditorSnapshot & {
   steps?: readonly ComposerEditorSnapshot[];
-  redo?: readonly ComposerEditorSnapshot[];
+  redo?: readonly { before: ComposerEditorSnapshot; after: ComposerEditorSnapshot }[];
 };
+
+function changedText(
+  previous: string,
+  next: string,
+  selection?: ComposerEditorSnapshot["selection"],
+) {
+  let from = 0;
+  const limit = Math.min(next.length, selection?.start ?? previous.length);
+  while (from < limit && next[from] === previous[from]) {
+    from++;
+  }
+  let oldEnd = previous.length,
+    newEnd = next.length;
+  while (
+    oldEnd > (selection?.end ?? from) &&
+    newEnd > from &&
+    previous[oldEnd - 1] === next[newEnd - 1]
+  ) {
+    oldEnd--;
+    newEnd--;
+  }
+  return { from, to: oldEnd, insert: next.slice(from, newEnd) };
+}
+
+function snapshotSelection({ start, end, direction }: ComposerEditorSnapshot["selection"]) {
+  return direction === "backward"
+    ? EditorSelection.single(end, start)
+    : EditorSelection.single(start, end);
+}
 
 export function mountComposerEditor(
   input: HTMLTextAreaElement,
@@ -193,14 +222,7 @@ export function mountComposerEditor(
     parent: input.parentElement!,
     state: EditorState.create({
       doc: initialHistory?.value ?? input.value,
-      selection: EditorSelection.single(
-        startingSelection.direction === "backward"
-          ? startingSelection.end
-          : startingSelection.start,
-        startingSelection.direction === "backward"
-          ? startingSelection.start
-          : startingSelection.end,
-      ),
+      selection: snapshotSelection(startingSelection),
       extensions: [
         options.extensions,
         configuration.of(extensions()),
@@ -439,17 +461,7 @@ export function mountComposerEditor(
         input.style.getPropertyValue("--chat-composer-editor-height-limit"),
       );
       if (next !== previous) {
-        let from = 0;
-        while (from < next.length && from < previous.length && next[from] === previous[from]) {
-          from++;
-        }
-        let oldEnd = previous.length,
-          newEnd = next.length;
-        while (oldEnd > from && newEnd > from && previous[oldEnd - 1] === next[newEnd - 1]) {
-          oldEnd--;
-          newEnd--;
-        }
-        const changes = view.state.changes({ from, to: oldEnd, insert: next.slice(from, newEnd) });
+        const changes = view.state.changes(changedText(previous, next));
         view.dispatch({
           changes,
           selection: selection?.map(changes),
@@ -546,13 +558,15 @@ export function mountComposerEditor(
   if (initialHistory) {
     syncing = true;
     try {
-      const replay = (step: ComposerEditorSnapshot) => {
+      const replay = (step: ComposerEditorSnapshot, before?: ComposerEditorSnapshot) => {
+        if (before) {
+          view.dispatch({ selection: snapshotSelection(before.selection) });
+        }
         view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: step.value },
-          selection:
-            step.selection.direction === "backward"
-              ? EditorSelection.single(step.selection.end, step.selection.start)
-              : EditorSelection.single(step.selection.start, step.selection.end),
+          changes: before
+            ? changedText(before.value, step.value, before.selection)
+            : { from: 0, to: view.state.doc.length, insert: step.value },
+          selection: snapshotSelection(step.selection),
           userEvent: "input.paste",
           annotations: isolateHistory.of("full"),
         });
@@ -566,16 +580,23 @@ export function mountComposerEditor(
       }
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: input.value },
-        selection:
-          initialSelection.direction === "backward"
-            ? EditorSelection.single(initialSelection.end, initialSelection.start)
-            : EditorSelection.single(initialSelection.start, initialSelection.end),
+        selection: snapshotSelection(initialSelection),
         userEvent: "input.paste",
         effects: options.sync?.(view, view.state.doc.toString()),
       });
       const future = initialHistory.redo ?? [];
-      future.forEach(replay);
+      let current = input.value;
+      for (const { before, after } of future) {
+        replay(after, before.value === current ? before : undefined);
+        current = after.value;
+      }
       future.forEach(() => undo(view));
+      if (future.length) {
+        view.dispatch({
+          selection: snapshotSelection(initialSelection),
+          annotations: Transaction.addToHistory.of(false),
+        });
+      }
     } finally {
       syncing = false;
     }

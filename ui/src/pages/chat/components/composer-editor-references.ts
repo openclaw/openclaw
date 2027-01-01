@@ -72,7 +72,7 @@ function pastedLinkHistory(
       }
     }
   }
-  return { ...origin.before, steps, redo: paste.redo.toReversed().map(({ after }) => after) };
+  return { ...origin.before, steps, redo: paste.redo.toReversed() };
 }
 
 export function mountReferenceComposerEditor(

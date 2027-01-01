@@ -144,6 +144,16 @@ describe.each(["chat", "new-session"] as const)(
       },
     );
 
+    it("completes a skill inside a relative destination alongside a web link", async () => {
+      const { f, input } = withSkill("", "modifier-enter");
+      focusComposerInput(input);
+      const draft = "[docs](guide-$cla) https://example.org";
+      f.edit(draft, { caret: draft.indexOf(")") });
+      expect(f.key("Enter").defaultPrevented).toBe(true);
+      await expect.poll(() => f.value().draft).toBe(draft.replace("$cla", "$clawhub"));
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
     it("leaves plain Enter native without a matching separate skill in modifier mode", async () => {
       const { f, input } = withSkill("", "modifier-enter");
       focusComposerInput(input);
@@ -229,6 +239,19 @@ describe.each(["chat", "new-session"] as const)(
         refresh.resolve();
         await expect.poll(() => f.value().draft).toBe("Use $project ");
         expect(f.send).not.toHaveBeenCalled();
+      });
+
+      it("sends a literal URL on the first click before classification", async () => {
+        const { f, input } = withSkill("");
+        focusComposerInput(input);
+        const draft = "https://example.org/?q=$cla";
+        f.edit(draft, { inputType: "insertFromPaste", data: draft });
+        await Promise.resolve();
+        const send = f.query<HTMLButtonElement>(".chat-send-btn--send");
+        expect(send).not.toBeNull();
+        send?.click();
+        await vi.dynamicImportSettled();
+        expect(f.send).toHaveBeenCalledExactlyOnceWith({ draft, mentions: [] });
       });
 
       it("guards Send while resolving a separate skill after a URL", async () => {
@@ -475,6 +498,39 @@ describe.each(["chat", "new-session"] as const)(
       await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
       f.expectValue(initial);
     });
+
+    it.each([0, 1])(
+      "restores the pre-paste caret when undoing a replayed Redo at end minus %i",
+      async (offset) => {
+        const f = composerFixture(kind, "", []);
+        vi.useRealTimers();
+        const input = f.query("textarea") as HTMLTextAreaElement;
+        focusComposerInput(input);
+        const url = "https://example.org/notes";
+        const prefixed = `X ${url}`;
+        f.edit(url, { inputType: "insertFromPaste", data: url });
+        f.edit(prefixed, { start: 0, end: 0, caret: 2, inputType: "insertFromPaste", data: "X " });
+        const point = prefixed.length - offset;
+        const final = `${prefixed.slice(0, point)} Y${prefixed.slice(point)}`;
+        f.edit(final, {
+          start: point,
+          end: point,
+          caret: point + 2,
+          inputType: "insertFromPaste",
+          data: " Y",
+        });
+        f.edit(prefixed, { caret: point, inputType: "historyUndo" });
+        f.edit(url, { caret: 0, inputType: "historyUndo" });
+        await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+        for (const expected of [prefixed, final]) {
+          await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+          f.expectValue(expected);
+        }
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(prefixed);
+        expect([input.selectionStart, input.selectionEnd]).toEqual([point, point]);
+      },
+    );
 
     it("keeps Redo across an editor mount after a native Undo", async () => {
       const f = composerFixture(kind, "", []);

@@ -12,16 +12,21 @@ let matchLinks:
   | undefined;
 const markdown = createIdleImport(() => import("../../components/markdown-web-links.ts"));
 
-function bareAddressLength(address: string) {
-  const scheme = address.indexOf(":") + 1;
-  const github = githubLinkLengthBeforeCjk(address.slice(scheme));
+function bareAddressEnd(value: string, bodyStart: number) {
+  const slashes = bodyStart - 2;
+  const github = githubLinkLengthBeforeCjk(value, slashes);
   if (github !== undefined) {
-    return scheme + github;
+    return slashes + github;
   }
   let open = "";
   let close = "";
   let depth = 0;
-  for (const { 0: delimiter, index } of address.matchAll(/[()[\]{}']/gu)) {
+  const delimiters = /[\s"()[\]{}']/gu;
+  delimiters.lastIndex = bodyStart;
+  for (const { 0: delimiter, index } of value.matchAll(delimiters)) {
+    if (/[\s"]/u.test(delimiter)) {
+      return index;
+    }
     if (depth) {
       if (delimiter === close) {
         depth--;
@@ -36,22 +41,22 @@ function bareAddressLength(address: string) {
       depth = 1;
     }
   }
-  return address.length;
+  return value.length;
 }
 
 function hasSeparateSkill(value: string, candidates: readonly { start: number }[]) {
-  const bare = /https?:\/\/[^\s"]*/giu;
+  const bare = /https?:\/\//giu;
   const destinations = mayHaveMarkdownWebLinks(value)
     ? findMarkdownLinkDestinations(value)
     : undefined;
   function nextBare() {
     const address = bare.exec(value);
     if (address) {
-      bare.lastIndex =
-        destinations?.get(address.index) ?? address.index + bareAddressLength(address[0]);
+      bare.lastIndex = destinations?.get(address.index) ?? bareAddressEnd(value, bare.lastIndex);
     }
     return address;
   }
+  const webScheme = /https?:\/\//iy;
   const ranges = destinations?.entries();
   let range = ranges?.next().value;
   let address = nextBare();
@@ -60,7 +65,10 @@ function hasSeparateSkill(value: string, candidates: readonly { start: number }[
       range = ranges?.next().value;
     }
     if (range && range[0] <= start) {
-      return false;
+      webScheme.lastIndex = range[0];
+      if (webScheme.test(value)) {
+        return false;
+      }
     }
     while (address && bare.lastIndex <= start) {
       address = nextBare();

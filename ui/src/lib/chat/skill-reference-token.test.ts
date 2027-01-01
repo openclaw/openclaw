@@ -27,6 +27,7 @@ it("only admits skills synchronously when they remain outside the loaded URL spa
     "See `[` docs](" + issue,
     '"https://example.org/"',
   ].map((prefix) => `${prefix}$cla`);
+  separate.push("[docs](guide-$cla) https://example.org");
   const literal = [
     "https://example.org/a(b)$cla",
     "https://example.org/a[b]$cla",
@@ -58,6 +59,9 @@ it("only admits skills synchronously when they remain outside the loaded URL spa
   }
   const classify = (text: string) =>
     hasSkillOutsideWebAddresses(text, [{ start: text.indexOf("$cla") }]);
+  for (const address of ["(https://a.co)", "https://github.com/a/b，"]) {
+    expect(classify(`${address.repeat(16_000)}$cla`)).toBe(true);
+  }
   const loaded = new Promise<boolean>((resolve) => {
     hasSkillOutsideWebAddresses(literal[0]!, [{ start: literal[0]!.indexOf("$cla") }], resolve);
   });
