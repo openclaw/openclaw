@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { SessionBindingRecord } from "openclaw/plugin-sdk/conversation-runtime";
 import {
+  buildAgentSessionKey,
   deriveLastRoutePolicy,
   isAcpSessionKey,
   isSubagentSessionKey,
@@ -24,6 +25,25 @@ export function buildDiscordRoutePeer(params: {
         ? params.directUserId?.trim() || params.conversationId
         : params.conversationId,
   };
+}
+
+export function resolveDiscordModelParentSessionKey(params: {
+  cfg: OpenClawConfig;
+  route: ResolvedAgentRoute;
+  threadParentId?: string;
+  sessionKey?: string;
+}): string | undefined {
+  if (!params.threadParentId) {
+    return undefined;
+  }
+  const key = buildAgentSessionKey({
+    agentId: params.route.agentId,
+    mainKey: params.cfg.session?.mainKey,
+    channel: params.route.channel,
+    peer: { kind: "channel", id: params.threadParentId },
+    groupScope: params.route.groupScope,
+  });
+  return key === (params.sessionKey ?? params.route.sessionKey) ? undefined : key;
 }
 
 export function resolveDiscordConversationRoute(params: {

@@ -184,6 +184,69 @@ describe("direct status selection is read-only", () => {
     },
   );
 
+  it.each([false, true])(
+    "uses a model-only parent selection (local override=%s)",
+    async (localOverride) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+        const config: OpenClawConfig = {
+          ...cfg,
+          agents: {
+            ...cfg.agents,
+            defaults: {
+              ...cfg.agents?.defaults,
+              models: {
+                ...cfg.agents?.defaults?.models,
+                "openai/backup": {},
+                "openai/gpt-5.4": {},
+              },
+            },
+          },
+        };
+        await state.writeConfig(config);
+        setRuntimeConfigSnapshot(config);
+        const parent = {
+          agentId: "main",
+          sessionKey: "agent:main:discord:channel:100",
+          env: state.env,
+        };
+        const thread = {
+          agentId: "main",
+          sessionKey: "agent:main:discord:channel:200",
+          env: state.env,
+        };
+        replaceSessionEntrySync(parent, {
+          sessionId: "parent",
+          updatedAt: 1,
+          providerOverride: "openai",
+          modelOverride: "backup",
+          modelOverrideSource: "user",
+        });
+        if (localOverride) {
+          replaceSessionEntrySync(thread, {
+            sessionId: "thread",
+            updatedAt: 1,
+            providerOverride: "openai",
+            modelOverride: "gpt-5.4",
+            modelOverrideSource: "user",
+          });
+        }
+        const before = loadExactSessionEntryReadOnly(thread)?.entry;
+        const result = await resolveDirectStatusReplyForSessionCore({
+          cfg: config,
+          sessionKey: thread.sessionKey,
+          modelParentSessionKey: parent.sessionKey,
+          channel: "discord",
+          senderIsOwner: true,
+          isAuthorizedSender: true,
+          isGroup: true,
+          defaultGroupActivation: () => "mention",
+        });
+        expect(result?.text).toContain(`Model: openai/${localOverride ? "gpt-5.4" : "backup"}`);
+        expect(loadExactSessionEntryReadOnly(thread)?.entry).toEqual(before);
+      });
+    },
+  );
+
   it("uses the saved provider for a bare model override", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const config = {

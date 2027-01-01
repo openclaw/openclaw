@@ -725,6 +725,49 @@ it("loads model picker data from the effective bound route", async () => {
   );
 });
 
+it.each([false, true])(
+  "shows the thread's effective model (local override=%s)",
+  async (localOverride) => {
+    const pickerData = createModelsProviderData();
+    pickerData.resolvedDefault = { provider: "anthropic", model: "claude-sonnet-4-5" };
+    mockPickerData(pickerData);
+    await saveSession(
+      {
+        sessionId: "parent-session",
+        updatedAt: 1,
+        providerOverride: "openai",
+        modelOverride: "gpt-4o",
+        modelOverrideSource: "user",
+      },
+      "agent:main:discord:channel:parent-1",
+    );
+    if (localOverride) {
+      await saveSession(
+        {
+          sessionId: "thread-session",
+          updatedAt: 1,
+          providerOverride: "openai",
+          modelOverride: "gpt-4.1",
+          modelOverrideSource: "user",
+        },
+        "agent:main:discord:channel:thread-1",
+      );
+    }
+    const interaction = createInteraction({ userId: "owner" });
+    interaction.guild = { id: "guild-1" };
+    interaction.channel = {
+      type: ChannelType.PublicThread,
+      id: "thread-1",
+      name: "thread",
+      parentId: "parent-1",
+    };
+    await openProviders(context.cfg, interaction);
+    expect(replyText(interaction, "followUp")).toContain(
+      `Current model: openai/${localOverride ? "gpt-4.1" : "gpt-4o"}`,
+    );
+  },
+);
+
 it("opens the first visible provider when the current model provider is filtered out", async () => {
   const pickerData = createModelsProviderData({
     openai: ["gpt-5.5-codex"],

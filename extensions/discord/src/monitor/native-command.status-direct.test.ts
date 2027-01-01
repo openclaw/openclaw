@@ -218,6 +218,26 @@ it("keeps direct status media follow-up chunks ephemeral", async () => {
   expect(interaction.reply).not.toHaveBeenCalled();
 });
 
+it("passes the model-only parent session to direct status in Discord threads", async () => {
+  vi.mocked(nativeCommandRoute.resolveDiscordNativeInteractionRouteState).mockRestore();
+  await runStatus(
+    createConfig(),
+    createInteraction({
+      channelType: ChannelType.PublicThread,
+      channelId: "thread1",
+      threadParentId: "chan1",
+      guildId: "guild1",
+      guildName: "Guild One",
+    }),
+  );
+  expect(runtimeModuleMocks.resolveDirectStatusReplyForSession).toHaveBeenCalledWith(
+    expect.objectContaining({
+      sessionKey: "agent:main:discord:channel:thread1",
+      modelParentSessionKey: "agent:main:discord:channel:chan1",
+    }),
+  );
+});
+
 it("passes through the effective guild activation when requireMention is disabled", async () => {
   await runStatus(
     createConfig({ requireMention: false }),

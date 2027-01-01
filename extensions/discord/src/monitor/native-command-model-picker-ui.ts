@@ -120,13 +120,14 @@ export async function resolveDiscordModelPickerRoute(params: {
   threadBindings: ThreadBindingManager;
 }) {
   const { interaction, cfg, accountId } = params;
-  return resolveDiscordNativeInteractionRouteState({
+  const { effectiveRoute, modelParentSessionKey } = resolveDiscordNativeInteractionRouteState({
     cfg,
     accountId,
     interaction,
     channelContext: await resolveDiscordNativeInteractionChannelContext(interaction, "unknown"),
     threadBindings: params.threadBindings,
-  }).effectiveRoute;
+  });
+  return { route: effectiveRoute, modelParentSessionKey };
 }
 
 export async function resolveDiscordNativeChoiceContext(params: {
@@ -135,6 +136,7 @@ export async function resolveDiscordNativeChoiceContext(params: {
   accountId: string;
   threadBindings: ThreadBindingManager;
   route?: ResolvedAgentRoute;
+  modelParentSessionKey?: string;
 }): Promise<{
   provider?: string;
   model?: string;
@@ -142,7 +144,9 @@ export async function resolveDiscordNativeChoiceContext(params: {
   agentId: string;
 } | null> {
   try {
-    const route = params.route ?? (await resolveDiscordModelPickerRoute(params));
+    const { route, modelParentSessionKey } = params.route
+      ? { route: params.route, modelParentSessionKey: params.modelParentSessionKey }
+      : await resolveDiscordModelPickerRoute(params);
     const fallback = resolveDefaultModelForAgent({
       cfg: params.cfg,
       agentId: route.agentId,
@@ -153,6 +157,7 @@ export async function resolveDiscordNativeChoiceContext(params: {
       sessionEntry,
       loadSessionEntry,
       sessionKey: route.sessionKey,
+      parentSessionKey: sessionEntry?.parentSessionKey ?? modelParentSessionKey,
       defaultProvider: fallback?.provider,
     });
     const provider = override?.provider || fallback?.provider;
@@ -183,6 +188,7 @@ export async function resolveDiscordModelPickerCurrentModel(params: {
   route: ResolvedAgentRoute;
   data: Awaited<ReturnType<typeof loadDiscordModelPickerData>>;
   sessionEntry: SessionEntry | undefined;
+  modelParentSessionKey?: string;
 }): Promise<string | undefined> {
   const resolvedDefault = params.data.resolvedDefault;
   const fallback = resolvedDefault
@@ -194,6 +200,7 @@ export async function resolveDiscordModelPickerCurrentModel(params: {
       sessionEntry: params.sessionEntry,
       loadSessionEntry,
       sessionKey: params.route.sessionKey,
+      parentSessionKey: params.sessionEntry?.parentSessionKey ?? params.modelParentSessionKey,
       defaultProvider: resolvedDefault?.provider,
     });
     if (!override?.model) {
@@ -224,13 +231,13 @@ export async function replyWithDiscordModelPickerProviders(params: {
   threadBindings: ThreadBindingManager;
   safeInteractionCall: SafeDiscordInteractionCall;
 }) {
-  const route = await resolveDiscordModelPickerRoute(params);
+  const { route, modelParentSessionKey } = await resolveDiscordModelPickerRoute(params);
   const sessionEntry = await createDiscordModelPickerSessionReader(
     { ...params, route },
     "latest",
   )();
   const data = await loadDiscordModelPickerData(params.cfg, route.agentId, { sessionEntry });
-  const modelContext = { cfg: params.cfg, route, data, sessionEntry };
+  const modelContext = { cfg: params.cfg, route, data, sessionEntry, modelParentSessionKey };
   const currentModel = await resolveDiscordModelPickerCurrentModel(modelContext);
   const currentRuntime = resolveDiscordModelPickerCurrentRuntime(modelContext);
   const quickModels = await readDiscordModelPickerRecentModels({
