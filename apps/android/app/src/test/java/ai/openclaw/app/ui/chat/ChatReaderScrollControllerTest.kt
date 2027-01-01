@@ -246,7 +246,7 @@ class ChatReaderScrollControllerTest {
 
     val restored = createChatReaderStateSaver("session-new").restore(requireNotNull(saved))
 
-    assertNull(restored)
+    assertEquals(ChatReaderState(ownerSessionKey = "session-new"), restored)
   }
 
   @Test

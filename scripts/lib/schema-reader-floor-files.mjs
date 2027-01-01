@@ -5,7 +5,7 @@ export const SCHEMA_READER_FLOOR_SQL_FILES = {
 
 export const SCHEMA_READER_FLOOR_VERSION_FILE = "src/state/openclaw-schema-versions.ts";
 
-export const SCHEMA_READER_FLOOR_GUARD_FILES = [
+const SCHEMA_READER_FLOOR_OWNER_FILES = [
   "src/infra/sqlite-additive-column.ts",
   "src/infra/sqlite-schema-catalog.ts",
   "src/infra/sqlite-schema-catalog-types.ts",
@@ -73,9 +73,17 @@ const SCHEMA_READER_FLOOR_CONTENT_FILES = [
 export const SCHEMA_READER_FLOOR_PATHS = [
   ...Object.values(SCHEMA_READER_FLOOR_SQL_FILES),
   SCHEMA_READER_FLOOR_VERSION_FILE,
-  ...SCHEMA_READER_FLOOR_GUARD_FILES,
+  ...SCHEMA_READER_FLOOR_OWNER_FILES,
   ...Object.values(SCHEMA_READER_FLOOR_ALLOWLIST_FILES).flat(),
   ...Object.values(SCHEMA_READER_FLOOR_ENGINE_FILES),
   ...Object.values(SCHEMA_READER_FLOOR_STEP_FILES).flat(),
   ...SCHEMA_READER_FLOOR_CONTENT_FILES,
+];
+
+export const SCHEMA_READER_FLOOR_WATCHED_GLOBS = [
+  ...SCHEMA_READER_FLOOR_PATHS,
+  "src/state/openclaw-agent-member-access-schema.ts",
+  "src/state/postgres-schema.generated/**",
+  "src/infra/sqlite-schema-catalog*.ts",
+  "src/infra/sqlite-schema-contract*.ts",
 ];

@@ -10,6 +10,7 @@ import {
 } from "./chat-application-context.test-support.ts";
 import { loadOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
+import { makeRequestMock } from "./chat-host.test-support.ts";
 import {
   connectPaneTestView,
   createTestChatPane,
@@ -19,14 +20,22 @@ import {
 } from "./chat-pane.test-support.ts";
 import { render, renderChatThread } from "./test-helpers/chat-transcript-native.tsx";
 
+function createHistoryClient(
+  readHistory: (params: unknown, options: unknown) => Promise<ChatHistoryResult>,
+) {
+  const request = makeRequestMock();
+  return createGatewayBrowserClientFixture({
+    request: (method, params, options) =>
+      method === "chat.history" ? readHistory(params, options) : request(method, params, options),
+  });
+}
+
 it("fills an initially short transcript when its first geometry settles without an unrelated pane update", async () => {
   const messages = [1, 2, 3, 4].map((seq) => nativeHistoryMessage(seq));
   const olderPage = createDeferred<ChatHistoryResult>();
   const historyRequest = vi.fn(() => olderPage.promise);
   const { pane, state } = createTestChatPane({
-    client: createGatewayBrowserClientFixture({
-      request: (method) => (method === "chat.history" ? historyRequest() : Promise.resolve({})),
-    }),
+    client: createHistoryClient(historyRequest),
   });
   pane.paneId = "history-initial-geometry";
   pane.presentationId = pane.paneId;
@@ -91,10 +100,7 @@ it("loads older history when upward input interrupts a pending restoration", asy
   // SAFETY: The test host forwards protected state; startup replaces initialize()'s state.
   const state = (pane as unknown as TestChatPane).state;
   state.sessionKey = pane.sessionKey;
-  state.client = createGatewayBrowserClientFixture({
-    request: (method, params, options) =>
-      method === "chat.history" ? historyRequest(params, options) : Promise.resolve({}),
-  });
+  state.client = createHistoryClient(historyRequest);
   state.connected = true;
   state.chatMessages = Array.from({ length: 30 }, (_, index) => nativeHistoryMessage(index + 161));
   state.chatHistoryPagination = {
@@ -138,9 +144,9 @@ it("loads older history when upward input interrupts a pending restoration", asy
   expect(historyRequest).toHaveBeenCalledExactlyOnceWith(
     {
       sessionKey: state.sessionKey,
-      limit: 1000,
+      limit: 200,
       maxBytes: 3 * 1024 * 1024,
-      toolResultMaxChars: 2_000,
+      toolResultMaxChars: 512,
       cursor: "older-restoration",
     },
     { signal: expect.any(AbortSignal) },

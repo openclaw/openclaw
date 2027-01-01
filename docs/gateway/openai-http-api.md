@@ -258,6 +258,26 @@ curl -sS http://127.0.0.1:18789/v1/models \
 
 The response should list `openclaw/default`.
 
+### Optional: keep one chat and skip background tasks
+
+The setup above works as-is, but Open WebUI starts a new OpenClaw session for every request, and it also asks the model to generate a chat title, tags, and follow-up suggestions. Each of those is a separate agent run, so a single question can leave several OpenClaw chats in the Control UI.
+
+The steps below were verified with Open WebUI v0.14.3 against Gateway 2026.12.24-beta.1, on saved chats. Older Open WebUI releases can forward `{{CHAT_ID}}` literally (v0.8.0 does), which puts every saved chat into one OpenClaw session, so confirm that your version expands chat-ID placeholders in connection headers before using this recipe. Setting names and menu locations also vary between releases; v0.11.4 keeps the generation switches under **Interface**.
+
+To keep one Open WebUI chat in one OpenClaw session and stop those extra runs, change two things in Open WebUI's admin settings:
+
+1. In **Connections**, edit the OpenClaw connection, open **Advanced**, and add this header:
+
+   ```json
+   { "x-openclaw-session-key": "{{CHAT_ID}}" }
+   ```
+
+   Open WebUI fills `{{CHAT_ID}}` with the current chat, so every message in that chat reuses one session. The header is sent only to the OpenClaw connection, so you do not need Open WebUI's global settings that forward user details to every provider.
+
+2. In **System Model**, turn off **Title Generation**, **Follow Up Generation**, and **Tags Generation**.
+
+With the header set, generation requests sent to the chat's agent can appear in the same session. Sending them to another agent on this Gateway still starts a run here. On v0.14.3, to keep generation enabled without sending these requests to this Gateway, choose a task model served through a connection that does not use it. The three switches apply to all of Open WebUI, so turning them off also stops title, tag, and follow-up generation for its other models.
+
 ## Examples
 
 Continue one conversation across calls:

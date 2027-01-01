@@ -2,14 +2,18 @@ import { createServer } from "node:net";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Command } from "commander";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { markHelloSentSuppliedTokenAlone } from "../../packages/gateway-client/src/hello-auth-evidence.js";
 import { resetConfigRuntimeState } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { GatewayClientOptions } from "../gateway/client.js";
+import type { DevicePairingList } from "../gateway/device-pairing-list.types.js";
 import { authorizeOperatorScopesForMethod } from "../gateway/method-scopes.js";
 import { deviceHandlers } from "../gateway/server-methods/devices.js";
 import type { GatewayRequestHandlerOptions } from "../gateway/server-methods/types.js";
 import { GatewayTransportError } from "../gateway/transport-error.js";
 import { resetDatabaseEngineSelectionForTest } from "../infra/database-engine/context.test-support.js";
+import { storeDeviceAuthToken } from "../infra/device-auth-store.js";
+import { loadOrCreateDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import {
   revokeDeviceToken,
@@ -19,6 +23,7 @@ import {
 import {
   getPairedDevice,
   getPendingDevicePairing,
+  rejectDevicePairing,
   requestDevicePairing,
 } from "../infra/device-pairing.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
@@ -30,14 +35,25 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { registerDevicesCli } from "./devices-cli.js";
 
+type WriteJson = (output: DevicePairingList & Record<string, unknown>) => void;
 const transport = vi.hoisted(() => ({
   request:
     vi.fn<
       (scopes: string[], method: string, params: Record<string, unknown>) => Promise<unknown>
     >(),
-  runtime: { log: vi.fn(), error: vi.fn(), writeJson: vi.fn(), exit: vi.fn() },
+  runtime: { log: vi.fn(), error: vi.fn(), writeJson: vi.fn<WriteJson>(), exit: vi.fn() },
   activeOwner: vi.fn<() => Promise<GatewayLockIdentity | undefined>>(),
   readConfig: vi.fn<() => OpenClawConfig>(),
+  authMethod: vi.fn<() => "device-token" | "tailscale" | undefined>(),
+  adminReply: {} as {
+    method?: "device-token" | "tailscale";
+    scopes?: string[];
+  },
+  tokens: [] as Array<string | undefined>,
+  roleAllowsAdmin: undefined as boolean | undefined,
+  identityScopes: [] as string[],
+  tokenless: false,
+  granted: [] as string[],
 }));
 
 vi.mock("../infra/gateway-lock.js", async (importOriginal) => ({
@@ -61,20 +77,37 @@ vi.mock("../gateway/client.js", async (importOriginal) => ({
   GatewayClient: class {
     constructor(private readonly options: GatewayClientOptions) {}
     start() {
-      this.options.onHelloOk?.({
-        type: "hello-ok",
-        protocol: 1,
-        server: { version: "test", connId: "test-connection" },
-        features: { methods: Object.keys(deviceHandlers), events: [] },
-        snapshot: {
-          presence: [],
-          health: {},
-          stateVersion: { presence: 0, health: 0 },
-          uptimeMs: 0,
-        },
-        auth: { role: "operator", scopes: this.options.scopes ?? [] },
-        policy: { maxPayload: 1, maxBufferedBytes: 1, tickIntervalMs: 1 },
-      });
+      transport.tokens.push(this.options.token);
+      const reply = this.options.scopes?.includes("operator.admin") ? transport.adminReply : {};
+      const method = reply.method ?? transport.authMethod();
+      const asked = reply.scopes ?? this.options.scopes ?? [];
+      transport.granted = [...new Set([...asked, ...transport.identityScopes])];
+      this.options.onHelloOk?.(
+        markIfSupplied(this.options.token, {
+          type: "hello-ok",
+          protocol: 1,
+          server: { version: "test", connId: "test-connection" },
+          features: { methods: Object.keys(deviceHandlers), events: [] },
+          snapshot: {
+            presence: [],
+            health: {},
+            stateVersion: { presence: 0, health: 0 },
+            uptimeMs: 0,
+          },
+          auth: {
+            method,
+            role: "operator",
+            scopes: transport.granted,
+            ...(method === "device-token" && !transport.tokenless
+              ? { deviceToken: "admitted-token" }
+              : {}),
+            ...(transport.roleAllowsAdmin === undefined
+              ? {}
+              : { roleAllowsAdmin: transport.roleAllowsAdmin }),
+          },
+          policy: { maxPayload: 1, maxBufferedBytes: 1, tickIntervalMs: 1 },
+        }),
+      );
     }
     async request(method: string, params: Record<string, unknown>) {
       return await transport.request(this.options.scopes ?? [], method, params);
@@ -83,15 +116,32 @@ vi.mock("../gateway/client.js", async (importOriginal) => ({
   },
 }));
 
+function markIfSupplied<T extends object>(token: string | undefined, hello: T): T {
+  if (token) {
+    markHelloSentSuppliedTokenAlone(hello);
+  }
+  return hello;
+}
+
 const roots = createSuiteTempRootTracker({ prefix: "openclaw-devices-cli-scopes-" });
 const targetDeviceId = "device-1";
 const warn = vi.fn();
+const remoteTarget = { url: "wss://gateway.example" };
+const remoteGateway: OpenClawConfig = { gateway: { mode: "remote", remote: remoteTarget } };
+const requestPairing = (deviceId: string, role = "operator", scopes = ["operator.admin"]) =>
+  requestDevicePairing({ deviceId, publicKey: `public-${deviceId}`, role, scopes });
 
 beforeAll(() => roots.setup());
 beforeEach(async () => {
   vi.clearAllMocks();
   transport.activeOwner.mockResolvedValue(undefined);
   transport.readConfig.mockReturnValue({ gateway: { auth: { mode: "none" } } });
+  transport.authMethod.mockReturnValue(undefined);
+  transport.adminReply = {};
+  transport.tokens = [];
+  transport.roleAllowsAdmin = undefined;
+  transport.identityScopes = [];
+  transport.tokenless = false;
   vi.stubEnv("OPENCLAW_STATE_DIR", await roots.make());
 });
 afterEach(() => {
@@ -147,7 +197,7 @@ async function installTransport(callerDeviceId?: string) {
           throw new Error(`device auth denied: ${verified.reason}`);
         }
       }
-      const methodAuth = authorizeOperatorScopesForMethod(method, scopes, params);
+      const methodAuth = authorizeOperatorScopesForMethod(method, transport.granted, params);
       if (!methodAuth.allowed) {
         throw new Error(`missing scope: ${methodAuth.missingScope}`);
       }
@@ -159,7 +209,10 @@ async function installTransport(callerDeviceId?: string) {
         respond,
         client: {
           isDeviceTokenAuth: Boolean(callerDeviceId),
-          connect: { scopes, device: callerDeviceId ? { id: callerDeviceId } : undefined },
+          connect: {
+            scopes: transport.granted,
+            device: callerDeviceId ? { id: callerDeviceId } : undefined,
+          },
           ...(callerDeviceId
             ? {
                 internal: { operatorDeviceTokenIdentity: { deviceId: callerDeviceId, key: "key" } },
@@ -231,6 +284,275 @@ it.each<[string, string, string[], string[] | undefined, string[]]>([
     expect(warn).not.toHaveBeenCalled();
   },
 );
+
+async function storeGrantNote(scopes: string[]) {
+  transport.readConfig.mockReturnValue({ gateway: { auth: { mode: "token" } } });
+  const identity = await loadOrCreateDeviceIdentityAsync();
+  await storeDeviceAuthToken({
+    deviceId: identity.deviceId,
+    role: "operator",
+    token: "cli-token",
+    scopes,
+  });
+}
+
+const pairingOnly = ["operator.pairing"];
+const everyDevice = ["caller", targetDeviceId];
+const own = ["caller"];
+type Admitted = "device-token" | "tailscale" | undefined;
+it.each<[string, Admitted, string[] | undefined, string[], string[][], string[]]>([
+  ["an admin device", "device-token", admin, admin, [pairingOnly, ["operator.admin"]], everyDevice],
+  ["a pairing device", "device-token", pairingRead, pairingRead, [pairingOnly], own],
+  ["a stale admin note", "device-token", admin, pairingRead, [pairingOnly], own],
+  [
+    "a narrower note than its token",
+    "device-token",
+    pairingRead,
+    admin,
+    [pairingOnly, ["operator.admin"]],
+    everyDevice,
+  ],
+  ["Tailscale with that note", "tailscale", admin, pairingRead, [pairingOnly], everyDevice],
+  ["a session with no stored grant", undefined, undefined, admin, [pairingOnly], everyDevice],
+])("lists what %s may see", async (_name, method, note, tokenScopes, requests, devices) => {
+  transport.authMethod.mockReturnValue(method);
+  await pairOperator(targetDeviceId, admin);
+  await pairOperator("caller", admin, tokenScopes);
+  if (note) {
+    await storeGrantNote(note);
+  }
+  const companion = await requestPairing("companion");
+  await installTransport(method === "device-token" ? "caller" : undefined);
+  await run("list", "--json");
+  const [list] = expectDefined(transport.runtime.writeJson.mock.calls[0], "list output");
+  expect(list.paired.map((device) => device.deviceId).toSorted()).toEqual(devices);
+  expect(list.pending.map((request) => request.requestId)).toEqual(
+    devices === everyDevice ? [companion.request.requestId] : [],
+  );
+  expect(transport.request.mock.calls.map(([scopes]) => scopes)).toEqual(requests);
+  expect(transport.runtime.error).not.toHaveBeenCalled();
+  transport.request.mockClear();
+  transport.runtime.writeJson.mockClear();
+  const latest = run("approve", "--latest", "--json");
+  if (devices === everyDevice) {
+    await latest;
+    expect(transport.runtime.writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selected: expect.objectContaining({ requestId: companion.request.requestId }),
+      }),
+    );
+  } else {
+    await expect(latest).rejects.toThrow("No pending device");
+  }
+  expect(transport.request.mock.calls.map(([scopes]) => scopes)).toEqual(requests);
+  transport.request.mockClear();
+  transport.runtime.writeJson.mockClear();
+  const byId = run("approve", companion.request.requestId, "--json");
+  if (devices === everyDevice) {
+    await byId;
+    expect(transport.runtime.writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({ requestId: companion.request.requestId }),
+    );
+  } else {
+    await expect(byId).rejects.toThrow("device auth denied: scope-mismatch");
+  }
+  expect(
+    transport.request.mock.calls.flatMap(([scopes, called]) =>
+      called === "device.pair.list" ? [scopes] : [],
+    ),
+  ).toEqual([pairingOnly]);
+});
+
+it.each(["--token", "the environment", "the config", "--token, with no token in the reply"])(
+  "asks for admin on the second read when the device token comes from %s",
+  async (source) => {
+    transport.authMethod.mockReturnValue("device-token");
+    transport.tokenless = source.endsWith("reply");
+    await pairOperator(targetDeviceId, admin);
+    await pairOperator("caller", admin);
+    await installTransport("caller");
+    await loadOrCreateDeviceIdentityAsync();
+    transport.readConfig.mockReturnValue(remoteGateway);
+    if (source === "the environment") {
+      vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "caller-device-token");
+    } else if (source === "the config") {
+      transport.readConfig.mockReturnValue({
+        gateway: { mode: "remote", remote: { ...remoteTarget, token: "caller-device-token" } },
+      });
+    }
+    const typed = source.startsWith("--token") ? ["--token", "caller-device-token"] : [];
+    await run("list", "--json", ...typed);
+    const [list] = expectDefined(transport.runtime.writeJson.mock.calls[0], "list output");
+    expect(list.paired.map((device) => device.deviceId).toSorted()).toEqual(everyDevice);
+    expect(transport.request.mock.calls.map(([scopes]) => scopes)).toEqual([
+      ["operator.pairing"],
+      ["operator.admin"],
+    ]);
+    const second = transport.tokenless ? "caller-device-token" : "admitted-token";
+    expect(transport.tokens).toEqual(["caller-device-token", second]);
+    expect(transport.runtime.error).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps the first list when the admin read is not admitted by the device token", async () => {
+  transport.authMethod.mockReturnValue("device-token");
+  await pairOperator(targetDeviceId, admin);
+  await pairOperator("caller", admin);
+  await storeGrantNote(admin);
+  await installTransport("caller");
+  transport.adminReply = { method: "tailscale" };
+  await run("list", "--json");
+  expect(transport.runtime.writeJson).toHaveBeenCalledWith(
+    expect.objectContaining({ paired: [expect.objectContaining({ deviceId: "caller" })] }),
+  );
+  expect(transport.runtime.error).toHaveBeenCalledWith(
+    expect.stringMatching(/Reason: Gateway sign-in changed between reads/u),
+  );
+  await expect(run("approve", "--latest", "--json")).rejects.toThrow(/no request was selected/u);
+});
+
+async function refuseAdminRead() {
+  transport.authMethod.mockReturnValue("device-token");
+  await pairOperator("caller", ["operator.admin"]);
+  await storeGrantNote(["operator.admin"]);
+  await installTransport("caller");
+  const read = expectDefined(transport.request.getMockImplementation(), "installed transport");
+  transport.request.mockImplementation(async (scopes, method, params) => {
+    if (scopes.includes("operator.admin")) {
+      throw new Error(
+        "device token scope mismatch wss://user-marker:pass-marker@gateway.example\nGateway target: ws://gateway.example",
+      );
+    }
+    return await read(scopes, method, params);
+  });
+}
+
+it("keeps the first list and says why when the admin read is refused", async () => {
+  await refuseAdminRead();
+  await run("list", "--json");
+  expect(transport.runtime.writeJson).toHaveBeenCalledWith(
+    expect.objectContaining({ paired: [expect.objectContaining({ deviceId: "caller" })] }),
+  );
+  expect(transport.runtime.error).toHaveBeenCalledOnce();
+  expect(transport.runtime.error).toHaveBeenCalledWith(
+    expect.stringMatching(/shown\. Run the command again to retry\.[^]*\nReason: device token/u),
+  );
+  expect(transport.runtime.error).not.toHaveBeenCalledWith(
+    expect.stringContaining("Gateway target"),
+  );
+});
+
+it("selects nothing for approve --latest when the admin read is refused", async () => {
+  await refuseAdminRead();
+  await expect(run("approve", "--latest", "--json")).rejects.toThrow(
+    /selected\. Run the command again to retry\. To approve a request you already know, rerun this command in the same shell with the request ID instead of --latest\.\nReason: device token scope mismatch/u,
+  );
+  expect(transport.runtime.writeJson).not.toHaveBeenCalled();
+  expect(transport.runtime.error).not.toHaveBeenCalled();
+  expect(transport.request.mock.calls.map(([scopes]) => scopes)).toEqual([
+    ["operator.pairing"],
+    ["operator.admin"],
+  ]);
+  const url = "wss://user-marker:pass-marker@gateway.example";
+  const remote = ["approve", "--latest", "--url", url, "--token", "typed"];
+  const error = await run(...remote, "--json").then(() => "", String);
+  expect(error).toContain("no request was selected");
+  await run(...remote);
+  expect(transport.runtime.error).toHaveBeenCalledWith(
+    expect.stringMatching(/with the request ID instead of --latest\.$/u),
+  );
+  expect(transport.runtime.exit).toHaveBeenCalledWith(1);
+  expect(`${error}${JSON.stringify(transport.runtime.error.mock.calls)}`).not.toMatch(
+    /marker|--url|devices approve/u,
+  );
+});
+
+it("selects nothing on a refused admin read with the caller's own request pending", async () => {
+  await refuseAdminRead();
+  const ownRequest = await requestPairing("caller", "node", []);
+  await run("list", "--json");
+  const [list] = expectDefined(transport.runtime.writeJson.mock.calls[0], "list output");
+  expect(list.pending.map((request) => request.requestId)).toEqual([ownRequest.request.requestId]);
+  transport.runtime.writeJson.mockClear();
+  await expect(run("approve", "--latest", "--json")).rejects.toThrow(/no request was selected/u);
+  expect(transport.runtime.writeJson).not.toHaveBeenCalled();
+  expect(await getPendingDevicePairing(ownRequest.request.requestId)).toMatchObject({
+    deviceId: "caller",
+  });
+});
+
+it("makes one read when the first sign-in is already granted admin", async () => {
+  transport.authMethod.mockReturnValue("device-token");
+  transport.identityScopes = ["operator.admin"];
+  await loadOrCreateDeviceIdentityAsync();
+  await pairOperator("caller", ["operator.admin"]);
+  await installTransport("caller");
+  transport.readConfig.mockReturnValue(remoteGateway);
+  const companion = await requestPairing("companion");
+  const url = "wss://user-marker:pass-marker@gateway.example";
+  await run("approve", "--latest", "--json", "--token", "caller-device-token", "--url", url);
+  expect(transport.runtime.writeJson).toHaveBeenCalledWith(
+    expect.objectContaining({
+      selected: expect.objectContaining({ requestId: companion.request.requestId }),
+    }),
+  );
+  expect(transport.runtime.writeJson).toHaveBeenCalledWith(
+    expect.objectContaining({
+      approveCommand: expect.stringContaining("--url '<original-gateway-url>'"),
+      requiresAuthFlags: { token: true, password: false, url: true },
+    }),
+  );
+  expect(JSON.stringify(transport.runtime.writeJson.mock.calls)).not.toContain("marker");
+  expect(transport.request.mock.calls.map(([scopes]) => scopes)).toEqual([["operator.pairing"]]);
+  expect(transport.runtime.error).not.toHaveBeenCalled();
+  vi.stubEnv("OPENCLAW_GATEWAY_URL", "wss://gateway.example");
+  vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "caller-device-token");
+  vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", "unused");
+  await run("approve", "--latest");
+  expect(transport.runtime.error).toHaveBeenLastCalledWith(
+    "Reuse the same OPENCLAW_GATEWAY_URL/OPENCLAW_GATEWAY_TOKEN/OPENCLAW_GATEWAY_PASSWORD options when rerunning.",
+  );
+});
+
+it("makes one read when the caller's role does not allow admin, and still previews", async () => {
+  transport.authMethod.mockReturnValue("device-token");
+  transport.roleAllowsAdmin = false;
+  await pairOperator("caller", ["operator.admin"]);
+  await storeGrantNote(["operator.admin"]);
+  await installTransport("caller");
+  const ownRequest = await requestPairing("caller", "node", []);
+  await run("approve", "--latest", "--json");
+  expect(transport.runtime.writeJson).toHaveBeenCalledWith(
+    expect.objectContaining({
+      selected: expect.objectContaining({ requestId: ownRequest.request.requestId }),
+    }),
+  );
+  expect(transport.request.mock.calls.map(([scopes]) => scopes)).toEqual([["operator.pairing"]]);
+  expect(transport.runtime.error).not.toHaveBeenCalled();
+});
+
+it("uses the second reply quietly when it is granted pairing only", async () => {
+  transport.authMethod.mockReturnValue("device-token");
+  await loadOrCreateDeviceIdentityAsync();
+  await pairOperator("caller", ["operator.admin"]);
+  await installTransport("caller");
+  transport.readConfig.mockReturnValue(remoteGateway);
+  transport.adminReply = { scopes: ["operator.pairing"] };
+  const ownRequest = await requestPairing("caller", "node", []);
+  await requestPairing("companion");
+  const read = expectDefined(transport.request.getMockImplementation(), "installed transport");
+  transport.request.mockImplementation(async (scopes, method, params) => {
+    if (scopes.includes("operator.admin")) {
+      await rejectDevicePairing(ownRequest.request.requestId);
+    }
+    return await read(scopes, method, params);
+  });
+  await expect(
+    run("approve", "--latest", "--json", "--token", "caller-device-token"),
+  ).rejects.toThrow(/No pending device pairing requests to approve/u);
+  expect(transport.request.mock.calls.map(([scopes]) => scopes)).toEqual([pairingOnly, admin]);
+  expect(transport.runtime.error).not.toHaveBeenCalled();
+});
 
 it("rotates a revoked target using its narrowed scopes", async () => {
   await pairOperator(targetDeviceId, ["operator.admin"], ["operator.read"]);

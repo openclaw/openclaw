@@ -39,6 +39,7 @@ function draw(
   loaded = true,
   presentation: "group" | "frame" = "group",
   context: Partial<MessageGroup> & {
+    viewer?: import("./chat-message-sender.ts").ChatViewer;
     fetched?: Record<string, unknown>;
     missing?: string[];
     oversized?: string[];
@@ -47,6 +48,7 @@ function draw(
   } = {},
 ) {
   const {
+    viewer,
     fetched = {},
     missing = [],
     oversized = [],
@@ -98,6 +100,7 @@ function draw(
     },
   );
   const options = {
+    ...viewer,
     showReasoning: false,
     showToolCalls: false,
     avatarPlacement: "none" as const,
@@ -422,6 +425,44 @@ it.each([
     expect(container.querySelector(".chat-reply-attribution--pending")).toBeNull();
   },
 );
+
+it("omits a direct reply label only for the Shared Owner’s own channel account", () => {
+  const identity = {
+    type: "observation",
+    pluginId: "whatsapp",
+    accountId: "default",
+    id: "123",
+    senderKind: "unknown",
+  };
+  const source = {
+    ...prompt,
+    __openclaw: { ...prompt["__openclaw"], senderId: "123", senderIdentity: identity },
+  };
+  for (const [userId, accountId, visible] of [
+    ["gateway-owner", "default", false],
+    ["gateway-owner", "other", true],
+    ["person", "default", true],
+  ] as const) {
+    draw(
+      source,
+      [{ role: "assistant", content: "Answer", openclawDelivery: { replyToCurrent: true } }],
+      true,
+      "frame",
+      {
+        replyShared: true,
+        replyPreviousMessageId: "prompt",
+        replyCurrentSource: { key: "prompt-render-key", message: source },
+        viewer: {
+          userId,
+          ownerChannelSenders: [{ channelId: "whatsapp", accountId, senderId: "123" }],
+        },
+      },
+    );
+    expect(Boolean(container.querySelector(".chat-reply-attribution"))).toBe(visible);
+    cleanupSolid();
+    container.remove();
+  }
+});
 
 it("does not resolve a shared reply_to_current to a prompt without sender provenance", () => {
   const unattributed = { role: "user", content: "Question", __openclaw: { id: "current" } };

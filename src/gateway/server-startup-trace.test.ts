@@ -1,8 +1,22 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  areDiagnosticsEnabledForProcess,
+  onTrustedInternalDiagnosticEvent,
+  setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
+import { markTrustedOtelDiagnosticListener } from "../infra/diagnostic-otel-listener-provenance.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
+import { recordGatewayBootRestart } from "../infra/gateway-boot-restart.js";
 import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { captureWorkerStartObserver } from "../infra/worker-request-diagnostics.js";
+import {
+  getDiagnosticStabilitySnapshot,
+  resetDiagnosticStabilityRecorderForTest,
+  startDiagnosticStabilityRecorder,
+} from "../logging/diagnostic-stability.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createDeferredCore } from "../shared/deferred.js";
 
@@ -32,7 +46,14 @@ vi.mock("node:perf_hooks", async (importOriginal) => {
   };
 });
 
+import { logGatewaySidecarsReady } from "./server-startup-readiness.js";
 import { createGatewayStartupTrace } from "./server-startup-trace.js";
+
+function onOtelPhase(listener: Parameters<typeof onTrustedInternalDiagnosticEvent>[0]) {
+  return onTrustedInternalDiagnosticEvent(markTrustedOtelDiagnosticListener(listener), {
+    include: ["diagnostic.phase.completed"],
+  });
+}
 
 describe("gateway startup trace", () => {
   const originalArgv = process.argv;
@@ -45,6 +66,227 @@ describe("gateway startup trace", () => {
     process.argv = originalArgv;
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+  });
+
+  it.each([true, false])(
+    "keeps early and late phases under their own boot with tracing=%s",
+    async (tracing) => {
+      const enabled = areDiagnosticsEnabledForProcess();
+      setDiagnosticsEnabledForProcess(true);
+      const detach = tracing
+        ? registerDiagnosticTracePropagationBridge({
+            prepareEvent: () => {},
+            resolveTraceContext: (trace) => trace,
+          })
+        : undefined;
+      const roots = new Map<string, { spanId: string; kind: string }>();
+      const children: { name: string; trusted: boolean; parent?: string }[] = [];
+      const unsubscribe = onOtelPhase((event, metadata) => {
+        if (event.type !== "diagnostic.phase.completed") {
+          return;
+        }
+        const { name, trace } = event;
+        if (name === "gateway.startup" && trace?.spanId) {
+          roots.set(trace.traceId, {
+            spanId: trace.spanId,
+            kind: String(event.details?.restartKind ?? "no history"),
+          });
+          return;
+        }
+        const root = trace && roots.get(trace.traceId);
+        children.push({
+          name,
+          trusted: metadata.trusted,
+          parent: trace
+            ? root && root.spanId === trace.parentSpanId
+              ? root.kind
+              : "missing"
+            : undefined,
+        });
+      });
+      const log = createSubsystemLogger("gateway-startup-test");
+      const publish = () => ({ ready: true, coreReady: true, failing: [], uptimeMs: 1 });
+      const ready = (startupTrace: ReturnType<typeof createGatewayStartupTrace>) =>
+        logGatewaySidecarsReady({
+          log,
+          startupTrace,
+          getReadiness: Object.assign(publish, { prepare: async () => ({ publish }) }),
+          loadedPluginCount: 1,
+          postReadySidecarCount: 0,
+        });
+      try {
+        recordGatewayBootRestart({ kind: "first_start" }, Date.now());
+        const first = createGatewayStartupTrace(log);
+        await first.measure("sidecars.total", () => first.measure("sidecars.channels", () => {}));
+        await ready(first);
+        recordGatewayBootRestart({ kind: "manual" }, Date.now());
+        const second = createGatewayStartupTrace(log);
+        await first.measure("post-ready.startup-maintenance", () => {});
+        await second.measure("sidecars.total", () => {});
+        await ready(second);
+        recordGatewayBootRestart({ kind: "config" }, Date.now());
+        const interrupted = createGatewayStartupTrace(log);
+        await expect(
+          interrupted.measure("sidecars.total", () => {
+            throw new Error("startup interrupted");
+          }),
+        ).rejects.toThrow("startup interrupted");
+        interrupted.close();
+        interrupted.close();
+        recordGatewayBootRestart({ kind: "crash" }, Date.now());
+        createGatewayStartupTrace(log).close();
+        const withoutHistory = createGatewayStartupTrace(log);
+        await withoutHistory.measure("sidecars.total", () => {});
+        await ready(withoutHistory);
+        await waitForDiagnosticEventsDrained();
+        expect([...roots.values()].map(({ kind }) => kind)).toEqual(
+          tracing
+            ? ["first_start", "manual", "config", "crash", "no history"]
+            : ["first_start", "manual"],
+        );
+        const child = (name: string, kind: string) => ({
+          name,
+          trusted: tracing,
+          parent: tracing ? kind : undefined,
+        });
+        expect(children).toEqual([
+          child("sidecars.channels", "first_start"),
+          child("sidecars.total", "first_start"),
+          child("post-ready.startup-maintenance", "first_start"),
+          child("sidecars.total", "manual"),
+          child("sidecars.total", "config"),
+          child("sidecars.total", "no history"),
+        ]);
+      } finally {
+        unsubscribe();
+        detach?.();
+        setDiagnosticsEnabledForProcess(enabled);
+      }
+    },
+  );
+
+  it("leaves late phases parentless when tracing starts after readiness", async () => {
+    recordGatewayBootRestart({ kind: "manual" }, Date.now());
+    const startup = createGatewayStartupTrace(createSubsystemLogger("gateway-startup-test"));
+    startup.mark("sidecars.ready");
+    const detach = registerDiagnosticTracePropagationBridge({
+      prepareEvent: () => {},
+      resolveTraceContext: () => undefined,
+    });
+    const phases = vi.fn();
+    const unsubscribe = onOtelPhase(phases);
+    try {
+      await startup.measure("post-ready.startup-maintenance", () => {});
+      expect(phases).toHaveBeenCalledOnce();
+      const [event, metadata] = phases.mock.calls[0]!;
+      expect(metadata.trusted).toBe(false);
+      expect(event.trace).toBeUndefined();
+    } finally {
+      startup.close();
+      unsubscribe();
+      detach();
+    }
+  });
+
+  it("only buffers measurements from the current exporter after a reload", async () => {
+    const attach = () =>
+      registerDiagnosticTracePropagationBridge({
+        prepareEvent: () => {},
+        resolveTraceContext: (trace) => trace,
+      });
+    const startup = createGatewayStartupTrace(createSubsystemLogger("gateway-startup-test"));
+    const first = attach();
+    try {
+      await startup.measure("sidecars.total", () => {});
+    } finally {
+      first();
+    }
+    const second = attach();
+    const names: string[] = [];
+    const unsubscribe = onOtelPhase((event) => {
+      if (event.type === "diagnostic.phase.completed") {
+        names.push(event.name);
+      }
+    });
+    try {
+      await startup.measure("sidecars.channels", () => {});
+      startup.mark("sidecars.ready");
+      expect(names).toEqual(["gateway.startup", "sidecars.channels"]);
+    } finally {
+      startup.close();
+      unsubscribe();
+      second();
+    }
+  });
+
+  it("reports startup phase overflow on the root without creating extra roots", async () => {
+    const detach = registerDiagnosticTracePropagationBridge({
+      prepareEvent: () => {},
+      resolveTraceContext: (trace) => trace,
+    });
+    let dropped: unknown;
+    let children = 0;
+    let roots = 0;
+    const unsubscribe = onOtelPhase((event) => {
+      if (event.type === "diagnostic.phase.completed") {
+        if (event.trace?.parentSpanId) {
+          children++;
+        } else {
+          roots++;
+          dropped = event.details?.phasesDropped;
+        }
+      }
+    });
+    const startup = createGatewayStartupTrace(createSubsystemLogger("gateway-startup-test"));
+    try {
+      for (let i = 0; i < 514; i++) {
+        await startup.measure("sidecars.total", () => {});
+      }
+      startup.mark("sidecars.ready");
+      expect({ roots, children, dropped }).toEqual({ roots: 1, children: 512, dropped: 2 });
+    } finally {
+      startup.close();
+      unsubscribe();
+      detach();
+    }
+  });
+
+  it("records each traced startup phase in stability immediately and exports it only once", async () => {
+    const detach = registerDiagnosticTracePropagationBridge({
+      prepareEvent: () => {},
+      resolveTraceContext: (trace) => trace,
+    });
+    const names: string[] = [];
+    const unsubscribe = onOtelPhase((event) => {
+      if (event.type === "diagnostic.phase.completed") {
+        names.push(event.name);
+      }
+    });
+    resetDiagnosticStabilityRecorderForTest();
+    startDiagnosticStabilityRecorder();
+    const local = () =>
+      getDiagnosticStabilitySnapshot({ type: "diagnostic.phase.completed" }).events.map(
+        (event) => event.phase,
+      );
+    const startup = createGatewayStartupTrace(createSubsystemLogger("gateway-startup-test"));
+    try {
+      await startup.measure("sidecars.total", () => {});
+      expect(local()).toEqual(["sidecars.total"]);
+      expect(names).toEqual([]);
+      startup.mark("sidecars.ready");
+      await startup.measure("post-ready.startup-maintenance", () => {});
+      expect(local()).toEqual(["sidecars.total", "post-ready.startup-maintenance"]);
+      expect(names).toEqual([
+        "gateway.startup",
+        "sidecars.total",
+        "post-ready.startup-maintenance",
+      ]);
+    } finally {
+      startup.close();
+      resetDiagnosticStabilityRecorderForTest();
+      unsubscribe();
+      detach();
+    }
   });
 
   it("reports plugin worker starts for a completed startup step", () => {
