@@ -1,7 +1,9 @@
 import {
+  encodeSqliteStringSet,
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   sqliteStringSet,
+  sqliteStringSetEntries,
 } from "../../infra/kysely-sync.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
@@ -39,8 +41,24 @@ function readTranscriptArchiveRows(
   if (!tableExists(db, "session_transcript_archives")) {
     return [];
   }
+  const kysely = getNodeSqliteKysely<ArchiveDatabase>(db);
   const selected = sqliteStringSet(selectors);
-  const query = getNodeSqliteKysely<ArchiveDatabase>(db)
+  // archive_name is stored after archive_blob, so a table scan reads every blob. CROSS JOIN
+  // keeps the requested names outer, so each seeks the unique archive_name index whatever the
+  // planner statistics say; with IN, stale or full-list estimates choose the scan.
+  const identities = kysely
+    .selectFrom(
+      sqliteStringSetEntries(encodeSqliteStringSet([...new Set(archiveNames)])).as("name"),
+    )
+    .crossJoin("session_transcript_archives")
+    .whereRef("archive_name", "=", "name.value")
+    .select((expression) => [
+      "archive_name as archiveName",
+      "session_id as sessionId",
+      "session_key as sessionKey",
+      expression.lit(0).as("createdAt"),
+    ]);
+  const query = kysely
     .selectFrom("session_transcript_archives")
     .select((expression) => [
       "archive_name as archiveName",
@@ -59,7 +77,10 @@ function readTranscriptArchiveRows(
           : []),
       ]),
     );
-  const rows = executeSqliteQuerySync(db, query).rows;
+  const rows = executeSqliteQuerySync(
+    db,
+    ordered || selectors.length > 0 ? query : identities,
+  ).rows;
   return rows
     .map((row) =>
       Object.assign(row, { agentId: resolveAgentIdFromSessionKey(row.sessionKey, agentId) }),
