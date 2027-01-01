@@ -32,6 +32,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GroupToolPolicyConfig } from "../config/types.tools.js";
 import type { CronScheduledToolCallerOrigin } from "../cron/scheduled-tool-policy.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-registry.js";
+import {
+  getActiveDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import type { ExecMode } from "../infra/exec-approvals.js";
 import { bindExecRequestTurn } from "../infra/exec-request-context.js";
 import type {
@@ -52,9 +56,6 @@ import type { CronCreatorAuthorityGrant } from "./cron-creator-authority-grant.t
 export type McpCurrentConversationOrigin = "run-bound-grant" | "server-session" | "caller-token";
 
 export type McpLoopbackRequestContext = {
-  /** Host-minted restricted reminder turn, never sourced from MCP input. */
-  personalReminder?: import("./cron-creator-authority-grant.js").PersonalReminderOrigin;
-  /** Host-captured tool-policy identity; never supplied by MCP clients. */
   requester?: PluginHookToolRequesterContext;
   requesterOrigin?: RequesterOrigin;
   toolPolicyCeilingOrigin?: RequesterOrigin;
@@ -190,10 +191,12 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   bundledTools?: readonly AnyAgentTool[];
   preparedSandbox?: SandboxContext;
   activeCaptureKey?: string;
+  activeCaptureTrace?: DiagnosticTraceContext;
   workspaceBindings?: Map<string, McpWorkspaceBinding>;
   userTurnEntryId?: string;
   getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   assertCaptureCurrent?: () => void;
+  toolCallsAllowed?: () => boolean;
   admissionClosed?: AbortSignal;
   toolAuth?: McpLoopbackToolAuth;
 };
@@ -286,8 +289,10 @@ export function mintMcpLoopbackClientGrant(
     | "token"
     | "owner"
     | "activeCaptureKey"
+    | "activeCaptureTrace"
     | "workspaceBindings"
     | "assertCaptureCurrent"
+    | "toolCallsAllowed"
     | "admissionClosed"
     | "toolPolicyConfig"
     | "withExecRequestTurn"
@@ -394,6 +399,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   admissionClosed?: AbortSignal;
   assertCurrent?: () => void;
+  toolCallsAllowed?: () => boolean;
 }):
   | false
   | {
@@ -411,10 +417,12 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   let activeGrant = {
     ...grant,
     activeCaptureKey: captureKey,
+    activeCaptureTrace: getActiveDiagnosticTraceContext(),
     workspaceBindings: new Map<string, McpWorkspaceBinding>(),
     userTurnEntryId: params.userTurnEntryId,
     getCurrentUserMessages: params.getCurrentUserMessages,
     assertCaptureCurrent: params.assertCurrent,
+    toolCallsAllowed: params.toolCallsAllowed,
     admissionClosed: params.admissionClosed,
     context: {
       ...grant.context,
@@ -483,10 +491,12 @@ export function deactivateMcpLoopbackClientGrantCapture(params: {
   }
   const {
     activeCaptureKey: _activeCaptureKey,
+    activeCaptureTrace: _activeCaptureTrace,
     workspaceBindings: _workspaceBindings,
     userTurnEntryId: _userTurnEntryId,
     getCurrentUserMessages: _getCurrentUserMessages,
     assertCaptureCurrent: _assertCaptureCurrent,
+    toolCallsAllowed: _toolCallsAllowed,
     admissionClosed: _admissionClosed,
     ...inactiveGrant
   } = grant;
@@ -513,8 +523,10 @@ export function transferMcpLoopbackClientGrant(params: {
   }
   const {
     activeCaptureKey: _activeCaptureKey,
+    activeCaptureTrace: _activeCaptureTrace,
     workspaceBindings: _workspaceBindings,
     assertCaptureCurrent: _assertCaptureCurrent,
+    toolCallsAllowed: _toolCallsAllowed,
     admissionClosed: _admissionClosed,
     ...inactiveSource
   } = source;
@@ -536,6 +548,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       context: McpLoopbackRequestContext;
       toolPolicyConfig: OpenClawConfig;
       captureKey: string;
+      activeCaptureTrace?: DiagnosticTraceContext;
       userTurnEntryId?: string;
       getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
       sessionEventSourcePolicy?: SessionEventSourcePolicy;
@@ -559,6 +572,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       bundledTools?: readonly AnyAgentTool[];
       preparedSandbox?: SandboxContext;
       isCurrent: () => boolean;
+      toolCallsAllowed?: () => boolean;
       resolveWorkspace: (
         binding: string,
       ) =>
@@ -599,6 +613,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     context: structuredClone(grant.context),
     toolPolicyConfig: grant.toolPolicyConfig,
     captureKey: grant.activeCaptureKey,
+    activeCaptureTrace: grant.activeCaptureTrace,
     userTurnEntryId: grant.userTurnEntryId,
     getCurrentUserMessages: grant.getCurrentUserMessages,
     sessionEventSourcePolicy: grant.sessionEventSourcePolicy,
@@ -643,6 +658,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     skillEnv: grant.skillEnv,
     ...(grant.bundledTools ? { bundledTools: grant.bundledTools } : {}),
     isCurrent,
+    ...(grant.toolCallsAllowed ? { toolCallsAllowed: grant.toolCallsAllowed } : {}),
     resolveWorkspace: (binding) => {
       const workspace = grant.workspaceBindings?.get(binding);
       if (!workspace || !isCurrent()) {

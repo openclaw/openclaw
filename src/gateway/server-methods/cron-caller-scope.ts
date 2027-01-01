@@ -1,4 +1,6 @@
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import { requesterCreatorProfileId } from "../../agents/requester-origin.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { sessionCreatorProfileId } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -6,6 +8,7 @@ import {
   tryResolveCronJobEffectiveAgentId,
 } from "../../cron/agent-id.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
+import { readPersonalScopes } from "../../cron/personal-management.js";
 import { resolveCronRunAdmissionSource } from "../../cron/run-authority.js";
 import type { CronRuntimeAuthority } from "../../cron/runtime-authority.js";
 import {
@@ -44,10 +47,10 @@ import {
   type OpenClawIdTunnelPrincipal,
 } from "../openclaw-id/tunnel-principal.js";
 import { readGatewayRequestAdmission } from "../operator-admission.js";
-import { gatewayOperatorSnapshot } from "../operator-run-recovery-source.codec.js";
 import {
   assertHumanCronJobAccess,
   assertHumanCronExecutionAccess,
+  isAnotherPersonsCronJob,
   matchesSharedCronOwner,
   type HumanCronAccess,
 } from "./cron-human-owner.js";
@@ -70,55 +73,6 @@ export function assertCronModelJobAllowed(
   ) {
     throw new TypeError(
       "Gateway tool policy denies model changes to or runs of command automations.",
-    );
-  }
-}
-
-/** Caller reminders cannot inherit a configured failure route outside their topic. */
-export function assertCallerAutomationFailureAlertAllowed(
-  job: Pick<CronJobCreate, "failureAlert">,
-  scope: CronCallerScope | undefined,
-): void {
-  if (scope?.personalReminder && job.failureAlert !== false) {
-    throw new TypeError("Caller automations require failure alerts to be disabled.");
-  }
-}
-
-/** Scheduling rights do not permit retargeting or host-command jobs. */
-export function assertCallerAutomationJobAllowed(
-  job: CronJobCreate,
-  scope: CronCallerScope | undefined,
-): void {
-  if (!scope?.personalReminder) {
-    return;
-  }
-  assertCallerAutomationFailureAlertAllowed(job, scope);
-  const origin = scope.personalReminderOrigin;
-  const delivery = job.delivery;
-  if (
-    !scope.creatorProfileId ||
-    !origin?.to ||
-    job.agentId !== origin.agentId ||
-    job.sessionKey !== scope.sessionKey ||
-    !["current", "isolated"].includes(job.sessionTarget) ||
-    !["at", "every", "cron"].includes(job.schedule.kind) ||
-    job.payload.kind !== "agentTurn" ||
-    job.payload.toolsAllowIsDefault === true ||
-    !Array.isArray(job.payload.toolsAllow) ||
-    job.payload.toolsAllow.includes("*") ||
-    job.trigger !== undefined ||
-    (delivery?.mode !== "announce" && delivery?.mode !== "none") ||
-    delivery.channel !== "telegram" ||
-    delivery.to !== origin.to ||
-    normalizeAccountId(delivery.accountId) !== scope.accountId ||
-    String(delivery.threadId ?? "") !== String(origin.threadId ?? "") ||
-    delivery.target ||
-    delivery.completionDestination ||
-    delivery.failureDestination ||
-    job.declarationKey
-  ) {
-    throw new TypeError(
-      "Caller automations require a captured tool cap and the original Telegram conversation.",
     );
   }
 }
@@ -278,12 +232,11 @@ export type CronCallerScope = {
   kind: "agentTool";
   creatorProfileId?: string;
   personalProfileId?: string;
+  personalScopes?: readonly string[];
   personalOwner?: OpenClawIdTunnelPrincipal["authority"];
   personalRunsAllowed?: true;
   personalEditsOnly?: true;
-  /** Admission restricted this call to the current human reminders. */
-  personalReminder?: true;
-  personalReminderOrigin?: import("../cron-creator-authority-grant.js").PersonalReminderOrigin;
+  personalRemindersOnly?: true;
   agentId: string;
   sessionKey?: string;
   accountId: string;
@@ -357,11 +310,17 @@ export function readCronCallerScope(
         ...(channelRequester ? { channelRequester } : {}),
       }
     : authenticatedRequesterProvenance;
+  const creatorProfileId =
+    grantProvenance?.creatorProfileId ??
+    requesterCreatorProfileId(getGatewayToolCallerIdentity()?.requesterOrigin);
   return {
     kind: "agentTool",
     ...(grantProvenance?.personalProfileId
       ? {
           personalProfileId: grantProvenance.personalProfileId,
+          personalScopes:
+            grantProvenance.personalScopes ??
+            readPersonalScopes(grantProvenance.personalProfileId, operator),
           ...(grantProvenance.personalProfileId === GATEWAY_OWNER_PROFILE_ID &&
           operator?.canonicalIdentity?.profileId === GATEWAY_OWNER_PROFILE_ID &&
           operator.openclawIdPrincipal?.kind === "owner" &&
@@ -377,23 +336,13 @@ export function readCronCallerScope(
     client?.internal?.operatorRunAuthority?.participationCeiling
       ? { personalEditsOnly: true }
       : {}),
-    ...(grantProvenance?.creatorProfileId
-      ? { creatorProfileId: grantProvenance.creatorProfileId }
-      : {}),
-    ...(grantProvenance?.personalReminder
-      ? {
-          personalReminder: true as const,
-          personalReminderOrigin: grantProvenance.personalReminder,
-        }
-      : {}),
-    agentId: normalizeAgentId(grantProvenance?.personalReminder?.agentId ?? identity.agentId),
-    sessionKey:
-      grantProvenance?.personalReminder?.sessionKey ?? (identity.sessionKey?.trim() || undefined),
-    accountId: normalizeAccountId(
-      grantProvenance?.personalReminder?.accountId ?? identity.turnSourceAccountId,
-    ),
+    ...(grantProvenance?.personalRemindersOnly ? { personalRemindersOnly: true } : {}),
+    ...(creatorProfileId ? { creatorProfileId } : {}),
+    agentId: normalizeAgentId(identity.agentId),
+    sessionKey: identity.sessionKey?.trim() || undefined,
+    accountId: normalizeAccountId(identity.turnSourceAccountId),
     currentJobId,
-    manageAll: grantProvenance?.personalReminder ? undefined : manageAll,
+    manageAll,
     ...(toolsAllowProvenance ? { toolsAllowProvenance } : {}),
     ...(surfaceProvenance && identity.cronExecToolTarget?.host === "gateway"
       ? {
@@ -544,7 +493,7 @@ function usesOnlyPersonalJobs(scope: CronCallerScope) {
 }
 
 export function cronJobMatchesCallerScope(params: {
-  job: CronJob & Partial<Pick<CronStoredJob, "createdActor">>;
+  job: CronJob;
   callerScope: CronCallerScope | undefined;
   defaultAgentId?: string;
   allowCurrentJob?: boolean;
@@ -553,38 +502,10 @@ export function cronJobMatchesCallerScope(params: {
   if (!params.callerScope) {
     return true;
   }
-  if (params.callerScope.manageAll && !params.callerScope.personalReminder) {
+  if (params.callerScope.manageAll) {
     params.callerScope.manageAll();
     return true;
   }
-  // Shared topics have one session but many humans. Require the durable human owner
-  // and the exact originating session/account before any legacy visibility fallback.
-  if (params.callerScope.personalReminder) {
-    const profileId = params.callerScope.creatorProfileId;
-    if (
-      !profileId ||
-      params.job.ownerProfileId !== profileId ||
-      params.job.createdActor?.type !== "human" ||
-      params.job.createdActor.source !== "profile" ||
-      params.job.createdActor.id !== profileId ||
-      !params.callerScope.sessionKey ||
-      params.job.owner?.sessionKey !== params.callerScope.sessionKey ||
-      !params.job.owner?.accountId ||
-      normalizeAccountId(params.job.owner?.accountId) !== params.callerScope.accountId ||
-      (params.job.delivery?.mode !== "announce" && params.job.delivery?.mode !== "none") ||
-      params.job.delivery.channel !== "telegram" ||
-      params.job.delivery.to !== params.callerScope.personalReminderOrigin?.to ||
-      String(params.job.delivery.threadId ?? "") !==
-        String(params.callerScope.personalReminderOrigin?.threadId ?? "") ||
-      normalizeAccountId(params.job.delivery.accountId) !== params.callerScope.accountId ||
-      params.job.scheduledToolPolicy?.mode !== "account"
-    ) {
-      return false;
-    }
-  }
-  // Command cron is an operator-admin automation surface, not a model-visible
-  // agent tool capability. Hide it before owner/routing fallback can expose
-  // payload env, watched commands, or manual force-run controls.
   if (isOperatorCommandCronJob(params.job)) {
     return false;
   }
@@ -639,7 +560,7 @@ export function cronJobMatchesDeclarationScope(params: {
   defaultAgentId?: string;
 }): boolean {
   if (
-    gatewayOperatorSnapshot(params.job.operatorSource?.source)?.participationCeiling &&
+    params.job.guestLimit &&
     (!params.creatorProfileId || params.job.ownerProfileId !== params.creatorProfileId)
   ) {
     return false;
@@ -654,9 +575,12 @@ export function cronJobMatchesDeclarationScope(params: {
         cronTrustedJobOwnedByCaller(params.job, params.callerScope, { requireAccount: true })
       );
     }
+    const editor = params.callerScope.personalProfileId ?? params.creatorProfileId;
     return (
       (Boolean(params.callerScope.manageAll) ||
         params.job.scheduledToolPolicy?.mode !== "trusted") &&
+      (!isAnotherPersonsCronJob(params.job, editor) ||
+        (Boolean(params.callerScope.manageAll) && editor === undefined)) &&
       cronJobMatchesCallerScope(params)
     );
   }

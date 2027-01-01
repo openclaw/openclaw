@@ -91,6 +91,11 @@ const enChatSession = {
     },
     sessionHeader: {
       sideChat: "Side chat",
+      sideChats: "Side chats in this chat",
+      newSideChat: "New side chat",
+      newSideChatShort: "New",
+      sideChatBehind: "The main chat has moved on.",
+      sideChatStartNew: "Start new",
       people: "People",
       participants: "Participants",
       mentionRejected: "Couldn’t insert the mention. Return to the message box and try again.",
@@ -139,6 +144,8 @@ const enChatSession = {
       eventTitleOne: "1 cloud workspace conflict",
       eventTitleMany: "{count} cloud workspace conflicts",
       eventDescription: "OpenClaw kept the local versions where changes conflicted.",
+      folderCopyNote:
+        "A saved folder holds only the files the cloud device changed, so move them into your folder instead of replacing it.",
     },
     skillLearned: {},
     asyncQuestions: {

@@ -1,9 +1,11 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readPersonalScopes } from "../cron/personal-management.js";
 import type { CronScheduledToolCallerOrigin } from "../cron/scheduled-tool-policy.js";
 import {
-  CRON_MANAGEMENT_METHODS,
+  CRON_MANAGEMENT_GRANT_METHODS,
+  CRON_MANAGEMENT_ONLY_METHODS,
   createCronCreatorAuthorityRunScope,
   hasCronAuthenticatedRequester,
   isCronModelManagementAllowed,
@@ -22,11 +24,6 @@ import {
   type AgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
 import { AsyncContext } from "../shared/async-context.js";
-import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import {
-  assertAdmittedRunOperatorAuthority,
-  type AdmittedRunOperatorAuthority,
-} from "./admitted-run-context.js";
 import { requesterCreatorProfileId } from "./requester-origin.js";
 import type {
   CronCreatorToolAuthorityMaterialization,
@@ -35,9 +32,9 @@ import type {
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 type CronCreatorAuthorityResolver = NonNullable<CronToolOptions["resolveCreatorToolAuthority"]>;
-type CronCreatorAuthorityMaterializer = (options?: {
-  signal?: AbortSignal;
-}) => Promise<CronCreatorToolAuthorityMaterialization>;
+type CronCreatorAuthorityMaterializer = (
+  options?: Parameters<CronCreatorAuthorityResolver>[0],
+) => Promise<CronCreatorToolAuthorityMaterialization>;
 
 type CronCreatorAuthorityResolverScope = {
   resolve: CronCreatorAuthorityMaterializer;
@@ -53,7 +50,7 @@ export function createCronCreatorAuthorityCapability(
   callerScopedCreation?: true,
   personal?: Pick<
     CronCreatorAuthorityRunScope,
-    "personalProfileId" | "personalEditsOnly" | "personalReminder"
+    "personalProfileId" | "personalScopes" | "personalEditsOnly" | "personalRemindersOnly"
   >,
 ): CronCreatorAuthorityCapability | undefined {
   const normalizedRunId = runId.trim();
@@ -77,116 +74,6 @@ const activeCronCreatorAuthorityResolver = new AsyncContext<CronCreatorAuthority
   Symbol("cronCreatorAuthorityResolver"),
 );
 
-export type PersonalReminderDelegation = Readonly<{
-  origin: NonNullable<CronCreatorAuthorityCapability["personalReminder"]>;
-  isCurrent: () => boolean;
-  /** Transfer the ingress-owned human source to the accepting child, exactly once. */
-  claim: () => { isCurrent: () => boolean; release: () => void } | undefined;
-}>;
-const personalReminderDelegations = resolveGlobalSingleton(
-  Symbol.for("openclaw.personalReminderDelegations"),
-  () => new WeakSet<object>(),
-);
-const personalReminderCancellationSignals = new WeakMap<
-  CronCreatorAuthorityCapability,
-  AbortSignal
->();
-
-/** Bind the admitted reply input cancellation fence even without channel lifecycle options. */
-export function bindPersonalReminderCancellationSignal(runId: string, signal: AbortSignal): void {
-  const scope = activeCronCreatorAuthority.getStore();
-  if (!scope?.personalReminder || !scope.active || scope.runId !== runId) {
-    return;
-  }
-  personalReminderCancellationSignals.set(scope, signal);
-}
-
-/** Capture only an active host-owned parent run, never child-supplied routing or identity. */
-export function capturePersonalReminderDelegation(
-  operator?: AdmittedRunOperatorAuthority,
-): PersonalReminderDelegation | undefined {
-  const scope = activeCronCreatorAuthority.getStore();
-  const caller = getGatewayToolCallerIdentity();
-  const authority = caller?.approvalAuthority;
-  if (
-    !scope?.personalReminder ||
-    !scope.active ||
-    scope.signal.aborted ||
-    scope.isCurrent?.() === false ||
-    !authority ||
-    authority.operationalRunInstance.runId !== scope.runId ||
-    !validateAgentRunDelegatedAuthority(authority) ||
-    !operator ||
-    operator.signal?.aborted ||
-    !scope.isCurrent ||
-    operator.profileId !== scope.personalReminder.profileId
-  ) {
-    return undefined;
-  }
-  try {
-    assertAdmittedRunOperatorAuthority(operator);
-  } catch {
-    return undefined;
-  }
-  const sourceIsCurrent = scope.isCurrent;
-  const cancellation = personalReminderCancellationSignals.get(scope);
-  // Without an independently observable cancellation fence, do not hand a
-  // child authority that could survive an explicit cancellation of its parent.
-  if (!cancellation) {
-    return undefined;
-  }
-  const isParentCurrent = () =>
-    scope.active &&
-    !scope.signal.aborted &&
-    !cancellation.aborted &&
-    !operator.signal?.aborted &&
-    sourceIsCurrent() &&
-    validateAgentRunDelegatedAuthority(authority);
-  let claimed = false;
-  const captured = Object.freeze({
-    origin: scope.personalReminder,
-    isCurrent: isParentCurrent,
-    claim: () => {
-      if (claimed || !isParentCurrent()) {
-        return undefined;
-      }
-      claimed = true;
-      let released = false;
-      return {
-        isCurrent: () => {
-          if (released || cancellation.aborted || operator.signal?.aborted) {
-            return false;
-          }
-          try {
-            return sourceIsCurrent();
-          } catch {
-            return false;
-          }
-        },
-        release: () => {
-          if (!released) {
-            released = true;
-          }
-        },
-      };
-    },
-  });
-  personalReminderDelegations.add(captured);
-  return captured;
-}
-
-export function isPersonalReminderDelegation(value: unknown): value is PersonalReminderDelegation {
-  return typeof value === "object" && value !== null && personalReminderDelegations.has(value);
-}
-
-/** Retain the Cron-only fence when tools materialize outside their creator scope. */
-export function bindActiveCronAuthorityCurrentness(
-  runId: string | undefined,
-): (() => boolean) | undefined {
-  const scope = activeCronCreatorAuthority.getStore();
-  return scope?.active && scope.runId === runId?.trim() ? scope.isCurrent : undefined;
-}
-
 function getCronManagementScope(runId: string | undefined) {
   const scope = activeCronCreatorAuthority.getStore();
   return scope && (scope.managementEntitlement || scope.personalProfileId) && scope.runId === runId
@@ -200,6 +87,7 @@ export function readPersonalCronGrant(runId: string | undefined) {
     ? {
         profileId: scope.personalProfileId,
         editsOnly: scope.personalEditsOnly,
+        remindersOnly: scope.personalRemindersOnly,
         callerScopedCreation: scope.callerScopedCreation,
       }
     : undefined;
@@ -252,6 +140,7 @@ export function captureActiveCronManagementAuthority(params: {
       lifecycleGeneration: string;
       managementEntitlement?: CronManagementEntitlement;
       personalProfileId?: string;
+      personalScopes?: readonly string[];
       isActive: () => boolean;
     }
   | undefined {
@@ -294,6 +183,9 @@ export function captureActiveCronManagementAuthority(params: {
         lifecycleGeneration: authority.lifecycleGeneration,
         managementEntitlement: scope.managementEntitlement,
         personalProfileId: scope.personalProfileId,
+        personalScopes:
+          scope.personalScopes ??
+          readPersonalScopes(scope.personalProfileId, caller.operatorAuthority),
         isActive,
       }
     : undefined;
@@ -320,55 +212,51 @@ export function bindCronManagementGrant(runId: string | undefined, config?: Open
   const managementOnly = scope.callerOrigin.kind === "unknown" && !scope.callerScopedCreation;
   const allowsMethod = (method: string) =>
     !managementOnly ||
-    CRON_MANAGEMENT_METHODS.some((allowed) => allowed === method) ||
+    CRON_MANAGEMENT_ONLY_METHODS.some((allowed) => allowed === method) ||
     (Boolean(scope.personalProfileId) && (method === "cron.plan" || method === "cron.add"));
   return {
     managementOnly,
     allowsMethod,
     mint: (method: string, signal?: AbortSignal) => {
-      if (!CRON_MANAGEMENT_METHODS.some((allowed) => allowed === method)) {
-        if (!allowsMethod(method)) {
-          throw new Error(
-            "This management-only turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.",
-          );
-        }
-        return undefined;
+      if (!allowsMethod(method)) {
+        throw new Error(
+          "This management-only turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.",
+        );
       }
-      return mintCronCreatorAuthorityGrant(scope, signal, undefined, { method, authority });
+      return CRON_MANAGEMENT_GRANT_METHODS.some((allowed) => allowed === method)
+        ? mintCronCreatorAuthorityGrant(scope, signal, undefined, { method, authority })
+        : undefined;
     },
   };
 }
 
 export function captureCronRequesterGrantIssuer(runId: string | undefined) {
+  const creatorProfileId = requesterCreatorProfileId(
+    getGatewayToolCallerIdentity()?.requesterOrigin,
+  );
   const scope = activeCronCreatorAuthority.getStore();
-  const creatorProfileId =
-    scope?.personalReminder?.profileId ??
-    requesterCreatorProfileId(getGatewayToolCallerIdentity()?.requesterOrigin);
   if (!scope || !hasCronAuthenticatedRequester(scope) || scope.runId !== runId) {
     return undefined;
   }
-  return Object.assign(
-    (
-      authority: AgentRunDelegatedAuthority,
-      signal?: AbortSignal,
-      sourceIsCurrent?: () => boolean,
-    ) => {
-      const isCurrent = () =>
-        authority.operationalRunInstance.runId === scope.runId &&
-        validateAgentRunDelegatedAuthority(authority) &&
-        sourceIsCurrent?.() !== false;
-      return mintCronCreatorAuthorityGrant(
-        scope,
-        signal,
-        undefined,
-        undefined,
-        "requester",
-        isCurrent,
-        creatorProfileId,
-      );
-    },
-    { personalReminder: scope.personalReminder },
-  );
+  return (
+    authority: AgentRunDelegatedAuthority,
+    signal?: AbortSignal,
+    sourceIsCurrent?: () => boolean,
+  ) => {
+    const isCurrent = () =>
+      authority.operationalRunInstance.runId === scope.runId &&
+      validateAgentRunDelegatedAuthority(authority) &&
+      sourceIsCurrent?.() !== false;
+    return mintCronCreatorAuthorityGrant(
+      scope,
+      signal,
+      undefined,
+      undefined,
+      "requester",
+      isCurrent,
+      creatorProfileId,
+    );
+  };
 }
 
 export function bindCronRequesterGrant(runId: string | undefined) {
@@ -378,9 +266,7 @@ export function bindCronRequesterGrant(runId: string | undefined) {
     authority &&
     authority.operationalRunInstance.runId === runId &&
     validateAgentRunDelegatedAuthority(authority)
-    ? Object.assign((signal?: AbortSignal) => issue(authority, signal), {
-        personalReminder: activeCronCreatorAuthority.getStore()?.personalReminder,
-      })
+    ? (signal?: AbortSignal) => issue(authority, signal)
     : undefined;
 }
 
@@ -409,9 +295,6 @@ export function runWithCronCreatorAuthorityCapability<T>(
   signal?: AbortSignal,
 ): T {
   const revoke = () => revokeCronCreatorAuthorityRunScope(scope);
-  if (signal) {
-    personalReminderCancellationSignals.set(scope, signal);
-  }
   signal?.addEventListener("abort", revoke, { once: true });
   if (signal?.aborted) {
     revoke();
@@ -496,7 +379,7 @@ export function bindActiveCronCreatorAuthorityResolver(
     const signal = operationSignal
       ? AbortSignal.any([authority.signal, operationSignal])
       : authority.signal;
-    const snapshot = await resolve({ signal });
+    const snapshot = await resolve({ ...options, signal });
     authority.signal.throwIfAborted();
     operationSignal?.throwIfAborted();
     if (!authority.active) {

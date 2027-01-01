@@ -86,28 +86,6 @@ struct ChatReadingSentTurnTests {
         #expect(reply.write == ChatReadingWrite(y: 900, reason: .follow))
     }
 
-    @Test func `keyboard up, a working row left under the finished reply neither lifts nor drops the turn`() {
-        var policy = ChatReadingPolicy()
-        policy.turnSent(Self.id, rest: .aboveComposer(reserve: 52), follows: true, glides: false)
-        _ = Self.pass(&policy, offset: 700, content: 1000, bottom: 300, turn: Self.turn)
-        // A finished reply lands while the run has not cleared: the working row is still under it.
-        let reply = ChatReadingRow(key: .cell(.row(UUID())), frame: CGRect(x: 0, y: 993, width: 390, height: 140))
-        let working = ChatReadingRow(key: .answer("run"), frame: CGRect(x: 0, y: 1133, width: 390, height: 50))
-        let rows = [Self.turn, reply, working]
-        let tail = ChatReadingPolicy.settlingTail(turn: Self.turn, rows: rows, workingRowOnly: true)
-        #expect(tail == 50)
-        let both = Self.pass(&policy, offset: 745, content: 1190 - tail, bottom: 300, turn: Self.turn)
-        #expect(both.write == ChatReadingWrite(y: 840, reason: .follow))
-        // The run clears and the working row goes: nothing moves.
-        #expect(Self.pass(&policy, offset: 840, content: 1140, bottom: 300, turn: Self.turn).write == nil)
-        // The reply row's marker can register a pass late: the gap above the working row is the reply.
-        #expect(ChatReadingPolicy.settlingTail(turn: Self.turn, rows: [Self.turn, working], workingRowOnly: true) == 50)
-        // Words in the live cell, or the working row straight under the turn: the live cell counts.
-        #expect(ChatReadingPolicy.settlingTail(turn: Self.turn, rows: rows, workingRowOnly: false) == 0)
-        let waiting = ChatReadingRow(key: .answer("run"), frame: CGRect(x: 0, y: 993, width: 390, height: 50))
-        #expect(ChatReadingPolicy.settlingTail(turn: Self.turn, rows: [Self.turn, waiting], workingRowOnly: true) == 0)
-    }
-
     @Test func `the glide leaves from where the transcript was and lands on the rest on the spring`() {
         var policy = ChatReadingPolicy()
         policy.turnSent(Self.id, rest: .aboveComposer(reserve: 52), follows: false, glides: true)

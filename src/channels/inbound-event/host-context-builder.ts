@@ -244,18 +244,6 @@ export function createHostChannelInboundEventContextBuilder<
             bindRequesterProfile(built, {
               ...requester,
               operatorAuthority: operator,
-              ...(operatorAuthority && prepared?.state === "linked"
-                ? {
-                    operatorIsCurrent: () =>
-                      owner.isLive() &&
-                      owner.resolveGatewayContext?.() === gateway &&
-                      batch.every((input) => input?.requesterProfile?.isCurrent()) &&
-                      links.every(
-                        (link) =>
-                          link?.state === "linked" && link.isCurrent(gateway.getRuntimeConfig()),
-                      ),
-                  }
-                : {}),
               isCurrent: () =>
                 owner.isLive() &&
                 owner.resolveGatewayContext?.() === gateway &&

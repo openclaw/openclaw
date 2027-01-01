@@ -1,5 +1,6 @@
 import type { ChatType } from "../../channels/chat-type.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { cronJobReadView } from "../../cron/job-read-view.js";
 import type { CronRuntimeAuthority } from "../../cron/runtime-authority.js";
 import type { CronCreatorAuthorityGrant } from "../../gateway/cron-creator-authority-grant.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
@@ -41,12 +42,12 @@ export type CronCreatorToolAuthoritySnapshot = Omit<
   holdsRuntimeAuthority?: true;
 };
 
+export type CronJobForUpdate = ReturnType<typeof cronJobReadView>;
+
 export type CronToolOptions = {
   modelContextWindowTokens?: number;
   getToolResultMaxBytes?: () => number | Promise<number>;
   requireCreationPlan?: boolean;
-  /** Host-admitted restricted reminder surface. */
-  personalReminder?: import("../../gateway/cron-creator-authority-grant.js").PersonalReminderOrigin;
   agentSessionKey?: string;
   agentId?: string;
   agentAccountId?: string;
@@ -56,11 +57,13 @@ export type CronToolOptions = {
   sandboxed?: boolean;
   sandboxContext?: SandboxContext;
   currentDeliveryContext?: DeliveryContext;
+  repairsAutomation?: boolean;
   currentChatType?: ChatType;
   creatorToolAllowlist?: CronCreatorToolAllowlistEntry[];
   creatorToolAllowlistCaptureRef?: CronToolsAllowCaptureRef;
   resolveCreatorToolAuthority?: (options?: {
     signal?: AbortSignal;
+    toolScope?: "visible" | "all";
   }) => Promise<CronCreatorToolAuthoritySnapshot>;
   creatorAuthorityUnavailableReason?: "queued-local-operator-configured-mcp";
   selfRemoveOnlyJobId?: string;

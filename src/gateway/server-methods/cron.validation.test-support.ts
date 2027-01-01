@@ -96,14 +96,15 @@ export function createCronTestContext(
         async (
           id: string,
           patch: Partial<CronJob>,
-          precondition: (job: CronJob, nowMs: number) => void | Promise<void>,
+          precondition: Parameters<CronService["updateWithPrecondition"]>[2],
           opts?: MutationOptions,
         ) => {
           const job = jobs.find((candidate) => candidate.id === id);
           if (!job) {
             throw new Error(`unknown automation id: ${id}`);
           }
-          await precondition(job, Date.now());
+          const validation = await precondition(job, Date.now());
+          await validation?.readDelivery();
           captureAuthority(opts);
           return await update(id, patch);
         },
@@ -150,6 +151,7 @@ export function createCronTestContext(
         const nextOffset = offset + pageJobs.length;
         return {
           jobs: freezeJsonSnapshot(structuredClone(pageJobs)),
+          selectedJobIds: matchesJob ? new Set(filteredJobs.map((job) => job.id)) : undefined,
           snapshotRevision: resolveCronListSnapshotRevision(
             filteredJobs,
             resolveCronListSnapshotRows(filteredJobs),
@@ -267,9 +269,10 @@ export function createCronCallerClient(
   sessionKey?: string,
   currentJobId?: string,
   currentJobExpiresAtMs = Date.now() + 60_000,
-  operationalRunId = `run-cron-validation-${randomUUID()}`,
 ): GatewayClient {
-  const operationalRunInstance = createOperationalRunInstanceRef(operationalRunId);
+  const operationalRunInstance = createOperationalRunInstanceRef(
+    `run-cron-validation-${randomUUID()}`,
+  );
   const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
   onTestFinished(() => {
     releaseAgentRunDelegatedAuthority(authority);
@@ -365,16 +368,8 @@ export function expectResponseError(
 
 export function callerClientWithCronCreatorAuthority(
   grant: CronCreatorAuthorityGrant,
-  operationalRunId = grant.runId,
 ): GatewayClient {
-  const client = createCronCallerClient(
-    "ops",
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    operationalRunId,
-  );
+  const client = createCronCallerClient("ops");
   client.internal!.agentRuntimeIdentity!.cronToolsAllowCapture = "final-executable-surface";
   client.internal!.agentRuntimeIdentity!.cronCreatorAuthorityGrant = grant;
   return client;

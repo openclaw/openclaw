@@ -4,7 +4,9 @@ import {
   resetFollowupTurnTestState,
 } from "./followup-turn-execution.test-support.js";
 import "./get-reply-run.runtime-mocks.test-support.js";
+import * as preparedQueue from "./get-reply-run-queue.js";
 
+vi.mock("./get-reply-run-queue.js", { spy: true });
 vi.mock("./reply-tool-authority.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./reply-tool-authority.js")>()),
   prepareReplyRunToolAuthority: () => ({
@@ -48,7 +50,10 @@ import {
   beginSessionEffect,
   captureSessionTarget,
 } from "../../sessions/session-controller.lifecycle.js";
-import { reserveSessionControllerSource } from "../../sessions/session-controller.mailbox.js";
+import {
+  holdSessionControllerSourceWithdrawal,
+  reserveSessionControllerSource,
+} from "../../sessions/session-controller.mailbox.js";
 import * as sessionNativeRuntime from "../../sessions/session-controller.native-runtime.js";
 import * as sessionQueries from "../../sessions/session-controller.queries.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
@@ -67,7 +72,6 @@ import {
   bindOwnerIngress,
   createOwnerIngress,
 } from "./get-reply-run.owner-ingress.test-support.js";
-import { registerQueuedPersonalReminderCase } from "./get-reply-run.queued-personal-reminder.test-support.js";
 import { registerQueuedReplyRoutingCases } from "./get-reply-run.queued-routing.test-support.js";
 import { registerPendingRequesterAuthorityCases } from "./get-reply-run.requester-authority.test-support.js";
 import { registerSteeringIntentProducerCases } from "./get-reply-run.steering-intent.test-support.js";
@@ -90,6 +94,7 @@ import {
   preparedTarget,
   resetPreparedReplySessionStore,
 } from "./get-reply-run.test-support.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { buildSourceConversationContexts } from "./groups.js";
 import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import {
@@ -442,8 +447,6 @@ function expectTurnText(call: ReturnType<typeof requireRunReplyAgentCall>, text:
 }
 
 describe("runPreparedReply media-only handling", () => {
-  registerQueuedPersonalReminderCase({ runPrepared });
-
   describe.each(["followup", "collect"] as const)("queued owner authority: %s", (mode) => {
     it.each([
       "owner",
@@ -1778,6 +1781,82 @@ describe("runPreparedReply media-only handling", () => {
     activeRun.complete();
   });
 
+  it.each(
+    (["interrupt", "reset"] as const).flatMap((kind) =>
+      (["before", "during"] as const).flatMap((start) =>
+        (["accepted", "refused"] as const).map((removal) => ({ kind, start, removal })),
+      ),
+    ),
+  )(
+    "keeps the running answer while Stop removes a newer $kind message, from $start preparation: $removal",
+    async ({ kind, start, removal }) => {
+      await useQueueMode(kind === "interrupt" ? "interrupt" : "followup");
+      const sessionId = "session-held-interrupt";
+      const storePath = "/tmp/openclaw-session-store.json";
+      const target = captureSessionTarget({
+        storeScope: storePath,
+        sessionKey: "session-key",
+        incarnation: sessionId,
+        agentId: "default",
+      });
+      const activeRun = createOperation(sessionId, { target });
+      activeRun.setPhase("running");
+      const cancel = vi.fn(() => activeRun.complete());
+      activeRun.attachBackend({ kind: "embedded", cancel });
+      const input = reserveSessionControllerSource("session-key", {
+        policy: { mode: "followup" },
+        target,
+      });
+      let hold: ReturnType<typeof holdSessionControllerSourceWithdrawal> | undefined;
+      const beginRemoval = () => {
+        hold ??= holdSessionControllerSourceWithdrawal(input);
+      };
+      if (start === "before") {
+        beginRemoval();
+      }
+      const queueWait = vi.mocked(preparedQueue.waitForPreparedReplyQueue);
+      vi.mocked(runReplyAgent).mockClear();
+      queueWait.mockClear();
+      const reply = Promise.allSettled([
+        runPrepared({
+          resetTriggered: kind === "reset",
+          isNewSession: false,
+          sessionId,
+          sessionEntry: { sessionId, updatedAt: 1 },
+          storePath,
+          opts: bindReplySourceInput(
+            {
+              onSessionPrepared: start === "during" ? beginRemoval : undefined,
+            } as InternalGetReplyOptions,
+            input,
+          ),
+        }),
+      ]);
+      try {
+        await vi.waitFor(() =>
+          expect(
+            vi.mocked(runReplyAgent).mock.calls.length + queueWait.mock.calls.length,
+          ).toBeGreaterThan(0),
+        );
+        if (removal === "accepted") {
+          hold!.commit(new Error("removed"));
+        }
+        hold?.release();
+        expect(cancel).not.toHaveBeenCalled();
+        activeRun.complete();
+        const [result] = await reply;
+        if (removal === "refused") {
+          expect(result).toEqual({ status: "fulfilled", value: { text: "ok" } });
+          expect(vi.mocked(runReplyAgent)).toHaveBeenCalledOnce();
+        }
+      } finally {
+        hold?.release();
+        activeRun.complete();
+        await reply;
+      }
+    },
+  );
+
   it.each([false, true])(
     "interrupts other operations but preserves its own reset admission (owned: %s)",
     async (owned) => {
@@ -2243,6 +2322,33 @@ describe("runPreparedReply media-only handling", () => {
       expect(requireRunReplyAgentCall(-1).followupRun.run.terminalReplyExpectation).toBe(expected);
     },
   );
+
+  it.each([
+    ["discord", "work", "Anna"],
+    ["discord", "home", undefined],
+    ["slack", "work", undefined],
+  ])("applies a saved sender on %s/%s only where it signed in", async (channel, account, name) => {
+    await runPrepared({
+      opts: {
+        internalEventExecution: {
+          turnSender: { messageProvider: "discord", accountId: "work", senderName: "Anna" },
+          onStarted: vi.fn(),
+          onTerminal: vi.fn(),
+        },
+      },
+      ...turn("The build is done.", {
+        ...createProviderSurface(channel),
+        InternalTurnSource: "event",
+        ChatType: "group",
+        OriginatingChannel: channel,
+        OriginatingTo: "group:1",
+        AccountId: account,
+      }),
+    });
+    const { requesterOrigin } = requireRunReplyAgentCall(-1).followupRun.run;
+    expect(requesterOrigin?.senderName).toBe(name);
+    expect(requesterOrigin).toMatchObject({ messageProvider: channel, accountId: account });
+  });
 
   it.each(["background-task", "exec-event"])(
     "keeps event metadata private and preserves %s provenance",

@@ -49,8 +49,6 @@ Triggers, scripts and record_result: continue healthy checks. For a broken check
     : "";
   return `Schedule saved reminders, recurring work, cross-session follow-ups${params.triggersEnabled ? ", condition watchers" : ""}. A one-time wait inside this conversation (CI, a deploy, a short delay) is not an automation: run one background exec that exits when the condition holds. Never model-poll.
 
-LINKED TELEGRAM CALLERS: For a personal reminder from a linked user with operator.cron, plan the names and add a time-based job (at, every, or cron) with an agentTurn payload. Omit sessionTarget for the current conversation's context or use "isolated" for a fresh session. Omit delivery to announce in the same chat and topic, or set delivery.mode to "none". Leave the agent, chat, topic, and bot account to the Gateway. Use toolsAllow: [] for a plain reminder, or name the available tools the task needs. Use list, get, update, or remove for the caller's own reminders. Manual runs require operator.write.
-
 ${choice}
 
 ACTIONS: status | list (includeDisabled, follow nextOffset) | get jobId | plan names | add job | update jobId job (partial; null clears) | remove jobId | run jobId (runMode:"due" by default, manual runs need runMode:"force"; an unfinished run returns runId: check it later with runs, never with a verification job) | runs jobId [runId] | wake text | bind jobId. Before add, call plan with ALL requested names in order, then add each job. For multiple jobs, include the one-based position. ${scope}: an empty list or not-found never proves an automation is absent; never recreate a known one, report the limit instead. New jobs are enabled by default. Use enabled:false only for an explicit pause.
@@ -60,7 +58,7 @@ SCHEDULE: for local times use the requested zone or this turn's sender_time_zone
 - {kind:"every",everyMs} waits one interval before the first run by default.
 - {kind:"cron",expr,tz?}: wall time in tz (default Gateway host zone).${watcherSchedules}
 
-TARGET: "current" = detached run with this conversation's context, workspace and sandbox (default for agentTurn). "isolated" = fresh session. "main" = heartbeat lane with payload {kind:"systemEvent",text}. With permission to schedule a named session, "session:<key>" runs inside that conversation. To resume it later, use an at schedule and an agentTurn message with instructions for the next turn. For a standalone recurring duty, prefer a dedicated "session:<name>". Pacing {min?,max?} + next_check in:"15m" inside the run sets a dynamic cadence.
+TARGET: "current" = detached run with this conversation's context, workspace and sandbox (default for agentTurn). "isolated" = fresh session. "main" = heartbeat lane with payload {kind:"systemEvent",text}. "session:<key>" = a turn inside that conversation; to resume this conversation later, add an at job with sessionTarget "session:<your session key from Runtime>" and an agentTurn message with instructions for your next turn. For a standalone recurring duty, prefer a dedicated "session:<name>". Pacing {min?,max?} + next_check in:"15m" inside the run sets a dynamic cadence.
 
 DELIVERY: omitted = announce the final result to ${resultRoute}. Set channel/to/accountId/threadId only when the user names that destination; the chat or topic you are in is never a reason to set them; mode:"none" stays silent; mode:"webhook" POSTs to \`to\`. Failures of a job created here are reported to this conversation's agent first.
 

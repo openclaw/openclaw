@@ -5,11 +5,6 @@ import { replayScheduledContextFixture } from "../../src/cron/execution-context.
 import { resolveScheduledRequester } from "../../src/cron/execution-context.js";
 import { resolveCronRunToolsAllow } from "../../src/cron/tools-allow.js";
 import type { CronStoredJob } from "../../src/cron/types.js";
-import {
-  decodeGatewayOperatorRecoverySource,
-  gatewayOperatorSnapshot,
-  type RestartRecoveryOperatorSource,
-} from "../../src/gateway/operator-run-recovery-source.codec.js";
 
 vi.mock("../../src/cron/isolated-agent/model-selection.js", async (importOriginal) => {
   const actual =
@@ -47,37 +42,6 @@ function storedJob(overrides: Partial<CronStoredJob>): CronStoredJob {
   } as CronStoredJob;
 }
 
-const operatorSource = {
-  executionRevision: "private-revision",
-  source: {
-    version: 1,
-    agentId: "ops",
-    sessionKey: parentKey,
-    sessionId: "private-session",
-    lifecycleRevision: "private-rev",
-    sourceRunId: "private-run",
-    snapshot: {
-      profileId: "private-profile",
-      scopes: ["operator.admin"],
-      assignedRole: null,
-      githubLogin: "private-login",
-      grant: null,
-      aliasBindingIds: [],
-      authPolicy: {
-        generation: "",
-        grantGeneration: "private-generation",
-        role: "operator",
-        authMethod: "token",
-      },
-      controlUiAdmin: true,
-      localOperator: false,
-      sourceIngress: "control-ui",
-    },
-  },
-} as unknown as NonNullable<CronStoredJob["operatorSource"]> & {
-  source: Extract<RestartRecoveryOperatorSource, { kind?: undefined }>;
-};
-
 const liveRow = {
   sessionId: "private-session",
   lifecycleRevision: "private-rev",
@@ -85,88 +49,23 @@ const liveRow = {
   sandboxRequired: false,
 };
 
-function parentFixture(
-  row: Parameters<typeof anonymizeParentRow>[0] = liveRow,
-  source: NonNullable<CronStoredJob["operatorSource"]> = operatorSource,
-) {
-  const job = storedJob({ operatorSource: source });
-  return { job: anonymize(job, "ops", 1), parentRow: anonymizeParentRow(row, job) };
+function parentFixture(row: Parameters<typeof anonymizeParentRow>[0] = liveRow) {
+  const job = storedJob({
+    ownerProfileId: "private-profile",
+    sourceConversation: {
+      sessionKey: parentKey,
+      sessionId: "private-session",
+      lifecycleRevision: "private-rev",
+    },
+  });
+  return { job: anonymize(job, 1), parentRow: anonymizeParentRow(row, job) };
 }
 
 describe("cron context replay fixtures", () => {
-  it.each(["control-ui", "principal"] as const)(
-    "keeps a %s operator-source parent as the fixture's principal",
-    (sourceIngress) => {
-      const source = structuredClone(operatorSource);
-      if (sourceIngress === "principal") {
-        const {
-          automationAdmin: _automationAdmin,
-          authPolicy: _auth,
-          device: _device,
-          sharedGeneration: _generation,
-          ...snapshot
-        } = source.source.snapshot;
-        source.source.snapshot = {
-          ...snapshot,
-          sourceIngress,
-          ingress: {
-            pluginId: "private-plugin",
-            audienceId: "private-audience",
-            recoveryId: "private-issuance",
-          },
-          controlUiAdmin: false,
-          localOperator: false,
-        };
-      }
-      const fixture = parentFixture(liveRow, source);
-      expect(gatewayOperatorSnapshot(fixture.job.operatorSource?.source)?.sourceIngress).toBe(
-        sourceIngress,
-      );
-      expect(() =>
-        decodeGatewayOperatorRecoverySource(fixture.job.operatorSource?.source),
-      ).not.toThrow();
-      if (sourceIngress === "principal") {
-        expect(fixture.job.operatorSource?.source.snapshot).not.toHaveProperty("authPolicy");
-      }
-
-      expect(JSON.stringify(fixture)).not.toMatch(/private/);
-      expect(replayScheduledContextFixture(fixture)).toMatchObject({
-        status: "ready",
-        principal: "parent",
-      });
-    },
-  );
-
-  it("anonymizes a channel operator source while retaining its parent", () => {
-    const source: NonNullable<CronStoredJob["operatorSource"]> = {
-      executionRevision: "private-revision",
-      source: {
-        version: 1,
-        kind: "channel",
-        agentId: "ops",
-        sessionKey: parentKey,
-        sessionId: "private-session",
-        lifecycleRevision: "private-rev",
-        sourceRunId: "private-run",
-        snapshot: {
-          reference: { version: 1, id: "c083c5f9-1134-4412-bdd1-ea7f2c12c167" },
-          profileId: "private-profile",
-          scopes: ["operator.write"],
-        },
-      },
-    };
-    const fixture = parentFixture(liveRow, source);
-    const decoded = decodeGatewayOperatorRecoverySource(fixture.job.operatorSource?.source);
-    expect(decoded).toMatchObject({
-      kind: "channel",
-      sessionId: "parent-session",
-      snapshot: {
-        profileId: "profile-1",
-        reference: { version: 1, id: "00000000-0000-4000-8000-000000000001" },
-        scopes: ["operator.write"],
-      },
-    });
-    expect(JSON.stringify(fixture)).not.toMatch(/private|c083c5f9/);
+  it("keeps a person's job without naming them", () => {
+    const fixture = parentFixture();
+    expect(fixture.job.ownerProfileId).toBe("profile-1");
+    expect(JSON.stringify(fixture)).not.toMatch(/private/);
     expect(replayScheduledContextFixture(fixture)).toMatchObject({
       status: "ready",
       principal: "parent",
@@ -188,7 +87,7 @@ describe("cron context replay fixtures", () => {
       },
     } as Partial<CronStoredJob>);
 
-    const requester = resolveScheduledRequester(anonymize(job, "ops", 1));
+    const requester = resolveScheduledRequester(anonymize(job, 1));
 
     expect(requester).toEqual({
       kind: "channel",
@@ -216,7 +115,7 @@ describe("cron context replay fixtures", () => {
       { kind: "systemEvent", text: "private text", toolsAllow },
     ] as const) {
       const job = storedJob({ payload });
-      const fixture = anonymize(job, "ops", 1);
+      const fixture = anonymize(job, 1);
       expect(JSON.stringify(fixture)).not.toMatch(/private/);
       expect(fixture.payload.kind).toBe(job.payload.kind);
       expect(resolveCronRunToolsAllow(fixture)).toEqual(toolsAllow);
@@ -251,7 +150,7 @@ describe("cron context replay fixtures", () => {
       },
       ...fields,
     } as Partial<CronStoredJob>);
-    const fixture = anonymize(job, "ops", 1);
+    const fixture = anonymize(job, 1);
 
     expect(resolveCronRunToolsAllow(fixture)).toEqual(["read"]);
     expect(JSON.stringify(fixture)).not.toMatch(/private/);

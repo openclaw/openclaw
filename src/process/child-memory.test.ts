@@ -120,16 +120,24 @@ it("reserves host and Gateway RAM instead of imposing a per-command quarter cap"
   vi.spyOn(os, "totalmem").mockReturnValue(192 * GiB);
   const constrained = vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
   const rss = vi.spyOn(process.memoryUsage, "rss").mockReturnValue(8 * GiB);
-  expect(getHostExecMemoryBudget()?.memoryBytes).toBe(144 * GiB);
-  expect(getHostExecMemoryBudget()?.swapBytes).toBe(48 * GiB);
+  expect(getHostExecMemoryBudget()).toEqual({
+    memoryBytes: 144 * GiB,
+    swapBytes: 48 * GiB,
+    throttleBytes: 168 * GiB,
+  });
   constrained.mockReturnValue(64 * GiB);
-  expect(getHostExecMemoryBudget()?.memoryBytes).toBe(44 * GiB);
-  expect(getHostExecMemoryBudget()?.swapBytes).toBe(16 * GiB);
+  expect(getHostExecMemoryBudget()).toEqual({
+    memoryBytes: 44 * GiB,
+    swapBytes: 16 * GiB,
+    throttleBytes: 52 * GiB,
+  });
   constrained.mockReturnValue(4 * GiB);
   rss.mockReturnValue(GiB);
   expect(getHostExecMemoryBudget()?.memoryBytes).toBe(2 * GiB);
+  expect(getHostExecMemoryBudget()?.throttleBytes).toBe((5 * GiB) / 2);
   rss.mockReturnValue((9 * GiB) / 4);
   expect(getHostExecMemoryBudget()?.memoryBytes).toBe((7 * GiB) / 8);
+  expect(getHostExecMemoryBudget()?.throttleBytes).toBe((7 * GiB) / 8);
   rss.mockReturnValue((9 * GiB) / 4 + 4096);
   expect(getHostExecMemoryBudget()?.memoryBytes).toBe(895 * 1024 ** 2);
   rss.mockReturnValue(GiB);
@@ -198,11 +206,16 @@ it.each([
   expect(getHostExecMemoryBudget()).toEqual({
     memoryBytes: (group === "/" ? 6 : 3) * GiB,
     swapBytes: 0,
+    throttleBytes: (group === "/" ? 7 : 3.5) * GiB,
   });
   delete files[`${root}/memory.max`];
   delete files[`${root}/memory.swap.max`];
   if (group !== "/") {
-    expect(getHostExecMemoryBudget()).toEqual({ memoryBytes: 3 * GiB, swapBytes: GiB / 2 });
+    expect(getHostExecMemoryBudget()).toEqual({
+      memoryBytes: 3 * GiB,
+      swapBytes: GiB / 2,
+      throttleBytes: 3.5 * GiB,
+    });
   }
 });
 

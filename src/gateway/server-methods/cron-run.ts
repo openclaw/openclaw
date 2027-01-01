@@ -3,17 +3,15 @@ import {
   errorShape,
   validateCronRunParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { readCronOwnerApprovedAccount } from "../../cron/owner-account.js";
 import { isInvalidCronSessionTargetIdError } from "../../cron/session-target.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { readResidentUserProfileId } from "../../state/user-profile-list.js";
 import { isRecord } from "../../utils.js";
 import { getCronManagementAuthority } from "../cron-creator-authority-grant.js";
-import { CronPermissionRefusal } from "../operator-refusal.js";
+import { CronPermissionRefusal, refuseCronOwnerAccountRun } from "../operator-refusal.js";
 import { getGatewayProcessInstanceId } from "../process-instance.js";
-import {
-  assertCallerAutomationFailureAlertAllowed,
-  assertCronModelJobAllowed,
-  resolveCronMutationCommitGuard,
-} from "./cron-caller-scope.js";
+import { assertCronModelJobAllowed, resolveCronMutationCommitGuard } from "./cron-caller-scope.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
 import { assertHumanCronExecutionAccess } from "./cron-human-owner.js";
 import { cronRunQueuesBehindCaller } from "./cron-input-validation.js";
@@ -40,24 +38,28 @@ export const cronRunHandler = scopedCronJobHandler(
     const cfg = context.getRuntimeConfig();
     try {
       assertHumanCronExecutionAccess(human, job);
+      const requester = client?.internal?.agentRuntimeIdentity
+        ? client.internal.operatorRunAuthority
+        : undefined;
+      const requesterId = requester?.canonicalIdentity?.profileId;
+      const allowed = requester
+        ? requester.scopes.includes("operator.admin") ||
+          Boolean(
+            requesterId &&
+            job.ownerProfileId &&
+            (readResidentUserProfileId(requesterId) ?? requesterId) ===
+              (readResidentUserProfileId(job.ownerProfileId) ?? job.ownerProfileId),
+          )
+        : human.admin || human.owns(job);
+      if (!allowed && (await readCronOwnerApprovedAccount(job))) {
+        throw refuseCronOwnerAccountRun();
+      }
       assertCronModelJobAllowed(client, cfg, job);
-      assertCallerAutomationFailureAlertAllowed(job, callerScope);
       const commitGuard = resolveCronMutationCommitGuard(
         options,
         { human, callerScope, jobId, allowPersonalRun: true },
         {
           modelJobPolicy: { config: cfg, jobId },
-          ...(callerScope?.personalReminder
-            ? {
-                assertCurrent: () => {
-                  const current = context.cron.getJob(jobId);
-                  if (!current) {
-                    throw new TypeError("Automation no longer exists.");
-                  }
-                  assertCallerAutomationFailureAlertAllowed(current, callerScope);
-                },
-              }
-            : {}),
         },
       );
       result = await context.cron.enqueueRun(jobId, p.mode ?? "force", { commitGuard });

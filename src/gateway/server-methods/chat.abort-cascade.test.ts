@@ -254,6 +254,38 @@ describe("descendant cascade ownership", () => {
     },
   );
 
+  it("stops a selected helper before reporting a failed queued agent Stop", async () => {
+    const childKey = "agent:main:subagent:queued-stop";
+    await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
+    await writeSession(childKey, "queued-stop");
+    await registerDescendant("queued-stop", childKey, { requesterTurnRunId: "parent-turn" });
+    const waiting = createActiveRun(mainIdentity.sessionKey, {
+      ...mainIdentity,
+      runId: "waiting",
+      queued: true,
+    });
+    waiting.adapter.kind = "agent";
+    waiting.adapter.stopQueuedInput = async () => {
+      throw new Error("Stop write failed");
+    };
+    await expect(
+      stop({
+        handler: cascade,
+        context: createChatAbortContext({
+          sources: [
+            ["parent-turn", mainRun()],
+            ["waiting", waiting],
+          ],
+        }),
+        request: { sessionKey: mainIdentity.sessionKey, userInitiated: true },
+        client: requestOwner,
+      }),
+    ).rejects.toThrow("Stop write failed");
+    expect(await getSubagentRunByChildSessionKey(childKey)).toMatchObject({
+      endedReason: "subagent-killed",
+    });
+  });
+
   it("cancels the native children of every turn a run-less Stop stops", async () => {
     await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
     const turns = ["first-turn", "second-turn"].map((runId) => {

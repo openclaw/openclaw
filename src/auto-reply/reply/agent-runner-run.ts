@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { resolveDefaultAgentId } from "../../agents/agent-scope-config.js";
-import { bindPersonalReminderCancellationSignal } from "../../agents/cron-creator-authority-context.js";
 import {
   isRequiredReplyExpectation,
   resolveReplyCompletion,
@@ -19,6 +18,7 @@ import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { waitsForChatResult } from "../../sessions/session-controller.contracts.js";
 import {
   markSessionControllerInputQueuedBehindStuckRun,
   notifySessionControllerInputSteering,
@@ -134,10 +134,6 @@ export async function runReplyAgent(
   ].filter((signal): signal is AbortSignal => signal !== undefined);
   followupRun.abortSignal =
     upstreamSignals.length > 1 ? AbortSignal.any(upstreamSignals) : upstreamSignals[0];
-  bindPersonalReminderCancellationSignal(
-    runId,
-    followupRun.abortSignal ?? controllerInput.abortSignal,
-  );
   const preparationResources: { stopBlockReply?: () => void } = {};
   const inputGeneration = getAgentEventLifecycleGeneration();
   try {
@@ -312,7 +308,7 @@ export async function runReplyAgent(
     const activeRunQueueAction = resolveActiveRunQueueAction({
       hasQueuedFollowups,
       interrupt: resolvedQueue.mode === "interrupt",
-      isActive: isActive || questionRequesterMismatch,
+      isActive: isActive || questionRequesterMismatch || waitsForChatResult(controllerInput),
       shouldFollowup: shouldFollowup || shouldQueueUnavailableSteer || questionRequesterMismatch,
       resetTriggered,
     });
@@ -431,6 +427,7 @@ export async function runReplyAgent(
     const replySessionKey = sessionKey ?? followupRun.run.sessionKey;
     const replyRouteThreadId = resolveRoutedDeliveryThreadId({
       ctx: sessionCtx,
+      replyChannel: followupRun.originatingChannel,
       sessionKey: replySessionKey,
     });
     const replyTurnKind = resolveReplyTurnKind(opts);
@@ -669,6 +666,9 @@ export async function runReplyAgent(
         config: cfg,
         resolveVisibleReplyDelivery,
         userTurnAccepted: followupRun.userTurnTranscriptRecorder?.hasPersisted() === true,
+        ...(followupRun.run.sourceReplyDeliveryMode === "message_tool_only"
+          ? {}
+          : { onObservedReplyDelivery: runOpts.onObservedReplyDelivery }),
         replyExpectation,
         replyOperation,
         resolvedVerboseLevel,

@@ -569,15 +569,17 @@ describe("CronService persists delivered status", () => {
         lastRunStatus: "error",
         lastDelivered: verified,
         lastDeliveryStatus: deliveryStatus,
-        lastDeliveryError: verified ? undefined : error,
+        lastError: error,
+        lastDeliveryError: undefined,
       });
       expectFields(event, {
         completionStatus: "failed",
         delivered: verified,
         deliveryStatus,
-        ...(!verified
-          ? { failureNotificationDelivery: expect.objectContaining({ status: "unknown" }) }
-          : { deliveryError: undefined }),
+        deliveryError: undefined,
+        ...(!verified && {
+          failureNotificationDelivery: expect.objectContaining({ status: "unknown" }),
+        }),
       });
     },
   );

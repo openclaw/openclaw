@@ -182,7 +182,18 @@ export function createCronFixture(
   listConfiguredChannels: () => Promise<string[]> = async () => [],
   config: OpenClawConfig = cfg,
   deps: Partial<
-    Pick<CronServiceDeps, "runIsolatedAgentJob" | "enqueueSessionEvent" | "sendCronFailureAlert">
+    Pick<
+      CronServiceDeps,
+      | "cronConfig"
+      | "nowMs"
+      | "evaluateCronTrigger"
+      | "runIsolatedAgentJob"
+      | "runSessionEvent"
+      | "enqueueSessionEvent"
+      | "resolveOriginDeliveryContext"
+      | "sendCronFailureAlert"
+      | "onEvent"
+    >
   > = {},
 ) {
   const storePath = path.join(stateDir, "cron", "jobs.json");
@@ -226,6 +237,8 @@ export async function createCreatorTransportTools(params: {
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
   sandbox?: SandboxContext;
   turnSourceChannel?: string;
+  turnSourceTo?: string;
+  turnSourceThreadId?: string | number;
   trigger?: string;
   inputProvenance?: InputProvenance;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
@@ -333,6 +346,8 @@ export async function createCreatorTransportTools(params: {
         ...session,
         agentHarnessId: "openclaw",
         messageChannel: params.turnSourceChannel,
+        currentChannelId: params.turnSourceTo,
+        currentThreadTs: params.turnSourceThreadId?.toString(),
       },
       async () => {
         const identity = gatewayCaller.getGatewayToolCallerIdentity();

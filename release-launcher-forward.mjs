@@ -3,8 +3,7 @@
 // beside this tree, naming the launcher. Service definitions, PATH shims and scripts written
 // before the conversion keep naming this tree and reach the current release through it.
 // A tree inside the releases directory never forwards (it is what the launcher starts).
-// Reinstalling the package replaces the tree and drops the marker, so it runs itself again.
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -28,6 +27,22 @@ function rootControlsLauncherPath(launcher) {
   }
 }
 
+function trustedLauncher(launcher) {
+  if (!launcher || process.geteuid?.() !== 0) {
+    return launcher;
+  }
+  try {
+    const canonical = realpathSync(launcher);
+    if (
+      rootControlsLauncherPath(launcher) &&
+      (canonical === launcher || rootControlsLauncherPath(canonical))
+    ) {
+      return canonical;
+    }
+  } catch {}
+  return null;
+}
+
 function readLauncher(root) {
   for (const marker of [
     path.join(root, ".openclaw-launcher"),
@@ -36,19 +51,6 @@ function readLauncher(root) {
     try {
       const launcher = readFileSync(marker, "utf8").trim();
       if (launcher && existsSync(launcher)) {
-        if (process.geteuid?.() === 0) {
-          const canonical = realpathSync(launcher);
-          if (
-            !rootControlsLauncherPath(launcher) ||
-            (canonical !== launcher && !rootControlsLauncherPath(canonical))
-          ) {
-            console.error(
-              `OpenClaw: Not forwarding to release launcher ${launcher}: root requires root-owned files and parent directories that are not group/other writable. Continuing with this installed package. Run as the service account with its existing state selectors, or have the deployment owner fix launcher ownership and permissions.`,
-            );
-            return null;
-          }
-          return canonical;
-        }
         return launcher;
       }
     } catch {}
@@ -77,16 +79,41 @@ function isUnreadableWindowsReleaseLink(error, launcher) {
 }
 
 /** Imports the launcher and returns true when this tree should not run itself. */
-export async function forwardToReleaseLauncher(rootUrl) {
+export async function forwardToReleaseLauncher(rootUrl, beforeProfileLaunch) {
   if (process.env[FORWARDED_ENV] === "1") {
     return false;
   }
   const root = fileURLToPath(rootUrl);
-  const launcher = readLauncher(root);
+  const marker = readLauncher(root);
+  let launcher;
+  if (
+    beforeProfileLaunch &&
+    process.platform === "linux" &&
+    path.basename(path.dirname(root)) === "node_modules" &&
+    (process.env.OPENCLAW_PROFILE?.trim() ||
+      process.argv.some(
+        (arg) => arg === "--dev" || arg === "--profile" || arg.startsWith("--profile="),
+      ))
+  ) {
+    const candidate = await import(new URL("dist/cli/profile-launcher.js", rootUrl).href)
+      .then(({ resolveProfileLauncher }) => resolveProfileLauncher(root, marker))
+      .catch(() => null);
+    launcher = trustedLauncher(candidate);
+    if (launcher && (await beforeProfileLaunch())) {
+      return true;
+    }
+  }
+  launcher ??= trustedLauncher(marker);
+  if (!launcher && marker) {
+    console.error(
+      `OpenClaw: Not forwarding to release launcher ${marker}: root requires root-owned files and parent directories that are not group/other writable. Continuing with this installed package. Run as the service account with its existing state selectors, or have the deployment owner fix launcher ownership and permissions.`,
+    );
+  }
   if (!launcher || root.startsWith(path.join(path.dirname(launcher), "releases") + path.sep)) {
     return false;
   }
   process.env[FORWARDED_ENV] = "1";
+  const invoked = process.argv[1];
   // The launcher reads process.argv; argv[1] names it so its own classification applies.
   process.argv[1] = launcher;
   try {
@@ -95,10 +122,17 @@ export async function forwardToReleaseLauncher(rootUrl) {
     if (!isUnreadableWindowsReleaseLink(error, launcher)) {
       throw error;
     }
-    console.error(
-      "OpenClaw couldn’t start because Windows couldn’t open the link to the installed version. If you’re connected over SSH, open PowerShell directly on the Windows PC and try the command there.",
+    process.argv[1] = invoked;
+    const selected = path.resolve(
+      path.dirname(launcher),
+      readlinkSync(path.join(path.dirname(launcher), "openclaw")),
     );
-    process.exitCode = 1;
+    if (path.relative(root, selected) !== "") {
+      console.error(
+        `OpenClaw: Windows couldn’t open the link to the updated version, so this command runs the installed package in ${root}. To use the updated version, open PowerShell directly on the Windows PC.`,
+      );
+    }
+    return false;
   }
   return true;
 }

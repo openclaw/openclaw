@@ -61,9 +61,9 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     subagentRole: entry.subagentRole,
     subagentControlScope: entry.subagentControlScope,
     completionOwnerSessionKey: entry.completionOwnerSessionKey,
-    personalReminderSurface: entry.personalReminderSurface,
     inheritedToolPolicyVersion: entry.inheritedToolPolicyVersion,
     inheritedToolPolicySource: entry.inheritedToolPolicySource,
+    inheritedToolPolicyScope: entry.inheritedToolPolicyScope,
     delegatedOperatorSource: entry.delegatedOperatorSource,
     inheritedToolAllow: entry.inheritedToolAllow,
     inheritedToolDeny: entry.inheritedToolDeny,
@@ -84,6 +84,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     spawnedBy: entry.spawnedBy,
     spawnDepth: entry.spawnDepth,
     createdIndependently: entry.createdIndependently,
+    $creatorSession: entry.$creatorSession,
     parentSessionKey: entry.parentSessionKey,
     // Fork lineage, including the room a scheduled owner's tool policy reads.
     forkSource: entry.forkSource,
@@ -185,7 +186,7 @@ export type SessionEntryProjectionFacts = {
 };
 
 export type SessionEntryReplacementPublication = {
-  patchDiffBaselines?: ReadonlyMap<string, NonNullable<SessionEntry["sessionDiffBaseline"]>>;
+  patchDiffBaselines?: ReadonlyMap<string, string>;
   conversationPublication?: readonly import("./session-accessor.sqlite-conversation-publication.js").ConversationPublication[];
   transcriptInventoryUnchanged?: true;
   maintenancePlans?: readonly SessionMaintenancePreservationPlan[];

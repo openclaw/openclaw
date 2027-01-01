@@ -9,6 +9,7 @@ import { listRegisteredPluginAgentPromptGuidance } from "../../../plugins/comman
 import { getCanonicalGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { hasDeliveryTargetFields } from "../../../utils/delivery-context.shared.js";
 import { runWithAgentToolSourceExecutionScope } from "../../agent-tool-source-execution-guard.js";
+import { reserveChildAdmissionSlot } from "../../child-admission.js";
 import { prepareNativeDelegatedToolPolicy } from "../../delegated-tool-policy.js";
 import { runSpawnPipeline, type SpawnBackendAdapter } from "../../spawn-pipeline.js";
 import { withGatewayToolOperatorContinuation } from "../../tools/gateway-caller-context.js";
@@ -79,6 +80,7 @@ export async function spawnSubagentDirect(
   });
   const promptedAt = Date.now();
   const label = params.label?.trim() || "";
+  const requestThreadBinding = params.thread === true;
   const sandboxMode = params.sandbox === "require" ? "require" : "inherit";
   const requestResolution = await resolveSubagentSpawnRequest(params, ctx);
   if (!requestResolution.ok) {
@@ -248,10 +250,10 @@ export async function spawnSubagentDirect(
         operatorAuthority,
         worktree: params.worktree ? params : undefined,
         admissionPatch: admission.childSessionPatch,
-        personalReminderSurface: requester?.personalReminder !== undefined,
         inheritedToolAllowlist: ctx.inheritedToolAllowlist,
         inheritedToolDenylist: delegation.inheritedToolDenylist,
         inheritedToolPolicySource: ctx.inheritedToolPolicySource,
+        inheritedToolPolicyScope: ctx.readInheritedToolPolicyScope?.(),
         delegatedToolPolicy,
         modelPatch: plan.initialSessionPatch,
         swarmGroupId,
@@ -283,7 +285,7 @@ export async function spawnSubagentDirect(
     if (childEntry) {
       provisionalSessionIdentity = captureSubagentSessionCleanupIdentity(childEntry);
     }
-    if (params.thread === true) {
+    if (requestThreadBinding) {
       const bindResult = await runWithAgentToolSourceExecutionScope(assertActive, () =>
         bindThreadForSubagentSpawn({
           assertActive,
@@ -311,13 +313,14 @@ export async function spawnSubagentDirect(
     }
     const completionMode = params.collect
       ? "collector"
-      : params.thread === true && spawnMode === "session" && hasBoundThreadDeliveryOrigin
+      : requestThreadBinding && spawnMode === "session" && hasBoundThreadDeliveryOrigin
         ? "thread-direct"
         : expectsCompletionMessage
           ? "announce"
           : "quiet";
     const envelope = buildSubagentSpawnEnvelope({
       completionMode,
+      runTimeoutSeconds,
       completionTarget: params.completionTarget,
       soleCollectorChild: soleImplicitMember,
       spawnMode,
@@ -444,7 +447,7 @@ export async function spawnSubagentDirect(
       targetAgentId,
       label: label || undefined,
       requesterOrigin,
-      requestThreadBinding: params.thread === true,
+      requestThreadBinding,
       spawnMode,
       resolvedModelMetadata,
     });
@@ -535,22 +538,28 @@ export async function spawnSubagentDirect(
       },
     };
     cleanupUnlaunchedSession = undefined;
+    let collectorSlot: { release: () => void } | undefined;
     const runPipeline = () =>
       runSpawnPipeline({
         ...withExecRequestOwners({}, readExecRequestOwners(ctx)),
         adapter,
         assertActive,
-        admissionReservation,
+        admissionReservation: admissionReservation ?? { release: () => collectorSlot?.release() },
         progressOrigin,
         progressSessionKey: requesterInternalKey,
         buildRegistration: (_state, runId) => {
-          if (params.collect) {
-            const latestAdmission = resolveAdmission();
+          if (params.collect && swarmSchedulerGroupKey) {
+            const latestAdmission = reserveChildAdmissionSlot({
+              controllerSessionKey: swarmSchedulerGroupKey,
+              childSessionKey: runId,
+              resolveAdmission,
+            });
             if (!latestAdmission.ok) {
               throw Object.assign(new Error(latestAdmission.error), {
                 spawnStatus: "forbidden" as const,
               });
             }
+            collectorSlot = latestAdmission;
           }
           return {
             runId,

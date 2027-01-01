@@ -48,12 +48,15 @@ import {
   type DeliveryContext,
 } from "../../../utils/delivery-context.shared.js";
 import type { AdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
+import { isDefaultAgentRuntimeId } from "../../agent-runtime-id.js";
 import { captureDelegatedToolPolicyAssertion } from "../../delegated-tool-policy.js";
 import { getSessionToolUsageRanking } from "../../embedded-agent-runner/session-prompt-state.js";
 import { inheritedToolAllowPatch, inheritedToolDenyPatch } from "../../inherited-tool-deny.js";
+import { resolvePersistedSessionRuntimeId } from "../../session-runtime-compat.js";
 import { readSessionToolUsageRankingSnapshot } from "../../session-tool-usage-snapshot.js";
 import type { resolveSpawnAdmission } from "../../spawn-plan.js";
 import type { PreparedSessionPermissionPolicy } from "../../tool-fs-policy.types.js";
+import { readToolUsageRankingSnapshot } from "../../tool-usage-ranking.js";
 import { captureSpawnParentLineage } from "./spawn-parent-lineage.js";
 import { withSubagentSessionSource } from "./subagent-session-source.js";
 import type { SpawnSubagentParams } from "./subagent-spawn-contract.js";
@@ -99,11 +102,10 @@ export async function createInitialSubagentSession(input: {
     ReturnType<typeof resolveSpawnAdmission>,
     { ok: true }
   >["childSessionPatch"];
-  /** Captured at spawn; this surface fact is not an execution grant. */
-  personalReminderSurface?: boolean;
   inheritedToolAllowlist?: string[];
   inheritedToolDenylist?: string[];
   inheritedToolPolicySource?: SessionEntry["inheritedToolPolicySource"];
+  inheritedToolPolicyScope?: SessionEntry["inheritedToolPolicyScope"];
   operatorAuthority?: AdmittedRunOperatorAuthority;
   delegatedToolPolicy?: SessionEntry["delegatedToolPolicy"];
   modelPatch: Partial<
@@ -131,11 +133,12 @@ export async function createInitialSubagentSession(input: {
     ...(subagentRole ? { subagentRole } : {}),
     blindPrompt: params.blind ? true : undefined,
     inheritedToolPolicyVersion: 1,
-    ...(params.personalReminderSurface ? { personalReminderSurface: true } : {}),
     ...(params.delegatedToolPolicy ? { delegatedToolPolicy: params.delegatedToolPolicy } : {}),
     ...(params.inheritedToolPolicySource
       ? { inheritedToolPolicySource: params.inheritedToolPolicySource }
-      : {}),
+      : params.inheritedToolPolicyScope
+        ? { inheritedToolPolicyScope: params.inheritedToolPolicyScope }
+        : {}),
     ...inheritedToolAllowPatch(params.inheritedToolAllowlist),
     ...inheritedToolDenyPatch(params.inheritedToolDenylist),
     ...params.modelPatch,
@@ -171,15 +174,20 @@ export async function createInitialSubagentSession(input: {
         try {
           const parentTarget = params.parentTarget;
           const parentEntry = parentTarget.store[parentTarget.canonicalKey];
+          const parentRuntime = resolvePersistedSessionRuntimeId(parentEntry);
+          const parentSavesRanking =
+            isDefaultAgentRuntimeId(parentRuntime) || parentRuntime === "openclaw";
           const toolUsageRankingSeed =
             params.cfg.agents?.defaults?.experimental?.usageRankedToolIndex === true && parentEntry
               ? (getSessionToolUsageRanking(parentEntry.sessionId) ??
-                (await readSessionToolUsageRankingSnapshot({
-                  agentId: params.requesterAgentId,
-                  sessionKey: params.requesterInternalKey,
-                  config: params.cfg,
-                  assertCurrent: () => params.assertActive?.(),
-                })))
+                (parentSavesRanking
+                  ? await readSessionToolUsageRankingSnapshot({
+                      agentId: params.requesterAgentId,
+                      sessionKey: params.requesterInternalKey,
+                      config: params.cfg,
+                      assertCurrent: () => params.assertActive?.(),
+                    })
+                  : readToolUsageRankingSnapshot(parentEntry.toolUsageRankingSeed)))
               : undefined;
           const assertDraftCreationAllowed = () => {
             if (
