@@ -719,6 +719,12 @@ describe("application approval overlays", () => {
 
   it.each([
     ["approved", record("lost", "allowed", "allow-once"), "Allowed: echo lost", []],
+    [
+      "always approved by someone else",
+      record("lost", "allowed", "allow-always"),
+      "Always allowed: echo lost",
+      [],
+    ],
     ["denied by someone else", record("lost", "denied", "deny"), "Denied: echo lost", []],
     ["expired", record("lost", "expired"), "Expired: echo lost", []],
     ["gone", null, "Expired or no longer available: echo lost", []],
@@ -1179,6 +1185,42 @@ describe("application approval overlays", () => {
     expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual([
       "Denied: echo late",
     ]);
+  });
+
+  it.each([
+    [
+      "the tool for the session",
+      { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+      "Allowed for this session: echo late",
+    ],
+    [
+      "an automation's command for a limited time",
+      {
+        kind: "standing-grant",
+        automation: "Nightly backup",
+        command: "echo late",
+        expiresInDays: 7,
+      },
+      "Allowed for later runs too: echo late",
+    ],
+  ] as const)("says that someone else allowed %s", async (_name, scope, text) => {
+    vi.mocked(showToast).mockClear();
+    const { overlays } = fixture(
+      replyRequest(
+        Promise.resolve({ applied: false, ...record("late", "allowed", "allow-always") }),
+      ),
+    );
+    const pending = approval("late", 1_000);
+    const projected = {
+      ...pending,
+      kind: "plugin" as const,
+      request: {
+        ...pending.request,
+        scope,
+      },
+    };
+    await overlays.decideApproval("allow-once", "late", projected);
+    expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual([text]);
   });
 
   it.each([

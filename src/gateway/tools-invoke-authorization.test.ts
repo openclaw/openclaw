@@ -389,6 +389,57 @@ describe("per-person tool rules", () => {
   );
 });
 
+const bob = {
+  profileId: "bob",
+  displayName: "Bob",
+  avatarRevision: "test",
+  hasAvatar: false,
+  updatedAt: 1,
+};
+
+it.each([
+  { parent: "telegram:group:-100123", profile: bob, ok: false },
+  { parent: "telegram:group:-100123", profile: undefined, ok: false },
+  {
+    parent: "telegram:group:-100123",
+    profile: { ...bob, profileId: GATEWAY_OWNER_PROFILE_ID },
+    ok: false,
+  },
+  { parent: "telegram:group:-100123", profile: bob, senderIsOwner: true, ok: false },
+  { parent: "telegram:direct:42", profile: bob, ok: true },
+])(
+  "applies the parent room's tool rules to a direct call in a child of $parent",
+  async ({ parent, profile, senderIsOwner, ok }) => {
+    await withToolsInvokeTestState({ label: "parent-room" }, async () => {
+      const sessionKey = "agent:main:subagent:older-helper";
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        {
+          sessionId: "older-helper",
+          updatedAt: 1,
+          spawnedBy: `agent:main:${parent}`,
+          spawnDepth: 1,
+        },
+      );
+      const outcome = await invokeGatewayTool({
+        cfg: {
+          ...runtime.cfg,
+          channels: {
+            telegram: { groups: { "-100123": { tools: { deny: ["plugin_doctor"] } } } },
+          },
+        },
+        input: { name: "plugin_doctor", sessionKey },
+        authenticatedUserProfile: profile,
+        senderIsOwner,
+        operatorScopes: ["operator.write"],
+        toolCallIdPrefix: "http",
+      });
+      expect(outcome.ok).toBe(ok);
+      expect(runtime.execute).toHaveBeenCalledTimes(ok ? 1 : 0);
+    });
+  },
+);
+
 it("refuses tool execution when its memory session closes during the before-tool hook", async () => {
   await withToolsInvokeTestState({ label: "memory-tool-closure" }, async () => {
     const sessionKey = "agent:main:dashboard:incognito-tool-closure";

@@ -24,6 +24,7 @@ import {
   enqueueSystemEvent,
   peekSystemEventEntries,
 } from "../infra/system-events.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
@@ -379,6 +380,54 @@ void it("observes durable completion outside the initiating request context", as
     t.mock.restoreAll();
   });
 });
+
+for (const stopping of [true, false]) {
+  void it(`${stopping ? "doesn't report" : "reports"} a status check that fails ${stopping ? "because the Gateway stops" : "while the Gateway runs"}`, async (t) => {
+    await scenario(async (state) => {
+      const connection = new GatewayConnectionWork();
+      const log = state.path("exec-warnings.log");
+      setLoggerOverride({ level: "warn", consoleLevel: "silent", file: log });
+      let now = Math.floor(performance.now());
+      t.mock.method(performance, "now", () => now);
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      try {
+        await initializeDurableProcesses({ observationSignal: connection.signal });
+        const { id } = await launch(state, false);
+        const checked = createDeferredCore();
+        const held = createDeferredCore<{ state: "missing" }>();
+        t.mock.method(systemdDurableSupervisor, "read", async () => {
+          checked.resolve();
+          if (stopping) {
+            return await held.promise;
+          }
+          throw new Error("status check failed");
+        });
+        now += 1000;
+        t.mock.timers.tick(1000);
+        await checked.promise;
+        if (stopping) {
+          connection.beginClose(createAgentRunRestartAbortError());
+        }
+        await assert.rejects(getSession(id)!.durable!.drain(), {
+          name: stopping ? "AbortError" : "Error",
+        });
+        held.resolve({ state: "missing" });
+        await nextTurn();
+        await flushLogger();
+        const warnings = await fs.readFile(log, "utf8").catch(() => "");
+        assert.equal(
+          warnings.includes("durable process observation or persistence failed"),
+          !stopping,
+        );
+        assert.equal(getSession(id)?.exited, false);
+      } finally {
+        t.mock.timers.reset();
+        t.mock.restoreAll();
+        setLoggerOverride(null);
+      }
+    });
+  });
+}
 
 void it("retires a chat admission with a durable service and a pending status check", async (t) => {
   await scenario(async (state) => {
