@@ -5,11 +5,12 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect } from "vitest";
 import { parse } from "yaml";
 import { createCommandTest } from "../helpers/command-fixture.js";
+import { requireNodeTool } from "../helpers/node-toolchain.js";
 
 const test = createCommandTest();
 const workflowPath = ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml";
 const fixturePath = fileURLToPath(
-  new URL("./fixtures/openshell-workflow-lifecycle.py", import.meta.url),
+  new URL("./fixtures/openshell-workflow-lifecycle.ts", import.meta.url),
 );
 const namespace = "openshell-e2e-123-2";
 
@@ -46,8 +47,8 @@ test.skipIf(process.platform !== "linux").for([
     const script = join(root, "run.sh");
     writeFileSync(script, run.replaceAll("${{ matrix.command }}", "fixture-suite"));
     const result = await command.run(
-      "python3",
-      ["-I", "-S", fixturePath, root, script, scenario.scenario],
+      requireNodeTool("node"),
+      [fixturePath, root, script, scenario.scenario],
       { env: { PATH: process.env.PATH }, maxBuffer: 64 * 1024 },
     );
 
@@ -58,6 +59,7 @@ test.skipIf(process.platform !== "linux").for([
     ) as LifecycleReport;
     expect(report.shellStatus, result.stderr).toBe(scenario.exit);
     expect(report.emergency).toEqual([]);
+    expect(report.reapedDescendants).toBe(scenario.descendant ? 1 : 0);
     expect(report.terminated).toContain("gateway");
     expect(
       report.calls.filter((call) => call.command === "openshell" && call.args.at(-1) === "whoami"),
@@ -65,7 +67,6 @@ test.skipIf(process.platform !== "linux").for([
     expect(report.calls.some((call) => call.command === "fixture-suite")).toBe(scenario.suite);
     if (scenario.descendant) {
       expect(report.terminated).toContain("descendant");
-      expect(report.reapedDescendants).toBe(1);
       expect(report.calls.some((call) => call.args.slice(-2).join(" ") === "sandbox list")).toBe(
         false,
       );
@@ -73,6 +74,7 @@ test.skipIf(process.platform !== "linux").for([
     if (scenario.scenario === "cancel") {
       expect(report.terminated).toContain("suite");
     }
+    expect(report.fixtureRoot).toMatch(/^.+\/runner\/openshell-e2e\.[A-Za-z0-9]{6}$/u);
     expect(existsSync(report.fixtureRoot)).toBe(scenario.retained);
     expect(report.containers).toEqual(
       scenario.scenario === "docker-query-failure"
