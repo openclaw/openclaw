@@ -297,8 +297,10 @@ type PendingInputStageOptions = PendingInputRequest & {
     "input_id" | "request_hash" | "message_json"
   > & { failedTask?: true };
   trackCompletion?: boolean;
+  awaitsCommittedReply?: boolean;
   retryCancelled?: boolean;
   reattachInputId?: string;
+  replacesIdempotencyKey?: string;
   reattachMedia?: SessionPendingInputOwner["redeliveredMedia"];
   reclaimCancelledSourceTurn?: boolean;
   voiceRedelivery?: VoiceTranscriptRedelivery;
@@ -808,6 +810,7 @@ async function stagePreparedPendingInput(
           options.assertCurrent();
         },
         consumed: true,
+        ...(options.awaitsCommittedReply ? { awaitsCommittedReply: true as const } : {}),
       };
       registerSessionPendingInputOwner(owner);
       retained = true;
@@ -882,6 +885,7 @@ async function stagePreparedPendingInput(
             trackCompletion: options.trackCompletion === true,
             inputId,
             messageJson,
+            replacesIdempotencyKey: options.replacesIdempotencyKey,
             originSourceJson:
               existing?.origin_source_json ??
               (options.scriptWakeOrigin ? JSON.stringify(options.scriptWakeOrigin) : undefined) ??

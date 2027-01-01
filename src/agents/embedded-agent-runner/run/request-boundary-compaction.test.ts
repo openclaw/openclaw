@@ -417,6 +417,7 @@ async function fixture(
     boundary?: boolean;
     initialHistoryGuard?: boolean;
     sessionKey?: string;
+    rejectedPrompt?: Parameters<typeof createRequestBoundaryCompaction>[0]["rejectedPrompt"];
     toolSafe?: boolean;
     isToolBoundarySafe?: () => boolean;
     engineRequest?: Parameters<typeof createRequestBoundaryCompaction>[0]["engineRequest"];
@@ -530,6 +531,7 @@ async function fixture(
       : createRequestBoundaryCompaction({
           session,
           engineRequest: options.engineRequest,
+          rejectedPrompt: options.rejectedPrompt,
           maxOutputTokens: options.maxOutputTokens,
           resolveOutputTokens:
             options.resolveOutputTokens ??
@@ -980,6 +982,47 @@ describe("history guard compaction at the request boundary", () => {
       ["RequestBoundaryCompactedSignal", "sent"],
       ["RequestBoundaryCompactedSignal", "sent"],
     ]);
+  });
+
+  it("saves no image omissions while it shortens a rejected request", async () => {
+    const limits = { maxBytes: 524_288, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope, writer } = await stored();
+    for (let turn = 0; turn < 20; turn++) {
+      await writer.appendMessageAsync({
+        role: "user",
+        content: [{ type: "image", data: "A".repeat(40_000), mimeType: "image/jpeg" }],
+        timestamp: turn * 2,
+      });
+      await writer.appendMessageAsync(createAssistant(imageModel, "seen", "stop", 100));
+    }
+    await writer.appendMessageAsync({ role: "user", content: "Go on", timestamp: 1_000 });
+    const savedOmissions = async (rejectedPrompt?: { tokens: number; contextWindow: number }) => {
+      const history = await open(scope, limits);
+      const f = await fixture({
+        history,
+        initialHistoryGuard: true,
+        model: imageModel,
+        contextTokenBudget: 128_000,
+        settingsManager: settings(),
+        rejectedPrompt,
+      });
+      f.session.agent.state.messages = history.buildSessionContext().messages;
+      if (rejectedPrompt) {
+        expect(JSON.stringify(await f.prepareRequest(100))).toContain("Go on");
+      } else {
+        await expect(f.prepareRequest(100)).rejects.toMatchObject({
+          name: "RequestBoundaryCompactedSignal",
+        });
+      }
+      f.session.dispose();
+      const entries = (await open(scope, limits)).getEntries();
+      return entries.filter(
+        (entry) => entry.type === "custom" && entry.customType === IMAGE_OMISSION_CUSTOM_TYPE,
+      ).length;
+    };
+    expect(await savedOmissions({ tokens: 256_000, contextWindow: 128_000 })).toBe(0);
+    expect(await savedOmissions()).toBe(1);
   });
 
   it("leaves room for more results after a compaction for stored size", async () => {
