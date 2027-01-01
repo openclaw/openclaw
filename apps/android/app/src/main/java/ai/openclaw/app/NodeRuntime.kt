@@ -1249,6 +1249,8 @@ class NodeRuntime internal constructor(
   private var providerModelCatalogNeedsStatusRefresh = true
   private val _modelAuthProviders = MutableStateFlow<List<GatewayModelProviderSummary>>(emptyList())
   val modelAuthProviders: StateFlow<List<GatewayModelProviderSummary>> = _modelAuthProviders.asStateFlow()
+  private val _providerSignInMethods = MutableStateFlow<List<GatewayProviderSignInMethod>>(emptyList())
+  val providerSignInMethods: StateFlow<List<GatewayProviderSignInMethod>> = _providerSignInMethods.asStateFlow()
   private val talkSetupRefreshGuard = LatestGatewayRefreshGuard()
   private val _talkSetupReadiness = MutableStateFlow(GatewayTalkSetupReadiness.unverified())
   val talkSetupReadiness: StateFlow<GatewayTalkSetupReadiness> = _talkSetupReadiness.asStateFlow()
@@ -1881,6 +1883,7 @@ class NodeRuntime internal constructor(
     _providerModelCatalogRefreshing.value = false
     _providerModelCatalogErrorText.value = null
     _modelAuthProviders.value = emptyList()
+    _providerSignInMethods.value = emptyList()
     talkSetupRefreshGuard.invalidate()
     _talkSetupReadiness.value = GatewayTalkSetupReadiness.unverified()
     voiceWakeWordsSaveSeq.incrementAndGet()
@@ -2498,6 +2501,7 @@ class NodeRuntime internal constructor(
       _modelCatalog.value = emptyList()
       _providerModelCatalog.value = emptyList()
       _modelAuthProviders.value = emptyList()
+      _providerSignInMethods.value = emptyList()
       _providerModelCatalogRefreshing.value = false
       _providerModelCatalogErrorText.value = null
       _mainSessionKey.value = sessionKey
@@ -6186,15 +6190,24 @@ class NodeRuntime internal constructor(
       },
     )
 
+  internal fun createSelectedAgentProviderAuthController(
+    gatewayStableId: String,
+    isCurrent: () -> Boolean,
+  ): ProviderAuthController? {
+    val agentId = selectedChatAgentId ?: gatewayDefaultAgentId.value ?: return null
+    return createProviderAuthController(gatewayStableId, agentId) { isCurrent() && (selectedChatAgentId ?: gatewayDefaultAgentId.value) == agentId }
+  }
+
   internal fun createProviderAuthController(
-    owner: ChatComposerOwner,
+    gatewayStableId: String?,
+    agentId: String,
     isCurrent: () -> Boolean,
   ): ProviderAuthController? {
     val gatewayScope = captureGatewayDataScope() ?: return null
-    if (gatewayScope.stableId != owner.gatewayStableId || !isCurrent()) return null
+    if (gatewayScope.stableId != gatewayStableId || !isCurrent()) return null
     if (gatewayAdvertisesMethod(GatewayMethod.ModelsAuthLogin.rawValue) != true) return null
     val lease = operatorSession.captureRequestLease(gatewayScope.stableId) ?: return null
-    return ProviderAuthController(scope, lease, owner.agentId, json, isCurrent) {
+    return ProviderAuthController(scope, lease, agentId, json, isCurrent) {
       if (isCurrent() && lease.isCurrent()) {
         refreshModelCatalogFromGateway()
         if (isCurrent() && lease.isCurrent()) {
@@ -7536,6 +7549,7 @@ class NodeRuntime internal constructor(
         if (!operatorConnected) {
           _modelCatalog.value = emptyList()
           _modelAuthProviders.value = emptyList()
+          _providerSignInMethods.value = emptyList()
           return
         }
         ModelCatalogRefresh(modelCatalogRefreshGuard.begin()).also { modelCatalogRefresh = it }
@@ -7597,6 +7611,7 @@ class NodeRuntime internal constructor(
       providerModelCatalogRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {
         _providerModelCatalog.value = emptyList()
         _modelAuthProviders.value = emptyList()
+        _providerSignInMethods.value = emptyList()
         _providerModelCatalogRefreshing.value = false
         providerModelCatalogRefresh = null
       }
@@ -7633,8 +7648,10 @@ class NodeRuntime internal constructor(
         val params = buildJsonObject { if (agentId != null) put("agentId", JsonPrimitive(agentId)) }
         val root = requestGatewayObject(gatewayScope, "models.authStatus", params.toString())
         val providers = parseGatewayModelProviders(root?.get("providers") as? JsonArray)
+        val signInMethods = parseProviderSignInMethods(root?.get("providerCapabilities") as? JsonArray)
         providerModelCatalogRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {
           _modelAuthProviders.value = providers
+          _providerSignInMethods.value = signInMethods
         }
       } catch (_: Throwable) {
         providerModelCatalogRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {

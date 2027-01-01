@@ -589,6 +589,7 @@ class MainViewModel internal constructor(
   val providerModelCatalogRefreshing: StateFlow<Boolean> = runtimeState(initial = false) { it.providerModelCatalogRefreshing }
   val providerModelCatalogErrorText: StateFlow<String?> = runtimeState(initial = null) { it.providerModelCatalogErrorText }
   val modelAuthProviders: StateFlow<List<GatewayModelProviderSummary>> = runtimeState(initial = emptyList()) { it.modelAuthProviders }
+  val providerSignInMethods: StateFlow<List<GatewayProviderSignInMethod>> = runtimeState(initial = emptyList()) { it.providerSignInMethods }
   val modelFavorites: StateFlow<List<String>> = prefs.modelFavorites
   val modelRecents: StateFlow<List<String>> = prefs.modelRecents
   internal val sessionGroupCatalog: StateFlow<SessionGroupCatalogSnapshot> =
@@ -2120,8 +2121,16 @@ class MainViewModel internal constructor(
     val runtime = ensureRuntime()
     if (!owner.routingVerified || !isCurrentChatComposerOwner(owner) || !runtime.operatorAdminScopeAvailable.value) return null
     val selectionGeneration = runtime.chat.selectionGeneration.value
-    return runtime.createProviderAuthController(owner) {
+    return runtime.createProviderAuthController(owner.gatewayStableId, owner.agentId) {
       runtimeRef.value === runtime && isCurrentChatSelection(owner, selectionGeneration) && runtime.operatorAdminScopeAvailable.value
+    }
+  }
+
+  internal fun createProviderAuthController(): ProviderAuthController? {
+    val runtime = ensureRuntime()
+    val gatewayStableId = activeGatewayStableId.value ?: return null
+    return runtime.createSelectedAgentProviderAuthController(gatewayStableId) {
+      runtimeRef.value === runtime && activeGatewayStableId.value == gatewayStableId && runtime.operatorAdminScopeAvailable.value
     }
   }
 
