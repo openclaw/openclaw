@@ -78,14 +78,12 @@ export async function authorizeAuthenticatedProfileForMethod(params: {
 
 export function captureOperatorRequesterOrigin(
   profile: GatewayClient["authenticatedUserProfile"],
-  source: Pick<
-    Parameters<typeof captureRequesterOrigin>[0],
-    "sessionKey" | "messageProvider" | "agentAccountId"
-  >,
+  source: Pick<Parameters<typeof captureRequesterOrigin>[0], "sessionKey" | "agentAccountId">,
 ) {
   return profile && profile.profileId !== GATEWAY_OWNER_PROFILE_ID
     ? captureRequesterOrigin({
         ...source,
+        messageProvider: INTERNAL_MESSAGE_CHANNEL,
         operatorProfileId: profile.profileId,
         senderId: profile.profileId,
         senderName: profile.displayName,

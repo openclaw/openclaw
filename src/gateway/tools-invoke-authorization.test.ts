@@ -334,6 +334,8 @@ describe("per-person tool rules", () => {
     { rules: { "name:Bob Example": deny }, person: bob, ok: false },
     { rules: { "*": deny, "id:bob": allow }, person: bob, ok: true },
     { rules: { "*": deny, "id:alice": allow }, person: bob, ok: false },
+    { rules: { "channel:telegram:bob": allow, "id:bob": deny }, person: bob, ok: false },
+    { rules: { "channel:webchat:bob": deny }, person: bob, ok: false },
     { rules: { "id:bob": deny }, person: undefined, ok: true },
     { rules: { "*": deny }, person: shared, ok: true },
     { rules: { "*": deny }, person: bob, owner: true, ok: true },
@@ -343,6 +345,7 @@ describe("per-person tool rules", () => {
       const outcome = await invokeGatewayTool({
         cfg: runtime.cfg,
         input: { name: "session_status", sessionKey: "agent:main:main" },
+        messageChannel: "telegram",
         authenticatedUserProfile: person,
         senderIsOwner: owner ?? false,
         operatorScopes: ["operator.write"],

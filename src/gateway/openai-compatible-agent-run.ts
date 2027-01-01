@@ -207,7 +207,7 @@ export async function runOpenAiCompatibleAgentCommand(params: {
         messageChannel: params.messageChannel,
         requesterOrigin: captureOperatorRequesterOrigin(
           params.requestAuth.authenticatedUserProfile,
-          { sessionKey: params.sessionKey, messageProvider: params.messageChannel },
+          { sessionKey: params.sessionKey },
         ),
         runContext: mcpRequesterProfileId ? { mcpRequesterProfileId } : undefined,
         senderIsOwner: captured?.authority.grant.owner,

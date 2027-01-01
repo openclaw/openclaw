@@ -535,7 +535,6 @@ async function invokeGatewayToolWithSignal(
           params.senderIsOwner ? undefined : profile,
           {
             sessionKey,
-            messageProvider: params.messageChannel,
             agentAccountId: params.accountId,
           },
         ),
