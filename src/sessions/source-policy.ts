@@ -79,7 +79,7 @@ export function restoreSourcePolicy(
   const origin = policy && decodeRequesterOrigin({ ...policy.sender, sessionKey });
   const signIn = authority?.channelOwner ?? authority?.channelRecoverySource?.sender;
   const trusted =
-    saved === undefined ||
+    (saved === undefined && !neverSignedIn) ||
     (origin && (!signIn || (origin.senderId || signIn.senderId) === signIn.senderId));
   const captured = captureSourcePolicy(policy ?? {}, origin);
   return {

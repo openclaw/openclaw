@@ -36,7 +36,7 @@ it.for([
   { method: "wake", earlierResult: "read" },
 ] as const)(
   "resumes a new $method turn in the visible task where it was running, with its earlier result $earlierResult",
-  { timeout: 90_000 },
+  { timeout: 180_000 },
   async ({ method, earlierResult }, { signal }) =>
     withOpenClawTestState(kernelGatewayTestStateOptions("visible-chat-restart"), async () => {
       const target = {

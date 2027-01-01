@@ -133,6 +133,7 @@ export type SessionPendingInputReceipt =
 
 export type SessionTranscriptEventMatch =
   | { kind: "latest" }
+  | { kind: "latest-user" }
   | { kind: "custom-entry"; customType: string }
   | { kind: "canvas-widget"; docId: string }
   | { kind: "acp-request"; requestId?: string }

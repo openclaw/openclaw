@@ -280,7 +280,9 @@ function offerPauseNotice(paused: SubagentRunRecord): void {
     if (!entry || !isSameSubagentRunOwner(entry, paused) || !waitsForParentMessage(entry)) {
       return;
     }
-    await deliverSubagentPauseNotice(entry);
+    if (entry.pauseMessage) {
+      await deliverSubagentPauseNotice(entry);
+    }
     resultsBeingRead.delete(entry.runId);
     if (hasRequesterTurnYielded(entry)) {
       await clearRequesterTurn(entry);
