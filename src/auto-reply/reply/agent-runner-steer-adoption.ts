@@ -171,6 +171,7 @@ export async function runActiveReplySteer(
   };
   let delivery: ReturnType<typeof prepareSteeringDelivery> | undefined;
   let releaseToolAuthority: (() => void) | undefined;
+  let releaseSteeredCompletion: (() => void) | undefined;
   const parked = reserveSteerCandidate(queueKey, followupRun, resolvedQueue, runFollowup);
   if (!parked) {
     return "handled";
@@ -220,6 +221,7 @@ export async function runActiveReplySteer(
     error?: string,
     runtimeReason?: MessageInjectionRuntimeReason,
   ): Promise<"handled"> => {
+    releaseSteeredCompletion?.();
     assertReadCurrent();
     if (
       followupRun.controllerInput?.steer &&
@@ -476,7 +478,11 @@ export async function runActiveReplySteer(
       onQueueAccepted: (accepted) => {
         parked.accepted(accepted, steerNow);
         if (accepted) {
-          adoptSteeredReplyCompletion(activeReplyOperation, followupRun, params.sessionCtx);
+          releaseSteeredCompletion ??= adoptSteeredReplyCompletion(
+            activeReplyOperation,
+            followupRun,
+            params.sessionCtx,
+          );
         }
       },
       ...(resolvedQueue.debounceMs !== undefined ? { debounceMs: resolvedQueue.debounceMs } : {}),
@@ -566,6 +572,7 @@ export async function runActiveReplySteer(
         if (replayForbidden) {
           parked.consume("consumed");
         } else {
+          releaseSteeredCompletion?.();
           parked.fallback();
           const source = followupRun.controllerInput;
           if (source && !source.retirementRequested && !isFollowupRunAborted(followupRun)) {

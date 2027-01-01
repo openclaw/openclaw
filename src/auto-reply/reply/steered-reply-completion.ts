@@ -84,7 +84,7 @@ export function adoptSteeredReplyCompletion(
   operation: ReplyOperation,
   run: InternalFollowupRun,
   context: TemplateContext,
-): void {
+): (() => void) | undefined {
   const source = run.queuedFollowupReplyDisposition;
   const state = read(operation);
   if (
@@ -96,8 +96,16 @@ export function adoptSteeredReplyCompletion(
     return;
   }
   const release = run[replyCallbackCustody]?.retain();
-  state.sources.push({ delivery: source, run, context, release, payloads: [] });
+  const entry: Source = { delivery: source, run, context, release, payloads: [] };
+  state.sources.push(entry);
   state.retainContinuation?.();
+  return () => {
+    const index = state.sources.indexOf(entry);
+    if (index !== -1) {
+      state.sources.splice(index, 1);
+      release?.();
+    }
+  };
 }
 
 export function recordSteeredReplyCompletion(
