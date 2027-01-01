@@ -24,6 +24,7 @@ import {
   goActionlint,
   hasPrekPackage,
   installedPrek,
+  prepareConfiguredHook,
   preparePrekConfig,
   pinnedActionlintBuild,
   stageZizmor,
@@ -1458,6 +1459,36 @@ describe("check-workflows", () => {
       grant.mask = mask;
       expect(workflowCacheAclAllowed(acl, true)).toBe(false);
       expect(workflowCacheAclAllowed({ ...acl, isVolumeRoot: true }, true)).toBe(mask === 0x10000);
+    }
+  });
+
+  it("leaves room for a Windows Git pack path inside each configured hook store", () => {
+    const cache = realpathSync(tempDirs.make("workflow-hook-"));
+    vi.stubEnv("XDG_CACHE_HOME", cache);
+    try {
+      const config = JSON.stringify({ additional_dependencies: ["first", "second"] });
+      const first = prepareConfiguredHook(config);
+      expect(prepareConfiguredHook(config)).toEqual(first);
+      expect(readFileSync(first.file, "utf8")).toBe(config);
+      const reversed = prepareConfiguredHook(
+        JSON.stringify({ additional_dependencies: ["second", "first"] }),
+      );
+      expect(reversed.home).not.toBe(first.home);
+      const pack = path.win32.join(
+        "C:\\Users\\developer\\AppData\\Local\\Temp\\workflow-check-with-spaces-and-a-long-name\\lint cache",
+        path.relative(cache, first.home),
+        "scratch",
+        ".tmp123456",
+        ".git",
+        "objects",
+        "pack",
+        "pack-" + "a".repeat(40) + ".keep",
+      );
+      expect(pack.length).toBeLessThan(260);
+      writeFileSync(first.file, "other config");
+      expect(() => prepareConfiguredHook(config)).toThrow("Cannot stage");
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 

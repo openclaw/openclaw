@@ -1022,7 +1022,7 @@ function protectedPrekHome(dir: string, hook: GoHook) {
 }
 
 function writeHookConfig(home: string, bytes: Buffer) {
-  const dir = join(home, "openclaw-" + sha256(bytes));
+  const dir = join(home, "openclaw-" + createHash("sha256").update(bytes).digest("base64url"));
   const name = ".pre-commit-config.yaml";
   const file = join(dir, name);
   if (!lstatSync(dir, { throwIfNoEntry: false })) {
@@ -1059,14 +1059,14 @@ function userHome() {
   }
 }
 
-/** Separate customized environments by the exact configuration, including ordered dependencies. */
+/** Give each hook config a private store short enough for Git pack paths on Windows. */
 export function prepareConfiguredHook(contents: string) {
-  const root = ownCacheDirectory(join(workflowToolCache(), "configured"));
+  const root = ownCacheDirectory(join(cacheHome(), "openclaw", "hooks"));
   const file = writeHookConfig(root, Buffer.from(contents));
   if (!file) {
     throw new Error("Cannot stage the configured workflow hook in a private directory.");
   }
-  const home = ownCacheDirectory(join(dirname(file), "environment"));
+  const home = ownCacheDirectory(dirname(file));
   return { home, file };
 }
 
