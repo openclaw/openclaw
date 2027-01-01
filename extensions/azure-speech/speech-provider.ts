@@ -93,6 +93,12 @@ async function azureSpeechTTS(req: SpeechSynthesisRequest, outputFormatOverride?
   const maxBytes = resolveGeneratedMediaMaxBytes(req.cfg, "audio");
   const voice = voiceOverride ?? config.voice;
   const url = azureSpeechUrl({ ...config, path: "/cognitiveservices/v1" });
+  const headers = {
+    "Content-Type": "application/ssml+xml",
+    "Ocp-Apim-Subscription-Key": apiKey,
+    "X-Microsoft-OutputFormat": outputFormat,
+    "User-Agent": "OpenClaw",
+  };
   const { assertOkOrThrowProviderError, readProviderBinaryResponse } =
     await import("openclaw/plugin-sdk/provider-http");
   const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedHostname } =
@@ -101,12 +107,7 @@ async function azureSpeechTTS(req: SpeechSynthesisRequest, outputFormatOverride?
     url,
     init: {
       method: "POST",
-      headers: {
-        "Content-Type": "application/ssml+xml",
-        "Ocp-Apim-Subscription-Key": apiKey,
-        "X-Microsoft-OutputFormat": outputFormat,
-        "User-Agent": "OpenClaw",
-      },
+      headers,
       body:
         `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" ` +
         `xml:lang="${escapeXmlAttr(lang)}">` +
@@ -120,13 +121,16 @@ async function azureSpeechTTS(req: SpeechSynthesisRequest, outputFormatOverride?
   });
 
   try {
-    await assertOkOrThrowProviderError(response, "Azure Speech TTS API error");
+    await assertOkOrThrowProviderError(response, "Azure Speech TTS API error", {
+      requestHeaders: headers,
+    });
     return {
       audioBuffer: await readProviderBinaryResponse(
         response,
         "Azure Speech TTS API error",
         "audio",
         {
+          requestHeaders: headers,
           maxBytes,
           onOverflow: ({ maxBytes: limit }) =>
             new Error(`Azure Speech TTS audio response exceeds ${limit} bytes`),

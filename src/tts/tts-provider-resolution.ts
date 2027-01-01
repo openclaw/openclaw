@@ -508,11 +508,20 @@ export async function prepareTtsProviderConfiguration(params: {
 }): Promise<{ configured: boolean; providerConfig: SpeechProviderConfig }> {
   const { withProviderAuthProfileReadScope } =
     await import("../plugins/provider-auth-availability.js");
-  return withProviderAuthProfileReadScope(() => prepareTtsProviderConfigurationScoped(params));
+  const nativeAuthProviders = new Set<string>();
+  return withProviderAuthProfileReadScope(
+    () => prepareTtsProviderConfigurationScoped(params, nativeAuthProviders),
+    (lookup) => {
+      if (lookup.cfg === params.context.cfg) {
+        nativeAuthProviders.add(lookup.provider);
+      }
+    },
+  );
 }
 
 async function prepareTtsProviderConfigurationScoped(
   params: Parameters<typeof prepareTtsProviderConfiguration>[0],
+  nativeAuthProviders: ReadonlySet<string>,
 ): ReturnType<typeof prepareTtsProviderConfiguration> {
   const { provider, context } = params;
   const probe = (candidateConfig: SpeechProviderConfig) =>
@@ -568,13 +577,15 @@ async function prepareTtsProviderConfigurationScoped(
   if (
     (modelProvider?.auth === "none" && (!speechUrl || !modelUrl || speechUrl === modelUrl)) ||
     (speechUrl &&
-      Object.values(cfg.models?.providers ?? {}).some(
-        (entry) =>
-          entry.auth === "none" &&
-          normalizeOptionalString(entry.baseUrl) &&
-          speechUrl ===
-            destination(normalize({ ...providerConfig, baseUrl: entry.baseUrl }).baseUrl),
-      ))
+      [...nativeAuthProviders]
+        .map((id) => resolveMergedModelProviderConfig(cfg, id))
+        .some(
+          (entry) =>
+            entry?.auth === "none" &&
+            normalizeOptionalString(entry.baseUrl) &&
+            speechUrl ===
+              destination(normalize({ ...providerConfig, baseUrl: entry.baseUrl }).baseUrl),
+        ))
   ) {
     return { configured: false, providerConfig };
   }

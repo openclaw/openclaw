@@ -250,14 +250,15 @@ export function buildMinimaxSpeechProvider({
       // Keep file metadata and the voice-note decoder aligned with the requested audio bytes.
       const { outputFormat } = MINIMAX_SPEECH_DEFAULTS;
       let audioBuffer: Buffer;
+      const headers = {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      };
       const { response, release } = await fetchWithSsrFGuard({
         url: `${config.baseUrl}/v1/t2a_v2`,
         init: {
           method: "POST",
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            "Content-Type": "application/json",
-          },
+          headers,
           body: JSON.stringify({
             model: overrides.model ?? config.model ?? MINIMAX_TTS_MODELS[0],
             text: req.text,
@@ -278,8 +279,12 @@ export function buildMinimaxSpeechProvider({
         auditContext: "minimax.tts",
       });
       try {
-        await assertOkOrThrowProviderError(response, "MiniMax TTS API error");
-        const body = await readProviderJsonObjectResponse(response, "minimax.tts");
+        await assertOkOrThrowProviderError(response, "MiniMax TTS API error", {
+          requestHeaders: headers,
+        });
+        const body = await readProviderJsonObjectResponse(response, "minimax.tts", {
+          requestHeaders: headers,
+        });
         assertMinimaxBaseResp(body.base_resp, "MiniMax TTS API error");
         const hexAudio = readStringField(asOptionalRecord(body.data), "audio");
         if (!hexAudio) {

@@ -203,6 +203,7 @@ describe("speech with saved API keys", () => {
     { auth: "api-key", source: "portal", expected: "synthetic-saved-minimax" },
     { auth: "none", source: "speech-host", expected: "synthetic-saved-minimax" },
     { auth: "none", source: "speech-key", expected: "synthetic-direct-minimax" },
+    { auth: "none", source: "unrelated-connection", expected: "synthetic-saved-minimax" },
   ] as const)(
     "honors $auth on a MiniMax route with $source configuration",
     ({ auth, source, expected }) =>
@@ -214,7 +215,7 @@ describe("speech with saved API keys", () => {
             ...cfg.tts,
             providers: {
               minimax:
-                source === "speech-host"
+                source === "speech-host" || source === "unrelated-connection"
                   ? { baseUrl }
                   : source === "speech-key"
                     ? { apiKey: "synthetic-direct-minimax" }
@@ -223,7 +224,7 @@ describe("speech with saved API keys", () => {
           };
           cfg.models = {
             providers: {
-              "minimax-portal": {
+              [source === "unrelated-connection" ? "unrelated" : "minimax-portal"]: {
                 baseUrl:
                   source === "speech-host"
                     ? "https://other.example.test/anthropic"
