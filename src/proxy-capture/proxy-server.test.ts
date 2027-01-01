@@ -293,17 +293,19 @@ const tempDirs = useAutoCleanupTempDirTracker((removeTempDirs) =>
 );
 
 describe("startDebugProxyServer", () => {
-  it("masks a short request credential only in its exchange's stored previews and headers", async () => {
-    const padding = ".".repeat(8192 - "mint".length - 2);
-    const origin = await startOrigin(`mint${padding}mint tail`, { "x-backend-note": "color mint" });
+  it("masks an eligible request credential only in its exchange's stored previews and headers", async () => {
+    const padding = ".".repeat(8192 - "minted".length - 2);
+    const origin = await startOrigin(`minted${padding}minted tail`, {
+      "x-backend-note": "color minted",
+    });
     const { proxy, captured } = await startProxy();
-    const requestBody = "select mint";
+    const requestBody = "select minted";
     for (const flow of ["credential", "ordinary"]) {
       const response = await getThroughProxy(proxy.proxyUrl, `${origin.url}/${flow}`, requestBody, {
         headers: {
-          "x-trace-id": "trace mint",
-          "content-type": "text/plain; id=mint",
-          ...(flow === "credential" ? { authorization: "Bearer mint" } : {}),
+          "x-trace-id": "trace minted",
+          "content-type": "text/plain; id=minted",
+          ...(flow === "credential" ? { authorization: "Bearer minted" } : {}),
         },
       });
       expect(response.body).toBe(origin.responseBody);
@@ -313,7 +315,7 @@ describe("startDebugProxyServer", () => {
     const events = await captured();
     for (const [flow, value, suffix] of [
       ["credential", "***", "***"],
-      ["ordinary", "mint", "mi"],
+      ["ordinary", "minted", "mi"],
     ]) {
       const rows = events.filter((event) => event.path === `/capture/${flow}`);
       const request = rows.find((event) => event.kind === "request");
@@ -594,7 +596,7 @@ describe("debug proxy managed-proxy direct upstream policy", () => {
       const { proxy, captured } = await startProxy();
       const response = await requestRawThroughProxy(
         proxy.proxyUrl,
-        `CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\nX-Trace-Id: trace mint\r\nProxy-Authorization: Bearer mint\r\n\r\n`,
+        `CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\nX-Trace-Id: trace minted\r\nProxy-Authorization: Bearer minted\r\n\r\n`,
       );
       expectForbidden(response);
       expect(response).not.toContain("400 Bad Request");

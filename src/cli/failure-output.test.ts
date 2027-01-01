@@ -209,7 +209,12 @@ it.each([
   expect(formatCliOperatorError(error, { argv: [], env: {} })).toBe("original failure");
 });
 
-it.each(["cli-literal-credential", "1"])("keeps CLI status for %s", (literal) => {
+it.each([
+  ["cli-literal-credential", "***"],
+  ["1", "1"],
+  ["abcde", "abcde"],
+  ["abcdef", "***"],
+])("keeps short bare CLI values intact for %s", (literal, displayed) => {
   const token = "sk-abcdefghijklmnopqrstuv";
   const credential = "cli-prefixed-credential";
   runtimeConfigPublication.current = {
@@ -221,7 +226,9 @@ it.each(["cli-literal-credential", "1"])("keeps CLI status for %s", (literal) =>
   registerSecretValueForRedaction(`Key ${credential}`);
   registerSecretValueForRedaction("soft 1");
   const error = Object.assign(
-    new Error(`Authorization: Bearer ${token}; HTTP 401: ${credential} ${literal}; used 1`),
+    new Error(
+      `HTTP 401: ${credential} ${literal}; used 1; header=Key ${literal}\nAuthorization: Bearer ${token}`,
+    ),
     { code: credential },
   );
   const payload = formatCliJsonFailure(error);
@@ -234,8 +241,7 @@ it.each(["cli-literal-credential", "1"])("keeps CLI status for %s", (literal) =>
   });
   expect(payload.error.message).not.toContain(token);
   expect(payload.error.message).not.toContain(credential);
-  expect(payload.error.message).toContain("HTTP 401: *** ***;");
-  expect(payload.error.message).toContain(literal === "1" ? "used ***" : "used 1");
+  expect(payload.error.message).toContain(`HTTP 401: *** ${displayed}; used 1; header=***`);
   expect(formatCliOperatorError(error)).toBe(payload.error.message);
   expect(error.message).toContain(credential);
   expect(error.code).toBe(credential);

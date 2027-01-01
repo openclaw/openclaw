@@ -3,6 +3,7 @@ import {
   collectPrefixedSecretValues,
   collectRequestHeaderSecretValues,
   createExactSecretValueRedactor,
+  MIN_EMBEDDED_MATCH_LENGTH,
 } from "../infra/request-header-secrets.js";
 import { redactRegisteredSecretValues } from "../logging/secret-redaction-registry.js";
 import { isLikelySensitiveModelProviderHeaderName } from "../secrets/model-provider-header-policy.js";
@@ -101,7 +102,9 @@ export function prepareCaptureRequestHeaders(
     }
   }
   const values = [
-    ...collectRequestHeaderSecretValues(sensitiveHeaders, { includeCookieComponents: true }),
+    ...collectRequestHeaderSecretValues(sensitiveHeaders, { includeCookieComponents: true }).filter(
+      (value) => value.length >= MIN_EMBEDDED_MATCH_LENGTH,
+    ),
     ...collectPrefixedSecretValues(entries.flatMap(([, value]) => value ?? [])),
   ];
   const redactHeaderValues = values.length ? createExactSecretValueRedactor(values) : undefined;

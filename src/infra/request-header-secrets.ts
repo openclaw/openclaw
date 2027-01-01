@@ -4,7 +4,7 @@ import { escapeRegExp } from "../shared/regexp.js";
 const AUTHORIZATION_SECRET_HEADERS = new Set(["authorization", "proxy-authorization"]);
 const REDACTED_SECRET = "***";
 const MAX_DECODE_PASSES = 8;
-const MIN_EMBEDDED_MATCH_LENGTH = 6;
+export const MIN_EMBEDDED_MATCH_LENGTH = 6;
 
 const PERCENT_ESCAPE = /%[0-9A-F]{2}/giu;
 const DOUBLE_PERCENT_ESCAPE = /%25[0-9A-F]{2}/giu;
@@ -454,7 +454,9 @@ export function createNormalizedSecretRedactor(
 export function collectPrefixedSecretValues(values: readonly string[]): string[] {
   return values.flatMap((value) => {
     const credential = /^\s*(?:Basic|Bearer|Bot|Key|Token)\s+(.+?)\s*$/iu.exec(value)?.[1]?.trim();
-    return credential ? [value, credential] : [];
+    return credential
+      ? [value, ...(credential.length >= MIN_EMBEDDED_MATCH_LENGTH ? [credential] : [])]
+      : [];
   });
 }
 

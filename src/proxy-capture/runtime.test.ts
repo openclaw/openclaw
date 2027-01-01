@@ -225,27 +225,29 @@ it("redacts sensitive request and response headers before persistence", async ()
   });
 });
 
-it("masks a short request credential in both bodies and headers only for that exchange", async () => {
-  registerSecretValueForRedaction("mint");
-  const body = JSON.stringify({ error: "model 'local-mint' not found" });
+it("masks an eligible request credential in both bodies and headers only for that exchange", async () => {
+  const body = JSON.stringify({ error: "model 'local-minted' not found" });
   for (const [flowId, headers] of [
-    ["credential", { Authorization: "Bearer mint", Accept: "model" }],
-    ["ordinary", { Accept: "mint" }],
+    ["credential", { Authorization: "Bearer minted", Accept: "model" }],
+    ["ordinary", { Accept: "minted" }],
   ] as const) {
     captureHttp({
-      url: "http://localhost/api/mint?route=mint",
-      meta: { route: "local-mint", attempts: 1 },
+      url: "http://localhost/api/minted?route=minted",
+      meta: { route: "local-minted", attempts: 1 },
       method: "POST",
       flowId,
       requestHeaders: {
-        "X-Trace-Id": "trace mint",
-        "Content-Type": "text/plain; id=mint",
+        "X-Trace-Id": "trace minted",
+        "Content-Type": "text/plain; id=minted",
         ...headers,
       },
       requestBody: body,
       response: new Response(body, {
         status: 404,
-        headers: { "x-backend-note": "bad key mint", "content-type": "application/json; id=mint" },
+        headers: {
+          "x-backend-note": "bad key minted",
+          "content-type": "application/json; id=minted",
+        },
       }),
     });
   }
@@ -256,7 +258,7 @@ it("masks a short request credential in both bodies and headers only for that ex
     const captured = events.filter((event) => event.flowId === flowId);
     const request = captured.find((event) => event.kind === "request");
     const response = captured.find((event) => event.kind === "response");
-    const value = flowId === "credential" ? "***" : "mint";
+    const value = flowId === "credential" ? "***" : "minted";
     expect(JSON.parse(String(request?.headersJson))).toMatchObject({
       "X-Trace-Id": `trace ${value}`,
       "Content-Type": `text/plain; id=${value}`,
@@ -275,7 +277,7 @@ it("masks a short request credential in both bodies and headers only for that ex
     });
     expect(response?.contentType).toBe(`application/json; id=${value}`);
     expect(captured.map((event) => event.dataText)).toEqual(
-      Array(2).fill(body.replace("mint", value)),
+      Array(2).fill(body.replace("minted", value)),
     );
   }
 });
