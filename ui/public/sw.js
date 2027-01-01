@@ -445,9 +445,11 @@ function reusableBundleMiss(response, path) {
   }
   const control = response.headers.get("Cache-Control") || "";
   const vary = response.headers.get("Vary") || "";
+  const noCache = /(?:^|,)\s*no-cache\s*(?:,|$)/i;
   if (
     /(?:^|,)\s*no-store(?:\s|,|=|$)/i.test(control) ||
-    /(?:^|,)\s*no-cache\s*(?:,|$)/i.test(control) ||
+    noCache.test(control) ||
+    noCache.test(response.headers.get("Pragma") || "") ||
     /(?:^|,)\s*(?:\*|cookie|authorization|x-openclaw-gateway-authorization)\s*(?:,|$)/i.test(vary)
   ) {
     return false;

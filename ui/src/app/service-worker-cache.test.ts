@@ -290,30 +290,38 @@ describe("Control UI service worker HTTP recovery", () => {
     { control: "private, no-STORE", vary: "Accept-Encoding" },
     { control: "public, NO-CACHE", vary: "Origin" },
     { control: "max-age=0, must-revalidate", vary: "Origin" },
+    { control: "max-age=600", vary: "Origin", pragma: "no-cache" },
     { control: "max-age=600", vary: "*" },
     { control: "max-age=600", vary: "Accept-Encoding, Cookie" },
     { control: "max-age=600", vary: "Authorization" },
-  ])("returns a $control 404 with Vary: $vary on the first attempt", async ({ control, vary }) => {
-    const scope = "https://control.example/";
-    const worker = createFetchServiceWorker(scope, {
-      clientUrl: scope + "debug?openclaw_mount_recovery=1",
-    });
-    const url = scope + "assets/app-AbCd1234.js";
-    worker.fetch.mockImplementation(
-      async () =>
-        new Response("missing", {
-          status: 404,
-          headers: { "Cache-Control": control, Vary: vary },
-        }),
-    );
+  ])(
+    "returns a $control 404 with Vary: $vary on the first attempt",
+    async ({ control, vary, pragma }) => {
+      const scope = "https://control.example/";
+      const worker = createFetchServiceWorker(scope, {
+        clientUrl: scope + "debug?openclaw_mount_recovery=1",
+      });
+      const url = scope + "assets/app-AbCd1234.js";
+      worker.fetch.mockImplementation(
+        async () =>
+          new Response("missing", {
+            status: 404,
+            headers: {
+              "Cache-Control": control,
+              Vary: vary,
+              ...(pragma ? { Pragma: pragma } : {}),
+            },
+          }),
+      );
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      expect(await (await worker.dispatch({ url }))?.text()).toBe("missing");
-    }
-    expect(worker.fetch).toHaveBeenCalledTimes(2);
-    expect(worker.fetch.mock.calls.every((call) => call.length === 1)).toBe(true);
-    expect(worker.cachePut).not.toHaveBeenCalled();
-  });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(await (await worker.dispatch({ url }))?.text()).toBe("missing");
+      }
+      expect(worker.fetch).toHaveBeenCalledTimes(2);
+      expect(worker.fetch.mock.calls.every((call) => call.length === 1)).toBe(true);
+      expect(worker.cachePut).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     { control: "max-age=0, stale-while-revalidate=600", expires: "0", refresh: true },
