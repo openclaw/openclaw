@@ -633,7 +633,7 @@ export function enqueueSessionEventForHost(
       waitProgress?.leave(
         delivery.deliveryAmbiguous ||
           sentBeforeFailure === "pending" ||
-          (status === "failed" && !answered && delivery.answerShown) ||
+          (status === "failed" && !answered && delivery.answerMayArrive) ||
           (unconfirmed && sourceReplyDelivery === "pending")
           ? "unclear"
           : sentBeforeFailure === "delivered"
@@ -670,7 +670,7 @@ export function enqueueSessionEventForHost(
         errorReason: status === "failed" ? errorReason : undefined,
         interruptedByRestart: terminalOutcome.stopReason === "restart",
         delivered: delivery.delivered,
-        answered: answered || sentBeforeFailure !== "missing" || delivery.answerShown,
+        answered: answered || sentBeforeFailure !== "missing" || delivery.answerMayArrive,
         conversationResultCommitted,
         deliveryAttempted: delivery.deliveryAttempted,
         deliveryAmbiguous: delivery.deliveryAmbiguous,

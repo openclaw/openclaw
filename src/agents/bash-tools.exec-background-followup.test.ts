@@ -2104,7 +2104,7 @@ test.for([
   {
     id: "held",
     why: "the send queue still holds it",
-    route: { delivered: false, queueCustody: "held" },
+    route: { delivered: false, queueCustody: "held" as const },
   },
 ])("an answer is not repeated when $why", async ({ id, firstRoute, route }, { signal }) => {
   const wait = await startYieldedWait(`part-${id}`, ["only"], signal);

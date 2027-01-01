@@ -89,7 +89,7 @@ export function createSessionEventReplyDelivery(params: {
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
     answerConfirmed?: boolean;
-    answerShown?: boolean;
+    answerMayArrive?: boolean;
     deliveryError?: string;
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
@@ -236,7 +236,7 @@ export function createSessionEventReplyDelivery(params: {
       if (terminalAnswer) {
         const confirmed = result.ok && result.delivered && !result.ambiguous;
         state.answerConfirmed = state.answerConfirmed !== false && confirmed;
-        state.answerShown ||= result.delivered;
+        state.answerMayArrive ||= result.delivered || result.queueCustody === "held";
         if (confirmed) {
           params.onDelivered?.();
         }
