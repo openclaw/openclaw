@@ -22,7 +22,11 @@ import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { projectChatFailureRetirements } from "./chat-failure-retirement.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import {
+  getAcceptedChatHistorySession,
+  getChatHistoryLoadState,
+  isChatSessionProvenAbsent,
+} from "./chat-history-state.ts";
 import {
   buildPendingInputQueueItems,
   getChatPendingInputs,
@@ -464,6 +468,12 @@ export function createChatViewFrame(
     displayQueue,
     historyLoadState,
     historyFailed,
+    historyConfirmed:
+      !historyState ||
+      (historyState.client?.recoveryScopeReady !== false &&
+        Boolean(
+          getAcceptedChatHistorySession(historyState) || isChatSessionProvenAbsent(historyState),
+        )),
     get transcriptEmpty() {
       return transcriptEmpty();
     },

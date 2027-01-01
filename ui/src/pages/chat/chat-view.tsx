@@ -6,6 +6,7 @@ import type { ApplicationContext } from "../../app/context-types.ts";
 import { isBrowserPanelAvailable } from "../../app/panel-availability.ts";
 import { createSkillFileHovercard } from "../../components/skill-file-hovercard.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
+import { LoadingState } from "../../components/solid/loading-state.tsx";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { composerInputFocusElement, focusComposerInput } from "../../lib/composer-input.ts";
 import {
@@ -610,7 +611,7 @@ function ChatContent(input: {
           <div class="chat-split-container">
             <div class="chat-main">
               <div class="chat-main__conversation-column">
-                <Show when={!input.props.detailsEnabled}>
+                <Show when={frame().historyConfirmed && !input.props.detailsEnabled}>
                   <ChatTopbarNotices {...input.props} />
                 </Show>
                 <Show when={application}>
@@ -652,16 +653,35 @@ function ChatContent(input: {
                         {t("chat.actions.skipToComposer")}
                       </a>
                     </Show>
-                    <ChatConversationNotices
-                      {...input.props}
-                      pendingInputError={frame().pendingInputs?.error}
-                    />
-                    <Show when={frame().historyFailed && !frame().transcriptEmpty}>
+                    <Show when={frame().historyConfirmed}>
+                      <ChatConversationNotices
+                        {...input.props}
+                        pendingInputError={frame().pendingInputs?.error}
+                      />
+                    </Show>
+                    <Show
+                      when={
+                        frame().historyConfirmed &&
+                        frame().historyFailed &&
+                        !frame().transcriptEmpty
+                      }
+                    >
                       {historyFailure(true)}
                     </Show>
                     <Show
-                      when={!(frame().historyFailed && frame().transcriptEmpty)}
-                      fallback={historyFailure(false)}
+                      when={
+                        frame().historyConfirmed &&
+                        !(frame().historyFailed && frame().transcriptEmpty)
+                      }
+                      fallback={
+                        frame().historyFailed ? (
+                          historyFailure(false)
+                        ) : (
+                          <div class="chat-thread">
+                            <LoadingState messagesOnly />
+                          </div>
+                        )
+                      }
                     >
                       <ChatSurface
                         binding={{
@@ -705,7 +725,7 @@ function ChatContent(input: {
                         </button>
                       </div>
                     </Show>
-                    <Show when={input.props.detailsEnabled}>
+                    <Show when={frame().historyConfirmed && input.props.detailsEnabled}>
                       <div class="chat-gutter-stack" onWheel={forwardWheel}>
                         <div class="chat-gutter-header">
                           <ChatTopbarNotices {...input.props} />

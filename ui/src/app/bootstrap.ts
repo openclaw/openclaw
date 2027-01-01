@@ -164,7 +164,6 @@ export function bootstrapApplication(
   const bootRecord = initial.bootRecord;
   let warmBoot = bootRecord !== null;
   const warmBootConnectionRevision = gateway.connectionRevision;
-  initial.prewarmChatSnapshot();
   if (startsApplicationRouter && !firstRunDefaultLanding) {
     warmApplicationRouteModule(router, applicationLocation, basePath);
   }
@@ -303,7 +302,6 @@ export function bootstrapApplication(
       !startsApplicationRouter ||
       (!usesBrowserDrawer(isMobileNavLayout()) &&
         navigationUsesSessionRoster(routeIdFromPath(applicationLocation.pathname, basePath))),
-    bootRecord,
     connectionBootstrap,
   });
   const bootRecordPersistence = ownsWarmBoot

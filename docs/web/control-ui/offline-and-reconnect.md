@@ -100,13 +100,14 @@ An unreachable Gateway shows **Gateway unreachable** guidance.
 
 ## Warm reload
 
-After a successful sign-in, the browser can reopen its cached sidebar,
-conversation, and drafts while the Gateway is unreachable. This works for token,
-device-token, trusted-proxy, Tailscale, and password sign-ins. Passwords are never
-saved.
+After a reload or connection loss, cached conversations and sidebar entries stay
+hidden until the Gateway confirms sign-in and current access. Conversation text
+waits for a successful read; sidebar entries wait for the current session list.
+Reopening an offline browser does not reveal the previous account's chats.
+Passwords are never saved.
 
-- You can read, draft, and queue input offline. Everything else waits for the
-  Gateway.
+- An already-open draft remains editable offline. Cached conversations wait for
+  the Gateway.
 - Cached data never authorizes Gateway actions.
 - Cached data is separate for each Gateway and account. Switching accounts cannot
   send the previous account's input.
@@ -148,8 +149,10 @@ Personal sidebar pins work offline.
 
 ## Chat messages while offline
 
-During the first connection, your draft stays in the composer. After that, text and
-attachment messages queue in the tab and send automatically after reconnect.
+Startup text sends automatically only when the page identified its writer and
+sign-in confirms that same account. Unidentified text stays unsent, and another
+account cannot adopt it. After sign-in, text and attachment messages queue in the
+tab and send automatically after reconnect.
 
 If you close the tab or browser first, reopen the chat in the same browser. The
 queued messages return to their conversations and send once the Gateway is back.

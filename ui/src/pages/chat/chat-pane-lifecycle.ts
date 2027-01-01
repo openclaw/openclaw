@@ -87,7 +87,6 @@ import {
   readAcknowledgedInitialRun,
 } from "./initial-turn-handoff-admission.ts";
 import { subscribeInitialTurnHandoff } from "./initial-turn-handoff.ts";
-import { applyChatCacheSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
 import { closeSlot } from "./sidebar-layout.ts";
 
 const adoptedWorkContextAttachments = new WeakSet<object>();
@@ -418,19 +417,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       if (initialSessionKey && !parseCatalogSessionKey(initialSessionKey)) {
         pageState.client = this.context.gateway.snapshot.client ?? null;
         const initialRun = readAcknowledgedInitialRun(pageState);
-        const snapshot = readChatSessionSnapshot(pageState.chatMessagesBySession, pageState, {
-          sessionKey: initialSessionKey,
-        });
-        if (snapshot && this.ownsChatSnapshot({ sessionKey: initialSessionKey })) {
-          applyChatCacheSnapshot(pageState, snapshot);
-          this.syncSessionReactions();
-          const target = this.resolveChatReadTarget();
-          if (target && snapshot.progressCard !== undefined) {
-            this.progressCards.hydrate(target, snapshot.progressCard);
-          }
-        } else {
-          this.hydrateStoredChatSnapshot(pageState, initialSessionKey);
-        }
         admitInitialChatTurn(pageState, initialRun);
       }
     }

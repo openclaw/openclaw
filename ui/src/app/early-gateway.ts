@@ -5,9 +5,6 @@ import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { CONTROL_UI_BUILD_INFO } from "../build-info.ts";
 import { generateUUID } from "../lib/uuid.ts";
 import { chatHistoryRequestParams } from "../pages/chat/chat-history-request-params.ts";
-import { peekPrewarmedChatSnapshot } from "../pages/chat/chat-snapshot-prewarm.ts";
-import type { ChatSessionSnapshot } from "../pages/chat/session-message-cache.ts";
-import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import type { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import { createGatewayCredentials } from "./gateway-store.credentials.ts";
 
@@ -44,14 +41,12 @@ export function startEarlyApplicationGateway(
       token: settings.token,
       password: startup.password ?? "",
       bootstrapToken: startup.pendingBootstrapToken ?? "",
-      ...(startup.pendingBootstrapProfile
-        ? { bootstrapProfile: startup.pendingBootstrapProfile }
-        : {}),
+      bootstrapProfile: startup.pendingBootstrapProfile ?? undefined,
     },
     false,
     null,
   );
-  const historyFor = (snapshot?: ChatSessionSnapshot) => {
+  const historyFor = () => {
     const {
       sessionKey: _key,
       agentId: _agent,
@@ -60,10 +55,10 @@ export function startEarlyApplicationGateway(
       "chat.startup",
       route.sessionKey,
       undefined,
-      snapshot?.deltaCursor,
+      undefined,
       [],
-      snapshot?.sessionId ? snapshot.historyState : undefined,
-      !snapshot,
+      undefined,
+      true,
     );
     return history;
   };
@@ -71,7 +66,6 @@ export function startEarlyApplicationGateway(
     {
       ...connection,
       chatTimeouts: initial.chatTimeoutsFor(connection.url),
-      clientName: "openclaw-control-ui",
       clientVersion: CONTROL_UI_BUILD_INFO.version ?? "dev",
       clientBuildId: CONTROL_UI_BUILD_INFO.buildId,
       mode: "webchat",
@@ -79,21 +73,8 @@ export function startEarlyApplicationGateway(
       modelCatalog: { agentId: route.agentId, sessionKey: route.sessionKey },
     },
     route.sessionKey,
-    connection.offlineRecoveryScope ? undefined : historyFor(),
+    historyFor(),
     window.location.href,
   );
-  initial.prewarmChatSnapshot();
-  const entry = peekPrewarmedChatSnapshot();
-  if (
-    entry &&
-    entry.cacheKey === resolveChatSnapshotKey({ settings, client: transport.client }, route)
-  ) {
-    void entry.ready?.then(() => {
-      const snapshot = entry.prepared?.snapshot;
-      if (snapshot && peekPrewarmedChatSnapshot() === entry) {
-        transport.startHistory(historyFor(snapshot));
-      }
-    });
-  }
   return { transport, credentials };
 }

@@ -586,7 +586,7 @@ it("honors a draft cleared in another tab while the shell loads", async () => {
 });
 
 it.each(["before", "after"])(
-  "requests warm cursor history prepared %s hello before mounting the pane",
+  "requests fresh history without a cached cursor prepared %s hello before mounting the pane",
   async (timing) => {
     const warm = prepareWarmSnapshot();
     if (timing === "before") {
@@ -605,11 +605,10 @@ it.each(["before", "after"])(
         params: expect.objectContaining({
           key: "agent:main:warm",
           initialHistory: {
-            limit: 80,
+            limit: 8,
             maxBytes: 262144,
-            toolResultMaxChars: 2000,
-            cursor: "warm-cursor",
-            knownState: { commands: "commands-1" },
+            toolResultMaxChars: 512,
+            knownState: {},
           },
         }),
       }),
@@ -619,7 +618,7 @@ it.each(["before", "after"])(
 );
 
 it.each(["different route cache", "foreground handoff", "retired recovery scope"])(
-  "leaves warm history with the pane after %s",
+  "does not replace fresh history with cached history after %s",
   async (change) => {
     const warm =
       change === "different route cache"
@@ -629,6 +628,27 @@ it.each(["different route cache", "foreground handoff", "retired recovery scope"
           )
         : prepareWarmSnapshot();
     const socket = await connectWarmGateway();
+    const sent = () => socket.sent.map((frame) => JSON.parse(frame));
+    const subscription = sent().find((frame) => frame.method === "sessions.messages.subscribe");
+    expect(subscription?.params.initialHistory).toEqual({
+      limit: 8,
+      maxBytes: 262144,
+      toolResultMaxChars: 512,
+      knownState: {},
+    });
+    if (change === "different route cache") {
+      expect(subscription.params.key).not.toBe(
+        "agent:main:dashboard:12345678-90ab-4def-8234-567890abcdef",
+      );
+    }
+    socket.emitMessage(
+      gatewaySuccessFrame(subscription.id, {
+        subscriptionId: subscription.params.subscriptionId,
+        key: subscription.params.key,
+        initialHistory: { ok: true, payload: { sessionId: "fresh-session", messages: [] } },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
     if (change === "foreground handoff") {
       expect(
         warm.transport.adopt({
@@ -636,16 +656,65 @@ it.each(["different route cache", "foreground handoff", "retired recovery scope"
           token: warm.initial.settings.token,
         }),
       ).toBe(warm.transport.client);
-      await expect(
-        takeEarlyGatewaySubscription(warm.transport.client, "agent:main:warm", {}),
-      ).resolves.toBeNull();
+      const adopted = await takeEarlyGatewaySubscription(
+        warm.transport.client,
+        "agent:main:warm",
+        {},
+      );
+      expect(adopted).not.toBeNull();
+      expect(adopted?.initialHistory).toBeUndefined();
     } else if (change === "retired recovery scope") {
       warm.transport.client.retireOfflineRecoveryScope();
     }
     await warm.resolve();
     await vi.dynamicImportSettled();
     await vi.advanceTimersByTimeAsync(0);
-    expect(socket.sent.map((frame) => JSON.parse(frame).method)).toEqual(["connect"]);
+    expect(sent().map((frame) => frame.method)).toEqual(["connect", "sessions.messages.subscribe"]);
+  },
+);
+
+it.each(["account-a", "account-b"])(
+  "captures the composer owner before runtime handoff: %s",
+  async (current) => {
+    vi.resetModules();
+    const gatewayUrl = loadSettings().gatewayUrl;
+    persistSessionToken(gatewayUrl, "");
+    window.history.replaceState({}, "", "/dashboard/main/dashboard/ownership");
+    const scope = gatewayCredentialScope(gatewayUrl);
+    const key = `openclaw.control.bootRecord.v1:${scope}`;
+    const recordFor = (profileId: string) =>
+      JSON.stringify(
+        makeBootRecord(scope, {
+          authMethod: "trusted-proxy",
+          credential: "",
+          profileId,
+          recoveryScope: `${profileId}-scope`,
+        }),
+      );
+    localStorage.setItem(key, recordFor("account-a"));
+    document.documentElement.setAttribute("data-openclaw-boot-chat", "");
+    const textarea = document.createElement("textarea");
+    textarea.id = "openclaw-boot-composer";
+    textarea.value = "Synthetic private startup draft";
+    textarea.setAttribute("data-submit-queued", "");
+    document.body.append(textarea);
+    mainRuntime.startControlUi.mockImplementation(async (_initial, connection) => {
+      early = connection;
+      localStorage.setItem(key, recordFor("account-b"));
+    });
+    const composer = await import("./boot-composer.ts");
+    onTestFinished(() => {
+      composer.retireBootComposer();
+      document.documentElement.removeAttribute("data-openclaw-boot-chat");
+      textarea.remove();
+    });
+    await import("../main.ts");
+    await vi.dynamicImportSettled();
+    expect(mainRuntime.startControlUi).toHaveBeenCalledOnce();
+    expect(composer.bootComposerElement()).toBe(textarea);
+    const draft = composer.takeBootComposer(current, gatewayUrl, `${current}-scope`);
+    expect(draft?.text ?? null).toBe(current === "account-a" ? textarea.value : null);
+    expect(draft?.submit ?? false).toBe(false);
   },
 );
 

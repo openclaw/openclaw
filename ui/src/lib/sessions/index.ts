@@ -480,10 +480,8 @@ export function createSessionCapability(
         notifySubscribers();
       }
       presentationProfileId = selfUserId;
-    } else if (!connected && !next.client) {
+    } else if (!connected) {
       retirePresentation();
-    } else if (!connected && presentation.result && reconnectListRevision === null) {
-      reconnectListRevision = canonicalListRevision + 1;
     }
     roster.observeGateway(next, connectionChanged);
     cacheLifecycle.synchronize(next);
@@ -686,7 +684,7 @@ export function createSessionCapability(
       return publishedErrorSource === "list" ? state.error : null;
     },
     get presentation() {
-      return presentation.result
+      return presentation.result || reconnectListRevision !== null
         ? presentation
         : (roster.selectionPresentation(agentSelection.state.selectedId) ?? presentation);
     },

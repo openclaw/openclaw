@@ -9,10 +9,25 @@ import type { ChatPaneRuntime } from "./chat-pane-render.ts";
 import { getChatComposerState, queueComposerSubmit } from "./components/chat-composer-state.ts";
 
 export function adoptBootComposer(
-  pane: Pick<ChatPaneRuntime, "ownsRouteComposer" | "state" | "presentationId" | "awaitDomCommit">,
+  pane: Pick<
+    ChatPaneRuntime,
+    "ownsRouteComposer" | "state" | "context" | "presentationId" | "awaitDomCommit"
+  >,
 ): void {
   const state = pane.state;
-  const boot = pane.ownsRouteComposer && state ? takeBootComposer() : null;
+  const { selfUser, phase, client } = pane.context.gateway.snapshot;
+  const boot =
+    pane.ownsRouteComposer &&
+    state &&
+    phase === "connected" &&
+    client?.recoveryScopeReady &&
+    selfUser !== undefined
+      ? takeBootComposer(
+          selfUser?.id ?? null,
+          pane.context.gateway.connection.gatewayUrl,
+          client.recoveryScope,
+        )
+      : null;
   if (!state || !boot) {
     return;
   }

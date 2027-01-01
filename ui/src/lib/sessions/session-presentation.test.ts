@@ -89,18 +89,18 @@ describe("session roster presentation", () => {
     expect(h.sessions.canonicalListReady).toBe(false);
     expect(h.sessions.presentation.result?.sessions[0]?.derivedTitle).toBe(row.derivedTitle);
   });
-  it("retains the paired roster through reconnect partial reads, then accepts canonical changes", async () => {
+  it("hides the paired roster through reconnect partial reads, then accepts canonical changes", async () => {
     const h = harness();
     await h.sessions.refresh({ agentId: "main" });
-    const presentation = h.sessions.presentation;
+    expect(h.sessions.presentation.result?.sessions[0]?.derivedTitle).toBe(row.derivedTitle);
     expect(h.sessions.canonicalListReady).toBe(true);
     const reconnect = h.hold();
     h.publish({ phase: "reconnecting" });
     expect(h.sessions.state.result).toBeNull();
-    expect(h.sessions.presentation).toBe(presentation);
+    expect(h.sessions.presentation.result).toBeNull();
     h.publish({ phase: "connected" });
     h.sessions.reconcile({ ...row, derivedTitle: "Partial" });
-    expect(h.sessions.presentation).toBe(presentation);
+    expect(h.sessions.presentation.result).toBeNull();
     expect(h.sessions.canonicalListReady).toBe(false);
     reconnect.resolve(sessionsResult([{ ...row, derivedTitle: "Renamed" }], 2));
     await expect

@@ -1,4 +1,6 @@
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { listen } from "../lib/reactive/listener.ts";
+import type { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import { registerControlUiReloadGuard } from "./document-reload-guard.ts";
 
 type BootComposerDraft = {
@@ -12,6 +14,10 @@ type BootComposerDraft = {
 const BOOT_COMPOSER_ID = "openclaw-boot-composer";
 
 let element: HTMLTextAreaElement | null = null;
+let ownerScope = "";
+let ownerProfileId: string | null = null;
+let ownerRecoveryScope: string | undefined;
+let identifiedWriter = false;
 let scroll: readonly [left: number, top: number] = [0, 0];
 let stopHistory: (() => void) | undefined;
 let stopReloadGuard: (() => void) | undefined;
@@ -23,15 +29,25 @@ export function finishBootFrame(region?: "sidebar" | "transcript"): void {
   }
 }
 
-export function adoptBootComposer(applicationRoute: boolean): void {
+export function adoptBootComposer(initial: ReturnType<typeof prepareApplicationStartup>): void {
   const candidate = document.getElementById(BOOT_COMPOSER_ID);
   if (!(candidate instanceof HTMLTextAreaElement)) {
     return;
   }
-  if (!applicationRoute || !document.documentElement.hasAttribute("data-openclaw-boot-chat")) {
+  if (
+    !initial.startsApplicationRouter ||
+    !document.documentElement.hasAttribute("data-openclaw-boot-chat")
+  ) {
     candidate.remove();
     return;
   }
+  const { bootRecord } = initial;
+  ownerScope = gatewayCredentialScope(initial.settings.gatewayUrl);
+  const profileId =
+    ownerScope === initial.documentGatewayScope ? initial.embedded?.preferences?.profileId : null;
+  identifiedWriter = Boolean(profileId);
+  ownerProfileId = profileId ?? bootRecord?.profileId ?? null;
+  ownerRecoveryScope = bootRecord?.recoveryScope;
   element = candidate;
   scroll = [candidate.scrollLeft, candidate.scrollTop];
   const releaseGuard = registerControlUiReloadGuard(
@@ -73,14 +89,26 @@ export function settleBootComposer(): void {
   }
 }
 
-export function takeBootComposer(): BootComposerDraft | null {
+export function takeBootComposer(
+  profileId: string | null,
+  gatewayUrl: string,
+  recoveryScope?: string,
+): BootComposerDraft | null {
   const textarea = element;
   if (!textarea) {
     return null;
   }
+  if (
+    ownerProfileId !== profileId ||
+    ownerScope !== gatewayCredentialScope(gatewayUrl) ||
+    (!profileId && (!ownerRecoveryScope || ownerRecoveryScope !== recoveryScope))
+  ) {
+    retireBootComposer();
+    return null;
+  }
   const draft: BootComposerDraft = {
     text: textarea.value,
-    submit: textarea.hasAttribute("data-submit-queued"),
+    submit: textarea.hasAttribute("data-submit-queued") && identifiedWriter,
     focused: textarea.hasAttribute("data-focused"),
     selection: [textarea.selectionStart, textarea.selectionEnd, textarea.selectionDirection],
     scroll: textarea.isConnected ? [textarea.scrollLeft, textarea.scrollTop] : scroll,

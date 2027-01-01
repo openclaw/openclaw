@@ -7,6 +7,7 @@ import { createComponent, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChangeListeners } from "../../../../src/shared/listeners.ts";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { prepareApplicationStartup } from "../../app/bootstrap-connection.ts";
 
 // mock-isolation: Control delayed route handoff with fake pane bindings, without the real tag's session startup.
 vi.mock("./chat-pane.tsx", async () => {
@@ -125,7 +126,7 @@ describe("chat page close navigation", () => {
     textarea.setAttribute("data-submit-queued", "");
     document.documentElement.setAttribute("data-openclaw-boot-chat", "");
     document.body.append(textarea);
-    adoptBootComposer(true);
+    adoptBootComposer(prepareApplicationStartup());
     textarea.remove();
     expect(canReloadControlUiDocument()).toBe(false);
     const { context } = createChatPageNavigationContext();

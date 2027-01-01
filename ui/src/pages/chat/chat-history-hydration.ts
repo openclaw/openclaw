@@ -981,17 +981,18 @@ export async function hydrateChatHistory(
   }
 
   async function fail(err: unknown): Promise<void> {
-    if (!isCurrent() || (retainedHistory && isChatHistoryDenied(err) && !ownsTurn())) {
+    if (!isCurrent()) {
       return;
     }
     const missingReadScope = isMissingOperatorReadScopeError(err);
-    if (missingReadScope) {
+    if (isChatHistoryDenied(err) || missingReadScope) {
+      requests.accessDenied = true;
       resetChatHistoryProjection(state, requestAgentId);
       state.chatVerboseLevel = null;
     }
     const timedOut =
       !startup && err instanceof GatewayProtocolRequestTimeoutError && err.method === method;
-    const retainedFailure = retainedHistory !== undefined && !missingReadScope;
+    const retainedFailure = retainedHistory !== undefined && !requests.accessDenied;
     const outcome = classifyControlUiErrorOutcome(err);
     if (outcome) {
       switchTiming?.finish(outcome);

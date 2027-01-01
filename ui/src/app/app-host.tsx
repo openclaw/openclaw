@@ -186,7 +186,10 @@ export class ShellOwner
     context: ApplicationContext,
     outboxScopeHost: StoredOutboxScopeHost,
   ): string {
-    const sessionKey = this.activeSessionKey;
+    const sessionKey = this.routeState.renderedSessionKey;
+    if (!sessionKey || !gatewayPresentationScope(context.gateway).readyOnce) {
+      return "";
+    }
     const parsed = parseAgentSessionKey(sessionKey);
     const mainAgentId = isUiGlobalSessionKey(sessionKey)
       ? resolveUiKnownSelectedGlobalAgentId(outboxScopeHost)
@@ -511,7 +514,7 @@ export class ShellOwner
         : pageTitleForRoute(routeId, context.nativeDeviceSettings?.snapshot, () =>
             pluginPageLabel(context, this.routeState.location),
           );
-    if (isSessionRouteId(routeId) && this.activeSessionKey) {
+    if (isSessionRouteId(routeId)) {
       primaryContext = this.chatTitleContext(context, outboxScopeHost) || primaryContext;
     }
     const { phase } = context.gateway.snapshot;

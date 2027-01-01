@@ -51,7 +51,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     const created = this.context.chatSubmissions.readAcceptedCreate();
     return chatSessionPresentationTitle(
       state,
-      session ?? this.transcriptSessionProps(session).transcriptMetadata,
+      session,
       this.sessionKey,
       Boolean(
         hydration?.titlePending &&

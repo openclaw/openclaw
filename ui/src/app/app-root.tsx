@@ -35,7 +35,7 @@ import "./app-shell-locale-recovery.ts";
 import type { FocusDashboardRouteState } from "./app-root-focus.ts";
 import { createLegacyFocusEscape } from "./app-root-lit.ts";
 import { ShellLoader } from "./app-shell-loader.tsx";
-import { adoptBootComposer, finishBootFrame } from "./boot-composer.ts";
+import { finishBootFrame } from "./boot-composer.ts";
 import { bootstrapApplication, type ApplicationRuntime } from "./bootstrap.ts";
 import type {
   createSolidControlUiReadiness,
@@ -90,7 +90,6 @@ const LoginGate = lazy(() => import("../components/login-gate-solid.tsx"), {
 const NoAccess = lazy(() => import("./app-root-no-access.tsx"), { export: "NoAccess" });
 
 export function mountOpenClawApp(host: HTMLElement, runtime = bootstrapApplication()): () => void {
-  adoptBootComposer(runtime.documentMode === null && runtime.focusLocation === null);
   if (!runtime.warmBoot) {
     finishBootFrame();
   }

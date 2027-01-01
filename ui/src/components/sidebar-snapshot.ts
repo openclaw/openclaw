@@ -232,6 +232,9 @@ export function createSidebarSnapshot(host: {
       }
     }
     if (snapshot.phase !== "connected") {
+      if (pending || host.sidebarSnapshot) {
+        clearDisplay();
+      }
       cancelHandoff();
     } else if (host.sidebarSnapshot) {
       if (!host.sidebarSnapshotSettled()) {

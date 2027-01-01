@@ -2,6 +2,7 @@ import "./styles.css";
 import "./styles/settings-native-controls.css";
 import "./styles/checkbox.css";
 import { unsupportedControlUiBrowser } from "./app/boot-capabilities.ts";
+import { adoptBootComposer } from "./app/boot-composer.ts";
 import { prepareApplicationStartup } from "./app/bootstrap-connection.ts";
 import { initializeControlUiDocumentHead } from "./app/control-ui-document-head.ts";
 import { startEarlyApplicationGateway } from "./app/early-gateway.ts";
@@ -19,9 +20,9 @@ if (
   );
 } else if (!unsupportedControlUiBrowser) {
   const initial = prepareApplicationStartup();
+  adoptBootComposer(initial);
   initializeControlUiDocumentHead();
   const early = startEarlyApplicationGateway(initial);
-  initial.prewarmChatSnapshot();
   const runtime = import("./main.runtime.ts");
   void Promise.all([
     runtime,

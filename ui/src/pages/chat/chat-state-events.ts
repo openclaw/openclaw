@@ -15,6 +15,7 @@ import type { SessionChangedRowResult } from "../../lib/sessions/session-row-rec
 import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
 import { invalidateChatBranches, refreshChatBranches } from "./chat-history-branches.ts";
 import {
+  chatHistoryRequests,
   getAcceptedChatHistorySession,
   getChatHistoryLoadState,
   invalidateChatInputHistory,
@@ -460,6 +461,9 @@ export function handlePageGatewayEvent(
   isPresented: ChatPanePresentation = () => true,
   sessionResult: SessionChangedRowResult = { applied: false },
 ): void {
+  if (chatHistoryRequests(state).accessDenied) {
+    return;
+  }
   if (isChatLiveEvent(event)) {
     dispatchChatLiveEvent(state, event, isPresented);
     return;

@@ -131,6 +131,7 @@ type ChatHistoryPaneRequests = {
   >;
   historyLoad: ChatHistoryLoadState;
   acceptedHistory: CommittedChatHistory | undefined;
+  accessDenied?: boolean;
   sendTarget?: CommittedChatHistory;
   branchChanges?: Set<{ isCurrent: () => boolean; ready: Promise<boolean> }>;
   initialSnapshotHydration?: InitialChatSnapshotHydration;
@@ -281,6 +282,7 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
   if (load.phase === "failed" && !ownsChatInputHistory(state)) {
     state.resetChatInputHistoryNavigation?.();
   } else if (load.phase === "committed") {
+    delete requests.accessDenied;
     delete requests.recallInvalidated;
     requests.acceptedHistory = load;
     const target = requests.sendTarget;

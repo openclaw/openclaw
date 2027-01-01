@@ -130,6 +130,9 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     if (!state || !this.ownsChatSnapshot({ sessionKey: state.sessionKey })) {
       return undefined;
     }
+    if (!this.resourceSessionObservation()?.row) {
+      return undefined;
+    }
     const snapshot = readChatSessionSnapshot(state.chatMessagesBySession, state, {
       sessionKey: state.sessionKey,
     });

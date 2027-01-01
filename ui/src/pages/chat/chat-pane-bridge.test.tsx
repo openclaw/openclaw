@@ -1,12 +1,21 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { flush } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "../../../../src/gateway/control-ui-bootstrap-contract.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { adoptBootComposer, retireBootComposer } from "../../app/boot-composer.ts";
+import type { GatewaySessionRow } from "../../api/types.ts";
+import {
+  adoptBootComposer,
+  bootComposerElement,
+  retireBootComposer,
+} from "../../app/boot-composer.ts";
+import { prepareApplicationStartup } from "../../app/bootstrap-connection.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { loadSettings } from "../../app/settings.ts";
+import { loadSettings, patchSettings } from "../../app/settings.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { createMockBoardProvider } from "../../test-helpers/board-provider.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -27,13 +36,17 @@ import { SessionSnapshotStore } from "./session-snapshot-store.ts";
 function mountedFixture(
   id: string,
   row: Partial<Parameters<typeof createMountedPanes>[0][number]> = {},
+  responses?: Parameters<typeof createMountedPanes>[3],
 ) {
   installTranscriptDomMocks();
   onTestFinished(resetTranscriptTestDom);
   const sessionKey = `agent:main:${id}`;
-  const fixture = createMountedPanes([
-    { key: sessionKey, kind: "direct", sessionId: id, updatedAt: 1, ...row },
-  ]);
+  const fixture = createMountedPanes(
+    [{ key: sessionKey, kind: "direct", sessionId: id, updatedAt: 1, ...row }],
+    "main",
+    undefined,
+    responses,
+  );
   return {
     ...fixture,
     sessionKey,
@@ -58,7 +71,7 @@ it.each([false, true])(
     bootComposer.id = "openclaw-boot-composer";
     document.documentElement.setAttribute("data-openclaw-boot-chat", "");
     document.body.append(bootComposer);
-    adoptBootComposer(true);
+    adoptBootComposer(prepareApplicationStartup());
     const yielding = createDeferred();
     vi.stubGlobal("chrome", {});
     vi.stubGlobal("scheduler", { yield: () => yielding.promise });
@@ -236,7 +249,7 @@ it.each([
   "unavailable-holding",
   "unavailable-fallback",
 ] as const)(
-  "admits the first pane from a pending snapshot, bounded at 100ms (%s)",
+  "admits the first pane within 100ms without exposing its snapshot before live confirmation (%s)",
   async (outcome) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const yielding = createDeferred();
@@ -246,6 +259,27 @@ it.each([
       yielding.resolve();
       vi.unstubAllGlobals();
     });
+    const previousGatewayUrl = loadSettings().gatewayUrl;
+    const previousBootstrap = document.documentElement.getAttribute(
+      CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
+    );
+    const gatewayUrl = window.location.origin.replace(/^http/, "ws");
+    patchSettings({ gatewayUrl });
+    document.documentElement.setAttribute(
+      CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
+      JSON.stringify({ basePath: "", preferences: { profileId: "account-a" } }),
+    );
+    onTestFinished(() => {
+      patchSettings({ gatewayUrl: previousGatewayUrl });
+      if (previousBootstrap === null) {
+        document.documentElement.removeAttribute(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE);
+      } else {
+        document.documentElement.setAttribute(
+          CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
+          previousBootstrap,
+        );
+      }
+    });
     const bootComposer = document.createElement("textarea");
     bootComposer.id = "openclaw-boot-composer";
     bootComposer.value = "Keep the pending draft";
@@ -254,18 +288,59 @@ it.each([
     document.body.append(bootComposer);
     bootComposer.focus();
     bootComposer.setSelectionRange(5, 8, "backward");
-    adoptBootComposer(true);
+    adoptBootComposer(prepareApplicationStartup());
     onTestFinished(() => {
       retireBootComposer();
       document.documentElement.removeAttribute("data-openclaw-boot-chat");
       document.documentElement.removeAttribute("data-openclaw-warm-frame");
     });
-    const fixture = mountedFixture("snapshot-admission");
+    const available = !outcome.startsWith("unavailable");
+    const confirmed = createDeferred<unknown>();
+    const liveRead = vi.fn(() => confirmed.promise);
+    const confirmedSession: GatewaySessionRow = {
+      key: "agent:main:snapshot-admission",
+      agentId: "main",
+      kind: "direct",
+      sessionId: "snapshot-session",
+      updatedAt: 2,
+      ...(available ? { archived: true, parentSessionKey: "agent:main:parent" } : {}),
+    };
+    const confirmedParent: GatewaySessionRow = {
+      key: "agent:main:parent",
+      agentId: "main",
+      kind: "direct",
+      sessionId: "parent-session",
+      label: "Confirmed parent",
+      updatedAt: 2,
+    };
+    const fixture = mountedFixture(
+      "snapshot-admission",
+      { agentId: "main", sessionId: "snapshot-session" },
+      {
+        "chat.startup": liveRead,
+        "chat.history": liveRead,
+        "sessions.list": async () => {
+          await confirmed.promise;
+          return sessionsResult([confirmedSession, ...(available ? [confirmedParent] : [])], 2);
+        },
+        "sessions.describe": async (_method, params) => {
+          await confirmed.promise;
+          return {
+            session:
+              asOptionalRecord(params)?.key === "agent:main:parent"
+                ? confirmedParent
+                : confirmedSession,
+          };
+        },
+      },
+    );
+    onTestFinished(() => confirmed.resolve(undefined));
     const details = outcome === "dashboard-link" ? createDeferred<never>() : undefined;
     using load = details
       ? vi.spyOn(desktop, "loadChatDetailsDesktopComposition").mockReturnValue(details.promise)
       : undefined;
     const gateway = fixture.context.gateway;
+    gateway.connection.gatewayUrl = gatewayUrl;
     gateway.snapshot.phase = "connecting";
     Object.defineProperty(gateway.snapshot.client, "offlineRecoveryScope", { value: "account-a" });
     const key = resolveChatSnapshotKey(
@@ -320,7 +395,7 @@ it.each([
     expect(view.pane.querySelector("textarea")).toBe(bootComposer);
     expect(bootComposer.value).toBe("Keep the pending draft");
     inactive.container.remove();
-    if (!outcome.startsWith("unavailable")) {
+    if (available) {
       read.resolve({
         projectionVersion: CHAT_SNAPSHOT_PROJECTION_VERSION,
         savedAt: 1,
@@ -353,53 +428,90 @@ it.each([
         await vi.advanceTimersByTimeAsync(0);
         flush();
       }
-      expect(view.pane.querySelector(".chat-pane__header")).not.toBeNull();
-      expect(view.pane.querySelector(".lazy-view-state--route")).toBeNull();
-      expect(view.pane.querySelector(".chat-pane__parent-session")?.textContent).toContain(
-        "Stored parent",
-      );
-      await waitForSolid(() =>
-        expect(view.pane.querySelector(".agent-chat__disabled-banner--replacement")).not.toBeNull(),
-      );
-      expect(view.pane.querySelector(".agent-chat__input")).toBeNull();
-      expect(view.pane.querySelector('[data-cached-session="true"]')).not.toBeNull();
-      if (outcome === "holding") {
-        expect(yieldTask).toHaveBeenCalledOnce();
-        expect(view.pane.textContent).not.toContain("Stored conversation");
-        expect(view.pane.querySelector(".chat-conversation-loading")).toBeNull();
-        yielding.resolve();
-        await yielding.promise;
-        flush();
-      } else {
-        expect(yieldTask).not.toHaveBeenCalled();
-      }
-      expect(view.pane.textContent).toContain("Stored conversation");
     } else {
       await vi.advanceTimersByTimeAsync(1);
       flush();
-      if (warmFrame) {
-        expect(yieldTask).not.toHaveBeenCalled();
-      } else {
-        expect(view.pane.querySelector(".chat-pane__header")).toBeNull();
-        expect(view.pane.querySelector("textarea")).toBe(bootComposer);
-        expect(yieldTask).toHaveBeenCalledOnce();
-        yielding.resolve();
-        await yielding.promise;
-        flush();
-      }
-      expect(view.pane.querySelector(".chat-pane__header")).not.toBeNull();
-      expect(view.pane.querySelector(".lazy-view-state--route")).toBeNull();
-      const composer = view.pane.querySelector<HTMLTextAreaElement>(composerSelector);
-      expect(composer?.value).toBe("Keep the pending draft");
-      await view.pane.updateComplete;
-      expect([
-        composer?.selectionStart,
-        composer?.selectionEnd,
-        composer?.selectionDirection,
-      ]).toEqual([5, 8, "backward"]);
-      expect(view.pane.querySelectorAll("textarea")).toHaveLength(1);
+    }
+    if (warmFrame) {
+      expect(yieldTask).not.toHaveBeenCalled();
+    } else {
+      expect(view.pane.querySelector(".chat-pane__header")).toBeNull();
+      expect(view.pane.querySelector("textarea")).toBe(bootComposer);
+      expect(yieldTask).toHaveBeenCalledOnce();
+      yielding.resolve();
+      await yielding.promise;
+      flush();
+    }
+    expect(view.pane.querySelector(".chat-pane__header")).not.toBeNull();
+    expect(view.pane.querySelector(".lazy-view-state--route")).toBeNull();
+    expect(view.pane.querySelector('[data-cached-session="false"]')).not.toBeNull();
+    const assertSnapshotHidden = () => {
+      expect(view.pane.textContent).not.toContain("Stored conversation");
+      expect(view.pane.textContent).not.toContain("Stored parent");
+      expect(view.pane.querySelector(".chat-pane__parent-session")).toBeNull();
+      expect(view.pane.querySelector(".agent-chat__disabled-banner--replacement")).toBeNull();
+    };
+    assertSnapshotHidden();
+    const composer = expectDefined(
+      view.pane.querySelector<HTMLTextAreaElement>(composerSelector),
+      "composer before sign-in",
+    );
+    expect(composer.value).toBe("");
+    expect(view.pane.querySelector<HTMLButtonElement>(".chat-send-btn--send")?.disabled).toBe(true);
+    expect(view.pane.querySelectorAll("textarea")).toHaveLength(1);
+    expect(liveRead).not.toHaveBeenCalled();
+    expect(bootComposerElement()).toBe(bootComposer);
+    if (!available) {
       read.resolve(undefined);
       await prepared;
+    }
+    fixture.pane.applyGatewaySnapshot({
+      ...gateway.snapshot,
+      phase: "connected",
+      selfUser: { id: "account-a" },
+    });
+    await waitForSolid(() => expect(liveRead).toHaveBeenCalled());
+    assertSnapshotHidden();
+    const authenticatedComposer = await waitForSolid(() => {
+      const current = expectDefined(
+        view.pane.querySelector<HTMLTextAreaElement>(composerSelector),
+        "authenticated composer",
+      );
+      expect(current.value).toBe("Keep the pending draft");
+      return current;
+    });
+    await view.pane.updateComplete;
+    expect(document.activeElement).toBe(authenticatedComposer);
+    expect([
+      authenticatedComposer.selectionStart,
+      authenticatedComposer.selectionEnd,
+      authenticatedComposer.selectionDirection,
+    ]).toEqual([5, 8, "backward"]);
+    confirmed.resolve({
+      messages: [{ role: "assistant", content: "Confirmed conversation" }],
+      sessionId: "snapshot-session",
+      sessionInfo: confirmedSession,
+    });
+    await waitForSolid(() => expect(view.pane.textContent).toContain("Confirmed conversation"));
+    expect(view.pane.textContent).not.toContain("Stored conversation");
+    if (available) {
+      await waitForSolid(() => {
+        expect(view.pane.querySelector(".chat-pane__parent-session")?.textContent).toContain(
+          "Confirmed parent",
+        );
+        expect(view.pane.querySelector(".agent-chat__disabled-banner--replacement")).not.toBeNull();
+      });
+      expect(view.pane.querySelector(".agent-chat__input")).toBeNull();
+    } else {
+      expect(view.pane.querySelector(composerSelector)).toBe(authenticatedComposer);
+      expect(authenticatedComposer.value).toBe("Keep the pending draft");
+      expect(document.activeElement).toBe(authenticatedComposer);
+      authenticatedComposer.value = "Keep the pending draft and keep typing";
+      authenticatedComposer.dispatchEvent(new Event("input", { bubbles: true }));
+      await view.pane.updateComplete;
+      expect(view.pane.querySelector(composerSelector)).toBe(authenticatedComposer);
+      expect(authenticatedComposer.value).toBe("Keep the pending draft and keep typing");
+      expect(authenticatedComposer.disabled).toBe(false);
     }
   },
 );
