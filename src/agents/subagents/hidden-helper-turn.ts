@@ -13,8 +13,8 @@ const PRIVATE_HELPER_COORDINATION_SOURCES: Readonly<
  * continuing it with sessions_send or the helper waking when its own helpers settle. Its answer
  * goes back to the agent, so it is no person's reply. The session's spawn lineage says it is a
  * helper, and the turn's input provenance names a coordination source. A wake that carries an
- * answer a person is still owed, such as a background command a person asked for, is that
- * person's reply instead.
+ * answer a person is still owed, such as a background command a person asked for or the settle
+ * wake that resumes a person's request the helper yielded on, is that person's reply instead.
  */
 export function isAgentDrivenHelperTurn(params: {
   sessionKey: string | undefined;

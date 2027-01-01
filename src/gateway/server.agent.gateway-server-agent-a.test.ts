@@ -5,6 +5,13 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { configFor, modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { resetPreparedModelCatalogStateForTest } from "../agents/prepared-model-runtime.test-support.js";
+import {
+  promoteFollowupYield,
+  SessionFollowupCompletion,
+  withFollowupSuccessor,
+} from "../agents/subagents/completion/session-followup-completion.js";
+import type { FollowupCompletionRequest } from "../agents/subagents/completion/session-followup-completion.types.js";
+import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import { callGatewayFromCliWithTransport } from "../cli/gateway-rpc.js";
 import { listSessionPendingInputs } from "../config/sessions/session-accessor.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -357,6 +364,106 @@ describe("gateway server agent", () => {
               : {}),
           },
           { resolveGatewayContext: kernel.gatewayRequestContext.resolveGatewayContext },
+        ),
+      );
+      await waitForAgentCommandCall(runId);
+      expect(category).toBe(alert);
+    },
+  );
+
+  test.for([
+    { name: "a person's request it yielded on", person: true, alert: "agent-finished" },
+    { name: "its parent's request it yielded on", person: false, alert: "none" },
+  ])(
+    "completion alert for a helper's settle wake that answers $name: $alert",
+    async ({ person, alert }, { onTestFinished }) => {
+      await prepareGatewayReplyRuntimeForTest();
+      const runId = "idem-settle-answers-" + (person ? "person" : "parent");
+      const sessionKey = "agent:main:subagent:" + runId;
+      const yieldedRunId = runId + "-yielded";
+      await setTestSessionStore({
+        [sessionKey]: {
+          ...sessionEntry("sess-" + runId),
+          spawnedBy: "agent:main:main",
+          completionOwnerSessionKey: "agent:main:main",
+          spawnDepth: 1,
+        },
+      });
+      const custody = new AbortController();
+      const request: FollowupCompletionRequest = {
+        runId: yieldedRunId,
+        targetSessionKey: sessionKey,
+        custody: {
+          signal: custody.signal,
+          assertCurrent: () => custody.signal.throwIfAborted(),
+          release: () => undefined,
+        },
+        ...(person ? { getSourceReplyDeliveryMode: () => "automatic" as const } : {}),
+      };
+      const owner = SessionFollowupCompletion.bind(request);
+      onTestFinished(() => owner.close());
+      const child = {
+        runId: runId + "-child",
+        childSessionKey: sessionKey + ":subagent:child",
+        requesterSessionKey: sessionKey,
+        requesterAgentId: "main",
+        createdAt: Date.now(),
+        requesterSettleWake: { rearmGeneration: 1 },
+      } as unknown as SubagentRunRecord;
+      owner.markAccepted(yieldedRunId);
+      promoteFollowupYield({
+        requesterTurnRunId: yieldedRunId,
+        entries: [child],
+        rearmGeneration: 1,
+      });
+      await owner.settle(yieldedRunId, {
+        status: "ok",
+        yielded: true,
+        terminalReply: { disposition: "empty" },
+      });
+      owner.finishExecution(yieldedRunId);
+      const successor = owner.successor([child], runId, () => undefined);
+      let category = "run not started";
+      agentCommandMock.mockImplementationOnce(async () => {
+        const intent = resolveEventNotificationIntent(
+          "chat",
+          {
+            state: "final",
+            runId,
+            sessionKey,
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: "Here is the answer." }],
+            },
+          },
+          {
+            agentId: "main",
+            sessionKeys: [sessionKey],
+            notificationRun: captureNotificationRunFacts(runId),
+          },
+        );
+        category = intent?.category ?? "none";
+        return { payloads: [], meta: { durationMs: 0, terminalReply: { disposition: "empty" } } };
+      });
+      const { kernel } = gatewaySuite;
+      await withFollowupSuccessor(successor, () =>
+        kernel.connectionWork.track(() =>
+          dispatchGatewayMethodInProcess(
+            "agent",
+            {
+              sessionKey,
+              message: "Your helpers finished.",
+              idempotencyKey: runId,
+              deliver: false,
+              inputProvenance: {
+                kind: "inter_session",
+                sourceChannel: INTERNAL_PROVENANCE_SOURCE_CHANNEL,
+                sourceTool: "subagent_settle",
+                sourceSessionKey: sessionKey,
+              },
+            },
+            { resolveGatewayContext: kernel.gatewayRequestContext.resolveGatewayContext },
+          ),
         ),
       );
       await waitForAgentCommandCall(runId);
