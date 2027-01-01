@@ -100,6 +100,28 @@ describe("toStreamingMarkdownParts", () => {
     },
   );
 
+  it("keeps a finished pipe cell unchanged while the next row starts", () => {
+    const key = "table-pipe-cell";
+    const target = document.createElement("div");
+    const reconciler = new MarkdownDomReconciler(target);
+    onTestFinished(() => reconciler.dispose());
+    const update = (source: string) => {
+      reconciler.update(key, source, toStreamingMarkdownDomParts(source, {}, key));
+      expect(target.innerHTML.replaceAll("<!---->", ""), source).toBe(streamHtml(source));
+    };
+    let source = "| Operator |\n| --- |\n| a |\n| \\| |\n";
+    update(source);
+    source += "|";
+    update(source);
+    for (const chunk of [" And", " more", " |\n", "| next"]) {
+      source += chunk;
+      if (reconciler.canPreview(key, source)) {
+        reconciler.preview(source);
+      }
+      update(source);
+    }
+  });
+
   it("renders and canonicalizes only appended rows in interleaved streams", () => {
     const target = document.createElement("div");
     const reconciler = new MarkdownDomReconciler(target);

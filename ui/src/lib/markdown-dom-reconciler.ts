@@ -413,13 +413,18 @@ export class MarkdownDomReconciler {
 
   #clearPreview(): void {
     if (this.#previewText) {
-      for (const node of this.#previewText.path) {
-        node.canonical = undefined;
-      }
+      const { path } = this.#previewText;
       const tail = this.#tail!;
       const parsed = tail.parsedHtml;
-      if (!parsed || typeof parsed === "string" || !("table" in parsed) || !parsed.table.active) {
+      const activeRow =
+        parsed && typeof parsed !== "string" && "table" in parsed && parsed.table.active
+          ? tableBody(tail.children)?.children.slice(-2)
+          : undefined;
+      if (!activeRow?.some((node) => path.includes(node))) {
         tail.parsedHtml = undefined;
+      }
+      for (const node of path) {
+        node.canonical = undefined;
       }
       this.#previewText = undefined;
     }
