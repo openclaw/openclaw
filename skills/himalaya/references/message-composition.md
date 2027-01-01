@@ -184,5 +184,5 @@ himalaya message send < message.txt
 
 ## Tips
 
-- Without `--send`, `compose`, `reply` and `forward` only print the message; review it before sending.
+- For a preview, omit both `--send` and `--save`; the command prints the message without sending it or saving a copy.
 - Use `himalaya message read <id> --raw` to inspect the raw MIME structure of received emails.
