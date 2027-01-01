@@ -1470,7 +1470,7 @@ test.each(["missing", "default-endpoint", "untrimmed", "empty", "mTLS"] as const
   },
 );
 
-test("parents only the measured startup phase when other diagnostics overlap a boot", async () => {
+test("parents only measured startup phases when other diagnostics overlap a boot", async () => {
   await startOtelService({ traces: true });
   const startup = createGatewayStartupTrace(createSubsystemLogger("gateway-startup-test"));
   await startup.measure("sidecars.total", () => {
@@ -1489,6 +1489,7 @@ test("parents only the measured startup phase when other diagnostics overlap a b
     });
   });
   startup.mark("sidecars.ready");
+  await startup.measure("post-ready.startup-maintenance", () => {});
   await waitForDiagnosticEventsDrained();
 
   const spans = sdk.exporter.getFinishedSpans();
@@ -1506,9 +1507,14 @@ test("parents only the measured startup phase when other diagnostics overlap a b
   const boot = roots.find((span) => name(span) === "gateway.startup")?.spanContext();
   expect(boot).toBeDefined();
   const children = spans.filter((span) => span.parentSpanContext);
-  expect(children.map(name)).toEqual(["sidecars.total"]);
-  expect(children[0]?.parentSpanContext?.spanId).toBe(boot?.spanId);
-  expect(children[0]?.spanContext().traceId).toBe(boot?.traceId);
+  expect(children.map(name).toSorted()).toEqual([
+    "post-ready.startup-maintenance",
+    "sidecars.total",
+  ]);
+  for (const child of children) {
+    expect(child.parentSpanContext?.spanId).toBe(boot?.spanId);
+    expect(child.spanContext().traceId).toBe(boot?.traceId);
+  }
 });
 
 test.each(["sampler", "client certificate"] as const)(
