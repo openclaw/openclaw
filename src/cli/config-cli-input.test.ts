@@ -52,7 +52,9 @@ describe("readConfigPatchOperations", () => {
         await expect(result).rejects.toThrow(mode === "malformed" ? "valid UTF-8" : /abort/i);
       }
       expect(warnings).toEqual(
-        mode === "blank file" ? [expect.stringContaining("--file is blank")] : [],
+        mode === "blank file"
+          ? [expect.stringContaining("--file is blank. Selected --stdin instead.")]
+          : [],
       );
       expect(getEventListeners(scope.signal, "abort")).toHaveLength(0);
     } finally {

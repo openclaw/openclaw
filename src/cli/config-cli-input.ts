@@ -442,7 +442,7 @@ export async function readConfigPatchOperations(
   }
   if (stdin && opts.file !== undefined) {
     onWarning?.(
-      "Warning: --file is blank. Reading the patch from --stdin. Omit --file to use stdin or provide a file path without --stdin.",
+      "Warning: --file is blank. Selected --stdin instead. Omit --file to use stdin or provide a file path without --stdin.",
     );
   }
   const sourceLabel = stdin ? "--stdin" : "--file";
