@@ -540,13 +540,23 @@ export async function callInProcessGatewayToolWithCreation<T = Record<string, un
   options: Omit<InProcessGatewayCallOptions, "onExecution"> = {},
 ): Promise<T> {
   const caller = getGatewayToolCallerIdentity();
+  const operatorProfileId = resolveGatewayToolOperatorSelection().operatorAuthority?.profileId;
+  const scheduledProfileId = operatorProfileId
+    ? undefined
+    : readScheduledRequesterProfileId(caller);
   const requesterProfileId =
-    resolveGatewayToolOperatorSelection().operatorAuthority?.profileId ??
-    readScheduledRequesterProfileId(caller) ??
+    operatorProfileId ??
+    scheduledProfileId ??
     creation.requesterProfileId ??
     requesterCreatorProfileId(caller?.requesterOrigin);
   const trustedCreation =
-    creation.via === "spawn" && requesterProfileId ? { ...creation, requesterProfileId } : creation;
+    creation.via === "spawn" && requesterProfileId
+      ? {
+          ...creation,
+          requesterProfileId,
+          ...(scheduledProfileId ? { startedByAutomation: true as const } : {}),
+        }
+      : creation;
   return await callInProcessGatewayToolBound(method, params, {
     ...options,
     sessionCreation: trustedCreation,

@@ -38,7 +38,12 @@ function lastOutput(request: ModelRequest) {
 }
 
 async function withAutomationChat(
-  options: { creatorEnds: "before" | "after"; toolsAllow?: string[]; startedBy?: "person" },
+  options: {
+    creatorEnds: "before" | "after";
+    toolsAllow?: string[];
+    startedBy?: "person";
+    runsInChat?: boolean;
+  },
   run: (chat: {
     fixture: ReturnType<typeof createChatFixture>;
     key: string;
@@ -140,11 +145,14 @@ async function withAutomationChat(
         async () => {
           await fixture.start();
           const person = ensureProfileForEmail("automation-owner@example.test");
+          const home = options.runsInChat
+            ? await fixture.client.request<{ key: string }>("sessions.create", { agentId: "main" })
+            : undefined;
           const { id } = await fixture.client.request<{ id: string }>("cron.add", {
             name: "Start a chat",
             enabled: true,
             schedule: { kind: "every", everyMs: 86_400_000 },
-            sessionTarget: "isolated",
+            sessionTarget: home ? `session:${home.key}` : "isolated",
             wakeMode: "next-heartbeat",
             payload: {
               kind: "agentTurn",
@@ -243,19 +251,27 @@ async function withAutomationChat(
   );
 }
 
-it.for(["before", "after"] as const)(
-  "a chat started by an automation continues when its background command finishes (automation ends %s it)",
+it.for([
+  { runsIn: "its own session", creatorEnds: "before" },
+  { runsIn: "its own session", creatorEnds: "after" },
+  { runsIn: "another chat", creatorEnds: "before" },
+  { runsIn: "another chat", creatorEnds: "after" },
+] as const)(
+  "a chat started by an automation in $runsIn continues when its background command finishes (automation ends $creatorEnds it)",
   { timeout: 120_000 },
-  async (creatorEnds, { signal }) => {
+  async ({ runsIn, creatorEnds }, { signal }) => {
     await withinTest(
-      withAutomationChat({ creatorEnds }, async ({ turns, finish, reached }) => {
-        for (const command of [1, 2, 3]) {
-          await finish(command);
-          await reached(command + 1);
-          expect(turns[command]?.body).toContain(`COMMAND_${command}_42`);
-          expect(turns[command]?.tools).toEqual(turns[0]?.tools);
-        }
-      }),
+      withAutomationChat(
+        { creatorEnds, runsInChat: runsIn === "another chat" },
+        async ({ turns, finish, reached }) => {
+          for (const command of [1, 2, 3]) {
+            await finish(command);
+            await reached(command + 1);
+            expect(turns[command]?.body).toContain(`COMMAND_${command}_42`);
+            expect(turns[command]?.tools).toEqual(turns[0]?.tools);
+          }
+        },
+      ),
       signal,
     );
   },

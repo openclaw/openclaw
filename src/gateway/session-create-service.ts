@@ -448,6 +448,7 @@ async function createGatewaySessionInScope(
           sessionId: creatorSessionId,
           requesterSenderIsOwner: params.creation?.requesterSenderIsOwner === true,
           spawnDepth: params.spawnDepth ?? 1,
+          ...(params.creation?.startedByAutomation ? { startedByAutomation: true as const } : {}),
         }
       : undefined;
   const spawnToolPolicy = resolveSpawnPolicy(params, canonicalParentSessionKey, parentSessionEntry);

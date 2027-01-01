@@ -36,6 +36,7 @@ function role(
 type Case = {
   name: string;
   creator?: string;
+  startedByAutomation?: true;
   assignedBy?: "agent" | "person";
   assignedAt?: number;
   config?: OpenClawConfig;
@@ -97,6 +98,7 @@ async function startedChat(stateDir: string, chat: Omit<Case, "name">) {
       sessionId: "creator",
       requesterSenderIsOwner: true,
       spawnDepth: 1,
+      ...(chat.startedByAutomation && { startedByAutomation: true }),
     },
   });
   assignSessionOwner(target, {
@@ -161,6 +163,25 @@ it.each<Case>([
   },
   { name: "handed to someone else later", assignedAt: createdAt + 1 },
   { name: "assigned by a person", assignedBy: "person" },
+  {
+    name: "started by an automation that runs in another chat",
+    creator: "agent:main:dashboard:other",
+    startedByAutomation: true,
+    continuesWith: ["operator.write"],
+  },
+  {
+    name: "started by an automation of a member that runs in another chat",
+    creator: "agent:main:dashboard:other",
+    startedByAutomation: true,
+    config: role([]),
+    stopsWith: { refusal: "role-denies" },
+  },
+  {
+    name: "started by an automation that runs in another chat and handed over later",
+    creator: "agent:main:dashboard:other",
+    startedByAutomation: true,
+    assignedAt: createdAt + 1,
+  },
   {
     name: "started from another chat",
     creator: "agent:main:dashboard:other",
