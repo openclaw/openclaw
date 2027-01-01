@@ -7,6 +7,7 @@ export function proveRestart(
         capture?: boolean;
         env?: NodeJS.ProcessEnv;
         timeout?: number;
+        killSignal?: NodeJS.Signals;
       },
     ) => string | Buffer | void;
     files?: {

@@ -23,10 +23,9 @@ function requireProof(valid, message) {
   }
 }
 
-function run([program, ...args], { capture = false, env, timeout, input } = {}) {
+function run([program, ...args], { capture = false, input, ...options } = {}) {
   const result = spawnSync(program, args, {
-    env,
-    timeout,
+    ...options,
     input,
     stdio: [input === undefined ? "inherit" : "pipe", capture ? "pipe" : "inherit", "inherit"],
     maxBuffer: 32 * 1024 * 1024,
@@ -333,7 +332,12 @@ export function proveRestart(
     },
   );
   verifyResults(command, result, simulator);
-  command(["xcrun", "simctl", "bootstatus", simulator, "-b"], { timeout: 120_000 });
+  // spawnSync waits for exit after its signal. A stuck simulator must not
+  // hold the rest of the lifecycle checks open beyond the boot deadline.
+  command(["xcrun", "simctl", "bootstatus", simulator, "-b"], {
+    timeout: 120_000,
+    killSignal: "SIGKILL",
+  });
   const container = (kind) =>
     realpathSync.native(
       command(["xcrun", "simctl", "get_app_container", simulator, built.id, kind], {

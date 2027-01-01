@@ -249,7 +249,7 @@ function result(args) {
   };
 }
 
-function command(args, { env, timeout } = {}) {
+function command(args, { env, timeout, killSignal } = {}) {
   commands.push(args);
   if (args[0] === "git") return source;
   if (args.includes("-showBuildSettings"))
@@ -277,6 +277,7 @@ function command(args, { env, timeout } = {}) {
   if (args.includes("xcresulttool")) return JSON.stringify(result(args));
   if (args.includes("bootstatus")) {
     assert.deepEqual(args, ["xcrun", "simctl", "bootstatus", simulator, "-b"]);
+    assert.equal(killSignal, "SIGKILL");
     bootTimeouts.push(timeout / 1000);
     if (mode === "boot-failed") throw new Error("simulator boot failed");
     booted = true;

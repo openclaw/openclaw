@@ -136,7 +136,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: [
       ".github/workflows/ci.yml",
       "scripts/lib/ci-ios-smoke-plan.mjs",
-      "scripts/ios-access-restart-proof.mjs",
       "apps/ios/project.yml",
       "apps/ios/Tests/**",
       "apps/macos/Tests/OpenClawIPCTests/GatewayWebSocketTestSupport.swift",
