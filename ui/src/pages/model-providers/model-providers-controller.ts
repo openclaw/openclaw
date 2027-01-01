@@ -408,14 +408,14 @@ export function createModelProviders(
   );
   function syncConfig() {
     if (!context.runtimeConfig.state.configSnapshot && !context.runtimeConfig.state.configLoading) {
-      void context.runtimeConfig.ensureLoaded().catch(() => undefined);
+      void context.runtimeConfig.ensureDisplayLoaded().catch(() => undefined);
     }
     profileActions.flushPendingOrders();
   }
   onSettled(() => {
     connected = true;
     gateway.connect();
-    void context.runtimeConfig.ensureLoaded().catch(() => undefined);
+    void context.runtimeConfig.ensureDisplayLoaded().catch(() => undefined);
     let location = context.router.getState().location;
     const syncAgent = () => {
       discovery.synchronize();

@@ -67,7 +67,7 @@ async function loadModelProvidersRouteData(
     );
   };
   if (client && isCurrent()) {
-    void context.runtimeConfig.ensureLoaded().catch(() => undefined);
+    void context.runtimeConfig.ensureDisplayLoaded().catch(() => undefined);
     if (!agentId) {
       await context.agents.ensureList();
       agentId = selection.state.selectedId;
