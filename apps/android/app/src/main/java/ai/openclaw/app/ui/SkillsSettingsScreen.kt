@@ -571,7 +571,8 @@ private fun ClawHubReleaseRow(
         .padding(horizontal = catalogRowPadding(), vertical = 12.dp),
     horizontalArrangement = Arrangement.spacedBy(catalogRowSpacing()),
   ) {
-    val titleLine = with(LocalDensity.current) { ClawTheme.type.body.lineHeight.toDp() }
+    val titleLineHeight = ClawTheme.type.body.lineHeight
+    val titleLine = with(LocalDensity.current) { titleLineHeight.toDp() }
     ClawRowIcon(ImageVector.vectorResource(R.drawable.ic_symbol_bolt), modifier = Modifier.padding(top = ((titleLine - ClawTheme.spacing.rowIcon) / 2).coerceAtLeast(0.dp)))
     Column(modifier = Modifier.weight(1f)) {
       Text(text = result.displayName, style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold), color = ClawTheme.colors.text)
