@@ -440,7 +440,7 @@ describe("prepareSimpleCompletionModel", () => {
     { exchangedKey: "exchanged-token", authorization: undefined },
   ])("applies the authHeader Bearer header (exchanged: $exchangedKey)", async (testCase) => {
     const baseUrl = "https://gateway.example.test/ai";
-    hoisted.resolveModelMock.mockReturnValueOnce({
+    hoisted.resolveModelAsyncMock.mockResolvedValueOnce({
       model: { provider: "gw", id: "claude-haiku-5-5", api: "anthropic-messages", baseUrl },
       ...modelStores(),
     });
@@ -469,7 +469,7 @@ describe("prepareSimpleCompletionModel", () => {
       agentDir: "/tmp/openclaw-agent",
     });
 
-    expectPreparedModelResult(result);
+    assertPrepared(result);
     const header = result.model.headers?.Authorization;
     const token = header?.replace(/^Bearer /, "") ?? "";
     expect(
