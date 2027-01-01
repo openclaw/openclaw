@@ -21,15 +21,16 @@ password. Check the service variables if you do not know the value.
 
 The Basic Auth password and the Gateway credential are separate admin secrets.
 If the Control UI requests a Gateway credential, use the configured
-`OPENCLAW_GATEWAY_TOKEN`, or the Gateway password if you changed to password
-authentication. Older deployments may instead use `CLAWDBOT_GATEWAY_TOKEN`;
+`OPENCLAW_GATEWAY_TOKEN`. Older deployments may instead use `CLAWDBOT_GATEWAY_TOKEN`;
 check that variable if `OPENCLAW_GATEWAY_TOKEN` is unset. If neither is set, the
 [template](https://github.com/vignesh07/clawdbot-railway-template#how-it-works-high-level)
 may instead generate a token in `gateway.token` within `OPENCLAW_STATE_DIR`
 (or the legacy `CLAWDBOT_STATE_DIR`, default `~/.openclaw`). Access the running service using
 [Railway SSH](https://docs.railway.com/cli/ssh) to read that file privately.
-Do not share either credential or place it in public logs. See
-[signing in and pairing a browser](/web/control-ui#open-it).
+The stock wrapper sets Gateway token authentication when it starts; a Gateway
+password applies only if your customized wrapper preserves password mode. Do not
+share either credential or place it in public logs. See [signing in and pairing a
+browser](/web/control-ui#open-it).
 
 <a id="what-you-get" />
 <a id="add-a-volume" />
@@ -52,18 +53,24 @@ Use the dashboard or Railway shell to [configure a channel](/channels).
 [Back up OpenClaw](/install/backups#full-archives) and keep a copy off the
 host before changing a volume or moving the deployment. Follow the [restore
 instructions](/install/backups#restore-a-full-archive) before activating a
-replacement.
+replacement. The original template's OpenClaw release has no `backup restore`
+command: stage the archive with a newer OpenClaw CLI that supports it on a
+separate admin machine, and rehearse the restore before relying on it.
 
 ## Update an existing deployment
 
 Back up the state and workspace off the host and note the current image or build
-ref before updating. The original template builds OpenClaw into its image, so an
+ref before updating. Stop the Gateway and create a [Railway volume backup](https://docs.railway.com/volumes/backups)
+for every volume containing state or workspaces. Back up external data separately.
+Confirm the backups can be restored before proceeding. The original template builds OpenClaw into its image, so an
 in-container update alone can be lost at the next redeploy. Before changing the
 build ref, check the target release's [Node requirements](/install/node) and
 verify that both the build and runtime stages use a compatible Node version.
 The original template uses Node 22 in both stages; changing the ref does not
-change those images. Update both stages or use a compatible template image, and
-verify the build and startup in isolation before stopping the existing Gateway.
+change those images. Update both stages or use a compatible template image. For
+example, a supported Node 24 image includes Corepack; Node 26 does not, so install
+Corepack in both stages before their `corepack enable` commands and configure pnpm
+for the target build. Verify the build and startup in isolation before cutover.
 Do not attach its live state volume to two running Gateways.
 
 For a source-built
@@ -75,8 +82,10 @@ template image instead.
 Keep the existing volume, mount paths, and service configuration. Stop the old
 Gateway before starting its replacement; do not run two Gateways on the same
 state volume. After deployment, run `openclaw --version` in the service shell
-and check Gateway health. If you roll back, restore the matching pre-update
-backup as well as the previous image; newer versions can migrate state.
+and check Gateway health. If you roll back, stop the Gateway and restore the
+matching pre-update volume backups and any external data before starting the
+previous image; newer versions can migrate state. Railway stages restored volumes
+for review before redeployment. Keep the replaced volumes until recovery is verified.
 
 ## Next steps
 

@@ -33,13 +33,17 @@ Use the dashboard or the service shell to [configure a channel](/channels).
 ## Update an existing deployment
 
 Back up the state and workspace off the host and note the current image or build
-ref before updating. The original template builds OpenClaw into its image, so an
+ref before updating. Stop the Gateway and create [Northflank volume backups](https://northflank.com/docs/v1/application/databases-and-persistence/backup-and-clone-volumes)
+for every volume containing state or workspaces. Back up external data separately.
+Confirm the backups can be restored before proceeding. The original template builds OpenClaw into its image, so an
 in-container update alone can be lost at the next redeploy. Before changing the
 build ref, check the target release's [Node requirements](/install/node) and
 verify that both the build and runtime stages use a compatible Node version.
 The original template uses Node 22 in both stages; changing the ref does not
-change those images. Update both stages or use a compatible template image, and
-verify the build and startup in isolation before stopping the existing Gateway.
+change those images. Update both stages or use a compatible template image. For
+example, a supported Node 24 image includes Corepack; Node 26 does not, so install
+Corepack in both stages before their `corepack enable` commands and configure pnpm
+for the target build. Verify the build and startup in isolation before cutover.
 Do not attach its live state volume to two running Gateways.
 
 For a source-built
@@ -51,8 +55,16 @@ use a compatible updated template image instead.
 Keep the existing volume, mount paths, and service configuration. Stop the old
 Gateway before starting its replacement; do not run two Gateways on the same
 state volume. After deployment, run `openclaw --version` in the service shell
-and check Gateway health. If you roll back, restore the matching pre-update
-backup as well as the previous image; newer versions can migrate state.
+and check Gateway health. If you roll back, stop the Gateway and restore the
+matching pre-update volume backups and any external data before starting the
+previous image; newer versions can migrate state. Northflank restores a backup to
+a new volume. Keep the replaced volumes until recovery is verified.
+
+The original template's OpenClaw release has no `backup restore` command. To
+restore a full OpenClaw archive instead, stage it with a newer OpenClaw CLI that
+supports the command on a separate admin machine and follow the [restore
+instructions](/install/backups#restore-a-full-archive). Rehearse the restore
+before relying on it.
 
 ## Next steps
 
