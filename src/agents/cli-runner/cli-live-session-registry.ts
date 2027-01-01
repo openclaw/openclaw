@@ -284,7 +284,7 @@ function scheduleRecheck(): void {
   recheckTimer.unref();
 }
 
-function admitWaitingStarts(): void {
+function admitWaitingStarts(immediateOnly?: Waiter): void {
   while (waiters.length > 0) {
     const eligible = waiters.filter(isEligibleWaiter);
     const next = eligible.find((entry) => entry.foreground) ?? eligible[0];
@@ -292,8 +292,12 @@ function admitWaitingStarts(): void {
       return;
     }
     try {
-      const result = tryReserveSlot(next.context, next.signal, next.foreground);
+      const canWait = next !== immediateOnly;
+      const result = tryReserveSlot(next.context, next.signal, next.foreground, canWait);
       if (result !== "reserved") {
+        if (!canWait) {
+          return;
+        }
         if (result === "capacity") {
           makeRoomForWaiters(eligible);
         }
@@ -320,35 +324,47 @@ async function waitForAdmission(
 ): Promise<void> {
   const { context, signal, foreground } = entry;
   const instance = context.params.admittedRunContext.operationalRunInstance;
-  const now = performance.now();
-  const deadline = slotDeadlines.get(instance);
-  if (deadline !== undefined && deadline <= now) {
+  let deadline = slotDeadlines.get(instance);
+  if (deadline === 0 || (!foreground && deadline !== undefined && deadline <= performance.now())) {
     throw createSessionLimitError(context, signal, entry.cleanupScope);
-  }
-  const internalDeadline = foreground
-    ? undefined
-    : (deadline ?? now + resolveTimeoutMs("agent.cli-session-slot", 10_000, context.params.config));
-  if (internalDeadline !== undefined) {
-    slotDeadlines.set(instance, internalDeadline);
   }
   const wait = async (operation: () => Promise<void>, queueDeadline?: number) => {
     signal.throwIfAborted();
+    if (foreground && entry.cleanupScope) {
+      return racePromiseWithAbortSignal(operation, signal);
+    }
     const start = performance.now();
-    const remaining = Math.min(
-      internalDeadline === undefined ? Infinity : internalDeadline - start,
-      queueDeadline === undefined ? Infinity : (queueDeadline - start) / 2,
-    );
+    if (deadline === undefined) {
+      const timeoutMs = foreground
+        ? resolveTimeoutMs("agent.cli-session-slot-user", Infinity, context.params.config)
+        : resolveTimeoutMs("agent.cli-session-slot", 10_000, context.params.config);
+      deadline = start + timeoutMs;
+    }
+    const queueBudget = queueDeadline === undefined ? Infinity : (queueDeadline - start) / 2;
+    const remaining = Math.min(deadline - start, queueBudget);
     if (remaining === Infinity) {
       return racePromiseWithAbortSignal(operation, signal);
     }
     const expire = () => {
-      slotDeadlines.set(instance, 0);
+      if (!foreground || queueBudget <= 0 || remaining === queueBudget) {
+        slotDeadlines.set(instance, 0);
+      }
       throw createSessionLimitError(context, signal, entry.cleanupScope);
     };
     if (remaining <= 0) {
+      if (foreground && replace && queueBudget > 0) {
+        admitWaitingStarts(entry);
+        if (!waiters.includes(entry)) {
+          return entry.ready.promise;
+        }
+      }
       return expire();
     }
-    await raceWithTimeout(operation(), Math.ceil(remaining), expire, { signal });
+    const pending = operation();
+    if (deadline !== Infinity && !starting.has(signal)) {
+      slotDeadlines.set(instance, deadline);
+    }
+    await raceWithTimeout(pending, Math.ceil(remaining), expire, { signal });
   };
   onWait?.(true);
   try {

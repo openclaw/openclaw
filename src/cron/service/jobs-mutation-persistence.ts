@@ -240,7 +240,11 @@ export async function persistUpdatedJob(params: {
     streamAuthority: params.streamAuthority,
     agentId: params.agentId,
     preconditionJob: params.preconditionJob,
-    expectedJob: { id: previousJob.id, configRevision: previousRevision },
+    expectedJob: {
+      id: previousJob.id,
+      configRevision: previousRevision,
+      failureDeliveryIntent: previousJob.failureDeliveryIntent,
+    },
     jobMutation,
     jobMutationSnapshot: params.jobMutationSnapshot,
     suppressScheduledJobId: nextJob.id,

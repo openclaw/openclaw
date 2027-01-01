@@ -584,6 +584,7 @@ async function agentViaGatewayCommand(
   };
   const follower = createYieldFollower({ json: opts.json, timeoutSeconds, runtime });
   let followedResponse: GatewayAgentResponse | undefined;
+  const deliveryChannel = normalizeOptionalString(opts.replyChannel) ?? channel;
   const turnParams = {
     message: body,
     agentId,
@@ -663,7 +664,8 @@ async function agentViaGatewayCommand(
               sessionKey: runContext.accepted?.sessionKey,
               connection,
               readRun: async (params) => await request("agent.wait", params, { timeoutMs: null }),
-              printTurnReply: async () => await printGatewayAgentReply(turn, {}, runtime),
+              printTurnReply: async () =>
+                await printGatewayAgentReply(turn, { channel: deliveryChannel }, runtime),
               progress,
             });
           },
@@ -736,7 +738,7 @@ async function agentViaGatewayCommand(
       await printAgentReplyPayloads(payloads, runtime);
     }
   } else {
-    await printGatewayAgentReply(response, { json: opts.json }, runtime);
+    await printGatewayAgentReply(response, { json: opts.json, channel: deliveryChannel }, runtime);
   }
   return response;
 }
