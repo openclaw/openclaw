@@ -349,8 +349,7 @@ where to run the Gateway see
   </Accordion>
 
   <Accordion title="Where are the cloud/VPS install guides?">
-    See [VPS hosting](/vps), [Fly.io](/install/fly), [Hetzner](/install/hetzner), and
-    [exe.dev](/install/exe-dev).
+    See [VPS hosting](/vps), [Fly.io](/install/fly), and [Hetzner](/install/hetzner).
 
     Your state and workspace live on the server, so back it up. Pair your own devices as
     [nodes](/nodes) for local screen, camera, or command execution.

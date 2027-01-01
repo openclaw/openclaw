@@ -398,6 +398,7 @@ struct ChatSideChatSheet: View {
                         }))
                 .openClawChatComposerPanels(viewModel: self.visit.model)
                 .environment(\.openClawChatArtifactStage, nil)
+                .environment(\.openClawChatPanelStage, nil)
                 .environment(\.openClawChatPane, nil)
                 .navigationTitle(Text(verbatim: self.title))
                 .navigationBarTitleDisplayMode(.inline)
