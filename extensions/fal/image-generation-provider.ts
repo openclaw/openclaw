@@ -401,12 +401,16 @@ function resolveFalImageSize(
         ? 2048
         : 1024
     : undefined;
+  if (
+    edge &&
+    hasInputImages &&
+    FAL_GPT_IMAGE_2_MODELS.some((model) => model === req.model?.trim())
+  ) {
+    return resolveFalGptImageEditSize(normalizedAspectRatio || "1:1", edge);
+  }
   if (normalizedAspectRatio) {
     if (edge && !hasInputImages) {
       return aspectRatioToDimensions(normalizedAspectRatio, edge);
-    }
-    if (edge && FAL_GPT_IMAGE_2_MODELS.some((model) => model === req.model?.trim())) {
-      return resolveFalGptImageEditSize(normalizedAspectRatio, edge);
     }
     return (
       FAL_ASPECT_RATIO_SIZES.get(normalizedAspectRatio) ??
