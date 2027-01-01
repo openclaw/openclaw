@@ -5,15 +5,10 @@ import {
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import type {
-  ApprovalSnapshot,
   PluginApprovalPresentationScope,
   StreamApprovalProposal,
 } from "../../../packages/gateway-protocol/src/schema/approvals.js";
 import type { ExecApprovalCommandSpan } from "../../../src/infra/exec-approvals-core.ts";
-import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
-import { t } from "../i18n/index.ts";
-import { formatUiError } from "../lib/format-error.ts";
-import { beginControlUiInteraction, classifyControlUiErrorOutcome } from "./interaction-timing.ts";
 
 export type ExecApprovalRequestPayload = {
   command: string;
@@ -82,9 +77,6 @@ export type ExecApprovalPromptState = {
   execApprovalExpiryTimers?: Map<string, ReturnType<typeof globalThis.setTimeout>>;
   execApprovalChanged?: () => void;
 };
-
-const APPROVAL_ALREADY_RESOLVED = "APPROVAL_ALREADY_RESOLVED";
-const APPROVAL_NOT_FOUND = "APPROVAL_NOT_FOUND";
 
 function parseCommandSpans(
   value: unknown,
@@ -298,80 +290,6 @@ export function parseApprovalRequestedEvent(
   return kind ? parseApprovalRequested(kind, payload) : null;
 }
 
-export const APPROVAL_OUTCOME_LABELS = {
-  allowed: "approvalHistory.statuses.allowed",
-  denied: "approvalHistory.statuses.denied",
-  expired: "approvalHistory.statuses.expired",
-  cancelled: "approvalHistory.statuses.cancelled",
-  gone: "execApproval.gone",
-} satisfies Record<Exclude<ApprovalSnapshot["status"], "pending"> | "gone", string>;
-
-export type ApprovalOutcome = keyof typeof APPROVAL_OUTCOME_LABELS | "pending";
-
-function readRecordedApproval(result: unknown, id: string) {
-  const approval = isRecord(result) && isRecord(result.approval) ? result.approval : undefined;
-  const status = approval?.status;
-  if (
-    approval?.id !== id ||
-    status === "gone" ||
-    !(status === "pending" || Object.hasOwn(APPROVAL_OUTCOME_LABELS, String(status)))
-  ) {
-    throw new Error("The Gateway returned an invalid approval record");
-  }
-  return { status: status as ApprovalSnapshot["status"], decision: approval.decision };
-}
-
-export function describeUnsavedDecision(error?: unknown): string {
-  return error instanceof GatewayRequestError && error.gatewayCode !== "UNAVAILABLE"
-    ? formatUiError(error)
-    : t("execApproval.decisionNotSaved");
-}
-
-export async function readApprovalOutcome(
-  client: NonNullable<ExecApprovalPromptState["client"]>,
-  id: string,
-  timeoutMs: number,
-): Promise<ApprovalOutcome> {
-  try {
-    const result = await client.request("approval.get", { id }, { timeoutMs });
-    return readRecordedApproval(result, id).status;
-  } catch (error) {
-    if (isStaleApprovalResolutionError(error)) {
-      return "gone";
-    }
-    throw error;
-  }
-}
-
-export async function resolveApprovalRequest(
-  client: NonNullable<ExecApprovalPromptState["client"]>,
-  approval: ExecApprovalRequest,
-  decision: ExecApprovalDecision,
-): Promise<ApprovalOutcome | null> {
-  const approvalTiming = beginControlUiInteraction("approval_resolve");
-  try {
-    const result = await client.request("approval.resolve", {
-      id: approval.id,
-      kind: approval.kind,
-      decision,
-    });
-    const recorded = readRecordedApproval(result, approval.id);
-    if (recorded.status === "pending") {
-      throw new Error("The Gateway returned an invalid approval record");
-    }
-    approvalTiming?.finish("ok");
-    return recorded.decision === decision ? null : recorded.status;
-  } catch (err) {
-    const outcome = classifyControlUiErrorOutcome(err);
-    if (outcome) {
-      approvalTiming?.finish(outcome);
-    } else {
-      approvalTiming?.cancel();
-    }
-    throw err;
-  }
-}
-
 export async function loadSystemAgentApprovalEvidence(
   client: NonNullable<ExecApprovalPromptState["client"]>,
   id: string,
@@ -399,22 +317,6 @@ export async function loadSystemAgentApprovalEvidence(
 function pruneExecApprovalQueue(queue: ExecApprovalRequest[]): ExecApprovalRequest[] {
   const now = Date.now();
   return queue.filter((entry) => entry.expiresAtMs > now);
-}
-
-function isStaleApprovalResolutionError(err: unknown): boolean {
-  if (!(err instanceof Error)) {
-    return false;
-  }
-  const record = isRecord(err) ? err : null;
-  const reason = isRecord(record?.details)
-    ? normalizeOptionalString(record.details.reason)
-    : undefined;
-  return (
-    reason === APPROVAL_ALREADY_RESOLVED ||
-    reason === APPROVAL_NOT_FOUND ||
-    normalizeOptionalString(record?.gatewayCode) === APPROVAL_NOT_FOUND ||
-    /unknown or expired approval id/i.test(err.message)
-  );
 }
 
 function readRefreshedApprovals(

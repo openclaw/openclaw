@@ -1,13 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { readApprovalOutcome, resolveApprovalRequest } from "./approval-records.ts";
 import {
   clearExecApprovalTimers,
   clearResolvedExecApprovalPrompt,
   enqueueExecApprovalPrompt,
   parseApprovalRequestedEvent,
-  readApprovalOutcome,
-  resolveApprovalRequest,
   refreshPendingApprovalQueue,
   type ExecApprovalPromptState,
   type ExecApprovalRequest,

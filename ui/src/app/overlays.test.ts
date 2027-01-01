@@ -635,8 +635,9 @@ describe("application approval overlays", () => {
     async (boundary) => {
       const { request: sequence, first, second } = pendingRequests(isDecision);
       const grantChange = boundary === "review access" || boundary === "grant only";
+      const staleRequest = grantChange ? sequence : replyRequest(first.promise);
       const { harness, overlays } = fixture(
-        grantChange ? sequence : replyRequest(first.promise),
+        staleRequest,
         grantChange ? ["operator.approvals"] : undefined,
       );
       if (grantChange) {
@@ -644,6 +645,7 @@ describe("application approval overlays", () => {
       }
       harness.emitApproval("stale", 1_000);
       const staleDecision = overlays.decideApproval("allow-once", "stale");
+      await vi.waitFor(() => expect(decisionsSent(staleRequest)).toBe(1));
       if (boundary === "client") {
         harness.update({ client: null, phase: "stopped" });
         harness.update({ client: client(replyRequest(second.promise)), phase: "connected" });
@@ -897,6 +899,7 @@ describe("application approval overlays", () => {
     harness.emitApproval("first", 1_000);
     harness.emitApproval("second", 2_000);
     const first = overlays.decideApproval("allow-once", "first");
+    await vi.waitFor(() => expect(decisionsSent(request)).toBe(1));
     harness.update({ phase: "reconnecting" });
     answer.reject(new Error("gateway closed (1006)"));
     await first;
@@ -935,6 +938,7 @@ describe("application approval overlays", () => {
       await flushMicrotasks();
       harness.emitApproval("saved", Date.now());
       const decision = overlays.decideApproval("allow-once", "saved");
+      await vi.waitFor(() => expect(decisionsSent(request)).toBe(1));
       if (source === "the pending lists") {
         harness.update({ phase: "reconnecting" });
         answer.reject(new Error("gateway closed (1006)"));
@@ -1064,6 +1068,7 @@ describe("application approval overlays", () => {
     const { harness, overlays } = fixture(request);
     harness.emitApproval("lost", 1_000);
     const decision = overlays.decideApproval("allow-once", "lost");
+    await vi.waitFor(() => expect(decisionsSent(request)).toBe(1));
     harness.update({ phase: "reconnecting" });
     answer.reject(new Error("gateway closed (1006)"));
     await decision;

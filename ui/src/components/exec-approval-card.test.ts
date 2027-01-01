@@ -3,10 +3,10 @@
 import { createComponent, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.ts";
+import { resolveApprovalRequest } from "../app/approval-records.ts";
 import type { ApplicationContext } from "../app/context-types.ts";
 import {
   parseApprovalRequestedEvent,
-  resolveApprovalRequest,
   type ExecApprovalDecision,
   type ExecApprovalRequest,
 } from "../app/exec-approval.ts";

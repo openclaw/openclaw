@@ -15,6 +15,7 @@ import {
   type ExecApprovalDecision,
   type ExecApprovalRequest,
 } from "../app/exec-approval.ts";
+import { isDecisionUnknown } from "../app/overlays-readback.ts";
 import { registerApprovalsEnglish } from "../i18n/locales/en-approvals.ts";
 import { formatCountdown } from "../lib/format.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
@@ -179,9 +180,6 @@ export function approvalTitle(active: ExecApprovalRequest): string {
     ? (active.request.streamProposal?.name ?? t("execApproval.execApprovalNeeded"))
     : (active.pluginTitle ?? t("execApproval.pluginApprovalNeeded"));
 }
-
-const isDecisionUnknown = (error?: string | null) =>
-  error === t("execApproval.decisionUnconfirmed") || error === t("execApproval.decisionChecking");
 
 function DecisionError(
   props: Pick<ExecApprovalCardProps, "approval" | "connected" | "error"> & { class: string },

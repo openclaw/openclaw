@@ -892,11 +892,13 @@ describe("sidebar attention refresh ownership", () => {
       await waitForFast(() => expect(element.querySelector(decisionSelector)).not.toBeNull());
       element.querySelector<HTMLButtonElement>(decisionSelector)!.click();
       expect(decideApproval).toHaveBeenCalledExactlyOnceWith("allow-once", "selected");
-      expect(request).toHaveBeenCalledWith("approval.resolve", {
-        id: "selected",
-        kind: "exec",
-        decision: "allow-once",
-      });
+      await waitForFast(() =>
+        expect(request).toHaveBeenCalledWith("approval.resolve", {
+          id: "selected",
+          kind: "exec",
+          decision: "allow-once",
+        }),
+      );
       await waitForFast(() =>
         expect(element.querySelector<HTMLButtonElement>(decisionSelector)?.disabled).toBe(true),
       );
