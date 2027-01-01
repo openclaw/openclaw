@@ -138,10 +138,7 @@ struct ChatProTab: View {
     }
 
     private var sideChatOwner: ChatSideChatOwner? {
-        guard let gateway = self.appModel.chatTranscriptCacheGatewayID else { return nil }
-        return ChatSideChatOwner(
-            gateway: self.appModel.chatViewModelOwnerID(for: gateway),
-            profileID: self.appModel.connection.operator.connectedInfo?.profileID)
+        ChatSideChatOwner.current(in: self.appModel)
     }
 
     private func presentSideChat(_ visit: ChatSideChatVisit) {
@@ -185,6 +182,7 @@ struct ChatProTab: View {
     }
 
     private func closeSideChat(_ visit: ChatSideChatVisit) {
+        guard self.sideChat?.id != visit.id else { return }
         if self.sideChatDraft?.visit.id == visit.id {
             if self.sideChatDraft?.isSetAside == true, visit.model.isAwaitingSessionOpen {
                 self.discardSideChatVoiceNote()
@@ -321,9 +319,10 @@ struct ChatProTab: View {
         visit.model.opensSessionOnFirstSend { turn in
             do {
                 // The route is the one current at send time: a reconnect to the same owner keeps the draft.
-                guard self.sideChatOwner == owner, let gateway = self.appModel.chatTranscriptCacheGatewayID,
+                guard let gateway = self.appModel.chatTranscriptCacheGatewayID,
                       let route = await ChatSideChat.supportedRoute(
-                          on: self.appModel.operatorSession, gatewayID: gateway)
+                          on: self.appModel.operatorSession, gatewayID: gateway),
+                      self.sideChatOwner == owner
                 else { throw OpenClawChatTransportSendError.notDispatched }
                 return try await opening.open(turn) {
                     ChatSideChat.request(
@@ -892,7 +891,9 @@ struct ChatProTab: View {
                     recorderBusy: owns, sheetOpen: self.sideChat != nil, ownedBefore: self.sideChatOwnsVoiceNote)
             }
             .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
-                // A reconnect closes the sheet; an unsent draft stays for the same Gateway and person.
+                if self.sideChat?.keepsVoiceNote(owned: self.sideChatOwnsVoiceNote, in: self.appModel) == true {
+                    return
+                }
                 if let draft = self.sideChatDraft, draft.visit.model.isAwaitingSessionOpen {
                     if let owner = self.sideChatOwner, owner.profileID != nil, owner != draft.owner {
                         self.discardSideChatDraft()
@@ -904,6 +905,10 @@ struct ChatProTab: View {
             }
             .onDisappear {
                 self.sideChatRequest = nil
+                if let visit = self.sideChat {
+                    self.sideChat = nil
+                    self.closeSideChat(visit)
+                }
                 // A kept draft and its voice note end with this presenter.
                 self.discardSideChatDraft()
                 self.discardSideChatVoiceNote()

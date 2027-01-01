@@ -160,6 +160,14 @@ enum ChatSideChat {
 struct ChatSideChatOwner: Equatable {
     let gateway: String
     let profileID: String?
+
+    @MainActor
+    static func current(in appModel: NodeAppModel) -> ChatSideChatOwner? {
+        guard let gateway = appModel.chatTranscriptCacheGatewayID else { return nil }
+        return ChatSideChatOwner(
+            gateway: appModel.chatViewModelOwnerID(for: gateway),
+            profileID: appModel.connection.operator.connectedInfo?.profileID)
+    }
 }
 
 struct ChatSideChatLookup {
@@ -251,6 +259,11 @@ final class ChatSideChatOpening {
             throw OpenClawChatOpeningTurnRejected(message: String(
                 localized: "Side chat is ready. Check whether your message arrived before sending it again."))
         }
+        if let previous = self.unconfirmed?.turn, previous.attachments != turn.attachments,
+           previous.attachments.contains(where: { $0.mimeType.hasPrefix("audio/") })
+        {
+            self.unconfirmed = nil
+        }
         let replay = self.unconfirmed
         let request = replay?.request ?? makeRequest()
         let sent = replay?.turn ?? turn
@@ -297,9 +310,21 @@ final class ChatSideChatOpening {
 struct ChatSideChatVisit: Identifiable {
     let id = UUID()
     let model: OpenClawChatViewModel
+    private let owner: ChatSideChatOwner?
+
+    var canSendAndSwitch: Bool {
+        self.owner == nil || self.model.voiceNoteConnection?() != nil
+    }
+
+    func keepsVoiceNote(owned: Bool, in appModel: NodeAppModel) -> Bool {
+        guard owned, let owner = self.owner, owner.gateway == appModel.chatViewModelOwnerID else { return false }
+        guard let connected = appModel.connection.operator.connectedInfo else { return true }
+        return owner.profileID == connected.profileID
+    }
 
     init(key: String, appModel: NodeAppModel, incognito: Bool) {
         let isPrivate = incognito || OpenClawChatSessionEntry(key: key).isIncognitoSession
+        self.owner = isPrivate ? nil : ChatSideChatOwner.current(in: appModel)
         let store = isPrivate ? nil : appModel.makeChatOfflineStore()
         let owner = appModel.chatViewModelOwnerID
         self.model = OpenClawChatViewModel(
@@ -313,6 +338,13 @@ struct ChatSideChatVisit: Identifiable {
             },
             transcriptCache: store,
             outbox: store)
+        if let owner = self.owner {
+            self.model.voiceNoteConnection = { [weak appModel] in
+                guard let appModel, appModel.connection.operator.connectedInfo != nil,
+                      owner == ChatSideChatOwner.current(in: appModel) else { return nil }
+                return (.init(profileID: owner.profileID), appModel.operatorAuthorityGeneration)
+            }
+        }
         self.model.agentPresentation = appModel.chatAgentPresentation()
         self.model.statusStrip.toasts = appModel.toasts
     }
@@ -373,6 +405,7 @@ struct ChatSideChatSheet: View {
     }
 
     var body: some View {
+        let canSendAndSwitch = self.visit.canSendAndSwitch
         NavigationStack {
             OpenClawChatView(
                 viewModel: self.visit.model,
@@ -381,6 +414,8 @@ struct ChatSideChatSheet: View {
                 assistantName: self.assistantName,
                 showsAssistantAvatars: false,
                 composerChrome: .clean,
+                isComposerEnabled: canSendAndSwitch,
+                allowsOfflineDraft: true,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false,
                 dictationControl: self.dictationControl,
@@ -394,7 +429,7 @@ struct ChatSideChatSheet: View {
                                 agentID: self.visit.model.currentSessionTarget.agentID,
                                 agentName: self.assistantName)
                                 .id(self.visit.model.sessionKey)
-                            self.behindNotice
+                            self.behindNotice.disabled(!canSendAndSwitch)
                         }))
                 .openClawChatComposerPanels(viewModel: self.visit.model)
                 .environment(\.openClawChatArtifactStage, nil)
@@ -405,10 +440,13 @@ struct ChatSideChatSheet: View {
                 .toolbar {
                     OpenClawSheetCloseItem(identifier: "chat-side-chat-close") { self.dismiss() }
                     if let switcher, !switcher.chats.isEmpty {
-                        ToolbarItem(placement: .principal) { self.titleMenu(switcher) }
+                        ToolbarItem(placement: .principal) {
+                            self.titleMenu(switcher).disabled(!canSendAndSwitch)
+                        }
                         if !self.visit.model.isAwaitingSessionOpen {
                             ToolbarItem(placement: .topBarTrailing) {
                                 Button("New side chat", systemImage: "square.and.pencil", action: switcher.startNew)
+                                    .disabled(!canSendAndSwitch)
                                     .accessibilityIdentifier("chat-side-chat-new")
                             }
                         }

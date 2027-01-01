@@ -204,6 +204,11 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         return true
     }
 
+    func voiceNoteOwner(on route: GatewayNodeSessionRoute) async -> OpenClawChatVoiceNoteOwner? {
+        guard let access = await self.gateway.currentReactionAccess(ifCurrentRoute: route) else { return nil }
+        return OpenClawChatVoiceNoteOwner(profileID: access.userID)
+    }
+
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
         guard let outboxGatewayID,
               let route = await gateway.currentRoute(ifGatewayID: outboxGatewayID)
@@ -275,6 +280,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             supportsSessionSettingsCAS: supportsSettingsCAS,
             supportsInputCustody: supportsInputCustody,
             inlineLimit: limits.maxBytes,
+            voiceNoteOwner: { await self.voiceNoteOwner(on: route) },
             prepareVideo: prepareVideo,
             withdrawPendingInput: { sessionKey, agentID, runID in
                 let request = OpenClawChatGatewayRequests.abortRun(

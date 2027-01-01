@@ -240,6 +240,7 @@ public final class OpenClawChatViewModel {
     var activityChildren = ChatActivityChildren()
     var goalActivity = ChatGoalActivity()
     let sessionPresence = ChatSessionPresence()
+    public var voiceNoteConnection: (@MainActor () -> (owner: OpenClawChatVoiceNoteOwner, generation: UInt64)?)?
     let displayProfileID: @MainActor () -> String?
     @ObservationIgnored var pullRequestWatch = ChatPullRequestWatch()
     var progressCardStoreAvailable: Bool?
@@ -466,6 +467,7 @@ public final class OpenClawChatViewModel {
     var outboxMessageIDsByCommandID: [String: UUID] = [:]
     @ObservationIgnored
     var outboxFailuresByMessageID: [UUID: OutboxFailure] = [:]
+    @ObservationIgnored var outboxVoiceNoteIDs: Set<UUID> = []
     @ObservationIgnored var outboxRestoreEvidence = OutboxRestoreEvidence()
     /// "Not sent" notices for messages restored into a composer, by composer key.
     var composerNoticesBySession: [String: ComposerNotice] = [:]
