@@ -471,6 +471,7 @@ describe("heartbeat scratch task cron migration", () => {
     const repairHintCases = [
       [undefined, undefined, "openclaw doctor --fix"],
       [undefined, "default", "openclaw doctor --fix"],
+      [undefined, "work", "openclaw doctor --fix"],
       ["work", "work", "openclaw --profile work doctor --fix"],
       ["default", "default", "openclaw --profile default doctor --fix"],
       ["default", undefined, "openclaw --profile default doctor --fix"],
