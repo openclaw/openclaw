@@ -21,7 +21,7 @@ import {
   renderComposerInto,
 } from "./chat-composer.test-support.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
-import { releaseIdleChatOutboxRetry, scheduleChatOutboxRetry } from "./chat-outbox-retry.ts";
+import { scheduleChatOutboxRetry } from "./chat-outbox-retry.ts";
 import { connectPaneTestView, createTestChatPane } from "./chat-pane.test-support.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { keepVolatileQueuedMessage, removeQueuedMessage } from "./chat-queue.ts";
@@ -552,19 +552,21 @@ it("offers Talk during outbox backoff without taking over a peer's retry", async
   const { props, mount } = scopedVoice();
   const { state: owner } = createTestChatPane({ client: props.gatewayClient });
   const key = storedChatOutboxScopeKey(owner);
-  const release = () => releaseIdleChatOutboxRetry(props.gatewayClient, key, owner.sessionKey);
   const v = await mount({
     queue: [{ id: "waiting", text: "Next", createdAt: 1, sendState: "waiting-idle" }],
   });
   await v.refocus(0, 0);
   onTestFinished(subscribeChatOutboxQueue(v.host, () => v.draw()));
-  scheduleChatOutboxRetry(owner, key, 30_000, vi.fn(), {
-    awaitingIdle: true,
-    matchesSession: (sessionKey) => sessionKey === owner.sessionKey,
-  });
-  onTestFinished(() => void release());
+  const wake = vi.fn();
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  scheduleChatOutboxRetry(owner, key, 30_000, wake);
+  const endBackoff = timers.mock.lastCall?.[0] as () => void;
+  const timer = timers.mock.results.at(-1)?.value;
+  timers.mockRestore();
+  onTestFinished(() => clearTimeout(timer));
   await v.check(1, 2);
-  expect(release()).toBe(owner);
+  endBackoff();
+  expect(wake).toHaveBeenCalledExactlyOnceWith(owner);
   freeze(30_001);
   await v.refocus(2);
 });
