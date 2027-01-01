@@ -101,6 +101,7 @@ export function resolveMSTeamsGroupToolPolicy(
       tree: { scopes: { team: selectedTeam ?? {}, channel: selectedChannel ?? {} } },
       path: ["team", "channel"],
       senderPolicyMode: params.senderPolicyMode,
+      requesterIsOwner: params.requesterIsOwner,
       senderId: params.senderId,
       senderName: params.senderName,
       senderUsername: params.senderUsername,

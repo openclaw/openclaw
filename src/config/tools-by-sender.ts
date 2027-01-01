@@ -12,6 +12,7 @@ import {
 
 export type GroupToolPolicySender = {
   senderPolicyMode?: "always" | "never";
+  requesterIsOwner?: boolean;
   messageProvider?: string | null;
   senderId?: string | null;
   senderAliases?: readonly string[];

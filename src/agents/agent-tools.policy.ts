@@ -421,6 +421,7 @@ export function resolveGroupToolPolicy(params: {
   accountId?: string | null;
   requireConfiguredAccount?: boolean;
   senderPolicyMode?: "always" | "never";
+  requesterIsOwner?: boolean;
   senderId?: string | null;
   senderAliases?: readonly string[];
   senderName?: string | null;
@@ -487,6 +488,7 @@ export function resolveGroupToolPolicy(params: {
       groupSpace: params.groupSpace,
       accountId,
       senderPolicyMode: params.senderPolicyMode,
+      requesterIsOwner: params.requesterIsOwner,
       senderId: params.senderId,
       senderAliases: params.senderAliases,
       senderName: params.senderName,
@@ -506,6 +508,7 @@ export function resolveGroupToolPolicy(params: {
     groupIdCandidates: groupIds.slice(1),
     accountId,
     senderPolicyMode: params.senderPolicyMode,
+    requesterIsOwner: params.requesterIsOwner,
     senderId: params.senderId,
     senderAliases: params.senderAliases,
     senderName: params.senderName,

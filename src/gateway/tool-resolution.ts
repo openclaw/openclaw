@@ -202,6 +202,7 @@ export async function resolveGatewayScopedTools(
     policyAgentId,
     embeddedRunPolicy:
       nodeExecSurface || (surface === "loopback" && params.nodeExecAllowed === true),
+    directInvocation: surface === "http",
     accountId: gatewayCaller.accountId,
   });
   const {

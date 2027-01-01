@@ -506,7 +506,7 @@ If the channel routes DM sessions more strictly than the global config, expose i
 
 Both receive the current `cfg` and the original account, sender, and conversation. In a thread, `groupParentId` is the parent conversation (from the inbound `ThreadParentId`): if threads inherit its settings, prefer an entry for `groupId`, then `groupParentId`.
 
-If you support `toolsBySender`, pass the complete `ChannelGroupContext` to the shared policy resolver. When `senderPolicyMode` is `"never"`, skip sender overlays in both the matched group and the wildcard, but still apply the base `tools` policy. OpenClaw sets this mode for trusted runs such as capped scheduled jobs. Never derive it from inbound metadata, store it, or expose it as config.
+If you support `toolsBySender`, pass the complete `ChannelGroupContext` to the shared policy resolver. When `senderPolicyMode` is `"never"`, skip sender overlays in both the matched group and the wildcard, but still apply the base `tools` policy. OpenClaw sets this mode for trusted runs such as capped scheduled jobs. When `requesterIsOwner` is `true`, an entry with `toolsBySender` rules sets no limits; OpenClaw sets it when the owner uses web chat or calls a tool directly. Never derive it from inbound metadata, store it, or expose it as config.
 
 `access.toolPolicy` and `MsgContext.ConversationToolPolicy` are deprecated. Move to these hooks; see the [compatibility lifetime](/plugins/sdk-migration/compatibility-policy#channel-prepared-tool-policy).
 

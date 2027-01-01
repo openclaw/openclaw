@@ -120,6 +120,7 @@ type RequesterToolPolicyParams = {
   modelProvider?: string;
   modelId?: string;
   senderPolicyMode?: SenderPolicyMode;
+  requesterIsOwner?: boolean;
   scheduledOwnerSender?: ScheduledOwnerSender;
   groupPolicySessionKey?: string;
   requireConfiguredGroupAccount?: boolean;
@@ -425,6 +426,7 @@ function resolveConversationToolPolicy(
           senderUsername: requester.senderUsername,
           senderE164: requester.senderE164,
           senderPolicyMode: senderPolicyMode === "never" ? "never" : "always",
+          requesterIsOwner: params.requesterIsOwner,
           conversationScope: params.conversationScope,
         }))
   );

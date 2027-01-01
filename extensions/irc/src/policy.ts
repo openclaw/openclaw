@@ -78,7 +78,12 @@ export function resolveIrcGroupToolPolicy(
     target: string;
   } & Pick<
     ChannelGroupContext,
-    "senderPolicyMode" | "senderId" | "senderName" | "senderUsername" | "senderE164"
+    | "senderPolicyMode"
+    | "requesterIsOwner"
+    | "senderId"
+    | "senderName"
+    | "senderUsername"
+    | "senderE164"
   >,
 ): GroupToolPolicyConfig | undefined {
   const { tree, path } = resolveIrcGroupScope(params);
@@ -87,6 +92,7 @@ export function resolveIrcGroupToolPolicy(
     path,
     messageProvider: "irc",
     senderPolicyMode: params.senderPolicyMode,
+    requesterIsOwner: params.requesterIsOwner,
     senderId: params.senderId,
     senderName: params.senderName,
     senderUsername: params.senderUsername,

@@ -406,6 +406,15 @@ it.each([
     ok: false,
   },
   { parent: "telegram:group:-100123", profile: bob, senderIsOwner: true, ok: false },
+  { parent: "telegram:group:-100123", profile: bob, senderIsOwner: true, named: true, ok: true },
+  {
+    parent: "telegram:group:-100123",
+    profile: undefined,
+    senderIsOwner: true,
+    named: true,
+    ok: true,
+  },
+  { parent: "telegram:group:-100123", profile: bob, named: true, ok: false },
   { parent: "telegram:group:-100123", profile: bob, saved: ["exec"], ok: false },
   { parent: "telegram:group:-100123", profile: undefined, saved: ["exec"], ok: false },
   {
@@ -419,7 +428,7 @@ it.each([
   { parent: "telegram:direct:42", profile: bob, ok: true },
 ])(
   "applies the parent room's tool rules to a direct call in a child of $parent",
-  async ({ parent, profile, senderIsOwner, saved, ok }) => {
+  async ({ parent, profile, senderIsOwner, named, saved, ok }) => {
     await withToolsInvokeTestState({ label: "parent-room" }, async () => {
       const sessionKey = "agent:main:subagent:older-helper";
       await upsertSessionEntryCore(
@@ -436,11 +445,57 @@ it.each([
         cfg: {
           ...runtime.cfg,
           channels: {
-            telegram: { groups: { "-100123": { tools: { deny: ["plugin_doctor"] } } } },
+            telegram: {
+              groups: {
+                "-100123": {
+                  tools: { deny: ["plugin_doctor"] },
+                  ...(named && { toolsBySender: { "id:42": { allow: ["plugin_doctor"] } } }),
+                },
+              },
+            },
           },
         },
         input: { name: "plugin_doctor", sessionKey },
         authenticatedUserProfile: profile,
+        senderIsOwner,
+        operatorScopes: ["operator.write"],
+        toolCallIdPrefix: "http",
+      });
+      expect(outcome.ok).toBe(ok);
+      expect(runtime.execute).toHaveBeenCalledTimes(ok ? 1 : 0);
+    });
+  },
+);
+
+it.each([
+  { who: "the owner", senderIsOwner: true, named: true, ok: true },
+  { who: "the owner", senderIsOwner: true, named: false, ok: false },
+  { who: "another person", senderIsOwner: false, named: true, ok: false },
+])(
+  "applies a room's tool rules to a direct call in the room by $who (sender rules=$named)",
+  async ({ senderIsOwner, named, ok }) => {
+    await withToolsInvokeTestState({ label: "room-direct" }, async () => {
+      const sessionKey = "agent:main:telegram:group:-100123";
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        { sessionId: "room", updatedAt: 1 },
+      );
+      const outcome = await invokeGatewayTool({
+        cfg: {
+          ...runtime.cfg,
+          channels: {
+            telegram: {
+              groups: {
+                "-100123": {
+                  tools: { deny: ["plugin_doctor"] },
+                  ...(named && { toolsBySender: { "id:42": { allow: ["plugin_doctor"] } } }),
+                },
+              },
+            },
+          },
+        },
+        input: { name: "plugin_doctor", sessionKey },
+        authenticatedUserProfile: bob,
         senderIsOwner,
         operatorScopes: ["operator.write"],
         toolCallIdPrefix: "http",

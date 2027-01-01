@@ -155,6 +155,7 @@ export type ChannelGroupContext = {
   groupSpace?: string | null;
   accountId?: string | null;
   senderPolicyMode?: "always" | "never";
+  requesterIsOwner?: boolean;
   senderId?: string | null;
   senderAliases?: readonly string[];
   senderName?: string | null;
@@ -164,7 +165,7 @@ export type ChannelGroupContext = {
 
 export type ChannelDirectToolPolicyContext = Omit<
   ChannelGroupContext,
-  "groupId" | "groupParentId" | "groupChannel" | "groupSpace"
+  "groupId" | "groupParentId" | "groupChannel" | "groupSpace" | "requesterIsOwner"
 > & {
   conversationId: string;
 };

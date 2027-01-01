@@ -114,18 +114,24 @@ export function resolveScopeToolsPolicy(
   return resolveFromScopes({
     tree: params.tree,
     path: params.path,
-    resolveNode: (node) =>
-      (params.senderPolicyMode === "never"
-        ? undefined
-        : resolveToolsBySender({
-            toolsBySender: node.toolsBySender,
-            senderId: params.senderId,
-            senderAliases: params.senderAliases,
-            senderName: params.senderName,
-            senderUsername: params.senderUsername,
-            senderE164: params.senderE164,
-            messageProvider: params.messageProvider,
-          })) ?? node.tools,
+    resolveNode: (node) => {
+      if (params.requesterIsOwner) {
+        return Object.keys(node.toolsBySender ?? {}).length > 0 ? {} : node.tools;
+      }
+      const senderPolicy =
+        params.senderPolicyMode === "never"
+          ? undefined
+          : resolveToolsBySender({
+              toolsBySender: node.toolsBySender,
+              senderId: params.senderId,
+              senderAliases: params.senderAliases,
+              senderName: params.senderName,
+              senderUsername: params.senderUsername,
+              senderE164: params.senderE164,
+              messageProvider: params.messageProvider,
+            });
+      return senderPolicy ?? node.tools;
+    },
   });
 }
 

@@ -303,6 +303,39 @@ describe("resolveScopeToolsPolicy", () => {
     ).toEqual({ deny: ["channel"] });
   });
 
+  it.each<{ name: string; room: ScopeTree["scopes"][string]; expected: object }>([
+    {
+      name: "a base policy beside sender rules",
+      room: { tools: { deny: ["exec"] }, toolsBySender: { "id:42": { allow: ["exec"] } } },
+      expected: {},
+    },
+    {
+      name: "a sender rule that names the owner",
+      room: { toolsBySender: { "id:owner": { deny: ["exec"] } } },
+      expected: {},
+    },
+    {
+      name: "only a base policy",
+      room: { tools: { deny: ["exec"] } },
+      expected: { deny: ["exec"] },
+    },
+    {
+      name: "empty sender rules",
+      room: { tools: { deny: ["exec"] }, toolsBySender: {} },
+      expected: { deny: ["exec"] },
+    },
+    { name: "no policy of its own", room: {}, expected: { deny: ["write"] } },
+  ])("resolves the owner's tools for $name", ({ room, expected }) => {
+    expect(
+      resolveScopeToolsPolicy({
+        tree: { scopes: { room }, defaults: { tools: { deny: ["write"] } } },
+        path: ["room"],
+        requesterIsOwner: true,
+        senderId: "owner",
+      }),
+    ).toEqual(expected);
+  });
+
   it("skips sender overlays while preserving the base scope policy", () => {
     const tree: ScopeTree = {
       scopes: {

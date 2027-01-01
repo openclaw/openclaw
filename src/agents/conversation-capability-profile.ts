@@ -149,6 +149,7 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
       : callerContext.channel,
     accountId: params.scheduledToolPolicy?.ownerAccountId ?? params.agentAccountId,
     senderPolicyMode: params.scheduledToolPolicy || isOwnerInternalSession ? "never" : "always",
+    requesterIsOwner: !params.scheduledToolPolicy && isOwnerInternalSession,
     groupPolicySessionKey: params.scheduledToolPolicy?.ownerSessionKey,
     requireConfiguredGroupAccount: params.scheduledToolPolicy?.mode === "account",
     conversationPolicy: pickSandboxToolPolicy(params.conversationToolPolicy),

@@ -61,10 +61,12 @@ export async function resolveGatewayRequesterToolPolicies(
     runtimePolicySessionKey: string;
     policyAgentId: string;
     embeddedRunPolicy: boolean;
+    directInvocation: boolean;
     accountId?: string;
   },
 ) {
-  const isOwnerInternalSession = options.embeddedRunPolicy && isInternalOwnerRequester(params);
+  const internalOwner = isInternalOwnerRequester(params);
+  const isOwnerInternalSession = options.embeddedRunPolicy && internalOwner;
   const policies = await withPreparedSessionCapabilityRead(() =>
     resolveRequesterToolPolicies({
       config: params.cfg,
@@ -98,6 +100,9 @@ export async function resolveGatewayRequesterToolPolicies(
             ? "never"
             : "always"
           : "when-sender-id",
+      requesterIsOwner:
+        !params.scheduledToolPolicy &&
+        (internalOwner || (options.directInvocation && params.senderIsOwner === true)),
       scheduledOwnerSender: params.scheduledToolPolicy?.ownerSender,
       groupPolicySessionKey: params.scheduledToolPolicy?.ownerSessionKey,
       requireConfiguredGroupAccount: params.scheduledToolPolicy?.mode === "account",

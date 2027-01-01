@@ -381,6 +381,44 @@ describe("resolveRequesterToolPolicies", () => {
     },
   );
 
+  it.each([
+    { who: "the owner", requesterIsOwner: true, named: true, denied: false },
+    { who: "the owner", requesterIsOwner: true, named: false, denied: true },
+    { who: "a person", requesterIsOwner: undefined, named: true, denied: true },
+  ])(
+    "applies a room's tool rules to web chat by $who (sender rules=$named)",
+    async ({ requesterIsOwner, named, denied }) => {
+      const sessionKey = "agent:main:subagent:older";
+      const policies = await resolvePolicy({
+        config: config({
+          channels: {
+            telegram: {
+              groups: {
+                "-100123": {
+                  tools: { deny: ["web_search"] },
+                  ...(named && { toolsBySender: { "id:42": { allow: ["web_search"] } } }),
+                },
+              },
+            },
+          },
+        }),
+        agentId: "main",
+        sessionKey,
+        preparedSessionCapabilityStore: { [sessionKey]: { spawnedBy: parentRoom } },
+        requesterIsOwner,
+        senderPolicyMode: requesterIsOwner ? "never" : "always",
+        requesterOrigin: {
+          sessionKey,
+          operatorProfileId: "bob",
+          senderId: "bob",
+          messageProvider: "webchat",
+          chatType: "direct",
+        },
+      });
+      expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!denied);
+    },
+  );
+
   it("limits a script without a scheduled policy to its owner's tools", () => {
     const owner = { messageProvider: "webchat", senderId: "bob" };
     const resolve = (scheduledOwnerSender?: typeof owner) =>

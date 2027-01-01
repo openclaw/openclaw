@@ -75,6 +75,7 @@ export function resolveTelegramGroupToolPolicy(
     tree: buildChannelGroupsScopeTree(params.cfg, "telegram", params.accountId),
     path: groupId ? [groupId] : [],
     senderPolicyMode: params.senderPolicyMode,
+    requesterIsOwner: params.requesterIsOwner,
     senderId: params.senderId,
     senderName: params.senderName,
     senderUsername: params.senderUsername,

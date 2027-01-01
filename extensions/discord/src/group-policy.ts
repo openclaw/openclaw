@@ -115,6 +115,7 @@ export function resolveDiscordGroupToolPolicy(
   return resolveScopeToolsPolicy({
     ...scope,
     senderPolicyMode: params.senderPolicyMode,
+    requesterIsOwner: params.requesterIsOwner,
     senderId: params.senderId,
     senderName: params.senderName,
     senderUsername: params.senderUsername,
