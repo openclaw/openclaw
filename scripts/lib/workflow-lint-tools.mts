@@ -875,10 +875,15 @@ function protectedGoHook(dir: string, scanner: string, hook: GoHook) {
     ) {
       return true;
     }
-    const toolchain = info.toolchain;
+    if (typeof info.toolchain !== "string") {
+      return false;
+    }
+    const toolchain =
+      process.platform === "win32"
+        ? info.toolchain
+        : info.toolchain.replaceAll(/\/(?:\.?\/)+/g, "/");
     return (
       sameHookDirectory(info.env_path, dir) &&
-      typeof toolchain === "string" &&
       isAbsolute(toolchain) &&
       resolve(toolchain) === toolchain &&
       protectedGoDirectory(dirname(toolchain)) &&

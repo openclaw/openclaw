@@ -1281,7 +1281,15 @@ describe("check-workflows", () => {
         const systemGo = path.join(external, "go");
         record(env, systemGo);
         expect(prepare()).toEqual(first);
+        const savedGo = path.dirname(external) + "//./bin/go";
+        record(env, savedGo);
+        expect(prepare()).toEqual(first);
+        record(env, external + "/../bin/go");
+        expect(prepare()).toEqual(other);
+        record(env, savedGo);
         chmodSync(external, 0o770);
+        expect(prepare()).toEqual(other);
+        record(env, systemGo);
         expect(prepare()).toEqual(other);
         chmodSync(external, 0o700);
         renameSync(external, external + "-removed");
