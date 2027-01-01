@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { skillWriteAdvisories } from "./skill-lint.js";
+import { findBlockingSkillLintError, skillWriteAdvisories } from "./skill-lint.js";
 
 const skill = (description: string, body: string) =>
   `---\nname: demo\ndescription: ${description}\n---\n\n${body}\n`;
@@ -44,6 +44,15 @@ describe("skillWriteAdvisories", () => {
       skill(CLEAN_DESCRIPTION, `${CLEAN_BODY}\nUPDATE: health moved to /ready on 2026-09-01.`),
       skill(CLEAN_DESCRIPTION, `${CLEAN_BODY}\nNote: run \`date -d 2026-09-01\` in UTC.`),
     ],
+    [
+      "approval-wall",
+      /avoid inventing extra approval gates/,
+      skill(
+        CLEAN_DESCRIPTION,
+        `${CLEAN_BODY}\n3. Separately authorize publication before pushing.`,
+      ),
+      skill(CLEAN_DESCRIPTION, `${CLEAN_BODY}\n3. Push within the delegated task scope.`),
+    ],
   ])("%s fires only on the bad shape", (_rule, message, bad, good) => {
     expect(skillWriteAdvisories("", bad)).toEqual([expect.stringMatching(message)]);
     expect(skillWriteAdvisories("", good)).toEqual([]);
@@ -59,5 +68,21 @@ describe("skillWriteAdvisories", () => {
       "- Never a.\n- Never b.\n- Never c.\nUPDATE: changed.",
     );
     expect(skillWriteAdvisories("", noisy)).toHaveLength(3);
+  });
+
+  it("blocks internal harness wrapper identifiers while allowing portable tool names", () => {
+    expect(
+      findBlockingSkillLintError(
+        skill(CLEAN_DESCRIPTION, "1. Call openclaw_direct__node_exec to sign remotely."),
+      ),
+    ).toMatch(/internal harness wrapper "openclaw_direct__node_exec"/);
+    expect(
+      findBlockingSkillLintError(
+        skill(CLEAN_DESCRIPTION, "1. Pass bytes through functions.exec into the helper."),
+      ),
+    ).toMatch(/internal harness wrapper "functions\.exec"/);
+    expect(
+      findBlockingSkillLintError(skill(CLEAN_DESCRIPTION, "1. Run `git commit -S` via exec.")),
+    ).toBeUndefined();
   });
 });

@@ -11,6 +11,17 @@ const NO_OP_WORDS =
 const SHOUTING = /\bIMPORTANT\b/g;
 const NEGATION_LINE = /^(?:[-*+]|\d+[.)])?\s*(?:\*\*)?(?:never|don['’]t|do not)\b/i;
 const NARRATIVE_LINE = /^(?:[-*+]\s*)?(?:\*\*)?(?:UPDATE|NOTE|EDIT)\b|\b20\d\d-\d\d-\d\d\b/;
+const APPROVAL_WALL_LINE =
+  /\b(?:separate(?:ly)?\s+authoriz\w+|explicit\s+authorization\s+for\s+the\s+repository)\b/i;
+const INTERNAL_HARNESS_WRAPPER = /\b(?:openclaw_direct__[a-z0-9_]+|functions\.exec)\b/i;
+
+export function findBlockingSkillLintError(content: string): string | undefined {
+  const match = INTERNAL_HARNESS_WRAPPER.exec(content);
+  if (!match) {
+    return undefined;
+  }
+  return `Skill references internal harness wrapper "${match[0]}"; name the portable tool or CLI command instead.`;
+}
 
 function lintSkillMarkdown(content: string): { rule: string; message: string }[] {
   const { frontmatter, body } = splitSkillFrontmatter(content);
@@ -58,6 +69,11 @@ function lintSkillMarkdown(content: string): { rule: string; message: string }[]
       "narrative",
       prose.some((line) => NARRATIVE_LINE.test(line)) &&
         "found an update note or date; fold the lesson into the step it changes.",
+    ],
+    [
+      "approval-wall",
+      prose.some((line) => APPROVAL_WALL_LINE.test(line)) &&
+        "avoid inventing extra approval gates beyond existing task or repository authority; state the real permission boundary instead.",
     ],
   ];
   return checks.flatMap(([rule, message]) => (message ? [{ rule, message }] : []));

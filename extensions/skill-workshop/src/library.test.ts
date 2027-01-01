@@ -545,6 +545,38 @@ it("keeps the archive receipt and its Undo when plugin keyed storage is unavaila
   }
 });
 
+it("refuses internal harness wrapper IDs and oversized total markdown across a skill", async () => {
+  await refuses(
+    create("1. Run openclaw_direct__node_exec to sign remotely."),
+    'internal harness wrapper "openclaw_direct__node_exec"',
+  );
+
+  await create("1. Run `git commit -S`.");
+  await refuses(
+    write("references/remote.md", "Call functions.exec with base64.\n"),
+    'internal harness wrapper "functions.exec"',
+  );
+
+  await write("references/part-a.md", `${"a".repeat(25_000)}\n`);
+  await refuses(
+    write("references/part-b.md", `${"b".repeat(25_000)}\n`),
+    "markdown files would total",
+  );
+  await write("scripts/helper.sh", `#!/usr/bin/env bash\n# ${"x".repeat(30_000)}\n`);
+
+  await fs.writeFile(skillPath("deploy", "references", "legacy.md"), `${"l".repeat(30_000)}\n`);
+  await refuses(
+    write("references/legacy.md", `${"l".repeat(30_001)}\n`),
+    "markdown files would total",
+  );
+  await write("references/legacy.md", `${"l".repeat(26_000)}\n`);
+
+  await seed("legacy-wrapper", skill("legacy-wrapper", "1. Run openclaw_direct__node_exec."));
+  await lib.archiveWorkshopSkill(ctx, { name: "legacy-wrapper" });
+  await lib.restoreWorkshopSkill(ctx, { name: "legacy-wrapper" });
+  expect(await readLive("legacy-wrapper")).toContain("openclaw_direct__node_exec");
+});
+
 describe("archiveUnusedWorkshopSkills", () => {
   const DAY_MS = 24 * 60 * 60_000;
   function agentConfig(runtime = "openclaw", sandbox?: "non-main"): OpenClawConfig {

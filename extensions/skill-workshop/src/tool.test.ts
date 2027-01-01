@@ -8,6 +8,7 @@ import * as library from "./library.js";
 import { setWorkshopRuntime } from "./runtime.js";
 import * as skillsRoot from "./skills-root.js";
 import { useWorkshopPluginScope } from "./test-support.js";
+import { resolveSkillWorkshopWriteSessionBlock } from "./tool-availability.js";
 import { createSkillWorkshopTool, type SkillWorkshopToolOptions } from "./tool.js";
 
 const { run, scoped } = useWorkshopPluginScope();
@@ -187,5 +188,37 @@ describe("skill_workshop", () => {
     expect(result).toContain('Created "staging-deploy"');
     expect(result).toContain("- deploy: Deploy staging");
     expect(result).not.toContain("- staging-deploy:");
+  });
+
+  it("keeps skill_workshop read-only for subagent, cron, and hook sessions while allowing primary and ACP sessions", async () => {
+    expect(resolveSkillWorkshopWriteSessionBlock("agent:main:main")).toBeUndefined();
+    expect(resolveSkillWorkshopWriteSessionBlock("agent:cron:main")).toBeUndefined();
+    expect(
+      resolveSkillWorkshopWriteSessionBlock("agent:main:discord:channel:hook"),
+    ).toBeUndefined();
+    expect(resolveSkillWorkshopWriteSessionBlock("agent:main:dashboard:abc")).toBeUndefined();
+    expect(resolveSkillWorkshopWriteSessionBlock("agent:main:acp:live-1")).toBeUndefined();
+
+    for (const [sessionKey, label] of [
+      ["agent:main:subagent:child-1", "subagent"],
+      ["agent:main:cron:job-1:run:run-1", "cron"],
+      ["agent:main:hook:webhook-1", "hook"],
+    ] as const) {
+      const writeBlockedReason = resolveSkillWorkshopWriteSessionBlock(sessionKey);
+      expect(writeBlockedReason).toContain(label);
+      const restricted = workshop({ sessionKey, writeBlockedReason });
+      expect(await restricted("list")).toContain("- deploy:");
+      expect(await restricted("view")).toContain("1. Run make deploy.");
+      await expect(restricted("patch", patch)).rejects.toThrow(writeBlockedReason);
+      await expect(restricted("archive", { reason: "cleanup" })).rejects.toThrow(
+        writeBlockedReason,
+      );
+    }
+
+    const acpTool = workshop({
+      sessionKey: "agent:main:acp:live-1",
+      writeBlockedReason: resolveSkillWorkshopWriteSessionBlock("agent:main:acp:live-1"),
+    });
+    expect(await acpTool("patch", patch)).toContain('Patched "deploy"');
   });
 });

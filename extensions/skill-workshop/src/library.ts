@@ -25,6 +25,7 @@ import {
 } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { resolveSkillWorkshopConfig } from "./config.js";
 import { recoverDetachedRestore } from "./restore-undo-recovery.js";
+import { findBlockingSkillLintError } from "./skill-lint.js";
 import {
   prepareSkillMutation,
   type ApplySkillMutation,
@@ -87,14 +88,67 @@ export function normalizeWorkshopFilePath(filePath: string | undefined): string 
   }
 }
 
+const DEFAULT_MAX_SKILL_MARKDOWN_BYTES = 48_000;
+
+function isMarkdownSkillFile(filePath: string): boolean {
+  return filePath === SKILL_FILE || filePath.toLowerCase().endsWith(".md");
+}
+
+function workshopSkillMarkdownByteLimit(config: OpenClawConfig): number {
+  return Math.max(
+    resolveSkillWorkshopConfig(config).maxSkillBytes,
+    DEFAULT_MAX_SKILL_MARKDOWN_BYTES,
+  );
+}
+
+async function enforceWorkshopSkillMarkdownBytes(
+  paths: SkillPaths,
+  name: string,
+  filePath: string,
+  content: string,
+  config: OpenClawConfig,
+): Promise<void> {
+  if (!isMarkdownSkillFile(filePath)) {
+    return;
+  }
+  const limit = workshopSkillMarkdownByteLimit(config);
+  const nextBytes = Buffer.byteLength(content, "utf8");
+  const { files } = await listSkillFiles({ ...paths.target, skillName: name });
+  let otherBytes = 0;
+  let currentFileBytes = 0;
+  for (const existing of files) {
+    if (!isMarkdownSkillFile(existing)) {
+      continue;
+    }
+    const stat = await fs.lstat(path.join(paths.skillDir, existing)).catch(() => undefined);
+    if (!stat?.isFile()) {
+      continue;
+    }
+    if (existing === filePath) {
+      currentFileBytes = stat.size;
+    } else {
+      otherBytes += stat.size;
+    }
+  }
+  const previousTotalBytes = otherBytes + currentFileBytes;
+  const totalBytes = otherBytes + nextBytes;
+  if (totalBytes > limit && !(previousTotalBytes > limit && totalBytes < previousTotalBytes)) {
+    throw new WorkshopWriteError(
+      `Skill "${name}" markdown files would total ${totalBytes} bytes, exceeding the ${limit}-byte budget. Trim redundant guidance or split unrelated procedures into separate skills.`,
+    );
+  }
+}
+
 export function validateWorkshopSkillFile(
   config: OpenClawConfig,
   name: string,
   filePath: string,
   content: string,
+  options?: { checkBlockingLint?: boolean },
 ): string | undefined {
+  let description: string | undefined;
   try {
-    return validateSkillFile({
+    description = validateSkillFile({
       skillName: name,
       filePath,
       content,
@@ -103,6 +157,13 @@ export function validateWorkshopSkillFile(
   } catch (error) {
     throw toWorkshopWriteError(error, filePath);
   }
+  if (options?.checkBlockingLint !== false && isMarkdownSkillFile(filePath)) {
+    const blockingLint = findBlockingSkillLintError(content);
+    if (blockingLint) {
+      throw new WorkshopWriteError(blockingLint);
+    }
+  }
+  return description;
 }
 
 function toWorkshopWriteError(error: unknown, filePath: string): unknown {
@@ -181,7 +242,9 @@ async function readRestorableVersion(
       throw refuse(`${filePath} could not be read safely (${formatErrorMessage(error)}).`);
     }
     try {
-      validateWorkshopSkillFile(config, name, filePath, file.buffer.toString("utf8"));
+      validateWorkshopSkillFile(config, name, filePath, file.buffer.toString("utf8"), {
+        checkBlockingLint: false,
+      });
     } catch (error) {
       throw refuse(formatErrorMessage(error));
     }
@@ -387,6 +450,7 @@ export async function patchWorkshopSkill(
     }
     const next = current.replace(params.oldText, () => params.newText);
     validateWorkshopSkillFile(ctx.config, params.name, file, next);
+    await enforceWorkshopSkillMarkdownBytes(paths, params.name, file, next, ctx.config);
     const versionId = await snapshotSkill(paths, "patch");
     await writeWorkshopFile(paths, file, next);
     return { summary: params.summary ?? `patched ${file}`, versionId };
@@ -409,6 +473,7 @@ export async function writeWorkshopSkillFile(
       );
     }
     validateWorkshopSkillFile(ctx.config, params.name, file, params.content);
+    await enforceWorkshopSkillMarkdownBytes(paths, params.name, file, params.content, ctx.config);
     const versionId = await snapshotSkill(paths, "write_file");
     await writeWorkshopFile(paths, file, params.content);
     return {
