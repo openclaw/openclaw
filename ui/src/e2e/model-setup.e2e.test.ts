@@ -411,10 +411,11 @@ suite.define(() => {
 
         const detectCountBeforeDismiss = (await gateway.getRequests(rpc.detect)).length;
         await page.getByRole("button", { name: "Back to Models" }).click();
+        await pollRequestCount(gateway, rpc.detect).toBe(detectCountBeforeDismiss + 1);
         await closeReturnedProviderCatalog(page);
         await page.locator("[data-models-add-provider]").click();
-        await pollRequestCount(gateway, rpc.detect).toBe(detectCountBeforeDismiss + 1);
         await page.locator('[data-models-catalog-provider="manual:qwen-cn"] button').click();
+        expect(await gateway.getRequests(rpc.detect)).toHaveLength(detectCountBeforeDismiss + 2);
         await openProviderMenu();
         await selectProvider("gemini-api-key");
         await expectText(providerTrigger, "Google");
