@@ -303,13 +303,10 @@ export function ModelProvidersContent(props: {
           >
             <AddProvider
               {...current().props}
-              onAddProvider={(modelRequired, profileId) => {
+              onNewFirstKey={() => {
                 const view = current().props;
                 const setup = page.setup?.() ?? props.controller.discovery.setup;
                 if (
-                  modelRequired &&
-                  !profileId &&
-                  !view.addProviderProfileId &&
                   view.canMutate &&
                   props.controller.discovery.busy &&
                   setup?.page.phase === "ready" &&
@@ -328,7 +325,7 @@ export function ModelProvidersContent(props: {
                   setup.onManualConnect();
                   return;
                 }
-                view.onAddProvider(modelRequired, profileId);
+                view.onAddProvider(true);
               }}
             />
           </Show>

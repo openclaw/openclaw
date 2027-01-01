@@ -70,7 +70,7 @@ export function AddProvider(
     | "canMutate"
     | "configBusy"
     | "connected"
-  >,
+  > & { onNewFirstKey?: () => void },
 ) {
   let keyInput: HTMLInputElement | undefined;
   const displayLabel = useProviderDisplayLabel();
@@ -169,7 +169,13 @@ export function AddProvider(
                     !props.addProviderId ||
                     !props.addProviderKey.trim()
                   }
-                  onClick={() => props.onAddProvider(props.modelRequired, replacement.profileId())}
+                  onClick={() => {
+                    if (props.modelRequired && !replacement.hasTarget() && props.onNewFirstKey) {
+                      props.onNewFirstKey();
+                    } else {
+                      props.onAddProvider(props.modelRequired, replacement.profileId());
+                    }
+                  }}
                 >
                   {props.busy["check:add"]
                     ? t("modelProviders.apiKey.checking")

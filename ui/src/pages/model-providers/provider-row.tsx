@@ -248,6 +248,7 @@ export function createKeyReplacement(
   const needsChoice = () =>
     !selected() && (target?.() !== undefined || keys().length > 1 || choice() !== undefined);
   return {
+    hasTarget: () => selected() !== undefined,
     profileId: () => (selected()?.configured ? undefined : selected()?.profileId),
     needsChoice,
     shared: () => {

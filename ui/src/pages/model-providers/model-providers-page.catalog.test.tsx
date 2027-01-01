@@ -543,12 +543,14 @@ it.each([
   "configured",
   "discovered",
   "open early",
+  "replace early",
   "submit early",
   "confirm early",
   "disconnect early",
 ] as const)("distinguishes saving a key from cancellable verification: %s", async (scenario) => {
   const configured = scenario === "configured";
   const early = scenario.endsWith("early");
+  const replace = scenario === "replace early";
   const saved = early && scenario !== "open early";
   let answers = 0;
   const scan = Promise.withResolvers<void>();
@@ -584,7 +586,10 @@ it.each([
         : { done: true, status: "done", modelActivation: { modelRef: "ollama-cloud/test-model" } };
     }
     if (method === "models.authSetApiKey") {
-      return { provider: "ollama-cloud", profileId: "ollama-cloud:manual" };
+      return {
+        provider: "ollama-cloud",
+        profileId: replace ? "ollama-cloud:configured" : "ollama-cloud:manual",
+      };
     }
     if (method === "wizard.cancel") {
       return { status: "cancelled" };
@@ -599,7 +604,16 @@ it.each([
     if (method === "models.authStatus") {
       return {
         ts: 1,
-        providers: [],
+        providers: replace
+          ? [
+              {
+                provider: "ollama-cloud",
+                status: "static",
+                apiKey: { source: "config" },
+                profiles: [{ profileId: "ollama-cloud:other", type: "api_key", status: "static" }],
+              },
+            ]
+          : [],
         providerCapabilities: [
           capability("ollama-cloud", {
             groupId: "ollama",
@@ -636,15 +650,30 @@ it.each([
   const manual = choice("manual:ollama-cloud");
   if (!configured) {
     expect(manual).toBeNull();
-    expect(account.getAttribute("aria-label")).toBe("Test & use: Ollama Cloud");
+    expect(account.getAttribute("aria-label")).toBe(
+      replace ? "Connect: Ollama Cloud" : "Test & use: Ollama Cloud",
+    );
     expect(account.disabled).toBe(false);
     account.click();
+    if (replace) {
+      const key = () => page.querySelector<HTMLButtonElement>("[data-models-login-api-key]");
+      await waitForSolid(() => expect(key()?.disabled).toBe(false));
+      key()!.click();
+    }
     const form = early ? "[data-models-key-dialog]" : ".model-setup__manual";
     const input = () => page.querySelector<HTMLInputElement>(form + ' input[type="password"]');
     await waitForSolid(() => expect(input()?.disabled).toBe(false));
     input()!.value = "synthetic-test-value";
     input()!.dispatchEvent(new Event("input", { bubbles: true }));
-    if (scenario === "open early") {
+    if (replace) {
+      const picker = page.querySelector<HTMLSelectElement>(form + " select")!;
+      picker.value = "config";
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+      await waitForSolid(() =>
+        expect(page.querySelector(form + " .btn.primary")?.textContent).toBe("Replace API key"),
+      );
+    }
+    if (scenario === "open early" || replace) {
       scan.resolve();
       await waitForSolid(() => expect(choice("manual:other")).not.toBeNull());
       expect(input()?.value).toBe("synthetic-test-value");
@@ -656,9 +685,25 @@ it.each([
       harness.request.mock.calls.filter(([method]) => method === name);
     await waitForSolid(() => expect(calls("openclaw.setup.activate.start")).toHaveLength(1));
     const params: unknown = calls("openclaw.setup.activate.start")[0]?.at(1);
+    if (replace) {
+      expect(calls("models.authSetApiKey")).toEqual([
+        [
+          "models.authSetApiKey",
+          {
+            provider: "ollama-cloud",
+            agentId: "main",
+            apiKey: "synthetic-test-value",
+          },
+        ],
+      ]);
+    }
     expect(params).toMatchObject({
       ...(saved
-        ? { kind: "saved-auth:ollama-cloud%3Amanual" }
+        ? {
+            kind: replace
+              ? "saved-auth:ollama-cloud%3Aconfigured"
+              : "saved-auth:ollama-cloud%3Amanual",
+          }
         : { kind: "api-key", authChoice: "ollama-cloud" }),
       agentId: "main",
       sessionId: expect.any(String),
