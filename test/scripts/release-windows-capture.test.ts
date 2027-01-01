@@ -27,7 +27,7 @@ function packageAt(root: string) {
   fs.writeFileSync(join(root, "package.json"), JSON.stringify({ version: build.candidateVersion }));
   fs.writeFileSync(
     join(root, "dist", "build-info.json"),
-    JSON.stringify({ commit: build.sourceSha }),
+    JSON.stringify({ commit: build.sourceSha, buildId: "candidate" }),
   );
   fs.writeFileSync(join(root, "node-host-launcher.mjs"), "launcher");
   const cli = join(root, "openclaw.mjs");
@@ -59,6 +59,9 @@ it("checks both the ordinary install and activated bytes independently of the bo
   const pointer = join(resident, "openclaw");
   const first = packageAt(join(resident, "releases", "one", "openclaw"));
   const other = packageAt(join(resident, "releases", "two", "openclaw"));
+  const launcher = join(resident, "openclaw-launcher.mjs");
+  fs.writeFileSync(launcher, "launcher");
+  fs.writeFileSync(join(dirname(bootstrap), ".openclaw-launcher"), launcher);
   fs.symlinkSync(dirname(first), pointer, "junction");
   expect(() => pinWindowsRelease(lane, build, other)).toThrow(/pointer/);
   expect(() => pinWindowsRelease(lane, build, bootstrap)).toThrow();
@@ -69,6 +72,8 @@ it("checks both the ordinary install and activated bytes independently of the bo
   fs.writeFileSync(first, "changed");
   expect(active.snapshot().activated).not.toEqual(active.initial.activated);
   expect(active.snapshot().prefix).toEqual(active.initial.prefix);
+  fs.writeFileSync(launcher, "broken");
+  expect(active.snapshot().launcher).not.toEqual(active.initial.launcher);
   fs.unlinkSync(pointer);
   fs.symlinkSync(dirname(other), pointer, "junction");
   expect(active.snapshot).toThrow(/pointer/);

@@ -129,7 +129,7 @@ export async function exerciseManagedGatewayLifecycle(
 }
 
 export async function startGateway(
-  params: LaneCommandParams & { force?: boolean; cliPath?: string },
+  params: LaneCommandParams & { force?: boolean },
 ): Promise<GatewayHandle> {
   const launchLogOffset = readLogFileSize(params.logPath);
   const gatewayLog = createWriteStream(params.logPath, { flags: "a" });
@@ -137,7 +137,7 @@ export async function startGateway(
   const child = spawn(
     process.execPath,
     [
-      params.cliPath ?? installedEntryPath(params.lane.prefixDir),
+      installedEntryPath(params.lane.prefixDir),
       "gateway",
       "run",
       "--bind",
@@ -163,7 +163,7 @@ export async function startGateway(
   );
 }
 
-export async function waitForGateway(params: GatewayReadinessParams & { cliPath?: string }) {
+export async function waitForGateway(params: GatewayReadinessParams) {
   await waitForReleaseGateway(
     params,
     (args, timeoutMs) => runOpenClaw({ ...params, args, timeoutMs, check: false }),

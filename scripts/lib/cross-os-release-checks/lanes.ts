@@ -99,7 +99,7 @@ import {
   needsCaptureProof,
   pinWindowsRelease,
   prepareWindowsCapture,
-  verifyLazyStatus,
+  verifyRestartedGateway,
   verifyUpgrade,
 } from "./windows-capture.ts";
 
@@ -635,41 +635,19 @@ async function runPackagedGatewaySmoke(
       throw new Error("Missing Windows capture proof");
     }
     capture.verify("before-restart");
-    const { cliPath } = release;
     gatewayHolder.current = await startGateway({
       lane,
       env,
-      cliPath,
       logPath: logPath("capture-restart"),
       force: false,
     });
     await waitForGateway({
       lane,
       env,
-      cliPath,
       gateway: gatewayHolder.current,
       logPath: logPath("capture-status"),
     });
-    const rpc = await runOpenClaw({
-      lane,
-      cliPath,
-      env,
-      logPath: logPath("capture-session-status"),
-      timeoutMs: 90_000,
-      args: [
-        "gateway",
-        "call",
-        "tools.invoke",
-        "--json",
-        "--timeout",
-        "60000",
-        "--expect-url",
-        `ws://127.0.0.1:${lane.gatewayPort}`,
-        "--params",
-        JSON.stringify({ name: "session_status" }),
-      ],
-    });
-    verifyLazyStatus(rpc.stdout);
+    await verifyRestartedGateway(lane, env, params.build.candidateVersion, release.buildId);
     capture.verify("after-restart-session-status");
     await stopOwnedGateway();
     capture.verify("after-stop");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { compareReleaseVersions } from "../release-version.mjs";
 import type { CandidateBuild, LaneState } from "./config.ts";
@@ -10,6 +10,7 @@ import {
   readInstalledMetadataFromPackageRoot,
   verifyInstalledCandidate,
 } from "./install.ts";
+import { runOpenClaw } from "./runtime.ts";
 
 export function needsCaptureProof(version: string, platform = process.platform) {
   return platform === "win32" && version === "2026.11.37";
@@ -54,6 +55,7 @@ export function snapshotTree(root: string) {
 type Inventory = {
   prefix: ReturnType<typeof snapshotTree>;
   activated?: ReturnType<typeof snapshotTree>;
+  launcher?: ReturnType<typeof snapshotTree>;
   unrelated: ReturnType<typeof snapshotTree>;
 };
 
@@ -138,12 +140,19 @@ export function pinWindowsRelease(lane: LaneState, build: CandidateBuild, activa
   const resident = join(lane.stateDir, "git-install");
   const pointer = join(resident, "openclaw");
   const generation = basename(dirname(actual));
+  const launcher = join(resident, "openclaw-launcher.mjs");
   const snapshot = () => {
     for (const path of [lane.prefixDir, lane.stateDir, actual, join(actual, "dist")]) {
       assert.equal(fs.realpathSync.native(path), path);
     }
     if (activatedCli) {
       assert.equal(cliPath, join(resident, "releases", generation, "openclaw", "openclaw.mjs"));
+      assert(fs.lstatSync(launcher).isFile());
+      const bootstrap = installedEntryPath(lane.prefixDir);
+      assert(fs.lstatSync(bootstrap).isFile());
+      const launcherMarker = join(dirname(bootstrap), ".openclaw-launcher");
+      assert(fs.lstatSync(launcherMarker).isFile());
+      assert.equal(fs.readFileSync(launcherMarker, "utf8").trim(), launcher);
       assert(fs.lstatSync(pointer).isSymbolicLink());
       assert.equal(fs.realpathSync.native(pointer), actual, "Activated release pointer changed");
     }
@@ -159,10 +168,13 @@ export function pinWindowsRelease(lane: LaneState, build: CandidateBuild, activa
     return {
       prefix: snapshotTree(lane.prefixDir),
       activated: activatedCli ? snapshotTree(actual) : undefined,
+      launcher: activatedCli ? snapshotTree(launcher) : undefined,
     };
   };
   const initial = snapshot();
-  return { cliPath, generation: activatedCli ? generation : undefined, initial, snapshot };
+  const { buildId } = JSON.parse(fs.readFileSync(join(actual, "dist", "build-info.json"), "utf8"));
+  assert(typeof buildId === "string" && buildId.trim());
+  return { cliPath, buildId, generation: activatedCli ? generation : undefined, initial, snapshot };
 }
 
 export function prepareWindowsCapture(
@@ -187,6 +199,7 @@ export function prepareWindowsCapture(
     const receipt = {
       issue: 237171,
       generation: release.generation,
+      buildId: release.buildId,
       lane: lane.name,
       node: process.version,
       sourceSha: build.sourceSha,
@@ -200,4 +213,51 @@ export function prepareWindowsCapture(
   }
   verify("prepared");
   return { verify };
+}
+
+export async function verifyRestartedGateway(
+  lane: LaneState,
+  env: NodeJS.ProcessEnv,
+  version: string,
+  buildId: string,
+) {
+  const url = `ws://127.0.0.1:${lane.gatewayPort}`;
+  const run = (args: string[]) =>
+    runOpenClaw({ lane, env, logPath: devNull, timeoutMs: 90_000, args });
+  try {
+    const status = await run([
+      "gateway",
+      "status",
+      "--require-rpc",
+      "--json",
+      "--timeout",
+      "60000",
+    ]);
+    const { rpc } = JSON.parse(status.stdout);
+    assert(
+      rpc?.ok === true &&
+        rpc.url === url &&
+        rpc.server?.version === version &&
+        rpc.server.buildId === buildId,
+    );
+  } catch {
+    throw new Error("Restarted Gateway did not confirm the candidate build on the lane URL");
+  }
+  try {
+    const result = await run([
+      "gateway",
+      "call",
+      "tools.invoke",
+      "--json",
+      "--timeout",
+      "60000",
+      "--expect-url",
+      url,
+      "--params",
+      JSON.stringify({ name: "session_status" }),
+    ]);
+    verifyLazyStatus(result.stdout);
+  } catch {
+    throw new Error("Restarted Gateway session_status verification failed");
+  }
 }
