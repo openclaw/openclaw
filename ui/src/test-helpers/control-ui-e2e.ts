@@ -1600,18 +1600,18 @@ function installControlUiMockGateway(
     }
     const configured = responseFixtures.select(method, params);
     if (method === "config.get") {
-      if (fixtureRejected(configured.value)) {
-        return configured.value;
+      const view = configured.value;
+      if (fixtureRejected(view) || isLimitedView(view)) {
+        return view;
       }
       const scripted = isConfigScript(scenario.methodResponses[method]);
-      const view = configured.found ? configured.value : rawFileOnLoad;
+      if (scripted && configState && !configHash(view) && !hasFileContents(view)) {
+        return configState;
+      }
       if (scripted && !configured.found && !rawFileOnLoad) {
         return {};
       }
-      const selectedFile = scripted && selectConfigFixture(view);
-      if (isLimitedView(view)) {
-        return view;
-      }
+      const selectedFile = scripted && selectConfigFixture(configured.found ? view : rawFileOnLoad);
       const literalFile = configScriptOnLoad && configured.found && selectedFile;
       if (scripted && (!rawFileOnLoad || literalFile)) {
         return configState ?? configFixture;

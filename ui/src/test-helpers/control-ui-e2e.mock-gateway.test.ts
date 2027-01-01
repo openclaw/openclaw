@@ -1036,6 +1036,55 @@ it.for(
   },
 );
 
+it.for(
+  ["config.patch", "config.set", "config.apply"].flatMap((method) =>
+    ["miss", "status"].map((read) => ({ method, read })),
+  ),
+)(
+  "keeps a parsed fixture's $method save through a scripted $read until a replacement",
+  async ({ method, read }, { gatewayPage }) => {
+    const initial = { hash: "initial", config: {} };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": initial },
+    });
+    gatewayPage.execute(script);
+    const client = gatewayPage.connect();
+    await flushMockTimers();
+    const patch = method === "config.patch";
+    const config = patch
+      ? { ui: { prefs: { themeMode: "dark" } } }
+      : { logging: { level: "debug" } };
+    const raw = JSON.stringify(config);
+    const saved = await client.request(
+      "save",
+      method,
+      patch ? { raw } : { raw, baseHash: initial.hash },
+    );
+    const committed = await client.request("saved", "config.get", {});
+    expect(committed).toMatchObject({ config, hash: saved.hash });
+    const replacement = { config: { logging: { level: "info" } }, hash: "external" };
+    getGateway(gatewayPage.window).setMethodResponse("config.get", {
+      cases: [
+        { match: { probe: true }, response: { config: {} } },
+        { match: { replace: true }, response: replacement },
+      ],
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const params = read === "miss" ? {} : { probe: true };
+    expect(await request("reload", "config.get", params)).toEqual(committed);
+    expect(await request("ordinary", "config.get", {})).toEqual(committed);
+    expect(await request("next", "config.get", { replace: true })).toEqual(replacement);
+    expect(await request("write", "config.set", { baseHash: replacement.hash, raw })).toMatchObject(
+      {
+        hash: "mock-config-hash-2",
+        config,
+      },
+    );
+  },
+);
+
 it("keeps unmatched config reads independent of the last matched case", async ({ gatewayPage }) => {
   const file = { raw: "{}", hash: "file", config: {} };
   const reads = { cases: [{ match: { probe: true }, response: file }] };
