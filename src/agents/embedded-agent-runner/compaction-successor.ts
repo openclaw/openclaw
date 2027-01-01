@@ -332,6 +332,7 @@ function emitCompactionSessionLifecycleHooks(params: {
       storePath: params.storePath,
       sessionFile: params.sessionKey,
       agentId,
+      privateSession: params.nextEntry.privateSession,
     });
   }
   const hookRunner = getGlobalHookRunner();
@@ -356,6 +357,7 @@ function emitCompactionSessionLifecycleHooks(params: {
       sessionId: params.previousSessionId,
       sessionKey: params.sessionKey,
       agentId,
+      privateSession: params.nextEntry.privateSession,
       reason: "compaction",
       sessionFile:
         transcript.sessionFile ??
@@ -389,6 +391,7 @@ function emitCompactionSessionLifecycleHooks(params: {
       sessionId: params.nextEntry.sessionId,
       sessionKey: params.sessionKey,
       agentId,
+      privateSession: params.nextEntry.privateSession,
       resumedFrom: params.previousSessionId,
     });
     void runWithGatewayDetachedWorkContinuation(async () => {

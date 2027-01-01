@@ -901,6 +901,7 @@ async function performPreparedGatewaySessionReset({
                   storePath,
                   sessionFile: mutation.previousSessionFile,
                   agentId: target.agentId,
+                  privateSession: mutation.previousEntry?.privateSession,
                   reason: params.reason,
                   archivedTranscripts: [],
                   nextSessionId: mutation.nextEntry.sessionId,
@@ -923,6 +924,7 @@ async function performPreparedGatewaySessionReset({
                   storePath,
                   sessionFile: resetSessionKey,
                   agentId: target.agentId,
+                  privateSession: mutation.nextEntry.privateSession,
                 });
               },
             );

@@ -58,17 +58,20 @@ type SessionProvenanceRow = {
 export function bindSessionEntryProvenance(entry: SessionEntry): SessionProvenanceRow {
   const hookSource = entry.hookExternalContentSource;
   const persistedHookSource = hookSource === "email" ? "webhook" : hookSource;
+  const pluginOwnerId =
+    typeof entry.pluginOwnerId === "string" && entry.pluginOwnerId.trim()
+      ? entry.pluginOwnerId.trim()
+      : null;
+  const hookExternalContentSource =
+    persistedHookSource === "gmail" || persistedHookSource === "webhook"
+      ? persistedHookSource
+      : null;
+  const hasKnownOwner = Boolean(entry.acp || pluginOwnerId || hookExternalContentSource);
   return {
-    session_entry_provenance: 1,
+    session_entry_provenance: entry.privateSession && !hasKnownOwner ? 0 : 1,
     acp_owned: entry.acp ? 1 : 0,
-    plugin_owner_id:
-      typeof entry.pluginOwnerId === "string" && entry.pluginOwnerId.trim()
-        ? entry.pluginOwnerId.trim()
-        : null,
-    hook_external_content_source:
-      persistedHookSource === "gmail" || persistedHookSource === "webhook"
-        ? persistedHookSource
-        : null,
+    plugin_owner_id: pluginOwnerId,
+    hook_external_content_source: hookExternalContentSource,
   };
 }
 

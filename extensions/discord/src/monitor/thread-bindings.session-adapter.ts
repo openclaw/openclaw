@@ -31,6 +31,7 @@ export function createThreadBindingSessionAdapter(params: {
   accountId: string;
   manager: ThreadBindingManager;
   defaults: { idleTimeoutMs: number; maxAgeMs: number };
+  persist: boolean;
   resolveCurrentCfg: () => OpenClawConfig;
   resolveCurrentToken: () => string | undefined;
   assertCurrent: () => void;
@@ -53,6 +54,9 @@ export function createThreadBindingSessionAdapter(params: {
         webhookId: record.webhookId,
         webhookToken: record.webhookToken,
         ...record.metadata,
+        idleTimeoutMs: lifecycleMetadata.idleTimeoutMs,
+        maxAgeMs: lifecycleMetadata.maxAgeMs,
+        lastActivityAt: lifecycleMetadata.lastActivityAt,
       }),
     });
   };
@@ -63,6 +67,7 @@ export function createThreadBindingSessionAdapter(params: {
     accountId: params.accountId,
     capabilities: {
       placements: ["current", "child"],
+      ...(params.persist ? { durable: true as const } : {}),
     },
     bind: async (input) => {
       const assertCurrent = input.assertCurrent;
@@ -76,6 +81,7 @@ export function createThreadBindingSessionAdapter(params: {
       const conversationId = normalizeOptionalString(input.conversation.conversationId) ?? "";
       const createThread = input.placement === "child";
       const metadata = snapshotThreadBindingMetadata(input) ?? {};
+      const lifetime = { ...input.lifetime };
       const existing = createThread ? undefined : params.manager.getByThreadId(conversationId);
       const previous =
         existing?.targetSessionKey === targetSessionKey &&
@@ -125,6 +131,8 @@ export function createThreadBindingSessionAdapter(params: {
         boundBy: normalizeOptionalString(metadata.boundBy),
         introText: normalizeOptionalString(metadata.introText),
         metadata,
+        lifetime,
+        requireDurable: input.requireDurable,
         ...(assertCurrent ? { assertCurrent } : {}),
       });
       return bound ? serializeBinding(bound) : null;
@@ -155,9 +163,10 @@ export function createThreadBindingSessionAdapter(params: {
       params.manager.touchThreadSync({ threadId, at, persist: true }),
     touchConversationAsync: (threadId, at) =>
       params.manager.touchThread({ threadId, at, persist: true }),
-    unbindConversation: (threadId, reason) => params.manager.unbindThread({ threadId, reason }),
-    unbindBySessionKey: (targetSessionKey, reason) =>
-      params.manager.unbindBySessionKey({ targetSessionKey, reason }),
+    unbindConversation: (threadId, reason, options) =>
+      params.manager.unbindThread({ threadId, reason, ...options }),
+    unbindBySessionKey: (targetSessionKey, reason, options) =>
+      params.manager.unbindBySessionKey({ targetSessionKey, reason, ...options }),
   });
 }
 

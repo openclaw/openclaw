@@ -79,6 +79,7 @@ it.each([
   ["a read-only chat with file notes", { writable: false }, filePlan, true, false],
   ["a read-only chat with a memory provider", { writable: false }, providerPlan, true, true],
   ["an incognito chat", { writable: true, incognito: true }, filePlan, false, false],
+  ["a private session", { writable: true, privateSession: true }, filePlan, false, false],
   [
     "an incognito session key",
     { writable: true, sessionKey: "agent:main:dashboard:incognito-1" },

@@ -25,7 +25,7 @@ const firstBeforeAgentReplyCall = () =>
   expectDefined(hooks.runBeforeAgentReply.mock.calls[0], "before_agent_reply call");
 const handledReply = (text: string) => ({ handled: true, reply: { text } });
 
-async function prepareHookSession(sessionKey: string) {
+async function prepareHookSession(sessionKey: string, privateSession?: true) {
   const { replaceSessionEntry } = await import("../../config/sessions/session-accessor.js");
   const sessionTarget = {
     agentId: "main",
@@ -38,6 +38,7 @@ async function prepareHookSession(sessionKey: string) {
     sessionId: sessionTarget.sessionId,
     lifecycleRevision: sessionTarget.expectedLifecycleRevision,
     updatedAt: 1,
+    privateSession,
   });
   return {
     ...createOverflowRunParams(state),
@@ -56,6 +57,7 @@ describe("runEmbeddedAgent before_agent_reply seam", () => {
   beforeEach(async () => {
     state = await createFreshRunIntegrationState("run.before-agent-reply-cron");
     hooks.hasHooks.mockImplementation((hookName: string) => hookName === "before_agent_reply");
+    hooks.runBeforeModelResolve.mockClear();
   });
 
   afterEach(() => state?.cleanup());
@@ -94,6 +96,22 @@ describe("runEmbeddedAgent before_agent_reply seam", () => {
     );
     expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(1);
   });
+
+  it.each([true, undefined] as const)(
+    "tells pre-turn hooks whether the session is private (%s)",
+    async (privateSession) => {
+      hooks.hasHooks.mockImplementation((hookName: string) =>
+        ["before_agent_reply", "before_model_resolve"].includes(hookName),
+      );
+      mockedRunEmbeddedAttempt.mockResolvedValueOnce(makeAttemptResult());
+
+      await runEmbeddedAgent(await prepareHookSession("agent:main:private:sealed", privateSession));
+
+      expect(firstBeforeAgentReplyCall()[1].privateSession).toBe(privateSession);
+      expect(hooks.runBeforeModelResolve).toHaveBeenCalledOnce();
+      expect(hooks.runBeforeModelResolve.mock.calls[0]?.[1]?.privateSession).toBe(privateSession);
+    },
+  );
 
   it.each([
     { name: "stable cron root", sessionKey: "agent:main:cron:hook-authority" },

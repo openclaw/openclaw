@@ -630,6 +630,7 @@ export async function runEmbeddedAttemptPromptPhase(
                       cfg: attempt.config,
                       contextWindowTokens: promptContext.contextTokenBudget,
                       sessionKey: attempt.sessionKey,
+                      privateSession: attempt.privateSession,
                       writable: !sandbox?.enabled || sandbox.workspaceAccess === "rw",
                     }),
                     operatorAuthority: readRunOperatorAuthority(attempt),
@@ -646,6 +647,7 @@ export async function runEmbeddedAttemptPromptPhase(
                         sessionAgentId,
                         workspaceDir: effectiveWorkspace,
                         messageProvider: attempt.messageProvider,
+                        privateSession: attempt.privateSession,
                         onHookMessages: async ({ phase, messages }) => {
                           const visible = messages.filter((message) => message.trim());
                           if (visible.length) {

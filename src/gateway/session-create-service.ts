@@ -1164,6 +1164,7 @@ async function createGatewaySessionInScope(
           storePath: parentSessionTarget.storePath,
           sessionFile: canonicalParentSessionKey,
           agentId: parentSessionTarget.agentId,
+          privateSession: parentEntry?.privateSession,
           reason: "new",
           nextSessionId: created.entry.sessionId,
           nextSessionKey: target.canonicalKey,
@@ -1176,6 +1177,7 @@ async function createGatewaySessionInScope(
         storePath: target.storePath,
         sessionFile: target.canonicalKey,
         agentId: target.agentId,
+        privateSession: created.entry.privateSession,
       });
     }
 

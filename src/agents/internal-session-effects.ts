@@ -66,6 +66,7 @@ export async function prepareInternalSessionEffectsSession(params: {
   cwd?: string;
   runId: string;
   source?: InternalSessionEffectsSource;
+  privateSession?: boolean;
   commitGuard?: () => void;
   followRegistration?: SessionEntryCreateWithTranscriptOptions["followRegistration"];
   storePath: string;
@@ -112,6 +113,7 @@ export async function prepareInternalSessionEffectsSession(params: {
           delivery: { kind: "internal" },
           sessionId: scope.sessionId,
           ...(isIncognitoSessionKey(scope.sessionKey) ? { incognito: true as const } : {}),
+          ...(params.privateSession ? { privateSession: true as const } : {}),
           sessionStartedAt: now,
           updatedAt: now,
         },

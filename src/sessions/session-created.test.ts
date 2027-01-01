@@ -238,6 +238,7 @@ it.each<[boolean | undefined, SessionEntry["createdActor"]]>([
 it.each<[string, Partial<SessionEntry>]>([
   [mainSessionKey, {}],
   [sessionKey, { incognito: true }],
+  [sessionKey, { privateSession: true }],
   ["agent:ops:dashboard:incognito-secret", {}],
   [sessionKey, { visibility: "draft" }],
   [sessionKey, { createdVia: "internal" }],

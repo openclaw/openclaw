@@ -3,7 +3,11 @@ import { beforeEach, afterEach, expect, test, vi } from "vitest";
 import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
 import { createSessionsCreateTool } from "../agents/tools/sessions-create-tool.js";
 import { createSessionsSpawnTool } from "../agents/tools/sessions-spawn-tool.js";
-import { listSessionEntriesCore, loadSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  listSessionEntriesCore,
+  loadSessionEntry,
+  patchSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../sessions/chat-ref.js";
@@ -95,6 +99,7 @@ async function runAgentTool(
   client: GatewayClient,
   createTool: typeof createSessionsSpawnTool,
   args: Record<string, unknown>,
+  privateParent = false,
 ) {
   const parent = await directSessionReq(
     "sessions.create",
@@ -102,6 +107,11 @@ async function runAgentTool(
     { client },
   );
   expect(parent.ok, JSON.stringify(parent.error)).toBe(true);
+  if (privateParent) {
+    await patchSessionEntryCore({ agentId: "main", sessionKey: parentKey, storePath }, () => ({
+      privateSession: true,
+    }));
+  }
   const { getRuntimeConfig } = await getGatewayConfigModule();
   const context = createDirectChatContext({
     getRuntimeConfig,
@@ -147,6 +157,20 @@ test("independent sessions_create keeps its child after a rejected first send", 
   });
   const { sessionKey } = result.details as { sessionKey: string };
   expect(listSessionKeys().toSorted()).toEqual([parentKey, sessionKey].toSorted());
+});
+
+test("independent sessions_create from a private session creates a private session", async () => {
+  const result = await runAgentTool(
+    writeOnlyOperatorClient(),
+    createSessionsCreateTool,
+    { message: "Inspect" },
+    true,
+  );
+  const { sessionKey } = result.details as { sessionKey: string };
+  expect(loadSessionEntry({ agentId: "main", sessionKey, storePath })).toMatchObject({
+    privateSession: true,
+    $creatorSession: { sessionKey: parentKey },
+  });
 });
 
 test("an operator's own sessions.create keeps its child after a rejected first send", async () => {

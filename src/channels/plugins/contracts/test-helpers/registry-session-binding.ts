@@ -100,6 +100,7 @@ type SessionBindingContractFixture = {
   targetKind?: sessionBinding.SessionBindingRecord["targetKind"];
   metadata?: Record<string, unknown>;
   placements: SessionBindingCapabilities["placements"];
+  durable?: true;
 };
 
 async function createBindingContractManager(id: BindingChannelId): Promise<BindingManager> {
@@ -122,6 +123,12 @@ async function createBindingContractManager(id: BindingChannelId): Promise<Bindi
   pluginRuntime.setActivePluginRegistry(
     createTestRegistry([{ pluginId: id, plugin, source: "test" }]),
   );
+  if (id === "discord") {
+    const { setDiscordRuntime } = await loadBundledPluginFacade<{
+      setDiscordRuntime: (runtime: PluginRuntime) => void;
+    }>({ pluginId: id, artifactBasename: "runtime-setter-api.js" });
+    setDiscordRuntime(createPluginRuntimeMock({ state: keyedState(id) }));
+  }
   if (id === "telegram") {
     const { setTelegramRuntime } = await loadBundledPluginFacade<{
       setTelegramRuntime: (runtime: PluginRuntime) => void;
@@ -157,6 +164,7 @@ const fixtures = {
     conversationId: "$thread",
     parentConversationId: "!room:example.org",
     placements: ["current", "child"],
+    durable: true,
   },
   telegram: {
     conversationId: "-100200300:topic:77",
@@ -220,6 +228,7 @@ export function describeSessionBindingRegistryBackedContract(id: string) {
               bindSupported: true,
               unbindSupported: true,
               placements: fixture.placements,
+              ...(fixture.durable ? { durable: true } : {}),
             });
             const binding = await service.bind({
               targetSessionKey,

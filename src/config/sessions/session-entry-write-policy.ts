@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { getChildLogger } from "../../logging/logger.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
+import { markPrivateSessionEntry } from "./private-session.js";
 import { preserveSessionDelegationConstraints } from "./session-entry-lineage.js";
 import { preserveCreationStamp } from "./session-entry-provenance.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
@@ -83,6 +84,9 @@ export function applySessionEntryWritePolicy(
     if (normalizedEntry.skillLibraryAuthoringPresentation !== previous) {
       normalizedEntry = { ...normalizedEntry, skillLibraryAuthoringPresentation: previous };
     }
+  }
+  if (canonicalPreviousEntry?.privateSession || normalizedEntry.privateSession) {
+    normalizedEntry = markPrivateSessionEntry(normalizedEntry, sessionKey);
   }
   if (sameSession && canonicalPreviousEntry.compactionQualityDegraded) {
     normalizedEntry = { ...normalizedEntry, compactionQualityDegraded: true };

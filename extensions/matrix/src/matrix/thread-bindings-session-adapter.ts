@@ -67,6 +67,10 @@ async function sendBindingMessage(params: {
   return result.messageId || null;
 }
 
+function requestedDurationMs(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
+}
+
 export function createMatrixSessionBindingAdapter(
   params: { cfg: OpenClawConfig; accountId: string; client: MatrixClient },
   {
@@ -111,8 +115,9 @@ export function createMatrixSessionBindingAdapter(
     records: MatrixThreadBindingRecord[],
     reason: string | ((record: MatrixThreadBindingRecord) => string | undefined),
     onRemoved?: (record: MatrixThreadBindingRecord) => void,
+    assertCurrent?: () => void,
   ) => {
-    const removed = await removeBindingsAsync(records);
+    const removed = await removeBindingsAsync(records, assertCurrent);
     if (removed.length === 0) {
       return [];
     }
@@ -150,7 +155,12 @@ export function createMatrixSessionBindingAdapter(
     assertCurrent: assertManagerCurrent,
     channel: "matrix",
     accountId: params.accountId,
-    capabilities: { placements: ["current", "child"], bindSupported: true, unbindSupported: true },
+    capabilities: {
+      placements: ["current", "child"],
+      bindSupported: true,
+      unbindSupported: true,
+      durable: true,
+    },
     bind: async (input) => {
       assertAcceptingMutation();
       input.assertCurrent?.();
@@ -170,6 +180,7 @@ export function createMatrixSessionBindingAdapter(
         (existing.targetKind === "subagent") === (input.targetKind === "subagent")
           ? existing
           : undefined;
+      const lifetime = { ...input.lifetime };
       const metadata = {
         ...(previous
           ? {
@@ -237,8 +248,8 @@ export function createMatrixSessionBindingAdapter(
         boundBy: normalizeOptionalString(metadata.boundBy) || "system",
         boundAt: now,
         lastActivityAt: now,
-        idleTimeoutMs: defaults.idleTimeoutMs,
-        maxAgeMs: defaults.maxAgeMs,
+        idleTimeoutMs: requestedDurationMs(lifetime.idleTimeoutMs, defaults.idleTimeoutMs),
+        maxAgeMs: requestedDurationMs(lifetime.maxAgeMs, defaults.maxAgeMs),
         metadata,
       };
       await mutateBindings(
@@ -319,6 +330,8 @@ export function createMatrixSessionBindingAdapter(
           return false;
         }),
         input.reason,
+        undefined,
+        input.assertCurrent,
       );
     },
   };

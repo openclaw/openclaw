@@ -713,6 +713,49 @@ describe("matrix thread bindings", () => {
     ).toBe("agent:ops:subagent:replacement");
   });
 
+  it("binds with the lifetime requested by the caller and reports it after a later change", async () => {
+    const manager = await createBindingManager({ idleTimeoutMs: 24 * 60 * 60 * 1000, maxAgeMs: 0 });
+    const bound = await getSessionBindingService().bind({
+      targetSessionKey: "agent:ops:subagent:child",
+      targetKind: "subagent",
+      conversation: currentThreadConversation({}),
+      placement: "current",
+      lifetime: { idleTimeoutMs: 0, maxAgeMs: 0 },
+      metadata: { label: "kept" },
+    });
+    const stored = manager.listBySessionKey("agent:ops:subagent:child")[0];
+    expect(stored).toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 0, label: "kept" });
+    expect(bound?.metadata).toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 0 });
+
+    setMatrixThreadBindingIdleTimeoutBySessionKey({
+      accountId: "ops",
+      targetSessionKey: "agent:ops:subagent:child",
+      idleTimeoutMs: 60_000,
+    });
+    await vi.waitFor(async () => {
+      const resolved = await getSessionBindingService().resolveByConversationAsync(
+        currentThreadConversation({}),
+      );
+      expect(resolved?.metadata?.idleTimeoutMs).toBe(60_000);
+    });
+  });
+
+  it("leaves lifetime values in plugin metadata without effect", async () => {
+    const manager = await createBindingManager({ idleTimeoutMs: 60_000, maxAgeMs: 0 });
+    const bound = await getSessionBindingService().bind({
+      targetSessionKey: "agent:ops:subagent:child",
+      targetKind: "subagent",
+      conversation: currentThreadConversation({}),
+      placement: "current",
+      metadata: { idleTimeoutMs: 0, maxAgeMs: 5_000 },
+    });
+    expect(manager.listBySessionKey("agent:ops:subagent:child")[0]).toMatchObject({
+      idleTimeoutMs: 60_000,
+      maxAgeMs: 0,
+    });
+    expect(bound?.metadata).toMatchObject({ idleTimeoutMs: 60_000, maxAgeMs: 0 });
+  });
+
   it("updates lifecycle windows by session key and refreshes activity", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-06T10:00:00.000Z"));
@@ -846,6 +889,37 @@ describe("matrix thread bindings", () => {
     await manager.stop();
     expect(await readPersistedLastActivityAt(bindingsPath)).toBe(binding.boundAt + 15_000);
   });
+
+  it.each(["bindingId", "targetSessionKey"] as const)(
+    "keeps a binding whose queued removal by %s was revoked",
+    async (by) => {
+      const manager = await createBindingManager();
+      const bound = await bindCurrentThread();
+      const earlier = bindCurrentThread({
+        conversationId: "$earlier",
+        targetSessionKey: "agent:ops:subagent:earlier",
+      });
+      let current = true;
+      const removal = getSessionBindingService().unbind({
+        [by]: bound[by],
+        scope: bound.conversation,
+        reason: "manual",
+        assertCurrent: () => {
+          if (!current) {
+            throw new Error("Command revoked");
+          }
+        },
+      });
+      const refused = expect(removal).rejects.toThrow("Command revoked");
+      current = false;
+      await earlier;
+      await refused;
+      const kept = { conversationId: "$thread", targetSessionKey: bound.targetSessionKey };
+      expect(manager.listBindings()).toContainEqual(expect.objectContaining(kept));
+      const persisted = await readPersistedBindings(await resolveBindingsFilePath());
+      expect(persisted.bindings).toContainEqual(expect.objectContaining(kept));
+    },
+  );
 
   it.each(["bind", "unbind"] as const)(
     "captures an explicit persistence snapshot after a queued %s settles",

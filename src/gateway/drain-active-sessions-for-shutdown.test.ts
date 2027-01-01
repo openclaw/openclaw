@@ -78,6 +78,16 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("drainActiveSessionsForShutdown", () => {
+  it("marks a private session on session_end at shutdown and on reset", async () => {
+    emitStart({ ...session("sess-private"), privateSession: true });
+    await drain();
+    emitEnd({ ...session("sess-private"), privateSession: true, reason: "reset" });
+    await vi.waitFor(() => expect(sessionEnd).toHaveBeenCalledTimes(2));
+    for (const call of sessionEnd.mock.calls) {
+      expect(call).toEqual([expect.anything(), expect.objectContaining({ privateSession: true })]);
+    }
+  });
+
   it.each([
     ["reset", true],
     ["deleted", false],

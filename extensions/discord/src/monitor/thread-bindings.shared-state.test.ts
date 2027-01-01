@@ -3,6 +3,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_DISCORD_TEST_CONFIG } from "../test-support/config.js";
 import { resetThreadBindingsForTests } from "./thread-bindings.test-support.js";
 
+vi.mock("../runtime.js", async (importOriginal) => {
+  const runtime = { state: { openKeyedStoreV2: () => ({ entries: async () => [] }) } };
+  return {
+    ...(await importOriginal<typeof import("../runtime.js")>()),
+    getDiscordRuntime: () => runtime,
+    getOptionalDiscordRuntime: () => runtime,
+  };
+});
+
 describe("thread binding manager state", () => {
   beforeEach(async () => {
     await resetThreadBindingsForTests();

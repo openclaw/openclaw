@@ -618,6 +618,43 @@ it.each(["bind", "unbind"] as const)(
   },
 );
 
+it.each([
+  { owner: "built-in", by: "bindingId" },
+  { owner: "built-in", by: "targetSessionKey" },
+  { owner: "account", by: "bindingId" },
+  { owner: "account", by: "targetSessionKey" },
+] as const)(
+  "keeps a $owner binding when the caller loses access before its removal by $by commits",
+  async ({ owner, by }) => {
+    if (owner === "account") {
+      const manager = createManager(managerOptions());
+      onTestFinished(() => manager.stop());
+    }
+    const conversation =
+      owner === "account"
+        ? { channel: "fixture", accountId: "owner", conversationId: "thread" }
+        : internalConversation("revoked");
+    const bound = await bindSession(conversation, "agent:main:bound");
+    let current = true;
+    const pending = service.unbind({
+      [by]: bound[by],
+      ...(owner === "account" || by === "bindingId" ? { scope: conversation } : {}),
+      reason: "manual",
+      assertCurrent: () => {
+        if (!current) {
+          throw new Error("Command revoked");
+        }
+      },
+    });
+    current = false;
+    await expect(pending).rejects.toThrow("Command revoked");
+    expect(await service.resolveByConversationAsync(conversation)).toMatchObject({
+      bindingId: bound.bindingId,
+      targetSessionKey: "agent:main:bound",
+    });
+  },
+);
+
 it("delivers committed worker bind, touch and batch-expiry facts before their replies", async () => {
   const original = record("receipt-worker");
   const publications = recordPublications();

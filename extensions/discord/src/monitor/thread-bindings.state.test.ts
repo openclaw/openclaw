@@ -12,8 +12,12 @@ import {
   resetPluginStateStoreForTests,
   openOpenClawStateDatabase,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  hasSqliteWorkerOutcomeUnknown,
+  SqliteWorkerError,
+} from "openclaw/plugin-sdk/sqlite-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { discordPlugin } from "../channel.js";
 import * as discordSend from "../send.js";
 import { EMPTY_DISCORD_TEST_CONFIG } from "../test-support/config.js";
@@ -230,25 +234,168 @@ it.each(["resolve", "reject"] as const)(
   },
 );
 
-it.each(["startup", "write"])("keeps an in-memory fallback after failed %s", async (phase) => {
-  if (phase === "startup") {
-    stores.entries.mockRejectedValueOnce(new Error("state unavailable"));
-  } else {
-    stores.entries.mockResolvedValue([persistedBinding()]);
-    stores.register.mockRejectedValueOnce(new Error("persistence failed"));
-  }
-  const manager = await persistentManager();
-  if (phase === "startup") {
-    expect(manager.listBindings()).toEqual([]);
-  }
-  const targetSessionKey =
-    phase === "startup"
-      ? persistedBinding().value.targetSessionKey
-      : replacementTarget.targetSessionKey;
-  await manager.bindTarget({ ...replacementTarget, targetSessionKey });
-  expect(manager.getByThreadId("thread-1")).toMatchObject({ targetSessionKey });
+it("keeps an in-memory fallback after a failed write", async () => {
+  stores.register.mockRejectedValueOnce(new Error("persistence failed"));
+  const manager = await persistentManager([persistedBinding()]);
+  await manager.bindTarget(replacementTarget);
+  expect(manager.getByThreadId("thread-1")).toMatchObject({
+    targetSessionKey: replacementTarget.targetSessionKey,
+  });
   expect(stores.openSyncKeyedStore).not.toHaveBeenCalled();
 });
+
+it.each(["async", "sync"] as const)(
+  "routes nothing until an account start can read the saved bindings (first read: %s)",
+  async (first) => {
+    const saved = persistedBinding();
+    installCanonicalRows([saved]);
+    if (first === "sync") {
+      stores.syncEntries.mockImplementationOnce(() => {
+        throw new Error("state unavailable");
+      });
+      ensureBindingsLoaded();
+    }
+    stores.entries.mockRejectedValueOnce(new Error("state unavailable"));
+    await expect(persistentManager()).rejects.toThrow(
+      "Discord can't read its saved conversation routes",
+    );
+    expect(getThreadBindingManager("work")).toBeNull();
+    const manager = await persistentManager();
+    expect(manager.listBindings()).toEqual([saved.value]);
+  },
+);
+
+it.each(["bindingId", "targetSessionKey"] as const)(
+  "keeps a binding whose queued removal by %s was revoked",
+  async (by) => {
+    const saved = persistedBinding();
+    const rows = installCanonicalRows([saved]);
+    const manager = await persistentManager();
+    const { entered, finish } = pauseNextWrite(rows);
+    const touching = manager.touchThread({ threadId: "thread-1", at: 200 });
+    await entered.promise;
+    let current = true;
+    const removal = getSessionBindingService().unbind({
+      [by]: by === "bindingId" ? saved.key : saved.value.targetSessionKey,
+      scope: bindingScope,
+      reason: "manual",
+      assertCurrent: () => {
+        if (!current) {
+          throw new Error("Command revoked");
+        }
+      },
+    });
+    const refused = expect(removal).rejects.toThrow("Command revoked");
+    current = false;
+    finish.resolve();
+    await touching;
+    await refused;
+    const kept = { ...saved.value, lastActivityAt: 200 };
+    expect([rows.get(saved.key), manager.getByThreadId("thread-1")]).toEqual([kept, kept]);
+  },
+);
+
+describe("when the caller requires a saved binding", () => {
+  const dm = { threadId: "user:1", channelId: "user:1", targetKind: "session" } as const;
+  const conversation = { ...bindingScope, conversationId: dm.threadId };
+  const change = {
+    bind: () =>
+      getSessionBindingService().bind({
+        targetSessionKey: "agent:main:private:new",
+        targetKind: "session",
+        placement: "current",
+        conversation,
+        requireDurable: true,
+      }),
+    unbindId: () =>
+      getSessionBindingService().unbind({
+        bindingId: `work:${dm.threadId}`,
+        scope: bindingScope,
+        reason: "manual",
+        requireDurable: true,
+      }),
+    unbindSession: () =>
+      getSessionBindingService().unbind({
+        targetSessionKey: "agent:main:focus",
+        scope: bindingScope,
+        reason: "manual",
+        requireDurable: true,
+      }),
+  };
+
+  it.each(["bind", "unbindId", "unbindSession"] as const)(
+    "changes nothing on %s while the store refuses or cannot confirm it, then saves the retry",
+    async (operation) => {
+      const saved = persistedBinding("agent:main:focus", dm);
+      const rows = installCanonicalRows([saved]);
+      const manager = await persistentManager();
+      const write = operation === "bind" ? stores.register : stores.delete;
+      const unchanged = () =>
+        expect([rows.get(saved.key), manager.getByThreadId(dm.threadId)]).toEqual([
+          saved.value,
+          saved.value,
+        ]);
+
+      write.mockRejectedValueOnce(new Error("store refused"));
+      await expect(change[operation]()).rejects.toThrow("store refused");
+      unchanged();
+      write.mockRejectedValueOnce(new SqliteWorkerError("worker lost", "outcome-unknown"));
+      await expect(change[operation]()).rejects.toSatisfy(hasSqliteWorkerOutcomeUnknown);
+      unchanged();
+
+      await change[operation]();
+      const target = operation === "bind" ? "agent:main:private:new" : undefined;
+      expect([
+        rows.get(saved.key)?.targetSessionKey,
+        manager.getByThreadId(dm.threadId)?.targetSessionKey,
+      ]).toEqual([target, target]);
+    },
+  );
+
+  it.each(["bind", "unbindId", "unbindSession"] as const)(
+    "refuses %s once an earlier failure left bindings in memory only",
+    async (operation) => {
+      const saved = persistedBinding("agent:main:focus", dm);
+      const rows = installCanonicalRows([saved]);
+      const manager = await persistentManager();
+      stores.register.mockRejectedValueOnce(new Error("store refused"));
+      await manager.touchThread({ threadId: dm.threadId, at: 200 });
+      await expect(change[operation]()).rejects.toThrow("restart the Gateway");
+      expect([rows.get(saved.key), manager.getByThreadId(dm.threadId)]).toEqual([
+        saved.value,
+        { ...saved.value, lastActivityAt: 200 },
+      ]);
+    },
+  );
+});
+
+it.each([0, 1])(
+  "reports an unconfirmed removal as unconfirmed when the caller also loses access (other bindings: %s)",
+  async (others) => {
+    const saved = persistedBinding();
+    installCanonicalRows([
+      saved,
+      ...(others ? [persistedBinding("agent:main:subagent:other", { threadId: "thread-2" })] : []),
+    ]);
+    await persistentManager();
+    let current = true;
+    stores.delete.mockImplementationOnce(async () => {
+      current = false;
+      throw new SqliteWorkerError("worker lost", "outcome-unknown");
+    });
+    const removal = getSessionBindingService().unbind({
+      bindingId: saved.key,
+      scope: bindingScope,
+      reason: "manual",
+      assertCurrent: () => {
+        if (!current) {
+          throw new Error("Command revoked");
+        }
+      },
+    });
+    await expect(removal).rejects.toSatisfy(hasSqliteWorkerOutcomeUnknown);
+  },
+);
 
 it("does not turn revoked bind authority into an in-memory fallback", async () => {
   const manager = await persistentManager([persistedBinding()]);

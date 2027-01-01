@@ -30,6 +30,7 @@ export function createAgentsApiAttemptHooks(
     modelProviderId: params.provider,
     modelId: params.model.id,
     trigger: params.trigger,
+    ...(params.privateSession ? { privateSession: true } : {}),
     inputProvenance: params.inputProvenance,
     ...buildAgentHookContextChannelFields(params),
     channelContext: params.channelContext,

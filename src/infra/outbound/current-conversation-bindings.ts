@@ -290,6 +290,7 @@ export function getGenericCurrentConversationBindingCapabilities(
     bindSupported: true,
     unbindSupported: true,
     placements: ["current"],
+    durable: true,
   };
 }
 
@@ -352,7 +353,11 @@ export function resolveGenericCurrentConversationBinding(
     return null;
   }
   const record = resolveCurrentConversationBindingRecord(ref);
-  return record?.bindingId.startsWith(CURRENT_BINDINGS_ID_PREFIX) ? record : null;
+  return record && isGenericCurrentConversationBindingRecord(record) ? record : null;
+}
+
+export function isGenericCurrentConversationBindingRecord(record: SessionBindingRecord): boolean {
+  return record.bindingId.startsWith(CURRENT_BINDINGS_ID_PREFIX);
 }
 
 export function listGenericCurrentConversationBindingsBySession(
@@ -392,6 +397,7 @@ export function touchGenericCurrentConversationBinding(
 export async function unbindGenericCurrentConversationBindings(
   input: SessionBindingUnbindInput & CurrentSessionBindingExpectation,
 ): Promise<SessionBindingRecord[]> {
+  const assertCurrent = input.assertCurrent;
   const normalizedBindingId = input.bindingId?.trim();
   if (normalizedBindingId?.startsWith(CURRENT_BINDINGS_ID_PREFIX)) {
     const conversation = bindingRefFromId(normalizedBindingId, input.scope);
@@ -406,7 +412,10 @@ export async function unbindGenericCurrentConversationBindings(
             bindingId: normalizedBindingId,
             expected: input[expectedCurrentSessionBinding],
           },
-          captured.assertCurrent,
+          () => {
+            assertCurrent?.();
+            captured.assertCurrent();
+          },
         )
       : [];
   }
@@ -420,6 +429,7 @@ export async function unbindGenericCurrentConversationBindings(
           genericOnly: true,
         },
         () => {
+          assertCurrent?.();
           if (getActivePluginChannelRegistrySnapshotFromState() !== registry) {
             throw new SessionBindingError(
               "BINDING_ADAPTER_UNAVAILABLE",

@@ -22,6 +22,8 @@ import type { ExecApprovalRecord } from "./exec-approval-manager.js";
 import {
   canNotificationRecipientReceive,
   readNotificationAgentName,
+  resolveNotificationDetailLevel,
+  type NotificationAuthoritySnapshot,
 } from "./notification-authority.js";
 import {
   approvalNotificationIntent,
@@ -58,25 +60,27 @@ type ApprovalRequestWebPushDelivery = {
 };
 
 function approvalNotificationCopy(params: {
-  cfg: OpenClawConfig;
+  authority: NotificationAuthoritySnapshot;
   intent: NotificationIntent & { path: string };
   target: Pick<CurrentWebPushTarget, "preferences" | "principal">;
   icon?: string;
 }) {
+  const { cfg } = params.authority;
   const { preferences } = params.target;
+  const detailLevel = resolveNotificationDetailLevel(
+    params.intent,
+    params.authority,
+    preferences.detailLevel,
+  );
   const label = preferences.label ? `${preferences.label} · ` : "";
-  const copy = renderNotificationCopy(params.intent, preferences.detailLevel, {
-    agentName: readNotificationAgentName(params.intent, params.cfg),
+  const copy = renderNotificationCopy(params.intent, detailLevel, {
+    agentName: readNotificationAgentName(params.intent, cfg),
   });
   return {
-    ...(preferences.detailLevel !== "private" && params.icon ? { icon: params.icon } : {}),
+    ...(detailLevel !== "private" && params.icon ? { icon: params.icon } : {}),
     title: `${label}${copy.title}`,
     body: copy.body,
-    url: resolveControlUiWebPushUrl(
-      params.cfg,
-      params.intent.path,
-      Boolean(params.target.principal),
-    ),
+    url: resolveControlUiWebPushUrl(cfg, params.intent.path, Boolean(params.target.principal)),
   };
 }
 
@@ -212,7 +216,7 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
     for (const target of currentEligibleTargets) {
       const { subscription } = target;
       const copy = approvalNotificationCopy({
-        cfg,
+        authority,
         intent,
         target,
         icon: currentWebPushAgentIcon(cfg, preparedIcon),
@@ -344,7 +348,7 @@ export function createApprovalWebPushDelivery(params: {
                 continue;
               }
               const copy = approvalNotificationCopy({
-                cfg,
+                authority,
                 intent,
                 target,
                 icon: currentWebPushAgentIcon(cfg, preparedIcon),

@@ -158,6 +158,7 @@ export function handleMessageEnd(
         rawThinking: extractAssistantThinking(assistantMessage),
       }),
       ctx.params.sessionKey,
+      ctx.params.privateSession,
     );
   if (!suppressSourceReplyOutput) {
     emitReasoningEnd(ctx);

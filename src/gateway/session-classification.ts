@@ -8,6 +8,7 @@ import type {
 } from "../../packages/gateway-protocol/src/index.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { resolveAgentMainSessionKey } from "../config/sessions.js";
+import { isIsolatedHeartbeatEntry } from "../config/sessions/private-session.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey, parseSessionDeliveryRoute } from "../routing/session-key.js";
 import {
@@ -108,7 +109,7 @@ export function sessionClassificationForRow(
     classification = "global";
   } else if (canonicalKey === "unknown") {
     classification = "unknown";
-  } else if (entry?.heartbeatIsolatedBaseSessionKey) {
+  } else if (isIsolatedHeartbeatEntry(entry)) {
     classification = "heartbeat";
   } else if (isMain) {
     classification = "main";

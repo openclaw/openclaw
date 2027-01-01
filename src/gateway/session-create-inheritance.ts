@@ -62,6 +62,7 @@ export function inheritSessionCreateParentFields(params: {
     | "fastMode"
     | "communication"
     | "cyberAccessProgram"
+    | "privateSession"
   >;
 }): Partial<InternalSessionEntry> {
   const { parent, overrides } = params;
@@ -92,6 +93,12 @@ export function inheritSessionCreateParentFields(params: {
   }
   if (params.newChatRoot) {
     inherited.chatType = "direct";
+  }
+  if (
+    (params.newExplicitChild && parent?.privateSession) ||
+    (params.newStandaloneRoot && overrides.privateSession)
+  ) {
+    inherited.privateSession = true;
   }
   return inherited;
 }

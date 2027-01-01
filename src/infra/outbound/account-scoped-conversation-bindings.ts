@@ -543,6 +543,11 @@ function createAccountBindingManager<TKind extends string>(
         : null;
     },
     unbind: async (input: SessionBindingUnbindInput & CurrentSessionBindingExpectation) => {
+      const assertInputCurrent = input.assertCurrent;
+      const assertRemovalCurrent = () => {
+        assertCurrent();
+        assertInputCurrent?.();
+      };
       if (input.targetSessionKey?.trim()) {
         return removeCurrentConversationBindingsAsync(
           {
@@ -550,7 +555,7 @@ function createAccountBindingManager<TKind extends string>(
             scope: accountScope,
             genericOnly: false,
           },
-          assertCurrent,
+          assertRemovalCurrent,
         );
       }
       const conversationId = conversationIdFromBinding(input.bindingId);
@@ -560,7 +565,7 @@ function createAccountBindingManager<TKind extends string>(
               conversation: conversationRef(conversationId),
               expected: input[expectedCurrentSessionBinding],
             },
-            assertCurrent,
+            assertRemovalCurrent,
           )
         : [];
     },

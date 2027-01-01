@@ -337,8 +337,12 @@ const saveSessionToMemory: HookHandler = async (event) => {
     event.type === "command"
       ? (context.previousSessionEntry ?? context.sessionEntry)
       : context.sessionEntry
-  ) as { sessionId?: string; incognito?: boolean } | undefined;
-  if (isIncognitoSessionKey(event.sessionKey) || sessionEntry?.incognito === true) {
+  ) as { sessionId?: string; incognito?: boolean; privateSession?: boolean } | undefined;
+  if (
+    isIncognitoSessionKey(event.sessionKey) ||
+    sessionEntry?.incognito === true ||
+    sessionEntry?.privateSession === true
+  ) {
     return undefined;
   }
   const agentId = requireSessionMemoryAgentId(event);

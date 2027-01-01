@@ -587,6 +587,7 @@ export async function runAcpHarnessAttempt(params: {
     modelProviderId: input.provider,
     modelId: input.modelId,
     trigger: input.trigger,
+    ...(input.privateSession ? { privateSession: true } : {}),
   };
   const hookContext = {
     ...turnContext,

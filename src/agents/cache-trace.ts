@@ -49,6 +49,7 @@ type CacheTracePayload = Partial<Omit<CacheTraceEvent, "messages">> & {
 
 type CacheTraceInit = AgentTraceBase & {
   cfg?: OpenClawConfig;
+  privateSession?: boolean;
 };
 
 const writers = new Map<string, QueuedFileWriter>();
@@ -86,7 +87,7 @@ export function createCacheTrace(params: CacheTraceInit) {
   const includeMessages = parseBooleanValue(env.OPENCLAW_CACHE_TRACE_MESSAGES) ?? true;
   const includePrompt = parseBooleanValue(env.OPENCLAW_CACHE_TRACE_PROMPT) ?? true;
   const includeSystem = parseBooleanValue(env.OPENCLAW_CACHE_TRACE_SYSTEM) ?? true;
-  if (!enabled || isIncognitoSessionKey(params.sessionKey)) {
+  if (!enabled || params.privateSession === true || isIncognitoSessionKey(params.sessionKey)) {
     return null;
   }
 

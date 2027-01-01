@@ -61,6 +61,8 @@ If the Gateway is healthy but a channel stays stopped after repeated unclean boo
 
 Until then, the channel's webhook path returns `503`, so providers that retry `5xx` responses can deliver again.
 
+If a channel logs `can't read its saved conversation routes`, Discord or Telegram is waiting to connect so that messages don't go to the wrong session. OpenClaw retries automatically, up to 10 times. If the channel is still offline after that, fix the state database, then restart the Gateway. `openclaw doctor` reports state problems.
+
 ## Discord
 
 ### Plugin fails during register with ERR_MODULE_NOT_FOUND

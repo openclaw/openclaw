@@ -352,7 +352,7 @@ export async function resolveDiscordNativeAutocompleteAuthorized(params: {
       allowNameMatching: channelAccess.allowNameMatching,
     }).ownerAllowed
   ) {
-    const routeState = resolveDiscordNativeInteractionRouteState({
+    const routeState = await resolveDiscordNativeInteractionRouteState({
       cfg,
       accountId,
       interaction,

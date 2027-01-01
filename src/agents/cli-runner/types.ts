@@ -95,6 +95,7 @@ export type RunCliAgentParams = Pick<
   runtimePolicySessionKey?: string;
   sessionReadScopeKey?: string;
   sessionEntry?: SessionEntry;
+  privateSession?: true;
   cliForkHistorySource?: SessionForkRequest["cliHistorySource"];
   enforceKnownForkAccount?: true;
   sessionFile: string;
@@ -232,6 +233,7 @@ export type PreparedCliRunContext = {
     "skillsSnapshot" | "skillUsagePaths"
   >;
   memoryAudience?: MemoryAudience;
+  privateSession?: true;
   preparedBackend: CliPreparedBackend;
   prepareRecoveryProcess?: () => Promise<
     Pick<PreparedCliRunContext, "preparedBackend" | "claudeSkillsPlugin">

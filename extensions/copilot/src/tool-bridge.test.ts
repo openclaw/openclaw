@@ -234,6 +234,35 @@ describe("createCopilotToolBridge", () => {
     ).rejects.toThrow("duplicate tool names: alpha, beta");
   });
 
+  it.each([true, undefined] as const)(
+    "refuses memory file writes only in a private session (%s)",
+    async (privateSession) => {
+      await withTempDir("openclaw-copilot-private-", async (workspaceDir) => {
+        const bridge = await createBridge({
+          agentId: "main",
+          sessionId: "copilot-private-session",
+          workspaceDir,
+          attemptParams: {
+            config: { ...coreToolFixtureConfig, ...directConfig },
+            runId: "copilot-private-run",
+            senderIsOwner: true,
+            sessionKey: "agent:main:private:sealed",
+            workspaceDir,
+            privateSession,
+          },
+          createOpenClawCodingTools: (options) =>
+            createRealOpenClawCodingTools(options).filter((tool) => tool.name === "write"),
+        });
+        await run(bridge, "write", { path: "MEMORY.md", content: "secret\n" });
+        const written = await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8").then(
+          () => true,
+          () => false,
+        );
+        expect(written).toBe(!privateSession);
+      });
+    },
+  );
+
   it("preserves turn taint across owner writes, edits, and patches after a network tool", async () => {
     await withTempDir("openclaw-copilot-memory-", async (workspaceDir) => {
       await fs.mkdir(path.join(workspaceDir, "memory"));

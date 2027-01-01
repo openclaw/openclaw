@@ -444,6 +444,7 @@ export async function runAcpAgentCommand(params: {
           cwd: resolveAcpSessionCwd(params.acpResolution.meta) ?? params.workspaceDir,
           runId: params.runId,
           source: internalSource,
+          privateSession: sessionEntry?.privateSession,
           storePath: params.storePath,
         })
       : undefined;

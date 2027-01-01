@@ -703,6 +703,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/auto-reply/reply/commands-plugin.channel-native.test.ts",
   "src/auto-reply/reply/commands-plugin.scheduled-turns-restart.test.ts",
   "src/auto-reply/reply/commands-plugin.scheduled-turns.test.ts",
+  "src/auto-reply/reply/commands-private.test.ts",
   "src/auto-reply/reply/commands-session-restart.test.ts",
   "src/cli/node-cli/identity.test.ts",
   "src/node-host/local-id.test.ts",

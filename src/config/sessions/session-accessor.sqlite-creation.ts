@@ -1,4 +1,5 @@
 import { isMainThread } from "node:worker_threads";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
@@ -42,6 +43,7 @@ import { composeSessionSourceAssertion } from "./session-source-authority.js";
 import { initializeSessionTranscriptInWorker } from "./session-transcript-initialization.js";
 import { retainSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { resolveSessionEntryCandidates } from "./store-entry.js";
+import { markPrivateTranscriptHeader } from "./transcript-header.js";
 
 type CreationScope = ResolvedSqliteScope & { path: string; env: NodeJS.ProcessEnv };
 type CreationSource = {
@@ -189,12 +191,18 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
           return { ok: false, error: created.error, phase: "entry" };
         }
         const owner = options.resolveOwnerAssignment?.();
-        const { sessionId } = created.entry;
+        const { sessionId, privateSession } = created.entry;
         const preparedTranscript = created.transcriptEvents
           ? {
               sessionKey: normalizedKey,
               sessionId,
-              events: created.transcriptEvents,
+              events: privateSession
+                ? created.transcriptEvents.map((event) =>
+                    isRecord(event) && event.type === "session"
+                      ? markPrivateTranscriptHeader(event)
+                      : event,
+                  )
+                : created.transcriptEvents,
               ...(created.sharedFork ? { sharedFork: created.sharedFork } : {}),
             }
           : undefined;
@@ -202,6 +210,7 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
           sessionKey: normalizedKey,
           sessionId,
           cwd: options.cwd,
+          privateSession,
         };
         const separateHeader = source.kind === "native" || legacyKeys.length > 0;
         if (separateHeader) {
@@ -230,7 +239,9 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
                     runOpenClawAgentWriteTransaction(
                       (database) => {
                         assertHeld();
-                        ensureTranscriptHeader(database, transcriptScope, options.cwd);
+                        ensureTranscriptHeader(database, transcriptScope, options.cwd, {
+                          privateSession,
+                        });
                       },
                       toDatabaseOptions(transcriptScope),
                       { operationLabel: "session.entry.create-transcript" },

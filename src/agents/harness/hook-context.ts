@@ -21,7 +21,10 @@ export type AgentHarnessHookContext = Omit<
 export function buildAgentHookMemoryAudienceFields(
   memoryAudience: MemoryAudience | undefined,
   sessionKey: string | undefined,
-): Pick<PluginHookAgentContext, "memoryAudience" | "assertMemoryAudienceCurrent"> {
+): Pick<
+  PluginHookAgentContext,
+  "memoryAudience" | "assertMemoryAudienceCurrent" | "privateSession"
+> {
   if (!memoryAudience) {
     return {};
   }
@@ -29,6 +32,7 @@ export function buildAgentHookMemoryAudienceFields(
   return {
     memoryAudience,
     assertMemoryAudienceCurrent: () => assertMemoryAudienceCurrent(memoryAudience),
+    ...(memoryAudience.privateSession ? { privateSession: true } : {}),
   };
 }
 
@@ -45,6 +49,7 @@ export function buildAgentHookContext(params: AgentHarnessHookContext): PluginHo
     ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
     ...(params.sessionId ? { sessionId: params.sessionId } : {}),
     ...memoryAudienceFields,
+    ...(params.privateSession ? { privateSession: true } : {}),
     ...(params.sandboxed !== undefined ? { sandboxed: params.sandboxed } : {}),
     ...(params.readOnly !== undefined ? { readOnly: params.readOnly } : {}),
     ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),

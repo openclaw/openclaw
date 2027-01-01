@@ -191,6 +191,9 @@ export function createKnowledgeService(
       if (write && !policy.writesEnabled) {
         throw new Error("Knowledge writes are disabled.");
       }
+      if (write && context.source === "tool" && context.tool.privateSession) {
+        throw new Error("Memory saving is off in this private session (/private off)");
+      }
       const opened = await stores.open(
         featurePrincipal(
           context,

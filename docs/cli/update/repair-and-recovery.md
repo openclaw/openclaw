@@ -154,10 +154,11 @@ Do not mix databases, config, or `-wal` and `-shm` files from different generati
 </Warning>
 
 - If an older service refuses newer config, reinstall it from the newer version, or run `openclaw doctor --fix --non-interactive`.
-- `OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS=1` is for intentional CLI recovery only. Service startup ignores it, and it does not bypass database checks.
-- Queued WhatsApp replies can lose their group context on the older version.
+- `OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS=1` is for intentional CLI recovery only. Service startup and database checks ignore it.
+- Queued WhatsApp replies can lose their group context.
+- First [delete private sessions](/concepts/private-sessions#before-you-downgrade): older versions ignore most of their limits.
 - For package backups, see [replacing the package directory](/cli/update/how-updates-run#replacing-the-package-directory).
-- Set `OPENCLAW_NO_AUTO_UPDATE=1` in the Gateway environment so the [auto-updater](/install/updating/automatic-updates#auto-updater) does not reapply the newer release.
+- Set `OPENCLAW_NO_AUTO_UPDATE=1` in the Gateway environment to stop the [auto-updater](/install/updating/automatic-updates#auto-updater).
 
 Verify before cleanup:
 

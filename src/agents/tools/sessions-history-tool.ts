@@ -739,6 +739,7 @@ export function createSessionsHistoryTool(opts?: {
       const visibleSession = await resolveVisibleSessionReference({
         action: "history",
         resolvedSession,
+        cfg,
         requesterSessionKey: effectiveRequesterKey,
         requesterAgentId,
         restrictToSpawned,

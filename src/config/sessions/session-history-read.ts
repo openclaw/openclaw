@@ -145,6 +145,7 @@ function listTranscriptInstancesFromDatabase(params: {
         (provenanceKnown && hookExternalContentSource === "gmail" ? "gmail" : null);
       const entry: SessionEntry = {
         ...(currentIsExact && current ? structuredClone(current) : {}),
+        ...(current?.privateSession ? { privateSession: true as const } : {}),
         sessionId: row.session_id,
         updatedAt: updatedAtMs,
         ...(row.previous_session_id ? { previousSessionId: row.previous_session_id } : {}),

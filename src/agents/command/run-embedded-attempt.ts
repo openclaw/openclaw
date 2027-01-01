@@ -185,6 +185,7 @@ async function runCommandAttempts(
         cwd: cwd ?? workspaceDir,
         runId,
         source: sessionEffectsSource,
+        privateSession: sessionEntry?.privateSession,
         storePath,
       })
     : undefined;

@@ -41,6 +41,7 @@ import type { ImageSanitizationLimits } from "./image-sanitization.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { createLazyProcessTool } from "./lazy-process-tool.js";
 import { relativePathInsideSandboxRoot, resolvePathFromInput } from "./path-policy.js";
+import type { FileWriteGuard } from "./private-memory-write.js";
 import { buildSandboxFsMounts } from "./sandbox/fs-paths.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./sandbox/host-paths.js";
 import type { SandboxContext } from "./sandbox/types.js";
@@ -190,6 +191,7 @@ type CoreCodingToolsOptions = {
   modelHasVision?: boolean;
   onReadAudio?: import("./sessions/tools/read.js").ReadToolOptions["onReadAudio"];
   prepareHostFileMutation?: HostFileMutationPreparer;
+  fileWriteGuard?: FileWriteGuard;
   applyPatchEnabled: boolean;
   applyPatchWorkspaceOnly: boolean;
   applyPatchContainmentSource?: ApplyPatchContainmentSource;
@@ -416,6 +418,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       root: sandboxRoot,
       bridge: sandboxFsBridge!,
       abortSignal: options.abortSignal,
+      fileWriteGuard: options.fileWriteGuard,
     };
     for (const createTool of [createSandboxedEditTool, createSandboxedWriteTool]) {
       const tool = createTool(toolOptions);
@@ -446,6 +449,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         strictWorkspaceRoot: options.strictWorkspaceRoot,
         containmentSource: options.applyPatchContainmentSource,
         prepareHostFileMutation: options.prepareHostFileMutation,
+        fileWriteGuard: options.fileWriteGuard,
         abortSignal: options.abortSignal,
       }),
     );

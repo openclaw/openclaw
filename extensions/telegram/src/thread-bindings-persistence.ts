@@ -1,5 +1,6 @@
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { hasSqliteWorkerOutcomeUnknown } from "openclaw/plugin-sdk/sqlite-runtime";
 import type { TelegramRuntime } from "./runtime.types.js";
 import {
   resolveStoredBindingKey,
@@ -22,16 +23,13 @@ export async function loadBindingsFromStore(
   runtime: TelegramRuntime,
   accountId: string,
 ): Promise<TelegramThreadBindingRecord[]> {
-  let operation = "open";
   let store: TelegramThreadBindingStore;
   let entries: Array<{ key: string; value: TelegramThreadBindingRecord }>;
   try {
     store = openThreadBindingStore(runtime);
-    operation = "read";
     entries = await store.entries();
   } catch (err) {
-    logVerbose(`telegram thread bindings store ${operation} failed (${accountId}): ${String(err)}`);
-    return [];
+    throw new Error("Telegram can't read its saved conversation routes", { cause: err });
   }
   const bindings: TelegramThreadBindingRecord[] = [];
   for (const entry of entries) {
@@ -80,6 +78,9 @@ export async function persistBindingMutation(params: {
       return true;
     }
   } catch (err) {
+    if (params.throwOnError && hasSqliteWorkerOutcomeUnknown(err)) {
+      throw err;
+    }
     params.assertCurrent?.();
     if (params.throwOnError) {
       throw err;

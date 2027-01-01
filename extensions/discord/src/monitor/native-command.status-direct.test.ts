@@ -132,7 +132,7 @@ beforeEach(() => {
     dispatchChannelInboundTurnForTest,
   );
   vi.spyOn(nativeCommandRoute, "resolveDiscordNativeInteractionRouteState").mockImplementation(
-    ({ accountId }) => createRouteState({ sessionKey: "agent:main:main", accountId }),
+    async ({ accountId }) => createRouteState({ sessionKey: "agent:main:main", accountId }),
   );
 });
 

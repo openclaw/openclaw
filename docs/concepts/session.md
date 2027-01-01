@@ -148,6 +148,10 @@ Incognito does not make everything private:
 Agent session tools and transcript search never show incognito threads. The automatic
 memory flush does not run for them.
 
+## Private DM sessions
+
+In a direct message, `/private on` starts a session that reads memory but is kept out of automatic memory, and that other sessions cannot find or read. `/private off` ends it. See [Private sessions](/concepts/private-sessions).
+
 ## Remember across conversations
 
 For a personal or fully trusted agent, set

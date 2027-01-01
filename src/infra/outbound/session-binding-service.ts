@@ -117,6 +117,7 @@ function resolveAdapterCapabilities(
     bindSupported,
     unbindSupported: adapter.capabilities?.unbindSupported ?? Boolean(adapter.unbind),
     placements: bindSupported ? resolveAdapterPlacements(adapter) : [],
+    ...(adapter.capabilities?.durable ? { durable: true as const } : {}),
   };
 }
 
@@ -638,6 +639,7 @@ const DEFAULT_SESSION_BINDING_SERVICE: SessionBindingServiceV2 = {
     for (const adapter of adapters) {
       assertAdapterSelectionCurrent(adapter, adapter);
       if (adapter.unbind) {
+        captured.assertCurrent?.();
         removed.push(...(await adapter.unbind(captured)));
       }
     }

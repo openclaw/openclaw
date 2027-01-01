@@ -254,6 +254,7 @@ export async function executeQueuedContextEngineCompaction(input: {
         sessionKey: hookSessionKey,
         workspaceDir: resolvedWorkspaceDir,
         messageProvider: resolvedMessageProvider,
+        ...(params.sessionEntry?.privateSession ? { privateSession: true } : {}),
       };
       const runHook = async (name: string, run: () => Promise<void>) => {
         try {

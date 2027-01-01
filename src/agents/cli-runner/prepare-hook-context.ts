@@ -18,6 +18,7 @@ type HookRunner = NonNullable<ReturnType<typeof getGlobalHookRunner>>;
 
 type CliTurnMemoryAudience = {
   memoryAudience?: MemoryAudience;
+  privateSession?: true;
   forGrant: (sessionKey: string) => Promise<{ memoryAudience?: MemoryAudience }>;
 };
 
@@ -48,6 +49,7 @@ export async function prepareCliTurnHookContext(
       trigger: run.trigger,
       inputProvenance: run.inputProvenance,
       ...buildAgentHookMemoryAudienceFields(turnAudience.memoryAudience, run.sessionKey),
+      ...(turnAudience.privateSession ? { privateSession: true } : {}),
       ...buildAgentHookContextChannelFields(run),
       ...(requesterDeviceId ? { requesterDeviceId } : {}),
       ...(execRequestOwners ? { execRequestOwners } : {}),
@@ -61,17 +63,21 @@ async function resolveCliTurnMemoryAudience(
 ): Promise<CliTurnMemoryAudience> {
   const resolve = async (sessionKey: string) => {
     const admitted = await admitCliRunParams(run, options.agentId);
-    const { memoryAudience, release } = await resolveCliMcpMemoryAudience(admitted, {
-      agentId: options.agentId,
-      sessionKey,
-    });
+    const { memoryAudience, privateSession, release } = await resolveCliMcpMemoryAudience(
+      admitted,
+      {
+        agentId: options.agentId,
+        sessionKey,
+      },
+    );
     options.resources.defer(release);
-    return { memoryAudience };
+    return { memoryAudience, privateSession };
   };
   const sessionKey = run.sessionKey;
   const own = options.skip || !sessionKey ? undefined : await resolve(sessionKey);
   return {
     memoryAudience: own?.memoryAudience,
+    privateSession: own?.privateSession,
     forGrant: async (grantSessionKey) =>
       own && grantSessionKey === sessionKey ? own : await resolve(grantSessionKey),
   };

@@ -110,6 +110,7 @@ export function sessionIngestionSourceFromCorpus(
 ): SessionIngestionSource | null {
   const sessionPath = sessionPathFromCorpus(entry);
   if (
+    entry.memoryExcluded ||
     entry.sessionKind !== "interactive" ||
     entry.generatedByDreamingNarrative ||
     entry.generatedByCronRun

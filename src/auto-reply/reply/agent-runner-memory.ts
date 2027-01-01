@@ -134,6 +134,7 @@ export async function runMemoryFlushIfNeeded(
       contextWindowTokens,
       sessionKey: params.sessionKey,
       incognito: entry?.incognito,
+      privateSession: entry?.privateSession,
       writable: memoryFlushWritable,
     });
   } catch (error) {

@@ -89,6 +89,18 @@ describe("resolveCliMcpMemoryAudience", () => {
     expect(resolved.memoryAudience).toBeUndefined();
     expect(fakeSessionOwner.activeLeases).toBe(0);
   });
+
+  it("keeps a dispatched private run private without an admitted session row", async () => {
+    const turn = admittedTurn();
+
+    const resolved = await resolveCliMcpMemoryAudience(
+      { ...turn.run, sessionEntry: undefined, privateSession: true },
+      turn.grant,
+    );
+
+    expect(resolved.privateSession).toBe(true);
+  });
+
   it("revokes a transferred CLI turn and releases its memory audience exactly once", async () => {
     const turn = admittedTurn();
     const runtimeOwnerToken = `audience-runtime-${randomUUID()}`;

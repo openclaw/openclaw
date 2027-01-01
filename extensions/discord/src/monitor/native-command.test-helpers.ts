@@ -73,7 +73,7 @@ export function createMockCommandInteraction(
   return interaction;
 }
 
-type NativeRouteState = ReturnType<typeof resolveDiscordNativeInteractionRouteState>;
+type NativeRouteState = Awaited<ReturnType<typeof resolveDiscordNativeInteractionRouteState>>;
 export function createRouteState(params: {
   sessionKey: string;
   agentId?: string;

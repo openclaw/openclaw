@@ -50,6 +50,7 @@ export async function drainActiveSessionsForShutdown(params: {
           sessionId: entry.sessionId,
           sessionKey: entry.sessionKey,
           agentId: entry.agentId,
+          privateSession: entry.privateSession,
           reason: params.reason,
           sessionFile: transcript.sessionFile,
           transcriptArchived: transcript.transcriptArchived,

@@ -10,8 +10,15 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { describe, expect, it, vi } from "vitest";
-import { upsertSessionEntryCore } from "../../../../src/config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  deleteSessionEntryLifecycle,
+  loadTranscriptEvents,
+  replaceSessionEntry,
+  upsertSessionEntryCore,
+} from "../../../../src/config/sessions/session-accessor.js";
 import * as transcriptStats from "../../../../src/config/sessions/session-accessor.sqlite-transcript-stats-read.js";
+import { replaceTranscriptEventsSync } from "../../../../src/config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { markCanonicalSessionValidationPending } from "../../../../src/config/sessions/session-canonical-key.js";
 import { seedCanonicalSessionValidation } from "../../../../src/config/sessions/session-canonical-validation.js";
 import * as transcriptResources from "../../../../src/config/sessions/session-transcript-worker-resources.js";
@@ -30,7 +37,10 @@ import {
 } from "../../../../src/test-utils/openclaw-test-state.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
-import { listSessionTranscriptCorpusEntriesForAgent as listCorpus } from "./session-files.js";
+import {
+  buildSessionEntry,
+  listSessionTranscriptCorpusEntriesForAgent as listCorpus,
+} from "./session-files.js";
 import { readSessionTranscriptCorpusInventory } from "./session-transcript-corpus.worker.js";
 
 async function withCorpusState(run: (state: OpenClawTestState) => Promise<void>) {
@@ -242,6 +252,179 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
       });
     },
   );
+
+  it("marks private sessions and their archives as excluded from memory", async () => {
+    await withCorpusState(async (state) => {
+      const sessionsDir = state.sessionsDir();
+      await fs.mkdir(sessionsDir, { recursive: true });
+      const archivePath = path.join(
+        sessionsDir,
+        "private-thread.jsonl.reset.2026-02-16T22-27-33.000Z",
+      );
+      await fs.writeFile(archivePath, "retained transcript");
+      const storePath = path.join(sessionsDir, "sessions.json");
+      await upsertSessionEntryCore(
+        { sessionKey: "agent:main:private:sealed", storePath },
+        { sessionId: "private-thread", updatedAt: 1, privateSession: true },
+      );
+      await upsertSessionEntryCore(
+        { sessionKey: "agent:main:telegram:direct:111", storePath },
+        { sessionId: "normal-thread", updatedAt: 1 },
+      );
+
+      const entries = await listCorpus("main", { includeContentRevision: false });
+
+      expect(
+        entries
+          .map((entry) => [entry.artifactKind, entry.sessionId, entry.memoryExcluded === true])
+          .toSorted((left, right) => String(left).localeCompare(String(right))),
+      ).toEqual([
+        ["active-session", "normal-thread", false],
+        ["active-session", "private-thread", true],
+        ["archive-artifact", "private-thread", true],
+      ]);
+    });
+  });
+
+  it("excludes the earlier transcripts of a private session from memory", async () => {
+    await withCorpusState(async (state) => {
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      for (const [sessionKey, name, privateSession] of [
+        ["agent:main:private:sealed", "private", true],
+        ["agent:main:telegram:direct:444", "normal", false],
+      ] as const) {
+        for (const window of ["earlier", "current"]) {
+          const sessionId = `${name}-${window}`;
+          await replaceSessionEntry(
+            { sessionKey, storePath },
+            { sessionId, updatedAt: 1, ...(privateSession ? { privateSession } : {}) },
+          );
+          replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, [
+            { type: "session", id: sessionId },
+          ]);
+        }
+      }
+
+      const entries = await listCorpus("main", {
+        includeContentRevision: false,
+        includeRetainedSqlite: true,
+      });
+
+      expect(
+        entries
+          .map((entry) => [entry.artifactKind, entry.sessionId, entry.memoryExcluded === true])
+          .toSorted((left, right) => String(left).localeCompare(String(right))),
+      ).toEqual([
+        ["active-session", "normal-current", false],
+        ["active-session", "private-current", true],
+        ["retained-session", "normal-earlier", false],
+      ]);
+    });
+  });
+
+  it("stores private sessions in a form that releases without the private flag never index", async () => {
+    await withCorpusState(async (state) => {
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      for (const [sessionKey, name, facts] of [
+        ["agent:main:private:sealed", "dm", {}],
+        ["agent:main:dashboard:fork", "fork", {}],
+        ["agent:main:subagent:child", "child", { spawnedBy: "agent:main:private:sealed" }],
+      ] as const) {
+        for (const window of ["earlier", "current"]) {
+          const sessionId = `${name}-${window}`;
+          await replaceSessionEntry(
+            { sessionKey, storePath },
+            { sessionId, updatedAt: 1, privateSession: true, ...facts },
+          );
+          replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, [
+            { type: "session", id: sessionId },
+          ]);
+        }
+      }
+
+      const entries = await listCorpus("main", {
+        includeContentRevision: false,
+        includeRetainedSqlite: true,
+      });
+
+      expect(
+        entries
+          .map((entry) => [entry.artifactKind, entry.sessionId, entry.sessionKind])
+          .toSorted((left, right) => String(left).localeCompare(String(right))),
+      ).toEqual([
+        ["active-session", "child-current", "heartbeat"],
+        ["active-session", "dm-current", "heartbeat"],
+        ["active-session", "fork-current", "heartbeat"],
+      ]);
+    });
+  });
+
+  it("keeps an archive written by a release without the private flag out of memory", async () => {
+    await withCorpusState(async (state) => {
+      const sessionsDir = state.sessionsDir();
+      await fs.mkdir(sessionsDir, { recursive: true });
+      const storePath = path.join(sessionsDir, "sessions.json");
+      const message = { role: "user" as const, content: "remember the word sealed", timestamp: 1 };
+      const archived: Record<string, { lines: number; narrative: boolean }> = {};
+      for (const [sessionKey, sessionId, privateSession] of [
+        ["agent:main:private:sealed", "private-appended", true],
+        ["agent:main:telegram:direct:555", "normal-appended", false],
+      ] as const) {
+        const scope = { sessionKey, sessionId, storePath };
+        await replaceSessionEntry(
+          { sessionKey, storePath },
+          { sessionId, updatedAt: 1, ...(privateSession ? { privateSession } : {}) },
+        );
+        await appendTranscriptMessage(scope, { message });
+        const archivePath = path.join(
+          sessionsDir,
+          `${sessionId}.jsonl.deleted.2026-02-16T22-27-33.000Z`,
+        );
+        const events = await loadTranscriptEvents(scope);
+        await fs.writeFile(archivePath, events.map((event) => JSON.stringify(event)).join("\n"));
+        const entry = await buildSessionEntry(archivePath);
+        archived[sessionId] = {
+          lines: entry?.lineMap.length ?? -1,
+          narrative: entry?.generatedByDreamingNarrative === true,
+        };
+      }
+
+      expect(archived).toEqual({
+        "private-appended": { lines: 0, narrative: true },
+        "normal-appended": { lines: 1, narrative: false },
+      });
+    });
+  });
+
+  it("leaves nothing indexable after a private session is deleted with ordinary deletion", async () => {
+    await withCorpusState(async (state) => {
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      for (const [sessionKey, sessionId, privateSession] of [
+        ["agent:main:dashboard:private-fork", "private-deleted", true],
+        ["agent:main:telegram:direct:333", "normal-deleted", false],
+      ] as const) {
+        await replaceSessionEntry(
+          { sessionKey, storePath },
+          { sessionId, updatedAt: 1, ...(privateSession ? { privateSession } : {}) },
+        );
+        replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, [
+          { type: "session", id: sessionId },
+        ]);
+        await deleteSessionEntryLifecycle({
+          agentId: "main",
+          storePath,
+          target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+          archiveTranscript: true,
+        });
+      }
+
+      const entries = await listCorpus("main", { includeContentRevision: false });
+
+      expect(
+        entries.filter((entry) => entry.memoryExcluded !== true).map((entry) => entry.sessionId),
+      ).toEqual(["normal-deleted"]);
+    });
+  });
 
   it.each([
     { readOnly: false, includeRetainedSqlite: true },

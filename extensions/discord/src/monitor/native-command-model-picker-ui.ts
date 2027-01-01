@@ -120,13 +120,14 @@ export async function resolveDiscordModelPickerRoute(params: {
   threadBindings: ThreadBindingManager;
 }) {
   const { interaction, cfg, accountId } = params;
-  return resolveDiscordNativeInteractionRouteState({
+  const { effectiveRoute } = await resolveDiscordNativeInteractionRouteState({
     cfg,
     accountId,
     interaction,
     channelContext: await resolveDiscordNativeInteractionChannelContext(interaction, "unknown"),
     threadBindings: params.threadBindings,
-  }).effectiveRoute;
+  });
+  return effectiveRoute;
 }
 
 export async function resolveDiscordNativeChoiceContext(params: {

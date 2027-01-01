@@ -182,6 +182,7 @@ The commands you see depend on your config, channel, plugins, and skills.
     | --- | --- |
     | `/new [model\|default]` | Archive the current session and start a fresh one; `default` clears a pinned model |
     | `/reset [soft [message]]` | Reset the current session in place. `soft` keeps the transcript, drops reused CLI backend session ids, and reruns startup |
+    | `/private [on\|off\|status]` | Start or leave a [private DM session](/concepts/private-sessions) kept out of automatic memory |
     | `/name <title>` | Name or rename the current session. Omit the title to see the current name and a suggestion |
     | `/fork [title]` | Copy the current conversation into an independent session; supported channel threads create a sibling thread |
     | `/compact [instructions]` | Compact the session context. See [Compaction](/concepts/compaction) |

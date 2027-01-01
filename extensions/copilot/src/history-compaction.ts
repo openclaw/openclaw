@@ -38,6 +38,7 @@ export function buildCopilotCompactionHookContext(params: AgentHarnessCompactPar
     modelProviderId: params.provider,
     modelId: params.model,
     trigger: params.trigger,
+    ...(params.sessionEntry?.privateSession ? { privateSession: true } : {}),
     ...buildAgentHookContextChannelFields(params),
   };
 }

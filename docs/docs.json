@@ -2411,6 +2411,7 @@
                   "concepts/main-session",
                   "concepts/multi-user",
                   "concepts/session",
+                  "concepts/private-sessions",
                   "concepts/session-controller",
                   "concepts/session-attachment",
                   "concepts/session-search",

@@ -501,6 +501,49 @@ describe("event Web Push classification", () => {
     });
   });
 
+  it.each([
+    [false, "Summary of the reply."],
+    [true, "Finished its response."],
+  ])(
+    "keeps a Detailed completion generic when the session is private: %s",
+    async (privateSession, body) => {
+      mocks.sessions.mockResolvedValue({
+        prepareRead: () => undefined,
+        readCurrent: () => ({
+          target: {
+            agentId: "research",
+            storePath: "/sessions/research.sqlite",
+            canonicalKey: "agent:research:thread.1",
+            entry: { sessionId: "session-1", ...(privateSession ? { privateSession } : {}) },
+          },
+          membership: new Set<string>(),
+        }),
+        release: () => {},
+      });
+      const subscription = makeSubscription("browser-device");
+      subscription.devicePreferences.detailLevel = "detailed";
+      setSubscriptions(subscription);
+      const summarize = vi.fn(async () => "Summary of the reply.");
+      const delivery = createNotificationDelivery(
+        [
+          createWebPushNotificationDestination(
+            () => ({}),
+            undefined,
+            () => ({ readCapabilityEntry: mocks.readCapabilityEntry }),
+          ),
+        ],
+        summarize,
+      );
+      finishAgent(
+        delivery,
+        { sessionKey: "agent:research:thread.1" },
+        { agentId: "research", sessionKeys: ["agent:research:thread.1"] },
+      );
+      await expectPayload({ body });
+      expect(summarize).toHaveBeenCalledTimes(privateSession ? 0 : 1);
+    },
+  );
+
   it("never obtains resident metadata for a private-only completion", async () => {
     setCompletionSession();
     const subscription = makeSubscription("browser-device");

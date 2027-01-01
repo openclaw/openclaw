@@ -31,12 +31,14 @@ export type TelegramThreadBindingManager = {
     reason?: string;
     sendFarewell?: boolean;
     throwOnPersistError?: boolean;
+    assertCurrent?: () => void;
   }) => Promise<TelegramThreadBindingRecord | null>;
   unbindBySessionKey: (params: {
     targetSessionKey: string;
     reason?: string;
     sendFarewell?: boolean;
     throwOnPersistError?: boolean;
+    assertCurrent?: () => void;
   }) => Promise<TelegramThreadBindingRecord[]>;
   updateBySessionKey: (
     targetSessionKey: string,

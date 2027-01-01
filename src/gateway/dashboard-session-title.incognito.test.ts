@@ -92,6 +92,21 @@ it("keeps a user title saved while automatic title inference is running", async 
   }
 });
 
+it.each([undefined, "Plan a workspace layout"])(
+  "never derives a title for a private session (opening reply: %s)",
+  async (reply) => {
+    const target = await fixture();
+    await entries.patchSessionEntryCore(target.scope, () => ({ privateSession: true }));
+    generate.mockReset();
+    generate.mockResolvedValue("Leaked topic");
+    expect(await target.generate(reply === undefined ? undefined : Promise.resolve(reply))).toBe(
+      false,
+    );
+    expect(generate).not.toHaveBeenCalled();
+    expect(target.title()).toBeUndefined();
+  },
+);
+
 it.each([false, true])(
   "retains incognito storage through naming after dispatch cleanup (joined: %s)",
   async (joined) => {

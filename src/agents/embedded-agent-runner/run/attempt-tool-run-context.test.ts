@@ -118,6 +118,13 @@ it("captures host-owned audio for the matching turn without lending it to detach
   }
 });
 
+it.each([
+  ["the run", { privateSession: true as const }, true],
+  ["neither", {}, false],
+])("carries the private session fact from %s", (_source, facts, expected) => {
+  expect(buildEmbeddedAttemptToolRunContext(facts).privateSession).toBe(expected);
+});
+
 it("adopts transcribed voice steering accepted by a direct turn after tool construction", async () => {
   const identity = { sessionId: "direct-audio", sessionKey: "agent:main:direct-audio" };
   const operation = createReplyOperation({

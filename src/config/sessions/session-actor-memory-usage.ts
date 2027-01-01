@@ -224,6 +224,7 @@ export function readSessionActorMemoryUsage(
           ? { generatedByDreamingNarrative: true }
           : {}),
         ...(classification.generatedByCronRun ? { generatedByCronRun: true } : {}),
+        ...(classification.memoryExcluded ? { memoryExcluded: true } : {}),
         sessionKind: classification.sessionKind,
       },
     ];

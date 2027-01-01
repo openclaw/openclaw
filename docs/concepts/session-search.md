@@ -59,6 +59,7 @@ Excerpts are not masked and can contain credentials.
 - Separate sessions per DM sender do not limit what the tools can see.
 - Sandboxed agents see only the sessions they started, when spawned-session visibility is enabled.
 - Incognito sessions are never searchable.
+- A [private session](/concepts/private-sessions) is searchable only from itself and the subagents it started.
 
 ## Control UI search
 

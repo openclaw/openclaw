@@ -32,6 +32,7 @@ export type PluginHookSessionContext = {
   agentId?: string;
   sessionId: string;
   sessionKey?: string;
+  privateSession?: boolean;
   endedTranscript?: PluginHookEndedTranscript;
 };
 

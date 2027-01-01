@@ -160,6 +160,7 @@ function createLazyStandingIntentTool(
           ...(provider ? { provider } : {}),
           ...(ctx.agentAccountId ? { accountId: ctx.agentAccountId } : {}),
           ...(senderId ? { senderId } : {}),
+          privateSession: ctx.privateSession,
         }),
       );
       const execute = await executorPromise;

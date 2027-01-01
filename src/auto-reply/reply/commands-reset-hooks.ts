@@ -148,6 +148,7 @@ export async function emitResetCommandHooks(params: {
             sessionKey: params.sessionKey,
             sessionId: prevEntry?.sessionId,
             workspaceDir: params.workspaceDir,
+            ...(prevEntry?.privateSession ? { privateSession: true } : {}),
           },
         );
       } catch (err: unknown) {

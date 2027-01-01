@@ -733,6 +733,7 @@ async function requestSessionTitle(
       const current = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
       return current?.sessionId === params.sessionId &&
         (!expected || isSameSessionOccurrence(current, expected)) &&
+        current.privateSession !== true &&
         !hasExplicitSessionName(current)
         ? current
         : undefined;

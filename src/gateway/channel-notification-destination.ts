@@ -43,6 +43,7 @@ import {
   isNotificationSessionInScope,
   currentNotificationRecipientProfileId,
   readNotificationAgentName,
+  resolveNotificationDetailLevel,
   resolveNotificationPath,
   withNotificationSessionFacts,
   type NotificationAuthoritySnapshot,
@@ -355,7 +356,11 @@ export function createChannelNotificationDestination(params: {
                 ),
               };
             }
-            messages.push({ ...candidate, sessionLabel: sessionLabel?.value });
+            messages.push({
+              ...candidate,
+              detailLevel: resolveNotificationDetailLevel(intent, snapshot, candidate.detailLevel),
+              sessionLabel: sessionLabel?.value,
+            });
           }
           return { cfg, url, messages };
         } finally {

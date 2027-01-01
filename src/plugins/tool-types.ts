@@ -89,6 +89,7 @@ type OpenClawPluginToolContextBase = {
   memoryFlush?: { flushId: string };
   resolveUserMessageExcerpt?: (excerpt: string) => string | undefined;
   assertMemoryAudienceCurrent?: () => void;
+  privateSession?: boolean;
   assertInvocationCurrent?: () => void;
   assertInputCommitAllowed?: () => void;
   conversationReadOrigin?: ConversationReadInvocationOrigin;

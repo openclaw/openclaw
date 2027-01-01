@@ -1,6 +1,7 @@
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import { createPluginStateErrorReporter } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { hasSqliteWorkerOutcomeUnknown } from "openclaw/plugin-sdk/sqlite-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { stripUndefinedFields } from "../internal/undefined-fields.js";
 import {
@@ -69,6 +70,7 @@ export async function commitBindingRecord(params: {
   next: ThreadBindingRecord | null;
   persist: boolean;
   minIntervalMs?: number;
+  requireDurable?: boolean;
   assertCurrent?: () => void;
 }): Promise<void> {
   let authorityRefused = false;
@@ -92,6 +94,11 @@ export async function commitBindingRecord(params: {
       THREAD_BINDINGS_STATE.lastPersistedAtMs > 0 &&
       now - THREAD_BINDINGS_STATE.lastPersistedAtMs < params.minIntervalMs
     );
+  if (params.requireDurable && !persist) {
+    throw new Error(
+      "Discord can't save this conversation's route; restart the Gateway and try again",
+    );
+  }
   if (persist) {
     const records = new Map(BINDINGS_BY_THREAD_ID);
     if (params.next) {
@@ -142,13 +149,15 @@ export async function commitBindingRecord(params: {
         )(failure);
         if (!targetCommitted) {
           if (committedWrites === 0) {
-            throw failure;
+            throw hasSqliteWorkerOutcomeUnknown(error) ? error : failure;
           }
           throw new Error(
             `Discord thread binding changed during persistence after ${committedWrites} acknowledged writes`,
             { cause: error },
           );
         }
+      } else if (params.requireDurable && !targetCommitted) {
+        throw error;
       } else {
         THREAD_BINDINGS_STATE.persistenceAvailable = false;
         logVerbose("discord thread binding persistence unavailable; keeping bindings in memory");

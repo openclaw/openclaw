@@ -18,6 +18,7 @@ type EmbeddedAgentHookRun = Pick<
   | "workspaceDir"
   | "trigger"
   | "memoryAudience"
+  | "privateSession"
   | "sandbox"
   | "permissionMode"
   | "isTurnTainted"
@@ -39,6 +40,7 @@ export function buildEmbeddedAgentHookContext(
     sessionKey: run.sessionKey,
     sessionId: run.sessionId,
     ...buildAgentHookMemoryAudienceFields(run.memoryAudience, run.sessionKey),
+    ...(run.privateSession ? { privateSession: true } : {}),
     sandboxed: run.sandbox?.enabled === true,
     // Cancellation can retire the operator lease before after-turn hooks settle.
     // Never reacquire its authority or discard the attempt’s replay evidence.

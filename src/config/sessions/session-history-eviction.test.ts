@@ -395,6 +395,27 @@ describe("SQLite historical session disk budget", () => {
     },
   );
 
+  it.each([
+    { row: "a current", updatedAt: 2 },
+    { row: "a mismatched", updatedAt: 3 },
+  ])("never archives a private session's history with $row row", async ({ updatedAt }) => {
+    await seed("private", "private history", 1);
+    await entry("agent:main:private", {
+      sessionId: "private-live",
+      updatedAt: 2,
+      privateSession: true,
+    });
+    database()
+      .db.prepare("UPDATE session_nodes SET updated_at = ? WHERE session_key = ?")
+      .run(updatedAt, "agent:main:private");
+    settlePhysicalUsage();
+
+    await enforce();
+
+    expectSessions({ "private-old": true });
+    expect(readArchiveNames("private-old")).toEqual([]);
+  });
+
   it("reclaims a retired source generation without truncating its live fork", async () => {
     const source = "agent:main:source";
     const child = "agent:main:child";

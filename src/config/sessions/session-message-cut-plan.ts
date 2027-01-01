@@ -20,7 +20,7 @@ import type {
   SessionMessageCutIntent,
   SessionMessageCutResult,
 } from "./session-message-cut.types.js";
-import { createSessionTranscriptHeader } from "./transcript-header.js";
+import { createSessionTranscriptHeader, markPrivateTranscriptHeader } from "./transcript-header.js";
 import {
   isSessionTranscriptLeafControl,
   relinkSelectedTranscriptEntry,
@@ -247,14 +247,15 @@ function prepareForkedMessageCut(
     return { status: "conflict" as const };
   }
   const sessionId = randomUUID();
+  const header = createSessionTranscriptHeader({
+    cwd: source.cwd,
+    sessionId,
+    version: source.version ?? MIN_READABLE_SESSION_VERSION,
+    inheritedThrough: source.leafEventId === null ? [] : [source.leafEventId],
+  });
   return {
     status: "prepared" as const,
-    header: createSessionTranscriptHeader({
-      cwd: source.cwd,
-      sessionId,
-      version: source.version ?? MIN_READABLE_SESSION_VERSION,
-      inheritedThrough: source.leafEventId === null ? [] : [source.leafEventId],
-    }),
+    header: currentEntry.privateSession ? markPrivateTranscriptHeader(header) : header,
     result: {
       status: "created" as const,
       key: params.targetKey,
@@ -454,6 +455,7 @@ function buildMessageCutSessionEntry(
     ...(currentEntry.incognito === true || isIncognitoSessionKey(params.canonicalSourceKey)
       ? { incognito: true as const }
       : {}),
+    ...(currentEntry.privateSession === true ? { privateSession: true as const } : {}),
   };
 }
 

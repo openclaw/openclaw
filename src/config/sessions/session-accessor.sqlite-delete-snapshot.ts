@@ -8,7 +8,9 @@ import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-age
 import { trajectoryLogPath } from "../../trajectory/runtime-log.js";
 import type { SessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
 import type { SessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.types.js";
+import { readSelectedSessionEntryRows } from "./session-accessor.sqlite-entry-select.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import { parseSqliteSessionEntryRecord } from "./session-entry-json.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export function sqliteSessionStateDeleteSnapshotsEqual(
@@ -109,6 +111,20 @@ function toSessionStateDeleteSnapshot(
   };
 }
 
+export function isPrivateSessionState(
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db">,
+  snapshot: Pick<SessionStateDeleteSnapshot, "sessionKey">,
+): boolean {
+  if (snapshot.sessionKey === null) {
+    return false;
+  }
+  const [row] = readSelectedSessionEntryRows(database, snapshot.sessionKey, "full");
+  return (
+    row !== undefined &&
+    parseSqliteSessionEntryRecord({ entry_json: row.entry_json })?.privateSession === true
+  );
+}
+
 export function readSessionStateDeleteSnapshot(
   database: EngineConnection,
   sessionId: string,
@@ -164,17 +180,21 @@ export function planSessionStateDeleteIfUnreferenced(params: {
   if (cold && !reclaimCold) {
     return null;
   }
+  const snapshot = readSessionStateDeleteSnapshot(
+    params.database.db,
+    params.sessionId,
+    reclaimCold ? (cold ?? null) : undefined,
+  );
   return {
     agentId: params.database.agentId,
     archiveDirectory: params.archiveDirectory,
-    archiveTranscript: archiveTranscript && cold?.storage !== "file",
+    archiveTranscript:
+      archiveTranscript &&
+      cold?.storage !== "file" &&
+      !isPrivateSessionState(params.database, snapshot),
     databasePath: params.database.path,
     reason: params.reason ?? "deleted",
     sessionId: params.sessionId,
-    snapshot: readSessionStateDeleteSnapshot(
-      params.database.db,
-      params.sessionId,
-      reclaimCold ? (cold ?? null) : undefined,
-    ),
+    snapshot,
   };
 }

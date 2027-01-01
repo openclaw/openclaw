@@ -31,6 +31,11 @@ export type SessionBindingInspection =
   | { status: "available"; binding: SessionBindingRecord | null }
   | { status: "unavailable" };
 
+type SessionBindingLifetime = {
+  idleTimeoutMs?: number;
+  maxAgeMs?: number;
+};
+
 export type SessionBindingBindInput = {
   targetSessionKey: string;
   targetKind: BindingTargetKind;
@@ -38,6 +43,8 @@ export type SessionBindingBindInput = {
   placement?: SessionBindingPlacement;
   metadata?: Record<string, unknown>;
   ttlMs?: number;
+  lifetime?: SessionBindingLifetime;
+  requireDurable?: boolean;
   assertCurrent?: () => void;
 };
 
@@ -46,6 +53,8 @@ export type SessionBindingUnbindInput = {
   targetSessionKey?: string;
   scope?: SessionBindingScope;
   reason: string;
+  requireDurable?: boolean;
+  assertCurrent?: () => void;
 };
 
 export type SessionBindingCapabilities = {
@@ -53,10 +62,12 @@ export type SessionBindingCapabilities = {
   bindSupported: boolean;
   unbindSupported: boolean;
   placements: SessionBindingPlacement[];
+  durable?: true;
 };
 
 type SessionBindingAdapterCapabilities = {
   placements?: SessionBindingPlacement[];
+  durable?: true;
   bindSupported?: boolean;
   unbindSupported?: boolean;
 };

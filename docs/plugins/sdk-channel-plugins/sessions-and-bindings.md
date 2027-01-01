@@ -93,6 +93,12 @@ When you build a binding record:
 
 - Keep the plugin's own metadata. A plugin-owned target has no agent id; detect it with
   `isPluginOwnedSessionBindingRecord(...)` from `openclaw/plugin-sdk/conversation-binding-runtime`.
+- Apply `lifetime.idleTimeoutMs` and `lifetime.maxAgeMs` in `bind`; `0` turns that limit off. Report
+  the current values in `metadata`. The built-in store only supports `0`; it expires by `ttlMs`.
+- Declare `capabilities.durable` only when bindings survive a Gateway restart and never expire with
+  both limits at `0`. `/private` relies on it.
+- In `bind` and `unbind`, call `input.assertCurrent` right before saving. If it throws, save nothing.
+- When `requireDurable` is true, reject a `bind` or `unbind` you can't save. Don't keep it in memory.
 - Keep `metadata.agentId` for agent-owned targets with an unscoped session key such as `global`.
 
 ## Native conversation forks

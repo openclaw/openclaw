@@ -16,6 +16,7 @@ import {
   type UsersMentionableResult,
 } from "../../packages/gateway-protocol/src/index.js";
 import type { SessionEntry } from "../config/sessions.js";
+import { isPrivateOrIncognitoEntry } from "../config/sessions/private-session.js";
 import { updateSessionProfileInvolvementAsync } from "../config/sessions/session-accessor.js";
 import { readSessionEntriesFromStoreInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { SessionParticipantRecord } from "../config/sessions/session-membership-facts.types.js";
@@ -72,7 +73,7 @@ export type MentionSharingTarget = SessionSharingTarget & {
 type MentionTarget = {
   agentId: string;
   sessionKey?: string;
-  entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito">;
+  entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito" | "privateSession">;
   membership?: ReadonlySet<string>;
   memberAccess?: Readonly<Record<string, SessionMemberPermissionLevel>>;
 };
@@ -230,7 +231,11 @@ export function createHumanMentionPolicy(params: {
     canInvite = false,
   ): (MentionProfile & { inviteCeiling?: SessionMemberPermissionLevel }) | undefined {
     const profile = readProfile(profileId);
-    if (!profile || target.entry.incognito === true || isIncognitoSessionKey(target.sessionKey)) {
+    if (
+      !profile ||
+      isPrivateOrIncognitoEntry(target.entry) ||
+      isIncognitoSessionKey(target.sessionKey)
+    ) {
       return undefined;
     }
     const policy = resolveOperatorRolePolicyForProfile(profile.profileId, cfg);
@@ -290,6 +295,7 @@ export function createHumanMentionPolicy(params: {
           createdActor: resolved.entry.createdActor,
           visibility: resolved.entry.visibility,
           incognito: resolved.entry.incognito,
+          privateSession: resolved.entry.privateSession,
         },
       };
       if (!target || !requester.canRead(target)) {
@@ -338,7 +344,7 @@ export function createHumanMentionPolicy(params: {
   ): string[] {
     if (
       target?.entry.sessionId === input.sessionId &&
-      target.entry.incognito !== true &&
+      !isPrivateOrIncognitoEntry(target.entry) &&
       !isIncognitoSessionKey(target.canonicalKey)
     ) {
       const sender = readProfile(input.senderProfileId);

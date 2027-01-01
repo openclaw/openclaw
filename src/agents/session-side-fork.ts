@@ -569,6 +569,7 @@ export async function runSessionSideFork(
         // Native tools cannot be narrowed to a limited policy, so such a chat gets a tool-free answer.
         const toolCalls =
           params.readOnly ||
+          params.sessionEntry.privateSession ||
           toolsAllow?.length === 0 ||
           (params.tools.length === 0 && !params.optionalTools?.length)
             ? ("deny" as const)

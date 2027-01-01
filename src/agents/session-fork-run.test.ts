@@ -653,6 +653,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
     fastMode?: boolean;
     readOnly?: boolean;
     permissionMode?: "full" | "read-only";
+    privateSession?: true;
     boundaryCount: number;
     routePeerId?: string;
     surface?: string;
@@ -668,12 +669,17 @@ describe("settled fork cache identity and fastMode propagation", () => {
     let admittedReadOnly: boolean | undefined;
     await withSessionState(params.label, async ({ scope, state: fixtureState }) => {
       sourceSessionId = scope.sessionId;
-      if (params.fastMode !== undefined || params.permissionMode !== undefined) {
+      if (
+        params.fastMode !== undefined ||
+        params.permissionMode !== undefined ||
+        params.privateSession
+      ) {
         await upsertSessionEntryCore(scope, {
           sessionId: scope.sessionId,
           updatedAt: 1,
           fastMode: params.fastMode,
           permissionMode: params.permissionMode,
+          privateSession: params.privateSession,
         });
       }
       if (params.participantId) {
@@ -835,6 +841,18 @@ describe("settled fork cache identity and fastMode propagation", () => {
       sessionId: sourceSessionId,
     });
   });
+
+  it.each([true, undefined] as const)(
+    "tells the fork run whether its source session is private (%s)",
+    async (privateSession) => {
+      const { capturedCall } = await runSettledPrewarmFixture({
+        label: `settled-private-${privateSession ?? "off"}`,
+        boundaryCount: 1,
+        privateSession,
+      });
+      expect(capturedCall?.privateSession).toBe(privateSession);
+    },
+  );
 
   it("sends current-turn images and block replies with the forked history", async () => {
     const image = { type: "image" as const, data: "aGk=", mimeType: "image/png" };

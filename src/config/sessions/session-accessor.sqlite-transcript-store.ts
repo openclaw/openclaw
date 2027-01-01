@@ -24,6 +24,7 @@ import {
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "./session-accessor.sqlite-active-events-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
+import { isPrivateSessionState } from "./session-accessor.sqlite-delete-snapshot.js";
 import { preserveSessionEntryCacheAcrossWrite } from "./session-accessor.sqlite-entry-cache.js";
 import { readSessionEntryRow, writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { preparePriorWorkspaceRewriteInTransaction } from "./session-accessor.sqlite-prior-workspace.js";
@@ -85,6 +86,7 @@ import {
 import { hasTranscriptMessage } from "./session-transcript-projection-append.js";
 import { scheduleTranscriptProjectionReconcile } from "./session-transcript-reconcile.js";
 import { canonicalizeTranscriptEventMedia } from "./transcript-event-media.js";
+import { isPrivateTranscriptHeader, markPrivateTranscriptHeader } from "./transcript-header.js";
 import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
 import { createTranscriptEventInserter, transcriptSerializedBytes } from "./transcript-payload.js";
 import {
@@ -99,6 +101,21 @@ export {
   updateSqliteTranscriptEventJsonInTransaction,
 } from "./session-accessor.sqlite-transcript-rewrite.js";
 
+function withPrivateHeaderMark(
+  database: OpenClawAgentDatabase,
+  scope: ResolvedTranscriptScope,
+  event: TranscriptEvent,
+): TranscriptEvent {
+  if (!isRecord(event) || event.type !== "session" || isPrivateTranscriptHeader(event)) {
+    return event;
+  }
+  const actor = readSessionActorTransactionState(database, scope);
+  const isPrivate = actor
+    ? actor.hot.entry?.privateSession === true
+    : isPrivateSessionState(database, scope);
+  return isPrivate ? markPrivateTranscriptHeader(event) : event;
+}
+
 export function appendTranscriptEventInTransaction(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
@@ -112,8 +129,10 @@ export function appendTranscriptEventInTransaction(
       : cursor.rowTranscript
         ? cursor.rowTranscript.lastAssistantMessage
         : "unknown";
+  const storedEvent = withPrivateHeaderMark(database, scope, event);
+  const suppliedJson = storedEvent === event ? options.eventJson : undefined;
   const persistedEvent =
-    options.eventJson === undefined ? canonicalizeTranscriptEventMedia(event) : event;
+    suppliedJson === undefined ? canonicalizeTranscriptEventMedia(storedEvent) : storedEvent;
   return withSqliteDatabaseWriteScope(
     database.db,
     [scope.sessionKey, sqliteSessionIdWriteScope(scope.sessionId)],
@@ -255,7 +274,7 @@ export function appendTranscriptEventInTransaction(
           ? insertEvent.withIdentity
           : undefined;
       const eventJson =
-        options.eventJson ??
+        suppliedJson ??
         withoutSqliteDatabaseWriteScope(database.db, () => JSON.stringify(persistedEvent));
       const serializedBytes = transcriptSerializedBytes(database.db, eventJson);
       let projectionNeedsRebuild = false;
@@ -269,7 +288,7 @@ export function appendTranscriptEventInTransaction(
           seq,
           eventJson,
           createdAt,
-          parsedEvent: options.eventJson === undefined ? undefined : persistedEvent,
+          parsedEvent: suppliedJson === undefined ? undefined : persistedEvent,
           preparedPayload: options.preparedPayload,
         };
         row.preparedPayload = insertEvent.prepare(row);
@@ -638,7 +657,7 @@ export function replaceSqliteTranscriptEventsInTransaction(
       try {
         for (const [eventIndex, event] of events.entries()) {
           const persistedEvent = withoutSqliteDatabaseWriteScope(database.db, () =>
-            canonicalizeTranscriptEventMedia(event),
+            canonicalizeTranscriptEventMedia(withPrivateHeaderMark(database, resolved, event)),
           );
           const createdAt =
             options.createdAtByIndex?.[eventIndex] ??

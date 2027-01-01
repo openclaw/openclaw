@@ -90,7 +90,10 @@ function runBestEffortCompactionHook(
     messageCount: ctx.params.session.messages?.length ?? 0,
     sessionFile: ctx.params.session.sessionFile,
   };
-  const context = { sessionKey: ctx.params.sessionKey };
+  const context = {
+    sessionKey: ctx.params.sessionKey,
+    ...(ctx.params.privateSession ? { privateSession: true } : {}),
+  };
   const hook =
     phase === "before"
       ? hookRunner.runBeforeCompaction(

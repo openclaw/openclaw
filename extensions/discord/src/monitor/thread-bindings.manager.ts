@@ -273,6 +273,7 @@ function createLoadedThreadBindingManager(
       previous: existingLocal,
       next: null,
       persist: unbindParams.persist ?? persist,
+      requireDurable: unbindParams.requireDurable,
       assertCurrent: () => {
         assertManagerCurrent();
         unbindParams.assertCurrent?.();
@@ -370,6 +371,7 @@ function createLoadedThreadBindingManager(
       const bindParams = {
         ...input,
         metadata: snapshotThreadBindingMetadata(input),
+        lifetime: { ...input.lifetime },
       };
       return runOwnedMutation(async () => {
         const assertCurrent = bindParams.assertCurrent;
@@ -488,11 +490,16 @@ function createLoadedThreadBindingManager(
             "system",
           boundAt: now,
           lastActivityAt: now,
-          idleTimeoutMs:
+          idleTimeoutMs: normalizeThreadBindingDurationMs(
+            bindParams.lifetime?.idleTimeoutMs,
             typeof existingValue?.idleTimeoutMs === "number"
               ? existingValue.idleTimeoutMs
               : idleTimeoutMs,
-          maxAgeMs: typeof existingValue?.maxAgeMs === "number" ? existingValue.maxAgeMs : maxAgeMs,
+          ),
+          maxAgeMs: normalizeThreadBindingDurationMs(
+            bindParams.lifetime?.maxAgeMs,
+            typeof existingValue?.maxAgeMs === "number" ? existingValue.maxAgeMs : maxAgeMs,
+          ),
           metadata,
         };
 
@@ -505,6 +512,7 @@ function createLoadedThreadBindingManager(
             previous: existingValue,
             next: record,
             persist,
+            requireDurable: bindParams.requireDurable,
             assertCurrent: () => {
               assertManagerCurrent();
               if (!nativeBindingCreated) {
@@ -555,6 +563,8 @@ function createLoadedThreadBindingManager(
             continue;
           }
           const entry = await unbindThread({
+            assertCurrent: unbindParams.assertCurrent,
+            requireDurable: unbindParams.requireDurable,
             threadId: binding.threadId,
             reason: unbindParams.reason,
             sendFarewell: unbindParams.sendFarewell,
@@ -616,6 +626,7 @@ function createLoadedThreadBindingManager(
     accountId,
     manager,
     defaults: { idleTimeoutMs, maxAgeMs },
+    persist,
     resolveCurrentCfg,
     resolveCurrentToken,
     assertCurrent: assertManagerCurrent,

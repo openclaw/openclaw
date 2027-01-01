@@ -5,6 +5,10 @@ import {
 import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { openOpenClawStateDatabase } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  hasSqliteWorkerOutcomeUnknown,
+  SqliteWorkerError,
+} from "openclaw/plugin-sdk/sqlite-runtime";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -282,6 +286,85 @@ describe("telegram thread bindings", () => {
     expect(await storedBindings()).toEqual([]);
   });
 
+  it.each([
+    { persist: true, by: "bindingId" },
+    { persist: true, by: "targetSessionKey" },
+    { persist: false, by: "bindingId" },
+    { persist: false, by: "targetSessionKey" },
+  ] as const)(
+    "keeps a binding whose queued removal was revoked (persist=$persist, by=$by)",
+    async ({ persist, by }) => {
+      const manager = await createManager({ accountId: "authority", persist });
+      const service = getSessionBindingService();
+      const bound = await bind(manager.accountId, "agent:main:subagent:kept");
+      const stored = await storedBindings();
+      let current = true;
+      const removal = service.unbind({
+        [by]: bound[by],
+        scope: bound.conversation,
+        reason: "manual",
+        assertCurrent: () => {
+          if (!current) {
+            throw new Error("Command revoked");
+          }
+        },
+      });
+      current = false;
+      await expect(removal).rejects.toThrow("Command revoked");
+      expect(manager.getByConversationId("thread")).toMatchObject({
+        targetSessionKey: bound.targetSessionKey,
+      });
+      expect(await storedBindings()).toEqual(stored);
+    },
+  );
+
+  it("routes nothing until an account start can read the saved bindings", async () => {
+    const accountId = "unread";
+    const first = await createManager({ accountId });
+    await bind(accountId, "agent:main:subagent:saved");
+    await first.stop();
+    vi.spyOn(fixture.store, "entries").mockRejectedValueOnce(new Error("state unavailable"));
+    await expect(createManager({ accountId })).rejects.toThrow(
+      "Telegram can't read its saved conversation routes",
+    );
+    expect(getTelegramThreadBindingManager(accountId)).toBeNull();
+    const manager = await createManager({ accountId });
+    expect(manager.listBindings()).toMatchObject([
+      { conversationId: "thread", targetSessionKey: "agent:main:subagent:saved" },
+    ]);
+  });
+
+  it.each([
+    { persist: true, durable: true },
+    { persist: false, durable: undefined },
+  ])("declares durable bindings only when it saves them (persist=$persist)", async (testCase) => {
+    const manager = await createManager({ accountId: "durable", persist: testCase.persist });
+    expect(
+      getSessionBindingService().getCapabilities(conversationFor(manager.accountId)).durable,
+    ).toBe(testCase.durable);
+  });
+
+  it("reports an unconfirmed removal as unconfirmed when the caller also loses access", async () => {
+    const manager = await createManager({ accountId: "unconfirmed" });
+    const bound = await bind(manager.accountId, "agent:main:subagent:unconfirmed");
+    let current = true;
+    vi.spyOn(fixture.store, "delete").mockImplementationOnce(async () => {
+      current = false;
+      throw new SqliteWorkerError("worker lost", "outcome-unknown");
+    });
+    const removal = getSessionBindingService().unbind({
+      bindingId: bound.bindingId,
+      scope: bound.conversation,
+      reason: "manual",
+      assertCurrent: () => {
+        if (!current) {
+          throw new Error("Command revoked");
+        }
+      },
+    });
+    await expect(removal).rejects.toSatisfy(hasSqliteWorkerOutcomeUnknown);
+  });
+
   it.each(["before-commit", "after-commit", "after-commit-readonly"] as const)(
     "preserves synchronous SDK touch ordering with a worker binding (%s)",
     async (phase) => {
@@ -378,6 +461,32 @@ describe("telegram thread bindings", () => {
     expect(setLegacyMaxAge({ ...target, maxAgeMs: 456 })).toMatchObject([lifecycle]);
     expect(manager.getByConversationId("thread")).toMatchObject(lifecycle);
     expect(await storedBindings()).toMatchObject([lifecycle]);
+  });
+
+  it("binds with the lifetime requested by the caller over a copy in metadata", async () => {
+    const manager = await createManager({ accountId: "requested-lifetime" });
+    const bound = await bind(manager.accountId, "agent:main:subagent:requested-lifetime", {
+      lifetime: { idleTimeoutMs: 0, maxAgeMs: 60_000 },
+      metadata: { idleTimeoutMs: 5_000 },
+    });
+    expect(manager.getByConversationId("thread")).toMatchObject({
+      idleTimeoutMs: 0,
+      maxAgeMs: 60_000,
+    });
+    expect(bound.metadata).toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 60_000 });
+  });
+
+  it("reports a binding's current lifetime after a setter changes the one it was bound with", async () => {
+    const manager = await createManager({ accountId: "bound-lifetime" });
+    const targetSessionKey = "agent:main:subagent:bound-lifetime";
+    const bound = await bind(manager.accountId, targetSessionKey, {
+      metadata: { idleTimeoutMs: 0, maxAgeMs: 0 },
+    });
+    expect(bound.metadata).toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 0 });
+    await setIdleTimeout({ accountId: manager.accountId, targetSessionKey, idleTimeoutMs: 60_000 });
+    expect(
+      getSessionBindingService().resolveByConversation(bound.conversation)?.metadata,
+    ).toMatchObject({ idleTimeoutMs: 60_000, maxAgeMs: 0 });
   });
 
   it("rechecks later expiry candidates after a synchronous SDK touch", async () => {
@@ -641,17 +750,6 @@ describe("telegram thread bindings", () => {
     for (const [key, value] of Object.entries(runtimeMetadata)) {
       expect(binding?.metadata?.[key]).toEqual(replace ? undefined : value);
     }
-  });
-
-  it("starts with empty bindings when the plugin-state store cannot be read", async () => {
-    installThreadBindingStore({
-      ...fixture.store,
-      entries() {
-        throw new Error("state unavailable");
-      },
-    });
-    const manager = await createManager({ accountId: "read-failure" });
-    expect(manager.listBindings()).toStrictEqual([]);
   });
 
   it.each([

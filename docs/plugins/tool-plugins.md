@@ -205,6 +205,8 @@ toolContext.assertMemoryAudienceCurrent?.();
 
 When persisting client-supplied bytes, also pass the optional, synchronous `assertInputCommitAllowed` to the final write guard. It checks the current upload policy. Do not call it for text-only actions, agent-generated input, or already accepted results. It does not replace the invocation guard.
 
+If `toolContext.privateSession` is `true`, [save nothing](/concepts/private-sessions#plugin-authors) across sessions.
+
 ### Owner-authorized continuations
 
 To participate when the parent resumes after an explicit `sessions_yield`, register an `OpenClawPluginToolFactory<2>` descriptor through `api.registerTool`:

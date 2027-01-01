@@ -390,6 +390,31 @@ describe("/session conversation bindings", () => {
   });
 
   it.each([
+    { command: "/session idle 2h", privateDm: true, warns: true },
+    { command: "/session idle off", privateDm: true, warns: false },
+    { command: "/session idle 2h", privateDm: false, warns: false },
+  ])(
+    "$command warns about leaving private mode: $warns (private DM: $privateDm)",
+    async ({ command, privateDm, warns }) => {
+      const binding = threadBinding();
+      if (privateDm) {
+        binding.metadata = { ...binding.metadata, privateReturnSessionKey: "agent:main:dm" };
+      }
+      hoisted.resolveBinding.mockReturnValue(binding);
+      hoisted.setThreadIdle.mockReturnValue([
+        {
+          targetSessionKey: binding.targetSessionKey,
+          boundAt: binding.boundAt,
+          lastActivityAt: Date.now(),
+          idleTimeoutMs: 2 * hour,
+        },
+      ]);
+      const reply = (await handleSessionCommand(threadParams(command), true))?.reply?.text;
+      expect(reply?.includes("this DM leaves private mode")).toBe(warns);
+    },
+  );
+
+  it.each([
     ["active", now, 2 * hour],
     ["out-of-range activity", 8_700_000_000_000_000, 2 * hour],
     ["overflowed timeout", now, Number.MAX_SAFE_INTEGER],

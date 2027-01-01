@@ -413,7 +413,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     modelId,
   });
   assertActiveRun();
-  const { memoryAudience, release: releaseMemoryAudience } =
+  const { release: releaseMemoryAudience, ...memoryFacts } =
     await resolveEmbeddedAttemptMemoryAudience({
       run: params,
       agentId: workspaceResolution.agentId,
@@ -489,7 +489,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     sessionKey: resolvedSessionKey,
     toolUsageRankingSeed: entry?.toolUsageRankingSeed,
     promptCacheKeepWarm: params.promptCacheKeepWarm ?? entry?.promptCacheKeepWarm,
-    memoryAudience,
+    ...memoryFacts,
     conversationRecall: params.conversationRecall,
     promptCacheKey: params.promptCacheKey,
     promptCacheLifecycleRevision: entry?.lifecycleRevision,

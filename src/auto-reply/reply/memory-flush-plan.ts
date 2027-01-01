@@ -117,6 +117,7 @@ function resolveMemoryFlushPlanForRun(
 type ChatMemoryFlushParams = Parameters<typeof resolveMemoryFlushPlanForRun>[0] & {
   sessionKey?: string;
   incognito?: boolean;
+  privateSession?: boolean;
   writable: boolean;
 };
 
@@ -124,11 +125,13 @@ type ChatMemoryFlushParams = Parameters<typeof resolveMemoryFlushPlanForRun>[0] 
 export function resolveChatMemoryFlushPlan({
   sessionKey,
   incognito,
+  privateSession,
   writable,
   ...params
 }: ChatMemoryFlushParams): MemoryFlushPlanForRunResolution | null {
   if (
     incognito ||
+    privateSession ||
     isIncognitoSessionKey(sessionKey) ||
     (!writable && !isMemoryFlushPlanNativeProviderOwned())
   ) {

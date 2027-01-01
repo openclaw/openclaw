@@ -1,3 +1,5 @@
+import type { SessionBindingBindInput } from "openclaw/plugin-sdk/conversation-runtime";
+
 export type ThreadBindingTargetKind = "subagent" | "acp" | "session";
 
 export type ThreadBindingRecord = {
@@ -37,6 +39,7 @@ export type ThreadBindingManager = {
   ) => ThreadBindingRecord | null;
   bindTarget: (params: {
     assertCurrent?: () => void;
+    requireDurable?: boolean;
     threadId?: string | number;
     channelId?: string;
     createThread?: boolean;
@@ -50,9 +53,11 @@ export type ThreadBindingManager = {
     webhookId?: string;
     webhookToken?: string;
     metadata?: Record<string, unknown>;
+    lifetime?: SessionBindingBindInput["lifetime"];
   }) => Promise<ThreadBindingRecord | null>;
   unbindThread: (params: {
     assertCurrent?: () => void;
+    requireDurable?: boolean;
     threadId: string;
     expected?: ThreadBindingRecord;
     persist?: boolean;
@@ -61,6 +66,8 @@ export type ThreadBindingManager = {
     farewellText?: string;
   }) => Promise<ThreadBindingRecord | null>;
   unbindBySessionKey: (params: {
+    assertCurrent?: () => void;
+    requireDurable?: boolean;
     targetSessionKey: string;
     targetKind?: ThreadBindingTargetKind;
     reason?: string;

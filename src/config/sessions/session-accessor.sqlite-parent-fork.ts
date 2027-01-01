@@ -21,7 +21,11 @@ import { findSessionTranscriptHeader, isIndexedSessionEntry } from "./session-en
 import { normalizeSessionContextEntryBoundaries } from "./session-entry-navigation.js";
 import { isRetiredCompactionReplay } from "./session-model-context-entry.js";
 import { findLastCompletedForkIndex } from "./session-parent-fork-completion.js";
-import { createSessionTranscriptHeader } from "./transcript-header.js";
+import {
+  createSessionTranscriptHeader,
+  isPrivateTranscriptHeader,
+  markPrivateTranscriptHeader,
+} from "./transcript-header.js";
 import {
   isSessionTranscriptLeafControl,
   mergeSessionTranscriptVisiblePathWithOpaqueAppendPath,
@@ -44,6 +48,7 @@ export type ParentForkSourceTranscript = {
   labelsToWrite: Array<{ targetId: string; label?: string; timestamp?: string }>;
   leafId: string | null;
   preserveLeafControl: boolean;
+  privateSession: boolean;
 };
 
 const DEFAULT_PARENT_FORK_MAX_TOKENS = 100_000;
@@ -360,6 +365,7 @@ export function resolveParentForkSourceTranscript(
     leafId: forkFrom === "last-completed" ? lastBranchEntryId : tree.leafId,
     preserveLeafControl:
       forkFrom !== "last-completed" && isSessionTranscriptLeafControl(lastLeafUpdateNode?.entry),
+    privateSession: isPrivateTranscriptHeader(header),
   };
 }
 
@@ -536,7 +542,7 @@ export function buildForkedChildTranscriptEvents(params: {
     params.source.contextOnly ||
     params.source.preserveLeafControl ||
     hasForkHistory(params.source.branchEntries, "current");
-  const header = {
+  const base = {
     ...createSessionTranscriptHeader({
       cwd: params.source.cwd,
       sessionId: params.targetSessionId,
@@ -544,6 +550,7 @@ export function buildForkedChildTranscriptEvents(params: {
     }),
     parentSession: params.parentSessionFile,
   };
+  const header = params.source.privateSession ? markPrivateTranscriptHeader(base) : base;
   if (!keepHistory) {
     return [header];
   }

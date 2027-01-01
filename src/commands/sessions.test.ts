@@ -459,7 +459,7 @@ describe("sessionsCommand", () => {
     ]);
   });
 
-  it("exports session color and subagent lineage metadata in JSON output", async () => {
+  it("exports session color, privacy and subagent lineage metadata in JSON output", async () => {
     const lineage = {
       spawnedBy: "agent:main:main",
       spawnedWorkspaceDir: "/workspace/project",
@@ -474,6 +474,7 @@ describe("sessionsCommand", () => {
       label: "research helper",
       color: "blue",
       status: "done",
+      privateSession: true,
     } satisfies Partial<SessionEntry>;
     const store = await writeStore({
       "agent:main:child": makeSession("child-session", {
@@ -498,6 +499,7 @@ describe("sessionsCommand", () => {
     for (const key of ["agent:main:uncolored", "agent:main:cleared"]) {
       const row = payload.sessions?.find((session) => session.key === key);
       expect(row).not.toHaveProperty("color");
+      expect(row).not.toHaveProperty("privateSession");
     }
   });
 

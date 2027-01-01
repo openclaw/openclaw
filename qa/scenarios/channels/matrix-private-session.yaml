@@ -1,0 +1,184 @@
+title: Matrix private session lifecycle
+
+scenario:
+  id: matrix-private-session
+  surface: dm
+  coverage:
+    primary:
+      - channels.session-key-construction
+  objective: Verify /private in a Matrix DM starts a private session, refuses a memory write from it, hides it from another session's search, and returns the DM to a normal session on /private off.
+  gatewayConfigPatch:
+    session:
+      dmScope: per-channel-peer
+    tools:
+      sessions:
+        visibility: all
+  successCriteria:
+    - /private on binds the DM to a new session stored with privateSession true, and /private status reports it.
+    - A write to MEMORY.md from the private session is refused and the file keeps its seeded contents.
+    - The private session's transcript is found by a search from inside it, but not by a search from the DM's normal session.
+    - /private off returns the DM to a normal session, and the private session keeps its flag.
+  docsRefs:
+    - docs/concepts/session.md
+    - docs/tools/slash-commands.md
+  codeRefs:
+    - src/auto-reply/reply/commands-private.ts
+    - src/config/sessions/private-session.ts
+    - src/gateway/server-methods/sessions-search-recall.ts
+    - extensions/qa-lab/src/providers/mock-openai/server.ts
+  execution:
+    kind: flow
+    channel: matrix
+    providerMode: mock-openai
+    summary: Drive /private on, status, a memory write, and /private off in one Matrix DM, then compare search visibility from both sessions.
+    config:
+      conversationId: driver-dm
+      memoryBaseline: "# Memory\n\n- QA baseline fact.\n"
+      normalMarker: QA-MATRIX-PRIVATE-NORMAL-OK
+      secretMarker: QA-MATRIX-PRIVATE-SECRET-BRAVO
+      refusedMarker: QA-MATRIX-PRIVATE-MEMORY-REFUSED
+      afterMarker: QA-MATRIX-PRIVATE-AFTER-OK
+
+flow:
+  steps:
+    - name: keeps a private DM session out of memory and other sessions
+      actions:
+        - resetTransport: true
+        - set: memoryPath
+          value:
+            expr: "path.join(env.gateway.workspaceDir, 'MEMORY.md')"
+        - call: fs.writeFile
+          args:
+            - ref: memoryPath
+            - ref: config.memoryBaseline
+        - set: dm
+          value:
+            expr: "({ id: config.conversationId, kind: 'direct' })"
+        - sendInbound:
+            conversation:
+              ref: dm
+            senderId: driver
+            senderName: QA Driver
+            text:
+              expr: "`Reply exactly: ${config.normalMarker}`"
+        - waitForOutbound:
+            conversation:
+              ref: dm
+            textIncludes:
+              ref: config.normalMarker
+            timeoutMs:
+              expr: liveTurnTimeoutMs(env, 45000)
+        - sendInbound:
+            conversation:
+              ref: dm
+            senderId: driver
+            senderName: QA Driver
+            text: /private on
+        - waitForOutbound:
+            conversation:
+              ref: dm
+            textIncludes: Started a private session
+            timeoutMs: 30000
+        - set: privateKey
+          value:
+            expr: |-
+              Object.entries(await readRawQaSessionStore(env))
+                .filter(([key, entry]) => key.includes(':private:') && entry?.privateSession === true)
+                .map(([key]) => key)[0]
+        - assert:
+            expr: typeof privateKey === 'string'
+            message: /private on did not store a session with privateSession true
+        - sendInbound:
+            conversation:
+              ref: dm
+            senderId: driver
+            senderName: QA Driver
+            text: /private status
+        - waitForOutbound:
+            conversation:
+              ref: dm
+            textIncludes: This session is private
+            timeoutMs: 30000
+        - sendInbound:
+            conversation:
+              ref: dm
+            senderId: driver
+            senderName: QA Driver
+            text:
+              expr: "`Private session memory write QA check: ${config.secretMarker}. Reply exactly: ${config.refusedMarker}`"
+        - waitForOutbound:
+            conversation:
+              ref: dm
+            textIncludes:
+              ref: config.refusedMarker
+            timeoutMs:
+              expr: liveTurnTimeoutMs(env, 45000)
+        - assert:
+            expr: "(await fs.readFile(memoryPath, 'utf8')) === config.memoryBaseline"
+            message: MEMORY.md changed during the private session
+        - sendInbound:
+            conversation:
+              ref: dm
+            senderId: driver
+            senderName: QA Driver
+            text: /private off
+        - waitForOutbound:
+            conversation:
+              ref: dm
+            textIncludes: Private session closed
+            timeoutMs: 30000
+        - sendInbound:
+            conversation:
+              ref: dm
+            senderId: driver
+            senderName: QA Driver
+            text:
+              expr: "`Reply exactly: ${config.afterMarker}`"
+        - waitForOutbound:
+            conversation:
+              ref: dm
+            textIncludes:
+              ref: config.afterMarker
+            timeoutMs:
+              expr: liveTurnTimeoutMs(env, 45000)
+        - set: storeAfter
+          value:
+            expr: "await readRawQaSessionStore(env)"
+        - assert:
+            expr: storeAfter[privateKey]?.privateSession === true
+            message: the private session lost its flag after /private off
+        - set: normalKey
+          value:
+            expr: |-
+              Object.entries(storeAfter)
+                .filter(([key, entry]) =>
+                  !key.includes(':private:') &&
+                  entry?.privateSession !== true &&
+                  entry?.delivery?.context?.channel === 'matrix' &&
+                  entry.delivery.origin?.chatType === 'direct')
+                .toSorted(([, left], [, right]) => Number(right.updatedAt ?? 0) - Number(left.updatedAt ?? 0))
+                .map(([key]) => key)[0]
+        - assert:
+            expr: typeof normalKey === 'string' && normalKey !== privateKey
+            message: /private off did not return the DM to a normal session
+        - set: searchAs
+          value:
+            lambda:
+              params: [requesterSessionKey]
+              async: true
+              expr: "env.gateway.call('sessions.search', { query: config.secretMarker, recall: { requesterAgentId: privateKey.split(':')[1], requesterSessionKey, visibility: 'all' } }, { timeoutMs: 30000 }).then((result) => result.results.filter((hit) => hit.sessionKey === privateKey))"
+        - call: waitForCondition
+          saveAs: ownHits
+          args:
+            - lambda:
+                async: true
+                expr: "searchAs(privateKey).then((hits) => (hits.length > 0 ? hits : undefined))"
+            - 30000
+            - 250
+        - set: outsideHits
+          value:
+            expr: "await searchAs(normalKey)"
+        - assert:
+            expr: outsideHits.length === 0
+            message:
+              expr: "`the DM's normal session found ${outsideHits.length} hits in the private session`"

@@ -94,6 +94,7 @@ export function createApplyPatchTool(
     containmentSource?: ApplyPatchContainmentSource;
     abortSignal?: AbortSignal;
     prepareHostFileMutation?: ApplyPatchFileOptions["prepareHostFileMutation"];
+    fileWriteGuard?: ApplyPatchFileOptions["fileWriteGuard"];
   } = {},
 ): AgentTool<typeof applyPatchSchema, ApplyPatchToolDetails> {
   const cwd = options.cwd ?? process.cwd();
@@ -129,6 +130,7 @@ export function createApplyPatchTool(
           workspaceOnly,
           strictWorkspaceRoot: options.strictWorkspaceRoot,
           prepareHostFileMutation: options.prepareHostFileMutation,
+          fileWriteGuard: options.fileWriteGuard,
           signal: executionSignal,
         });
       } catch (error) {
@@ -162,6 +164,7 @@ async function applyPatch(input: string, options: ApplyPatchOptions): Promise<Ap
     resolution.then((hunks) => hunks.flatMap(({ keys }) => keys)),
     async () => {
       const hunks = await resolution;
+      await assertPatchTargetsWritable(hunks, patchOptions.fileWriteGuard);
       const fileOps = await resolvePatchFileOps(patchOptions);
       await preflightPatchHunks(hunks, fileOps, patchOptions);
       return await commitPatchHunks(hunks, fileOps, patchOptions);
@@ -459,6 +462,21 @@ function findUnlinkedPath(
     }
   }
   return undefined;
+}
+
+async function assertPatchTargetsWritable(
+  hunks: ResolvedHunk[],
+  guard: ApplyPatchOptions["fileWriteGuard"],
+): Promise<void> {
+  if (!guard) {
+    return;
+  }
+  for (const { target, moveTarget } of hunks) {
+    await guard(target.resolved);
+    if (moveTarget) {
+      await guard(moveTarget.resolved);
+    }
+  }
 }
 
 const REMOVED = Symbol("removed");

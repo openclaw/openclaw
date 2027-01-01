@@ -1401,6 +1401,7 @@ async function processCandidate(
             cfg,
             contextWindowTokens: summarize.contextWindow,
             sessionKey: candidate.sessionKey,
+            privateSession: entry.privateSession,
             writable: true,
           }),
         series,

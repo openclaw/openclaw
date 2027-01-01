@@ -8,8 +8,13 @@ import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 export function appendRawStream(
   createPayload: () => Record<string, unknown>,
   sessionKey: string | undefined,
+  privateSession?: boolean,
 ) {
-  if (!isTruthyEnvValue(process.env.OPENCLAW_RAW_STREAM) || isIncognitoSessionKey(sessionKey)) {
+  if (
+    !isTruthyEnvValue(process.env.OPENCLAW_RAW_STREAM) ||
+    privateSession === true ||
+    isIncognitoSessionKey(sessionKey)
+  ) {
     return;
   }
   const rawStreamPath =

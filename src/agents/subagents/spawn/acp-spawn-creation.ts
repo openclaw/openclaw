@@ -46,6 +46,7 @@ export function prepareAcpSpawnCreation(params: {
     parentPatch: {
       ...lineage,
       ...(params.parentEntry?.visibility === "draft" ? { visibility: "draft" as const } : {}),
+      ...(params.parentEntry?.privateSession ? { privateSession: true as const } : {}),
     },
     stamp: buildSessionCreationStamp({
       via: "spawn",

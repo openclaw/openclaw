@@ -694,7 +694,7 @@ async function initSessionStateAttemptLocked(
   sessionEntry.chatType ||= "direct";
   const threadLabel = normalizeOptionalString(ctx.ThreadLabel);
   if (threadLabel && !sessionEntry.displayName) {
-    sessionEntry.displayName = threadLabel;
+    sessionEntry.displayName = sessionEntry.privateSession ? "Private session" : threadLabel;
   }
   const alreadyForked = sessionEntryForkedFromParent(sessionEntry);
   if (params.signal?.aborted === true) {
@@ -943,6 +943,7 @@ async function initSessionStateAttemptLocked(
           ...sessionTarget,
           hookRunner,
           sessionId: previousSessionEntry.sessionId,
+          privateSession: previousSessionEntry.privateSession,
           reason: previousSessionEndReason,
           nextSessionId: sessionId,
           resetBoundaryId: resetBoundary?.boundaryId,
@@ -955,6 +956,7 @@ async function initSessionStateAttemptLocked(
         ...sessionTarget,
         sessionId,
         sessionFile: sessionKey,
+        privateSession: sessionEntry.privateSession,
       });
     }
     if (hookRunner.hasHooks("session_start")) {
@@ -962,6 +964,7 @@ async function initSessionStateAttemptLocked(
         sessionId,
         sessionKey,
         agentId,
+        privateSession: sessionEntry.privateSession,
         resumedFrom: previousSessionEntry?.sessionId,
       });
     }
