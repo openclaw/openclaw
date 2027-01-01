@@ -89,6 +89,8 @@ function fixture(
   const processEvent = vi.fn<CallManager["processEvent"]>(async () => ({ kind: "processed" }));
   const manager = {
     getActiveCalls: () => calls,
+    getCallByProviderCallId: (id: string) => calls.find((call) => call.providerCallId === id),
+    wasRefusedForCapacity: async () => false,
     endCall,
     processEvent,
     createAutoResponseGuard: () => ({

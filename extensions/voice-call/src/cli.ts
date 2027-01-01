@@ -496,7 +496,7 @@ export function registerVoiceCallCli(params: {
       ensureHistoryStateRuntime();
       const storePath = path.dirname(resolveDefaultStorePath(config));
       if (options.callId) {
-        const call = await findCallInStore(storePath, options.callId);
+        const call = await findCallInStore(storePath, options.callId, undefined, "status");
         writeCliJson(call ?? { found: false });
         return;
       }

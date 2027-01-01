@@ -8,6 +8,7 @@ import type { CallEndResult, CallManagerContext, StreamSessionIssuer } from "./m
 import {
   isCallAdmitted,
   processEvent as processManagerEvent,
+  type ProcessEventOptions,
   type ProcessEventResult,
 } from "./manager/events.js";
 import { getCallByProviderCallId as getCallByProviderCallIdFromMaps } from "./manager/lookup.js";
@@ -25,12 +26,17 @@ import { copyCallRecord } from "./manager/state.js";
 import {
   canOpenCallRecordStore,
   findCallInStore,
+  findCapacityRefusal,
   getCallHistoryFromStore,
   loadActiveCallsFromStore,
   persistCallRecord,
 } from "./manager/store.js";
 import { resolveVoiceCallSecondsTimerDelayMs } from "./manager/timer-delays.js";
-import { resolveCallMaxDurationSeconds, startMaxDurationTimer } from "./manager/timers.js";
+import {
+  isInboundCallOverdue,
+  resolveCallMaxDurationSeconds,
+  startMaxDurationTimer,
+} from "./manager/timers.js";
 import type { VoiceCallProvider } from "./providers/base.js";
 import { resolveCallAgentId } from "./resolve-call-agent-id.js";
 import type { VoiceCallStateRuntime } from "./runtime-state.js";
@@ -293,14 +299,16 @@ export class CallManager {
     }
     const timers: Array<{ callId: CallId; deadline: number }> = [];
     for (const [callId, call] of verified) {
+      const live = call.state === "speaking" || call.state === "listening";
+      const cappedInbound =
+        call.direction === "inbound" && this.config.maxConcurrentInboundCalls !== undefined;
       const maxDurationAnchor =
-        call.answeredAt ??
-        (call.state === "speaking" || call.state === "listening" ? call.startedAt : undefined);
+        call.answeredAt ?? (live || cappedInbound ? call.startedAt : undefined);
       if (maxDurationAnchor !== undefined && !TerminalStates.has(call.state)) {
         const maxDurationMs = resolveVoiceCallSecondsTimerDelayMs(
           resolveCallMaxDurationSeconds(call, this.config.maxDurationSeconds),
         );
-        if (call.answeredAt === undefined) {
+        if (live && call.answeredAt === undefined) {
           call.answeredAt = maxDurationAnchor;
           await persistCallRecord(this.storePath, call, this.stateRuntime);
         }
@@ -376,14 +384,14 @@ export class CallManager {
           resolveCallMaxDurationSeconds(call, this.config.maxDurationSeconds),
         );
         const expired = now - (call.answeredAt ?? call.startedAt) > maxAgeMs;
-        if (
-          expired ||
-          !isCallAdmitted(this.config, {
-            direction: call.direction,
-            from: call.from,
-            isCallback: typeof call.metadata?.callbackOfCallId === "string",
-          })
-        ) {
+        const admitted = isCallAdmitted(this.config, {
+          direction: call.direction,
+          from: call.from,
+          isCallback: typeof call.metadata?.callbackOfCallId === "string",
+        });
+        const timerOwnsExpiry =
+          call.direction === "inbound" && this.config.maxConcurrentInboundCalls !== undefined;
+        if (!admitted || (expired && !timerOwnsExpiry)) {
           const reason = expired ? "timeout" : "hangup-bot";
           if (expired) {
             skippedOlderThanMaxDuration += 1;
@@ -542,8 +550,8 @@ export class CallManager {
     };
   }
 
-  processEvent(event: NormalizedEvent): Promise<ProcessEventResult> {
-    return this.runOperation(() => processManagerEvent(this.getContext(), event));
+  processEvent(event: NormalizedEvent, options?: ProcessEventOptions): Promise<ProcessEventResult> {
+    return this.runOperation(() => processManagerEvent(this.getContext(), event, options));
   }
 
   createAutoResponseGuard(call: CallRecord): {
@@ -658,8 +666,24 @@ export class CallManager {
     });
   }
 
+  isInboundCallOverdue(call: CallRecord): boolean {
+    return isInboundCallOverdue(this.config, call);
+  }
+
   getActiveCalls(): CallRecord[] {
     return Array.from(this.activeCalls.values());
+  }
+
+  async wasRefusedForCapacity(providerCallId: string): Promise<boolean> {
+    // An uncapped webhook can serve media before the replacement runtime owns state.
+    try {
+      return Boolean(await findCapacityRefusal(this.storePath, providerCallId, this.stateRuntime));
+    } catch (error) {
+      if (this.config.maxConcurrentInboundCalls !== undefined) {
+        throw error;
+      }
+      return false;
+    }
   }
 
   async getCallFromMemoryOrStore(callId: CallId): Promise<CallRecord | undefined> {
@@ -667,7 +691,9 @@ export class CallManager {
     if (active) {
       return active;
     }
-    return this.runOperation(() => findCallInStore(this.storePath, callId, this.stateRuntime));
+    return this.runOperation(() =>
+      findCallInStore(this.storePath, callId, this.stateRuntime, "status"),
+    );
   }
 
   async getCallHistory(limit = 50): Promise<CallRecord[]> {

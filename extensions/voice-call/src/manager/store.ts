@@ -7,6 +7,8 @@ import { getOptionalVoiceCallStateRuntime, type VoiceCallStateRuntime } from "..
 import { CallRecordSchema, TerminalStates, type CallId, type CallRecord } from "../types.js";
 import {
   MAX_CALL_REPLAY_KEYS,
+  MAX_MANAGER_REPLAY_KEYS,
+  WEBHOOK_REPLAY_RESPONSE_TTL_MS,
   rememberManagerReplayKey,
   trimCallReplayKeys,
 } from "./replay-keys.js";
@@ -295,6 +297,33 @@ async function readCallRecordEvents(stores: CallRecordStateStores): Promise<Call
     });
 }
 
+function refusalStore(storePath: string, stateRuntime?: VoiceCallStateRuntime["state"]) {
+  const state = stateRuntime ?? getOptionalVoiceCallStateRuntime()?.state;
+  if (!state) {
+    throw new Error("Voice Call state runtime not initialized");
+  }
+  return state.openKeyedStoreV2<CallRecord>({
+    namespace: "inbound-capacity-refusals",
+    maxEntries: MAX_MANAGER_REPLAY_KEYS,
+    env: { ...process.env, OPENCLAW_STATE_DIR: storePath },
+  });
+}
+
+export async function findCapacityRefusal(
+  storePath: string,
+  providerCallId: string,
+  stateRuntime?: VoiceCallStateRuntime["state"],
+) {
+  try {
+    return await refusalStore(storePath, stateRuntime).lookup(providerCallId);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "PLUGIN_STATE_INVALID_INPUT") {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 export async function persistCallRecord(
   storePath: string,
   call: CallRecord,
@@ -302,6 +331,14 @@ export async function persistCallRecord(
   options?: { assertCurrent?: () => void },
 ): Promise<void> {
   try {
+    if (call.providerCallId && call.metadata?.rejectionReason === "inbound-capacity") {
+      await refusalStore(storePath, stateRuntime).register(
+        call.providerCallId,
+        { ...call, from: "unknown", to: "unknown", transcript: [] },
+        { ttlMs: WEBHOOK_REPLAY_RESPONSE_TTL_MS, assertCurrent: options?.assertCurrent },
+      );
+      return;
+    }
     const stores = createCallRecordStateStores(storePath, stateRuntime);
     const order = nextCallRecordOrder();
     const eventKey = `event:${order.persistedAt.toString(36)}:${String(order.sequence).padStart(6, "0")}:${randomUUID()}`;
@@ -372,12 +409,20 @@ export async function findCallInStore(
   storePath: string,
   callId: string,
   stateRuntime?: VoiceCallStateRuntime["state"],
+  purpose?: "status",
 ): Promise<CallRecord | undefined> {
   const calls = await readCallRecordEvents(createCallRecordStateStores(storePath, stateRuntime));
   const match =
     calls.findLast((call) => call.callId === callId) ??
     calls.findLast((call) => call.providerCallId === callId);
-  return match ? calls.findLast((call) => call.callId === match.callId) : undefined;
+  const latest = match && calls.findLast((call) => call.callId === match.callId);
+  if (purpose === "status" && (!latest || latest.metadata?.rejectionReason === "inbound-policy")) {
+    return (
+      (await findCapacityRefusal(storePath, latest?.providerCallId ?? callId, stateRuntime)) ??
+      latest
+    );
+  }
+  return latest;
 }
 
 export async function getCallHistoryFromStore(

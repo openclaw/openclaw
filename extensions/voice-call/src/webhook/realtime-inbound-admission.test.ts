@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { normalizeVoiceCallConfig } from "../config.js";
-import type { NormalizedEvent, WebhookContext } from "../types.js";
+import type { CallRecord, NormalizedEvent, WebhookContext } from "../types.js";
 import { acceptRealtimeInboundRequest } from "./realtime-inbound-admission.js";
 
 describe("acceptRealtimeInboundRequest", () => {
@@ -29,8 +29,21 @@ describe("acceptRealtimeInboundRequest", () => {
     };
     const registered = new Set<string>();
     const manager = {
-      getCallByProviderCallId: (providerCallId: string) =>
-        registered.has(providerCallId) ? { callId: providerCallId } : undefined,
+      getCallByProviderCallId: (providerCallId: string): CallRecord | undefined =>
+        registered.has(providerCallId)
+          ? {
+              callId: providerCallId,
+              providerCallId,
+              provider: "twilio",
+              direction: "inbound",
+              state: "ringing",
+              from: event.from,
+              to: event.to,
+              startedAt: event.timestamp,
+              transcript: [],
+              processedEventIds: [],
+            }
+          : undefined,
     };
     const processEvents = vi.fn(async (events: NormalizedEvent[]) => {
       registered.add(events[0]?.providerCallId ?? "");

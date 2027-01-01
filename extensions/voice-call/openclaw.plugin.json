@@ -318,7 +318,8 @@
         "silenceTimeoutMs",
         "transcriptTimeoutMs",
         "ringTimeoutMs",
-        "maxConcurrentCalls"
+        "maxConcurrentCalls",
+        "maxConcurrentInboundCalls"
       ]
     },
     {
@@ -698,6 +699,10 @@
         "minimum": 1
       },
       "ringTimeoutMs": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "maxConcurrentInboundCalls": {
         "type": "integer",
         "minimum": 1
       },

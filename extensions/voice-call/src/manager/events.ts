@@ -23,8 +23,13 @@ import { updateCall } from "./mutations.js";
 import { endCall } from "./outbound.js";
 import { appendCallReplayKey, rememberManagerReplayKey } from "./replay-keys.js";
 import { addTranscriptEntry, copyCallRecord, transitionState } from "./state.js";
-import { findCallInStore, persistCallRecord } from "./store.js";
-import { resolveTranscriptWaiter, startMaxDurationTimer } from "./timers.js";
+import { findCallInStore, findCapacityRefusal, persistCallRecord } from "./store.js";
+import {
+  isInboundCallOverdue,
+  resolveCallMaxDurationSeconds,
+  resolveTranscriptWaiter,
+  startMaxDurationTimer,
+} from "./timers.js";
 
 const log = createSubsystemLogger("voice-call/events");
 
@@ -37,6 +42,46 @@ export type ProcessEventResult =
       transcript: string;
       waiterResolved: boolean;
     };
+
+export type ProcessEventOptions = {
+  transport?: "busy";
+  onInboundAdmitted?: () => void;
+};
+
+async function confirmCapacityRefusalEnded(
+  ctx: CallManagerContext,
+  providerCallId: string,
+  end: { reason: EndReason; endedAt: number; dedupeKey?: string },
+): Promise<void> {
+  const refusal = await findCapacityRefusal(ctx.storePath, providerCallId, ctx.stateRuntime);
+  if (!refusal || TerminalStates.has(refusal.state)) {
+    return;
+  }
+  const next = copyCallRecord(refusal);
+  if (end.dedupeKey) {
+    appendCallReplayKey(next.processedEventIds, end.dedupeKey);
+  }
+  next.state = end.reason;
+  next.endReason = end.reason;
+  next.endedAt = end.endedAt;
+  next.metadata = { ...next.metadata };
+  delete next.metadata.hangupStatus;
+  await persistCallRecord(ctx.storePath, next, ctx.stateRuntime);
+}
+
+function inboundCapacityReached(ctx: CallManagerContext): boolean {
+  const limit = ctx.config.maxConcurrentInboundCalls;
+  if (limit === undefined || ctx.activeCalls.size < limit) {
+    return false;
+  }
+  let count = 0;
+  for (const call of ctx.activeCalls.values()) {
+    if (call.direction === "inbound" && ++count >= limit) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function isCallAdmitted(
   config: CallManagerContext["config"],
@@ -176,6 +221,7 @@ async function hangUpAfterCarrierError(
 export async function processEvent(
   ctx: CallManagerContext,
   event: NormalizedEvent,
+  options?: ProcessEventOptions,
 ): Promise<ProcessEventResult> {
   if (event.type === "call.ended" || (event.type === "call.error" && !event.retryable)) {
     const call =
@@ -201,12 +247,13 @@ export async function processEvent(
       }
     }
   }
-  return ctx.mutationQueue.enqueue("state", () => processEventInQueue(ctx, event));
+  return ctx.mutationQueue.enqueue("state", () => processEventInQueue(ctx, event, options));
 }
 
 async function processEventInQueue(
   ctx: CallManagerContext,
   event: NormalizedEvent,
+  options?: ProcessEventOptions,
 ): Promise<ProcessEventResult> {
   const dedupeKey = event.dedupeKey || event.id;
   if (ctx.processedEventIds.has(dedupeKey)) {
@@ -221,13 +268,49 @@ async function processEventInQueue(
 
   let providerCallId = event.providerCallId;
   let retained: CallRecord | undefined;
+  let refusedForCapacity = false;
   if (!call) {
     retained = await findCallInStore(ctx.storePath, event.callId, ctx.stateRuntime);
     if (!retained && providerCallId && providerCallId !== event.callId) {
       retained = await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
     }
-    if (retained && retained.metadata?.rejectionReason !== "inbound-policy") {
+    if (
+      (!retained || retained.metadata?.rejectionReason === "inbound-policy") &&
+      providerCallId &&
+      event.direction === "inbound"
+    ) {
+      retained = await findCapacityRefusal(ctx.storePath, providerCallId, ctx.stateRuntime);
+      if (retained?.processedEventIds.includes(dedupeKey)) {
+        return { kind: "ignored" };
+      }
+    }
+    refusedForCapacity =
+      retained?.metadata?.rejectionReason === "inbound-capacity" &&
+      retained.providerCallId === providerCallId &&
+      event.direction === "inbound" &&
+      event.type !== "call.ended" &&
+      !(event.type === "call.error" && !event.retryable);
+    if (
+      retained &&
+      !refusedForCapacity &&
+      retained.metadata?.rejectionReason !== "inbound-policy"
+    ) {
       call = ctx.activeCalls.get(retained.callId);
+      if (
+        !call &&
+        retained.metadata?.rejectionReason === "inbound-capacity" &&
+        retained.providerCallId &&
+        !TerminalStates.has(retained.state) &&
+        (event.type === "call.ended" || event.type === "call.error")
+      ) {
+        await confirmCapacityRefusalEnded(ctx, retained.providerCallId, {
+          reason: event.type === "call.ended" ? event.reason : "error",
+          endedAt: event.timestamp,
+          dedupeKey,
+        });
+        rememberManagerReplayKey(ctx.processedEventIds, dedupeKey);
+        return { kind: "processed" };
+      }
       if (!call) {
         return TerminalStates.has(retained.state)
           ? { kind: "ignored" }
@@ -244,20 +327,37 @@ async function processEventInQueue(
       providerCallId = call.providerCallId;
     }
   }
+  if (
+    call &&
+    event.type !== "call.ended" &&
+    event.type !== "call.error" &&
+    isInboundCallOverdue(ctx.config, call)
+  ) {
+    return { kind: "ignored" };
+  }
   if (!call && providerCallId && event.direction) {
     const callback =
       event.direction === "inbound" ? await findRecentOutboundCallback(ctx, event.from) : undefined;
-    if (
-      !isCallAdmitted(ctx.config, {
-        direction: event.direction,
-        from: event.from,
-        isCallback: callback !== undefined,
-      })
-    ) {
+    const allowed = isCallAdmitted(ctx.config, {
+      direction: event.direction,
+      from: event.from,
+      isCallback: callback !== undefined,
+    });
+    const full =
+      refusedForCapacity ||
+      (allowed &&
+        event.direction === "inbound" &&
+        event.type !== "call.ended" &&
+        !(event.type === "call.error" && !event.retryable) &&
+        inboundCapacityReached(ctx));
+    if (options?.transport === "busy" && !full) {
+      return { kind: "ignored" };
+    }
+    if (!allowed || full) {
       const pid = providerCallId;
       if (!ctx.provider) {
         log.warn(
-          `Inbound call rejected by policy but no provider to hang up (providerCallId: ${pid}, caller=${redactIdentifier(event.from)}); call will time out on provider side.`,
+          `Inbound call rejected by ${full ? "capacity" : "policy"} but no provider to hang up (providerCallId: ${pid}, caller=${redactIdentifier(event.from)}); call will time out on provider side.`,
         );
         return { kind: "ignored" };
       }
@@ -266,31 +366,42 @@ async function processEventInQueue(
       }
       const callId = event.callId ?? pid;
       const now = Date.now();
-      await persistCallRecord(
-        ctx.storePath,
-        {
-          callId: event.callId || pid,
-          providerCallId: pid,
-          provider: ctx.provider.name,
-          direction: "inbound",
-          state: "hangup-bot",
-          from: event.from || "unknown",
-          to: event.to || ctx.config.fromNumber || "unknown",
-          startedAt: event.timestamp || now,
-          endedAt: now,
-          endReason: "hangup-bot",
-          transcript: [],
-          processedEventIds: [dedupeKey],
-          metadata: { rejectionReason: "inbound-policy" },
-        },
-        ctx.stateRuntime,
-      );
+      if (refusedForCapacity && retained) {
+        appendCallReplayKey(retained.processedEventIds, dedupeKey);
+        await persistCallRecord(ctx.storePath, retained, ctx.stateRuntime);
+      } else {
+        await persistCallRecord(
+          ctx.storePath,
+          {
+            callId: event.callId || pid,
+            providerCallId: pid,
+            provider: ctx.provider.name,
+            direction: "inbound",
+            ...(full
+              ? { state: "ringing" as const }
+              : {
+                  state: "hangup-bot" as const,
+                  endedAt: now,
+                  endReason: "hangup-bot" as const,
+                }),
+            from: event.from || "unknown",
+            to: event.to || ctx.config.fromNumber || "unknown",
+            startedAt: event.timestamp || now,
+            transcript: [],
+            processedEventIds: [dedupeKey],
+            metadata: full
+              ? { rejectionReason: "inbound-capacity", hangupStatus: "unconfirmed" }
+              : { rejectionReason: "inbound-policy" },
+          },
+          ctx.stateRuntime,
+        );
+      }
       if (ctx.isStopping()) {
         return { kind: "processed" };
       }
       rememberManagerReplayKey(ctx.rejectedProviderCallIds, pid);
       rememberManagerReplayKey(ctx.processedEventIds, dedupeKey);
-      log.info(`Rejecting inbound call by policy: ${pid}`);
+      log.info(`Rejecting inbound call by ${full ? "capacity" : "policy"}: ${pid}`);
       ctx.trackCallWork(
         ctx.provider
           .hangupCall({
@@ -298,10 +409,24 @@ async function processEventInQueue(
             providerCallId: pid,
             reason: "hangup-bot",
           })
+          .then(
+            async () => {
+              if (full) {
+                await ctx.mutationQueue.enqueue("state", () =>
+                  confirmCapacityRefusalEnded(ctx, pid, {
+                    reason: "hangup-bot",
+                    endedAt: Date.now(),
+                  }),
+                );
+              }
+            },
+            (err: unknown) => {
+              ctx.rejectedProviderCallIds.delete(pid);
+              log.warn(`Failed to reject inbound call ${pid}: ${formatErrorMessage(err)}`);
+            },
+          )
           .catch((err: unknown) => {
-            ctx.rejectedProviderCallIds.delete(pid);
-            const message = formatErrorMessage(err);
-            log.warn(`Failed to reject inbound call ${pid}: ${message}`);
+            log.warn(`Failed to record hangup for refused call ${pid}: ${formatErrorMessage(err)}`);
           }),
       );
       return { kind: "processed" };
@@ -345,6 +470,7 @@ async function processEventInQueue(
     await persistCallRecord(ctx.storePath, call, ctx.stateRuntime);
     ctx.activeCalls.set(callId, call);
     ctx.providerCallIdMap.set(providerCallId, callId);
+    options?.onInboundAdmitted?.();
     log.info(`Created ${event.direction} call record: ${callId} caller=${redactIdentifier(from)}`);
     event.callId = call.callId;
   }
@@ -379,6 +505,28 @@ async function processEventInQueue(
       effects.push(startDurationTimer);
     }
   };
+  if (
+    activeCall.direction === "inbound" &&
+    ctx.config.maxConcurrentInboundCalls !== undefined &&
+    !ctx.maxDurationTimers.has(activeCall.callId) &&
+    activeCall.answeredAt === undefined
+  ) {
+    effects.push(() => {
+      if (activeCall.answeredAt === undefined) {
+        startMaxDurationTimer({
+          ctx,
+          callId: activeCall.callId,
+          timeoutMs: Math.max(
+            1,
+            activeCall.startedAt +
+              resolveCallMaxDurationSeconds(activeCall, ctx.config.maxDurationSeconds) * 1000 -
+              Date.now(),
+          ),
+          onTimeout: (callId) => endCall(ctx, callId, { reason: "timeout" }),
+        });
+      }
+    });
+  }
   const publishProviderCallId = (terminal = false) => {
     if (!providerCallId || providerCallId === previousProviderCallId) {
       return;

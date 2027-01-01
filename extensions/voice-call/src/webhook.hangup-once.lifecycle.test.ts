@@ -26,6 +26,7 @@ import { TwilioProvider } from "./providers/twilio.js";
 import { getOptionalVoiceCallStateRuntime } from "./runtime-state.js";
 import type { CallRecord, WebhookContext, WebhookParseOptions } from "./types.js";
 import { VoiceCallWebhookServer } from "./webhook.js";
+import { RealtimeCallHandler } from "./webhook/realtime-handler.js";
 
 const createConfig = (overrides: Partial<VoiceCallConfig> = {}): VoiceCallConfig => {
   const base = normalizeVoiceCallConfig({
@@ -51,6 +52,7 @@ async function postWebhookForm(baseUrl: string, body: string) {
 
 async function withWebhook(
   run: (fixture: {
+    server: VoiceCallWebhookServer;
     manager: CallManager;
     provider: VoiceCallProvider;
     url: string;
@@ -80,6 +82,7 @@ async function withWebhook(
     const url = await server.start();
     await manager.initialize(provider, url);
     await run({
+      server,
       manager,
       provider,
       url,
@@ -476,6 +479,163 @@ describe("Voice-call webhook lifecycle", () => {
       { provider, config },
     );
   });
+
+  it("returns Gather on the first signed inbound listen redirect without a cap", async () => {
+    const authToken = "local-fixture";
+    const provider = new TwilioProvider({ accountSid: "AC-fixture", authToken });
+    const config = createConfig({ provider: "twilio", inboundPolicy: "open" });
+    await withWebhook(
+      async ({ url }) => {
+        provider.setPublicUrl(url);
+        const target = new URL(url);
+        target.searchParams.set("flow", "listen");
+        const form = new URLSearchParams({
+          CallSid: "CAlisten",
+          Direction: "inbound",
+          From: "+15552222222",
+          To: "+15550000000",
+        });
+        form.sort();
+        const material = target.toString() + [...form].map(([key, value]) => key + value).join("");
+        const signature = crypto.createHmac("sha1", authToken).update(material).digest("base64");
+        const response = await fetch(target, {
+          method: "POST",
+          headers: { "x-twilio-signature": signature },
+          body: form,
+        });
+        expect(response.status).toBe(200);
+        expect(await response.text()).toContain("<Gather");
+      },
+      { provider, config },
+    );
+  });
+
+  it.each([
+    ["open", true, false],
+    ["allowlist", true, false],
+    ["open", false, false],
+    ["open", false, true],
+  ] as const)(
+    "limits %s inbound Twilio streams before issuing TwiML (realtime=%s, busy=%s)",
+    async (inboundPolicy, realtime, busy) => {
+      const authToken = "local-fixture";
+      const provider = new TwilioProvider(
+        {
+          accountSid: "AC-fixture",
+          authToken,
+        },
+        { streamPath: "/voice/stream" },
+      );
+      const config = createConfig({
+        provider: "twilio",
+        inboundPolicy,
+        allowFrom: ["+15552222222"],
+        maxConcurrentInboundCalls: 1,
+      });
+      config.realtime.enabled = realtime;
+      const hangup = vi
+        .spyOn(provider, "hangupCall")
+        .mockRejectedValueOnce(new Error("temporary"))
+        .mockResolvedValue();
+      await withWebhook(
+        async ({ server, manager, url }) => {
+          provider.setPublicUrl(url);
+          if (realtime) {
+            server.setRealtimeHandler(
+              new RealtimeCallHandler(
+                config.realtime,
+                manager,
+                () => {
+                  throw new Error("No media expected");
+                },
+                config.serve.path,
+                server.getStreamDisconnectLifecycle(),
+              ),
+            );
+          }
+          const send = async (sid: string, seq: string, status = "ringing", query = "") => {
+            const target = url + query;
+            const form = new URLSearchParams({
+              CallSid: sid,
+              Direction: "inbound",
+              From: "+15552222222",
+              To: "+15550000000",
+              CallStatus: status,
+              SequenceNumber: seq,
+            });
+            form.sort();
+            const material = target + [...form].map(([key, value]) => key + value).join("");
+            const signature = crypto
+              .createHmac("sha1", authToken)
+              .update(material)
+              .digest("base64");
+            const response = await fetch(target, {
+              method: "POST",
+              headers: { "x-twilio-signature": signature },
+              body: form,
+            });
+            expect(response.status).toBe(200);
+            return response.text();
+          };
+          if (!realtime) {
+            provider.registerCallStream("CAoutbound", "stream");
+            expect(await send("CAbusy", "1")).toContain("<Reject");
+            expect(manager.getActiveCalls()).toHaveLength(0);
+            provider.unregisterCallStream("CAoutbound", "stream");
+          }
+          expect(await send("CAone", "1")).toContain("<Stream ");
+          if (busy) {
+            provider.registerCallStream("CAone", "active");
+          }
+          const refusal = await send("CAtwo", "1");
+          expect(refusal).toContain("<Reject");
+          expect(await send("CAtwo", "1")).toBe(refusal);
+          expect(hangup).toHaveBeenCalledTimes(1);
+          const streamState = provider as unknown as {
+            callWebhookUrls: Map<string, string>;
+            streamAuthTokens: Map<string, string>;
+          };
+          expect(streamState.callWebhookUrls.has("CAtwo")).toBe(false);
+          expect(streamState.streamAuthTokens.has("CAtwo")).toBe(false);
+          if (!realtime) {
+            expect(streamState.callWebhookUrls.has("CAone")).toBe(true);
+            expect(streamState.streamAuthTokens.has("CAone")).toBe(true);
+          }
+          const unconfirmed = await manager.getCallFromMemoryOrStore("CAtwo");
+          expect(unconfirmed).toMatchObject({
+            state: "ringing",
+            metadata: { rejectionReason: "inbound-capacity", hangupStatus: "unconfirmed" },
+          });
+          expect(unconfirmed?.endedAt).toBeUndefined();
+          expect(unconfirmed?.endReason).toBeUndefined();
+          if (!realtime) {
+            hangup.mockClear();
+            hangup.mockRejectedValueOnce(new Error("temporary"));
+            expect(await send("CAstatus", "1", "ringing", "?type=status")).not.toContain("<Stream");
+            expect(streamState.callWebhookUrls.has("CAstatus")).toBe(false);
+            expect(streamState.streamAuthTokens.has("CAstatus")).toBe(false);
+          }
+          if (busy) {
+            provider.unregisterCallStream("CAone", "active");
+          }
+          await send("CAone", "2", "completed");
+          expect(manager.getActiveCalls()).toHaveLength(0);
+          expect(await send("CAtwo", "2")).toContain("<Reject");
+          expect(await send("CAtwo", "3")).toContain("<Reject");
+          expect(hangup).toHaveBeenCalledTimes(2);
+          expect(manager.getActiveCalls()).toHaveLength(0);
+          await vi.waitFor(async () => {
+            const confirmed = await manager.getCallFromMemoryOrStore("CAtwo");
+            expect(confirmed).toMatchObject({ state: "hangup-bot", endReason: "hangup-bot" });
+            expect(confirmed?.endedAt).toEqual(expect.any(Number));
+            expect(confirmed?.metadata?.hangupStatus).toBeUndefined();
+          });
+          expect(await send("CAthree", "1")).toContain("<Stream ");
+        },
+        { provider, config },
+      );
+    },
+  );
 
   it("retains a rejected event through failed hangup, duplicate delivery, and manager restart", async () => {
     const storePath = createTestStorePath();

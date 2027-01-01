@@ -16,6 +16,7 @@ function toVoiceCallStatus(call: CallRecord) {
     ...(call.answeredAt !== undefined ? { answeredAt: call.answeredAt } : {}),
     ...(call.endedAt !== undefined ? { endedAt: call.endedAt } : {}),
     ...(call.endReason !== undefined ? { endReason: call.endReason } : {}),
+    ...(call.metadata?.hangupStatus === "unconfirmed" ? { hangupStatus: "unconfirmed" } : {}),
   };
 }
 
@@ -43,6 +44,7 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
       `last state=${call.state}`,
       call.endReason ? `endReason=${call.endReason}` : undefined,
       endedAt ? `endedAt=${endedAt}` : undefined,
+      call.metadata?.hangupStatus === "unconfirmed" ? "hangup unconfirmed" : undefined,
     ].filter(Boolean);
     return `call is not active (${details.join(", ")})`;
   };

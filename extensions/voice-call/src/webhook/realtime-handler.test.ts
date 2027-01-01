@@ -154,6 +154,7 @@ function makeCallHarness(
       updateCallMetadata,
       getCallForStream: vi.fn<CallManager["getCallForStream"]>(async () => undefined),
       getCallByProviderCallId,
+      isInboundCallOverdue: () => false,
       ...options.deps?.manager,
     } as unknown as CallManager,
     (record) => ({

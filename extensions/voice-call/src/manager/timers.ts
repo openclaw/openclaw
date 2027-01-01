@@ -35,6 +35,21 @@ export function resolveCallMaxDurationSeconds(
     : configuredCap;
 }
 
+export function isInboundCallOverdue(
+  config: Pick<CallManagerContext["config"], "maxConcurrentInboundCalls" | "maxDurationSeconds">,
+  call: CallRecord,
+): boolean {
+  return (
+    call.direction === "inbound" &&
+    config.maxConcurrentInboundCalls !== undefined &&
+    Date.now() >=
+      (call.answeredAt ?? call.startedAt) +
+        resolveVoiceCallSecondsTimerDelayMs(
+          resolveCallMaxDurationSeconds(call, config.maxDurationSeconds),
+        )
+  );
+}
+
 export function clearMaxDurationTimer(
   ctx: Pick<MaxDurationTimerContext, "maxDurationTimers">,
   callId: CallId,
@@ -88,15 +103,26 @@ export function startMaxDurationTimer(params: {
           ) {
             result = await params.onTimeout(params.callId);
           }
-          if (!result.success) {
-            console.warn(
-              `[voice-call] Failed to end max-duration call ${params.callId}: ${result.error ?? "unknown error"}`,
-            );
+          if (result.success) {
+            return;
           }
+          console.warn(
+            `[voice-call] Failed to end max-duration call ${params.callId}: ${result.error ?? "unknown error"}`,
+          );
         } catch (error) {
           console.warn(
             `[voice-call] Failed to end max-duration call ${params.callId}: ${formatErrorMessage(error)}`,
           );
+        }
+        if (
+          call.direction === "inbound" &&
+          params.ctx.config.maxConcurrentInboundCalls !== undefined &&
+          !params.ctx.isStopping() &&
+          params.ctx.activeCalls.get(params.callId) === call &&
+          !TerminalStates.has(call.state) &&
+          !params.ctx.maxDurationTimers.has(params.callId)
+        ) {
+          startMaxDurationTimer({ ...params, timeoutMs: 5000 });
         }
       }
     })();

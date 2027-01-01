@@ -13,7 +13,11 @@ import {
   writeCallsToStore,
 } from "./manager.test-harness.js";
 import { MAX_CALL_REPLAY_KEYS } from "./manager/replay-keys.js";
-import { getCallHistoryFromStore, loadActiveCallsFromStore } from "./manager/store.js";
+import {
+  findCallInStore,
+  getCallHistoryFromStore,
+  loadActiveCallsFromStore,
+} from "./manager/store.js";
 import { PlivoProvider } from "./providers/plivo.js";
 import { setVoiceCallStateRuntime, type VoiceCallStateRuntime } from "./runtime-state.js";
 
@@ -180,6 +184,177 @@ it("prefers active provider state before persisted fallback", async () => {
     callId: "call-active",
     state: "answered",
   });
+});
+
+it.each([
+  [1, false],
+  [undefined, false],
+  [undefined, true],
+] as const)(
+  "keeps a refused call terminal after restart with limit %s and earlier policy refusal %s",
+  async (maxConcurrentInboundCalls, policy) => {
+    const storePath = createTestStorePath();
+    const answerCall = vi.fn(async () => {});
+    const provider = Object.assign(new FakeProvider("telnyx"), { answerCall });
+    await writeCallsToStore(storePath, [
+      ...(policy
+        ? [
+            completedCall({
+              provider: "telnyx",
+              callId: "refused",
+              providerCallId: "refused",
+              direction: "inbound",
+              state: "hangup-bot",
+              endReason: "hangup-bot",
+              metadata: { rejectionReason: "inbound-policy" },
+              processedEventIds: ["denied"],
+            }),
+          ]
+        : []),
+      completedCall({
+        provider: "telnyx",
+        callId: "refused",
+        providerCallId: "refused",
+        direction: "inbound",
+        state: "hangup-bot",
+        endReason: "hangup-bot",
+        metadata: { rejectionReason: "inbound-capacity" },
+        processedEventIds: ["first", "retry"],
+      }),
+    ]);
+    const manager = await restoreManager(
+      storePath,
+      { provider: "telnyx", inboundPolicy: "open", maxConcurrentInboundCalls },
+      provider,
+    );
+    const deliver = (id: string) =>
+      manager.processEvent({
+        type: maxConcurrentInboundCalls === undefined ? "call.initiated" : "call.ringing",
+        direction: "inbound",
+        callId: "refused",
+        providerCallId: "refused",
+        id,
+        timestamp: Date.now(),
+      });
+    expect(await manager.wasRefusedForCapacity("refused")).toBe(true);
+    const offline = await findCallInStore(storePath, "refused", undefined, "status");
+    expect(offline?.metadata?.rejectionReason).toBe("inbound-capacity");
+    expect(await manager.getCallFromMemoryOrStore("refused")).toEqual(offline);
+    const oversizedId = "x".repeat(513);
+    expect(await findCallInStore(storePath, oversizedId, undefined, "status")).toBeUndefined();
+    expect(await manager.getCallFromMemoryOrStore(oversizedId)).toBeUndefined();
+    await deliver("retry");
+    expect(provider.hangupCalls).toHaveLength(0);
+    await deliver("fresh");
+    expect(provider.hangupCalls).toHaveLength(1);
+    expect(manager.getActiveCalls()).toHaveLength(0);
+    expect(answerCall).not.toHaveBeenCalled();
+    await manager.stop();
+  },
+);
+
+it.each([false, true])(
+  "restores the remaining inbound ringing budget (first hangup fails: %s)",
+  async (failsOnce) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const storePath = createTestStorePath();
+    const provider = new FakeProvider();
+    await writeCallsToStore(storePath, [
+      makePersistedCall({
+        direction: "inbound",
+        state: "ringing",
+        answeredAt: undefined,
+        startedAt: Date.now() - 29000,
+      }),
+    ]);
+    const manager = await restoreManager(
+      storePath,
+      {
+        inboundPolicy: "open",
+        maxConcurrentInboundCalls: 1,
+        maxDurationSeconds: 30,
+        staleCallReaperSeconds: 0,
+      },
+      provider,
+    );
+    const hangup = vi.spyOn(provider, "hangupCall");
+    if (failsOnce) {
+      hangup.mockRejectedValueOnce(new Error("temporary"));
+    }
+    await vi.advanceTimersByTimeAsync(999);
+    expect(requireSingleActiveCall(manager).answeredAt).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    if (failsOnce) {
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(manager.getActiveCalls()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(hangup).toHaveBeenCalledTimes(2);
+    }
+    await manager.stop();
+    await expectExpired(manager, provider, storePath);
+  },
+);
+
+it("keeps an overdue capped call in its slot until the carrier confirms hangup", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const storePath = createTestStorePath();
+  const provider = new FakeProvider();
+  await writeCallsToStore(storePath, [
+    makePersistedCall({
+      callId: "overdue",
+      providerCallId: "overdue-provider",
+      direction: "inbound",
+      state: "ringing",
+      answeredAt: undefined,
+      startedAt: Date.now() - 31_000,
+    }),
+  ]);
+  const hangup = vi
+    .spyOn(provider, "hangupCall")
+    .mockRejectedValueOnce(new Error("temporary"))
+    .mockResolvedValue();
+  const manager = await restoreManager(
+    storePath,
+    {
+      inboundPolicy: "open",
+      maxConcurrentInboundCalls: 1,
+      maxDurationSeconds: 30,
+      staleCallReaperSeconds: 0,
+    },
+    provider,
+  );
+  await vi.advanceTimersByTimeAsync(1);
+  expect(hangup).toHaveBeenCalledTimes(1);
+  expect(requireSingleActiveCall(manager).callId).toBe("overdue");
+  await manager.processEvent({
+    type: "call.answered",
+    direction: "inbound",
+    callId: "overdue-provider",
+    providerCallId: "overdue-provider",
+    id: "late-answer",
+    timestamp: Date.now(),
+  });
+  expect(requireSingleActiveCall(manager)).toMatchObject({ state: "ringing" });
+  expect(requireSingleActiveCall(manager).answeredAt).toBeUndefined();
+  await manager.processEvent({
+    type: "call.ringing",
+    direction: "inbound",
+    callId: "next",
+    providerCallId: "next",
+    id: "next-ringing",
+    timestamp: Date.now(),
+  });
+  expect(requireSingleActiveCall(manager).callId).toBe("overdue");
+  expect(await manager.wasRefusedForCapacity("next")).toBe(true);
+  await vi.advanceTimersByTimeAsync(5000);
+  await manager.stop();
+  expect(
+    hangup.mock.calls
+      .filter(([input]) => input.callId === "overdue")
+      .map(([input]) => input.reason),
+  ).toEqual(["timeout", "timeout"]);
+  expect(manager.getActiveCalls()).toEqual([]);
+  expect((await loadActiveCallsFromStore(storePath)).activeCalls.size).toBe(0);
 });
 
 it.each([
@@ -481,8 +656,16 @@ it("restores open calls under new settings only after publication admits the cal
   expect(provider.hangupCalls).toEqual([]);
   expect((await loadActiveCallsFromStore(storePath)).activeCalls.size).toBe(1);
 
+  const refusal = manager.wasRefusedForCapacity("ordinary");
+  const beforePublication = await Promise.race([
+    refusal,
+    new Promise<string>((resolve) => {
+      setImmediate(() => resolve("blocked"));
+    }),
+  ]);
   admitted = true;
   publish();
+  expect(beforePublication).toBe(false);
   await initializing;
   await expectExpired(manager, provider, storePath);
 });

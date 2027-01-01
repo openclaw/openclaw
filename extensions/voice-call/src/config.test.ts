@@ -416,6 +416,8 @@ describe("normalizeVoiceCallConfig", () => {
   });
 
   it.each([
+    { maxConcurrentInboundCalls: 0 },
+    { maxConcurrentInboundCalls: 1.5 },
     { streaming: "invalid" },
     { realtime: null },
     { streaming: { providers: [] } },

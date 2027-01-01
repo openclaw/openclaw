@@ -701,6 +701,150 @@ describe("processEvent (functional inbound calls)", () => {
     },
   );
 
+  it("serializes inbound capacity and keeps a refused call terminal after a slot opens", async () => {
+    const { ctx, hangupCalls } = createRejectingInboundContext();
+    ctx.config = inboundConfig({ maxConcurrentInboundCalls: 1 });
+    const first = inboundEvent("first", "one");
+    await Promise.all([processEvent(ctx, first), processEvent(ctx, inboundEvent("second", "two"))]);
+    expect(ctx.activeCalls.size).toBe(1);
+    expect(requireFirstActiveCall(ctx).providerCallId).toBe("one");
+    expect(hangupCalls).toMatchObject([{ providerCallId: "two" }]);
+    await processEvent(ctx, { ...first, id: "end", type: "call.ended", reason: "completed" });
+    await processEvent(ctx, inboundEvent("retry", "two"));
+    expect(ctx.activeCalls.size).toBe(0);
+    await processEvent(ctx, inboundEvent("third", "three"));
+    expect(requireFirstActiveCall(ctx).providerCallId).toBe("three");
+    expect(hangupCalls).toHaveLength(1);
+  });
+
+  it("uses the shorter unanswered callback brief deadline", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const ctx = createContext({
+        provider: createProvider(),
+        config: inboundConfig({
+          maxConcurrentInboundCalls: 1,
+          inboundPolicy: "allowlist",
+          realtime: { enabled: true },
+          callbacks: { enabled: true, windowMinutes: 30, brief: { maxDurationSeconds: 30 } },
+        }),
+      });
+      await persistCallRecord(
+        ctx.storePath,
+        createCall({
+          callId: "previous",
+          providerCallId: "previous-provider",
+          direction: "outbound",
+          state: "completed",
+          to: "+15554444444",
+          startedAt: Date.now() - 1000,
+        }),
+      );
+      await processEvent(ctx, inboundEvent("callback", "callback-provider"));
+      expect(requireFirstActiveCall(ctx).metadata?.maxDurationSeconds).toBe(30);
+      await vi.advanceTimersByTimeAsync(29999);
+      expect(ctx.activeCalls.size).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(ctx.activeCalls.size).toBe(0));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps capacity refusal after losing the history snapshot", async () => {
+    const hangup = vi.fn(async () => {
+      throw new Error("temporary");
+    });
+    const ctx = createContext({
+      provider: createProvider({ hangupCall: hangup }),
+      config: inboundConfig({ maxConcurrentInboundCalls: 1 }),
+    });
+    const first = inboundEvent("first", "one");
+    await processEvent(ctx, first);
+    await processEvent(ctx, inboundEvent("second", "two"));
+    await processEvent(ctx, { ...first, id: "end", type: "call.ended", reason: "completed" });
+    const state = getOptionalVoiceCallStateRuntime()?.state;
+    if (!state) {
+      throw new Error("missing state");
+    }
+    const events = state.openKeyedStoreV2({
+      namespace: "call-record-events",
+      maxEntries: 1100,
+      env: { OPENCLAW_STATE_DIR: ctx.storePath },
+    });
+    for (const row of await events.entries()) {
+      await events.delete(row.key);
+    }
+    expect(await callStore.findCallInStore(ctx.storePath, "two", ctx.stateRuntime)).toBeUndefined();
+    await processEvent(ctx, inboundEvent("fresh", "two"));
+    expect(ctx.activeCalls.size).toBe(0);
+    expect(hangup).toHaveBeenCalledTimes(2);
+  });
+
+  it("allows exact redelivery after a capacity write fails without touching live recovery", async () => {
+    const { ctx, hangupCalls } = createRejectingInboundContext();
+    ctx.config = inboundConfig({ maxConcurrentInboundCalls: 1 });
+    await processEvent(ctx, inboundEvent("first", "one"));
+    const before = await callStore.getCallHistoryFromStore(ctx.storePath, 1000, ctx.stateRuntime);
+    const state = expectDefined(getOptionalVoiceCallStateRuntime()?.state, "state");
+    const open = state.openKeyedStoreV2.bind(state);
+    let fail = true;
+    const spy = vi.spyOn(state, "openKeyedStoreV2").mockImplementation((options) => {
+      const store = open(options);
+      if (options.namespace === "inbound-capacity-refusals" && fail) {
+        vi.spyOn(store, "register").mockRejectedValueOnce(new Error("refusal write failed"));
+      }
+      return store;
+    });
+    const deliver = () => processEvent(ctx, inboundEvent("same", "two"));
+    try {
+      await expect(deliver()).rejects.toThrow("refusal write failed");
+      expect(hangupCalls).toHaveLength(0);
+      fail = false;
+      await deliver();
+      await deliver();
+      expect(hangupCalls).toMatchObject([{ providerCallId: "two" }]);
+      expect(
+        await callStore.getCallHistoryFromStore(ctx.storePath, 1000, ctx.stateRuntime),
+      ).toEqual(before);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("persists a failed capacity retry before another delivery", async () => {
+    const hangup = vi.fn(async () => {
+      throw new Error("temporary");
+    });
+    const ctx = createContext({
+      provider: createProvider({ hangupCall: hangup }),
+      config: inboundConfig({ maxConcurrentInboundCalls: 1 }),
+    });
+    await processEvent(ctx, inboundEvent("first", "one"));
+    await processEvent(ctx, inboundEvent("second", "two"));
+    await processEvent(ctx, inboundEvent("third", "two"));
+    expect(hangup).toHaveBeenCalledTimes(2);
+    const stored = await callStore.findCapacityRefusal(ctx.storePath, "two", ctx.stateRuntime);
+    expect(await callStore.findCallInStore(ctx.storePath, "two", ctx.stateRuntime)).toBeUndefined();
+    const restored = await callStore.loadActiveCallsFromStore(ctx.storePath, ctx.stateRuntime);
+    expect([...restored.activeCalls.values()].map((call) => call.providerCallId)).toEqual(["one"]);
+    expect(stored?.processedEventIds).toEqual(["second", "third"]);
+  });
+
+  it("does not charge outbound calls against inbound capacity", async () => {
+    const ctx = createContext({ config: inboundConfig({ maxConcurrentInboundCalls: 1 }) });
+    registerCall(ctx, { callId: "outgoing", direction: "outbound" });
+    await processEvent(ctx, inboundEvent("first", "one"));
+    expect(ctx.activeCalls.size).toBe(2);
+  });
+
+  it("keeps concurrent inbound calls enabled when only the outbound limit is set", async () => {
+    const ctx = createContext({ config: inboundConfig({ maxConcurrentCalls: 1 }) });
+    await processEvent(ctx, inboundEvent("first", "one"));
+    await processEvent(ctx, inboundEvent("second", "two"));
+    expect(ctx.activeCalls.size).toBe(2);
+  });
+
   it.each(["created", "rejected"] as const)(
     "does not publish %s inbound calls before SQLite persistence succeeds",
     async (kind) => {

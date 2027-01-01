@@ -33,6 +33,12 @@ import {
 } from "./config.js";
 import { getHeader } from "./http-headers.js";
 import type { CallManager } from "./manager.js";
+import type { ProcessEventOptions } from "./manager/events.js";
+import {
+  MAX_MANAGER_REPLAY_KEYS as WEBHOOK_REPLAY_RESPONSE_MAX_ENTRIES,
+  WEBHOOK_REPLAY_RESPONSE_TTL_MS,
+} from "./manager/replay-keys.js";
+import { isInboundCallOverdue } from "./manager/timers.js";
 import type { MediaStreamConfig } from "./media-stream.js";
 import { MediaStreamHandler } from "./media-stream.js";
 import type { VoiceCallProvider } from "./providers/base.js";
@@ -95,8 +101,10 @@ function buildTwilioResponse(content = ""): WebhookResponsePayload {
   };
 }
 
-const WEBHOOK_REPLAY_RESPONSE_TTL_MS = 10 * 60 * 1000;
-const WEBHOOK_REPLAY_RESPONSE_MAX_ENTRIES = 10_000;
+const TWILIO_BUSY = buildTwilioResponse('<Reject reason="busy" />');
+const TWILIO_EMPTY = buildTwilioResponse("");
+const TWILIO_HANGUP = buildTwilioResponse("<Hangup />");
+const TWILIO_REJECTED = buildTwilioResponse('<Reject reason="rejected" />');
 const WEBHOOK_REPLAY_RESPONSE_PRUNE_INTERVAL = 64;
 
 type StreamSpeechGeneration = { paused: boolean };
@@ -312,7 +320,7 @@ export class VoiceCallWebhookServer {
           return false;
         }
         const call = this.manager.getCallByProviderCallId(callId);
-        if (!call) {
+        if (!call || isInboundCallOverdue(this.config, call)) {
           return false;
         }
         const twilio = this.provider as TwilioProvider;
@@ -675,10 +683,17 @@ export class VoiceCallWebhookServer {
         if (realtimeParams) {
           const callSid = realtimeParams.get("CallSid")?.trim();
           if (!callSid) {
-            return buildTwilioResponse('<Reject reason="rejected" />');
+            return TWILIO_REJECTED;
           }
           const direction = realtimeParams.get("Direction");
           const isInboundRealtimeRequest = !direction || direction === "inbound";
+          if (
+            isInboundRealtimeRequest &&
+            this.config.maxConcurrentInboundCalls === undefined &&
+            (await this.manager.wasRefusedForCapacity(callSid))
+          ) {
+            return TWILIO_REJECTED;
+          }
           if (
             isInboundRealtimeRequest &&
             !(await acceptRealtimeInboundRequest({
@@ -692,7 +707,7 @@ export class VoiceCallWebhookServer {
             }))
           ) {
             this.logger.info("Realtime inbound call rejected before stream setup");
-            return buildTwilioResponse('<Reject reason="rejected" />');
+            return TWILIO_REJECTED;
           }
           this.logger.info(
             `Serving realtime TwiML for Twilio call ${realtimeParams.get("CallSid") ?? "unknown"} (direction=${direction ?? "unknown"})`,
@@ -700,17 +715,67 @@ export class VoiceCallWebhookServer {
           return this.realtimeHandler!.buildTwiMLPayload(req, realtimeParams, callSid);
         }
 
+        const callSid =
+          this.provider.name === "twilio"
+            ? new URLSearchParams(ctx.rawBody).get("CallSid")?.trim()
+            : undefined;
         const parsed = this.provider.parseWebhookEvent(ctx, {
           verifiedRequestKey: verification.verifiedRequestKey,
+          ...(callSid && !this.manager.getCallByProviderCallId(callSid)
+            ? { deferInboundCallState: true }
+            : {}),
         });
-        if (!isReplay && (await this.processParsedEvents(parsed.events))) {
-          verification.releaseReplay?.();
+        if (
+          parsed.inboundBusy &&
+          this.config.maxConcurrentInboundCalls !== undefined &&
+          parsed.events.every(
+            (event) =>
+              event.direction === "inbound" &&
+              event.type !== "call.ended" &&
+              event.type !== "call.error" &&
+              event.providerCallId &&
+              !this.manager.getCallByProviderCallId(event.providerCallId),
+          )
+        ) {
+          if (!isReplay) {
+            for (const event of parsed.events) {
+              await this.manager.processEvent(event, { transport: "busy" });
+            }
+          }
+          return TWILIO_BUSY;
+        }
+        if (!isReplay) {
+          const acceptInboundCall = parsed.acceptInboundCall;
+          const replayable = await this.processParsedEvents(
+            parsed.events,
+            acceptInboundCall && { onInboundAdmitted: () => void acceptInboundCall() },
+          );
+          if (replayable) {
+            verification.releaseReplay?.();
+          }
         }
 
+        const isStatusCallback = ctx.query?.type === "status" || ctx.query?.type === "amd";
+        const inboundCallId = parsed.events.find(
+          (event) => event.direction === "inbound",
+        )?.providerCallId;
+        if (
+          this.provider.name === "twilio" &&
+          inboundCallId &&
+          (!isStatusCallback || parsed.acceptInboundCall)
+        ) {
+          if (await this.manager.wasRefusedForCapacity(inboundCallId)) {
+            return isStatusCallback ? TWILIO_EMPTY : TWILIO_BUSY;
+          }
+          const call = this.manager.getCallByProviderCallId(inboundCallId);
+          if (!isStatusCallback && call && isInboundCallOverdue(this.config, call)) {
+            return TWILIO_HANGUP;
+          }
+        }
         return {
           statusCode: parsed.statusCode ?? 200,
           headers: parsed.providerResponseHeaders,
-          body: parsed.providerResponseBody ?? "OK",
+          body: parsed.acceptInboundCall?.() ?? parsed.providerResponseBody ?? "OK",
         };
       };
 
@@ -769,7 +834,9 @@ export class VoiceCallWebhookServer {
       throw err;
     });
     const response = ownerResponse.then((payload) =>
-      this.provider.name === "twilio" ? buildTwilioResponse() : payload,
+      this.provider.name === "twilio" && payload !== TWILIO_BUSY && payload !== TWILIO_REJECTED
+        ? buildTwilioResponse()
+        : payload,
     );
     void response.catch(() => {});
     const cachedEntry = { expiresAt: now + WEBHOOK_REPLAY_RESPONSE_TTL_MS, response };
@@ -831,10 +898,15 @@ export class VoiceCallWebhookServer {
     );
   }
 
-  private async processParsedEvents(events: NormalizedEvent[]): Promise<boolean> {
+  private async processParsedEvents(
+    events: NormalizedEvent[],
+    options?: ProcessEventOptions,
+  ): Promise<boolean> {
     let replayable = false;
     for (const event of events) {
-      replayable = (await this.processEventWithAutoResponse(event)) || replayable;
+      replayable =
+        (await this.processEventWithAutoResponse(event, undefined, undefined, options)) ||
+        replayable;
     }
     return replayable;
   }
@@ -843,8 +915,11 @@ export class VoiceCallWebhookServer {
     event: NormalizedEvent,
     isCurrent?: () => boolean,
     isPaused?: () => boolean,
+    options?: ProcessEventOptions,
   ): Promise<boolean> {
-    const result = await this.manager.processEvent(event);
+    const result = await (options
+      ? this.manager.processEvent(event, options)
+      : this.manager.processEvent(event));
     if (result.kind !== "final-speech") {
       return result.replayable === true;
     }
