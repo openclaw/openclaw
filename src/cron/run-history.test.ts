@@ -9,6 +9,7 @@ import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { cronQuietTriggerDetail, cronRunLogEntryToDetail } from "./run-history-detail.js";
 import {
+  cronRunHistoryMatchesQuery,
   projectCronRunHistoryPage,
   selectCronRunHistoryPage,
   type ReadCronRunHistoryPageOptions,
@@ -146,6 +147,29 @@ function outcome(storeKey: string, receipt: string): CronRunHistoryWrite {
     }),
   };
 }
+
+it.each(["toString", "constructor", "valueOf", "hasOwnProperty", "__proto__"])(
+  "ignores inherited job names for %s",
+  (jobId) => {
+    const records = [historyRecord("run", { jobId })];
+    const options = { storeKey: "store", jobNameById: {} };
+    const [entry] = projectCronRunHistoryPage(records, options).entries;
+    expect.soft(entry).not.toHaveProperty("jobName");
+    for (const query of ["native code", "object"]) {
+      expect.soft(cronRunHistoryMatchesQuery(entry!, query, options.jobNameById)).toBe(false);
+      expect.soft(projectCronRunHistoryPage(records, { ...options, query }).total).toBe(0);
+    }
+  },
+);
+
+it.each(["backup-job", "toString"])("searches and attaches the own name for %s", (jobId) => {
+  const jobNameById = { [jobId]: "Nightly Backup" };
+  const records = [historyRecord("run", { jobId })];
+  const options = { storeKey: "store", jobNameById, query: "nightly backup" };
+  expect(projectCronRunHistoryPage(records, options).entries).toMatchObject([
+    { jobId, jobName: "Nightly Backup" },
+  ]);
+});
 
 it("matches Greek sigma variants in job names in memory and SQLite", () =>
   withHistoryDatabase((db, storeKey) => {

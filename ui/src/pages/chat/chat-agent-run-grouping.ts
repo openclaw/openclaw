@@ -41,6 +41,8 @@ export type AgentRunFrameRenderItem = {
     | { kind: "completed"; actionOwner: MessageGroup["messages"][number] | null }
     | { kind: "interrupted" }
     | { kind: "failed" };
+  continuesAfterSend?: boolean;
+  peerReplyOnly?: boolean;
   parts: AgentRunFramePart[];
   wakes?: ReadonlyMap<AgentRunFramePart, FrameWake>;
   fragment?: {

@@ -8,7 +8,6 @@ import {
   type PreparedAgentRunAdmission,
 } from "../../agents/admitted-run-context.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
-import { shouldWaitForCliSlot } from "../../agents/cli-runner/cli-live-session-policy.js";
 import { resolveRunStartupPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
@@ -29,7 +28,6 @@ import { prepareChildSessionPublication } from "../../channels/message-access/ch
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { CronWorkspaceLease } from "../../cron/run-workspace.js";
 import { logVerbose } from "../../globals.js";
 import {
@@ -403,13 +401,6 @@ async function executeAgentTurnInternalLoop(
   let liveModelSwitchRetries = 0;
   const threadBusyRetry: ThreadBusyRetryState = { attempts: 0 };
   const fallbackCycleState: AgentFallbackCycleState = {
-    userCliSlotWaitMs: shouldWaitForCliSlot({
-      config: runtimeConfig,
-      trigger: resolveReplyRunTrigger(params),
-      inputProvenance: runnableRun.inputProvenance,
-    })
-      ? resolveTimeoutMs("cli-live-session-wait", 120_000, runtimeConfig)
-      : undefined,
     goalUsage: params.goalUsage ?? {},
     deferredLifecycle,
     lifecycleGeneration,

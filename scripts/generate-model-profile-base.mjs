@@ -235,6 +235,16 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "ANTHROPIC_MODERN",
+    "extensions/anthropic/model-profiles/modern-output-limit.yml",
+    {
+      provider: "anthropic",
+      classId: "openclaw:anthropic-modern-output-limit",
+      fallback: "defaultMaxOutputTokens",
+      pluginOnly: true,
+    },
+  ],
+  [
     "ANTHROPIC_OPUS_55",
     "extensions/anthropic/model-profiles/opus-5-5.yml",
     { selector: { classId: "openclaw:anthropic-opus-5-5" } },
@@ -342,12 +352,22 @@ const profileSources = /** @type {const} */ ([
   [
     "ANTHROPIC_OPUS_SONNET_56",
     "extensions/anthropic/model-profiles/opus-sonnet-5-6.yml",
-    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-6" } },
+    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-6-default" } },
+  ],
+  [
+    "ANTHROPIC_OPUS_56",
+    "extensions/anthropic/model-profiles/opus-5-6.yml",
+    { selector: { classId: "openclaw:anthropic-opus-5-6" } },
   ],
   [
     "ANTHROPIC_OPUS_SONNET_5",
     "extensions/anthropic/model-profiles/opus-sonnet-5.yml",
-    { selector: { classId: "openclaw:anthropic-opus-sonnet-5" } },
+    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-default" } },
+  ],
+  [
+    "ANTHROPIC_OPUS_5",
+    "extensions/anthropic/model-profiles/opus-5.yml",
+    { selector: { classId: "openclaw:anthropic-opus-5" } },
   ],
   [
     "ANTHROPIC_FABLE_5",
@@ -1167,23 +1187,41 @@ function resolvePluginLeaf(profile, prepared, association) {
  * @param {ChatFallbackAssociation["fallback"]} fallback
  */
 function chatFallback(resolved, fallback) {
-  const cache = fallback === "cacheRetention";
   const defaults = resolved.common?.behavior?.chat?.defaults;
-  const field = cache ? "cache/retention" : "reasoning/level";
-  const value = cache ? defaults?.cache?.retention : defaults?.reasoning?.level;
-  const expected = cache ? { cache: { retention: value } } : { reasoning: { level: value } };
-  const origin = resolved.origins[`/behavior/chat/defaults/${field}`];
+  const retention = defaults?.cache?.retention;
+  const level = defaults?.reasoning?.level;
+  const maxOutputTokens = defaults?.generation?.maxOutputTokens;
+  const [path, suffix, value, expected] = /** @type {const} */ ({
+    cacheRetention: [
+      "/behavior/chat/defaults/cache/retention",
+      "CACHE_RETENTION",
+      retention,
+      { behavior: { chat: { defaults: { cache: { retention } } } } },
+    ],
+    defaultThinkingLevel: [
+      "/behavior/chat/defaults/reasoning/level",
+      "DEFAULT_THINKING_LEVEL",
+      level,
+      { behavior: { chat: { defaults: { reasoning: { level } } } } },
+    ],
+    defaultMaxOutputTokens: [
+      "/behavior/chat/defaults/generation/maxOutputTokens",
+      "MAX_OUTPUT_TOKENS",
+      maxOutputTokens,
+      { behavior: { chat: { defaults: { generation: { maxOutputTokens } } } } },
+    ],
+  })[fallback];
+  const origin = resolved.origins[path];
   if (
-    (!cache && fallback !== "defaultThinkingLevel") ||
     value === undefined ||
-    !isDeepStrictEqual(resolved.common, { behavior: { chat: { defaults: expected } } }) ||
+    !isDeepStrictEqual(resolved.common, expected) ||
     origin?.profileId !== resolved.profileId ||
     origin.inherited ||
     origin.kind !== "profile"
   ) {
     throw new Error(`Unsupported profile fallback or non-leaf origin: ${resolved.profileId}`);
   }
-  return { suffix: cache ? "CACHE_RETENTION" : "DEFAULT_THINKING_LEVEL", value };
+  return { suffix, value };
 }
 
 /**
@@ -1262,6 +1300,8 @@ const inheritedChatParents = new Map([
   ["OPENAI_GPT6_ASTRA", "openclaw/openai"],
   ["OPENAI_GPT6_SOL", "openclaw/openai"],
   ["OPENAI_GPT56_SOL", "openclaw/openai-gpt-5"],
+  ["ANTHROPIC_OPUS_56", "openclaw/anthropic-opus-sonnet-5-6"],
+  ["ANTHROPIC_OPUS_5", "openclaw/anthropic-opus-sonnet-5"],
 ]);
 
 /** @param {import("agentprofiles").AgentProfileV2Resource} profile @param {string} exportStem */

@@ -11,6 +11,7 @@ import { readProcessMemoryCapacity } from "./lib/process-memory.mts";
 import { findRepoRoot, resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   prepareE2eVitestRuntime,
+  useE2eSource,
   prepareVitestRuntime,
   resolveVitestCliEntry,
 } from "./lib/vitest-build-prerequisites.mts";
@@ -42,6 +43,7 @@ import {
   resolveVitestRuntimeCliSelections,
   shouldPrepareVitestCoreWorkers,
   selectVitestWorkerPreset,
+  canRunE2eFromSource,
   canUseRuntimeVitestWorkers,
   shouldUseToolingOnlyVitestWorkers,
 } from "./lib/vitest-runtime-selection.mts";
@@ -579,12 +581,17 @@ export async function runTestProjects(
       return { spec, cliArgs, execution };
     });
     const runnable = admitted.filter(({ execution }) => execution !== null);
-    const e2eSpecs = runnable
-      .map(({ spec }) => spec)
-      .filter((spec) => spec.config === "test/vitest/vitest.e2e.config.ts");
-    if (e2eSpecs.length > 0) {
-      const preparedEnv = await prepareE2eVitestRuntime(baseEnv);
-      for (const spec of e2eSpecs) {
+    const e2eRuns = runnable.filter(
+      ({ spec }) => spec.config === "test/vitest/vitest.e2e.config.ts",
+    );
+    const e2eFromSource =
+      e2eRuns.length > 0 &&
+      e2eRuns.every(({ spec, cliArgs }) =>
+        canRunE2eFromSource(cliArgs, spec.env, spec.includePatterns),
+      );
+    if (e2eRuns.length > 0) {
+      const preparedEnv = e2eFromSource ? useE2eSource() : await prepareE2eVitestRuntime(baseEnv);
+      for (const { spec } of e2eRuns) {
         spec.env = { ...spec.env, ...preparedEnv };
       }
     }
@@ -606,7 +613,7 @@ export async function runTestProjects(
         return selections;
       }),
       baseEnv,
-      { runtimePrepared: e2eSpecs.length > 0, signal: preparationAbort.signal },
+      { runtimePrepared: e2eRuns.length > 0 && !e2eFromSource, signal: preparationAbort.signal },
     );
     if (code !== 0) {
       printTestSummary("failed", 0, performance.now() - suiteStartedAt);

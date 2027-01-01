@@ -71,7 +71,6 @@ import { readSourceReplyDeliveryRuntime } from "./source-reply-delivery-runtime.
 export async function runCliFallbackCandidate(
   params: AgentFallbackCandidateCommonParams & {
     cliExecutionProvider: string;
-    cliSlotDeadlineMs?: number;
     lifecycleGeneration: string;
     onCompactionAccounting: (fact: CompactionAccountingFact) => void;
   },
@@ -133,12 +132,11 @@ export async function runCliFallbackCandidate(
           storePath: turn.storePath,
         }
       : undefined;
-  const cliLifecycleStartedAt = Date.now();
   const lifecycleBackstop = createAgentLifecycleTerminalBackstop({
     runId: params.runId,
     sessionKey: turn.sessionKey,
     onTerminalEvent: turn.followupRun.run.internalEventExecution?.onTerminalEvent,
-    startedAt: cliLifecycleStartedAt,
+    startedAt: null,
     getLifecycleGeneration: () => params.lifecycleGeneration,
     resolveTerminationFields: (error) =>
       resolveReplyOperationTerminationFields(error, params.runAbortSignal, turn.replyOperation),
@@ -330,12 +328,10 @@ export async function runCliFallbackCandidate(
         const candidateResult = await runCliAgentWithLifecycle({
           runId: params.runId,
           lifecycleGeneration: params.lifecycleGeneration,
-          startedAt: cliLifecycleStartedAt,
+          onExecutionTime: (startedAt) =>
+            lifecycleBackstop.note({ stream: "lifecycle", data: { phase: "start", startedAt } }),
           onAgentRunStart: params.notifyAgentRunStart,
           onCliLaunch: turn.followupRun.run.internalEventExecution?.onCliLaunch,
-          deferLifecycleStartUntilExecution: turn.followupRun.run.scheduledAutomation
-            ? true
-            : undefined,
           suppressAssistantBridge: turn.followupRun.run.silentExpected,
           onActivity: () => turn.replyOperation?.recordActivity(),
           onErrorBeforeLifecycle:
@@ -481,11 +477,14 @@ export async function runCliFallbackCandidate(
             onExecutionStarted: turn.followupRun.run.scheduledAutomation
               ? () => params.notifyScheduledExecutionStarted(lifecycleBackstop, () => sessionKey)
               : undefined,
-            beforePrompt: scheduledNoticePrompt(params.runId),
+            beforePrompt:
+              scheduledNoticePrompt(params.runId) ??
+              (async () => {
+                params.runAbortSignal?.throwIfAborted();
+                assertSettlementCurrent();
+                turn.followupRun.run.internalEventExecution?.onStarted(params.runId);
+              }),
             execCompletion: turn.followupRun.run.internalEventExecution?.execCompletion,
-            ...(params.cliSlotDeadlineMs !== undefined && {
-              cliSlotDeadlineMs: params.cliSlotDeadlineMs,
-            }),
             scheduledToolPolicy: resolveReplyScheduledToolPolicy(turn.followupRun.run),
             config: params.runtimeConfig,
             persistAssistantTranscript:

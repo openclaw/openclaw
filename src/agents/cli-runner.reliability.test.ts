@@ -60,7 +60,11 @@ import {
   supervisorSpawnMock,
 } from "./cli-runner.test-support.js";
 import { registerCliWatchdogNoticeTests } from "./cli-runner.watchdog.cases.js";
-import { createCliLiveSessionCapability } from "./cli-runner/cli-live-session-registry.js";
+import {
+  createCliLiveSessionCapability,
+  finishCliLiveSessionTurn,
+  prepareCliLiveSessionStart,
+} from "./cli-runner/cli-live-session-registry.js";
 import { createSteeredCliMessageInjection } from "./cli-runner/execute-plugin.steered-transcript.js";
 import { executePreparedCliRun as executePreparedCliRunCore } from "./cli-runner/execute.js";
 import {
@@ -1701,16 +1705,19 @@ describe("runCliAgent reliability", () => {
     expect(onUserMessagePersisted).not.toHaveBeenCalled();
   });
 
-  it("checks Claude slots before prompt hooks see command results or opted-in user turns", async ({
+  it("waits for a Claude slot before prompt hooks see a command result", async ({
     onTestFinished,
   }) => {
     for (let index = 0; index < 16; index += 1) {
+      const context = makeClaudePreparedContext({ sessionKey: `agent:main:busy-${index}` });
+      const abortSignal = new AbortController().signal;
+      await prepareCliLiveSessionStart(context, abortSignal);
       const capability = createCliLiveSessionCapability({
-        context: makeClaudePreparedContext({ sessionKey: `agent:main:busy-${index}` }),
+        context,
         argv: ["claude", "-p"],
         env: {},
         beginCapture: () => {},
-        abortSignal: new AbortController().signal,
+        abortSignal,
       });
       const handle: CliBackendLiveSessionHandle = {
         generation: `busy-${index}`,
@@ -1720,6 +1727,7 @@ describe("runCliAgent reliability", () => {
         waitForExit: async () => {},
       };
       capability.register(handle);
+      finishCliLiveSessionTurn(abortSignal);
       onTestFinished(() => handle.close("restart"));
     }
     const runBeforeAgentRun = blockBeforeAgentRun();
@@ -1739,56 +1747,14 @@ describe("runCliAgent reliability", () => {
         }),
       ),
     ).rejects.toMatchObject({ code: "cli_live_session_limit" });
-    await expect(
-      runPreparedCliAgentCore(
-        withParams(context, {
-          trigger: "user",
-          config: { agents: { defaults: { cliLiveSessionWait: true } } },
-        }),
-      ),
-    ).rejects.toMatchObject({ code: "cli_live_session_limit" });
     expect(runBeforeAgentRun).not.toHaveBeenCalled();
-
-    const oneShot = await runPreparedCliAgentCore(
-      withParams(context, {
-        trigger: "user",
-        config: { agents: { defaults: { cliLiveSessionWait: true } } },
-        onSuccessfulAuthBinding: () => {},
-      }),
-    );
-    expect(oneShot.meta.livenessState).toBe("blocked");
 
     const blocked = await runPreparedCliAgentCore(
       withParams(context, { inputProvenance: { kind: "internal_system", sourceTool: "exec" } }),
     );
     expect(blocked.meta.livenessState).toBe("blocked");
-    expect(runBeforeAgentRun).toHaveBeenCalledTimes(2);
+    expect(runBeforeAgentRun).toHaveBeenCalledOnce();
     expect(execute).not.toHaveBeenCalled();
-  });
-
-  it("refuses an expired slot retry before prompt hooks even when capacity is free", async ({
-    onTestFinished,
-  }) => {
-    const runBeforeAgentRun = blockBeforeAgentRun();
-    setHookRunnerForTest({
-      hasHooks: (name: string) => name === "before_agent_run",
-      runBeforeAgentRun,
-    });
-    const { admission, context } = await usePluginLiveBackend(
-      makeClaudePreparedContext(),
-      vi.fn<CliBackendExecuteV2>(),
-    );
-    onTestFinished(admission.close);
-    await expect(
-      runPreparedCliAgentCore(
-        withParams(context, {
-          trigger: "user",
-          config: { agents: { defaults: { cliLiveSessionWait: true } } },
-          cliSlotDeadlineMs: Date.now() - 1,
-        }),
-      ),
-    ).rejects.toMatchObject({ code: "cli_live_session_limit" });
-    expect(runBeforeAgentRun).not.toHaveBeenCalled();
   });
 
   it.each([
