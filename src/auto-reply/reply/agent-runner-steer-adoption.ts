@@ -152,7 +152,6 @@ export async function runActiveReplySteer(
   const activeController = activeReplyOperation
     ? getSessionControllerEntryForOperation(activeReplyOperation)
     : undefined;
-  const backendAtArrival = activeController?.attachment?.backend;
   let injectionTarget = captureReplyMessageInjectionTarget(activeReplyOperation);
   const isCurrentOwner = () =>
     activeReplyOperation !== undefined &&
@@ -272,7 +271,7 @@ export async function runActiveReplySteer(
       return await fallback("reply-owner-ended");
     }
     const steerSessionId = activeReplyOperation.sessionId;
-    if (!backendAtArrival) {
+    if (!injectionTarget) {
       injectionTarget = captureReplyMessageInjectionTarget(activeReplyOperation);
     }
     if (!injectionTarget) {

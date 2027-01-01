@@ -680,6 +680,23 @@ export async function runEmbeddedAttemptPromptPhase(
                 onCompacted: () => {
                   requestBoundaryCompacted = true;
                 },
+                holdCompactionReadiness: () => {
+                  const operation = attempt.replyOperation;
+                  if (operation?.phase !== "running") {
+                    return undefined;
+                  }
+                  operation.setPhase("preflight_compacting");
+                  return () => {
+                    if (
+                      operation.phase === "preflight_compacting" ||
+                      operation.phase === "memory_flushing"
+                    ) {
+                      operation.setPhase(
+                        requestBoundaryCompacted ? "preflight_compacting" : "running",
+                      );
+                    }
+                  };
+                },
                 onHistoryOmitted: () => reportOmittedHistory(attempt),
                 ...(attempt.summaryFallback
                   ? {

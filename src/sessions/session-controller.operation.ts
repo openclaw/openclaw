@@ -212,6 +212,15 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       (state.phase === "waiting_for_global_lane") !==
         (transition.state.phase === "waiting_for_global_lane") ||
       state.result !== transition.state.result;
+    if (
+      state.phase === "running" &&
+      (transition.state.phase === "memory_flushing" ||
+        transition.state.phase === "preflight_compacting") &&
+      owner.attachment?.backend
+    ) {
+      backendReady = createDeferredCore();
+      backendReadyByOperation.set(operation, backendReady);
+    }
     state = transition.state;
     if (installed && changedProgress) {
       notifyGatewayWorkMetricsChanged(owner.aliases);
@@ -651,10 +660,18 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     detachBackend(handle) {
       const attachment = owner.attachment;
       if (owner.active === operation && attachment?.backend?.handle === handle) {
-        backendReady.resolve();
-        if (!ended() && !state.abortFrozen && !state.cleared) {
-          backendReady = createDeferredCore();
-          backendReadyByOperation.set(operation, backendReady);
+        const continuing = !ended() && !state.abortFrozen && !state.cleared;
+        if (
+          continuing &&
+          (state.phase === "memory_flushing" || state.phase === "preflight_compacting")
+        ) {
+          apply({ type: "phase", phase: "queued" });
+        } else {
+          backendReady.resolve();
+          if (continuing) {
+            backendReady = createDeferredCore();
+            backendReadyByOperation.set(operation, backendReady);
+          }
         }
         attachment.backend = undefined;
         if (!("handle" in attachment) && attachment.projectSessionActive === undefined) {
