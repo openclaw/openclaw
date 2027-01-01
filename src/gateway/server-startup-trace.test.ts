@@ -1,6 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  areDiagnosticsEnabledForProcess,
+  onTrustedInternalDiagnosticEvent,
+  setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
+import { recordGatewayBootRestart } from "../infra/gateway-boot-restart.js";
 import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { captureWorkerStartObserver } from "../infra/worker-request-diagnostics.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -32,6 +40,7 @@ vi.mock("node:perf_hooks", async (importOriginal) => {
   };
 });
 
+import { logGatewaySidecarsReady } from "./server-startup-readiness.js";
 import { createGatewayStartupTrace } from "./server-startup-trace.js";
 
 describe("gateway startup trace", () => {
@@ -46,6 +55,93 @@ describe("gateway startup trace", () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
+
+  it.each([true, false])(
+    "keeps early and late phases under their own boot with tracing=%s",
+    async (tracing) => {
+      const enabled = areDiagnosticsEnabledForProcess();
+      setDiagnosticsEnabledForProcess(true);
+      const detach = tracing
+        ? registerDiagnosticTracePropagationBridge({
+            prepareEvent: () => {},
+            resolveTraceContext: () => undefined,
+          })
+        : undefined;
+      const roots = new Map<string, { spanId: string; kind: string }>();
+      const children: { name: string; trusted: boolean; parent?: string }[] = [];
+      const unsubscribe = onTrustedInternalDiagnosticEvent((event, metadata) => {
+        if (event.type !== "diagnostic.phase.completed") {
+          return;
+        }
+        const { name, trace } = event;
+        if (name === "gateway.startup" && trace?.spanId) {
+          roots.set(trace.traceId, {
+            spanId: trace.spanId,
+            kind: String(event.details?.restartKind),
+          });
+          return;
+        }
+        const root = trace && roots.get(trace.traceId);
+        children.push({
+          name,
+          trusted: metadata.trusted,
+          parent: trace
+            ? root && root.spanId === trace.parentSpanId
+              ? root.kind
+              : "missing"
+            : undefined,
+        });
+      });
+      const log = createSubsystemLogger("gateway-startup-test");
+      const publish = () => ({ ready: true, coreReady: true, failing: [], uptimeMs: 1 });
+      const ready = (startupTrace: ReturnType<typeof createGatewayStartupTrace>) =>
+        logGatewaySidecarsReady({
+          log,
+          startupTrace,
+          getReadiness: Object.assign(publish, { prepare: async () => ({ publish }) }),
+          loadedPluginCount: 1,
+          postReadySidecarCount: 0,
+        });
+      try {
+        recordGatewayBootRestart({ kind: "first_start" }, Date.now());
+        const first = createGatewayStartupTrace(log);
+        await first.measure("sidecars.total", () => first.measure("sidecars.channels", () => {}));
+        await ready(first);
+        recordGatewayBootRestart({ kind: "manual" }, Date.now());
+        const second = createGatewayStartupTrace(log);
+        await first.measure("post-ready.startup-maintenance", () => {});
+        await second.measure("sidecars.total", () => {});
+        await ready(second);
+        recordGatewayBootRestart({ kind: "config" }, Date.now());
+        const interrupted = createGatewayStartupTrace(log);
+        await expect(
+          interrupted.measure("sidecars.total", () => {
+            throw new Error("startup interrupted");
+          }),
+        ).rejects.toThrow("startup interrupted");
+        interrupted.close();
+        interrupted.close();
+        await waitForDiagnosticEventsDrained();
+        expect(roots.size).toBe(tracing ? 3 : 2);
+        const child = (name: string, kind: string) => ({
+          name,
+          trusted: tracing,
+          parent: tracing ? kind : undefined,
+        });
+        expect(children).toEqual([
+          child("sidecars.channels", "first_start"),
+          child("sidecars.total", "first_start"),
+          child("post-ready.startup-maintenance", "first_start"),
+          child("sidecars.total", "manual"),
+          child("sidecars.total", "config"),
+        ]);
+      } finally {
+        unsubscribe();
+        detach?.();
+        setDiagnosticsEnabledForProcess(enabled);
+      }
+    },
+  );
 
   it("reports plugin worker starts for a completed startup step", () => {
     vi.stubEnv("OPENCLAW_GATEWAY_STARTUP_TRACE", "0");

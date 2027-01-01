@@ -1,12 +1,15 @@
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   areDiagnosticsEnabledForProcess,
+  type DiagnosticPhaseSnapshot,
   emitTrustedDiagnosticEvent,
 } from "./diagnostic-events.js";
 import {
+  createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
-  runWithDiagnosticTraceContext,
+  type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
+import { hasDiagnosticTracePropagationConsumer } from "./diagnostic-trace-propagation.js";
 
 export type GatewayBootRestart = {
   kind: "first_start" | "crash" | "update" | "config" | "manual";
@@ -58,17 +61,48 @@ export function recordGatewayBootRestart(restart: GatewayBootRestart, startedAtM
   );
 }
 
-export function emitGatewayStartupDiagnostic(endedAt = Date.now()): void {
+export function takeGatewayStartupDiagnostic() {
   const startup = pendingStartup;
   pendingStartup = undefined;
-  if (!startup || !areDiagnosticsEnabledForProcess()) {
-    return;
+  if (!startup) {
+    return undefined;
   }
   const { kind, previousExit, reason } = startup.restart;
-  runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+  let root: DiagnosticTraceContext | undefined;
+  let phases: DiagnosticPhaseSnapshot[] | undefined = [];
+  const record = (phase: DiagnosticPhaseSnapshot) => {
+    if (!hasDiagnosticTracePropagationConsumer()) {
+      return false;
+    }
+    if (root) {
+      emitTrustedDiagnosticEvent({
+        type: "diagnostic.phase.completed",
+        ...phase,
+        trace: createChildDiagnosticTraceContext(root),
+      });
+    } else if (phases) {
+      phases.push(phase);
+    } else {
+      return false;
+    }
+    return true;
+  };
+  const finish = (milestone: "sidecars.ready" | "close") => {
+    const pending = phases;
+    phases = undefined;
+    if (
+      !pending ||
+      (milestone === "close" && !pending.length) ||
+      !areDiagnosticsEnabledForProcess()
+    ) {
+      return;
+    }
+    const endedAt = Date.now();
+    root = createDiagnosticTraceContext();
     emitTrustedDiagnosticEvent({
       type: "diagnostic.phase.completed",
       name: "gateway.startup",
+      trace: root,
       startedAt: startup.startedAtMs,
       endedAt,
       durationMs: Math.max(0, endedAt - startup.startedAtMs),
@@ -78,6 +112,10 @@ export function emitGatewayStartupDiagnostic(endedAt = Date.now()): void {
         ...(previousExit ? { previousExit } : {}),
         ...(reason ? { restartReason: reason } : {}),
       },
-    }),
-  );
+    });
+    for (const phase of pending) {
+      record(phase);
+    }
+  };
+  return { record, finish };
 }
