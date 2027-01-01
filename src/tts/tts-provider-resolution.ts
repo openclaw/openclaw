@@ -569,9 +569,8 @@ async function prepareTtsProviderConfigurationScoped(
     return href && !/[?#]/u.test(href) ? href.replace(/\/+$/u, "") : href;
   };
   const speechUrl = destination(providerConfig.baseUrl);
-  const modelApiKey = normalizeOptionalString(modelProvider?.apiKey);
   const modelUrl =
-    modelProvider && (modelProvider.auth === "none" || modelApiKey)
+    modelProvider?.auth === "none"
       ? destination(normalize({ ...providerConfig, baseUrl: modelProvider.baseUrl }).baseUrl)
       : undefined;
   if (
@@ -601,8 +600,17 @@ async function prepareTtsProviderConfigurationScoped(
     }),
     agentDir,
   };
+  const bindingProvider = [provider.id, ...nativeAuthProviders].find((id) => {
+    const entry = resolveMergedModelProviderConfig(cfg, id);
+    return (
+      speechUrl &&
+      normalizeOptionalString(entry?.apiKey) &&
+      speechUrl === destination(normalize({ ...providerConfig, baseUrl: entry?.baseUrl }).baseUrl)
+    );
+  });
   let boundApiKey: string | undefined;
-  if (speechUrl && speechUrl === modelUrl && modelApiKey) {
+  if (bindingProvider) {
+    const bindingParams = { provider: bindingProvider, cfg, agentDir };
     const { loadAuthProfileStoreForRuntimeAsync } =
       await import("../agents/auth-profiles/store-runtime.js");
     const { resolveProviderEntryApiKeyProfileReference } =
@@ -611,13 +619,13 @@ async function prepareTtsProviderConfigurationScoped(
       readOnly: true,
       allowKeychainPrompt: false,
     });
-    const reference = resolveProviderEntryApiKeyProfileReference({ ...authParams, store });
+    const reference = resolveProviderEntryApiKeyProfileReference({ ...bindingParams, store });
     if ("profileId" in reference) {
       if (reference.kind !== "profile" || reference.credential.type !== "api_key") {
         return { configured: false, providerConfig };
       }
       const { resolveProviderEntryApiKeyAuth } = await import("../agents/model-auth-provider.js");
-      boundApiKey = (await resolveProviderEntryApiKeyAuth({ ...authParams, store }))?.apiKey;
+      boundApiKey = (await resolveProviderEntryApiKeyAuth({ ...bindingParams, store }))?.apiKey;
       if (!boundApiKey) {
         return { configured: false, providerConfig };
       }

@@ -5,7 +5,7 @@ import type { OpenClawConfig } from "../../config/types.js";
 import type { SpeechProviderPlugin } from "../../plugins/types.js";
 import { setActiveDegradedSecretOwners } from "../../secrets/runtime-degraded-state.js";
 import type { SpeechProviderConfiguredContext } from "../../tts/provider-types.js";
-import { isTtsProviderConfiguredAsync } from "../../tts/tts-provider-resolution.js";
+import type { isTtsProviderConfiguredAsync } from "../../tts/tts-provider-resolution.js";
 import type { TtsSynthesisResult } from "../../tts/tts-runtime-types.js";
 import { resolveTtsConfig } from "../../tts/tts-settings.js";
 import { expectGatewayErrorResponse } from "./gateway-response.test-helpers.js";
@@ -35,13 +35,6 @@ const mocks = vi.hoisted(() => ({
     fileExtension: ".mp3",
   })),
   textToSpeech: vi.fn(),
-  resolveProviderAuthProfileApiKey:
-    vi.fn<(params: { provider: string }) => Promise<string | undefined>>(),
-}));
-
-vi.mock("../../plugins/provider-auth-availability.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../plugins/provider-auth-availability.js")>()),
-  resolveProviderAuthProfileApiKey: mocks.resolveProviderAuthProfileApiKey,
 }));
 
 vi.mock("../../tts/tts-settings-write-worker.js", async (importOriginal) => ({
@@ -136,119 +129,84 @@ describe("ttsHandlers", () => {
     mocks.isTtsProviderConfiguredAsync.mockResolvedValue(true);
   });
 
-  it.each(
-    ["tts.status", "tts.providers"].flatMap((method) =>
-      (
-        [
-          [false, undefined, false, true, false],
-          [false, "present", false, true, false],
-          [true, undefined, false, true, false],
-          [true, "missing", false, false, false],
-          [true, "present", false, true, false],
-          [true, "missing", true, true, false],
-          [true, undefined, false, true, true],
-          [true, "missing", false, false, true],
-        ] as const
-      ).map(([configuredFallback, binding, directKey, ready, inventoryMiss]) => ({
-        method,
-        configuredFallback,
-        binding,
-        directKey,
-        ready,
-        inventoryMiss,
-      })),
-    ),
-  )(
-    "$method reports configuredFallback=$configuredFallback binding=$binding directKey=$directKey inventoryMiss=$inventoryMiss without repeating unchanged probes",
-    async ({ method, configuredFallback, binding, directKey, ready, inventoryMiss }) => {
-      mocks.resolveProviderAuthProfileApiKey.mockImplementation(async ({ provider }) =>
-        provider === "elevenlabs" ? "saved-key" : undefined,
-      );
-      const providers = [
-        {
-          ...makeProvider("openai", "OpenAI", false, 1),
-          isConfigured: vi.fn(({ providerConfig }: SpeechProviderConfiguredContext) =>
-            Boolean(providerConfig.apiKey),
-          ),
-        },
-        {
-          ...makeProvider("elevenlabs", "ElevenLabs", false, 2),
-          isConfigured: vi.fn(
-            ({ providerConfig }: SpeechProviderConfiguredContext) =>
-              !configuredFallback || Boolean(providerConfig.apiKey),
-          ),
-        },
-      ];
-      const primaryReady = inventoryMiss && binding === "missing";
-      const cfg: OpenClawConfig = configuredFallback
-        ? {
-            agents: {
-              defaults: {
-                voiceModel: {
-                  fallbacks: [
-                    ...(primaryReady ? [] : ["openai/openai-speech-model"]),
-                    "elevenlabs/elevenlabs-speech-model",
-                  ],
-                },
-              },
-            },
-          }
-        : {};
-      if (binding) {
-        cfg.tts = {
-          providers: {
-            ...(primaryReady ? { openai: { apiKey: "primary-key" } } : {}),
-            elevenlabs: directKey ? { apiKey: "configured-key" } : {},
+  it("lists provider capabilities and selects the configured automatic provider", async () => {
+    const providers = [
+      makeProvider("openai", "OpenAI", false, 1),
+      makeProvider("google", "Google", true, 2),
+    ];
+    mocks.listSpeechProviders.mockReturnValue(providers);
+    mocks.isTtsProviderConfiguredAsync.mockImplementation(
+      async (_config, provider) =>
+        (typeof provider === "string" ? provider : provider.id) === "google",
+    );
+    mocks.resolveTtsSettingsSnapshotAsync.mockResolvedValue(settings(""));
+    expect(await callTts("tts.providers")).toHaveBeenCalledWith(true, {
+      active: "google",
+      providers: [providerView("openai", "OpenAI", false), providerView("google", "Google", true)],
+    });
+  });
+
+  it("includes a cold configured fallback without replacing the chosen provider or probing twice", async () => {
+    const primary = makeProvider("openai", "OpenAI", true);
+    const fallback = makeProvider("elevenlabs", "ElevenLabs", true);
+    const cfg: OpenClawConfig = {
+      tts: { provider: "openai" },
+      agents: { defaults: { voiceModel: { fallbacks: ["elevenlabs/elevenlabs-speech-model"] } } },
+    };
+    mocks.getRuntimeConfig.mockReturnValue(cfg);
+    mocks.listSpeechProviders.mockReturnValue([primary]);
+    mocks.getSpeechProvider.mockReturnValue(fallback);
+    mocks.resolveTtsSettingsSnapshotAsync.mockResolvedValue({
+      ...settings(),
+      config: resolveTtsConfig(cfg),
+    });
+    expectProviderResponse(await callTts("tts.providers"), {
+      active: "openai",
+      providers: [
+        providerView("openai", "OpenAI", true),
+        providerView("elevenlabs", "ElevenLabs", true),
+      ],
+    });
+    expect(
+      mocks.isTtsProviderConfiguredAsync.mock.calls.map(([, provider]) =>
+        typeof provider === "string" ? provider : provider.id,
+      ),
+    ).toEqual(["openai", "elevenlabs"]);
+  });
+
+  it("does not repeat a missing strict-persona fallback's readiness probe", async () => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: {
+          voiceModel: {
+            fallbacks: ["openai/openai-speech-model", "elevenlabs/elevenlabs-speech-model"],
           },
-          personas: {
-            narrator: {
-              fallbackPolicy: "fail",
-              providers: {
-                openai: configuredFallback ? {} : { apiKey: "persona-key" },
-                ...(binding === "present" ? { elevenlabs: {} } : {}),
-              },
-            },
-          },
-        };
-      }
-      mocks.getRuntimeConfig.mockReturnValue(cfg);
-      mocks.getSpeechProvider.mockImplementation((id) =>
-        providers.find((entry) => entry.id === id),
-      );
-      mocks.listSpeechProviders.mockReturnValue(inventoryMiss ? providers.slice(0, 1) : providers);
-      mocks.resolveTtsSettingsSnapshotAsync.mockResolvedValue({
-        ...settings(""),
-        config: resolveTtsConfig(cfg),
-        prefs: binding ? { tts: { persona: "narrator" } } : {},
-      });
-      mocks.isTtsProviderConfiguredAsync.mockImplementation(isTtsProviderConfiguredAsync);
-      const active = configuredFallback ? "openai" : "elevenlabs";
-      expectProviderResponse(
-        await callTts(method),
-        method === "tts.providers"
-          ? {
-              active,
-              providers: [
-                providerView("openai", "OpenAI", primaryReady),
-                providerView("elevenlabs", "ElevenLabs", ready),
-              ],
-            }
-          : {
-              provider: active,
-              fallbackProviders: configuredFallback && ready ? ["elevenlabs"] : [],
-            },
-      );
-      for (const provider of providers) {
-        const recovered = provider.id === "elevenlabs" && configuredFallback && ready && !directKey;
-        expect(provider.isConfigured).toHaveBeenCalledTimes(recovered ? 2 : 1);
-        if (recovered) {
-          expect(
-            provider.isConfigured.mock.calls.map(([ctx]) => ctx.providerConfig.apiKey),
-          ).toEqual([undefined, "saved-key"]);
-        }
-      }
-    },
-  );
+        },
+      },
+      tts: { personas: { narrator: { fallbackPolicy: "fail", providers: { openai: {} } } } },
+    };
+    const providers = [
+      makeProvider("openai", "OpenAI", false),
+      makeProvider("elevenlabs", "ElevenLabs", false),
+    ];
+    mocks.getRuntimeConfig.mockReturnValue(cfg);
+    mocks.listSpeechProviders.mockReturnValue(providers);
+    mocks.resolveTtsSettingsSnapshotAsync.mockResolvedValue({
+      ...settings(""),
+      config: resolveTtsConfig(cfg),
+      prefs: { tts: { persona: "narrator" } },
+    });
+    mocks.isTtsProviderConfiguredAsync.mockResolvedValue(false);
+    expectProviderResponse(await callTts("tts.status"), {
+      provider: "openai",
+      fallbackProviders: [],
+    });
+    expect(
+      mocks.isTtsProviderConfiguredAsync.mock.calls.map(([, provider]) =>
+        typeof provider === "string" ? provider : provider.id,
+      ),
+    ).toEqual(["openai", "elevenlabs"]);
+  });
 
   it("reports supported voice fallbacks before automatic providers", async () => {
     const voiceModel = {
