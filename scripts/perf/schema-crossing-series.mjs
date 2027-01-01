@@ -90,8 +90,22 @@ export function readSchemaCrossingOutcomes(root) {
   return outcomes;
 }
 
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+function readText(file) {
+  return utf8.decode(fs.readFileSync(file));
+}
+
 function readJson(file) {
-  return JSON.parse(fs.readFileSync(file, "utf8"));
+  return JSON.parse(readText(file));
+}
+
+function syncDirectory(directory) {
+  const fd = fs.openSync(directory, "r");
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function publish(file, data, attempt = "") {
@@ -359,6 +373,7 @@ async function main() {
     );
     assert(!fs.readdirSync(output).length, "Use an empty directory for a new series");
     publish(manifest, identity);
+    syncDirectory(output);
   }
 
   let reference;
@@ -397,7 +412,7 @@ async function main() {
       const facts = receiptFacts(JSON.parse(receipt), run, stage);
       reference = validate(summary, fixture, facts, reference);
       if (fs.existsSync(receiptPath)) {
-        assert.equal(fs.readFileSync(receiptPath, "utf8"), receipt, "Saved receipt changed");
+        assert.equal(readText(receiptPath), receipt, "Saved receipt changed");
       } else {
         publish(receiptPath, receipt, attempt);
       }
@@ -406,6 +421,7 @@ async function main() {
       } else {
         publish(result, summary, attempt);
       }
+      syncDirectory(output);
       fs.unlinkSync(ready);
       console.log("DONE", label, Number((summary.elapsedMs / 1000).toFixed(3)), "seconds");
     };
@@ -448,7 +464,7 @@ async function main() {
       execFileSync("/bin/cp", ["-cR", seed + path.sep, run]);
       await measureArm({ tree, node, scriptDir, run, staging: stage, prefix, label });
       const receiptSource = path.join(stage, "recovery", "native.receipt.json");
-      const receipt = fs.readFileSync(receiptSource, "utf8");
+      const receipt = readText(receiptSource);
       const facts = receiptFacts(JSON.parse(receipt), run, stage);
       const summary = readJson(path.join(run, "summary.json"));
       summary.outcomes = readSchemaCrossingOutcomes(run);
@@ -456,6 +472,7 @@ async function main() {
       validate(summary, fixture, facts, reference);
       saving = true;
       publish(ready, { summary, receipt });
+      syncDirectory(output);
     } catch (error) {
       if (saving || hasUnjoinedWork(error)) {
         console.error("Retaining unresolved arm", label, run, stage);

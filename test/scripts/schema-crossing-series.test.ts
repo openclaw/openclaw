@@ -99,12 +99,15 @@ db.exec("PRAGMA user_version=42; UPDATE session_nodes SET idx=idx+1 WHERE idx <0
 if(process.env.DIFFERENT_ARM===stage) db.exec("DELETE FROM transcript_events");
 db.close();
 fs.mkdirSync(path.join(temp,"recovery"));
-fs.writeFileSync(path.join(temp,"recovery","native.receipt.json"),JSON.stringify({
+const receipt = Buffer.from(JSON.stringify({
+  note:"fixture-note",
   stateDir:path.join(root,process.env.BAD_STATE===stage?"wrong":"state"),
   configPath:path.join(root,"state","openclaw.json"),
   status:process.env.BAD_RECEIPT===stage?"failed":"migrated",
   backup:{directory:path.join(temp,"recovery","native.databases"),databases:[{sizeBytes:21},{sizeBytes:9}]}
 })+"\n");
+if(process.env.BAD_UTF8===stage) receipt[receipt.indexOf("fixture-note")] = 255;
+fs.writeFileSync(path.join(temp,"recovery","native.receipt.json"),receipt);
 if(process.env.FAILED_ARM===stage) process.exit(9);
 fs.writeFileSync(path.join(root,"summary.json"),JSON.stringify({fixture,mode:setting,elapsedMs:527.125}));`;
 
@@ -357,6 +360,7 @@ it.runIf(process.platform === "darwin").each([
   ["DIFFERENT_ARM", "B1"],
   ["BAD_RECEIPT", "AA2"],
   ["BAD_STATE", "AA1"],
+  ["BAD_UTF8", "AA1"],
 ])(
   "stops on %s without publishing a result or leaking a fixture",
   (flag, label) => {
