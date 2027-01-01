@@ -12,6 +12,7 @@ import { isSubagentSessionKey, parseAgentSessionKey } from "../../../lib/session
 import { ForwardedAvatar, type ForwardedAvatarOptions } from "../chat-avatar-view.tsx";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { readAutomationRun } from "../chat-turn-boundary.ts";
+import { createSentState } from "./chat-sent-state.ts";
 
 registerChatMessageMetadataEnglish();
 
@@ -135,9 +136,10 @@ export function ForwardedAttribution(props: {
     );
   };
   const sent = createMemo(() => readSentTo(props.group.messages?.[0]?.message));
+  const sentState = createSentState(sent);
   const from = () =>
     sent()
-      ? t(`chat.toolCards.sessionSend.${sent()!.state}`)
+      ? t(`chat.toolCards.sessionSend.${sentState()!}`)
       : props.group.recipientSession
         ? t("chat.messages.replyTo")
         : props.options.updateCount === undefined

@@ -152,10 +152,9 @@ NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache openclaw status
 
 Use `/var/tmp`, because some distros clear `/tmp` on boot.
 
-**Reduce memory usage** -- For headless setups, free GPU memory and disable unused services:
+**Reduce memory usage** -- For headless setups, disable unused services:
 
 ```bash
-echo 'gpu_mem=16' | sudo tee -a /boot/config.txt
 sudo systemctl disable bluetooth
 ```
 

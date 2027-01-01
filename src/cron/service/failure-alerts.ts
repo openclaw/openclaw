@@ -1161,7 +1161,7 @@ export function finalizeAutomationChecks(
     triggerChecks?: AutomationChecks;
     scheduled: boolean;
     terminalOneShot?: boolean;
-    runAtMs: number;
+    result: { startedAt: number; endedAt: number };
     deferredNotifications: DeferredCronNotifications;
   },
 ): void {
@@ -1217,13 +1217,13 @@ export function finalizeAutomationChecks(
     params.deferredNotifications.push({
       kind: "failure-repair",
       repairId,
-      job: cronNotificationJob(job),
+      job: cronNotificationJob(job, params.result, "check"),
       text: buildCronFailureRepairBrief({
         job,
         consecutiveErrors: 0,
         error: due.map((id) => `${id}: ${broken.get(id)}`).join("\n"),
         checkIds: due,
-        runAtMs: params.runAtMs,
+        runAtMs: params.result.startedAt,
         terminal,
       }),
     });
@@ -1241,7 +1241,7 @@ function maybeEmitFailureAlert(
     errorReason?: FailoverReason;
     terminalAuthRecovery?: CronAuthRecovery;
     failureNotificationDetail?: CronFailureNotificationDetail;
-    runAtMs: number;
+    result: { startedAt: number; endedAt: number };
     consecutiveCount: number;
     streakCount?: number;
     delivery?: CronDeliveryTrace;
@@ -1338,7 +1338,7 @@ function maybeEmitFailureAlert(
       params.deferredNotifications.push({
         kind: "auto-disabled",
         skipRepairAfterPost: true,
-        job: cronNotificationJob(params.job),
+        job: cronNotificationJob(params.job, params.result),
         text: (params.terminalAuthRecovery !== undefined || params.errorReason === "auth_permanent"
           ? [
               `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
@@ -1415,7 +1415,7 @@ function maybeEmitFailureAlert(
     }
     transportOnly ||= notification === "retry" && !missingCreatorChannel;
   }
-  const job = cronNotificationJob(params.job);
+  const job = cronNotificationJob(params.job, params.result);
   if (ownerIncident) {
     const current = recordUnresolvedFailure(params.job, params.failureNotificationDetail);
     current.renewalAlert = ownerIncident;
@@ -1472,7 +1472,7 @@ function maybeEmitFailureAlert(
     ...(alertConfig.mode === "webhook"
       ? { ownerFallbackText: payloadFor(AGENT_SESSION_NOTICE).text }
       : {}),
-    runAtMs: params.runAtMs,
+    runAtMs: params.result.startedAt,
     route: ownerSignIn ? { ...alertConfig, listedOwnerOnly: "if-configured" } : alertConfig,
   };
   if (repair) {
@@ -1485,7 +1485,7 @@ function maybeEmitFailureAlert(
         consecutiveErrors: consecutiveCount,
         error: params.error,
         errorReason: params.errorReason,
-        runAtMs: params.runAtMs,
+        runAtMs: params.result.startedAt,
         previousFailureAlert: params.previousAlert,
         terminal,
       }),
@@ -1528,6 +1528,7 @@ export function finalizeCronFailureNotifications(
       hadPotentialSideEffects?: boolean;
       delivery?: CronDeliveryTrace;
       startedAt: number;
+      endedAt: number;
     };
     completionStatus: CronCompletionStatus;
     terminalOneShot?: boolean;
@@ -1589,7 +1590,7 @@ export function finalizeCronFailureNotifications(
       terminalAuthRecovery: params.result.terminalAuthRecovery,
       hadPotentialSideEffects: params.result.hadPotentialSideEffects,
       failureNotificationDetail: params.result.failureNotificationDetail,
-      runAtMs: params.result.startedAt,
+      result: params.result,
       delivery: params.result.delivery,
       consecutiveCount: Math.max(
         (params.result.status === "skipped"
@@ -1623,7 +1624,7 @@ export function finalizeCronFailureNotifications(
     if (!notification) {
       return;
     }
-    const job = cronNotificationJob(params.job);
+    const job = cronNotificationJob(params.job, params.result);
     const route = params.alertConfig;
     const jobName = job.name || job.id;
     const ownerFallbackText = [

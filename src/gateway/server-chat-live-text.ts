@@ -366,6 +366,7 @@ export function cancelPendingLiveTextFlush(
   stream: LiveTextStream,
 ): void {
   const pending = run?.pendingTextFlushes?.[stream];
+  delete run?.openingSlot?.[stream];
   if (!run || !pending) {
     return;
   }
@@ -376,17 +377,32 @@ export function cancelPendingLiveTextFlush(
   }
 }
 
+const LIVE_TEXT_PACING_MS = 75;
+const BURST_PACING_MS = 40;
+const BURST_CHARS = 192;
+
 export function scheduleLiveTextFlush(
   run: ChatRunRecord,
   stream: LiveTextStream,
-  delayMs: number,
+  lastSentAt: number,
+  growth: { deltaChars: number; textChars: number } | undefined,
   flush: () => void,
 ): void {
   const pendingFlushes = (run.pendingTextFlushes ??= {});
   const existing = pendingFlushes[stream];
-  if (existing) {
+  const pendingChars = (existing?.pendingChars ?? 0) + (growth?.deltaChars ?? 0);
+  const dense = growth !== undefined && pendingChars >= BURST_CHARS;
+  const openingBurst = dense && growth.textChars - pendingChars < BURST_CHARS;
+  const anchor = existing?.lastSentAt ?? lastSentAt;
+  const ordinaryAnchor = dense ? Math.max(anchor, run.openingSlot?.[stream] ?? anchor) : anchor;
+  const dueAt = openingBurst ? anchor + BURST_PACING_MS : ordinaryAnchor + LIVE_TEXT_PACING_MS;
+  if (existing && existing.dueAt === dueAt && existing.openingBurst === openingBurst) {
+    existing.pendingChars = pendingChars;
     existing.flush = flush;
     return;
+  }
+  if (existing) {
+    clearTimeout(existing.timer);
   }
   const timer = setSafeTimeout(() => {
     const pending = run.pendingTextFlushes?.[stream];
@@ -395,6 +411,9 @@ export function scheduleLiveTextFlush(
     }
     cancelPendingLiveTextFlush(run, stream);
     pending.flush();
-  }, delayMs).unref();
-  pendingFlushes[stream] = { timer, flush };
+    if (pending.openingBurst) {
+      (run.openingSlot ??= {})[stream] = pending.lastSentAt + LIVE_TEXT_PACING_MS;
+    }
+  }, dueAt - Date.now()).unref();
+  pendingFlushes[stream] = { timer, pendingChars, lastSentAt: anchor, dueAt, openingBurst, flush };
 }

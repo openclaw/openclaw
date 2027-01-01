@@ -2,6 +2,7 @@ import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { adoptClosedTabOutboxes } from "../../lib/chat/outbox-adoption.ts";
 import {
   chatOutboxAttentionOwners,
   notifyChatOutboxAttentionChanges,
@@ -421,6 +422,9 @@ class ChatOutboxGatewayOwner {
   private attach(host: Host): void {
     this.panes.add(host);
     this.unsubscribe ??= subscribeStoredChatOutboxChanges(() => this.publish(undefined, true));
+    if (!host.connected) {
+      void adoptClosedTabOutboxes(host);
+    }
   }
   private detach(host: Host): void {
     this.admissions.cancelRequests(host);

@@ -1,4 +1,5 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import type { CronFailureOccurrence } from "../../infra/diagnostic-trace-propagation.js";
 import { normalizeOptionalAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
 import { resolveCronDeliverySessionKey } from "../session-target.js";
@@ -28,15 +29,23 @@ export type CronNotificationJob = Pick<
   | "owner"
 > & {
   payloadKind?: CronJob["payload"]["kind"];
+  failureOccurrence?: CronFailureOccurrence;
   state: Pick<
     CronJob["state"],
     "lastRunAtMs" | "lastFailureAlertAtMs" | "lastFailureNotificationId"
   >;
 };
 
-export function cronNotificationJob(job: CronStoredJob): CronNotificationJob {
+export function cronNotificationJob(
+  job: CronStoredJob,
+  failure?: Pick<CronFailureOccurrence, "startedAt" | "endedAt">,
+  kind: CronFailureOccurrence["kind"] = "run",
+): CronNotificationJob {
   return {
     id: job.id,
+    ...(failure
+      ? { failureOccurrence: { startedAt: failure.startedAt, endedAt: failure.endedAt, kind } }
+      : {}),
     name: job.name,
     agentId: job.agentId,
     sessionTarget: job.sessionTarget,

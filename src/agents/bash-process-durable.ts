@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { resolveStateDir } from "../config/paths.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { captureRestartTraceparent } from "../infra/diagnostic-trace-propagation.js";
 import { hasErrnoCode } from "../infra/errors.js";
 import { createExecRequestOwner } from "../infra/exec-request-context.js";
 import type { GatewayRestartResumeWindows } from "../infra/gateway-boot-lifecycle.js";
@@ -206,6 +207,7 @@ const ordinaryExitWakeRecorder = {
       cwd: session.cwd,
       startedAt: session.startedAt,
       startedByRunId: session.startedByRunId,
+      restartTraceparent: captureRestartTraceparent(session.diagnosticTrace),
       cleanupMs: session.cleanupMs,
       maxOutputChars: session.maxOutputChars,
       notifyOnExit: true,
@@ -344,9 +346,7 @@ async function restoreDurableProcesses(
 ) {
   setExitWakeRecorder(ordinaryExitWakeRecorder);
   const records = await current.list();
-  const taskCleanup = records.some(
-    (record) => !record.kind && !record.result && record.startedByTaskRunId,
-  )
+  const taskCleanup = records.some((record) => !record.kind && record.startedByTaskRunId)
     ? await import("./subagents/registry/subagent-registry-execution-cleanup.js")
     : undefined;
   const restoredTasks = new Map<string, () => void>();
@@ -380,13 +380,12 @@ async function restoreDurableProcesses(
       finishedOnRestore && (task || isSubagentSessionKey(record.sessionKey))
         ? createDeferredCore()
         : undefined;
-    const restoreTask =
-      task && !finishedOnRestore
-        ? taskCleanup?.captureRestoredSubagentProcessTask(task, record)
-        : undefined;
+    const restoreTask = task
+      ? taskCleanup?.captureRestoredSubagentProcessTask(task, record)
+      : undefined;
     const session = createProcessSession({
       ...record,
-      startedByTaskRunId: restoreTask ? task : undefined,
+      startedByTaskRunId: restoreTask && !finishedOnRestore ? task : undefined,
       taskOwnershipChecked: Boolean(task),
       totalOutputChars: 0,
       pendingStdoutChars: 0,
@@ -436,6 +435,9 @@ async function restoreDurableProcesses(
       .wait()
       .then(async (exit) => {
         session.finalizing = true;
+        if (finishedOnRestore && restoreTask) {
+          session.startedByTaskRunId = record.startedByTaskRunId;
+        }
         const outcome = buildExecExitOutcome({
           exit,
           aggregated: session.aggregated,
@@ -642,16 +644,20 @@ function bind(
     if (terminal) {
       return;
     }
-    const observed = record.result
-      ? { state: "missing" as const }
-      : await racePromiseWithAbortSignal(
-          () => supervisor().read(record.unitName, signal),
-          signal,
-          () =>
-            createAbortError(
-              "Gateway shutdown interrupted this status check. OpenClaw will check the durable command again after startup.",
-            ),
-        );
+    const observed = await racePromiseWithAbortSignal(
+      () => supervisor().read(record.unitName, signal),
+      signal,
+      () =>
+        createAbortError(
+          "Gateway shutdown interrupted this status check. OpenClaw will check the durable command again after startup.",
+        ),
+    ).catch((error: unknown) => {
+      if (!record.result) {
+        throw error;
+      }
+      warn();
+      return { state: "unavailable" as const };
+    });
     const file = await open(record.logPath, "r").catch((error: unknown) => {
       if (!hasErrnoCode(error, "ENOENT")) {
         throw error;
@@ -692,7 +698,6 @@ function bind(
       if (observed.state === "exited" && observed.note) {
         appendOutput(session, "stderr", observed.note);
       }
-      survivors = (observed.state === "exited" && observed.survivors) || [];
       const result = {
         reason:
           stopReason ?? (observed.state === "exited" ? observed.reason : ("spawn-error" as const)),
@@ -707,6 +712,7 @@ function bind(
       record.result = result;
       record.endedAt = endedAt;
     }
+    survivors = (observed.state === "exited" && observed.survivors) || [];
     session.endedAt = record.endedAt;
     appendOutput(
       session,
@@ -724,7 +730,9 @@ function bind(
       timedOut: record.result.reason === "overall-timeout",
       noOutputTimedOut: false,
     });
-    await supervisor().cleanup(record.unitName, { assertCurrent: persistence.assertCurrent });
+    if (observed.state !== "unavailable") {
+      await supervisor().cleanup(record.unitName, { assertCurrent: persistence.assertCurrent });
+    }
   };
   let deferredCleanup: (() => Promise<void>) | undefined;
   const observeStatus = (resumeTaskCleanup?: () => Promise<void>) =>
