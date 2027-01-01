@@ -363,7 +363,9 @@ dependencies, language version and filename setting. This keeps a second
 regular expression engine from dropping selected workflows.
 
 The checker uses the configured `PREK_HOME` or the platform default when the
-store and its cached actionlint are protected against writes by other users.
+store, cached actionlint binary, hook sources and managed Go toolchain are
+protected against writes by other users. prek can rebuild the binary from
+these inputs after a cache miss.
 Otherwise it tries a private store under the workflow cache. It keeps one
 config per distinct hook configuration in the selected store. Running
 `prek cache gc` can then preserve the warmed hook for offline checks.

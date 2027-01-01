@@ -679,6 +679,10 @@ function protectedGitMetadata(checkout: string) {
   ) {
     return false;
   }
+  return protectedCacheTree(dir);
+}
+
+function protectedCacheTree(dir: string) {
   const pending = [dir];
   while (pending.length > 0) {
     const file = pending.pop()!;
@@ -844,22 +848,20 @@ function protectedPrekHome(dir: string) {
   ) {
     return undefined;
   }
-  const suffix = process.platform === "win32" ? ".exe" : "";
-  const contents = {
-    repos: [".prek-repo.json", ".pre-commit-hooks.yaml"],
-    hooks: [".prek-hook.json", "bin", join("bin", "actionlint" + suffix)],
-    [join("tools", "go")]: ["bin", join("bin", "go" + suffix), "pkg", join("pkg", "tool")],
-  };
-  for (const [bucket, files] of Object.entries(contents)) {
-    const root = join(home, bucket);
-    if (!safe(root)) {
+  for (const tree of [join(home, "repos"), join(home, "tools", "go")]) {
+    if (lstatSync(tree, { throwIfNoEntry: false }) && !protectedCacheTree(tree)) {
       return undefined;
     }
-    if (!existsSync(root)) {
-      continue;
-    }
-    for (const entry of readdirSync(root, { withFileTypes: true })) {
-      const child = join(root, entry.name);
+  }
+  const hooks = join(home, "hooks");
+  if (!safe(hooks)) {
+    return undefined;
+  }
+  if (existsSync(hooks)) {
+    const scanner = process.platform === "win32" ? "actionlint.exe" : "actionlint";
+    const files = [".prek-hook.json", "bin", join("bin", scanner)];
+    for (const entry of readdirSync(hooks, { withFileTypes: true })) {
+      const child = join(hooks, entry.name);
       if (
         !safe(child) ||
         (entry.isDirectory() && !files.every((file) => safe(join(child, file))))
