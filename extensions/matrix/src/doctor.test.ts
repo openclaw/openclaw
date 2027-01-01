@@ -70,8 +70,22 @@ describe("matrix doctor text dm.allowFrom", () => {
     expect(repair(["@alice:example.org"]).changes).toEqual([]);
   });
 
+  it.each(["@alice:example.org,@bob:example.org", " @alice:example.org  @bob:example.org, "])(
+    "splits several user IDs into a list on every account: %j",
+    (text) => {
+      const result = repair(text);
+      const list = dm(["@alice:example.org", "@bob:example.org"]);
+      expect(result.config.channels?.matrix).toEqual({
+        dm: list,
+        accounts: { bot2: { dm: list } },
+      });
+      expect(result.warnings).toBeUndefined();
+      expect(result.incomplete).toBeUndefined();
+    },
+  );
+
   it.each([
-    "@alice:example.org,@bob:example.org",
+    "@alice:example.org,bob",
     "alice",
     "   ",
     "@alice:example.org/path",
@@ -84,6 +98,7 @@ describe("matrix doctor text dm.allowFrom", () => {
       accounts: { bot2: { dm: dm(text) } },
     });
     expect(result.changes).toEqual([]);
+    expect(result.incomplete).toBe(true);
     expect(result.warnings).toEqual([
       expect.stringContaining("channels.matrix.dm.allowFrom"),
       expect.stringContaining("channels.matrix.accounts.bot2.dm.allowFrom"),
