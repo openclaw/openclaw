@@ -87,6 +87,7 @@
 ["workboard.detailLastDispatch","Last dispatch","Penugasan terakhir","2026-10-14T14:24:06.063Z"]
 ["workboard.detailLastSeen","Last seen {time}","Terakhir terlihat {time}","2026-10-14T14:23:59.323Z"]
 ["workboard.detailNoSessionYet","No session yet","Belum ada sesi","2026-10-14T14:23:59.323Z"]
+["workboard.detailNoteUnconfirmed","Note not confirmed. Check Activity before posting again.","Catatan belum dikonfirmasi. Periksa Aktivitas sebelum memposting lagi.","2027-01-01T04:33:28.244Z"]
 ["workboard.detailNotifications","Notifications","Notifikasi","2026-10-14T14:23:59.323Z"]
 ["workboard.detailOccurrences","{count} occurrences","{count} kemunculan","2026-10-14T14:23:59.323Z"]
 ["workboard.detailOpenManually","Open a session manually","Buka sesi secara manual","2026-10-14T14:23:59.323Z"]

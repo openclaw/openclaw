@@ -14,7 +14,10 @@ import {
 } from "../../infra/exec-request-context.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withSessionControllerSource } from "../../sessions/session-controller.context.js";
-import { waitsForChatResult } from "../../sessions/session-controller.contracts.js";
+import {
+  holdsSessionControllerTurnOrder,
+  waitsForChatResult,
+} from "../../sessions/session-controller.contracts.js";
 import {
   type ReplyOperation,
   waitForReplyBarrierSettlement,
@@ -369,7 +372,8 @@ export function createDispatchReplyOperationCoordinator(
             entry.sequence < input.sequence &&
             entry.phase !== "replying" &&
             entry.phase !== "consumed" &&
-            !entry.retirementRequested,
+            !entry.retirementRequested &&
+            holdsSessionControllerTurnOrder(entry),
         );
         if (!predecessors.length) {
           break;

@@ -63,6 +63,7 @@ export type CompactionAccountingFact = Readonly<
 >;
 
 export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
+  selectedCliBackend?: string;
   clientConversation?: ConversationEntry[];
   modelWorkState?: RunModelWorkState;
   releaseUnstartedProbe?: () => void;
@@ -138,6 +139,7 @@ export type EmbeddedRunAttemptInternalParams<
     | "beforeRecoveryCompaction"
   > & {
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
+    toolRepeatRecovery?: RunModelWorkState["toolRepeatRecovery"];
     fullAccessConsentSessionId?: string;
     preserveActiveTurn?: true | CompactedTurnRetry;
     summaryFallback?: SummaryFallback;
@@ -153,6 +155,7 @@ export type EmbeddedRunAttemptInternalParams<
     completionCheck?: EmbeddedRunCompletionCheck;
     prepareContinuationRetryCount?: (workspace: { cwd: string }) => void;
     allowThinkLevelClamp?: boolean;
+    exchangedKeyHash?: string;
   };
 
 export type RunEmbeddedAgentParamsWithSessionFile = RunEmbeddedAgentInternalParams & {

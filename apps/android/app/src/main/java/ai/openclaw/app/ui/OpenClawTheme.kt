@@ -7,7 +7,6 @@ import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
 import android.app.Activity
-import android.graphics.drawable.ColorDrawable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -21,6 +20,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.view.WindowCompat
 
 internal val LocalResolvedAppearanceIsDark = staticCompositionLocalOf { false }
@@ -81,7 +81,7 @@ fun OpenClawTheme(
 private fun OpenClawWindowBackground() {
   val window = (LocalView.current.context as? Activity)?.window ?: return
   val canvas = ClawTheme.colors.canvas.toArgb()
-  LaunchedEffect(window, canvas) { window.setBackgroundDrawable(ColorDrawable(canvas)) }
+  LaunchedEffect(window, canvas) { window.setBackgroundDrawable(canvas.toDrawable()) }
 }
 
 @Composable

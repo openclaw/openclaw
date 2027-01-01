@@ -1,3 +1,4 @@
+import { readImageOmissionSource } from "../../../../packages/agent-core/src/harness/session/image-omission.js";
 import { selectBoundedContextStart } from "../../../config/sessions/session-bounded-context-selection.js";
 import { resolveEffectiveCompactionReserveTokens } from "../../agent-compaction-constants.js";
 import type { AgentMessage } from "../../runtime/index.js";
@@ -24,7 +25,8 @@ export function projectCopiedForkMessages(
   inherited: WeakSet<AgentMessage>,
 ) {
   return messages.map((message, index) =>
-    inherited.has(message) && isConversationRow(message)
+    (inherited.has(message) || inherited.has(readImageOmissionSource(message))) &&
+    isConversationRow(message)
       ? {
           ...message,
           [copied]: index,

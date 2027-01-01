@@ -1,15 +1,39 @@
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
-import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { parseSlashCommand } from "../../lib/chat/commands.ts";
 import { resolveChatModelSelectValues } from "../../lib/chat/model-select-state.ts";
+import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
+import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import type { SessionMethodAccess } from "../../lib/session-method-access.ts";
-import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
-import { cloneChatAttachmentsForIndependentOwner } from "./attachment-payload-store.ts";
+import {
+  areUiSessionKeysEquivalent,
+  resolveStoredUiConversationIdentity,
+  resolveUiConversationIdentity,
+} from "../../lib/sessions/session-key.ts";
+import { generateUUID } from "../../lib/uuid.ts";
+import {
+  cloneChatAttachmentsForIndependentOwner,
+  releaseChatAttachmentPayloads,
+} from "./attachment-payload-store.ts";
 import { setChatError } from "./chat-history-state.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { preparePaneSessionHandoff } from "./chat-pane-shared.ts";
+import {
+  captureChatCommandComposerRecovery,
+  restoreRejectedChatDelivery,
+  submittedCommandScopeIsVisible,
+} from "./chat-send-composer.ts";
+import { captureChatSendContext } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { canCreateChatSession, selectedChatSessionRow } from "./chat-state-route.ts";
+import {
+  outboxPayloadError,
+  prepareOutboxPayload,
+  retireOutboxPayload,
+} from "./outbox-payloads.ts";
+import { isChatStopCommand } from "./run-lifecycle.ts";
 
 type SessionOperation = {
   state: ChatPageHost;
@@ -117,6 +141,16 @@ export async function createCapturedChatSession({
   if (signal.aborted || !isCurrent() || state.sessionKey !== previousSessionKey) {
     return false;
   }
+  const capturedContext =
+    preservesBoard &&
+    newCommandText &&
+    !parseSlashCommand(newCommandText) &&
+    !isChatStopCommand(newCommandText)
+      ? captureChatSendContext(state, newCommandText, newCommandAttachments, {
+          sessionKey: previousSessionKey,
+          agentId: resolveUiConversationIdentity(state, previousSessionKey).agentId,
+        })
+      : undefined;
   if (!expiredIncognito && !(await confirmReset())) {
     return false;
   }
@@ -140,6 +174,11 @@ export async function createCapturedChatSession({
     return false;
   }
 
+  const referenceIds = new Set(
+    newCommandAttachments
+      .filter((attachment) => attachment.workContext)
+      .map((attachment) => attachment.id),
+  );
   setChatError(state, null);
   if (clearChatHistory) {
     const resetResult = await clearChatHistory(state);
@@ -155,6 +194,95 @@ export async function createCapturedChatSession({
       !areUiSessionKeysEquivalent(state.sessionKey, previousSessionKey)
     ) {
       return false;
+    }
+    if (capturedContext) {
+      const attachments = cloneChatAttachmentsForIndependentOwner(newCommandAttachments);
+      const recovery = captureChatCommandComposerRecovery(
+        state,
+        resolveStoredUiConversationIdentity(state, previousSessionKey),
+        { previousDraft: newCommandText, previousAttachments: attachments },
+      );
+      const canRecover = () =>
+        !signal.aborted &&
+        isCurrent() &&
+        submittedCommandScopeIsVisible(state, recovery) &&
+        (!recovery.owner || recovery.owner.resolveOwner() === state);
+      const removeSubmittedReferences = () => {
+        if (!referenceIds.size || !canRecover()) {
+          return;
+        }
+        const remaining = state.chatAttachments.filter(
+          (attachment) => !referenceIds.has(attachment.id),
+        );
+        if (remaining.length !== state.chatAttachments.length) {
+          state.chatAttachments = remaining;
+          state.composerDraftChanged?.();
+        }
+      };
+      let admitted = false;
+      const sent =
+        resetResult === "completed"
+          ? await state.handleSendChat(newCommandText, {
+              attachmentsOverride: attachments,
+              replyTargetOverride: null,
+              contextOverride: capturedContext,
+              autoRetryEligible: true,
+              onOutboxAdmitted: () => {
+                admitted = true;
+                removeSubmittedReferences();
+              },
+            })
+          : false;
+      if (sent === true) {
+        removeSubmittedReferences();
+      } else if (!admitted) {
+        if (!canRecover()) {
+          releaseChatAttachmentPayloads(attachments);
+          return false;
+        }
+        const admission = captureChatOutboxAdmission(state, previousSessionKey);
+        const owner = chatOutboxOwner(state);
+        let queued: ChatQueueItem = {
+          id: generateUUID(),
+          sendRunId: generateUUID(),
+          storageScope: outboxStorageScope(state),
+          text: newCommandText,
+          attachments: attachments.filter((attachment) => !attachment.workContext),
+          ...capturedContext,
+          createdAt: Date.now(),
+          sendState: "failed",
+          sendError: state.chatError ?? undefined,
+          ...admission.scope,
+          routingSessionKey: resolveUiConversationIdentity(
+            state,
+            previousSessionKey,
+            admission.scope.agentId,
+          ).sessionKey,
+        };
+        const payload = await prepareOutboxPayload(state, queued);
+        if (!canRecover()) {
+          if (payload.status === "ready") {
+            retireOutboxPayload(payload.update);
+          }
+          releaseChatAttachmentPayloads(attachments);
+          return false;
+        }
+        queued =
+          payload.status === "ready"
+            ? { ...queued, ...payload.update }
+            : { ...queued, sendError: queued.sendError ?? outboxPayloadError(payload.reason) };
+        queued = owner.stage(state, admission.scope, queued);
+        removeSubmittedReferences();
+        if (restoreRejectedChatDelivery(state, queued, recovery.composer)) {
+          retireOutboxPayload(queued);
+        } else {
+          const result = owner.admit(state, admission, queued);
+          if (result !== "admitted" && result !== "unverified") {
+            owner.keep(state, admission.scope, queued, true);
+          }
+        }
+      }
+      return true;
     }
     state.chatAttachments = [
       ...state.chatAttachments,
@@ -191,7 +319,7 @@ export async function createCapturedChatSession({
   preparePaneSessionHandoff(context, paneId, nextSessionKey, {
     attachments: cloneChatAttachmentsForIndependentOwner([
       ...state.chatAttachments,
-      ...newCommandAttachments,
+      ...newCommandAttachments.filter((attachment) => !attachment.workContext),
     ]),
     draft: newCommandText ?? state.chatMessage,
     ...(!newCommandText && state.chatMentions?.length

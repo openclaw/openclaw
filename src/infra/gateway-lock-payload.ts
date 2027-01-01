@@ -24,13 +24,20 @@ export const GatewayProcessNamespaceSchema = z.discriminatedUnion("platform", [
 type ProcessNamespace = z.infer<typeof GatewayProcessNamespaceSchema>;
 let processNamespace: { platform: NodeJS.Platform; value: ProcessNamespace | null } | undefined;
 
+function withCurrentHost(value: ProcessNamespace | null): ProcessNamespace | null {
+  const currentHost = value ? os.hostname() : undefined;
+  return value && currentHost && currentHost !== value.host
+    ? { ...value, host: currentHost }
+    : value;
+}
+
 export function readGatewayLockProcessNamespace(): ProcessNamespace | null {
   if (
     processNamespace?.platform === process.platform &&
     (processNamespace.value !== null ||
       (process.platform !== "linux" && process.platform !== "android"))
   ) {
-    return processNamespace.value;
+    return withCurrentHost(processNamespace.value);
   }
   try {
     const boot =
@@ -157,7 +164,13 @@ export function classifyGatewayOwnerProcessNamespace(
   ) {
     return "unknown";
   }
-  if (options.readGatewayHeartbeat && isForeignLinuxNamespace(owner, current)) {
+  const sameKernelBoot =
+    owner.identity === current.identity &&
+    ((owner.platform === "darwin" && current.platform === "darwin") ||
+      (owner.platform === "linux" &&
+        current.platform === "linux" &&
+        owner.pidNsInode === current.pidNsInode));
+  if (options.readGatewayHeartbeat && !sameKernelBoot && isForeignLinuxNamespace(owner, current)) {
     if (
       owner.host === current.host &&
       /^[a-f0-9]{12}$/u.test(current.host) &&
@@ -182,12 +195,6 @@ export function classifyGatewayOwnerProcessNamespace(
       }
     }
   }
-  const sameKernelBoot =
-    owner.identity === current.identity &&
-    ((owner.platform === "darwin" && current.platform === "darwin") ||
-      (owner.platform === "linux" &&
-        current.platform === "linux" &&
-        owner.pidNsInode === current.pidNsInode));
   if (owner.host !== current.host && !sameKernelBoot) {
     return "unknown";
   }

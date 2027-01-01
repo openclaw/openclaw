@@ -14,6 +14,7 @@ export type PendingRegistryWrite = {
   admission: OpenClawStateWorkerContext["admission"];
   settled: ReturnType<typeof createDeferredCore<void>>;
   uncertain?: SubagentRegistryWriteFailure;
+  finishReadback?: () => void;
   onReconciled?: (
     rows: ReadonlyMap<string, SubagentRunRecord>,
     context: OpenClawStateWorkerContext,
