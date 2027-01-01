@@ -585,6 +585,7 @@ describe("prepared status", () => {
       selectedRuntime: "codex",
       displayedRuntime: "openclaw",
       hasRecordedModel: false,
+      usesNamedProfile: true,
       namedProfile: "openclaw/base",
     },
     {
@@ -592,6 +593,7 @@ describe("prepared status", () => {
       selectedRuntime: "openclaw",
       displayedRuntime: "codex",
       hasRecordedModel: false,
+      usesNamedProfile: false,
       namedProfile: "openclaw/openai-gpt-6-astra",
     },
     {
@@ -599,6 +601,7 @@ describe("prepared status", () => {
       selectedRuntime: "codex",
       displayedRuntime: "codex",
       hasRecordedModel: false,
+      usesNamedProfile: true,
       namedProfile: "openclaw/base",
     },
     {
@@ -606,9 +609,10 @@ describe("prepared status", () => {
       selectedRuntime: "openclaw",
       displayedRuntime: "codex",
       hasRecordedModel: true,
+      usesNamedProfile: true,
       namedProfile: "openclaw/base",
     },
-  ])("applies named native status verbosity only to the active route: $name", async (fixture) => {
+  ])("preserves named native status profile selection for $name", async (fixture) => {
     const provider = "openai";
     const model = "gpt-6.3-astra";
     const displayedModel = "gpt-6.2-sol";
@@ -641,9 +645,98 @@ describe("prepared status", () => {
         runtime: "codex",
         wireModelId: fixture.displayedRuntime === "codex" ? displayedModel : undefined,
       }),
-      fixture.hasRecordedModel
+      fixture.usesNamedProfile
         ? expect.objectContaining({ agent: fixture.namedProfile })
         : undefined,
+      expect.anything(),
+    );
+  });
+
+  it.each([
+    { createPreparedCatalog: false, qualifyUsage: false },
+    { createPreparedCatalog: true, qualifyUsage: false },
+    { createPreparedCatalog: true, qualifyUsage: true },
+  ])(
+    "keeps the named native profile when transcript usage reports a catalog alias (%o)",
+    async ({ createPreparedCatalog, qualifyUsage }) => {
+      const provider = "openai";
+      const model = "gpt-5.4";
+      const alias = "gpt-5.4-codex";
+      const row = { provider, id: model, name: "GPT-5.4", nativeRuntime: "codex" };
+      const cfg = { agents: { entries: { main: { modelProfile: "openclaw/base" } } } };
+      if (createPreparedCatalog) {
+        const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+          modelCatalog: { entries: [row], routeVariants: [row] },
+        });
+        vi.spyOn(preparedCatalog, "getPreparedModelCatalogOwnerSnapshot").mockReturnValue(owner);
+      }
+      vi.spyOn(transcriptUsage, "readRecentSessionUsageFromTranscriptAsync").mockResolvedValue({
+        ...(qualifyUsage && { modelProvider: provider }),
+        model: alias,
+        inputTokens: 10,
+        outputTokens: 2,
+      });
+      const resolveProfile = vi.spyOn(builtInProfiles, "resolveBuiltInModelProfile");
+      const result = await prepared({
+        cfg,
+        provider,
+        model,
+        resolvedHarness: "codex",
+        sessionEntry: entry(),
+        includeTranscriptUsage: true,
+        thinkingCatalog: [row],
+      });
+      expect(result.text).not.toContain("text low");
+      expect(resolveProfile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          providerId: provider,
+          canonicalModelId: qualifyUsage ? provider + "/" + alias : alias,
+          runtime: "codex",
+          wireModelId: model,
+        }),
+        expect.objectContaining({ agent: "openclaw/base" }),
+        expect.anything(),
+      );
+    },
+  );
+
+  it("preserves named GPT-5 verbosity when usage reports a different qualified native alias", async () => {
+    const provider = "openai";
+    const model = "gpt-5.4-mini";
+    const alias = "gpt-5.4-codex";
+    const wireModelId = "gpt-5.4";
+    const namedProfile = "openclaw/openai-gpt-5";
+    const row = { provider, id: model, name: "GPT-5.4 mini", nativeRuntime: "codex" };
+    const finalRow = { ...row, id: wireModelId, name: "GPT-5.4" };
+    const cfg = { agents: { entries: { main: { modelProfile: namedProfile } } } };
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+      modelCatalog: { entries: [row, finalRow], routeVariants: [row, finalRow] },
+    });
+    vi.spyOn(preparedCatalog, "getPreparedModelCatalogOwnerSnapshot").mockReturnValue(owner);
+    vi.spyOn(transcriptUsage, "readRecentSessionUsageFromTranscriptAsync").mockResolvedValue({
+      modelProvider: provider,
+      model: alias,
+      inputTokens: 10,
+      outputTokens: 2,
+    });
+    const resolveProfile = vi.spyOn(builtInProfiles, "resolveBuiltInModelProfile");
+    const result = await prepared({
+      cfg,
+      provider,
+      model,
+      resolvedHarness: "codex",
+      sessionEntry: entry(),
+      includeTranscriptUsage: true,
+    });
+    expect(result.text).toContain("text low");
+    expect(resolveProfile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: provider,
+        canonicalModelId: provider + "/" + alias,
+        runtime: "codex",
+        wireModelId,
+      }),
+      expect.objectContaining({ agent: namedProfile }),
       expect.anything(),
     );
   });

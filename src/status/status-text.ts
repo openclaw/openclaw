@@ -993,12 +993,6 @@ export async function buildStatusReplyParts(
     const wireModelId = activeProfileEntry?.id;
     const profilePolicy = resolveProviderModelProfilePolicy({ provider: verbosityProvider });
     const profileContext = statusProfile?.modelProfile.resolved.context;
-    const hasActiveNativeProfileRoute =
-      effectiveHarness !== undefined &&
-      modelRefs.active.provider.trim() === verbosityProvider &&
-      modelRefs.active.model.trim() === verbosityModel &&
-      initialActiveCatalogEntry?.nativeRuntime === effectiveHarness &&
-      activeProfileEntry?.nativeRuntime === effectiveHarness;
     const modelProfile =
       statusProfile &&
       profileContext?.providerId === verbosityProvider &&
@@ -1014,7 +1008,9 @@ export async function buildStatusReplyParts(
               runtime: profileRuntime,
               task: "chat",
             },
-            effectiveHarness === "openclaw" || hasActiveNativeProfileRoute
+            effectiveHarness === "openclaw" ||
+              (effectiveHarness !== undefined &&
+                initialActiveCatalogEntry?.nativeRuntime === effectiveHarness)
               ? profileSelection
               : undefined,
             profilePolicy,
