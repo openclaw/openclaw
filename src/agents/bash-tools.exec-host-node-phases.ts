@@ -79,6 +79,7 @@ import {
 } from "./bash-tools.exec-host-node-failure.js";
 import { resolveCurrentSshMachine } from "./bash-tools.exec-host-node-policy.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
+import { execDeniedError } from "./bash-tools.exec-host-shared.js";
 import { appendExecTimeoutRetryGuidance, renderExecUpdateText } from "./bash-tools.exec-output.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import { resolveNodeExecTimeouts, resolveNodePrepareTimeoutMs } from "./exec-tool-timeout.js";
@@ -492,19 +493,15 @@ export function buildNodeSystemRunInvoke(params: {
     return { invoke, invokeWaitMs };
   }
   const runId = params.runId ?? crypto.randomUUID();
-  if (params.requireNodeAllowlist && !params.target.supportsNodeAllowlist) {
-    throw new Error(
-      "exec denied: Update the node and Gateway to enforce the caller's allowlist, then retry.",
-    );
-  }
-  if (
-    params.requireNodeAllowlist &&
-    prepared.execHost === "app" &&
-    !prepared.appSupportsCallerAllowlist
-  ) {
-    throw new Error(
-      "exec denied: Update the macOS companion app to enforce the caller's allowlist, then prepare the command again.",
-    );
+  if (params.requireNodeAllowlist) {
+    const deniedReason = !params.target.supportsNodeAllowlist
+      ? "Update the node and Gateway to enforce the caller's allowlist, then retry."
+      : prepared.execHost === "app" && !prepared.appSupportsCallerAllowlist
+        ? "Update the macOS companion app to enforce the caller's allowlist, then prepare the command again."
+        : undefined;
+    if (deniedReason) {
+      throw execDeniedError(`exec denied: ${deniedReason}`, { deniedReason });
+    }
   }
   const invoke = {
     nodeId: params.target.nodeId,

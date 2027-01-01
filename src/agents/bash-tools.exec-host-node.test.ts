@@ -877,7 +877,9 @@ describe("executeNodeHostCommand", () => {
           }),
         );
       }
+      const observe = vi.fn();
       const result = await runNode({
+        admitShellDispatch: async () => observe,
         command,
         security,
         ask: "always",
@@ -887,6 +889,7 @@ describe("executeNodeHostCommand", () => {
       expect(result.details?.status).toBe(deferred ? "approval-pending" : "completed");
       if (deferred) {
         await vi.waitFor(() => expect(followupMock).toHaveBeenCalledOnce());
+        expect(observe).toHaveBeenCalledExactlyOnceWith({ kind: "exited", exitCode: 0 });
       }
       const runParams = getRunParams();
       expect(runParams.approvalSource).toBe(headless ? "ask-fallback" : "ask-fallback-allowlist");
@@ -894,6 +897,48 @@ describe("executeNodeHostCommand", () => {
         expect(runParams.approved).toBeUndefined();
         expect(runParams.approvalDecision).toBeUndefined();
       }
+    },
+  );
+
+  it.each(["linux", "win32", "darwin"] as const)(
+    "settles a deferred timeout fallback before dispatch when the %s peer lacks allowlist support",
+    async (platform) => {
+      const companion = platform === "darwin";
+      listNodesMock.mockResolvedValue([nodeInfo({ platform, ...(companion ? {} : { caps: [] }) })]);
+      if (companion) {
+        preparedMock.mockReturnValue({
+          plan: preparedPlan,
+          execPolicy: fullNodePolicy,
+          execHost: "app",
+          appSupportsCwdArgvV2: true,
+        });
+      }
+      setHostPolicy("allowlist", "always", "allowlist");
+      approvalDecisionMock.mockResolvedValue(null);
+      const entry = { pattern: "/trusted/bin/tool" };
+      allowlistMock.mockReturnValue(
+        buildAllowlistEvalResult({ allowlistSatisfied: true, segmentAllowlistEntry: entry }),
+      );
+      nodeApprovalsMock.mockReturnValue(
+        createNodeApprovals([entry], { ...fullNodePolicy, security: "allowlist", ask: "on-miss" }),
+      );
+
+      const observe = vi.fn();
+      const result = await runNode({
+        command: "tool --version",
+        security: "allowlist",
+        ask: "always",
+        approvalFollowupMode: "agent",
+        admitShellDispatch: async () => observe,
+      });
+
+      expect(result.details?.status).toBe("approval-pending");
+      await vi.waitFor(() => expect(followupMock).toHaveBeenCalledOnce());
+      expectNoSystemRun();
+      expect(observe).toHaveBeenCalledExactlyOnceWith({ kind: "not-dispatched" });
+      expect(followupMock.mock.calls[0]?.[1]).toContain(
+        companion ? "Update the macOS companion app" : "Update the node and Gateway",
+      );
     },
   );
 

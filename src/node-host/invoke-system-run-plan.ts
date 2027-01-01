@@ -1073,8 +1073,7 @@ export async function resolveSystemRunFiles(params: {
   const scopedDirectory = Boolean(
     params.delegated &&
     (params.boundScriptSegments?.size ||
-      (params.cwdBoundSegments?.size &&
-        (!program || dispatches.length || !(await isDirectoryIndependentProgram(program))))),
+      (params.cwdBoundSegments?.size && (!program || dispatches.length))),
   );
   const reviewedDirectory = Boolean(
     program &&

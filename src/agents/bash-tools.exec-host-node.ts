@@ -566,35 +566,39 @@ async function reviewNodeHostCommand(
             if (params.signal?.aborted) {
               return;
             }
+            const dispatch =
+              placed ??
+              buildNodeSystemRunInvoke({
+                target,
+                prepared,
+                request: params,
+                approved: approvalSource ? undefined : approvedByAsk,
+                approvalDecision: approvalSource
+                  ? null
+                  : approvalDecision === "allow-always" &&
+                      (inlineEvalHit !== null || allowAlwaysPersistence.kind === "one-shot")
+                    ? "allow-once"
+                    : approvalDecision,
+                approvalSource,
+                requireNodeAllowlist:
+                  approvalSource === "ask-fallback" &&
+                  fallbackRequiresAllowlist(currentFallback ?? undefined),
+                runId: approvalId,
+                suppressNotifyOnExit: true,
+              });
             nodeInvocationStarted = true;
-            const invocation = placed
-              ? {
-                  ok: true as const,
-                  raw: { payload: await placed.deferred() },
-                  ptyWarning: undefined,
-                }
-              : await invokeNodeSystemRun({
-                  ...buildNodeSystemRunInvoke({
-                    target,
-                    prepared,
-                    request: params,
-                    approved: approvalSource ? undefined : approvedByAsk,
-                    approvalDecision: approvalSource
-                      ? null
-                      : approvalDecision === "allow-always" &&
-                          (inlineEvalHit !== null || allowAlwaysPersistence.kind === "one-shot")
-                        ? "allow-once"
-                        : approvalDecision,
-                    approvalSource,
-                    requireNodeAllowlist:
-                      approvalSource === "ask-fallback" &&
-                      fallbackRequiresAllowlist(currentFallback ?? undefined),
-                    runId: approvalId,
-                    suppressNotifyOnExit: true,
-                  }),
-                  scopes: APPROVED_NODE_INVOKE_SCOPES,
-                  signal: params.signal,
-                });
+            const invocation =
+              "deferred" in dispatch
+                ? {
+                    ok: true as const,
+                    raw: { payload: await dispatch.deferred() },
+                    ptyWarning: undefined,
+                  }
+                : await invokeNodeSystemRun({
+                    ...dispatch,
+                    scopes: APPROVED_NODE_INVOKE_SCOPES,
+                    signal: params.signal,
+                  });
             nodeInvocationCompleted = true;
             if (!invocation.ok) {
               if (invocation.failure.reason !== "outcome-unknown") {

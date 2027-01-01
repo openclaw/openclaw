@@ -2308,13 +2308,16 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32")(
-    "keeps a saved direct Mac invocation compatible with a companion that checks its own directory rule",
-    async () => {
+  it.skipIf(process.platform === "win32").each([
+    ["/usr/bin/printf", "OK"],
+    ["/bin/cat", "/dev/null"],
+  ] as const)(
+    "keeps a saved direct Mac invocation of %s compatible with a companion that checks its own directory rule",
+    async (program, input) => {
       const cwd = fixtureDir("app-saved-");
-      const command = ["/usr/bin/printf", "OK"];
+      const command = [program, input];
       const rule = {
-        pattern: fs.realpathSync("/usr/bin/printf"),
+        pattern: fs.realpathSync(program),
         argPattern: commandResolution.buildCwdBoundHashedArgPattern(command, cwd),
         source: "allow-always" as const,
       };
