@@ -686,7 +686,9 @@ export async function continueSessionQueuedInputs(
       }
       // A person's message never waits for older command results: each of those can take a turn.
       const source = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json));
-      const agentRequest = "agentRequest" in source ? source.agentRequest : undefined;
+      const savedRequest = "agentRequest" in source ? source.agentRequest : undefined;
+      const { toolsAllow, ...request } = savedRequest ?? {};
+      const agentRequest = savedRequest && request;
       admitted = await restoreGatewayQueuedOperatorRecovery({
         agentId: target.agentId,
         context,
@@ -702,6 +704,7 @@ export async function continueSessionQueuedInputs(
         authenticatedUserProfile: admitted.authenticatedUserProfile,
         operatorRoleActor: { kind: "operator", profileId: authority.profileId },
         operatorRunAuthority: authority,
+        pluginSubagentToolsAllow: toolsAllow,
         scopes: [...authority.scopes],
       });
       const agentReplay = agentRequest && {
