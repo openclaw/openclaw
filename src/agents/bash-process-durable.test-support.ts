@@ -1068,7 +1068,7 @@ for (const [cleanup, cleared] of [
             const resetting = stopSessionExecProcesses([key], () => resetStarted.resolve());
             await resetStarted.promise;
             releaseRead.resolve();
-            const [, , polled] = await Promise.all([observing, resetting, polling]);
+            const [polled] = await Promise.all([polling, observing, resetting]);
             if (cleared) {
               assert.match(JSON.stringify(polled), /no longer tracked/);
             }
