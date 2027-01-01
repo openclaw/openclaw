@@ -261,7 +261,7 @@ export async function prepareChatSendAttachments(params: {
     }
     await discardPreparedInboundMedia(offloadedRefs);
     if (aborted) {
-      finishAbortedChatSend();
+      finishAbortedChatSend("preparing");
       return { ok: false as const };
     }
     cleanupAdmittedRun();

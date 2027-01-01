@@ -54,8 +54,7 @@ it("reports each legacy SQLite method once per owner across plugin reloads", asy
     ).toEqual(["store.writeAsync", "store.writeAsync", "store.writeAsync", "store.readAsync"]);
     for (const [message] of warning.mock.calls) {
       expect(message).toContain("remains supported during its deprecation period");
-      expect(message).toContain("Final compatibility day: 2026-12-31");
-      expect(message).toContain("first January 2027 stable release");
+      expect(message).toContain("removal is pending until published plugins have migrated");
     }
   } finally {
     await Promise.all([first.dispose(), reloaded.dispose()]);

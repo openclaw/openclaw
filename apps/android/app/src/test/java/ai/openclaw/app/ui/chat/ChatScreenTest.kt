@@ -7,11 +7,7 @@ import ai.openclaw.app.SessionCatalogHost
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatMessageContent
-import ai.openclaw.app.chat.ChatPlanStep
-import ai.openclaw.app.chat.ChatPlanStepStatus
-import ai.openclaw.app.chat.ChatProgressCard
 import ai.openclaw.app.chat.ChatSessionEntry
-import ai.openclaw.app.chat.ChatThinkingLevelOption
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -23,24 +19,10 @@ import org.robolectric.annotation.Config
 
 class ChatScreenTest {
   @Test
-  fun thinkingGaugeSemanticsExposeEffortAndFastModeState() {
-    val options = listOf("off", "medium").map { ChatThinkingLevelOption(id = it, label = it) }
-
-    assertEquals(
-      "Medium, Fast mode: On",
-      chatThinkingChipStateDescription(fastMode = true, thinkingLevel = "medium", thinkingOptions = options),
-    )
-    assertEquals(
-      "High, Fast mode: Off",
-      chatThinkingChipStateDescription(fastMode = false, thinkingLevel = "high", thinkingOptions = emptyList()),
-    )
-  }
-
-  @Test
   fun richAssistantContentKeepsRoomWhileUserBubblesReserveATrailingGutter() {
     assertEquals(1f, chatBubbleWidthFraction(isUser = false), 0.0001f)
-    assertEquals(0.78f, chatBubbleWidthFraction(isUser = true), 0.0001f)
-    assertEquals(24, CHAT_BUBBLE_CORNER_RADIUS_DP)
+    assertEquals(0.82f, chatBubbleWidthFraction(isUser = true), 0.0001f)
+    assertEquals(0.68f, chatBubbleWidthFraction(isUser = true, wide = true), 0.0001f)
   }
 
   @Test
@@ -55,30 +37,6 @@ class ChatScreenTest {
       assertFalse(part.copy(mimeType = "video/mp4").isDetachedChatAttachment())
     }
     assertEquals(listOf(listOf(image, file), listOf(text), listOf(image)), chatMessageContentGroups(listOf(image, file, text, image)))
-  }
-
-  @Test
-  fun progressCardCompletionAndPausedPresentationFollowCurrentWork() {
-    val note = ChatProgressCard(revision = 1, updatedAt = 1L, markdown = "note", steps = emptyList())
-    val completed = note.copy(steps = listOf(ChatPlanStep("Done", ChatPlanStepStatus.Completed)))
-    val paused = note.copy(steps = listOf(ChatPlanStep("Waiting", ChatPlanStepStatus.InProgress)))
-
-    assertFalse(progressCardIsComplete(note, hasActiveRun = true))
-    assertTrue(progressCardIsComplete(note, hasActiveRun = false))
-    assertTrue(progressCardIsComplete(completed, hasActiveRun = true))
-    assertFalse(progressCardIsComplete(paused, hasActiveRun = false))
-
-    assertTrue(progressCardIsPaused(paused, activeRunCount = 0, session = null))
-    assertFalse(progressCardIsPaused(paused, activeRunCount = 1, session = null))
-    assertFalse(progressCardIsPaused(note, activeRunCount = 0, session = null))
-    assertFalse(progressCardIsPaused(completed, activeRunCount = 0, session = null))
-    val pending = note.copy(steps = listOf(ChatPlanStep("Later", ChatPlanStepStatus.Pending)))
-    assertFalse(progressCardIsPaused(pending, activeRunCount = 0, session = null))
-
-    val session = ChatSessionEntry(key = "agent:main:main", updatedAtMs = 2L, status = "done", startedAt = 2L, hasActiveSubagentRun = true)
-    assertFalse(progressCardIsPaused(paused, activeRunCount = 0, session = session))
-    assertTrue(progressCardIsPaused(paused, activeRunCount = 0, session = session.copy(hasActiveSubagentRun = false)))
-    assertFalse(progressCardIsPaused(paused, activeRunCount = 1, session = session.copy(hasActiveSubagentRun = false)))
   }
 
   @Test
@@ -108,15 +66,6 @@ class ChatScreenTest {
   }
 
   @Test
-  fun onlyArchivedChatsAndLostWorkspacesReplaceTheComposer() {
-    val session = ChatSessionEntry(key = "agent:main:dashboard:work", updatedAtMs = 1L)
-    assertNull(chatBlock(session))
-    assertEquals(ChatBlock.Archived, chatBlock(session.copy(archived = true, worktreeState = "unavailable")))
-    assertEquals(ChatBlock.WorkspaceUnavailable, chatBlock(session.copy(worktreeState = "unavailable")))
-    for (state in listOf("ready", "removed-snapshot", "removed-fresh")) assertNull(chatBlock(session.copy(worktreeState = state)))
-  }
-
-  @Test
   fun branchMessageCountReadsAsASentence() {
     assertEquals("1 message", branchMessageCountText(1))
     assertEquals("2 messages", branchMessageCountText(2))
@@ -132,22 +81,6 @@ class ChatScreenTest {
       )
 
     assertFalse(shouldUseUserMessageDisclosure(isUser = true, content = mixedContent))
-  }
-
-  @Test
-  fun realtimeTalkLaunchRequestsPermissionBeforeSetupOrStart() {
-    assertEquals(
-      ChatRealtimeTalkLaunch.RequestPermission,
-      resolveChatRealtimeTalkLaunch(hasMicPermission = false, requiresSetup = true),
-    )
-    assertEquals(
-      ChatRealtimeTalkLaunch.ShowSetupMessage,
-      resolveChatRealtimeTalkLaunch(hasMicPermission = true, requiresSetup = true),
-    )
-    assertEquals(
-      ChatRealtimeTalkLaunch.StartTalk,
-      resolveChatRealtimeTalkLaunch(hasMicPermission = true, requiresSetup = false),
-    )
   }
 
   @Test

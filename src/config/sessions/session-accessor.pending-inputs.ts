@@ -96,6 +96,16 @@ export type { SessionPendingInput, SessionPendingInputPage, SessionPendingInputR
 const receiptOwners = new WeakMap<SessionPendingInputReceipt, SessionPendingInputOwner>();
 const withdrawnOwners = new WeakSet<SessionPendingInputOwner>();
 
+export function bindPendingChatRecovery(
+  receipt: SessionPendingInputReceipt,
+  marker: SessionPendingInputOwner["deferredChatRecovery"],
+): void {
+  const owner = receiptOwners.get(receipt);
+  if (owner) {
+    owner.deferredChatRecovery = marker?.admittedSource?.kind === "gateway" ? marker : undefined;
+  }
+}
+
 export function bindSessionPendingInputMentionInvitation(
   receipt: SessionPendingInputReceipt,
   prepare: (message: PersistedUserTurnMessage) => PreparedSessionMentionInvitation | undefined,
@@ -275,6 +285,7 @@ export function bindSessionPendingInputSources(
 }
 
 type PendingInputStageOptions = PendingInputRequest & {
+  recordingLeaf?: string | null;
   lifecycleAdmission?: SessionInputLifecycleAdmission;
   inputAlreadyAccepted?: boolean;
   onCommitted?: (receipt: SessionPendingInputReceipt) => void;
@@ -286,8 +297,10 @@ type PendingInputStageOptions = PendingInputRequest & {
     "input_id" | "request_hash" | "message_json"
   > & { failedTask?: true };
   trackCompletion?: boolean;
+  awaitsCommittedReply?: boolean;
   retryCancelled?: boolean;
   reattachInputId?: string;
+  replacesIdempotencyKey?: string;
   reattachMedia?: SessionPendingInputOwner["redeliveredMedia"];
   reclaimCancelledSourceTurn?: boolean;
   voiceRedelivery?: VoiceTranscriptRedelivery;
@@ -350,7 +363,15 @@ export function stageSessionPendingInput(
       return inputActor ? accept() : store.withAdmission(accept, admission !== undefined);
     };
     return admission
-      ? runOpenClawAgentWriteAdmission(toDatabaseOptions(admission), stage)
+      ? runOpenClawAgentWriteAdmission(
+          {
+            ...toDatabaseOptions(admission),
+            admissionScope: {
+              chatKeys: [resolveSqliteSessionKey(captured.sessionKey, captured.agentId)],
+            },
+          },
+          stage,
+        )
       : stage();
   });
 }
@@ -797,6 +818,7 @@ async function stagePreparedPendingInput(
           options.assertCurrent();
         },
         consumed: true,
+        ...(options.awaitsCommittedReply ? { awaitsCommittedReply: true as const } : {}),
       };
       registerSessionPendingInputOwner(owner);
       retained = true;
@@ -806,10 +828,15 @@ async function stagePreparedPendingInput(
           replayOwner.assertCurrent();
           if (!options.trackCompletion && !previous && !existing) {
             await assertCurrent();
-            resolveCommittedPendingInputRequestHash({ ...options, message }, committed.message);
+            if (
+              !resolveCommittedPendingInputRequestHash({ ...options, message }, committed.message)
+            ) {
+              return undefined;
+            }
             await assertCurrent();
           }
           replayOwner.assertCurrent();
+          return committed.messageId;
         },
       });
     }
@@ -862,9 +889,11 @@ async function stagePreparedPendingInput(
             ...settlementIdentity(),
             kind: "stage",
             expected: snapshot,
+            recordingLeaf: options.recordingLeaf,
             trackCompletion: options.trackCompletion === true,
             inputId,
             messageJson,
+            replacesIdempotencyKey: options.replacesIdempotencyKey,
             originSourceJson:
               existing?.origin_source_json ??
               (options.scriptWakeOrigin ? JSON.stringify(options.scriptWakeOrigin) : undefined) ??

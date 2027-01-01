@@ -243,7 +243,9 @@ describe("status text truncation", () => {
     (source) => {
       const host = createHost({ chatRunId: "run-1" });
       emitEvent(host, "run-1", 1, "run_status", { phase: "waiting_for_model", reason: "slot" });
-      expect(startupLabel(host)).toBe("Waiting for a free model slot");
+      expect(startupLabel(host)).toBe(
+        "Waiting for a model slot. Your request will continue automatically.",
+      );
       handleAgentEvent(
         host,
         agentEvent("run-1", 2, "run_status", { phase: "preparing_tool" }),
@@ -283,7 +285,9 @@ describe("status text truncation", () => {
       phase: "waiting_for_model",
       reason: "slot",
     });
-    expect(startupLabel(host)).toBe("Waiting for a free model slot");
+    expect(startupLabel(host)).toBe(
+      "Waiting for a model slot. Your request will continue automatically.",
+    );
     emitEvent(host, "run-1", 3, "run_status", { phase: "starting_model" });
     handleAgentEvent(
       host,

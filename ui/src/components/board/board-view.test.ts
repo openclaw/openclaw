@@ -10,6 +10,7 @@ import {
 } from "../../test-helpers/application-context.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
+  answerDelete,
   expectText,
   mountWidget,
   widgetSnapshot,
@@ -417,6 +418,7 @@ describe("openclaw-board-view", () => {
     const frame = view.querySelector("iframe");
     await openBoardMenu(view);
     view.querySelector<HTMLButtonElement>(".board-widget__menu-danger")?.click();
+    await answerDelete("Delete widget");
     await vi.waitFor(() => {
       expectText(view.querySelector(".board-view__error"), "Couldn’t save the dashboard change");
       expectText(testId(view, "board-widget-action-error"), "fixture write failed");
@@ -434,6 +436,7 @@ describe("openclaw-board-view", () => {
     const cells = cellsOf(view);
     await openBoardMenu(cells[0]!);
     removeButton(cells[0]!)?.click();
+    await answerDelete("Delete widget");
     await vi.waitFor(() => expect(applyOps).toHaveBeenCalledTimes(1));
     await settleCells(view);
     await openBoardMenu(cells[1]!);
@@ -455,6 +458,7 @@ describe("openclaw-board-view", () => {
     const frame = view.querySelector("iframe");
     await openBoardMenu(view);
     removeButton(view)?.click();
+    await answerDelete("Delete widget");
     await vi.waitFor(() =>
       expectText(view.querySelector(".board-view__error"), "Couldn’t save the dashboard change"),
     );
@@ -462,6 +466,7 @@ describe("openclaw-board-view", () => {
     await openBoardMenu(view);
     const remove = removeButton(view);
     remove?.click();
+    await answerDelete("Delete widget");
     await vi.waitFor(() => {
       expect(applyOps).toHaveBeenCalledTimes(2);
       expect(view.querySelector(".board-view__error")).toBeNull();
@@ -484,6 +489,7 @@ describe("openclaw-board-view", () => {
     const view = await mount({ callbacks: callbacks({ applyOps }) });
     await openBoardMenu(view);
     removeButton(view)?.click();
+    await answerDelete("Delete widget");
     await vi.waitFor(() => expect(applyOps).toHaveBeenCalledTimes(1));
     view.snapshot = { ...snapshot(), sessionKey: "agent:main:new-session" };
     await settleCells(view);
@@ -565,6 +571,7 @@ describe("openclaw-board-view", () => {
     );
     expect([...buttons].map((button) => button.textContent?.trim())).toEqual(["Retry", "Delete"]);
     buttons[1]?.click();
+    await answerDelete("Delete widget");
     await vi.waitFor(() =>
       expect(applyOps).toHaveBeenCalledWith([{ kind: "widget_remove", name: "alpha" }]),
     );
@@ -662,6 +669,55 @@ describe("openclaw-board-view", () => {
     expect(testId(view, "board-widget-action-error")).toBeNull();
   });
 
+  it("deletes only the confirmed widget and keeps the board when cancelled or replaced", async () => {
+    vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "android", formFactor: "phone" });
+    const applyOps = vi.fn(async () => undefined);
+    const initial = snapshot();
+    const view = await mount({ snapshot: initial, callbacks: callbacks({ applyOps }) });
+    const cell = cellsOf(view)[0]!;
+    const requestDelete = async () => {
+      await openBoardMenu(cell);
+      view.querySelector<HTMLButtonElement>('[data-value="remove"]')!.click();
+    };
+    const nativeBack = () => {
+      const event = new Event("openclaw:native-file-back", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+
+    await requestDelete();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Delete Alpha status?"));
+    await answerDelete("Cancel");
+    await settleCells(view);
+    expect(applyOps).not.toHaveBeenCalled();
+    expect(nativeBack()).toBe(false);
+
+    await requestDelete();
+    await vi.waitFor(() => expect(document.querySelector(".confirm-dialog")).not.toBeNull());
+    expect(nativeBack()).toBe(true);
+    await vi.waitFor(() => expect(document.querySelector(".confirm-dialog")).toBeNull());
+    expect(applyOps).not.toHaveBeenCalled();
+
+    await requestDelete();
+    view.activeTabId = "ops";
+    view.snapshot = {
+      ...initial,
+      widgets: initial.widgets.map((widget) => ({ ...widget, instanceId: "refreshed" })),
+    };
+    await answerDelete("Delete widget");
+    await vi.waitFor(() =>
+      expect(applyOps).toHaveBeenCalledExactlyOnceWith([{ kind: "widget_remove", name: "alpha" }]),
+    );
+
+    view.activeTabId = "main";
+    await settleCells(view);
+    await requestDelete();
+    await vi.waitFor(() => expect(document.querySelector(".confirm-dialog")).not.toBeNull());
+    view.snapshot = { ...initial, sessionKey: "agent:main:other" };
+    await vi.waitFor(() => expect(document.querySelector(".confirm-dialog")).toBeNull());
+    expect(applyOps).toHaveBeenCalledOnce();
+  });
+
   it("keeps a rejected widget inert and removable", async () => {
     const applyOps = vi.fn(async () => undefined);
     const view = await mount({
@@ -671,6 +727,7 @@ describe("openclaw-board-view", () => {
     expect(testId(view, "board-rejected")).not.toBeNull();
     expect(view.querySelector("iframe")).toBeNull();
     view.querySelector<HTMLButtonElement>('[data-test-id="board-rejected"] button')?.click();
+    await answerDelete("Delete widget");
     await vi.waitFor(() =>
       expect(applyOps).toHaveBeenCalledWith([{ kind: "widget_remove", name: "alpha" }]),
     );

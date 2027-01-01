@@ -1,0 +1,304 @@
+import assert from "node:assert/strict";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import { createPodmanMeasurement, measurementFailed } from "./sandbox-podman-measure.mjs";
+
+function parseOptions(args) {
+  let limits = [20, 4, 8];
+  const options = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === "--") {
+      options.push(...args.slice(index));
+      break;
+    }
+    if (arg === "--limits") {
+      limits = [];
+      while (/^\d+$/.test(args[index + 1])) {
+        limits.push(positive(args[++index]));
+      }
+      assert(limits.length, "Supply at least one --limits value");
+    } else if (arg.startsWith("--limits=")) {
+      limits = [positive(arg.slice("--limits=".length))];
+    } else {
+      options.push(arg);
+    }
+  }
+  const { values, positionals } = parseArgs({
+    args: options,
+    allowPositionals: true,
+    options: {
+      mode: { type: "string", default: "provision" },
+      image: { type: "string", default: "docker.io/library/busybox:1.37.0" },
+      sessions: { type: "string", default: "20" },
+      samples: { type: "string", default: "5" },
+      scope: { type: "boolean", default: false },
+      "cgroup-manager": { type: "string" },
+      "skills-source": { type: "string" },
+      "interrupt-grace-ms": { type: "string", default: "1000" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help) {
+    console.log(
+      "bun scripts/perf/sandbox-container-burst-measure.mjs ROOT [--mode provision|start|inspect-start] [--scope] [--sessions 20] [--samples 5] [--limits 20 4 8] [--image IMAGE] [--cgroup-manager systemd|cgroupfs] [--skills-source DIR] [--interrupt-grace-ms 1000]\nUse a prepared task-private rootless Podman fixture. See sandbox-container-burst-measure.md.",
+    );
+    process.exit(0);
+  }
+  assert.equal(positionals.length, 1, "Supply the private fixture root");
+  assert(["start", "inspect-start", "provision"].includes(values.mode), "Invalid --mode");
+  const manager = values["cgroup-manager"];
+  assert(
+    manager === undefined || ["systemd", "cgroupfs"].includes(manager),
+    "Invalid --cgroup-manager",
+  );
+  function positive(value) {
+    const n = Number(value);
+    assert(/^\d+$/.test(value) && Number.isSafeInteger(n) && n > 0, "Expected a positive integer");
+    return n;
+  }
+  assert(values.image && !values.image.startsWith("-"), "Invalid --image");
+  const interruptGrace = positive(values["interrupt-grace-ms"]);
+  const source = values["skills-source"];
+  assert(source !== "", "Invalid --skills-source");
+  return {
+    root: realpathSync.native(positionals[0]),
+    mode: values.mode,
+    image: values.image,
+    sessions: positive(values.sessions),
+    samples: positive(values.samples),
+    limits,
+    scope: values.scope,
+    interruptGrace,
+    manager,
+    skills: source === undefined ? undefined : realpathSync.native(source),
+  };
+}
+
+async function measure() {
+  const { root, mode, image, sessions, samples, limits, scope, manager, skills, interruptGrace } =
+    parseOptions(process.argv.slice(2));
+  assert(process.platform === "linux" && process.getuid() !== 0, "Run as a rootless Linux user");
+  assert(process.versions.bun, "Run with Bun for per-command resource usage");
+  const engine = [
+    ...(scope
+      ? [
+          "systemd-run",
+          "--user",
+          "--scope",
+          "--quiet",
+          "--collect",
+          "--expand-environment=no",
+          "--description=OpenClaw-sandbox-runtime",
+          "--",
+        ]
+      : []),
+    "podman",
+    "--remote=false",
+    "--root",
+    path.join(root, "storage"),
+    "--runroot",
+    path.join(root, "runroot"),
+    "--storage-driver=vfs",
+    "--events-backend=file",
+    "--hooks-dir",
+    path.join(root, "hooks"),
+    ...(manager ? ["--cgroup-manager", manager] : []),
+  ];
+  const skillFile = skills && path.join(skills, "SKILL.md");
+  const skillBytes = skillFile && readFileSync(skillFile, "utf8");
+  const workspaces = Array.from({ length: sessions }, (_, i) =>
+    path.join(root, "workspace", `session-${i}`),
+  );
+  for (const dir of ["storage", "runroot", "hooks"]
+    .map((name) => path.join(root, name))
+    .concat(workspaces)) {
+    assert(
+      realpathSync(dir) === dir && statSync(dir).isDirectory(),
+      `Expected a private directory at ${dir}`,
+    );
+  }
+
+  function createArgs(workspace) {
+    return [
+      "create",
+      "--init",
+      "--network=none",
+      "--read-only",
+      "--cap-drop=ALL",
+      "--security-opt=no-new-privileges",
+      "--userns=keep-id",
+      "--volume",
+      `${workspace}:/workspace`,
+      "--workdir=/workspace",
+      ...(skills ? ["--volume", `${skills}:/skills:ro`] : []),
+      image,
+      "sleep",
+      "infinity",
+    ];
+  }
+
+  const tools = createPodmanMeasurement(engine, interruptGrace);
+  const { stop, writeSample, captured, removeCaptured } = tools;
+  const run = async (argv, cpu) => (await tools.run(argv, cpu)).trim();
+
+  async function verify(ids) {
+    assert.equal(ids.length, sessions);
+    const inspected = JSON.parse(await run(["inspect", ...ids]));
+    assert.deepEqual(inspected.map((item) => item.Id).toSorted(), ids.toSorted());
+    assert(
+      inspected.every(
+        (item) => item.State.Running === true && item.HostConfig.ReadonlyRootfs === true,
+      ),
+    );
+    if (skillFile) {
+      for (const id of ids) {
+        stop.signal.throwIfAborted();
+        assert.equal(await run(["exec", id, "cat", "/skills/SKILL.md"]), skillBytes.trim());
+        assert.equal(
+          await run([
+            "exec",
+            id,
+            "sh",
+            "-c",
+            "if printf forbidden >>/skills/SKILL.md 2>/dev/null; then exit 1; fi; printf readonly",
+          ]),
+          "readonly",
+        );
+      }
+      assert.equal(readFileSync(skillFile, "utf8"), skillBytes);
+    }
+  }
+
+  const retained = [];
+  async function sample(label, limit) {
+    const cpu = { user: 0, system: 0 };
+    const commandTimings = [];
+    const queue = [];
+    let active = 0;
+    let peak = 0;
+
+    async function runQueued(argv) {
+      if (active === limit) {
+        await new Promise((resolve) => {
+          queue.push(resolve);
+        });
+      } else {
+        active++;
+        peak = Math.max(peak, active);
+      }
+      const entered = performance.now();
+      try {
+        stop.signal.throwIfAborted();
+        return await run(argv, cpu);
+      } catch (error) {
+        stop.abort(error);
+        throw error;
+      } finally {
+        commandTimings.push({ command: argv[0], nativeMs: performance.now() - entered });
+        const next = queue.shift();
+        if (next) {
+          next();
+        } else {
+          active--;
+        }
+      }
+    }
+
+    const own = process.cpuUsage();
+    const start = performance.now();
+    const callers = workspaces.map(async (workspace, index) => {
+      const enter = performance.now();
+      const id = retained[index] ?? (await runQueued(createArgs(workspace)));
+      const created = performance.now();
+      if (mode === "inspect-start") {
+        const observed = await runQueued([
+          "inspect",
+          "-f",
+          "{{.Id}} {{.State.Running}} {{.HostConfig.ReadonlyRootfs}}",
+          id,
+        ]);
+        assert.equal(observed, `${id} false true`);
+      }
+      const inspected = performance.now();
+      await runQueued(["start", id]);
+      const end = performance.now();
+      return {
+        index,
+        readyMs: end - start,
+        createWithQueueMs: created - enter,
+        inspectWithQueueMs: inspected - created,
+        startWithQueueMs: end - inspected,
+      };
+    });
+    const results = await Promise.allSettled(callers);
+    const wallMs = performance.now() - start;
+    const driver = process.cpuUsage(own);
+    const rows = results.map((result) => {
+      if (result.status === "rejected") {
+        throw result.reason;
+      }
+      return result.value;
+    });
+    stop.signal.throwIfAborted();
+    const nativeCumulativeMaxRssKiB = tools.maxRssKiB;
+    const ids = [...captured];
+    await verify(ids);
+    const ready = rows.map((row) => row.readyMs).toSorted((a, b) => a - b);
+    const middle = (ready.length - 1) / 2;
+    await writeSample(
+      JSON.stringify({
+        label,
+        mode,
+        scoped: scope,
+        limit,
+        readOnlySkillsVerified: Boolean(skills),
+        maxNativeConcurrency: peak,
+        nativeCommandCount: commandTimings.length,
+        wallMs,
+        p50ReadyMs: (ready[Math.floor(middle)] + ready[Math.ceil(middle)]) / 2,
+        p90ReadyMs: ready[Math.ceil(ready.length * 0.9) - 1],
+        p95ReadyMs: ready[Math.ceil(ready.length * 0.95) - 1],
+        maxReadyMs: ready.at(-1),
+        nativeUserCpuMs: cpu.user / 1000,
+        nativeSystemCpuMs: cpu.system / 1000,
+        nativeCpuMs: (cpu.user + cpu.system) / 1000,
+        driverCpuMs: (driver.user + driver.system) / 1000,
+        nativeCumulativeMaxRssKiB,
+        rows,
+        commandTimings,
+      }) + "\n",
+    );
+    if (retained.length) {
+      await run(["kill", ...retained]);
+      await run(["wait", ...retained]);
+    } else {
+      await removeCaptured();
+    }
+  }
+
+  try {
+    if (mode !== "provision") {
+      for (const workspace of workspaces) {
+        stop.signal.throwIfAborted();
+        retained.push(await run(createArgs(workspace)));
+      }
+    }
+    await sample("AA-1", sessions);
+    await sample("AA-2", sessions);
+    for (let pair = 0; pair < samples; pair++) {
+      for (const limit of pair % 2 === 0 ? limits : limits.toReversed()) {
+        await sample(`pair-${pair + 1}-${limit}`, limit);
+      }
+    }
+  } finally {
+    await removeCaptured();
+  }
+  stop.signal.throwIfAborted();
+}
+try {
+  await measure();
+} catch (error) {
+  measurementFailed("sandbox-container-burst-measure", error);
+}
