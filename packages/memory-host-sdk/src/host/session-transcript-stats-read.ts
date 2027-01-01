@@ -3,7 +3,7 @@ import { readTranscriptStatsBatchReadOnlySync as readAccessorTranscriptStatsBatc
 import { warnPluginSdkDeprecation } from "../../../../src/plugins/sdk-deprecation.js";
 import { assertBoundIncognitoMemorySyncAccess } from "./session-memory-authority.js";
 
-/** @deprecated Await readTranscriptStatsBatchReadOnlyAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await readTranscriptStatsBatchReadOnlyAsync. Removal is pending until published plugins have migrated. */
 export function readTranscriptStatsBatchReadOnlySync(
   scopes: Parameters<typeof readAccessorTranscriptStatsBatchReadOnlySync>[0],
 ) {

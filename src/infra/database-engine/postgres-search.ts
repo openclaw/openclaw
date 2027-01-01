@@ -161,7 +161,16 @@ export function bindPostgresSearch(
     source: RawBuilder<unknown>,
     query: TextQuery,
     searchText: SearchText,
-  ) => {
+  ): RawBuilder<boolean> => {
+    if (query.kind === "all" && query.clauses.some((clause) => clause.kind === "any")) {
+      const candidate = /* kysely-allow-raw: Word-level candidates leave adjacency to each group's recheck. */ sql<boolean>`${vector} @@ ${tsquery(query, config, searchText, sql`plainto_tsquery`)}`;
+      const groups = query.clauses.map((clause) => {
+        const group: TextQuery =
+          clause.kind === "any" ? clause : { kind: "all", clauses: [clause] };
+        return /* kysely-allow-raw: A clause the parser empties stays optional, as in the combined query. */ sql<boolean>`(numnode(${tsquery(group, config, searchText)}) = 0 OR ${completePhraseMatch(vector, source, group, searchText)})`;
+      });
+      return /* kysely-allow-raw: Each alternative group keeps its own positional recheck. */ sql<boolean>`(${sql.join([candidate, ...groups], sql` AND `)})`;
+    }
     const indexed = /* kysely-allow-raw: Native positional predicate. */ sql<boolean>`${vector} @@ ${tsquery(query, config, searchText)}`;
     const clauses = checkedPhrases(query);
     if ((textSearchVersion !== 2 && textSearchVersion !== 3) || !clauses.length) {
@@ -266,8 +275,20 @@ export function bindPostgresSearch(
             const coverOptions = `StartSel='@', StopSel='@', MinWords=1, MaxWords=${words}, MaxFragments=0`;
             const split = foldSource(sql`regexp_replace(${column}, '[[:punct:]]', ' ', 'g')`);
             const searchText = searchTextFor(textSearchVersion, index);
+            const prepared = query && prepareQuery(query);
             const clauses =
-              index === text.transcript && query ? checkedPhrases(prepareQuery(query)) : [];
+              index === text.transcript && prepared
+                ? checkedPhrases(
+                    prepared.kind === "all"
+                      ? {
+                          kind: "all",
+                          clauses: prepared.clauses.flatMap((clause) =>
+                            clause.kind === "any" ? clause.clauses : [clause],
+                          ),
+                        }
+                      : prepared,
+                  )
+                : [];
             const recovered = clauses.length
               ? sql`CASE WHEN octet_length(normalized) >= 16383 AND NOT
                   (to_tsvector(${sql.lit(config)}::regconfig, fragment) @@ ${tsquery({ kind: "any", clauses }, config, searchText)}) THEN (

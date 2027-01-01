@@ -20,6 +20,7 @@ import type { InternalSessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readSessionFallbackModelAsync } from "../../status/session-fallback-model.js";
 import { shortenHomePath } from "../../utils.js";
+import { MODEL_LIST_DIRECTIVE, MODEL_STATUS_DIRECTIVE } from "../command-normalize-primitives.js";
 import { resolveSelectedAndActiveModel } from "../model-runtime.js";
 import { resolveSupportedThinkingLevel } from "../thinking.js";
 import type { ThinkingCatalogEntry } from "../thinking.shared.js";
@@ -90,9 +91,9 @@ export async function maybeHandleModelDirectiveInfo(params: {
 
   const directive = normalizeOptionalLowercaseString(params.directives.rawModelDirective);
   const isLiteralModelDirective = params.directives.modelDirectiveSource !== "alias";
-  const wantsStatus = isLiteralModelDirective && directive === "status";
+  const wantsStatus = isLiteralModelDirective && directive === MODEL_STATUS_DIRECTIVE;
   const wantsSummary = isLiteralModelDirective && !directive;
-  const wantsLegacyList = isLiteralModelDirective && directive === "list";
+  const wantsLegacyList = isLiteralModelDirective && directive === MODEL_LIST_DIRECTIVE;
   if (!wantsSummary && !wantsStatus && !wantsLegacyList) {
     return undefined;
   }

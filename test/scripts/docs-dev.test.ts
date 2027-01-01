@@ -3,7 +3,7 @@ import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { createDocsPreviewServer } from "../../scripts/lib/docs-preview-server.mjs";
+import { createStaticDirectoryServer } from "../../scripts/lib/static-directory-server.mjs";
 import { files } from "./docs-fixture.test-support.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 
@@ -70,7 +70,7 @@ it("serves the publisher's routes and assets over loopback", async () => {
     write("linked/content", "<p>Linked page</p>");
     fs.symlinkSync("content", path.join(site, "linked", "index.html"));
   }
-  const server = await createDocsPreviewServer(site);
+  const server = await createStaticDirectoryServer(site);
   const accessLog = vi.spyOn(console, "error").mockImplementation(() => {});
   try {
     server.listen(0, "127.0.0.1");

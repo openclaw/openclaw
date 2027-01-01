@@ -165,6 +165,26 @@ Older gateways wrote `<channel>-pairing.json` and
 `<channel>-<accountId>-allowFrom.json` under `~/.openclaw/credentials/`. Run
 `openclaw doctor --fix` to import them; normal startup does not.
 
+If Doctor set aside the main account's file of a plugin channel in an earlier
+update, it's still in that folder. The name ends in
+`<channel>-default-allowFrom.json.migrated`, or in `.migrated.2` and so on if
+there are several. To restore those pairings:
+
+1. Run `openclaw doctor --fix`. This imports any
+   `<channel>-default-allowFrom.json` that's still waiting.
+2. If a file with that name is still there afterwards, don't overwrite it.
+   Doctor shows why it's still there. Fix that first and run Doctor again.
+3. Open the set-aside file, and check that everyone in it should still have
+   access.
+4. Rename it to `<channel>-default-allowFrom.json`, and run
+   `openclaw doctor --fix` again. This adds its people to the ones already
+   paired.
+
+If another channel's name and account form the same file name, leave the file
+where it is and have those people pair again. For example,
+`telegram-business-default` can mean the main account of `telegram-business` or
+the `business-default` account of `telegram`.
+
 ## 2) Node device pairing (iOS/Android/macOS/headless nodes)
 
 Nodes connect to the Gateway as **devices** with `role: node`. The Gateway

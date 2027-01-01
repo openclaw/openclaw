@@ -24,6 +24,8 @@ import {
   isGeneratedPluginModelCatalog,
   loadPersistedPluginModelCatalogsReadOnly,
 } from "../agents/plugin-model-catalog.js";
+import { isLeftoverFolder } from "../agents/session-dirs.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -323,20 +325,22 @@ export async function maybeMigrateModelCatalogCredentials(params: {
   const env = params.env ?? process.env;
   const stateDir = resolveStateDir(env);
   const mainAgentDir = resolveSharedMainAuthAgentDir(env);
-  const isRetained = createRetainedAgentDatabaseMatcher(
-    env,
-    () =>
-      listAgentIds(params.cfg).map((agentId) => ({
-        agentId,
-        path: resolveAgentDir(params.cfg, agentId, env),
-      })),
-    {
-      kind: "agent-directory",
-      readDatabasePaths: () => resolveConfiguredAgentDatabaseCandidatePaths(params.cfg, { env }),
-    },
-  );
+  const active = listAgentIds(params.cfg).map((agentId) => ({
+    agentId,
+    path: resolveAgentDir(params.cfg, agentId, env),
+  }));
+  const isRetained = createRetainedAgentDatabaseMatcher(env, () => active, {
+    kind: "agent-directory",
+    readDatabasePaths: () => resolveConfiguredAgentDatabaseCandidatePaths(params.cfg, { env }),
+  });
   const agentDirs = listAgentModelsJsonPaths(params.cfg, stateDir, env)
     .map((modelsPath) => path.dirname(modelsPath))
+    .filter(
+      (dir) =>
+        active.some((agent) => agent.path === dir) ||
+        fs.existsSync(path.join(dir, "models.json")) ||
+        !isLeftoverFolder(path.dirname(dir), listAgentIds(params.cfg)),
+    )
     .filter((agentDir) => !isRetained(agentDir));
   const mainStore = loadPersistedSharedAuthProfileStore(env) ?? emptyStore();
   const catalogs = agentDirs.map((agentDir) => collectAgentCatalogs(agentDir, warnings, findings));
@@ -429,13 +433,13 @@ export async function maybeMigrateModelCatalogCredentials(params: {
 
   if (detected > 0) {
     note(
-      `Found ${detected} plaintext model credential${detected === 1 ? "" : "s"}. Run openclaw doctor --fix to copy and verify them in agent SQLite before plaintext catalog authentication is retired.`,
+      `Found ${detected} plaintext model credential${detected === 1 ? "" : "s"}. Run ${formatRecoveryCommand("openclaw doctor --fix", env)} to copy and verify them in agent SQLite before plaintext catalog authentication is retired.`,
       "Model catalog credentials",
     );
   }
   if (removable > 0) {
     note(
-      `Found ${removable} stored unresolved model credential marker${removable === 1 ? "" : "s"}. Run openclaw doctor --fix to remove them from agent SQLite.`,
+      `Found ${removable} stored unresolved model credential marker${removable === 1 ? "" : "s"}. Run ${formatRecoveryCommand("openclaw doctor --fix", env)} to remove them from agent SQLite.`,
       "Model catalog credentials",
     );
   }
@@ -452,8 +456,7 @@ export async function maybeMigrateModelCatalogCredentials(params: {
         severity: "warning",
         category: "recommended",
         message: `${detected} plaintext model credential${detected === 1 ? "" : "s"} and ${removable} unresolved marker${removable === 1 ? "" : "s"} remain pending repair.`,
-        fixHint:
-          "Run openclaw doctor --fix to copy and verify plaintext credentials in agent SQLite and remove unresolved markers. This prepares for catalog auth retirement; keep the original catalog values until verification completes.",
+        fixHint: `Run ${formatRecoveryCommand("openclaw doctor --fix", env)} to copy and verify plaintext credentials in agent SQLite and remove unresolved markers. This prepares for catalog auth retirement; keep the original catalog values until verification completes.`,
         docsUrl: "https://docs.openclaw.ai/cli/doctor/running#auth-migration-recovery",
       },
     ];
