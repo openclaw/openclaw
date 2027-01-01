@@ -52,6 +52,7 @@ import {
   isSystemRunCommandTextBoundInterpreterInvocation,
   PROGRAM_SEARCH_DENIED,
   UNBOUND_INTERPRETER,
+  selectedInterpreter,
   resolveMutableShellStep,
   resolveSystemRunMutableFileOperandTarget,
   unwrapArgvForMutableOperand,
@@ -187,6 +188,12 @@ async function prepareLoginRule(params: {
   if (
     !execution?.resolvedRealPath ||
     canonical !== execution.resolvedRealPath ||
+    (selectedInterpreter(canonical) &&
+      !isPosixScriptShell(canonical) &&
+      !params.operands.some(
+        (operand) =>
+          !operand.executable && operand.snapshot.argvIndex > 0 && argvMatches(operand.argv, words),
+      )) ||
     execution.rawExecutable !== executable ||
     resolution?.wrapperChain?.length ||
     (resolution?.effectiveArgv &&
@@ -281,7 +288,13 @@ async function readsTerminalInput(
     inspect: Boolean(env.PYTHONINSPECT),
   }));
   for (const { segment, inspect } of pending) {
-    const { argv, executable, pythonInspect } = resolveMutableShellStep(segment.argv);
+    const step = resolveMutableShellStep(segment.argv);
+    const { argv, pythonInspect } = step;
+    const execution = segment.resolution?.execution;
+    const executable =
+      (execution && execution.rawExecutable === argv[0]
+        ? selectedInterpreter(execution.resolvedRealPath)
+        : undefined) ?? step.executable;
     let effective = pythonInspect ?? inspect;
     if (pythonInspect === undefined && segment.raw.includes("PYTHONINSPECT")) {
       const words = splitShellArgs(segment.raw, { rejectShellSyntax: true });
@@ -672,15 +685,16 @@ export function toSystemRunApprovalMismatchError(params: {
 
 async function loginScriptArgv(command: string, cwd: string) {
   const argv = splitShellArgs(command, { rejectShellSyntax: true });
-  if (
-    !argv?.length ||
-    (!isPosixScriptShell(argv[0] ?? "") && !isLuaRuntime(argv[0] ?? "")) ||
-    !hasLiteralShellWords({ raw: command, argv })
-  ) {
+  if (!argv || argv.length < 2 || !hasLiteralShellWords({ raw: command, argv })) {
     return undefined;
   }
   const target = await resolveSystemRunMutableFileOperandTarget({ argv, cwd, shellCommand: null });
-  return target.ok && target.argvIndex !== null ? argv : undefined;
+  if (!target.ok || !target.scriptInterpreter) {
+    return undefined;
+  }
+  const name = target.scriptInterpreter;
+  const alias = !selectedInterpreter(argv[0]) && selectedInterpreter(name);
+  return isPosixScriptShell(name) || isLuaRuntime(name) || alias ? argv : undefined;
 }
 
 export async function resolveMutableFileOperandSnapshot(params: {

@@ -304,11 +304,22 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     "/bin/sh -lc '/usr/local/bin/lua-5.4 -i -e a=1'",
     "/bin/sh -lc /usr/bin/node-22",
     "/bin/sh -lc /usr/bin/pypy3",
+    "/bin/sh -lc /usr/bin/luajit",
+    "/bin/sh -lc /usr/local/bin/python3.13t",
+    "/bin/sh -lc console",
     "/bin/sh -lc '/usr/bin/env python3 -u'",
   ])("offers a writable login shell for one run only: %s", async (command) => {
     fs.symlinkSync("/bin/sh", path.join(binDir, "tcsh"));
+    if (command.endsWith(" console")) {
+      const lua = path.join(binDir, "lua5.4");
+      fs.writeFileSync(lua, "#!/bin/sh\n", { mode: 0o755 });
+      fs.symlinkSync(lua, path.join(binDir, "console"));
+    }
     vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
-    await makeTool("ask").execute("login-terminal", { command, pty: true });
+    await makeTool("ask").execute("login-terminal", {
+      command: command.replace(" console", ` ${binDir}/console`),
+      pty: true,
+    });
     expect(callGatewayTool).toHaveBeenCalledWith(
       "exec.approval.request",
       expect.anything(),
@@ -323,6 +334,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
 
   it.each([
     { command: "/bin/sh -lc /usr/bin/python3", pty: false },
+    { command: "/bin/sh -lc '/usr/bin/luajit -e a=1'", pty: true },
+    { command: "/bin/sh -lc '/usr/local/bin/python3.13t -c pass'", pty: true },
+    { command: "/bin/sh -lc /usr/bin/luajit", pty: false },
     { command: "/bin/sh -lc '/usr/bin/lua -e a=1'", pty: true },
     { command: "/bin/sh -lc '/usr/bin/lua -ea=1'", pty: true },
     { command: "/bin/sh -lc '/usr/local/bin/lua-5.4 -e a=1'", pty: true },

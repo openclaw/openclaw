@@ -1071,7 +1071,7 @@ describe("exec approvals login rule management", () => {
         entry.pattern = "/usr/bin/dash";
         entry.argPattern = "^.*report[.]sh$";
         snapshot.file.agents.main.allowlist = [entry];
-        example = "/bin/sh report.sh";
+        example = "/bin/sh ./report.sh";
         scriptPath = "/work/report.sh";
         const scriptArgs = [
           "approvals",
@@ -1093,6 +1093,7 @@ describe("exec approvals login rule management", () => {
         for (const preview of [loggedOutput(), writtenJson().preview]) {
           expect(preview).toContain("/work/report.sh");
           expect(preview).toContain("unchanged contents");
+          expect(preview).toContain("same script spelling and argument position");
         }
         expect(writes).toHaveLength(3);
       });

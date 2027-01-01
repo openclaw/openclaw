@@ -16,7 +16,11 @@ import {
 import { explainShellCommand } from "./command-explainer/extract.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { hasBlockingRisk } from "./exec-authorization-risks.js";
-import { isPosixScriptShell, resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
+import {
+  isPosixScriptShell,
+  resolveCommandResolutionFromArgv,
+  resolveExecutableRealPath,
+} from "./exec-command-resolution.js";
 import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
 import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
@@ -65,7 +69,7 @@ import {
 
 const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "yarn"]);
 
-const PYTHON_EXECUTABLE = /^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/;
+const PYTHON_EXECUTABLE = /^(?:python|pypy)(?:\d+(?:\.\d+)*t?)?$/;
 const LUA_VALUE_OPTIONS = new Set(["-e", "-l"]);
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
 
@@ -449,7 +453,22 @@ function resolvePythonInvocation(argv: string[], pythonInspect = false) {
 }
 
 export function isLuaRuntime(executable: string): boolean {
-  return interpreterNameVariants(normalizeExecutableToken(executable)).includes("lua");
+  return interpreterNameVariants(normalizeExecutableToken(executable)).some(
+    (name) => name === "lua" || name === "luajit",
+  );
+}
+
+export function selectedInterpreter(realPath?: string): string | undefined {
+  if (!realPath) {
+    return undefined;
+  }
+  const name = normalizeExecutableToken(realPath);
+  return isLuaRuntime(name) ||
+    PYTHON_EXECUTABLE.test(name) ||
+    isNodeRuntime(name) ||
+    POSIX_SHELL_WRAPPERS.has(name)
+    ? name
+    : undefined;
 }
 
 function resolveLuaInvocation(argv: string[]) {
@@ -539,8 +558,8 @@ async function resolveMutableFileOperandIndex(
   argv: string[],
   cwd: string | undefined,
   unwrapped = unwrapArgvForMutableOperand(argv),
+  executable = normalizeExecutableToken(unwrapped.argv[0] ?? ""),
 ): Promise<number | null | "unbound"> {
-  const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   if (!executable) {
     return null;
   }
@@ -846,6 +865,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   | {
       ok: true;
       argvIndex: number | null;
+      scriptInterpreter?: string;
       programFile?: string;
       powerShellFile?: string;
       powerShellReceiver?: string;
@@ -861,7 +881,12 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         "SYSTEM_RUN_DENIED: approval cannot safely bind dispatch cwd options. Retry the executable directly by absolute path with an explicit working directory.",
     };
   }
-  const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
+  const invoked = unwrapped.argv[0] ?? "";
+  const selected =
+    params.shellCommand === null && unwrapped.argv.length > 1 && path.isAbsolute(invoked)
+      ? selectedInterpreter(await resolveExecutableRealPath(invoked))
+      : undefined;
+  const executable = selected ?? normalizeExecutableToken(invoked);
   if (hasPosixShellCodeLoadingOption(unwrapped.argv, executable)) {
     return {
       ok: false,
@@ -965,7 +990,12 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     }
     return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
   }
-  const argvIndex = await resolveMutableFileOperandIndex(params.argv, params.cwd, unwrapped);
+  const argvIndex = await resolveMutableFileOperandIndex(
+    params.argv,
+    params.cwd,
+    unwrapped,
+    executable,
+  );
   if (argvIndex === "unbound" || (argvIndex !== null && argvIndex < unwrapped.splitTail)) {
     return { ...UNBOUND_INTERPRETER, unboundScript: true };
   }
@@ -996,5 +1026,9 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
     };
   }
-  return { ok: true, argvIndex };
+  return {
+    ok: true,
+    argvIndex,
+    scriptInterpreter: unwrapped.baseIndex === 0 && argvIndex > 0 ? executable : undefined,
+  };
 }

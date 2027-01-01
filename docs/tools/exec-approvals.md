@@ -394,8 +394,8 @@ openclaw approvals allowlist login /usr/bin/echo --node lab --agent main --revok
 
 Confirm one rule. Renewal replaces startup consent.
 Startup can detect `--pty` (terminal) despite closed input.
-Keep context, shell and executable spelling. Use single spaces between plain words.
-Named scripts require unchanged paths and contents.
+Keep context, shell and executable spelling. Use single spaces between words.
+Keep script spelling, argument position, target and contents unchanged.
 Review quotes and expansions separately. Optional flags include `--env KEY=VALUE` and `--expires-in-days 7`.
 
 `--revoke` preserves executable rules. For multiple permissions per path, use

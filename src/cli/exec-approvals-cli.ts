@@ -1466,7 +1466,7 @@ export function registerExecApprovalsCli(program: Command) {
             `Rule ${pattern} accepts ${entry.argPattern ? "arguments matching " + JSON.stringify(entry.argPattern) : "any arguments"}. Use the same executable spelling and single spaces. Words may contain letters A-Z and a-z, digits and _./@%:,+=- only. Quotes, expansions and command chains need separate review.`,
             ...(rule.scriptPath
               ? [
-                  `Only the script at ${displayLoginDirectory(rule.scriptPath)} with unchanged contents qualifies. Review a different or edited script separately, even if its arguments match.`,
+                  `Only the script at ${displayLoginDirectory(rule.scriptPath)} with unchanged contents qualifies. Keep the same script spelling and argument position as in the example. Review any change to the script separately, even if the arguments match.`,
                 ]
               : []),
             `The same login shell can run qualifying commands without asking, including unattended. Explicit overrides must match this setup (${Object.keys(env).join(", ") || "none"}).`,
