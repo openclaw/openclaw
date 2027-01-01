@@ -1,5 +1,14 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { requirePinnedBun } from "../../scripts/lib/pinned-bun.mts";
@@ -9,6 +18,7 @@ const dirs = useAutoCleanupTempDirTracker(afterEach);
 const snapshot = resolve("scripts/perf/local-workspace-snapshot-writeback.mjs");
 const observer = resolve("scripts/perf/local-workspace-checkpoint-settlement.mjs");
 const reaper = resolve("scripts/perf/local-workspace-checkpoint-subreaper.mjs");
+const syncfs = resolve("scripts/perf/local-workspace-syncfs.mjs");
 
 function fixture() {
   const base = dirs.make("checkpoint-probe-");
@@ -154,6 +164,20 @@ describe.runIf(process.platform === "linux")("Btrfs diagnostic commands", () => 
     expect(result.stderr).toContain("Steady writes exceed the fixture size");
     expect(existsSync(root)).toBe(false);
   });
+  it("calls syncfs on an inherited mount descriptor", () => {
+    const root = dirs.make("checkpoint-sync-");
+    const fd = openSync(root, "r");
+    try {
+      const result = spawnSync(requirePinnedBun(), ["--no-env-file", "--no-install", syncfs], {
+        stdio: ["ignore", "pipe", "pipe", fd],
+        encoding: "utf8",
+        timeout: 10000,
+      });
+      expect(result.status, result.stderr).toBe(0);
+    } finally {
+      closeSync(fd);
+    }
+  });
   it.runIf(process.getuid?.() !== 0)("keeps the settlement observer privileged", () => {
     const dir = dirs.make("checkpoint-socket-");
     const socket = join(dir, "observer.sock");
@@ -164,6 +188,33 @@ describe.runIf(process.platform === "linux")("Btrfs diagnostic commands", () => 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("as root");
     expect(existsSync(socket)).toBe(false);
+  });
+  it.each(["SIGTERM", "SIGINT"] as const)("forwards %s after the leader exits", async (signal) => {
+    const helper = [
+      "const parent=Number(process.argv[1]);",
+      "process.on(process.argv[2], () => { console.log('forwarded'); process.exit(0) });",
+      "const timer=setInterval(() => { if(process.ppid===parent) { clearInterval(timer); console.log('adopted') } }, 10);",
+      "setTimeout(() => process.exit(1), 3000);",
+    ].join("\n");
+    const leader = [
+      "const {spawn}=require('node:child_process');",
+      "const child=spawn(process.execPath, ['-e',process.argv[1],String(process.ppid),process.argv[2]], {stdio:'inherit'});",
+      "child.unref();process.exitCode=27;",
+    ].join("\n");
+    const wrapper = spawn("node", [reaper, "node", "-e", leader, helper, signal], {
+      stdio: ["ignore", "pipe", "inherit"],
+      timeout: 10000,
+    });
+    let output = "";
+    wrapper.stdout.setEncoding("utf8").on("data", (data) => {
+      output += data;
+      if (output === "adopted\n") {
+        wrapper.kill(signal);
+      }
+    });
+    const [status] = await once(wrapper, "close");
+    expect(status).toBe(27);
+    expect(output).toBe("adopted\nforwarded\n");
   });
   it("returns the command exit status after waiting for an adopted child", () => {
     const dir = dirs.make("checkpoint-reaper-");

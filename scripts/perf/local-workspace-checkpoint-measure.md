@@ -164,9 +164,14 @@ node scripts/perf/local-workspace-checkpoint-settlement.mjs \
   --root /owned-btrfs --socket /owned-proof/settlement.sock
 ```
 
-Use a new socket path in a private directory under the rig owner's control. The Btrfs root must belong to the measured user. The observer passes a descriptor for that directory to GNU `sync -f` and `btrfs subvolume sync`. The observer creates a
-mode-0600 socket for that owner and accepts only a constant settlement request;
-it cannot receive a path or command. Add
+Use a fresh socket path in a private directory under the rig owner's control.
+The Btrfs root must belong to the measured user. Put the repository's pinned
+Bun and `btrfs` on the observer's PATH. The observer keeps one directory
+descriptor open across requests. It passes that descriptor to a Bun helper
+for Linux `syncfs`, then to `btrfs subvolume sync`. A new open on each
+request can miss earlier writeback errors. The observer accepts only a
+constant settlement request on the owner's mode-0600 socket. It cannot
+receive a path or command. Add
 `--settlement-socket /owned-proof/settlement.sock` to every measurement arm.
 Reports record Node's UID and effective capabilities. Snapshot creation and
 removal still run as that unprivileged user; only the private engine and final

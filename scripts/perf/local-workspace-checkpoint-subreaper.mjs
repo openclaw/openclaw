@@ -16,7 +16,7 @@ async function main([program, ...args]) {
   }
   for (const signal of ["SIGINT", "SIGTERM"]) {
     process.on(signal, () => {
-      if (child.exitCode === null && child.signalCode === null && child.pid) {
+      if (child.pid && !owner.isEmpty()) {
         try {
           process.kill(-child.pid, signal);
         } catch (error) {

@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { dlopen } from "bun:ffi";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import {
@@ -16,6 +15,7 @@ import { loadavg } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { syncfs } from "./local-workspace-syncfs.mjs";
 
 const name = "local-workspace-snapshot-writeback";
 const usage =
@@ -151,7 +151,6 @@ async function main() {
   );
   const steady = nearestEven((bytesPerHour * interval) / 3600);
   assert(steady <= bytes, "Steady writes exceed the fixture size");
-  const libc = dlopen("libc.so.6", { syncfs: { args: ["i32"], returns: "i32" } });
   mkdirSync(root, { mode: 0o700 });
   create(source);
   let fd;
@@ -162,11 +161,8 @@ async function main() {
       writeFileSync(file, payload);
     }
     fd = openSync(source, constants.O_RDONLY | constants.O_DIRECTORY);
-    function syncfs() {
-      assert.equal(libc.symbols.syncfs(fd), 0, "syncfs failed");
-    }
     async function measure(regime, sample, writeBytes, presync) {
-      syncfs();
+      syncfs(fd);
       const began = performance.now();
       for (let offset = 0; offset < writeBytes; offset += size) {
         writeFileSync(
@@ -179,7 +175,7 @@ async function main() {
       const dirtyBeforeKiB = dirtyKiB();
       const beforeSync = performance.now();
       if (presync) {
-        syncfs();
+        syncfs(fd);
       }
       const synced = performance.now();
       const label = regime + "-" + sample;

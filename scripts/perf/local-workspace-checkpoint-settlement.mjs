@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, chownSync, closeSync, constants, fstatSync, openSync } from "node:fs";
 import { createServer } from "node:net";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 const name = "local-workspace-checkpoint-settlement";
@@ -30,8 +32,23 @@ function main() {
   assert(Buffer.byteLength(socket) < 108, "Socket path exceeds the Linux filesystem socket limit");
   const fd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY);
   const owner = fstatSync(fd);
-  const tools = { stdio: ["ignore", "ignore", "pipe", fd] };
-  const mount = "/proc/self/fd/3";
+  const syncfs = fileURLToPath(new URL("./local-workspace-syncfs.mjs", import.meta.url));
+  let active;
+  let stopping = false;
+  let pending = Promise.resolve();
+  async function run(tool, ...args) {
+    if (stopping) {
+      return;
+    }
+    const child = spawn(tool, args, { stdio: ["ignore", "ignore", "inherit", fd] });
+    active = child;
+    try {
+      const [code, signal] = await once(child, "close");
+      assert(code === 0, tool + " failed: " + (signal ?? code));
+    } finally {
+      active = undefined;
+    }
+  }
   const clients = new Set();
   const request = Buffer.from("settle\n");
   const server = createServer({ allowHalfOpen: true }, (client) => {
@@ -39,8 +56,10 @@ function main() {
     client.once("close", () => clients.delete(client));
     client.on("error", () => client.destroy());
     const finish = (response) => {
-      client.end(response);
-      client.destroySoon();
+      if (!client.destroyed && !client.writableEnded) {
+        client.end(response);
+        client.destroySoon();
+      }
     };
     client.setTimeout(10_000, () => finish("error: settlement request timed out\n"));
     let received = 0;
@@ -57,20 +76,34 @@ function main() {
       if (client.writableEnded) {
         return;
       }
-      try {
-        assert(received === request.length, "Invalid settlement request");
-        execFileSync("sync", ["-f", mount], tools);
-        execFileSync("btrfs", ["subvolume", "sync", mount], tools);
-        finish("settled\n");
-      } catch (error) {
-        finish("error: " + error.message + "\n");
+      client.setTimeout(0);
+      if (received !== request.length) {
+        finish("error: Invalid settlement request\n");
+        return;
       }
+      pending = pending.then(async () => {
+        if (client.destroyed) {
+          return;
+        }
+        try {
+          await run("bun", "--no-env-file", "--no-install", syncfs);
+          await run("btrfs", "subvolume", "sync", "/proc/self/fd/3");
+          finish("settled\n");
+        } catch (error) {
+          finish("error: " + error.message + "\n");
+        }
+      });
     });
   });
   function stop(error) {
     if (error) {
       fail(error);
     }
+    if (stopping) {
+      return;
+    }
+    stopping = true;
+    active?.kill();
     server.close();
     for (const client of clients) {
       client.destroy();
