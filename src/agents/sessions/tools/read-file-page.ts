@@ -14,7 +14,7 @@ import { DEFAULT_MAX_LINES } from "./truncate.js";
 export type ReadFilePageParams = Pick<
   Parameters<typeof createReadTextCapture>[0],
   "offset" | "cursor" | "limit" | "maxChars"
-> & { audioLimit?: number; skillRoot?: SkillReadPath; verifySource?: boolean };
+> & { audioLimit?: number; allowOgg?: boolean; skillRoot?: SkillReadPath; verifySource?: boolean };
 export type ReadFilePage = {
   buffer: Buffer;
   omittedAudioBytes?: number;
@@ -52,7 +52,11 @@ export async function captureReadFilePage(
       return { buffer: await opened.handle.readFile() };
     }
     if (attachment?.class === "audio") {
-      if (params.audioLimit === undefined || !isNativeAudioMime(attachment.mime)) {
+      if (
+        params.audioLimit === undefined ||
+        (!isNativeAudioMime(attachment.mime) &&
+          !(params.allowOgg && attachment.mime === "audio/ogg"))
+      ) {
         return { buffer };
       }
       const { size } = opened.stat;

@@ -51,7 +51,11 @@ import {
   resolveOwnSpillFile,
   type SpillOwner,
 } from "./sessions/tools/private-temp-file.js";
-import { createReadTool, createSkillRootReadTool } from "./sessions/tools/read.js";
+import {
+  createReadTool,
+  createSkillRootReadTool,
+  optionalReadMissing,
+} from "./sessions/tools/read.js";
 import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
 import { SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT } from "./subagents/subagent-attachment-paths.js";
 import { bindAgentToolReplaySafety } from "./tool-replay-safety.js";
@@ -361,6 +365,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
             : {
                 additionalRoots: hostReadRoots,
                 resolveOgg: options.onReadAudio?.resolveOgg,
+                optionalMissing: optionalReadMissing,
                 containmentSource: options.applyPatchContainmentSource,
                 allowLinkedWorktrees: !options.strictWorkspaceRoot,
                 resolutionCwd: options.codingRoot,

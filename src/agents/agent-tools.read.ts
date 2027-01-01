@@ -446,6 +446,7 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
     containmentSource?: ApplyPatchContainmentSource;
     bridge?: SandboxFsBridge;
     readPathValidation?: "bridge";
+    optionalMissing?: (path: string) => AgentToolResult<TDetails>;
     resolveOgg?: NonNullable<
       import("./sessions/tools/read.js").ReadToolOptions["onReadAudio"]
     >["resolveOgg"];
@@ -473,7 +474,21 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
         if (typeof rawFilePath !== "string" || !rawFilePath.trim()) {
           continue;
         }
-        recording = await options?.resolveOgg?.(rawFilePath);
+        try {
+          recording = await options?.resolveOgg?.(rawFilePath);
+        } catch (error) {
+          if (
+            !signal?.aborted &&
+            record?.optional === true &&
+            options?.optionalMissing &&
+            error instanceof Error &&
+            "code" in error &&
+            error.code === "ENOENT"
+          ) {
+            return options.optionalMissing(rawFilePath);
+          }
+          throw error;
+        }
         const filePath = await normalizeFileToolPathParam(
           recording?.path ?? rawFilePath,
           options?.resolutionCwd ?? root,

@@ -695,6 +695,41 @@ async function voiceNoteUri(fact: MediaFact, options: PromptMediaOptions) {
   return verified?.locations[0] ? uri : undefined;
 }
 
+async function resolveWorkspaceRecording(
+  uri: string,
+  notes: MediaFact[],
+  options: PromptMediaOptions,
+) {
+  const { root } = await import("../../../infra/fs-safe.js");
+  const { FsSafeError } = await import("@openclaw/fs-safe/errors");
+  const { createStagedInputPathMatcher } = await import("../../../media/staged-inputs.js");
+  const workspace = await root(options.workspaceDir);
+  const staged = createStagedInputPathMatcher(workspace);
+  let missing = true;
+  for (const fact of notes.toReversed()) {
+    if ((await voiceNoteUri(fact, options)) === uri) {
+      return fact.path;
+    }
+    const relative = path.relative(options.workspaceDir, fact.path!).split(path.sep).join("/");
+    if (!(await staged(relative))) {
+      missing = false;
+      continue;
+    }
+    try {
+      await workspace.stat(relative);
+      missing = false;
+    } catch (error) {
+      if (!(error instanceof FsSafeError && error.code === "not-found")) {
+        missing = false;
+      }
+    }
+  }
+  if (missing) {
+    throw Object.assign(new Error("Recording is no longer available."), { code: "ENOENT" });
+  }
+  return undefined;
+}
+
 async function loadOggVoiceNote(
   fact: MediaFact,
   options: PromptMediaOptions,
@@ -791,6 +826,7 @@ async function materializePromptMediaMessages(
   const activeUserIndex = messages.findLastIndex(isMediaUserMessage);
   const historyNotes = new Map<number, string[]>();
   if (options.readableNotes) {
+    const copies = new Map<string, MediaFact[]>();
     for (let index = 0; index < activeUserIndex; index++) {
       const message = messages[index];
       if (!message || !isMediaUserMessage(message)) {
@@ -807,9 +843,14 @@ async function materializePromptMediaMessages(
           if (!fact.path || fact.workspaceDir !== options.workspaceDir) {
             continue;
           }
-          options.readableNotes.set(uri, async () =>
-            (await voiceNoteUri(fact, options)) === uri ? fact.path : undefined,
-          );
+          let candidates = copies.get(uri);
+          if (!candidates) {
+            candidates = [];
+            copies.set(uri, candidates);
+            const notes = candidates;
+            options.readableNotes.set(uri, () => resolveWorkspaceRecording(uri, notes, options));
+          }
+          candidates.push(fact);
         } else {
           options.readableNotes.set(uri, uri);
         }

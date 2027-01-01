@@ -554,6 +554,7 @@ function createReadToolDefinitionInternal(
                                   ? undefined
                                   : normalizePositiveLimit(limit, DEFAULT_MAX_LINES),
                               maxChars: Math.min(DEFAULT_MAX_BYTES, maxBytes) + 2,
+                              allowOgg: onReadAudio?.allowsOgg?.(path),
                               audioLimit: onReadAudio
                                 ? (onReadAudio.remainingBytes?.() ?? MAX_AUDIO_BYTES)
                                 : undefined,
@@ -599,15 +600,7 @@ function createReadToolDefinitionInternal(
               ) {
                 throw error;
               }
-              return {
-                content: [{ type: "text", text: `Optional file not found: ${path}.` }],
-                details: {
-                  kind: "not_found",
-                  status: "not_found",
-                  path,
-                  optional: true,
-                },
-              };
+              return optionalReadMissing(path);
             }
             const mimeType = capturedText
               ? null
@@ -842,6 +835,18 @@ function createReadToolDefinitionInternal(
     },
   };
   return options?.operations ? definition : bindAgentToolReplaySafety(definition, "bounded-read");
+}
+
+export function optionalReadMissing(path: string) {
+  return {
+    content: [{ type: "text" as const, text: `Optional file not found: ${path}.` }],
+    details: {
+      kind: "not_found" as const,
+      status: "not_found" as const,
+      path,
+      optional: true as const,
+    },
+  };
 }
 
 export function createReadToolDefinition(

@@ -655,3 +655,117 @@ it("limits workspace verification to the read that requested it", async () => {
   ).toThrow("read failed");
   expect(reader.allowsOgg!(copy)).toBe(false);
 });
+it.skipIf(!ffmpeg).each(["whole", "repeated", "missing", "changed", "control"] as const)(
+  "workspace replay contract %s",
+  async (mode) => {
+    const { createReadAudioReceiver } = await import("../../agents/read-audio.js");
+    const { ensureStagedInputDirectory, stagedInputDirectory } =
+      await import("../../media/staged-inputs.js");
+    const { createReadTool, optionalReadMissing } =
+      await import("../../agents/sessions/tools/read.js");
+    const { wrapToolWorkspaceRootGuardWithOptions } =
+      await import("../../agents/agent-tools.read.js");
+    await withOpenClawTestState({ label: "workspace-replay" }, async (state) => {
+      const owner = new AbortController().signal;
+      const reader = createReadAudioReceiver(owner, true, true)!;
+      const before = reader.remainingBytes!();
+      const uri = "media://inbound/note.ogg";
+      const bytes =
+        mode === "whole"
+          ? execFileSync(
+              ffmpeg!,
+              [
+                "-v",
+                "error",
+                "-nostdin",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=135",
+                "-c:a",
+                "libopus",
+                "-b:a",
+                "128k",
+                "-vbr",
+                "off",
+                "-f",
+                "ogg",
+                "pipe:1",
+              ],
+              { maxBuffer: 4000000 },
+            )
+          : voiceNote;
+      if (mode === "whole") {
+        expect(bytes.length).toBeGreaterThan(2 * 1024 * 1024);
+      }
+      const inbound = path.join(state.stateDir, "media", "inbound");
+      await fs.mkdir(inbound, { recursive: true });
+      await fs.writeFile(path.join(inbound, "note.ogg"), bytes);
+      const workspaceDir = state.workspaceDir;
+      const note = async (index: number, kind: string) => {
+        const dir = stagedInputDirectory(String(index).repeat(64));
+        await ensureStagedInputDirectory(workspaceDir, dir);
+        const file = path.join(workspaceDir, dir, "note.ogg");
+        if (kind !== "missing") {
+          await fs.writeFile(file, kind === "changed" ? Buffer.from("changed") : bytes);
+        }
+        return {
+          role: "user" as const,
+          content: "note",
+          timestamp: index,
+          __openclaw: {
+            media: [
+              { kind: "audio", contentType: "audio/ogg", path: file, workspaceDir, url: uri },
+            ],
+          },
+        };
+      };
+      const history =
+        mode === "repeated"
+          ? [await note(1, "ok"), await note(2, "missing")]
+          : [await note(1, mode)];
+      await materializeProviderContext({
+        context: {
+          messages: [...history, { role: "user", content: "listen again", timestamp: 3 }],
+          tools: [
+            { name: "read", description: "read", parameters: { type: "object", properties: {} } },
+          ],
+        },
+        workspaceDir,
+        workspaceOnly: true,
+        supportsNativeAudio: true,
+        sendOggVoiceNotes: true,
+        readAudioOwner: owner,
+      });
+      const tool = wrapToolWorkspaceRootGuardWithOptions(
+        createReadTool(workspaceDir, { onReadAudio: reader }),
+        workspaceDir,
+        {
+          optionalMissing: optionalReadMissing,
+          resolveOgg: reader.resolveOgg,
+          normalizeGuardedPathParams: true,
+        },
+      );
+      const call = tool.execute("listen", {
+        path: uri,
+        optional: mode === "missing" || mode === "changed",
+      });
+      if (mode === "changed") {
+        await expect(call).rejects.toThrow("Recording is no longer available");
+        return;
+      }
+      const result = await call;
+      if (mode === "missing") {
+        expect(result.details).toMatchObject({
+          kind: "not_found",
+          status: "not_found",
+          optional: true,
+          path: uri,
+        });
+        return;
+      }
+      expect(before - reader.remainingBytes!()).toBe(bytes.length);
+    });
+  },
+  60000,
+);
