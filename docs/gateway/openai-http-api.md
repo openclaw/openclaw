@@ -276,7 +276,7 @@ To keep one Open WebUI chat in one OpenClaw session and stop those extra runs, c
 
 2. In **System Model**, turn off **Title Generation**, **Follow Up Generation**, and **Tags Generation**.
 
-Do both steps together. With the header alone, the title and tag requests still run and get recorded inside your own OpenClaw session. The switches matter for whichever of those tasks still routes to OpenClaw: on v0.14.3 an admin can point title, tag, and follow-up generation at a different model, and those requests then never reach the Gateway. The three switches apply to all of Open WebUI, so turning them off also stops title, tag, and follow-up generation for its other models.
+With the header set, generation requests sent to the chat's agent can appear in the same session. Sending them to another agent on this Gateway still starts a run here. On v0.14.3, to keep generation enabled without sending these requests to this Gateway, choose a task model served through a connection that does not use it. The three switches apply to all of Open WebUI, so turning them off also stops title, tag, and follow-up generation for its other models.
 
 ## Examples
 
