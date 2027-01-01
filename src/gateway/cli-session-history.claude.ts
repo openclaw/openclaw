@@ -497,6 +497,7 @@ export async function visitClaudeCliProjectEntries(
   visit: ClaudeHistoryEntryVisitor,
   byteLength?: number,
   signal?: AbortSignal,
+  onParent?: (id: string, parent: string) => void,
 ): Promise<boolean> {
   signal?.throwIfAborted();
   if (byteLength === 0) {
@@ -566,6 +567,13 @@ export async function visitClaudeCliProjectEntries(
         entry = decodeClaudeCliProjectEntry(line);
       } catch {
         continue;
+      }
+      if (
+        entry.isSidechain !== true &&
+        typeof entry.uuid === "string" &&
+        typeof entry.parentUuid === "string"
+      ) {
+        onParent?.(entry.uuid, entry.parentUuid);
       }
       await draft.accept(entry, lineNumber, line.length, lineBytes);
       if (throughCheckpointId !== undefined && entry.uuid === throughCheckpointId) {

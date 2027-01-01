@@ -25,6 +25,7 @@ export type ClaudeCliHistoryParams = {
   throughCheckpointId?: string;
   localSessionId?: string;
   reseedReceipt?: CliSessionReseedReceipt;
+  onParent?: (id: string, parent: string) => void;
 };
 
 function readFinalSourceSendId(block: Message): unknown {
@@ -154,7 +155,7 @@ export async function resolveClaudeCliHistorySource(
 export async function visitClaudeCliSessionEntries(
   filePath: string,
   params: ClaudeCliHistoryParams & { abortSignal?: AbortSignal },
-  visit: (message: Message, responseId?: string, parentUuid?: unknown) => void,
+  visit: (message: Message, responseId?: string) => void,
   byteLength?: number,
 ): Promise<boolean> {
   const toolNames = new Map<string, string>();
@@ -239,18 +240,18 @@ export async function visitClaudeCliSessionEntries(
           decoded.type === "assistant" && typeof decoded.message?.id === "string"
             ? decoded.message.id
             : undefined,
-          decoded.parentUuid,
         );
       }
     },
     byteLength,
     params.abortSignal,
+    params.onParent,
   );
 }
 
 export async function visitClaudeCliSessionMessages(
   filePath: string,
-  params: ClaudeCliHistoryParams & { onEntry?: (id: string, parent?: string) => void },
+  params: ClaudeCliHistoryParams,
   visit: (message: Message, responseId?: string) => void,
   byteLength?: number,
 ): Promise<boolean> {
@@ -266,8 +267,7 @@ export async function visitClaudeCliSessionMessages(
   const complete = await visitClaudeCliSessionEntries(
     filePath,
     params,
-    (message, responseId, parentUuid) => {
-      const uuid = asOptionalRecord(message["__openclaw"])?.externalId;
+    (message, responseId) => {
       const blocks = Array.isArray(message.content) ? message.content : [];
       if (message.role === "user" && blocks.length && blocks.every(isToolResultBlock)) {
         message.content = blocks.filter((block) => {
@@ -291,11 +291,7 @@ export async function visitClaudeCliSessionMessages(
           }
         }
       }
-      const folded = blocks.length && Array.isArray(message.content) && !message.content.length;
-      if (typeof uuid === "string") {
-        params.onEntry?.(uuid, folded && typeof parentUuid === "string" ? parentUuid : undefined);
-      }
-      if (!folded) {
+      if (!blocks.length || !Array.isArray(message.content) || message.content.length) {
         queue.push([message, responseId]);
       }
       if (!calls.size) {

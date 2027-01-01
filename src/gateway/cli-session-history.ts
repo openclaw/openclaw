@@ -40,6 +40,7 @@ import {
   readChatHistoryPaginationKey,
   readIncrementalChatHistoryTail,
 } from "./session-history-tail.js";
+import { sessionLog } from "./session-log.js";
 import { filterSessionMessageHistoryVisibility } from "./session-transcript-read-kernel.js";
 import type {
   ReadSessionMessageByIdResult,
@@ -98,7 +99,7 @@ function retire(identity: string): void {
 }
 
 function nativeAnswerCoverage() {
-  const positions = new Map<string, number>();
+  const positions = new Map<string, Map<string, number | string>>();
   const restartRuns = new Set<string>();
   const nativeTools = new Map<string, Map<string, { index: number; block: unknown }>>();
   const activity = new Map<number, BlockActivity>();
@@ -188,6 +189,13 @@ function nativeAnswerCoverage() {
         ) {
           restartRuns.add(meta.runId);
         }
+        const chain =
+          typeof meta.cliSessionId === "string" ? positions.get(meta.cliSessionId) : undefined;
+        const uuid = meta.externalId;
+        const parent = meta.cliPreviousId ?? meta.cliAssistantId;
+        if (chain && typeof uuid === "string" && typeof parent === "string" && !chain.has(uuid)) {
+          chain.set(uuid, parent);
+        }
         if (key && typeof meta.cliBlockIndex === "number" && Array.isArray(meta.cliToolUseIds)) {
           const before: unknown[] = [];
           const after: unknown[] = [];
@@ -230,20 +238,26 @@ function orderRestartHistory(
   }
   const rows = index.rows(0, index.count);
   const sessions = new Map<string, number>([[currentSession, Number.POSITIVE_INFINITY]]);
-  const anchors = new Map<string, number>();
+  let unresolvedParents = 0;
   const slots = rows.flatMap((row, slot) => {
     const meta = row.metadata ? asOptionalRecord(JSON.parse(row.metadata)) : undefined;
     const session = meta?.cliSessionId;
     if (typeof session !== "string") {
       return [];
     }
-    const positionOf = (externalId: unknown) =>
-      coverage.positions.get(JSON.stringify([session, externalId]));
+    const chain = coverage.positions.get(session);
+    const positionOf = (id: unknown) => {
+      let node = typeof id === "string" ? chain?.get(id) : undefined;
+      for (let left = chain?.size ?? 0; typeof node === "string" && left > 0; left--) {
+        node = chain?.get(node);
+      }
+      return typeof node === "number" ? node : undefined;
+    };
     const position = positionOf(meta?.externalId);
     if (row.local_seq === null) {
       return position === undefined
         ? []
-        : [{ slot, session, position, stream: -1, run: "", anchor: position }];
+        : [{ slot, session, stream: -1, run: "", anchor: position }];
     }
     const run = meta?.runId;
     const stream = meta?.cliStreamPosition;
@@ -253,14 +267,18 @@ function orderRestartHistory(
     if (session !== currentSession) {
       sessions.set(session, Math.min(sessions.get(session) ?? row.local_seq, row.local_seq));
     }
-    const native = position ?? positionOf(meta?.cliAssistantId);
-    const anchor = native ?? positionOf(meta?.cliPreviousId);
-    if (anchor !== undefined) {
-      anchors.set(run, Math.max(anchors.get(run) ?? -1, anchor));
+    const anchor = positionOf(meta?.cliPreviousId) ?? position ?? positionOf(meta?.cliAssistantId);
+    if (anchor === undefined && typeof meta?.cliPreviousId === "string") {
+      unresolvedParents++;
+      if (chain) {
+        return [];
+      }
     }
-    return [{ slot, session, position: native, stream, run, anchor }];
+    return [{ slot, session, stream, run, anchor: anchor ?? -1 }];
   });
-  const boundary = (row: (typeof slots)[number]) => row.anchor ?? anchors.get(row.run) ?? -1;
+  if (unresolvedParents) {
+    sessionLog.debug("CLI restart history: unresolved parents", { unresolvedParents });
+  }
   const sorted = slots.toSorted((a, b) => {
     if (a.run && a.run === b.run) {
       return a.stream - b.stream;
@@ -269,8 +287,8 @@ function orderRestartHistory(
       (a.session === b.session
         ? 0
         : (sessions.get(a.session) ?? 0) - (sessions.get(b.session) ?? 0)) ||
-      boundary(a) - boundary(b) ||
-      Number(a.position === undefined) - Number(b.position === undefined) ||
+      a.anchor - b.anchor ||
+      Number(Boolean(a.run)) - Number(Boolean(b.run)) ||
       a.slot - b.slot
     );
   });
@@ -414,22 +432,17 @@ export async function prepareCliSessionHistoryReader(
         if (!input) {
           return;
         }
-        const { positions } = coverage;
-        const onEntry = (id: string, parent?: string) => {
-          const keyOf = (uuid: string) => JSON.stringify([session, uuid]);
-          if (!parent) {
-            positions.set(keyOf(id), positions.size);
-            return;
-          }
-          const anchor = positions.get(keyOf(parent));
-          if (anchor !== undefined) {
-            positions.set(keyOf(id), anchor);
-          }
-        };
+        const chain = new Map<string, string | number>();
+        coverage.positions.set(session, chain);
+        const onParent = (id: string, parent: string) => chain.set(id, parent);
         const complete = await visitClaudeCliSessionMessages(
           input[0],
-          { ...options, onEntry },
+          { ...options, onParent },
           (message, responseId) => {
+            const id = asOptionalRecord(message["__openclaw"])?.externalId;
+            if (typeof id === "string") {
+              chain.set(id, index.importedCount);
+            }
             coverage.observe(message, responseId, index.importedCount);
             index.appendImported(message);
           },
