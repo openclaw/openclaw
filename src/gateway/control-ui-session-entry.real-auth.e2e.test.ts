@@ -263,7 +263,10 @@ describe("real HTTP authentication to canonical thread app delivery", () => {
         expect(response.status).toBe(404);
         expectNoApp(response);
         expect(response.body).toContain('data-gateway-path="/control"');
-        expect((await request(entry + "&probe=1", headers)).status).toBe(401);
+        const probe = await request(entry + "&probe=1", headers);
+        expect(probe.status).toBe(200);
+        expect(probe.headers["x-openclaw-session-entry-auth"]).toBe("client");
+        expect(probe.body).toBe("");
         const app = await request(entry, headers);
         expect(app.status).toBe(200);
         expect(app.body).toContain("<openclaw-app");
@@ -342,9 +345,15 @@ describe("real HTTP authentication to canonical thread app delivery", () => {
       }
       if (managed) {
         const headers = headersFor(memberEmail);
-        expect((await request(entry + "&probe=1", headers, targetPort)).status).toBe(401);
+        const mismatched = await request(entry + "&probe=1", headers, targetPort);
+        expect(mismatched.status).toBe(200);
+        expect(mismatched.headers["x-openclaw-session-entry-auth"]).toBe("client");
+        expect(mismatched.headers["x-openclaw-session-entry"]).toBeUndefined();
         whois.mockResolvedValue({ login: memberEmail, name: "Member" });
-        expect((await request(entry + "&probe=1", headers)).status).toBe(401);
+        const unmanaged = await request(entry + "&probe=1", headers);
+        expect(unmanaged.status).toBe(200);
+        expect(unmanaged.headers["x-openclaw-session-entry-auth"]).toBe("client");
+        expect(unmanaged.headers["x-openclaw-session-entry"]).toBeUndefined();
       }
     },
   );

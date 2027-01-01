@@ -43,6 +43,12 @@ export type SessionTranscriptMessageByIdOptions = (
   | { currentOnly: true; maxBytes: number }
 ) & { historyVisibility?: { sessionStartedAt?: number; requireVisible?: boolean } };
 
+export type SessionTranscriptMessageBatch = {
+  messageIds: readonly string[];
+  replyPreview?: { includePluginSteering?: boolean };
+  options: SessionTranscriptMessageByIdOptions & { allowResetArchiveFallback?: boolean };
+};
+
 export type ReadRecentSessionMessagesResult = {
   olderOffset?: number;
   omittedOversized?: boolean;
@@ -104,6 +110,7 @@ export type SessionTranscriptSourcePageOptions = SessionTranscriptReadOptions & 
 };
 
 export type ReadSessionMessagesAroundIdResult = ReadRecentSessionMessagesResult & {
+  historical?: true;
   found: boolean;
   hasOverreadContext: boolean;
   offset: number;
@@ -133,6 +140,11 @@ export type SessionTranscriptReader = {
     options?: SessionTranscriptMessageByIdOptions & { allowResetArchiveFallback?: boolean },
     signal?: AbortSignal,
   ): Promise<ReadSessionMessageByIdResult>;
+  readSessionMessagesByIdsAsync(
+    scope: SessionTranscriptReadScope,
+    batch: SessionTranscriptMessageBatch,
+    signal?: AbortSignal,
+  ): Promise<ReadSessionMessageByIdResult[]>;
   readSessionMessagesMatchingIdAsync(
     scope: SessionTranscriptReadScope,
     messageId: string,
@@ -161,6 +173,7 @@ export type SessionTranscriptPageReader = Pick<
   | "readSessionMessagesPageWithStatsAsync"
   | "readSessionMessagesAroundIdWithStatsAsync"
   | "readSessionMessageByIdAsync"
+  | "readSessionMessagesByIdsAsync"
   | "subagentCoordination"
 >;
 
@@ -205,6 +218,10 @@ export type SessionTranscriptProjectionSelection =
       options?: SessionTranscriptMessageByIdOptions & { allowResetArchiveFallback?: boolean };
     }
   | {
+      kind: "by-ids";
+      batch: SessionTranscriptMessageBatch;
+    }
+  | {
       kind: "source";
       options: Parameters<SessionTranscriptReader["readSessionMessagesWithSourceAsync"]>[1];
     }
@@ -218,6 +235,7 @@ export type SessionTranscriptProjectionSelectionResults = {
   page: ReadRecentSessionMessagesResult;
   "around-id": ReadSessionMessagesAroundIdResult;
   "by-id": ReadSessionMessageByIdResult;
+  "by-ids": ReadSessionMessageByIdResult[];
   source: ReadSessionMessagesResult;
   lookup: { hasDisplayMessages: boolean; messages: unknown[] };
 };

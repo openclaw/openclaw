@@ -237,14 +237,32 @@ export async function rotateAnswerLaneForNewMessage(turn: Turn) {
   await retireAnswerLane(turn);
 }
 
-async function rotateAnswerLaneAfterToolProgress(turn: Turn): Promise<boolean> {
+export function canSharePartialAnswerPreview(turn: Turn): boolean {
+  // Queued answer blocks own separate deliveries. Transient progress can reuse the live answer.
+  return (
+    turn.streamMode === "partial" &&
+    turn.progressCompositor.previewToolProgressEnabled &&
+    !turn.answerLane.finalized &&
+    !turn.activeAnswerBlockDelivery &&
+    !turn.rotateAnswerLaneWhenQueuedBlocksSettle &&
+    turn.queuedAnswerBlockRotations.length === 0
+  );
+}
+
+async function prepareAnswerLaneAfterToolProgress(turn: Turn): Promise<boolean> {
   if (!turn.activeAnswerDraftIsToolProgressOnly) {
     return false;
   }
-  await retireAnswerLane(turn);
+  const reusePreview = canSharePartialAnswerPreview(turn);
+  if (reusePreview) {
+    turn.activeAnswerDraftIsToolProgressOnly = false;
+    turn.lastAnswerPartialText = "";
+  } else {
+    await retireAnswerLane(turn);
+  }
   turn.progressCompositor.resetActivity({ suppressed: true });
   turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
-  return true;
+  return !reusePreview;
 }
 
 export async function rotateAnswerLaneAfterQueuedBlocksSettle(turn: Turn): Promise<boolean> {
@@ -264,7 +282,7 @@ export async function prepareAnswerLaneForText(turn: Turn): Promise<boolean> {
     return false;
   }
   if (
-    (await rotateAnswerLaneAfterToolProgress(turn)) ||
+    (await prepareAnswerLaneAfterToolProgress(turn)) ||
     (await rotateAnswerLaneAfterQueuedBlocksSettle(turn))
   ) {
     return true;
@@ -286,7 +304,11 @@ export async function prepareAnswerLaneForToolProgress(turn: Turn): Promise<void
   if (turn.activeAnswerDraftIsToolProgressOnly) {
     return;
   }
-  if (turn.streamMode !== "progress" && turn.answerLane.hasStreamedMessage) {
+  if (
+    turn.streamMode !== "progress" &&
+    turn.answerLane.hasStreamedMessage &&
+    !canSharePartialAnswerPreview(turn)
+  ) {
     await rotateAnswerLaneForNewMessage(turn);
   }
   turn.activeAnswerDraftIsToolProgressOnly = true;

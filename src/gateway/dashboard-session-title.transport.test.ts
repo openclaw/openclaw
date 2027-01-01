@@ -1,21 +1,35 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { describe, expect, it, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { runIsolatedCompletion } from "../agents/isolated-completion.js";
+import { isCrustaceanSlug } from "../agents/session-slug.js";
 import { slugifyWorktreeTitle, validateName } from "../agents/worktrees/name.js";
-import { generateConversationLabel } from "../auto-reply/reply/conversation-label-generator.js";
-import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
-import { readSessionTranscriptMessageEvents } from "../config/sessions/session-accessor.sqlite-active-events.js";
+import * as labels from "../auto-reply/reply/conversation-label-generator.js";
+import * as sessionAccessor from "../config/sessions/session-accessor.js";
+import * as backoff from "../infra/backoff.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import * as sqliteAdmission from "../infra/sqlite-worker-operation-admission.js";
+import { selectStoredProjectRegistry } from "../projects/project-registry.js";
+import {
+  ensureProjectRegistrySchema,
+  insertProjectRegistryInDatabase,
+} from "../projects/project-registry.kernel.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import * as clientVoice from "../talk/client-voice-session.js";
-import { maybeReassessDashboardSessionTitle } from "./dashboard-session-title-refinement.js";
 import { dashboardTitleRuntimeEntrypoints } from "./dashboard-session-title-runtime.test-support.js";
 import {
+  generateWorktreeSessionTitle,
   maybeGenerateDashboardSessionTitle,
+  maybeRefineSessionTitle,
   prepareDashboardSessionTitle,
 } from "./dashboard-session-title.js";
 import {
@@ -25,13 +39,44 @@ import {
   modelRef,
 } from "./dashboard-session-title.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { createTestProjection } from "./session-row-projection.read-fixture.test-support.js";
+import { appendProjectionMessages } from "./session-row-projection.test-support.js";
 import { sessionTitleRequests } from "./session-title-state.js";
 import { deriveSessionTitle } from "./session-utils-core.js";
 import { appendTalkClientTranscript } from "./talk/client-transcript.js";
 
+const { generateConversationLabel } = labels;
+const { loadSessionEntry, replaceSessionEntry } = sessionAccessor;
 const { appendRelayVoiceTranscript, createOrResumeClientVoiceSession } = clientVoice;
 
 describe("generated titles over the real OpenAI-compatible transport", () => {
+  it("returns a two-second Telegram DM topic label despite a one-second Gateway title budget", async () => {
+    await withTitleProvider(
+      () => {
+        vi.advanceTimersByTime(2_000);
+        return "Invoice follow-up";
+      },
+      async ({ cfg, agentDir, requests }) => {
+        vi.useFakeTimers({ toFake: ["performance"] });
+        try {
+          await expect(
+            generateConversationLabel({
+              userMessage: "Help me follow up on the invoice.",
+              prompt: "Generate a topic label.",
+              maxLength: 128,
+              cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+              agentId: "main",
+              agentDir,
+            }),
+          ).resolves.toBe("Invoice follow-up");
+          expect(requests.map(({ body }) => body.model)).toEqual([model]);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+  });
+
   it.each(["/topic_proof", "/skill topic-proof"])(
     "names registered skill tasks sent with %s",
     async (command) => {
@@ -74,17 +119,86 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
     },
   );
 
+  it("preserves the final session read's custody wait after optional naming times out", async () => {
+    await withTitleProvider("Too late", async ({ cfg, env, workspaceDir, storePath, requests }) => {
+      const database = openOpenClawStateDatabase({ env });
+      ensureProjectRegistrySchema({ database });
+      const project = insertProjectRegistryInDatabase(database.db, {
+        repoRoot: workspaceDir,
+        source: "registered",
+        displayName: "Title source",
+      });
+      const selected = await selectStoredProjectRegistry(project.id, { env });
+      if (!selected) {
+        throw new Error("Title source was not registered");
+      }
+      const scope = {
+        storePath,
+        agentId: "main",
+        sessionKey: "agent:main:dashboard:checkout-wait",
+      };
+      const entry = { sessionId: "checkout-wait", updatedAt: 1 };
+      await replaceSessionEntry(scope, entry);
+      const held = createDeferred();
+      const release = createDeferred();
+      const holding = selected.withCurrent(async () => {
+        held.resolve();
+        await release.promise;
+      });
+      try {
+        await awaitGateBeforeSettlement(held.promise, holding, "checkout holder never entered");
+        let elapsed = 0;
+        using clock = vi.spyOn(performance, "now");
+        clock.mockImplementation(() => elapsed);
+        const waitBudget = { remainingMs: 31_000 };
+        const onError = vi.fn(() => elapsed);
+        using _ = vi.spyOn(backoff, "sleepWithAbort").mockImplementation(async (ms) => {
+          const namingEndedAt = onError.mock.results[0]?.value;
+          if (namingEndedAt === undefined) {
+            elapsed = elapsed === 0 ? 29_999 : elapsed + ms;
+          } else if (elapsed === namingEndedAt) {
+            elapsed += 30_999;
+          } else {
+            await replaceSessionEntry(scope, { ...entry, label: "Release planning" });
+            release.resolve();
+            await holding;
+          }
+        });
+        await expect(
+          generateWorktreeSessionTitle({
+            ...scope,
+            ...entry,
+            entry,
+            cfg: { ...cfg, timeouts: { "session-title": 45_000 } },
+            userMessage: "Plan the upcoming release",
+            withSource: selected.withCurrent,
+            waitBudget,
+            onError,
+          }),
+        ).resolves.toBe("Release planning");
+        expect(onError).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ code: "OPENCLAW_STATE_LEASE_HELD" }),
+        );
+        expect(onError).toHaveReturnedWith(30_000);
+        expect(waitBudget.remainingMs).toBe(1);
+        expect(requests).toHaveLength(0);
+        expect(loadSessionEntry(scope)).toMatchObject(entry);
+        expect(loadSessionEntry(scope)?.displayName).toBeUndefined();
+        expect(loadSessionEntry(scope)?.titleFallbackReady).toBeUndefined();
+      } finally {
+        release.resolve();
+        await holding;
+      }
+    });
+  });
+
   it.for(["client", "relay"] as const)(
-    "titles committed %s Talk speech from its first task, skipping controls",
+    "keeps %s Talk speech in order and titles the first task, skipping controls",
     async (origin, { signal }) => {
       await withTitleProvider("Plan the release", async ({ cfg, storePath, requests }) => {
         const scope = { agentId: "main", sessionKey: "agent:main:ios-topic", storePath };
         const sessionId = "voice-topic-session";
-        await replaceSessionEntry(scope, {
-          sessionId,
-          updatedAt: 1,
-          lifecycleRevision: "opening-revision",
-        });
+        await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
         const voiceSessionId = await createOrResumeClientVoiceSession({ ...scope, origin });
         const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
         const titled = createDeferred();
@@ -96,156 +210,49 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
             change.agentId === scope.agentId &&
             change.scope === "runtime"
           ) {
-            void sessionTitleRequests
-              .get({
-                ...scope,
-                sessionId,
-                lifecycleRevision: loadSessionEntry(scope)?.lifecycleRevision,
-              })
-              ?.then((persisted) => {
-                if (persisted) {
-                  titled.resolve();
-                }
-              }, titled.reject);
+            void sessionTitleRequests.get({ ...scope, sessionId })?.then((persisted) => {
+              if (persisted) {
+                titled.resolve();
+              }
+            }, titled.reject);
           }
         });
         try {
-          for (const text of ["/status", "Plan the release"]) {
-            await appendTalkClientTranscript(
+          const append = (entryId: string, role: "user" | "assistant", text: string) =>
+            appendTalkClientTranscript(
               {
                 ...scope,
                 sessionTarget: scope,
                 config: cfg,
                 voiceSessionId,
-                entryId: String(text.length),
-                role: "user",
+                entryId,
+                role,
                 text,
               },
               context,
               undefined,
               origin === "relay" ? appendRelayVoiceTranscript : undefined,
             );
-          }
+          await append("1", "user", "/status");
+          await Promise.all([
+            append("2", "user", "Plan the release"),
+            append("3", "assistant", "Start with the checklist."),
+          ]);
           await withinTest(titled.promise, signal);
+          expect(
+            sessionAccessor
+              .readSessionTranscriptMessageEvents({ ...scope, sessionId })
+              .map(({ event }) => event),
+          ).toMatchObject([
+            { message: { role: "user", content: [{ text: "/status" }] } },
+            { message: { role: "user", content: [{ text: "Plan the release" }] } },
+            { message: { role: "assistant", content: [{ text: "Start with the checklist." }] } },
+          ]);
           expect(loadSessionEntry(scope)?.displayName).toBe("Plan the release");
           expect(requests).toHaveLength(1);
         } finally {
           stop();
         }
-      });
-    },
-  );
-
-  it("reassesses Talk speech after a reset with a new lifecycle revision", async ({ signal }) => {
-    const titled = createDeferred();
-    void titled.promise.catch(() => undefined);
-    let observeRequest: (() => void) | undefined;
-    await withTitleProvider(
-      () => {
-        observeRequest?.();
-        return "New topic";
-      },
-      async ({ cfg, storePath, requests }) => {
-        const scope = { agentId: "main", sessionKey: "agent:main:ios-reset", storePath };
-        const sessionId = "voice-reset-session";
-        const lifecycleRevision = "after-reset";
-        await replaceSessionEntry(scope, {
-          sessionId,
-          lifecycleRevision,
-          updatedAt: 1,
-          displayName: "Previous topic",
-          conversationLabelRefinement: {
-            sessionId,
-            lifecycleRevision: "before-reset",
-            remainingMessages: 0,
-          },
-        });
-        const voiceSessionId = await createOrResumeClientVoiceSession({
-          ...scope,
-          origin: "client",
-        });
-        const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
-        // Reassessment can commit without a pending-title notification. Observe the
-        // real transport while its request is in flight, then await the commit.
-        observeRequest = () => {
-          const pending = sessionTitleRequests.get({ ...scope, sessionId, lifecycleRevision });
-          if (!pending) {
-            titled.reject(new Error("Missing title request for the reset lifecycle"));
-            return;
-          }
-          void pending.then((changed) => {
-            if (changed) {
-              titled.resolve();
-            } else {
-              titled.reject(new Error("Talk title was not committed"));
-            }
-          }, titled.reject);
-        };
-        await appendTalkClientTranscript(
-          {
-            ...scope,
-            sessionTarget: scope,
-            config: cfg,
-            voiceSessionId,
-            entryId: "reset-first-message",
-            role: "user",
-            text: "Discuss a new topic",
-          },
-          context,
-        );
-        await withinTest(titled.promise, signal);
-        expect(readSessionTranscriptMessageEvents({ ...scope, sessionId })).toMatchObject([
-          {
-            event: {
-              message: { role: "user", content: [{ type: "text", text: "Discuss a new topic" }] },
-            },
-          },
-        ]);
-        expect(loadSessionEntry(scope)?.displayName).toBe("New topic");
-        expect(requests).toHaveLength(1);
-      },
-    );
-  });
-
-  it.each([true, false])(
-    "preserves label uniqueness during reassessment (occupied: %s)",
-    async (occupied) => {
-      await withTitleProvider("unused", async ({ storePath }) => {
-        const scope = {
-          agentId: "main",
-          sessionKey: "agent:main:dashboard:label-owner",
-          storePath,
-        };
-        const sessionId = "label-owner";
-        await replaceSessionEntry(scope, {
-          sessionId,
-          updatedAt: 1,
-          label: "Original",
-          displayName: "Original",
-          conversationLabelRefinement: { sessionId: "before-reset", remainingMessages: 0 },
-        });
-        if (occupied) {
-          await replaceSessionEntry(
-            { ...scope, sessionKey: "agent:main:dashboard:other" },
-            { sessionId: "other", updatedAt: 1, label: "Taken" },
-          );
-        }
-        await expect(
-          maybeReassessDashboardSessionTitle({
-            ...scope,
-            sessionId,
-            userMessage: "New subject",
-            skillCommands: [],
-            basePrompt: "Title",
-            assertCurrent: () => {},
-            generate: async () => "Taken",
-          }),
-        ).resolves.toBe(!occupied);
-        expect(loadSessionEntry(scope)).toMatchObject(
-          occupied
-            ? { label: "Original", displayName: "Original" }
-            : { label: "Taken", displayName: "Taken" },
-        );
       });
     },
   );
@@ -662,6 +669,65 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
     ["fullwidth colon inside a title", "订单：修复导出", "订单：修复导出"],
   ] as const;
 
+  it.each([
+    ["the subject changed", "Plan a team offsite", true, undefined, "Plan a team offsite", 2],
+    ["the title still fits", "Invoice follow-up", true, undefined, "Invoice follow-up", 2],
+    ["the user renamed the chat", "Plan a team offsite", true, "My chat", "Invoice follow-up", 1],
+    ["the setting is off", "Plan a team offsite", false, undefined, "Invoice follow-up", 1],
+  ] as const)(
+    "reviews an automatic title once after six follow-ups: %s",
+    async (_case, secondTitle, refineTitles, label, expected, requestCount) => {
+      const titles = ["Invoice follow-up", secondTitle];
+      await withTitleProvider(
+        () => titles.shift() ?? "Unexpected request",
+        async ({ cfg: baseCfg, storePath, requests }) => {
+          const cfg = { ...baseCfg, ...(refineTitles ? { session: { refineTitles } } : {}) };
+          const scope = { agentId: "main", sessionKey: "agent:main:dashboard:refine", storePath };
+          const sessionId = "refine";
+          await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+          const say = (...messages: string[]) =>
+            appendProjectionMessages(
+              { ...scope, sessionId },
+              ...messages.map((content) => ({ role: "user" as const, content, timestamp: 1 })),
+            );
+          const refine = () => maybeRefineSessionTitle({ ...scope, cfg, sessionId });
+          await say("Follow up on the invoice");
+          await maybeGenerateDashboardSessionTitle({
+            ...scope,
+            cfg,
+            sessionId,
+            userMessage: "Follow up on the invoice",
+          });
+          expect(loadSessionEntry(scope)?.autoTitle).toBe(
+            refineTitles ? "Invoice follow-up" : undefined,
+          );
+          if (label) {
+            await replaceSessionEntry(scope, { ...loadSessionEntry(scope)!, label });
+          }
+          await say("Offsite 1", "Offsite 2", "/status", "Offsite 3", "Offsite 4", "Offsite 5");
+          await expect(refine()).resolves.toBe(false);
+          expect(requests).toHaveLength(1);
+
+          await say("Offsite 6");
+          await expect(refine()).resolves.toBe(expected !== "Invoice follow-up");
+          await say("Offsite 7");
+          await expect(refine()).resolves.toBe(false);
+          expect(requests).toHaveLength(requestCount);
+          expect(loadSessionEntry(scope)).toMatchObject({
+            displayName: expected,
+            ...(label ? { label } : {}),
+          });
+          if (requestCount === 2) {
+            const body = JSON.stringify(requests[1]!.body);
+            expect(body).toContain("Current title: Invoice follow-up");
+            expect(body).toContain("Offsite 6");
+            expect(body).not.toContain("/status");
+          }
+        },
+      );
+    },
+  );
+
   it("keeps a saved fallback for native chat clients that do not display derived titles", async () => {
     await withTitleProvider("", async ({ cfg, storePath }) => {
       for (const suffix of ["ios-topic", "node-device"]) {
@@ -678,6 +744,130 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       }
     });
   });
+
+  it.each([
+    ["dashboard:late-writer", 1_010, "excerpt"],
+    ["ios-late-writer", 1_010, "slug"],
+    ["dashboard:late-receipt", 999, "model"],
+  ] as const)(
+    "prepares %s at 999 ms and admits at %i ms: %s",
+    async (suffix, admitAt, expected) => {
+      const modelTitle = "Invoice follow-up";
+      await withTitleProvider(modelTitle, async ({ cfg, storePath, requests }) => {
+        const generate = labels.generateConversationLabelWithFallback;
+        using delivered = vi.spyOn(labels, "generateConversationLabelWithFallback");
+        delivered.mockImplementation(async (params) => {
+          const title = await generate(params);
+          vi.advanceTimersByTime(999);
+          return title;
+        });
+        const scope = { agentId: "main", sessionKey: `agent:main:${suffix}`, storePath };
+        const entry = { sessionId: "invoice", updatedAt: 1 };
+        await replaceSessionEntry(scope, entry);
+        const userMessage = "Please review the invoice";
+        await appendProjectionMessages(
+          { ...scope, sessionId: entry.sessionId },
+          {
+            role: "user",
+            content: userMessage,
+          },
+        );
+        using projection = await createTestProjection({ cfg });
+        await projection.ensureMaterialized();
+        const query = { agentId: scope.agentId, key: scope.sessionKey };
+        const snapshot = () => projection.snapshot(query, { includeDerivedTitles: true }).row;
+        const target = {
+          ...scope,
+          storePath: projection.capture(query)!.storeTarget.storePath,
+          sessionId: entry.sessionId,
+        };
+        const notify = vi.fn(() => sessionTitleRequests.isPending(target));
+        const held = createDeferred();
+        const release = createDeferred();
+        const validations: number[] = [];
+        const commits: number[] = [];
+        const waitFor =
+          admitAt === 999 ? "session-entry-patch-committed" : "session-entry-patch-validated";
+        using patch = vi.spyOn(sessionAccessor, "patchSessionEntryCore");
+        const create = sqliteAdmission.createSqliteWorkerOperationAdmission;
+        using probe = vi.spyOn(sqliteAdmission, "createSqliteWorkerOperationAdmission");
+        probe.mockImplementation((admit, attachment, prepare) =>
+          create(admit, attachment, async (request) => {
+            await prepare?.(request);
+            const publication = isRecord(request.facts) ? request.facts.publication : undefined;
+            if (!isRecord(publication)) {
+              return;
+            }
+            if (publication.kind === waitFor) {
+              held.resolve();
+              await release.promise;
+            }
+            if (publication.kind === "session-entry-patch-validated") {
+              validations.push(performance.now());
+            } else if (publication.kind === "session-entry-patch-committed") {
+              commits.push(performance.now());
+            }
+          }),
+        );
+        vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+        const naming = maybeGenerateDashboardSessionTitle({
+          ...target,
+          cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+          userMessage,
+          onTitleStateChanged: notify,
+        });
+        try {
+          await awaitGateBeforeSettlement(held.promise, naming, "title never reached writer");
+          expect(performance.now()).toBe(999);
+          expect(delivered.mock.settledResults).toEqual([{ type: "fulfilled", value: modelTitle }]);
+          const owner = sessionTitleRequests.get(target);
+          expect(owner).toBeDefined();
+          for (const at of [999, 1_000, 1_010]) {
+            vi.advanceTimersByTime(at - performance.now());
+            const row = snapshot();
+            expect(row, `at ${at} ms`).toMatchObject({
+              sessionId: entry.sessionId,
+              titlePending: at < 1_000,
+            });
+            expect(row?.derivedTitle).toBeUndefined();
+            expect(sessionTitleRequests.get(target)).toBe(owner);
+            expect(notify.mock.results.map(({ value }) => value)).toEqual(
+              at < 1_000 ? [true] : [true, false],
+            );
+            expect(patch).toHaveBeenCalledTimes(1);
+            expect(validations).toEqual(expected === "model" ? [999] : []);
+            expect(commits).toEqual([]);
+          }
+          release.resolve();
+          const result = await naming;
+          await projection.ensureMaterialized();
+          const saved = loadSessionEntry(scope);
+          expect(requests).toHaveLength(1);
+          expect(saved?.updatedAt).toBe(1);
+          expect(saved?.titleFallbackReady).toBe(expected === "excerpt" ? true : undefined);
+          if (expected === "slug") {
+            expect(isCrustaceanSlug(saved?.displayName ?? "")).toBe(true);
+          } else {
+            expect(saved?.displayName).toBe(expected === "model" ? "Invoice follow-up" : undefined);
+          }
+          expect(result).toBe(expected !== "excerpt");
+          expect(patch).toHaveBeenCalledTimes(expected === "model" ? 1 : 2);
+          expect(notify.mock.results.map(({ value }) => value)).toEqual([true, false, false]);
+          expect(sessionTitleRequests.get(target)).toBeUndefined();
+          expect(snapshot()).toMatchObject({
+            titlePending: false,
+            derivedTitle: expected === "excerpt" ? userMessage : saved?.displayName,
+          });
+          expect(validations).toEqual(expected === "model" ? [999] : [1_010, 1_010]);
+          expect(commits).toEqual([1_010]);
+        } finally {
+          release.resolve();
+          await naming.catch(() => {});
+          vi.useRealTimers();
+        }
+      });
+    },
+  );
 
   it("persists usable titles through the dashboard owner", async () => {
     let raw = "";

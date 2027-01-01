@@ -35,8 +35,8 @@ hide or show the list.
 activity link. Their card shows their device and how they connect: **Web**, **App**,
 **Terminal**, or **Command line**.
 
-**Search.** Choose a message excerpt to open the original message. Messages from
-before you cleared the chat open in **Review**. If search fails, try again.
+**Search.** Open messages from excerpts. Messages from before clearing a chat open in **Review**.
+Up to three archived chats appear, with archived message matches last.
 
 **Account menu.** Switch gateways, open **Gateway settings**, choose **Set as
 primary**, or open **Updates**. In the Mac app, Command-click a gateway to open it in
@@ -106,10 +106,9 @@ While you type, the [utility model](/gateway/config-agents/models) can suggest a
 in your language from up to 1,000 characters, without attachments. Incognito and
 slash commands skip draft naming.
 
-For [brief openings](/concepts/session#automatic-session-names), the sidebar shows
+For [brief openings](/concepts/session#how-messages-are-routed), the sidebar shows
 your message until the first reply helps name the chat. If naming fails, the next
-message retries. Reset keeps the title. OpenClaw can update it, even after
-**Rename**, on the first task after reset or after six follow-ups.
+message retries. Saved titles change only with **Rename**.
 
 New worktree branches use the session title, or a two-word random name. Names you enter
 yourself are kept.
@@ -198,7 +197,7 @@ does not change. Subagent runs are not rows: open **Subagents** on the parent, o
 
 | Indicator     | Meaning                                                                    |
 | ------------- | -------------------------------------------------------------------------- |
-| Unread dot    | New visible content since you last read it.                                |
+| Unread dot    | New visible content since you last read it, once the agent has finished.   |
 | Activity ring | A run is starting or executing. Shows **Queued** while waiting for a slot. |
 | Pencil badge  | Unsent composer text.                                                      |
 | Amber icon    | Agent requested attention.                                                 |
@@ -206,7 +205,8 @@ does not change. Subagent runs are not rows: open **Subagents** on the parent, o
 | Archive glyph | Archived row (dimmed).                                                     |
 
 Hover the attention icon to see the pending question or approval. Hover a session to see
-its project, branch, pull requests with CI status, and automations.
+its project, branch, and pull requests with CI status. Attached automations are listed in
+the conversation's [**Details**](/web/control-ui/chat#session-details).
 
 **Multi-select.** Alt/Option-click toggles rows, and Shift-click extends the
 selection. The menu then offers **Mark N as unread/read**, **Move N to group**,
@@ -478,7 +478,7 @@ processes that run as the same OS user.
     controlUi: {
       github: {
         host: "ghe.example.test",
-        token: { source: "store", provider: "default", id: "example-enterprise-service-token" },
+        token: { source: "store", provider: "default", id: "GHE_SERVICE_TOKEN" },
       },
     },
     projects: {

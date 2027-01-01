@@ -3,10 +3,12 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { isMemoryScribeSelection } from "../../agents/knowledge-scribe-scope.js";
-import { captureRequesterOrigin } from "../../agents/requester-origin.js";
+import { appMessageSender, captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
+import { stripInboundMetadata } from "../../auto-reply/reply/strip-inbound-meta.js";
 import { normalizeMessageClientSources } from "../../chat/message-client-source.js";
+import { readMessageWorkContext } from "../../chat/work-context.js";
 import { hasSessionActiveAutoModelFallback } from "../../config/sessions/model-override-provenance.js";
 import { bindUserTurnInputActor } from "../../config/sessions/session-input-actor.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -33,7 +35,7 @@ import { readSuggestedBy } from "../../sessions/user-turn-transcript.metadata.js
 import type { UserTurnOriginalInputCommit } from "../../sessions/user-turn-transcript.types.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
+import { isThinTitleOpening } from "../../shared/session-title-opening.js";
 import type { MentionInbox } from "../mention-inbox.types.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
@@ -88,7 +90,6 @@ export function createGatewayChatUserTurnController(params: {
   mentionInbox?: MentionInbox;
   assertOriginalInputCommit?: SessionSourceAssertion;
   onMessagePersisted?: () => void;
-  onApprovedMessagePersisted?: (message: PersistedUserTurnMessage) => void;
 }): GatewayChatUserTurnController {
   const { admission, request, session, recordingRevision } = params;
   const recoveredInput = readQueuedChatInputAdmission(session.clientRunId);
@@ -124,12 +125,9 @@ export function createGatewayChatUserTurnController(params: {
     requesterOrigin: toolCaller?.requesterOrigin,
     sessionKey: session.sessionKey,
     operatorProfileId: toolCaller ? undefined : admission.operatorAuthority?.profileId,
-    messageProvider: INTERNAL_MESSAGE_CHANNEL,
+    ...appMessageSender(toolCaller ? undefined : sender),
     agentAccountId: admission.originatingRoute.accountId,
-    chatType: "direct",
     messageThreadId: admission.originatingRoute.messageThreadId,
-    senderId: toolCaller ? undefined : sender?.id,
-    senderName: toolCaller ? undefined : sender?.name,
   });
   const mentionInbox = params.mentionInbox;
   const sourceId = buildRunUserTurnIdempotencyKey(session.clientRunId);
@@ -181,7 +179,6 @@ export function createGatewayChatUserTurnController(params: {
         sessionKey: session.sessionKey,
         sessionEntry: session.entry,
         storePath: session.storePath,
-        userSenderLabel: request.clientInfo?.displayName,
         warn: params.warn,
       })
     : undefined;
@@ -237,9 +234,7 @@ export function createGatewayChatUserTurnController(params: {
     onMessagePersisted: params.onMessagePersisted,
     onInputSubmitted: submittedInput?.resolve,
     onOriginalInputCommitted: committedInput.resolve,
-    onCollectedInputCommitted: committedInput.resolve,
     ...(request.activeSteer ? { trackInputCompletion: true } : {}),
-    onApprovedMessagePersisted: params.onApprovedMessagePersisted,
     ...(recoveredInput ? { message: recoveredInput.target.message } : {}),
     pendingInputRequestFingerprint:
       recoveredInput?.requestFingerprint ??
@@ -268,6 +263,10 @@ export function createGatewayChatUserTurnController(params: {
       return {
         sessionId,
         expectedSessionId: sessionId,
+        ...(request.targetPrecondition &&
+        request.normalizedAttachments.some((attachment) => attachment.type === "native-audio")
+          ? { recordingLeaf: session.expectedLeafEntryId }
+          : {}),
         initialSessionEntry: admission.initialSessionEntry,
         sessionKey: target.storeKey,
         sessionEntry: undefined,
@@ -442,7 +441,11 @@ export function createGatewayChatUserTurnController(params: {
         }
       : {}),
   });
-  bindUserTurnInputActor(recorder, { phase: "acceptInput", acquire: admission.acquireInputActor });
+  bindUserTurnInputActor(recorder, {
+    phase: "acceptInput",
+    acquire: admission.acquireInputActor,
+    restoreSignal: admission.activeRunAbort.controller.signal,
+  });
   if (deferTranscript) {
     bindDeferredUserTurnAdmission(recorder);
   }
@@ -499,7 +502,22 @@ export function createGatewayChatUserTurnController(params: {
       if (anchor && message) {
         return Promise.resolve({ anchor: { ...anchor, storePath: session.storePath }, message });
       }
-      return pending || !admission.admittedSessionEntry ? committedInput.promise : undefined;
+      if (!admission.admittedSessionEntry) {
+        return committedInput.promise;
+      }
+      if (pending && !admission.admittedSessionEntry.titleFallbackReady) {
+        const text =
+          readMessageWorkContext(pending)?.text ??
+          extractTextFromChatContent(pending.content, {
+            joinWith: "\n",
+            normalizeText: (value) => value,
+          }) ??
+          "";
+        if (isThinTitleOpening(stripInboundMetadata(text))) {
+          return committedInput.promise;
+        }
+      }
+      return undefined;
     },
     replyContextFieldsPromise,
     getSessionInitializationOptions: () => ({

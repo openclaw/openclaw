@@ -41,6 +41,7 @@ export const SessionSchema = z
       .optional(),
     groupScope: z.enum(["main", "per-group"]).optional(),
     notifyOnCreate: z.boolean().optional(),
+    refineTitles: z.boolean().optional(),
     identityLinks: z.record(z.string(), z.array(z.string())).optional(),
     resetTriggers: z.array(z.string()).optional(),
     reset: SessionResetConfigSchema.optional(),
@@ -53,6 +54,7 @@ export const SessionSchema = z
       .optional(),
     resetByChannel: z.record(z.string(), SessionResetConfigSchema).optional(),
     store: z.string().optional(),
+    transcriptStorage: z.enum(["v1", "v2"]).optional(),
     mainKey: z.string().optional(),
     sendPolicy: SessionSendPolicySchema.optional(),
     communication: z

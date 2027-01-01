@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import type { FetchLike } from "@modelcontextprotocol/client";
-import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
-import { formatPropagatedDiagnosticTraceparent } from "../infra/diagnostic-trace-propagation.js";
+import { captureMcpTrace } from "../infra/diagnostic-trace-propagation.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
 import {
@@ -10,12 +9,16 @@ import {
 } from "../infra/net/ssrf.js";
 import { globalUndiciStreamTimeoutMs } from "../infra/net/undici-dispatcher-options.js";
 import { loadUndiciRuntimeDeps } from "../infra/net/undici-runtime.js";
+import { beginMcpHttpRequest } from "./mcp-http-request-progress.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool.js";
 
 const MCP_HTTP_MAX_REDIRECTS = 20;
 
 type McpHttpFetchParams = {
+  preserveHostHeader?: boolean;
+  maxRedirects?: number;
+  returnRedirectResponse?: boolean;
   sslVerify?: boolean;
   clientCert?: string;
   clientKey?: string;
@@ -25,6 +28,7 @@ type McpHttpFetchParams = {
   beforeRequest?: () => void;
   observeAuthorization?: (value: string) => void;
   dedicatedConnection?: boolean;
+  propagateTraceState?: boolean;
 };
 
 type McpOAuthHttpFetchParams = McpHttpFetchParams & {
@@ -56,7 +60,12 @@ function resolveFetchRequest(input: RequestInfo | URL, init?: RequestInit) {
   };
 }
 
-function withMcpTraceparent(url: string | URL, init: RequestInit | undefined, origin: string) {
+function withMcpTrace(
+  url: string | URL,
+  init: RequestInit | undefined,
+  origin: string,
+  includeState: boolean,
+) {
   if (init?.method?.toUpperCase() !== "POST" || new URL(url).origin !== origin) {
     return init;
   }
@@ -64,13 +73,14 @@ function withMcpTraceparent(url: string | URL, init: RequestInit | undefined, or
   if (headers.has("traceparent")) {
     return init;
   }
-  const parent = formatPropagatedDiagnosticTraceparent(getActiveDiagnosticTraceContext(), {
-    requireSampledExport: true,
-  });
-  if (!parent) {
+  const trace = captureMcpTrace(includeState, headers.get("mcp-method"));
+  if (!trace) {
     return init;
   }
-  headers.set("traceparent", parent);
+  headers.set("traceparent", trace.traceparent);
+  if (trace.tracestate && !headers.has("tracestate")) {
+    headers.set("tracestate", trace.tracestate);
+  }
   return { ...init, headers };
 }
 
@@ -89,11 +99,35 @@ function buildMcpHttpFetchWithRedirectPolicy(
 
   async function fetchWithUndiciGuard(
     input: RequestInfo | URL,
-    init?: RequestInit,
+    init?: RequestInit & { dispatcher?: import("undici").Dispatcher },
   ): Promise<Response> {
     const url = input instanceof Request ? input.url : input;
-    const requestInit =
-      propagateTraceparent && scopedOrigin ? withMcpTraceparent(url, init, scopedOrigin) : init;
+    let requestInit: (RequestInit & { dispatcher?: import("undici").Dispatcher }) | undefined =
+      propagateTraceparent && scopedOrigin
+        ? withMcpTrace(url, init, scopedOrigin, params.propagateTraceState === true)
+        : init;
+    const host = params.preserveHostHeader ? new Headers(init?.headers).get("host") : null;
+    if (host && init?.dispatcher && new URL(url).origin === scopedOrigin) {
+      const resource = new URL(url);
+      const dispatcher = init.dispatcher.compose(
+        (dispatch) => (options, handler) =>
+          dispatch(
+            {
+              ...options,
+              ...(resource.protocol === "https:"
+                ? { servername: resource.hostname.replace(/^\[|\]$/gu, "") }
+                : {}),
+              headers: Array.isArray(options.headers)
+                ? [...options.headers, "host", host]
+                : options.headers && Symbol.iterator in options.headers
+                  ? { ...Object.fromEntries(options.headers), host }
+                  : { ...options.headers, host },
+            },
+            handler,
+          ),
+      );
+      requestInit = { ...requestInit, dispatcher };
+    }
     const { fetch } = loadUndiciRuntimeDeps();
     return (await fetch(url, requestInit as Parameters<typeof fetch>[1])) as unknown as Response;
   }
@@ -112,6 +146,7 @@ function buildMcpHttpFetchWithRedirectPolicy(
   };
 
   return async (url, init) => {
+    const progress = beginMcpHttpRequest(init);
     const request = resolveFetchRequest(url, init);
     const headers = request.init?.headers;
     if (params.observeAuthorization && headers) {
@@ -126,8 +161,19 @@ function buildMcpHttpFetchWithRedirectPolicy(
       outboundHttpFamily: "mcp" as const,
       url: request.url,
       init: request.init,
-      fetchImpl: fetchWithUndiciGuard,
-      maxRedirects: MCP_HTTP_MAX_REDIRECTS,
+      fetchImpl: progress
+        ? (input: RequestInfo | URL, options?: RequestInit) => {
+            progress.started = true;
+            return fetchWithUndiciGuard(input, options);
+          }
+        : fetchWithUndiciGuard,
+      onResponse:
+        progress &&
+        (() => {
+          progress.receivedResponse = true;
+        }),
+      maxRedirects: params.maxRedirects ?? MCP_HTTP_MAX_REDIRECTS,
+      returnRedirectResponse: params.returnRedirectResponse,
       ...(redirectPolicy === "reject"
         ? { rejectCrossOriginUnsafeRedirectReplay: true }
         : { allowCrossOriginUnsafeRedirectReplay: true }),

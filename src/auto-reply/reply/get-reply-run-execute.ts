@@ -22,15 +22,11 @@ import { copyChildSessionPublication } from "../../channels/message-access/child
 import type { OpenClawConfig } from "../../config/config.js";
 import { conversationIdentityFromMsgContext } from "../../config/sessions/conversation-identity-inbound.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
-import {
-  isMeaningfulMediaFact,
-  isMediaKind,
-  readPersistedMediaFacts,
-  resolveMediaFactKind,
-} from "../../media/media-facts.js";
-import { isSubagentSessionKey } from "../../routing/session-key.js";
+import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
+import { isSubagentSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
   isSessionPersonalBootstrapTurn,
@@ -44,7 +40,6 @@ import {
   resolvePersistedUserTurnText,
 } from "../../sessions/user-turn-transcript.js";
 import { buildChannelUserTurnSender } from "../../sessions/user-turn-transcript.metadata.js";
-import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { isInternalMessageChannel, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
@@ -192,7 +187,6 @@ export async function executePreparedReplyRun(
     { provider, model },
     opts?.modelOverride,
   );
-  const originatingThreadId = resolveRoutedDeliveryThreadId({ ctx, sessionKey });
   const queuedFollowupAbortSignal =
     opts?.turnAdoptionLifecycle || inboundEventKind === "room_event"
       ? (opts?.queuedFollowupAbortSignal ??
@@ -211,6 +205,11 @@ export async function executePreparedReplyRun(
       ChatType: ctx.ChatType ?? sessionCtx.ChatType,
     },
     entry: preparedSessionState.sessionEntry,
+  });
+  const originatingThreadId = resolveRoutedDeliveryThreadId({
+    ctx,
+    replyChannel: replyRoute.channel,
+    sessionKey,
   });
   const ingressProvider = ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider;
   const messageProvider = resolveOriginMessageProvider({
@@ -272,13 +271,14 @@ export async function executePreparedReplyRun(
           : undefined,
       }
     : undefined;
+  const limitSourceKey = resolveSessionLimitSource(preparedSessionState.sessionEntry).sessionKey;
   const freshChannelCronAuthorityTurn = isFreshChannelCronAuthorityTurn({
     messageProvider,
     senderId: sessionCtx.SenderId,
     scheduledAutomation: Boolean(opts?.scheduledAutomation),
     isRoomEvent,
     inputProvenance,
-    spawnedBy: personalProfileId ? undefined : preparedSessionState.sessionEntry?.spawnedBy,
+    spawnedBy: personalProfileId ? undefined : limitSourceKey,
     suppressNextUserMessagePersistence: opts?.suppressNextUserMessagePersistence,
   });
   if (freshChannelCronAuthorityTurn && sessionKey) {
@@ -377,6 +377,7 @@ export async function executePreparedReplyRun(
     ...(transportReplyToId ? { replyToId: transportReplyToId } : {}),
     ...(transportThreadId ? { threadId: transportThreadId } : {}),
   };
+  const turnSender = opts?.internalEventExecution?.turnSender;
   const requesterOrigin =
     readUserTurnRequesterOrigin(opts?.userTurnTranscriptRecorder) ??
     captureRequesterOrigin({
@@ -407,7 +408,6 @@ export async function executePreparedReplyRun(
           sender: persistChannelSender ? buildChannelUserTurnSender(sessionCtx) : undefined,
         }
       : undefined;
-  const approvedInputLifecycleRevision = preparedSessionState.sessionEntry?.lifecycleRevision;
   const userTurnTranscriptRecorder =
     opts?.userTurnTranscriptRecorder ??
     (userTurnInput
@@ -429,48 +429,6 @@ export async function executePreparedReplyRun(
           }),
           errorContext: "reply user turn transcript",
           beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
-          onApprovedMessagePersisted:
-            opts?.onApprovedChannelInput && !isRoomEvent && sessionKey
-              ? (message) => {
-                  if (
-                    message["__openclaw"]?.beforeAgentRunBlocked !== undefined ||
-                    message.display === false ||
-                    message.excludeFromContext === true ||
-                    (message.provenance && message.provenance.kind !== "external_user")
-                  ) {
-                    return;
-                  }
-                  const approvedText = extractTextFromChatContent(message.content, {
-                    joinWith: "\n",
-                    normalizeText: (value) => value,
-                  });
-                  const committedText = approvedText?.trim();
-                  let text = committedText;
-                  if (!text && opts.formatApprovedChannelMedia) {
-                    const media = (readPersistedMediaFacts(message) ?? [])
-                      .filter((fact) => fact.source !== "quote" && isMeaningfulMediaFact(fact))
-                      .map((fact) => {
-                        // Persisted kinds need runtime validation. Only pass the bounded
-                        // category to the channel, even if inference used a private path.
-                        const kind = resolveMediaFactKind(fact);
-                        return { kind: isMediaKind(kind) ? kind : undefined };
-                      });
-                    if (media.length > 0) {
-                      text = opts.formatApprovedChannelMedia(media);
-                    }
-                  }
-                  if (text) {
-                    opts.onApprovedChannelInput?.({
-                      sessionKey,
-                      sessionId: preparedSessionState.sessionId,
-                      lifecycleRevision: approvedInputLifecycleRevision,
-                      text,
-                      sourceTextUnchanged:
-                        Boolean(committedText) && approvedText === userTurnTranscriptText,
-                    });
-                  }
-                }
-              : undefined,
           onMessagePersisted: isRoomEvent
             ? async () =>
                 await updateRoomEventAmbientTranscriptWatermark({
@@ -655,7 +613,26 @@ export async function executePreparedReplyRun(
       chatType: replyRoute.chatType,
       agentAccountId: replyRoute.accountId,
       conversationRoutePeerId: sessionCtx.ConversationRoutePeerId,
-      requesterOrigin,
+      requesterOrigin: requesterOrigin && {
+        ...requesterOrigin,
+        ...(turnSender?.messageProvider && {
+          ...(turnSender.messageProvider === replyRoute.channel &&
+            normalizeAccountId(turnSender.accountId) ===
+              normalizeAccountId(replyRoute.accountId) && {
+              senderId: turnSender.senderId,
+              senderAliases: turnSender.senderAliases,
+              senderName: turnSender.senderName,
+              senderUsername: turnSender.senderUsername,
+              senderE164: turnSender.senderE164,
+            }),
+          conversationId:
+            requesterOrigin.conversationId ??
+            (replyRoute.channel &&
+              replyRoute.to &&
+              normalizeConversationPeerId(replyRoute.channel, replyRoute.to)),
+          asker: { ...turnSender, sessionKey: requesterOrigin.sessionKey },
+        }),
+      },
       conversationToolPolicy: sessionCtx.ConversationToolPolicy,
       conversationId: sessionCtx.ChatId,
       messageThreadId: sessionCtx.MessageThreadId,
@@ -666,7 +643,7 @@ export async function executePreparedReplyRun(
         normalizeOptionalString(sessionCtx.GroupSubject),
       groupSpace: normalizeOptionalString(sessionCtx.GroupSpace),
       memberRoleIds: normalizeArrayBackedTrimmedStringList(sessionCtx.MemberRoleIds),
-      spawnedBy: normalizeOptionalString(preparedSessionState.sessionEntry?.spawnedBy),
+      spawnedBy: limitSourceKey,
       senderId: normalizeOptionalString(sessionCtx.SenderId),
       channelContext: ctx.ChannelContext ?? sessionCtx.ChannelContext,
       senderName: normalizeOptionalString(sessionCtx.SenderName),
@@ -715,6 +692,10 @@ export async function executePreparedReplyRun(
         opts?.scheduledAutomation?.job.cyberAccessProgram ??
         preparedSessionState.sessionEntry?.cyberAccessProgram,
       thinkLevelOverride,
+      ...(thinkLevelOverride && thinkLevelOverride !== "default"
+        ? { thinkLevelOverrideTarget: { provider, model } }
+        : {}),
+      ...(opts?.normalizeThinkingLevelOverride ? { normalizeThinkingLevelOverride: true } : {}),
       ...(() => {
         if (useFastReplyRuntime) {
           return { fastMode: false, fastModeAutoOnSeconds: undefined, fastModeOverride: true };
@@ -776,6 +757,7 @@ export async function executePreparedReplyRun(
       sourceReplyDeliveryMode,
       bootstrapContextMode: opts?.bootstrapContextMode,
       taskSuggestionDeliveryMode: opts?.taskSuggestionDeliveryMode,
+      ...(sessionCtx.TypedInChatWindow ? { typedInChatWindow: true as const } : {}),
       silentReplyPromptMode,
       extraSystemPromptStatic,
       cliSessionBindingFacts,
@@ -790,7 +772,7 @@ export async function executePreparedReplyRun(
     },
   };
   if (opts?.turnAdoptionLifecycle?.queuedMessage) {
-    bindQueuedMessageRefresh(followupRun, ctx);
+    bindQueuedMessageRefresh(followupRun, ctx, params.selectPreparedLinks);
   }
   const { readEditedBodies } = state.promptBodies;
   if (userTurnTranscriptRecorder?.replaceTextBeforePersistence && readEditedBodies) {

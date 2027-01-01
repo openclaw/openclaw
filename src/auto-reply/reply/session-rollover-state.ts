@@ -1,5 +1,4 @@
 import type { SessionLifecycleTimestamps } from "../../config/sessions/lifecycle.types.js";
-import { preserveResetSessionPresentation } from "../../config/sessions/reset-preserved-presentation.js";
 import { resolveResetPreservedSelection } from "../../config/sessions/reset-preserved-selection.js";
 import {
   evaluateSessionFreshness,
@@ -13,15 +12,12 @@ import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/t
 import { isAcpSessionKey, isSubagentSessionKey } from "../../routing/session-key.js";
 
 export function resolveReplySessionRolloverState(
-  entry: InternalSessionEntry,
+  entry: SessionEntry,
   sessionKey: string,
 ): Partial<InternalSessionEntry> {
   const preservedSelection = resolveResetPreservedSelection({ entry });
-  const { conversationLabelRefinement } = preserveResetSessionPresentation(entry);
-  // Stable ACP rows predate durable creation stamps. Preserve their restrictions
-  // fail-closed so rollover cannot turn an existing child into a root session.
   const preserveSpawnLineage =
-    (entry.createdVia === "spawn" && Boolean(entry.spawnedBy)) ||
+    (entry.createdVia === "spawn" && Boolean(entry.spawnedBy || entry.$creatorSession)) ||
     isSubagentSessionKey(sessionKey) ||
     isAcpSessionKey(sessionKey);
   return {
@@ -31,13 +27,20 @@ export function resolveReplySessionRolloverState(
     reasoningLevel: entry.reasoningLevel,
     ttsAuto: entry.ttsAuto,
     responseUsage: entry.responseUsage,
+    fastMode: entry.fastMode,
+    contextWindow: entry.contextWindow,
+    toolOverrides: entry.toolOverrides,
+    sendPolicy: entry.sendPolicy,
+    queueMode: entry.queueMode,
+    queueDebounceMs: entry.queueDebounceMs,
+    queueCap: entry.queueCap,
+    queueDrop: entry.queueDrop,
     ...selectSessionModelOverride(preservedSelection),
     communication: preservedSelection.communication,
     cyberAccessProgram: preservedSelection.cyberAccessProgram,
     authProfileOverride: preservedSelection.authProfileOverride,
     authProfileOverrideSource: preservedSelection.authProfileOverrideSource,
     authProfileOverrideCompactionCount: preservedSelection.authProfileOverrideCompactionCount,
-    conversationLabelRefinement,
     label: entry.label,
     autoLabel: entry.autoLabel,
     displayName: entry.displayName,

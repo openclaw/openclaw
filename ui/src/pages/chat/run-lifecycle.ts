@@ -3,6 +3,8 @@ import {
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
 import { plainTextProviderRejection } from "../../../../src/shared/provider-rejection-text.js";
+import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
+import { isExcludedFromModelReplay } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionRunStatus, SessionsListResult } from "../../api/types.ts";
 import {
@@ -20,8 +22,10 @@ import {
   type ChatRunError,
 } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
+import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { isSessionAwaitingResult, isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionCapability, SessionRunTerminal } from "../../lib/sessions/index.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import {
@@ -74,14 +78,41 @@ export type ChatHistoryRunObservation = {
   isCurrent: () => boolean;
 };
 
+function latestTurnEntry(messages: readonly unknown[]) {
+  return messages.findLast((entry) => !isExcludedFromModelReplay(entry));
+}
+
 export function chatFailureRunId(
   error: ChatRunError | null | undefined,
   session: GatewaySessionRow | undefined,
+  messages?: readonly unknown[],
 ) {
   return (
     error?.runId ??
-    (session?.status === "failed" || session?.status === "timeout" ? session.lastRunId : undefined)
+    (session?.status === "failed" || session?.status === "timeout"
+      ? (session.lastRunId ?? (messages && readRunFailureNotice(latestTurnEntry(messages))?.runId))
+      : undefined)
   );
+}
+
+export function canRetryChatRun(messages: readonly unknown[], runId: string) {
+  for (const entry of messages.toReversed()) {
+    const receipt = readRunFailureNotice(entry);
+    if (receipt?.runId === runId) {
+      return true;
+    }
+    if (receipt || isExcludedFromModelReplay(entry)) {
+      continue;
+    }
+    const identity = readChatThreadMessageIdentity(entry);
+    if (identity?.role === "assistant" && identity.runId === runId) {
+      return false;
+    }
+    if (isRealUserInput(entry)) {
+      return !identity?.runId || identity.runId === runId;
+    }
+  }
+  return false;
 }
 
 export type ChatRunUiStatus = {
@@ -164,7 +195,7 @@ type ChatAbortHost = ChatAbortRunState &
     autoRetryRunId?: string;
     cancelScheduledRetry?: () => void;
     sessions?: Partial<Pick<SessionCapability, "deletionState">>;
-    beginTalkStop?: (sessionKey: string) => TalkStopSettlement | undefined;
+    beginTalkStop?: (sessionKey: string, runId: string | null) => TalkStopSettlement | undefined;
   };
 
 function setChatError(state: ChatAbortRunState, error: string | null) {
@@ -271,6 +302,18 @@ export function hasDirectSessionRun(host: SessionRunHost): boolean {
   return hasSessionRun(host, false);
 }
 
+export function hasOpenSessionTurn(host: SessionRunHost): boolean {
+  const key = normalizeDefaultMainSessionAliasForUi(host.sessionKey);
+  return (
+    hasDirectSessionRun(host) ||
+    host.sessionsResult?.sessions.some(
+      (session) =>
+        isSessionAwaitingResult(session) &&
+        normalizeDefaultMainSessionAliasForUi(session.key) === key,
+    ) === true
+  );
+}
+
 export function hasAbortableSessionRun(host: SessionRunHost): boolean {
   return hasSessionRun(host, true);
 }
@@ -345,7 +388,7 @@ async function abortChatRun(
   state: ChatAbortRunState,
   intent?: ChatAbortIntent,
   scope?: "session",
-  onSettled?: TalkStopSettlement,
+  beginTalkStop?: (runId: string | null) => TalkStopSettlement | undefined,
 ) {
   const client = state.client;
   if (!client || !state.connected) {
@@ -353,6 +396,7 @@ async function abortChatRun(
   }
   const captured = intent ?? currentChatAbortIntent(state, client);
   const target = scope ? { ...captured, runId: null } : captured;
+  const onSettled = beginTalkStop?.(target.runId);
   const stopTiming = intent === undefined ? beginControlUiInteraction("stop") : null;
   const result = await requestChatAbort(client, { ...target, userInitiated: true });
   onSettled?.(target.runId, result);
@@ -440,7 +484,9 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
     host.pendingAbort = pendingAbort;
     return;
   }
-  await abortChatRun(host, undefined, opts?.scope, host.beginTalkStop?.(host.sessionKey));
+  await abortChatRun(host, undefined, opts?.scope, (runId) =>
+    host.beginTalkStop?.(host.sessionKey, runId),
+  );
 }
 
 function clearTimer(timer: TimerHandle | number | null | undefined) {

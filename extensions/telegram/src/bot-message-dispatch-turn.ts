@@ -41,6 +41,7 @@ import {
   pushToolProgress,
 } from "./bot-message-dispatch-progress.js";
 import {
+  adoptProgressDraft,
   deliverReply,
   deliverPreparedReply,
   handleReplyError,
@@ -58,8 +59,10 @@ const TELEGRAM_MAX_CONSECUTIVE_TYPING_FAILURES = 5;
 
 export async function runTelegramDispatchTurn(
   turn: Turn,
-  onApprovedChannelInput?: DispatchReplyOptions["onApprovedChannelInput"],
-  formatApprovedChannelMedia?: DispatchReplyOptions["formatApprovedChannelMedia"],
+  topic?: {
+    afterRecord: () => Promise<void>;
+    onSessionPrepared: NonNullable<DispatchReplyOptions["onSessionPrepared"]>;
+  },
 ) {
   const { context } = turn;
   const hasRepliedRef = { value: false };
@@ -137,6 +140,7 @@ export async function runTelegramDispatchTurn(
           },
           ctxPayload: context.ctxPayload,
           record: context.turn.record,
+          afterRecord: topic?.afterRecord,
           botLoopProtection: resolveTelegramBotLoopProtection({
             cfg: turn.cfg,
             accountId: context.route.accountId,
@@ -176,8 +180,7 @@ export async function runTelegramDispatchTurn(
             onSkip: (payload, info) => handleReplySkip(turn, payload, info),
           },
           replyOptions: {
-            onApprovedChannelInput,
-            formatApprovedChannelMedia,
+            onSessionPrepared: topic?.onSessionPrepared,
             ...createTelegramDispatchReplyOptions(turn, {
               hasRepliedRef,
               isRoomEvent,
@@ -343,7 +346,9 @@ function createTelegramDispatchReplyOptions(
             });
             return queued.then(async () => {
               const answerStream = turn.answerLane.stream;
-              await answerStream?.waitForInFlight();
+              if (answerStream && answerStream.messageId() === undefined) {
+                await answerStream.waitForInFlight();
+              }
               const providerMessageId = answerStream?.messageId();
               return typeof providerMessageId === "number" && Number.isFinite(providerMessageId);
             });
@@ -414,6 +419,12 @@ function createTelegramDispatchReplyOptions(
       turn.finalDispatchClaimed = false;
       turn.progressCompositor.beginNewTurn({ force: true });
     },
+    adoptQueuedFollowupProgressDraft: (payload, adopt) =>
+      adoptProgressDraft(turn, payload, { kind: "final", adoptProgressDraft: adopt }),
+    adoptContinuationProgressDraft: async (adopt) =>
+      (await enqueueDraftEvent(turn, () =>
+        adoptProgressDraft(turn, undefined, { kind: "final", adoptProgressDraft: adopt }),
+      )) === true,
     onQueuedFollowupSettled: async () => {
       turn.progressCompositor.cancel();
       await turn.draftEventQueue;

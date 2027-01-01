@@ -111,6 +111,8 @@ export const LAZY_ADDITIVE_STATE_INDEXES = [
   "idx_session_inbox_open",
 ] as const;
 export const OPENCLAW_SQLITE_BUSY_TIMEOUT_MS = 5_000;
+export const NEWER_DATABASE_SCHEMA_DOCS_URL =
+  "https://docs.openclaw.ai/reference/database-schemas/integrity-and-recovery#the-gateway-refuses-to-start-with-a-newer-schema-version-error";
 export const OPENCLAW_DATABASE_SCHEMA_DOCS_URL =
   "https://docs.openclaw.ai/reference/database-schemas";
 

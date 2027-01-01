@@ -1,5 +1,6 @@
 import type { AgentsListResult, SessionsListResult } from "../../../api/types.ts";
 import { hasOperatorWriteAccess } from "../../../app/operator-access.ts";
+import type { SidebarInboxEntry } from "../../../components/sidebar-attention-entries.ts";
 import { resolveAgentTextAvatar } from "../../../lib/agents/display.ts";
 import {
   resolveAgentAvatarUrl,
@@ -7,8 +8,8 @@ import {
   resolveChatAvatarRenderUrl,
 } from "../../../lib/avatar.ts";
 import { readCachedAvatarImageUrl } from "../../../lib/identity-avatar-loader.ts";
+import { t } from "../../../lib/reactive/i18n.ts";
 import {
-  resolveChannelSessionInfo,
   resolveSessionDisplayName,
   resolveSessionWorkSubtitle,
 } from "../../../lib/session-display.ts";
@@ -82,28 +83,34 @@ export function prepareWelcomeRecentSessions(
   sessions: SessionsListResult | null | undefined,
   sessionKey: string | undefined,
   defaultAgentId: string,
+  inbox: readonly SidebarInboxEntry[] = [],
 ) {
   if (!sessions) {
     return [];
   }
+  const mentionedBy = (key: string) => {
+    const entry = inbox.find(
+      (item) => item.type === "mention" && areUiSessionKeysEquivalent(item.mention.sessionKey, key),
+    );
+    return entry?.type === "mention"
+      ? t("attention.mentions.from", { sender: entry.mention.senderLabel })
+      : undefined;
+  };
   const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? defaultAgentId;
   return filterVisibleSessionRows(sessions.sessions, {
     agentId,
     defaultAgentId,
     filterByAgent: true,
   })
-    .filter(
-      (row) =>
-        !areUiSessionKeysEquivalent(row.key, sessionKey) &&
-        !resolveChannelSessionInfo(row.key, row.channel).channelSession,
-    )
+    .filter((row) => !areUiSessionKeysEquivalent(row.key, sessionKey))
     .toSorted((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.key.localeCompare(b.key))
     .slice(0, WELCOME_RECENT_SESSION_LIMIT)
     .map((row) => ({
       key: row.key,
       sessionId: row.sessionId,
       name: resolveSessionDisplayName(row.key, row),
-      subtitle: resolveSessionWorkSubtitle(row),
+      subtitle: mentionedBy(row.key) ?? resolveSessionWorkSubtitle(row),
+      unread: row.unread === true,
       updatedAt: row.updatedAt,
     }));
 }

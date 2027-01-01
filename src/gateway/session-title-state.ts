@@ -5,12 +5,13 @@ type SessionTitleTarget = {
   storePath: string;
   sessionKey: string;
   sessionId: string;
-  lifecycleRevision?: string;
 };
 function requestKey(target: SessionTitleTarget) {
-  const resolved = resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath);
-  const storePath = resolved.agentId ? resolved.path : target.storePath;
-  return `${storePath}\0${target.sessionKey}\0${target.sessionId}\0${target.lifecycleRevision ?? ""}`;
+  const resolved = target.storePath.endsWith(".sqlite")
+    ? undefined
+    : resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath);
+  const storePath = resolved?.agentId ? resolved.path : target.storePath;
+  return `${storePath}\0${target.sessionKey}\0${target.sessionId}`;
 }
 
 const pending = new Map<string, { request: Promise<boolean>; started: boolean }>();
@@ -51,22 +52,19 @@ export const sessionTitleRequests = {
     );
     const owner = { request, started: creating.delete(key) };
     pending.set(key, owner);
-    const settle = () => {
+    const settle = (persisted: boolean) => {
       pending.delete(key);
-      if (owner.started) {
+      if (owner.started || persisted) {
         onStateChanged?.();
       }
     };
-    void request.then(settle, settle);
+    void request.then(settle, () => settle(false));
     return request;
   },
 };
 
 export function isTitlePending(record: {
-  entry: Pick<
-    SessionEntry,
-    "titleFallbackReady" | "sessionId" | "displayName" | "label" | "lifecycleRevision"
-  >;
+  entry: Pick<SessionEntry, "titleFallbackReady" | "sessionId" | "displayName" | "label">;
   fallbackTitle?: string | null;
   key: string;
   materialized: { row: { hasMessages?: boolean; derivedTitle?: string } };
@@ -87,7 +85,6 @@ export function isTitlePending(record: {
     storePath: record.storeTarget.storePath,
     sessionKey: record.key,
     sessionId: record.entry.sessionId,
-    lifecycleRevision: record.entry.lifecycleRevision,
   });
 }
 

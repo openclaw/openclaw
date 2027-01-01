@@ -32,6 +32,12 @@ To override either direction for one session, open its menu in the Control UI an
 select **Advanced**. **Reset** removes the override. New child sessions and forks
 inherit it. Changes apply to new messages, not ones already accepted.
 
+A session that an agent creates starts with a copy of the creating session's overrides. Its
+messages also follow the creating session's current settings, so changing the new session
+can't loosen them. For `ask`, whoever can answer in the session that set it decides. If the
+creating session is deleted, the new session and any created from it can't exchange messages
+with other sessions. To continue, start a new session yourself.
+
 These settings do not replace `tools.sessions.visibility`, human sharing, or
 `sendPolicy`.
 
@@ -101,16 +107,17 @@ and restrict sessions with tool and session policy instead.
 
 ### Scope and routing
 
-| Key              | Default      | Description                                                                                                                                                                                                                         |
-| ---------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scope`          | `per-sender` | Base grouping for group chats. `per-sender` isolates each sender in a channel. `global` shares one session between all participants.                                                                                                |
-| `dmScope`        | `main`       | How DMs are grouped. See the values below.                                                                                                                                                                                          |
-| `groupScope`     | `per-group`  | `per-group` keeps each group in its own session. `main` routes groups into the agent's main session. To share only trusted rooms, set `bindings[].session.groupScope` instead.                                                      |
-| `identityLinks`  | unset        | Maps one identity to provider-prefixed peers so they share a session across channels.                                                                                                                                               |
-| `notifyOnCreate` | `true`       | Tells the agent's Home conversation about new sessions on its next turn or heartbeat. Drafts, incognito sessions, and scheduled runs are excluded. See [The main session](/concepts/main-session#what-flows-into-the-main-session). |
-| `store`          | see example  | Session store path. Relative paths resolve against the state directory. `{agentId}` expands to the agent id.                                                                                                                        |
-| `sendPolicy`     | unset        | Send rules matched by `channel`, `chatType` (`direct`, `group`, `channel`), `keyPrefix`, or `rawKeyPrefix`. The first deny wins.                                                                                                    |
-| `mainKey`        | ignored      | Accepted but has no effect. Omit it.                                                                                                                                                                                                |
+| Key              | Default      | Description                                                                                                                                                                                                                                           |
+| ---------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scope`          | `per-sender` | Base grouping for group chats. `per-sender` isolates each sender in a channel. `global` shares one session between all participants.                                                                                                                  |
+| `dmScope`        | `main`       | How DMs are grouped. See the values below.                                                                                                                                                                                                            |
+| `groupScope`     | `per-group`  | `per-group` keeps each group in its own session. `main` routes groups into the agent's main session. To share only trusted rooms, set `bindings[].session.groupScope` instead.                                                                        |
+| `identityLinks`  | unset        | Maps one identity to provider-prefixed peers so they share a session across channels.                                                                                                                                                                 |
+| `notifyOnCreate` | `true`       | Tells the agent's Home conversation about new sessions on its next turn or heartbeat. Drafts, incognito sessions, and scheduled runs are excluded. See [The main session](/concepts/main-session#what-flows-into-the-main-session).                   |
+| `refineTitles`   | `false`      | Checks an automatic title once more after six follow-up messages and replaces it only if the subject changed. Applies to Dashboard chats and Telegram private topics. Manual names are never changed. Each check makes one extra title-model request. |
+| `store`          | see example  | Session store path. Relative paths resolve against the state directory. `{agentId}` expands to the agent id.                                                                                                                                          |
+| `sendPolicy`     | unset        | Send rules matched by `channel`, `chatType` (`direct`, `group`, `channel`), `keyPrefix`, or `rawKeyPrefix`. The first deny wins.                                                                                                                      |
+| `mainKey`        | ignored      | Accepted but has no effect. Omit it.                                                                                                                                                                                                                  |
 
 `dmScope` values:
 
@@ -124,12 +131,13 @@ Gateway and run `openclaw doctor --fix`. It backs up and merges the sessions.
 
 ### Reset policy
 
-| Key              | Default              | Description                                                                                                                                                  |
-| ---------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `reset.mode`     | `none`               | `none` never resets automatically. `daily` resets at `atHour` local time. `idle` resets after `idleMinutes`. With both limits set, the first to expire wins. |
-| `resetByType`    | unset                | Overrides for `direct`, `group`, and `thread`.                                                                                                               |
-| `resetByChannel` | unset                | Overrides by channel id. A match wins over `resetByType` and `reset`.                                                                                        |
-| `resetTriggers`  | `["/new", "/reset"]` | Messages that reset the session. Matching ignores case. Text after the trigger is kept.                                                                      |
+| Key                 | Default              | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reset.mode`        | `none`               | `none` never resets automatically. `daily` resets at `atHour` local time. `idle` resets after `idleMinutes`. With both limits set, the first to expire wins.                                                                                                                                                                                                                                                                                                                                                                      |
+| `resetByType`       | unset                | Overrides for `direct`, `group`, and `thread`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `resetByChannel`    | unset                | Overrides by channel id. A match wins over `resetByType` and `reset`.                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `transcriptStorage` | `v1`                 | How chats are stored. `v2` (experimental) lets forks share history with the original chat instead of copying it. An existing chat converts the first time a fork shares its history. Existing forks keep their own copies. Switching back to `v1` converts nothing back. After you turn on `v2`, older OpenClaw versions [refuse the database](/reference/database-schemas/versioning), so back up first. Plugins that still use [synchronous session calls](/plugins/sdk-migration/sqlite-async) cannot open or change V2 chats. |
+| `resetTriggers`     | `["/new", "/reset"]` | Messages that reset the session. Matching ignores case. Text after the trigger is kept.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 `/new` and `/reset` work in every mode and clear earlier conversation history.
 Automatic resets can carry over recent messages. Heartbeats, automations, and

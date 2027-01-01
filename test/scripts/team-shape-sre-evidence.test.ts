@@ -158,6 +158,20 @@ it("detects a rebuilt selected distribution before accepting its old identity", 
   expect(await stressBuildMatches(identity)).toBe(false);
 });
 
+function createParentReceiptsWithOptionalRoster(rosterIndex: 1 | 2) {
+  const receipts = createTeamStressFanoutReceipts(rosterIndex + 1, [], {
+    optionalRosterClient: (client) => client === rosterIndex,
+  });
+  receipts.trackForeground(["parent"], false);
+  return receipts;
+}
+
+function createParentReceiptsRequiringBodies(clientCount: 2 | 3) {
+  const receipts = createTeamStressFanoutReceipts(clientCount, [], { requiresBody: () => true });
+  receipts.trackForeground(["parent"], false);
+  return receipts;
+}
+
 it("checks bodies delivered to optional-only viewers without requiring omitted bodies", () => {
   const envelope = {
     sessionKey: "parent",
@@ -607,8 +621,7 @@ it("separates strict event parity from optional body delivery and compares tool 
     { ...body, toolCallId: undefined },
     { ...body, isError: true },
   ]) {
-    const receipts = createTeamStressFanoutReceipts(2, [], { requiresBody: () => true });
-    receipts.trackForeground(["parent"], false);
+    const receipts = createParentReceiptsRequiringBodies(2);
     receipts.observe(0, "session.message", { ...envelope, message: body });
     receipts.observe(1, "session.message", { ...envelope, message: changed });
     expect(() => receipts.assertComplete()).toThrow();
@@ -620,8 +633,7 @@ it("rejects empty tool bodies without identifying structure even when every view
     { role: "toolResult", content: [] },
     { role: "custom", customType: "openclaw.nested-tool.v1", details: { result: { content: [] } } },
   ]) {
-    const receipts = createTeamStressFanoutReceipts(2, [], { requiresBody: () => true });
-    receipts.trackForeground(["parent"], false);
+    const receipts = createParentReceiptsRequiringBodies(2);
     for (const client of [0, 1]) {
       receipts.observe(client, "session.message", {
         sessionKey: "parent",
@@ -657,8 +669,7 @@ it("compares whole delivered messages, including stop reasons and nested inputs"
     })),
   ];
   for (const messages of pairs) {
-    const receipts = createTeamStressFanoutReceipts(2, [], { requiresBody: () => true });
-    receipts.trackForeground(["parent"], false);
+    const receipts = createParentReceiptsRequiringBodies(2);
     messages.forEach((message, client) =>
       receipts.observe(client, "session.message", {
         sessionKey: "parent",
@@ -742,8 +753,7 @@ it("validates structured tool-call blocks before certifying identical delivery",
     { ...call, name: undefined },
     { ...call, arguments: null },
   ]) {
-    const receipts = createTeamStressFanoutReceipts(2, [], { requiresBody: () => true });
-    receipts.trackForeground(["parent"], false);
+    const receipts = createParentReceiptsRequiringBodies(2);
     for (const client of [0, 1]) {
       receipts.observe(client, "session.message", {
         sessionKey: "parent",
@@ -872,10 +882,7 @@ it("allows hidden tool invalidations only after verifying the committed receipt"
     { ...success, toolName: "sessions_spawn" },
     undefined,
   ]) {
-    const receipts = createTeamStressFanoutReceipts(3, [], {
-      optionalRosterClient: (i) => i === 2,
-    });
-    receipts.trackForeground(["parent"], false);
+    const receipts = createParentReceiptsWithOptionalRoster(2);
     for (const client of [0, 1]) {
       receipts.observe(client, "sessions.changed", {
         sessionKey: "parent",
@@ -903,10 +910,7 @@ it("still requires every terminal and ordinary change frame", async () => {
     { phase: "patch" },
     { phase: "message" },
   ]) {
-    const receipts = createTeamStressFanoutReceipts(3, [], {
-      optionalRosterClient: (i) => i === 2,
-    });
-    receipts.trackForeground(["parent"], false);
+    const receipts = createParentReceiptsWithOptionalRoster(2);
     for (const client of [0, 1]) {
       receipts.observe(client, "sessions.changed", { sessionKey: "parent", ...frame });
     }
@@ -957,10 +961,7 @@ it("uses committed nested-tool details rather than a successful content fallback
     { toolName: "read", toolCallId: "call", isError: true },
     { toolName: "sessions_spawn", toolCallId: "call" },
   ]) {
-    const receipts = createTeamStressFanoutReceipts(2, [], {
-      optionalRosterClient: (i) => i === 1,
-    });
-    receipts.trackForeground(["parent"], false);
+    const receipts = createParentReceiptsWithOptionalRoster(1);
     receipts.observe(0, "sessions.changed", {
       sessionKey: "parent",
       sessionId: "session",
@@ -1088,10 +1089,7 @@ it("requires nested-tool errors and coordination receipts despite successful dis
     { subagentCollectionErrors: [{}] },
     {},
   ]) {
-    const receipts = createTeamStressFanoutReceipts(2, [], {
-      optionalRosterClient: (i) => i === 1,
-    });
-    receipts.trackForeground(["parent"], false);
+    const receipts = createParentReceiptsWithOptionalRoster(1);
     receipts.observe(0, "session.message", {
       sessionKey: "parent",
       messageId: "one",
@@ -1119,8 +1117,7 @@ it.each([
   [undefined, true, true],
   [null, true, false],
 ])("requires parity for inactive or conflicting active flags: %j/%j", (envelope, row, allowed) => {
-  const receipts = createTeamStressFanoutReceipts(2, [], { optionalRosterClient: (i) => i === 1 });
-  receipts.trackForeground(["parent"], false);
+  const receipts = createParentReceiptsWithOptionalRoster(1);
   receipts.observe(0, "session.message", {
     sessionKey: "parent",
     messageId: "one",
@@ -1288,10 +1285,7 @@ it.each(["session.message", "sessions.changed"])(
     };
     for (const reversed of [false, true]) {
       for (const allDelivered of [false, true]) {
-        const receipts = createTeamStressFanoutReceipts(3, [], {
-          optionalRosterClient: (i) => i === 2,
-        });
-        receipts.trackForeground(["parent"], false);
+        const receipts = createParentReceiptsWithOptionalRoster(2);
         const flags = reversed ? [false, true] : [true, false];
         for (const client of allDelivered ? [0, 1, 2] : [0, 1]) {
           receipts.observe(client, event, {
@@ -1333,8 +1327,7 @@ it("does not use between-round events to satisfy a later foreground turn", () =>
 });
 
 it.each([null, "true", "false"])("rejects malformed authoritative nested isError %j", (isError) => {
-  const receipts = createTeamStressFanoutReceipts(2, [], { optionalRosterClient: (i) => i === 1 });
-  receipts.trackForeground(["parent"], false);
+  const receipts = createParentReceiptsWithOptionalRoster(1);
   receipts.observe(0, "session.message", {
     sessionKey: "parent",
     messageId: "one",
@@ -1391,10 +1384,7 @@ it.each(["session.message", "sessions.changed"])(
       display: false,
     };
     for (const rowId of ["session-a", "session-b"]) {
-      const receipts = createTeamStressFanoutReceipts(2, [], {
-        optionalRosterClient: (i) => i === 1,
-      });
-      receipts.trackForeground(["parent"], false);
+      const receipts = createParentReceiptsWithOptionalRoster(1);
       receipts.observe(0, event, {
         sessionKey: "parent",
         sessionId: "session-a",
@@ -1416,10 +1406,7 @@ it.each(["session.message", "sessions.changed"])(
 it("uses nested display fallback only when the result is absent", () => {
   const block = { type: "toolResult", toolName: "read", toolCallId: "call", content: [] };
   for (const result of [undefined, null, { content: [{ type: "text", text: "valid" }, null] }]) {
-    const receipts = createTeamStressFanoutReceipts(2, [], {
-      optionalRosterClient: (i) => i === 1,
-    });
-    receipts.trackForeground(["parent"], false);
+    const receipts = createParentReceiptsWithOptionalRoster(1);
     const message = {
       role: "custom",
       customType: "openclaw.nested-tool.v1",
@@ -1462,8 +1449,7 @@ it("accepts the owner's bounded nested-input display representation", () => {
     timestamp: 2,
   });
   expect(activity.details.input).toBe("[Nested tool input omitted: exceeds display limit]");
-  const receipts = createTeamStressFanoutReceipts(2, [], { optionalRosterClient: (i) => i === 1 });
-  receipts.trackForeground(["parent"], false);
+  const receipts = createParentReceiptsWithOptionalRoster(1);
   receipts.observe(0, "session.message", {
     sessionKey: "parent",
     messageId: "one",
@@ -1730,10 +1716,7 @@ it("requires a valid durable nested result before excusing hidden delivery", asy
     timestamp: 2,
   });
   for (const malformed of [false, true]) {
-    const receipts = createTeamStressFanoutReceipts(2, [], {
-      optionalRosterClient: (i) => i === 1,
-    });
-    receipts.trackForeground(["parent"], false);
+    const receipts = createParentReceiptsWithOptionalRoster(1);
     receipts.observe(0, "sessions.changed", {
       sessionKey: "parent",
       sessionId: "session",
@@ -1756,10 +1739,7 @@ it("requires a valid durable nested result before excusing hidden delivery", asy
 
 it("does not merge visible receipts from distinct session incarnations", () => {
   for (const reversed of [false, true]) {
-    const receipts = createTeamStressFanoutReceipts(3, [], {
-      optionalRosterClient: (i) => i === 2,
-    });
-    receipts.trackForeground(["parent"], false);
+    const receipts = createParentReceiptsWithOptionalRoster(2);
     for (const client of [0, 1]) {
       const sessionId = (reversed ? 1 - client : client) === 0 ? "session-a" : "session-b";
       receipts.observe(client, "session.message", {
@@ -1798,8 +1778,7 @@ it("rejects contradictory incarnations with only optional viewers", () => {
 });
 
 it("groups legacy, full-row and delta-row events after the shared decoder", () => {
-  const receipts = createTeamStressFanoutReceipts(3, [], { requiresBody: () => true });
-  receipts.trackForeground(["parent"], false);
+  const receipts = createParentReceiptsRequiringBodies(3);
   for (const revision of [1, 2]) {
     const row = {
       key: "parent",
@@ -1839,8 +1818,7 @@ it("groups legacy, full-row and delta-row events after the shared decoder", () =
 });
 
 it("rejects envelope/row identity conflicts even with complete delivery", () => {
-  const receipts = createTeamStressFanoutReceipts(2, [], { requiresBody: () => true });
-  receipts.trackForeground(["parent"], false);
+  const receipts = createParentReceiptsRequiringBodies(2);
   for (const client of [0, 1]) {
     receipts.observe(client, "session.message", {
       sessionKey: "parent",
@@ -1867,8 +1845,7 @@ it("rejects conflicting incarnations for injection deliveries outside the foregr
 });
 
 it("finds conflicting IDs available only in raw compact rows", () => {
-  const receipts = createTeamStressFanoutReceipts(2, [], { requiresBody: () => true });
-  receipts.trackForeground(["parent"], false);
+  const receipts = createParentReceiptsRequiringBodies(2);
   const message = { role: "assistant", content: "same" };
   receipts.observe(0, "session.message", {
     sessionKey: "parent",

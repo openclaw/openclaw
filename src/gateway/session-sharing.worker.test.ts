@@ -42,10 +42,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "./chat-abort.js";
 import { readChatSendSessionAdoption } from "./chat-send-session-adoption.js";
-import {
-  assertAdoptedChatSendSessionSettings,
-  ADOPTED_SESSION_SETTINGS_MESSAGE,
-} from "./server-methods/chat-send-session-settings.js";
+import { assertAdoptedChatSendSessionSettings } from "./server-methods/chat-send-session-settings.js";
 import {
   assertChatSendWorkAdmissionCurrent,
   createChatSendPendingInputAdmission,
@@ -695,6 +692,59 @@ it.each(["role", "agent", "sandbox", "unprepared-role"] as const)(
     }),
 );
 
+it.each(["other connection", "replacement", "settings", "later retry"] as const)(
+  "scopes the first-chat creation receipt to normalization (%s)",
+  (change) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = rolePolicyConfig();
+      const client = roleClient("write", "early-sender");
+      const pending = await authorize(client, session, () => cfg);
+      using cleanup = new DisposableStack();
+      cleanup.defer(() => pending.release?.());
+      const creator = await authorize(
+        change === "other connection" ? { ...client } : client,
+        session,
+        () => cfg,
+      );
+      cleanup.defer(() => creator.release?.());
+      const entry = {
+        sessionId: "original",
+        updatedAt: 1,
+        createdActor: createdActor(client.authenticatedUserProfile!.profileId),
+        ...(change === "settings" ? { permissionMode: "workspace" as const } : {}),
+      };
+      replaceSessionEntrySync(session, entry);
+      creator.recordCreatedSession!({
+        ...session,
+        storePath: resolveSessionStorePathForScope(session, cfg),
+        sessionId: entry.sessionId,
+        entry,
+      });
+      if (change === "replacement" || change === "later retry") {
+        replaceSessionEntrySync(session, { ...entry, sessionId: "replacement", updatedAt: 2 });
+      }
+      const adopt = readChatSendSessionAdoption(pending)!;
+      if (change === "later retry") {
+        await adopt({ ...session, assertAdoptedEntry: () => {} });
+        pending.assertCurrent();
+        return;
+      }
+      const adoption = adopt.beforeAdmission!();
+      if (change === "settings") {
+        expect(adoption).toBeDefined();
+        await adoption;
+        pending.assertCurrent();
+        return;
+      }
+      if (change === "other connection") {
+        expect(adoption).toBeUndefined();
+      } else {
+        await expect(adoption).rejects.toThrow("session changed");
+      }
+      expect(() => pending.assertCurrent()).toThrow("session changed");
+    }),
+);
+
 it.each([
   { creator: "sender", restricted: false, refusal: undefined },
   {
@@ -706,7 +756,7 @@ it.each([
   {
     creator: "sender",
     restricted: true,
-    refusal: ADOPTED_SESSION_SETTINGS_MESSAGE,
+    refusal: "This chat already has its own permission settings. Send the message again.",
   },
 ] as const)(
   "chat.send admitted for an absent session with write access to others adopts a $creator creation (restricted=$restricted)",

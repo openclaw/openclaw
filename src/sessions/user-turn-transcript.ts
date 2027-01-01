@@ -8,6 +8,8 @@ import {
 } from "../config/sessions/session-accessor.js";
 import {
   bindSessionPendingInputMentionInvitation,
+  prepareCollectedInputOrigin,
+  readRedeliveredPendingInputMedia,
   readSessionPendingInputRequesterOrigin,
   readWithdrawnSessionPendingInputId,
 } from "../config/sessions/session-accessor.pending-inputs.js";
@@ -31,11 +33,6 @@ import {
   projectUserTurnRequesterOrigin,
 } from "./user-turn-transcript-admission.js";
 import { persistUserTurnInput, stageUserTurnPendingInput } from "./user-turn-transcript-media.js";
-import {
-  createCollectedInputCommitNotifier,
-  createCollectedInputNotifier,
-  createUserTurnPersistedNotifier,
-} from "./user-turn-transcript-notify.js";
 import { createUserTurnProcessingCompletion } from "./user-turn-transcript-processing.js";
 import {
   capturePersistedModelPromptProjection,
@@ -126,6 +123,7 @@ export function createUserTurnTranscriptRecorder(
   let runtimePersistencePromise: Promise<void> | undefined;
   let selfPersistencePromise: Promise<UserTurnTranscriptPersistResult | undefined> | undefined;
   let resolvedMessagePromise: Promise<PersistedUserTurnMessage | undefined> | undefined;
+  let persistedMessageNotified = false;
   let originalInputCommitted = false;
   let inputAlreadyAccepted = params.inputAlreadyAccepted === true;
   let resolvedSourceMessage: PersistedUserTurnMessage | undefined;
@@ -140,6 +138,7 @@ export function createUserTurnTranscriptRecorder(
   let pendingInput: Awaited<ReturnType<typeof stageUserTurnPendingInput>>;
   let acceptedPendingInputRunId: string | undefined;
   let acceptedPendingInputId: string | undefined;
+  let acceptedPendingInputMedia: ReturnType<typeof readRedeliveredPendingInputMedia>;
   let staging: Promise<boolean> | undefined;
   const processing = createUserTurnProcessingCompletion(
     () => pendingInput,
@@ -225,21 +224,32 @@ export function createUserTurnTranscriptRecorder(
       if (sources.length > 0 && sources.length !== params.pendingInputSources.length) {
         throw new Error("Collected input cannot mix staged and unstaged source approval");
       }
-      pendingInput = bindSessionPendingInputSources(sources, resolved);
-      if (pendingInput) {
-        adoptPendingInput(pendingInput);
+      const collected = bindSessionPendingInputSources(sources, resolved);
+      if (collected) {
+        const renewal = prepareCollectedInputOrigin(collected);
+        if (renewal) {
+          await renewal;
+        }
+        adoptPendingInput(collected);
       }
     }
     return pendingInput?.message ?? resolved;
   };
 
-  const notifyMessagePersisted = createUserTurnPersistedNotifier({
-    ...params,
-    committed: () => persistedResult?.message,
-    fallback: () => message,
-    original: () => [resolvedSourceMessage ?? pendingInput?.message ?? message, blocked],
-    onError: handlePersistenceError,
-  });
+  const notifyMessagePersisted = (persistedMessage?: PersistedUserTurnMessage) => {
+    const notificationMessage = persistedMessage ?? persistedResult?.message ?? message;
+    if (!notificationMessage || persistedMessageNotified || !params.onMessagePersisted) {
+      return;
+    }
+    persistedMessageNotified = true;
+    try {
+      void Promise.resolve(params.onMessagePersisted(notificationMessage)).catch(
+        handlePersistenceError,
+      );
+    } catch (error) {
+      handlePersistenceError(error);
+    }
+  };
 
   const notifyOriginalInputCommitted = (commit: UserTurnOriginalInputCommit) => {
     const sourceMessage = commit.message;
@@ -261,27 +271,6 @@ export function createUserTurnTranscriptRecorder(
     ) {
       for (const source of params.pendingInputSources) {
         getUserTurnTranscriptAdmissionOwner(source)?.onOriginalInputCommitted?.(commit.anchor);
-      }
-    }
-    if (params.pendingInputSources?.length) {
-      const sources = params.pendingInputSources;
-      const unchanged =
-        params.pendingInputSourcesAreLossless === true &&
-        isDeepStrictEqual(
-          sourceMessage.content,
-          (pendingInput?.message ?? resolvedSourceMessage ?? message)?.content,
-        );
-      for (const [index, source] of sources.entries()) {
-        try {
-          const delivered = getUserTurnTranscriptAdmissionOwner(
-            source,
-          )?.onCollectedInputCommitted?.(commit, unchanged, index, sources.length);
-          if (delivered && !unchanged) {
-            break;
-          }
-        } catch (error) {
-          handlePersistenceError(error);
-        }
       }
     }
     try {
@@ -637,12 +626,14 @@ export function createUserTurnTranscriptRecorder(
           const adopt = (receipt: NonNullable<typeof pendingInput>) => {
             acceptedPendingInputRunId ??= runId;
             acceptedPendingInputId ??= receipt.inputId;
+            acceptedPendingInputMedia = readRedeliveredPendingInputMedia(receipt);
             adoptPendingInput(receipt);
           };
           pendingInput = await stageUserTurnPendingInput(recorder, target, {
             ...options,
             runId,
             reattachInputId: acceptedPendingInputId,
+            reattachMedia: acceptedPendingInputMedia,
             requestFingerprint: params.pendingInputRequestFingerprint,
             reclaimCancelledSourceTurn: params.reclaimCancelledSourceTurn,
             trackCompletion: params.trackInputCompletion,
@@ -755,7 +746,8 @@ export function createUserTurnTranscriptRecorder(
         const { appended, committed } = persistence;
         admissionWrite = runInDetachedAsyncContext(() =>
           resolveRuntimeAdmission(persistedMessage, appended, committed),
-        ).catch(handlePersistenceError);
+        );
+        void admissionWrite.catch(handlePersistenceError);
       }
       if (persistedMessage && persistedResult) {
         persistedResult = {
@@ -817,16 +809,6 @@ export function createUserTurnTranscriptRecorder(
     markInputAccepted: () => {
       inputAlreadyAccepted = true;
     },
-    onCollectedInputPersisted: createCollectedInputNotifier(
-      () => [pendingInput?.message ?? resolvedSourceMessage ?? message, blocked],
-      notifyMessagePersisted,
-    ),
-    onCollectedInputCommitted: params.onCollectedInputCommitted
-      ? createCollectedInputCommitNotifier(
-          () => [pendingInput?.message ?? resolvedSourceMessage ?? message, blocked],
-          params.onCollectedInputCommitted,
-        )
-      : undefined,
     onOriginalInputCommitted: (anchor) => {
       const sourceMessage = pendingInput?.message ?? resolvedSourceMessage ?? message;
       if (sourceMessage) {

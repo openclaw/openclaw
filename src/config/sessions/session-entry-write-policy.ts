@@ -84,16 +84,6 @@ export function applySessionEntryWritePolicy(
       normalizedEntry = { ...normalizedEntry, skillLibraryAuthoringPresentation: previous };
     }
   }
-  if (
-    sameSession &&
-    !Object.hasOwn(normalizedEntry, "conversationLabelRefinement") &&
-    canonicalPreviousEntry.conversationLabelRefinement
-  ) {
-    normalizedEntry = {
-      ...normalizedEntry,
-      conversationLabelRefinement: canonicalPreviousEntry.conversationLabelRefinement,
-    };
-  }
   if (sameSession && canonicalPreviousEntry.compactionQualityDegraded) {
     normalizedEntry = { ...normalizedEntry, compactionQualityDegraded: true };
   }

@@ -8,7 +8,12 @@ import type { TelegramGroupConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatChannelMediaLimitExceeded } from "openclaw/plugin-sdk/media-store";
 import { formatByteSize } from "openclaw/plugin-sdk/number-runtime";
 import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-dedupe";
-import { createSubsystemLogger, danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { createSubsystemLogger, danger } from "openclaw/plugin-sdk/runtime-env";
+import {
+  getSessionEntryAsync,
+  resolveSendPolicy,
+  resolveStorePath,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import { asFiniteNumber } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
 import { buildTelegramInboundDebounceKey } from "./bot-handlers.debounce-key.js";
@@ -18,7 +23,10 @@ import {
   type TelegramDebounceEntry,
   type TelegramInboundMediaHydration,
 } from "./bot-handlers.inbound-buffer.js";
-import { createTelegramInboundMedia } from "./bot-handlers.inbound-media.js";
+import {
+  createTelegramInboundMedia,
+  toTelegramInboundMediaRef,
+} from "./bot-handlers.inbound-media.js";
 import { isMediaSizeLimitError, TelegramBotApiFileTooLargeError } from "./bot-handlers.media.js";
 import {
   buildSyntheticContext,
@@ -43,17 +51,22 @@ import {
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   buildTelegramGroupPeerId,
-  resolveTelegramBotHasTopicsEnabled,
+  buildTelegramThreadParams,
+  usesTelegramDmTopics,
   resolveTelegramForumFlag,
   resolveTelegramPrimaryMedia,
   withResolvedTelegramForumFlag,
   TelegramPairingStoreReadError,
 } from "./bot/helpers.js";
 import type { TelegramGetChat } from "./bot/types.js";
-import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
+import {
+  inspectTelegramConversationRouteAsync,
+  resolveTelegramTargetSession,
+} from "./conversation-route.js";
 import { resolveTelegramCommandText } from "./ingress.js";
 import { isTelegramLinkStart } from "./link-code.js";
 import { emitTelegramLiveLocationMessageHook } from "./location-message-hook.js";
+import { isTelegramClientRejection, isTelegramRateLimitError } from "./network-errors.js";
 import { isTelegramControlLaneText } from "./sequential-key.js";
 
 const mediaLog = createSubsystemLogger("telegram/media");
@@ -76,10 +89,9 @@ export function createTelegramInboundPipeline({
     resolveTelegramSessionState,
     resolvePromptContextAmbientWatermark,
     recordMessageForReplyChain,
-    processMessageWithReplyChain,
   } = messageRuntime;
   const { authorizeInboundMessage, isTelegramAbortAuthorized } = authorizationRuntime;
-  const { cancelPending, inboundDebouncer, resolveTelegramDebounceLane } =
+  const { cancelPending, flushPending, inboundDebouncer, resolveTelegramDebounceLane } =
     createTelegramInboundBuffers({ params: handlerParams, message: messageRuntime });
 
   const {
@@ -164,8 +176,58 @@ export function createTelegramInboundPipeline({
         senderId,
         requireConfiguredGroup: isChannelPost,
         dmAccess: "challenge",
+        replyToDeniedCommand: true,
       });
-      if (!gate.allowed || (!isGroup && isTelegramLinkStart(normalizedMsg.text))) {
+      if (!gate.allowed) {
+        if (gate.refusal) {
+          const { text, context } = gate.refusal;
+          const { cfg, threadSpec } = context;
+          const { route, bindingMode } = await inspectTelegramConversationRouteAsync({
+            cfg,
+            accountId,
+            chatId,
+            isGroup,
+            threadSpec,
+            senderId,
+            topicAgentId: context.topicConfig?.agentId,
+          });
+          const sessionKey = resolveTelegramTargetSession({
+            cfg,
+            route,
+            bindingMode,
+            chatId,
+            isGroup,
+            senderId,
+          });
+          const entry = await getSessionEntryAsync({
+            agentId: route.agentId,
+            storePath: resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
+            sessionKey,
+          });
+          if (
+            resolveSendPolicy({
+              cfg,
+              entry,
+              sessionKey,
+              channel: "telegram",
+              chatType: "group",
+            }) === "deny"
+          ) {
+            return { kind: "ignored" };
+          }
+          await withTelegramApiErrorLogging({
+            operation: "sendMessage",
+            fn: () =>
+              bot.api.sendMessage(chatId, text, buildTelegramThreadParams(threadSpec) ?? {}),
+          }).catch((error: unknown) => {
+            if (!isTelegramClientRejection(error) || isTelegramRateLimitError(error)) {
+              throw error;
+            }
+          });
+        }
+        return { kind: "ignored" };
+      }
+      if (!isGroup && isTelegramLinkStart(normalizedMsg.text)) {
         return { kind: "ignored" };
       }
       const { effectiveDmAllow } = gate;
@@ -182,11 +244,7 @@ export function createTelegramInboundPipeline({
         chatId,
         isGroup,
         threadSpec,
-        botHasTopicsEnabled:
-          (threadSpec.scope === "dm" &&
-            (normalizedMsg.is_topic_message === true ||
-              isTelegramForumTopicTitleUpdate(normalizedMsg))) ||
-          resolveTelegramBotHasTopicsEnabled(syntheticContext.me),
+        botHasTopicsEnabled: usesTelegramDmTopics(normalizedMsg, syntheticContext.me),
         senderId,
         runtimeCfg: gate.context.cfg,
       });
@@ -262,6 +320,33 @@ export function createTelegramInboundPipeline({
           })
         : 0;
 
+      const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
+      const debounceSenderId =
+        senderId || (normalizedMsg.from?.id != null ? String(normalizedMsg.from.id) : "");
+      const debounceKey = debounceSenderId
+        ? buildTelegramInboundDebounceKey({
+            accountId,
+            conversationKey,
+            senderId: debounceSenderId,
+          })
+        : null;
+      const waitForEarlierInput = async (earlier: Promise<unknown>) => {
+        const lifecycle = getTelegramSpooledReplayLifecycle();
+        const intervalMs = lifecycle?.deferredHeartbeatIntervalMs;
+        const heartbeat =
+          intervalMs === undefined
+            ? undefined
+            : setInterval(() => lifecycle?.onDeferredHeartbeat?.(), intervalMs);
+        heartbeat?.unref();
+        try {
+          await earlier;
+        } finally {
+          clearInterval(heartbeat);
+        }
+      };
+      if (normalizedMsg.media_group_id && debounceKey) {
+        await waitForEarlierInput(flushPending(debounceKey));
+      }
       if (
         handleMediaGroup({
           ...mediaInput,
@@ -273,18 +358,7 @@ export function createTelegramInboundPipeline({
 
       const pendingAlbums = !bypassTextBuffer && pendingMediaGroups(mediaInput);
       if (pendingAlbums) {
-        const lifecycle = getTelegramSpooledReplayLifecycle();
-        const intervalMs = lifecycle?.deferredHeartbeatIntervalMs;
-        const heartbeat =
-          intervalMs === undefined
-            ? undefined
-            : setInterval(() => lifecycle?.onDeferredHeartbeat?.(), intervalMs);
-        heartbeat?.unref();
-        try {
-          await pendingAlbums;
-        } finally {
-          clearInterval(heartbeat);
-        }
+        await waitForEarlierInput(pendingAlbums);
       }
 
       const mediaDisposition = await resolveUnaddressedGroupMediaDisposition(mediaInput);
@@ -363,30 +437,13 @@ export function createTelegramInboundPipeline({
         const allMedia: TelegramMediaRef[] = nativeMedia
           ? [
               media
-                ? {
-                    path: media.path,
-                    contentType: media.contentType,
-                    ...(media.fileName ? { fileName: media.fileName } : {}),
-                    kind: media.kind,
-                    fileUniqueId: media.fileUniqueId,
-                    stickerMetadata: media.stickerMetadata,
-                  }
+                ? toTelegramInboundMediaRef(normalizedMsg, media)
                 : { kind: nativeMedia.kind, unavailable },
             ]
           : [];
         return { kind: "ready", allMedia };
       };
-      const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
       const debounceLane = resolveTelegramDebounceLane(normalizedMsg);
-      const debounceSenderId =
-        senderId || (normalizedMsg.from?.id != null ? String(normalizedMsg.from.id) : "");
-      const debounceKey = debounceSenderId
-        ? buildTelegramInboundDebounceKey({
-            accountId,
-            conversationKey,
-            senderId: debounceSenderId,
-          })
-        : null;
       const createDebounceEntry = (allMedia: TelegramMediaRef[]): TelegramDebounceEntry => ({
         commandContext,
         ctx: syntheticContext,
@@ -472,17 +529,9 @@ export function createTelegramInboundPipeline({
       return { kind: "ignored" };
     }
     const msg = isChannelPost ? normalizeChannelPostMessage(original) : original;
-    const isPrivateTitleEdit =
-      msg.chat.type === "private" && Boolean(msg.forum_topic_edited?.name?.trim());
-    if (isPrivateTitleEdit) {
-      logVerbose("telegram topic title edit: received");
-    }
     const botUserId = resolveBotUserId(ctx);
     const updateId = ctx.update?.update_id;
     if (shouldSkipUpdate(ctx)) {
-      if (isPrivateTitleEdit) {
-        logVerbose("telegram topic title edit: ignored by update filter");
-      }
       return { kind: "recorded" };
     }
     const isGroup = msg.chat.type === "group" || msg.chat.type === "supergroup";
@@ -499,43 +548,6 @@ export function createTelegramInboundPipeline({
     });
     if (gate.allowed) {
       await recordMessageForReplyChain(normalizedMsg, gate.context.threadSpec, botUserId, updateId);
-      const threadSpec = gate.context.threadSpec;
-      if (
-        normalizedMsg.chat.type === "private" &&
-        normalizedMsg.message_thread_id != null &&
-        threadSpec.scope === "dm" &&
-        threadSpec.id === normalizedMsg.message_thread_id &&
-        normalizedMsg.forum_topic_edited?.name?.trim()
-      ) {
-        // Reuse the title-only metadata path without replaying the edited message body.
-        // Like ordinary title events, delayed edits can follow an outbound rename.
-        const titleUpdate: Message = {
-          message_id: normalizedMsg.message_id,
-          date: normalizedMsg.date,
-          chat: normalizedMsg.chat,
-          from: normalizedMsg.from,
-          message_thread_id: normalizedMsg.message_thread_id,
-          is_topic_message: true,
-          forum_topic_edited: normalizedMsg.forum_topic_edited,
-        };
-        const result = await processMessageWithReplyChain({
-          ctx: buildSyntheticContext(ctx, titleUpdate),
-          msg: titleUpdate,
-          allMedia: [],
-          storeAllowFrom: gate.context.storeAllowFrom,
-          options: { threadSpec, channelIngressResolvers: [gate.resolveChannelIngress] },
-        });
-        recordTelegramMessageProcessingResult(result);
-        if (result.kind === "completed") {
-          logVerbose(
-            "telegram topic title edit: topic metadata persisted; existing session sync attempted",
-          );
-        } else {
-          logVerbose(`telegram topic title edit: metadata processing ${result.kind}`);
-        }
-      } else if (isPrivateTitleEdit) {
-        logVerbose("telegram topic title edit: ignored without an explicit private thread");
-      }
       if (typeof updateId === "number") {
         emitTelegramLiveLocationMessageHook({
           accountId,
@@ -545,8 +557,6 @@ export function createTelegramInboundPipeline({
           isForum,
         });
       }
-    } else if (isPrivateTitleEdit) {
-      logVerbose("telegram topic title edit: ignored by authorization");
     }
     return { kind: "recorded" };
   };

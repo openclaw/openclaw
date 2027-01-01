@@ -46,6 +46,7 @@ type UserTurnBeforeMessageWrite = (params: {
 export type UserTurnTranscriptTarget = {
   sessionId: string;
   expectedSessionId?: string;
+  recordingLeaf?: string | null;
   initialSessionEntry?: SessionEntry;
   sessionKey: string;
   sessionEntry: SessionEntry | undefined;
@@ -63,7 +64,6 @@ export type UserTurnTranscriptAdmissionReceipt = TranscriptTurnAdmission;
 export type UserTurnOriginalInputCommit = Readonly<{
   message: PersistedUserTurnMessage;
   anchor: TranscriptEntryAnchor;
-  sessionOccurrence?: Pick<SessionEntry, "lifecycleRevision">;
 }>;
 
 export type UserTurnTranscriptAnnotation = Readonly<{
@@ -72,11 +72,6 @@ export type UserTurnTranscriptAnnotation = Readonly<{
   mirrorOrigin: string;
   mirrorSourceFingerprint: string;
 }>;
-
-export type UserTurnCollectedInputCommit = UserTurnOriginalInputCommit &
-  Readonly<{
-    collection: { sourceIndex: number; sourceCount: number; sourceContentsUnchanged: boolean };
-  }>;
 
 export type UserTurnTranscriptPersistResult = {
   appended?: boolean;
@@ -122,8 +117,6 @@ export type CreateUserTurnTranscriptRecorderParams = {
   trackInputCompletion?: boolean;
   pendingInputReplaySourceSessionKeys?: readonly string[];
   pendingInputSources?: readonly UserTurnTranscriptRecorder[];
-  /** Original source bytes remain represented in this collected input. */
-  pendingInputSourcesAreLossless?: true;
   input?: UserTurnInput;
   message?: PersistedUserTurnMessage;
   resolveInput?: UserTurnInputResolver;
@@ -135,9 +128,6 @@ export type CreateUserTurnTranscriptRecorderParams = {
   onPersistenceError?: (error: unknown) => void;
   onMessagePersisted?: (message: PersistedUserTurnMessage) => void | Promise<void>;
   onInputSubmitted?: () => void | Promise<void>;
-  onApprovedMessagePersisted?: (message: PersistedUserTurnMessage) => void | Promise<void>;
-  /** The collected aggregate was committed with this source as a member. */
-  onCollectedInputCommitted?: (commit: UserTurnCollectedInputCommit) => void;
   onOriginalInputCommitted?: (commit: UserTurnOriginalInputCommit) => void;
   expectedSessionState?: SessionTranscriptTurnExpectedState;
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;
@@ -188,7 +178,7 @@ export type UserTurnTranscriptRecorder = {
     recoverQueuedInput?: Pick<
       import("../config/sessions/session-pending-input.types.js").SessionPendingInputRow,
       "input_id" | "request_hash" | "message_json"
-    >;
+    > & { failedTask?: true };
     retryCancelled?: boolean;
     storageTarget?: UserTurnPersistenceOptions["storageTarget"];
     lifecycleAdmission?: SessionInputLifecycleAdmission;
@@ -198,14 +188,14 @@ export type UserTurnTranscriptRecorder = {
     authority?: import("../config/sessions/session-pending-input-authority.js").SessionPendingInputAuthority;
   }) => Promise<boolean>;
   getProcessingCompletion?: () => AgentRunTerminalOutcome | undefined;
-  /** @deprecated Await completeProcessingAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await completeProcessingAsync. Removal is pending until published plugins have migrated. */
   completeProcessing?: (outcome: AgentRunTerminalOutcome) => AgentRunTerminalOutcome | undefined;
   completeProcessingAsync?: (
     outcome: AgentRunTerminalOutcome,
   ) => Promise<AgentRunTerminalOutcome | undefined>;
   getPendingInputMessage?: () => PersistedUserTurnMessage | undefined;
   isPendingInputConsumed?: () => boolean;
-  validateCommittedReplay?: () => Promise<void>;
+  validateCommittedReplay?: () => Promise<string | undefined>;
   withPendingInput?: <T>(run: () => T) => T;
   withPendingInputCurrent?: <T>(run: () => T) => Promise<Awaited<T>>;
   assertPendingInputLifetimeCurrent?: () => void;

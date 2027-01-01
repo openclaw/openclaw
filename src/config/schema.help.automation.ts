@@ -9,6 +9,8 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
     'Group/channel session scoping: "per-group" keeps rooms separate while the agent main session ambiently watches them, independently of dmScope; "main" merges room context into main and needs no watch. Use "main" only for trusted rooms.',
   "session.notifyOnCreate":
     "Queue a system notice in the owning agent's Home session when a session is created (default: true). Notices include available title and creator metadata and are read on the next Home turn or scheduled automation. Set false to disable; drafts, incognito, internal sessions, and scheduled cron runs are excluded.",
+  "session.refineTitles":
+    "Check an automatic title once more after six follow-up messages and replace it only if the subject changed (default: false). Applies to Dashboard chats and Telegram private topics. Manual names are never changed. Each check makes one extra title-model request.",
   "session.identityLinks":
     "Maps shared identities to provider-prefixed peer IDs so equivalent users resolve to one DM thread (example: telegram:123456). Use this when the same human appears across multiple channels or accounts.",
   "session.resetTriggers":
@@ -33,6 +35,8 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
     "Provides channel-specific reset overrides keyed by provider/channel id for fine-grained behavior control. Use this only when one channel needs exceptional reset behavior beyond type-level policies.",
   "session.store":
     "Sets the session storage file path used to persist session records across restarts. Use an explicit path only when you need custom disk layout, backup routing, or mounted-volume storage.",
+  "session.transcriptStorage":
+    'Selects how transcripts are stored: "v1" (default) or experimental "v2", which lets forks share history. With v2 on, an existing transcript converts the first time a fork shares its history, and switching back to v1 does not convert it back. Once v2 is on, older OpenClaw versions can no longer open this agent\'s chats, even after switching back to v1, so make a backup first.',
   "session.mainKey":
     'Accepted but ignored: the per-agent main session suffix is always "main". Omit this field; global session scope uses "global" instead.',
   "session.sendPolicy":
@@ -154,6 +158,8 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
     "Default announce destination for this person's automations that name no route. Wins over `cron.agents.<agentId>.delivery` and `cron.delivery`; replaces them whole.",
   "cron.creators.*.failureAlert":
     "Default failure-alert route (`mode`, `channel`, `to`, `threadId`, `accountId`) for this person's automations. Wins over the owner agent's route and replaces the `cron.failureAlert` route fields whole; `enabled`, `after`, `cooldownMs`, and `includeSkipped` stay Gateway-wide.",
+  "cron.retiredJobRetention":
+    "How long to keep a temporary automation after retirement (positive duration, default: `30d`). Does not remove paused or lasting automations or change run history retention.",
   "cron.sessionRetention":
     "Controls how long completed automation run sessions are kept before pruning (`24h`, `7d`, `1h30m`, or `false` to disable pruning; a zero duration such as `0h` also disables; default: `24h`). Use shorter retention to reduce storage growth on high-frequency schedules.",
   transcripts:

@@ -77,8 +77,10 @@ import {
   MODEL_SELECTION_LOCKED_RESET_MESSAGE,
   ModelSelectionLockedError,
 } from "../../sessions/model-overrides.js";
-import { getSessionControllerOperation } from "../../sessions/session-controller.js";
-import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import {
+  captureSessionTarget,
+  shouldDeferImplicitReset,
+} from "../../sessions/session-controller.lifecycle.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import { prepareChannelParticipantObservation } from "../../sessions/session-participant-input.js";
@@ -103,6 +105,7 @@ import {
   resolveBoundAcpSessionForCommandReset,
 } from "./session-conversation-binding.js";
 import {
+  dropSessionKeyDeliveryTarget,
   maybeRetireLegacyMainDeliveryRoute,
   resolveSessionDeliveryRoute,
 } from "./session-delivery.js";
@@ -501,19 +504,14 @@ async function initSessionStateAttemptLocked(
       canReuseExistingEntry) ||
       (entryFreshness?.fresh ?? false)) &&
       !terminalMainTranscriptNewerThanRegistry);
-  const activeReplyOperation = getSessionControllerOperation(
-    sessionKey,
+  const deferImplicitRollover = shouldDeferImplicitReset(
     captureSessionTarget({ storeScope: storePath, sessionKey, agentId }),
+    !resetTriggered && !freshEntry && canReuseExistingEntry && entryFreshness?.fresh === false
+      ? entry?.sessionId
+      : undefined,
   );
-  const deferImplicitRolloverForActiveRun =
-    !resetTriggered &&
-    !freshEntry &&
-    canReuseExistingEntry &&
-    entryFreshness?.fresh === false &&
-    activeReplyOperation?.phase !== "queued" &&
-    activeReplyOperation?.sessionId === entry?.sessionId;
-  const effectiveFreshEntry = deferImplicitRolloverForActiveRun || freshEntry;
-  const retainPendingResetMarker = deferImplicitRolloverForActiveRun && entry?.updatedAt === 0;
+  const effectiveFreshEntry = deferImplicitRollover || freshEntry;
+  const retainPendingResetMarker = deferImplicitRollover && entry?.updatedAt === 0;
   const previousSessionEntry =
     (resetTriggered || !effectiveFreshEntry) && entry ? { ...entry } : undefined;
   const previousSessionEndReason = resetTriggered
@@ -579,8 +577,20 @@ async function initSessionStateAttemptLocked(
   const originatingChannelRaw = ctx.OriginatingChannel as string | undefined;
   const isInterSession = isInterSessionInputProvenance(ctx.InputProvenance);
   const pinnedMainDmRoute = params.pinnedMainDmRouteSessionKey === sessionKey;
-  const keepDeliveryRoute = isSystemEvent || pinnedMainDmRoute;
-  const deliverySource = pinnedMainDmRoute ? (baseEntry ?? entry) : baseEntry;
+  const storedTarget =
+    isNewSession &&
+    !isSystemEvent &&
+    ctx.MessageThreadId == null &&
+    ctx.TransportThreadId == null &&
+    !ctx.AccountId &&
+    (!ctx.OriginatingTo || [sessionKey, ctx.SessionKey].includes(ctx.OriginatingTo)) &&
+    isInternalMessageChannel(originatingChannelRaw ?? ctx.Provider)
+      ? normalizeOptionalString(deliveryContextFromSession(entry)?.to)
+      : undefined;
+  const retainedExternalEntry = storedTarget && storedTarget !== sessionKey ? entry : undefined;
+  const preserveRoute = pinnedMainDmRoute || Boolean(retainedExternalEntry);
+  const keepDeliveryRoute = isSystemEvent || preserveRoute;
+  const deliverySource = preserveRoute ? (baseEntry ?? entry) : baseEntry;
   let deliveryContext = deliveryContextFromSession(deliverySource);
   const baseDeliveryOrigin = sessionDeliveryOrigin(deliverySource);
   if (!keepDeliveryRoute) {
@@ -629,6 +639,13 @@ async function initSessionStateAttemptLocked(
   let sessionEntry: SessionEntry = {
     ...baseEntry,
     ...preservedState,
+    ...(retainedExternalEntry && {
+      chatType: retainedExternalEntry.chatType,
+      groupId: retainedExternalEntry.groupId,
+      subject: retainedExternalEntry.subject,
+      groupChannel: retainedExternalEntry.groupChannel,
+      space: retainedExternalEntry.space,
+    }),
     ...creationStamp,
     ...(creationSandbox ? { sandbox: creationSandbox } : {}),
     sessionId,
@@ -666,10 +683,13 @@ async function initSessionStateAttemptLocked(
     existing: sessionEntry,
     groupResolution,
     skipSystemEventOrigin: isSystemEvent,
-    keepDeliveryRoute: pinnedMainDmRoute,
+    keepDeliveryRoute: preserveRoute,
   });
   if (metaPatch) {
     sessionEntry = { ...sessionEntry, ...metaPatch };
+  }
+  if (!keepDeliveryRoute) {
+    sessionEntry.delivery = dropSessionKeyDeliveryTarget(sessionEntry.delivery);
   }
   sessionEntry.chatType ||= "direct";
   const threadLabel = normalizeOptionalString(ctx.ThreadLabel);
@@ -776,6 +796,7 @@ async function initSessionStateAttemptLocked(
             return await prepareReplySessionParentFork({
               ...sessionTarget,
               alreadyForked,
+              config: cfg,
               parentSessionKey,
               readEntry,
               sessionEntry: entryToCommit,
