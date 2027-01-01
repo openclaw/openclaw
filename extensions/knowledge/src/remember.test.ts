@@ -3,13 +3,16 @@ import { readFile, readlink, symlink, unlink, writeFile } from "node:fs/promises
 import path from "node:path";
 import { listDirectoryTreeStrictSync } from "openclaw/plugin-sdk/file-access-runtime";
 import { Check } from "typebox/value";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import type { VaultAccess } from "./access.js";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { deriveMemoryFlushRequestId, publicationRequestId } from "./publication-request-id.js";
 import type { RememberInput } from "./remember-contract.js";
 import { claimPayload } from "./remember.js";
 import { createKnowledgeService } from "./service.js";
+import { StorageClient } from "./storage-client.js";
+import { operations } from "./storage-host.js";
 import { canonical } from "./storage-types.js";
 import { KnowledgeStorage } from "./storage.js";
 import {
@@ -469,6 +472,7 @@ it.each([
     openKeyedStoreV2: () => ({
       lookup: async (key: string) => checkpoints.get(key),
       register: async (key: string, value: unknown) => void checkpoints.set(key, value),
+      delete: async (key: string) => checkpoints.delete(key),
     }),
   });
   const save = (batch: string[]) =>
@@ -523,6 +527,72 @@ it.each([
     }
   }
   expect(laterSaves.size).toBe(scenario.laterSaves);
+});
+
+it.each([
+  { reply: "adds a fact", retry: [0, 1, 2], saved: 3 },
+  { reply: "drops one fact and adds another", retry: [1, 2], saved: 3 },
+  { reply: "finds no durable facts", retry: [], saved: 2 },
+])("an interrupted grouped import settles once when the next reply $reply", async (scenario) => {
+  const f = await fixture();
+  const facts = ["The lab closes on Mondays.", "Badges expire in June.", "Rowan runs intake."];
+  const note = facts.join("\n");
+  const file = { path: "MEMORY.md", sha256: digest(note) };
+  await writeFile(path.join(f.root, file.path), note);
+  f.owner.tool.workspaceDir = f.root;
+  f.owner.tool.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } };
+  const checkpoints = new Map<string, unknown>();
+  Object.assign(f.api.runtime.state, {
+    openKeyedStoreV2: () => ({
+      lookup: async (key: string) => checkpoints.get(key),
+      register: async (key: string, value: unknown) => void checkpoints.set(key, value),
+      delete: async (key: string) => checkpoints.delete(key),
+    }),
+  });
+  const save = (batch: string[]) =>
+    createKnowledgeService(f.api).memory_import_progress(
+      {
+        operation: "save",
+        file,
+        result: batch.length
+          ? {
+              excerpt: batch[0]!,
+              items: batch.map((text, n) => ({ kind: "fact", text, ...(n && { excerpt: text }) })),
+            }
+          : { noDurableFacts: "Nothing lasting here." },
+      },
+      f.owner,
+    );
+  const original = StorageClient.prototype.call;
+  let requestId = "";
+  const interrupted = vi.spyOn(StorageClient.prototype, "call").mockImplementation(function (
+    this: StorageClient,
+    op: string,
+    access: VaultAccess,
+    input: any,
+  ) {
+    if (op !== "remember") {
+      return Reflect.apply(original, this, [op, access, input]);
+    }
+    requestId = input.value.requestId;
+    return operations.remember(f.stopAt("after-accept"), access, input);
+  } as never);
+  await expect(save(facts.slice(0, 2))).rejects.toThrow("interrupted");
+  interrupted.mockRestore();
+
+  await save(scenario.retry.map((n) => facts[n]!));
+
+  const { receipt } = await f.service.mutation({ requestId, includeFiles: false }, f.owner);
+  expect(receipt?.state).toBe("published");
+  expect(receipt?.items).toHaveLength(2);
+  const { records } = await f.service.records_detail({ kind: "claim" }, f.owner);
+  expect(records.map(({ title }) => title).toSorted()).toEqual(
+    facts.slice(0, scenario.saved).toSorted(),
+  );
+  for (const { id, title } of records) {
+    const { evidence } = await f.record(id);
+    expect(evidence).toMatchObject([{ verified: true, excerpt: title }]);
+  }
 });
 
 it("remember preserves different assertion dates and origins within calls and against saved claims", async () => {
