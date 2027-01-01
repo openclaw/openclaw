@@ -34,6 +34,7 @@ import {
   pendingTailEntry,
   tailEntryRetries,
   type ChatHistoryPagination,
+  type HistoryGap,
 } from "./chat-history-pagination.ts";
 import { CHAT_HISTORY_REQUEST_MAX_BYTES as entryBudget } from "./chat-history-request-params.ts";
 import {
@@ -47,6 +48,7 @@ import {
   type ChatHistoryResult,
   commitCurrentChatHistorySnapshot,
   historySessionId,
+  pendingHistoryGaps,
   resolveChatHistoryPagination,
 } from "./chat-history-snapshot.ts";
 import {
@@ -54,9 +56,7 @@ import {
   chatHistoryRequests,
   getAcceptedChatHistorySession,
   matchesChatHistoryTarget,
-  pendingHistoryGaps,
   pendingTailEntries,
-  type HistoryGap,
 } from "./chat-history-state.ts";
 import {
   materializeVisibleAssistantStreamMessages,
@@ -216,7 +216,7 @@ export function prepareHeldHistory(
   const previousLeaf = anchor ? anchor.displayedLeafEntryId : state.chatDisplayedLeafEntryId;
   const tail =
     retainsTranscriptIdentity && heldSession
-      ? reconcileHistoryTail({
+      ? reconcileHistoryTail(state, {
           sameLeaf: previousLeaf === undefined || previousLeaf === nextDisplayedLeafEntryId,
           nextMessages: reuseHeld ? keepFull(visibleMessages, previousMessages) : visibleMessages,
           nextPagination,
@@ -226,6 +226,9 @@ export function prepareHeldHistory(
           previousSessionId,
         })
       : null;
+  if (!beforeReset && tail?.catchUp) {
+    pendingHistoryGaps.set(tail.pagination, () => tail.catchUp);
+  }
   return {
     tail,
     replacesPrompt: () =>
@@ -653,15 +656,18 @@ export async function recoverTailEntries(
   tailQueues.delete(current);
 }
 
-function reconcileHistoryTail(options: {
-  sameLeaf: boolean;
-  nextMessages: unknown[];
-  nextPagination: ChatHistoryPagination;
-  nextSessionId: string | null;
-  previousMessages: unknown[];
-  previousPagination: ChatHistoryPagination;
-  previousSessionId: string | null;
-}): (HeldTail & { catchUp?: HistoryGap }) | null {
+function reconcileHistoryTail(
+  state: ChatState,
+  options: {
+    sameLeaf: boolean;
+    nextMessages: unknown[];
+    nextPagination: ChatHistoryPagination;
+    nextSessionId: string | null;
+    previousMessages: unknown[];
+    previousPagination: ChatHistoryPagination;
+    previousSessionId: string | null;
+  },
+): (HeldTail & { catchUp?: HistoryGap }) | null {
   if (!options.previousSessionId || options.previousSessionId !== options.nextSessionId) {
     return null;
   }
@@ -715,7 +721,7 @@ function reconcileHistoryTail(options: {
       return reconciled;
     }
     const selector = { cursor, limit, maxBytes: 8192 };
-    const catchUp: HistoryGap = async (state, current, signal) => {
+    const catchUp: HistoryGap = async (current, signal) => {
       const window = captureOlderHistoryWindow(state, selector);
       const leaf = state.chatDisplayedLeafEntryId;
       const requests = chatHistoryRequests(state);
@@ -752,20 +758,28 @@ function reconcileHistoryTail(options: {
       }
       const rows = older.messages?.map(boundedHistoryRow) ?? [];
       let previous: string | undefined;
-      let end = first - 1;
+      let end = 0;
       for (const index of chatHistoryTrimOrder(rows) ?? rows.keys()) {
         const row = rows[index];
         const at = nativeHistoryMessagePosition(row);
         const seq = readSessionMessageSequence(row);
         const key = JSON.stringify([seq, nativeHistoryMessageSourceId(row), at?.rawSeq]);
-        if (at?.source !== edge?.position.source || seq !== (previous === key ? end : end + 1)) {
+        if (
+          !seq ||
+          at?.source !== edge?.position.source ||
+          (end === 0 ? seq !== first : seq < end || (seq === end && key !== previous))
+        ) {
           return;
         }
         previous = key;
         end = seq;
       }
       const nextPagination = { ...options.nextPagination, nextOffset: offset + limit };
-      const joined = reconcileHistoryTail({ ...options, nextMessages: rows, nextPagination });
+      const joined = reconcileHistoryTail(state, {
+        ...options,
+        nextMessages: rows,
+        nextPagination,
+      });
       if (end + 1 !== nextStart || !joined?.retainedBoundary) {
         return;
       }

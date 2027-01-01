@@ -1,6 +1,9 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { readTranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.ts";
 
+export type HistoryGap = (live: () => boolean, stop: AbortSignal) => Promise<void>;
+export type PendingGap = (deltaSessionId?: string | null) => HistoryGap | undefined;
+
 type TailRetry = { expanded: false; retryLabel: () => string; onRetryFullMessage: () => void };
 export const tailEntryRetries = new WeakMap<object, TailRetry>();
 

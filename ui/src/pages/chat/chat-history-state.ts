@@ -49,18 +49,11 @@ type ChatHistoryLoadRequest = {
 
 type ChatHistoryConnection = Pick<ChatState, "client" | "sessions" | "connectionEpoch">;
 
-export type HistoryGap = (host: ChatState, live: () => boolean, stop: AbortSignal) => Promise<void>;
-type PendingGap = (deltaSessionId?: string | null) => HistoryGap | undefined;
 export type InterruptedHistoryTail = {
   accepted: CommittedChatHistory;
   leaf: ChatState["chatDisplayedLeafEntryId"];
-  gap?: PendingGap;
   rows: object[];
 };
-export const pendingHistoryGaps = new WeakMap<
-  ChatState["chatHistoryPagination"],
-  PendingGap | undefined
->();
 export const pendingTailEntries = new WeakMap<AbortSignal, () => object[] | undefined>();
 
 type ChatHistoryLoadState =
@@ -89,7 +82,7 @@ type ChatHistoryLoadState =
   | {
       phase: "committed";
       recoveryScope?: GatewayBrowserClient["recoveryScope"];
-      resumeTail?: { current: () => boolean; gap?: PendingGap; selected?: Array<() => void> };
+      resumeTail?: { current: () => boolean; selected?: Array<() => void> };
       sessions: ChatHistorySessions;
       client: GatewayBrowserClient;
       connectionEpoch: number;
@@ -301,7 +294,6 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
     const leaf = state.chatDisplayedLeafEntryId;
     accepted.resumeTail = {
       selected: selected && !pendingTailEntries.has(read.signal) ? [] : undefined,
-      gap: pendingHistoryGaps.get(state.chatHistoryPagination),
       current: () =>
         requests.historyVersion === version &&
         requests.historyLoad === load &&

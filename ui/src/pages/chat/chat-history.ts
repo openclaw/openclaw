@@ -21,7 +21,6 @@ import {
   chatHistoryRequests,
   getChatHistoryLoadState,
   matchesChatHistoryTarget,
-  pendingHistoryGaps,
   pendingTailEntries,
   setChatHistoryLoad,
 } from "./chat-history-state.ts";
@@ -223,7 +222,6 @@ export async function loadChatHistory(
       requests.acceptedHistory && {
         accepted: requests.acceptedHistory,
         leaf: state.chatDisplayedLeafEntryId,
-        gap: pendingHistoryGaps.get(state.chatHistoryPagination),
         rows: pendingTailEntries.get(signal)?.() ?? [],
       });
   const promise = hydrateChatHistory(
@@ -287,13 +285,13 @@ export function resumePendingChatHistoryLoad(
   const requests = chatHistoryRequests(state);
   const accepted = requests.acceptedHistory;
   if (accepted?.resumeTail) {
-    const { current, gap, selected } = accepted.resumeTail;
+    const { current, selected } = accepted.resumeTail;
     delete accepted.resumeTail;
     if (current() && !requests.historyRead) {
       for (const retry of selected ?? []) {
         retry();
       }
-      return restoreHistoryTail(state, current, undefined, gap?.(), selected ? [] : undefined);
+      return restoreHistoryTail(state, current, undefined, selected ? [] : undefined);
     }
   }
   if (

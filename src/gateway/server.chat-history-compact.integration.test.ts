@@ -24,7 +24,9 @@ import { signedText, text } from "../../ui/src/pages/chat/chat-thread-fixtures.t
 import {
   applyChatCacheSnapshot,
   cacheChatSessionSnapshot,
+  readChatSessionSnapshot,
 } from "../../ui/src/pages/chat/session-message-cache.ts";
+import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.js";
 import { appendTranscriptMessages } from "../config/sessions/session-accessor.transcript-turn.js";
 import * as auth from "./server.auth.test-helpers.js";
@@ -588,6 +590,69 @@ test("bounds only the opted-in browser subscription and pages back complete rows
     }
   }
   expect(afterFirstLookup).toEqual([answer, answer]);
+  const previousReply = { role: "assistant", content: [text("Cached reply")] };
+  const visibleReply = { role: "assistant", content: [text("Reply after the heartbeat")] };
+  await save([previousReply]);
+  const priorPage = (await subscribe({ limit: 1 })).page;
+  await save([
+    { role: "user", content: [text(HEARTBEAT_PROMPT)] },
+    { role: "assistant", content: [text("HEARTBEAT_OK")] },
+    visibleReply,
+    newest,
+  ]);
+  const openingPage = (await subscribe({ limit: 1 })).page;
+  const gapPage = await read("chat.history", {
+    sessionKey: key,
+    cursor: openingPage.olderCursor,
+    limit: 4,
+    maxBytes: 8192,
+  });
+  assert(Array.isArray(gapPage.messages));
+  expect(gapPage.messages).toMatchObject([previousReply, visibleReply]);
+  expect(gapPage.olderCursor).toBe(priorPage.olderCursor);
+  const overlap = asOptionalRecord(gapPage.messages[0]);
+  assert(overlap);
+  const unrelated = {
+    ...overlap,
+    __openclaw: { ...asOptionalRecord(overlap["__openclaw"]), id: "other" },
+  };
+  for (const messages of [gapPage.messages.slice(1), [unrelated, gapPage.messages[1]]]) {
+    const rejected = makeChatHost({ sessionKey: key, requestHandlers: {} });
+    await hydrate(priorPage, rejected);
+    rejected.request.mockResolvedValue({ ...gapPage, messages });
+    await hydrate(openingPage, rejected);
+    await vi.waitUntil(() => !chatHistoryRequests(rejected).historyRead);
+    expect(rejected.chatMessages).toMatchObject([newest]);
+    expect(
+      readChatSessionSnapshot(rejected.chatMessagesBySession!, rejected, { sessionKey: key }),
+    ).toMatchObject({
+      messages: [previousReply],
+      deltaCursor: priorPage.deltaCursor,
+    });
+  }
+  const hidden = makeChatHost({ sessionKey: key, requestHandlers: {} });
+  await hydrate(priorPage, hidden);
+  hidden.request.mockImplementation(read);
+  await hydrate(openingPage, hidden);
+  await vi.waitUntil(() => !chatHistoryRequests(hidden).historyRead);
+  expect
+    .soft(hidden.request.mock.calls)
+    .toMatchObject([
+      [
+        "chat.history",
+        { cursor: openingPage.olderCursor, limit: 4, maxBytes: 8192 },
+        expect.anything(),
+      ],
+    ]);
+  const joined = [previousReply, visibleReply, newest];
+  expect.soft(hidden.chatMessages).toMatchObject(joined);
+  expect(
+    readChatSessionSnapshot(hidden.chatMessagesBySession!, hidden, { sessionKey: key }),
+  ).toMatchObject({
+    messages: joined,
+    deltaCursor: openingPage.deltaCursor,
+    pagination: { olderCursor: priorPage.olderCursor, nextOffset: 5 },
+  });
   vi.useFakeTimers();
   onTestFinished(() => void vi.useRealTimers());
   ui.request.mockClear().mockResolvedValue(next);

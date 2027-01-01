@@ -14,8 +14,7 @@ import {
   isUiSelectedGlobalSessionKey,
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
-import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
-import { pendingHistoryGaps } from "./chat-history-state.ts";
+import type { ChatHistoryPagination, PendingGap } from "./chat-history-pagination.ts";
 import { projectChatSessionStateSnapshot } from "./chat-session-state-snapshot.ts";
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
@@ -154,6 +153,8 @@ export function historySessionId(result: ChatHistoryResult): string | null {
     normalizeNullableString(result.sessionId)
   );
 }
+
+export const pendingHistoryGaps = new WeakMap<ChatHistoryPagination, PendingGap>();
 
 export function commitCurrentChatHistorySnapshot(
   state: ChatState,
