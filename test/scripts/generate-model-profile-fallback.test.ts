@@ -249,6 +249,51 @@ it("rejects cache retention that the native Muse route cannot apply", async () =
   );
 });
 
+it("resolves Gemini exact-model thinking through an ancestor scoped to the wire model", async () => {
+  files.clear();
+  const source = "extensions/google/model-profiles/gemini-3-5-flash.yml";
+  const ancestor = "extensions/google/model-profiles/gemini-family-fixture.yml";
+  const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
+  put(ancestor, {
+    ...resource("gemini-family-fixture"),
+    extends: "openclaw/base",
+    appliesTo: { ...profile.appliesTo, modelIds: [{ exact: "gemini-3.5-flash" }] },
+    spec: profile.spec,
+  });
+  put(source, { ...profile, extends: "openclaw/gemini-family-fixture", spec: {} });
+  const outputs = await generateModelProfileModules(
+    [
+      ["FAMILY", ancestor],
+      [
+        "GOOGLE_GEMINI_35_FLASH",
+        source,
+        {
+          provider: "google",
+          canonicalModelId: "gemini-3.5-flash",
+          defaultThinkingLevels: ["medium"],
+        },
+      ],
+    ],
+    { compileHostRegistry: true },
+  );
+  expect(outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts")).toContain(
+    'canonicalModelId: "gemini-3.5-flash"',
+  );
+});
+
+it.each(["opus-5", "opus-5-6"])(
+  "requires the Anthropic %s leaf to inherit its reasoning profile",
+  async (model) => {
+    files.clear();
+    const source = `extensions/anthropic/model-profiles/${model}.yml`;
+    const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
+    put(source, { ...profile, extends: "openclaw/base" });
+    await expect(generateModelProfileModules()).rejects.toThrow(
+      `Invalid inheritance-only chat profile: ${profile.metadata.name}`,
+    );
+  },
+);
+
 it.each([true, false])(
   "uses the Grok catalog route to resolve an ancestor (matching=%s)",
   async (matching) => {

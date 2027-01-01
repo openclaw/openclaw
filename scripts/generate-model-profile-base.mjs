@@ -1164,23 +1164,37 @@ function resolvePluginDefaults(profile, prepared, association) {
     task !== "chat" ||
     "fallback" in association ||
     ("pluginOnly" in association && association.pluginOnly);
+  const model = "canonicalModelId" in association ? association.canonicalModelId : undefined;
+  const models = Array.isArray(model) ? model : [model];
   let firstResolved;
   for (const providerId of associationProviders) {
-    const resolved = resolveAgentProfileV2(
-      prepared,
-      { providerId, runtime, task, wireModelId, ...classScope },
-      { fallbackProfileId: "openclaw/base", explicit: { profileId, source: "defaults-explicit" } },
-    );
-    if (
-      resolved.ancestry[0]?.profileId !== "openclaw/base" ||
-      (scalar &&
-        (resolved.ancestry.length !== 2 ||
-          resolved.requiredOwners.length ||
-          resolved.ownerSections.some((section) => section.profileId !== "openclaw/base")))
-    ) {
-      throw new Error(`Unsupported ${kind} ancestry or owner: ${profileId}`);
+    for (const canonicalModelId of models) {
+      const resolved = resolveAgentProfileV2(
+        prepared,
+        {
+          providerId,
+          runtime,
+          task,
+          canonicalModelId,
+          wireModelId: wireModelId ?? canonicalModelId,
+          ...classScope,
+        },
+        {
+          fallbackProfileId: "openclaw/base",
+          explicit: { profileId, source: "defaults-explicit" },
+        },
+      );
+      if (
+        resolved.ancestry[0]?.profileId !== "openclaw/base" ||
+        (scalar &&
+          (resolved.ancestry.length !== 2 ||
+            resolved.requiredOwners.length ||
+            resolved.ownerSections.some((section) => section.profileId !== "openclaw/base")))
+      ) {
+        throw new Error(`Unsupported ${kind} ancestry or owner: ${profileId}`);
+      }
+      firstResolved ??= resolved;
     }
-    firstResolved ??= resolved;
   }
   return firstResolved;
 }
@@ -1315,6 +1329,8 @@ const inheritedChatParents = new Map([
   ["OPENAI_GPT6_ASTRA", "openclaw/openai"],
   ["OPENAI_GPT6_SOL", "openclaw/openai"],
   ["OPENAI_GPT56_SOL", "openclaw/openai-gpt-5"],
+  ["ANTHROPIC_OPUS_56", "openclaw/anthropic-opus-sonnet-5-6"],
+  ["ANTHROPIC_OPUS_5", "openclaw/anthropic-opus-sonnet-5"],
 ]);
 
 /** @param {import("agentprofiles").AgentProfileV2Resource} profile @param {string} exportStem */
