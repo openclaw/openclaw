@@ -21,6 +21,7 @@ export function ComposerQueue(view: { composer: ChatComposerProps }) {
         when={
           view.composer.queue.length ||
           view.composer.displayQueue?.length ||
+          view.composer.hiddenPausedCount ||
           view.composer.queuedEdit?.source
         }
       >
@@ -37,6 +38,7 @@ export function ComposerQueue(view: { composer: ChatComposerProps }) {
             availability={view.composer}
             onQueueMove={view.composer.onQueueMove}
             pausedQueueIds={view.composer.pausedQueueIds}
+            hiddenPausedCount={view.composer.hiddenPausedCount}
             onQueueResume={view.composer.onQueueResume}
             onQueueClear={view.composer.onQueueClear}
             queuedEdit={view.composer.queuedEdit}

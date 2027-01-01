@@ -1,13 +1,37 @@
+import { hasNonEmptyString, isRecord, isStringArray } from "@openclaw/normalization-core";
 import type { PluginsReloadResult } from "../../packages/gateway-protocol/src/schema/plugins.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { formatSelectedEntry } from "../plugins/reload-entry-guidance.js";
 import { defaultRuntime } from "../runtime.js";
+import { formatRecoveryCommand } from "./command-format.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { resolvePluginCapabilityConsentCliOptions } from "./plugin-capability-consent.js";
 import { resolvePluginLifecycleGateway } from "./plugins-lifecycle-client.js";
 
 export type PluginsReloadOptions = { json?: boolean; acceptCapabilities?: boolean; wait?: boolean };
+
+function isValidReloadResult(result: unknown): boolean {
+  if (!isRecord(result) || !isRecord(result.runtime)) {
+    return false;
+  }
+  const { ok, pluginIds, restartRequired, runtime, warnings } = result;
+  const { generation, selectedEntries } = runtime;
+  return (
+    (ok === undefined || ok === true) &&
+    Array.isArray(pluginIds) &&
+    pluginIds.length > 0 &&
+    pluginIds.every(hasNonEmptyString) &&
+    (restartRequired === undefined || typeof restartRequired === "boolean") &&
+    typeof generation === "number" &&
+    Number.isSafeInteger(generation) &&
+    generation >= 0 &&
+    (warnings === undefined || isStringArray(warnings)) &&
+    (selectedEntries === undefined ||
+      (isRecord(selectedEntries) &&
+        Object.entries(selectedEntries).every((pair) => pair.every(hasNonEmptyString))))
+  );
+}
 
 export async function runPluginsReloadCommand(
   ids: string[],
@@ -31,6 +55,11 @@ export async function runPluginsReloadCommand(
     },
     consent.onCapabilityConsent,
   );
+  if (!isValidReloadResult(result)) {
+    throwExpectedCliError(
+      `Couldn’t confirm the reload. Run \`${formatRecoveryCommand("openclaw plugins list")}\` before retrying.`,
+    );
+  }
   if (opts.json) {
     return defaultRuntime.writeJson(result);
   }

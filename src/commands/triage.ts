@@ -408,7 +408,13 @@ async function runTriage(
   } else if (bundle.kind === "unavailable") {
     runtime.log(`Diagnostics export unavailable: ${bundle.reason}`);
   }
-  if (!runEmbedded && manualAgent?.agent === "kimi") {
+  const useEmbeddedCommand =
+    (runEmbedded && allowAgent) ||
+    (!allowAgent &&
+      updateResultPath !== undefined &&
+      !options.agent &&
+      !(runEmbedded && pendingUpdate));
+  if (manualAgent?.agent === "kimi" && !useEmbeddedCommand) {
     runtime.log(
       "Kimi Code runs one prompt with its native automatic permission policy (no approval prompts).",
     );
@@ -421,8 +427,6 @@ async function runTriage(
     return;
   }
   if (declined || !allowAgent || runEmbedded || !handoff) {
-    const useEmbeddedCommand =
-      runEmbedded || (!allowAgent && updateResultPath !== undefined && !options.agent);
     if (declined || !allowAgent) {
       runtime.log("No repair agent was started.");
     }
@@ -449,6 +453,9 @@ async function runTriage(
         : `Next step${!useEmbeddedCommand && manualAgent ? ` (${manualAgent.agent} detected)` : ""}:`,
     );
     runtime.log(`  ${command}`);
+    if (useEmbeddedCommand && !allowAgent) {
+      runtime.log("Run this command in an interactive terminal on the Gateway host.");
+    }
     if (declined) {
       return;
     }

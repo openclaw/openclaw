@@ -481,7 +481,9 @@ it("keeps an unlimited parent request cancellable without a replacement deadline
   expect(harness.writes).toHaveLength(0);
   expect(harness.getSignal()?.aborted).toBe(false);
   expect(vi.getTimerCount()).toBe(0);
+  expect(harness.client.disconnectSignal.aborted).toBe(false);
   harness.client.close();
+  expect(harness.client.disconnectSignal.aborted).toBe(true);
   expect(harness.getSignal()?.aborted).toBe(true);
 });
 

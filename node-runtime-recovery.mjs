@@ -70,6 +70,32 @@ function formatRespawnErrorDetail(error) {
   return firstLine === name ? header + stack.slice(firstLine.length) : `${header}\n${stack}`;
 }
 
+export function resolveRespawnChildExitCode({
+  code,
+  signal,
+  failed,
+  firstForwardedSignal,
+  hardKillBackstopStarted,
+}) {
+  if (failed) {
+    return 1;
+  }
+  if (!signal) {
+    return code ?? 1;
+  }
+  if (process.platform !== "win32") {
+    const signalCode = os.constants.signals[signal];
+    return signalCode ? 128 + signalCode : 1;
+  }
+  if (hardKillBackstopStarted || signal !== firstForwardedSignal) {
+    return 1;
+  }
+  if (signal === "SIGINT") {
+    return 130;
+  }
+  return signal === "SIGTERM" ? 143 : 1;
+}
+
 /** Resolve true only after the replacement and its stdio close; the caller must return. */
 export const runRespawnedChild = ({ command, args, env }) => {
   // The serving Gateway owns drain and cleanup. Reap a stuck child only in the
@@ -190,24 +216,13 @@ export const runRespawnedChild = ({ command, args, env }) => {
     });
     child.once("close", (code, signal) => {
       detach();
-      const signalCode = signal && os.constants.signals[signal];
-      const forwardedSignalExitCode =
-        !hardKillBackstopStarted && signal === firstForwardedSignal
-          ? signal === "SIGINT"
-            ? 130
-            : signal === "SIGTERM"
-              ? 143
-              : undefined
-          : undefined;
-      process.exitCode = failed
-        ? 1
-        : signal
-          ? process.platform === "win32"
-            ? (forwardedSignalExitCode ?? 1)
-            : signalCode
-              ? 128 + signalCode
-              : 1
-          : (code ?? 1);
+      process.exitCode = resolveRespawnChildExitCode({
+        code,
+        signal,
+        failed,
+        firstForwardedSignal,
+        hardKillBackstopStarted,
+      });
       // Preserve the Unix supervisor contract, but only after child and stdio settlement.
       if (!failed && signal && process.platform !== "win32") {
         process.kill(process.pid, signal);

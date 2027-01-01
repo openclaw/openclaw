@@ -61,6 +61,7 @@ export function copySessionPendingInputWorkerFacts(
     idempotencyKey: owner.idempotencyKey,
     lifecycleGeneration: owner.lifecycleGeneration,
     messageJson: owner.messageJson,
+    deferredChatRecovery: owner.deferredChatRecovery,
     redeliveredMedia: owner.redeliveredMedia,
     mentionInvitation: owner.mentionInvitation,
     preparedAuthority:
@@ -114,7 +115,7 @@ export async function collectForeignLiveSessionPendingInputEntries(
     owner.sessionKey === scope.sessionKey;
   const sources = [...params.readLiveOwners()];
   for (const source of sources) {
-    if (!eligible(source.promotedOwner ?? source)) {
+    if (source.awaitsCommittedReply || !eligible(source.promotedOwner ?? source)) {
       continue;
     }
     try {
