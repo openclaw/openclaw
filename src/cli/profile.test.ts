@@ -90,15 +90,6 @@ describe("parseCliProfileArgs", () => {
 describe("applyCliProfileEnv", () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  it.each([
-    [undefined, "19001"],
-    ["dev", undefined],
-  ])("leaves the configured port alone when dev is already active (%s)", (inherited, port) => {
-    const env: NodeJS.ProcessEnv = { OPENCLAW_PROFILE: inherited };
-    applyCliProfileEnv({ profile: "dev", env, homedir: () => "/home/peter" });
-    expect(env.OPENCLAW_GATEWAY_PORT).toBe(port);
-  });
-
   const workStateDir = path.join(path.resolve("/home/peter"), ".openclaw-work");
   it.each<[string, NodeJS.ProcessEnv, string, NodeJS.ProcessEnv]>([
     [

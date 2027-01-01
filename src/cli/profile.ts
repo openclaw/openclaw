@@ -189,7 +189,7 @@ export function applyCliProfileEnv(params: {
     }
   }
 
-  if (profile === "dev" && inheritedProfile !== "dev" && !env.OPENCLAW_GATEWAY_PORT?.trim()) {
+  if (profile === "dev" && !env.OPENCLAW_GATEWAY_PORT?.trim()) {
     env.OPENCLAW_GATEWAY_PORT = String(resolveProfileGatewayPort(profile));
   }
 }
