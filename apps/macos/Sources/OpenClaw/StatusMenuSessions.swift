@@ -10,7 +10,7 @@ import SwiftUI
 final class StatusMenuSessions: NSObject {
     static let shared = StatusMenuSessions()
 
-    private final class SessionMenu: NSMenu {
+    final class SessionMenu: NSMenu {
         var source: GatewayConnection.ServerLease?
         var sessionKey = ""
         var row: SessionRow?
@@ -564,12 +564,13 @@ extension StatusMenuSessions {
         }
     }
 
-    private func sessionAgentId(for sender: NSMenuItem) -> String? {
+    func sessionAgentId(for sender: NSMenuItem) -> String? {
         var menu = sender.menu
         while let current = menu, !(current is SessionMenu) {
             menu = current.supermenu
         }
-        return (menu as? SessionMenu)?.row?.agentId
+        guard let row = (menu as? SessionMenu)?.row, row.key == "global" else { return nil }
+        return row.agentId
     }
 
     func performSessionAction(

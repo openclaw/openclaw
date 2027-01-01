@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import OpenClawChatUI
 import Testing
@@ -25,9 +26,16 @@ struct SessionDataTests {
     }
 
     @MainActor
-    @Test(arguments: ["main", "work", nil] as [String?])
-    func `session menu actions retain the listed agent`(agentID: String?) throws {
-        var entry: [String: String] = ["key": "global", "kind": "global"]
+    @Test(arguments: [
+        ("global", "main", "main"),
+        ("global", "work", "work"),
+        ("global", nil, nil),
+        ("agent:work:desk", "work", nil),
+    ] as [(String, String?, String?)])
+    func `session menu actions only qualify global rows`(
+        key: String, agentID: String?, expectedID: String?) throws
+    {
+        var entry = ["key": key, "kind": key == "global" ? "global" : "direct"]
         entry["agentId"] = agentID
         let response = try JSONDecoder().decode(
             OpenClawChatSessionsListResponse.self,
@@ -37,10 +45,15 @@ struct SessionDataTests {
             defaults: SessionDefaults(model: "fixture", contextTokens: 100)).first)
         #expect(row.agentId == agentID)
 
-        let reset = OpenClawChatGatewayRequests.resetSession(sessionKey: row.key, agentID: row.agentId)
+        let menu = StatusMenuSessions.SessionMenu()
+        menu.row = row
+        let item = NSMenuItem()
+        menu.addItem(item)
+        let selected = StatusMenuSessions().sessionAgentId(for: item)
+        let reset = OpenClawChatGatewayRequests.resetSession(sessionKey: row.key, agentID: selected)
         let compact = OpenClawChatGatewayRequests.compactSession(
-            sessionKey: row.key, agentID: row.agentId, maxLines: 400)
-        let expected = OpenClawChatGatewayRequests.resetSession(sessionKey: "global", agentID: agentID)
+            sessionKey: row.key, agentID: selected, maxLines: 400)
+        let expected = OpenClawChatGatewayRequests.resetSession(sessionKey: key, agentID: expectedID)
         #expect(reset == expected)
         #expect(compact.params["agentId"] == expected.params["agentId"])
         #expect(compact.params["key"] == expected.params["key"])
