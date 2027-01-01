@@ -1,5 +1,8 @@
 import { formatMediaUnderstandingBody } from "../../../packages/media-understanding-common/src/format.js";
-import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
+import {
+  prepareChildSessionPublication,
+  retryChildSessionPublication,
+} from "../../channels/message-access/child-session-publication.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
 import { resolveEnvelopeFormatOptions } from "../envelope.js";
@@ -122,6 +125,9 @@ export function bindQueuedMessageRefresh(
     return {
       edited: refreshed,
       finish: (accepted: boolean) => {
+        if (!accepted) {
+          retryChildSessionPublication(source.run);
+        }
         if (accepted || recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
           Object.assign(source, refreshed);
           recorder.prepareQueuedMessage = undefined;

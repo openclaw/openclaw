@@ -360,6 +360,80 @@ describe("followup queue durable input consumption", () => {
     },
   );
 
+  it("refuses a queued edit after its save fails and source access is revoked", async ({
+    signal,
+  }) => {
+    const { createFollowupRunner } = await import("./followup-runner.js");
+    let allowed = true;
+    const decisions: boolean[] = [];
+    const modelInputs: string[] = [];
+    const beforeMessageWrite = vi.fn(
+      ({ message }: { message: PersistedUserTurnMessage }) => message,
+    );
+    beforeMessageWrite.mockImplementationOnce(() => {
+      allowed = false;
+      throw new Error("busy");
+    });
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "Thursday", idempotencyKey: "retry-edit:user" },
+      target: { ...scope(), sessionEntry: undefined, config },
+      beforeMessageWrite,
+      updateMode: "none",
+    });
+    recorders.push(recorder);
+    const run = createQueueTestRun(
+      {
+        prompt: "Thursday",
+        transcriptPrompt: "Thursday",
+        messageId: "retry-edit",
+        userTurnTranscriptRecorder: recorder,
+        turnAdoptionLifecycle: {
+          admission: "exclusive",
+          onAdopted() {},
+          queuedMessage: { original: "Thursday", read: async () => "Friday" },
+        },
+      },
+      { agentId: "main", sessionKey, sessionId, config },
+    );
+    bindChildSessionPublication(
+      run.run,
+      sessionKey,
+      () => {},
+      async () => {
+        decisions.push(allowed);
+        return allowed ? () => {} : null;
+      },
+    );
+    bindQueuedMessageRefresh(run, {});
+    vi.mocked(executeAgentTurn).mockImplementation(async ({ followupRun }) => {
+      try {
+        await prepareChildSessionPublication(followupRun.run);
+      } catch (error) {
+        expect(error).toMatchObject({
+          name: "ChannelRunAuthorizationError",
+          disposition: "denied",
+        });
+        return { runId: "retry-edit", outcome: { kind: "rejected", payload: { text: "refused" } } };
+      }
+      modelInputs.push(followupRun.prompt);
+      return { runId: "retry-edit", outcome: { kind: "rejected", payload: { text: "done" } } };
+    });
+    enqueue(run);
+    scheduleFollowupDrain(
+      sessionKey,
+      createFollowupRunner({
+        storePath: fixture.storePath(),
+        sessionKey,
+        typingMode: "never",
+        defaultModel: "gpt-test",
+      }),
+    );
+    await withinTest(run.controllerInput!.settlement.promise, signal);
+    expect(beforeMessageWrite).toHaveBeenCalledTimes(2);
+    expect(modelInputs).toEqual([]);
+    expect(decisions.at(-1)).toBe(false);
+  });
+
   it.for([
     ["/updated", false],
     ["", false],
