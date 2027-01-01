@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { devNull, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as Installer from "../../scripts/lib/cross-os-release-checks/install.ts";
@@ -747,8 +747,27 @@ describe("cross-OS manual gateway lane evidence", () => {
         return commandResult("OK");
       });
       mocks.runOpenClaw.mockImplementation(async (call) => {
-        const { lane, args } = call;
-        const root = join(lane.prefixDir, "node_modules", "openclaw");
+        const { args } = call;
+        if (args[0] === "models") {
+          const rootDir = dirname(call.cwd);
+          expect(call.cwd).toBe(join(rootDir, "home"));
+          expect(call.cliPath).toBe(
+            join(rootDir, "prefix", "node_modules", "openclaw", "openclaw.mjs"),
+          );
+          expect(args).toEqual(["models", "set", params.providerConfig.model]);
+          const captures = join(call.cwd, ".openclaw", "tmp", "plugin-captures");
+          const [instance] = readdirSync(captures);
+          if (!instance) {
+            throw new Error("Expected a staged capture before models set");
+          }
+          expect(readFileSync(join(captures, instance, "owner.sqlite"), "utf8")).toBe("");
+          if (scenario !== "stale capture") {
+            renameSync(join(captures, instance), join(rootDir, "simulated-reclamation"));
+          }
+          events.push("models");
+          return commandResult();
+        }
+        const root = join(call.lane.prefixDir, "node_modules", "openclaw");
         if (args[0] === "update" && args[1] !== "status") {
           expect(args).not.toContain("--tag");
           mkdirSync(join(root, "dist"), { recursive: true });
@@ -763,21 +782,6 @@ describe("cross-OS manual gateway lane evidence", () => {
             JSON.stringify({ commit: build.sourceSha, buildId: "candidate" }),
           );
           return jsonResult({ status: "ok", phase: "finished" });
-        }
-        if (args[0] === "models") {
-          expect(call.cliPath).toBe(join(root, "openclaw.mjs"));
-          expect(args).toEqual(["models", "set", params.providerConfig.model]);
-          const captures = join(lane.stateDir, "tmp", "plugin-captures");
-          const [instance] = readdirSync(captures);
-          if (!instance) {
-            throw new Error("Expected a staged capture before models set");
-          }
-          expect(readFileSync(join(captures, instance, "owner.sqlite"), "utf8")).toBe("");
-          if (scenario !== "stale capture") {
-            renameSync(join(captures, instance), join(lane.rootDir, "simulated-reclamation"));
-          }
-          events.push("models");
-          return commandResult();
         }
         if (args[0] !== "gateway") {
           return commandResult("{}");

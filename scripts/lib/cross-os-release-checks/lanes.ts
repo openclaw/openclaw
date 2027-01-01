@@ -617,8 +617,8 @@ async function runPackagedGatewaySmoke(
       release,
       prefix,
     );
-    await runOpenClaw({
-      lane,
+    await runInstalledCli({
+      cwd: lane.homeDir,
       env,
       cliPath: release.cliPath,
       args: ["models", "set", params.providerConfig.model],

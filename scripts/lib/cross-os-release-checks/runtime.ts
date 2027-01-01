@@ -36,23 +36,18 @@ import { formatError, sleep } from "./shared.ts";
 export async function runOpenClaw(params: {
   lane: LaneState;
   args: string[];
-  cliPath?: string;
   env: NodeJS.ProcessEnv;
   logPath: string;
   timeoutMs?: number;
   check?: boolean;
 }) {
-  return runCommand(
-    process.execPath,
-    [params.cliPath ?? installedEntryPath(params.lane.prefixDir), ...params.args],
-    {
-      cwd: params.lane.homeDir,
-      env: params.env,
-      logPath: params.logPath,
-      timeoutMs: params.timeoutMs,
-      check: params.check ?? true,
-    },
-  );
+  return runCommand(process.execPath, [installedEntryPath(params.lane.prefixDir), ...params.args], {
+    cwd: params.lane.homeDir,
+    env: params.env,
+    logPath: params.logPath,
+    timeoutMs: params.timeoutMs,
+    check: params.check ?? true,
+  });
 }
 
 export async function runOnboard(params: LaneCommandParams & { providerConfig: ProviderConfig }) {
