@@ -17,6 +17,20 @@ import { expectRejectCode } from "./fs-safe.test-support.js";
 
 const tempDirs = createTrackedTempDirs();
 
+async function makeSiblingTree(root: string, contents: string | null, name = "b.txt") {
+  const tree = path.join(root, "tree");
+  const first = path.join(tree, "a.txt");
+  const second = path.join(tree, name);
+  await fs.mkdir(tree);
+  await fs.writeFile(first, "first");
+  if (contents === null) {
+    await fs.mkdir(second);
+  } else {
+    await fs.writeFile(second, contents);
+  }
+  return { tree, first, second };
+}
+
 afterEach(async () => {
   __setFsSafeTestHooksForTest(undefined);
   vi.restoreAllMocks();
@@ -220,17 +234,12 @@ describe("removePathWithinRoot", () => {
     { kind: "directory", force: false },
   ])("handles a captured $kind disappearing with force=$force", async ({ kind, force }) => {
     const root = await fs.realpath(await tempDirs.make("openclaw-fs-safe-missing-leaf-"));
-    const tree = path.join(root, "tree");
-    const first = path.join(tree, "a.txt");
-    const vanished = path.join(tree, "b");
+    const {
+      tree,
+      first,
+      second: vanished,
+    } = await makeSiblingTree(root, kind === "directory" ? null : "second", "b");
     const last = path.join(tree, "c.txt");
-    await fs.mkdir(tree);
-    await fs.writeFile(first, "first");
-    if (kind === "directory") {
-      await fs.mkdir(vanished);
-    } else {
-      await fs.writeFile(vanished, "second");
-    }
     await fs.writeFile(last, "last");
     const unlink = fs.unlink.bind(fs);
     const rmdir = fs.rmdir.bind(fs);
@@ -273,13 +282,8 @@ describe("removePathWithinRoot", () => {
 
   it("rejects an equal-byte replacement of a captured sibling instead of treating it as absent", async () => {
     const root = await fs.realpath(await tempDirs.make("openclaw-fs-safe-replaced-leaf-"));
-    const tree = path.join(root, "tree");
-    const first = path.join(tree, "a.txt");
-    const replaced = path.join(tree, "b.txt");
+    const { tree, first, second: replaced } = await makeSiblingTree(root, "same bytes");
     const retained = path.join(root, "retained.txt");
-    await fs.mkdir(tree);
-    await fs.writeFile(first, "first");
-    await fs.writeFile(replaced, "same bytes");
     await fs.writeFile(path.join(tree, "c.txt"), "last");
     const original = await fs.lstat(replaced, { bigint: true });
     const unlink = fs.unlink.bind(fs);
@@ -318,12 +322,7 @@ describe("removePathWithinRoot", () => {
     "preserves a $name authority refusal when a captured sibling also disappears",
     async ({ refusal }) => {
       const root = await fs.realpath(await tempDirs.make("openclaw-fs-safe-missing-owner-"));
-      const tree = path.join(root, "tree");
-      const first = path.join(tree, "a.txt");
-      const vanished = path.join(tree, "b.txt");
-      await fs.mkdir(tree);
-      await fs.writeFile(first, "first");
-      await fs.writeFile(vanished, "second");
+      const { tree, first, second: vanished } = await makeSiblingTree(root, "second");
       await fs.writeFile(path.join(tree, "c.txt"), "last");
       const unlink = fs.unlink.bind(fs);
       let injections = 0;
@@ -542,10 +541,7 @@ describe("removePathWithinRoot", () => {
     { name: "ENOENT", refusal: Object.assign(new Error("owner missing"), { code: "ENOENT" }) },
   ])("retains a one-shot $name refusal before a recursive leaf mutation", async ({ refusal }) => {
     const root = await tempDirs.make("openclaw-fs-safe-root-");
-    const tree = path.join(root, "tree");
-    await fs.mkdir(tree);
-    await fs.writeFile(path.join(tree, "a.txt"), "first");
-    await fs.writeFile(path.join(tree, "b.txt"), "second");
+    const { tree } = await makeSiblingTree(root, "second");
     let armed = false;
     let refusals = 0;
     const mutations: string[] = [];
@@ -588,11 +584,8 @@ describe("removePathWithinRoot", () => {
 
   it("does not adopt a replaced parent between recursive leaf operations", async () => {
     const root = await tempDirs.make("openclaw-fs-safe-root-");
-    const tree = path.join(root, "tree");
+    const { tree } = await makeSiblingTree(root, "original");
     const retained = path.join(root, "retained");
-    await fs.mkdir(tree);
-    await fs.writeFile(path.join(tree, "a.txt"), "first");
-    await fs.writeFile(path.join(tree, "b.txt"), "original");
     const prototype = Object.getPrototypeOf(await fsSafeRoot(root)) as Root;
     // oxlint-disable-next-line typescript/unbound-method -- Called below with the intercepted Root receiver to preserve its path and mutation authority.
     const remove = prototype.remove;

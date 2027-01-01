@@ -42,7 +42,7 @@ openclaw onboard --mode remote --remote-url wss://gateway-host:18789
 | Flag                  | Effect                                                                                                                                                                                      |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--classic`           | Open the full step-by-step wizard. Cannot be combined with `--non-interactive`.                                                                                                             |
-| `--flow quickstart`   | Classic wizard with few prompts. Generates a Gateway secret and keeps existing auth settings.                                                                                               |
+| `--flow quickstart`   | Short classic wizard. Keeps token/password/trusted-proxy by default, not `none`. Generates Gateway tokens when needed.                                                                      |
 | `--flow manual`       | Classic wizard with prompts for port, bind address, and secret storage. Alias: `advanced`.                                                                                                  |
 | `--flow import`       | Import from another agent into a fresh setup. Use with `--import-from <provider>`, `--import-source <path>`, and `--import-secrets`.                                                        |
 | `--tui`               | Finish in the terminal instead of opening the browser.                                                                                                                                      |
@@ -213,7 +213,9 @@ OPENCLAW_LOCALE=zh-CN openclaw onboard
 system access is risky.
 
 If setup would replace a working provider credential, it saves the new one inactive and prints a
-`models auth activate` command. Run that command to switch.
+`models auth activate` command. Run that command to switch. If the Gateway is running, stop it first
+and start it again afterward, even if activation fails. See
+[Running Gateway](/cli/models#running-gateway).
 
 Pass credentials with these flags or with [`openclaw models auth`](/cli/models#auth-profiles). Do not
 write `auth-profiles.json` or the database directly.
@@ -324,8 +326,8 @@ Arcee AI. Install the `arcee` plugin first. Use `--auth-choice arceeai-openroute
 
 ```bash
 openclaw onboard --non-interactive --accept-risk --skip-health \
-  --auth-choice arceeai-api-key \
-  --arceeai-api-key "$ARCEEAI_API_KEY"
+  --auth-choice arceeai-openrouter \
+  --openrouter-api-key "$OPENROUTER_API_KEY"
 ```
 
 Cloudflare AI Gateway also needs `--cloudflare-ai-gateway-account-id <id>` and

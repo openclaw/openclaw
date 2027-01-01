@@ -50,6 +50,7 @@ export function ComposerReplyPreview(view: {
             <ChatAuthorAvatar
               sender={line().sender}
               agentAvatar={line().agentAvatar}
+              channelAvatar={view.composer.channelAvatar}
               mediaReadAllowed={view.composer.mediaReadAllowed}
               hideTooltip
             />

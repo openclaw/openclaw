@@ -8,7 +8,7 @@ import {
   readAdmittedRunOperatorAuthority,
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
-import { FailoverError } from "../agents/failover-error.js";
+import { coerceToFailoverError, FailoverError } from "../agents/failover-error.js";
 import { agentCommandFromGatewayIngress } from "../commands/agent.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
@@ -623,6 +623,12 @@ describe("OpenAI-compatible agent error envelopes", () => {
       "local_service_failed",
     ],
     [AbortSignal.abort().reason, 500, "agent run was cancelled", undefined],
+    [
+      coerceToFailoverError(AbortSignal.abort().reason),
+      502,
+      "upstream request interrupted",
+      undefined,
+    ],
     [
       new FailoverError("This operation was aborted", { reason: "timeout" }),
       504,

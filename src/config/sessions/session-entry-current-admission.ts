@@ -38,6 +38,7 @@ function decodeSessionEntryCurrentFacts(
         ? value.clientCapabilities.filter((cap): cap is string => typeof cap === "string")
         : undefined,
       spawnedBy: value.spawnedBy,
+      $creatorSession: value.$creatorSession,
       forkSource: value.forkSource,
       spawnDepth: value.spawnDepth,
       completionOwnerSessionKey: value.completionOwnerSessionKey,
@@ -45,6 +46,7 @@ function decodeSessionEntryCurrentFacts(
       subagentControlScope: value.subagentControlScope,
       inheritedToolPolicyVersion: value.inheritedToolPolicyVersion,
       inheritedToolPolicySource: value.inheritedToolPolicySource,
+      inheritedToolPolicyScope: value.inheritedToolPolicyScope,
       delegatedOperatorSource: value.delegatedOperatorSource,
       inheritedToolAllow: value.inheritedToolAllow,
       inheritedToolDeny: value.inheritedToolDeny,

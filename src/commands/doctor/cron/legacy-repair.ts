@@ -272,7 +272,7 @@ export async function applyLegacyCronStoreRepair(
   }
   for (const jobId of normalized.pausedUnprovenHumanOwnerJobs) {
     warnings.push(
-      `Paused automation ${jobId}: the recorded creator profile has no ID. Ask an administrator to claim this automation by selecting its owner on the Automations page, then review and re-enable it.`,
+      `Paused automation ${jobId}: the recorded creator profile has no ID. Ask an administrator to take it over on the Automations page, then review it and turn it on.`,
     );
   }
   if (normalized.issues.reconciledOwnerAccount) {

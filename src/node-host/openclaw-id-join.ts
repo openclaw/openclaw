@@ -3,7 +3,7 @@ import {
   parseNodeJoinLink,
   sameGeneration,
 } from "../../packages/openclaw-id-protocol/src/index.js";
-import { runNodeDaemonInstall } from "../cli/node-cli/daemon.js";
+import { findNodeServiceConfigMismatch, runNodeDaemonInstall } from "../cli/node-cli/daemon.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { getMachineDisplayName } from "../infra/machine-name.js";
 import { defaultRuntime } from "../runtime.js";
@@ -21,6 +21,9 @@ import { prepareNodeHostRuntime } from "./runtime.js";
 import { ensureNodeHostStateReady } from "./startup-state-readiness.js";
 
 export type NodeJoinOptions = {
+  shellProxyUrl?: string;
+  shellExtraCaCerts?: string;
+  shellUseSystemCa?: string;
   service?: boolean;
   discoveryUrl?: string;
   displayName?: string;
@@ -42,6 +45,10 @@ export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Prom
   }
   if (process.platform === "win32") {
     throw new Error("Labs OpenClaw ID node transport currently requires Unix sockets");
+  }
+  const configMismatch = opts.service ? await findNodeServiceConfigMismatch() : undefined;
+  if (configMismatch) {
+    throw new Error(configMismatch);
   }
   const saved = await loadNodeHostConfig();
   const previous = saved?.gateway?.openclawId;
@@ -156,6 +163,9 @@ export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Prom
       throw new Error("Node did not complete its first connection; service was not installed.");
     }
     await runNodeDaemonInstall({
+      shellProxyUrl: opts.shellProxyUrl,
+      shellExtraCaCerts: opts.shellExtraCaCerts,
+      shellUseSystemCa: opts.shellUseSystemCa,
       displayName,
       commands,
       allCommands: opts.allCommands,

@@ -17,6 +17,7 @@ import { matchAgentSessionResetCommand } from "../agent-command-policy.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { retainGatewayOperatorRun } from "../operator-run-cancellation.js";
+import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "../server-methods/gateway-personal-caller.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
@@ -246,6 +247,11 @@ export function registerAgentTurnRunAbort(
   });
   source.onRegistered(registration);
   if (registration.entry) {
+    const queued = readQueuedChatInputAdmission(runId);
+    registration.entry.adapter.stopQueuedInput = queued?.stopQueuedInput;
+    if (queued?.recoverQueuedInput) {
+      registration.entry.adapter.initiatingPersonalOperator = queued.operatorAuthority;
+    }
     source.io.emitStartOwner?.(runId, registration.entry);
   }
 }
@@ -265,7 +271,11 @@ export async function registerAgentTurnSourceAdmission({
 }) {
   if (
     !sessionKey ||
-    matchAgentSessionResetCommand(source.preflight.request.message ?? "", principal)
+    matchAgentSessionResetCommand(
+      source.preflight.request.message,
+      source.preflight.runId,
+      principal,
+    )
   ) {
     return undefined;
   }

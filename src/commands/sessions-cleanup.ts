@@ -30,6 +30,7 @@ import {
   formatSessionFlagsCell,
   formatSessionKeyCell,
   formatSessionModelCell,
+  resolveSessionRowAgentId,
   toSessionDisplayRows,
 } from "./sessions-table.js";
 
@@ -101,14 +102,18 @@ function buildLabelSummaries(actionRows: SessionCleanupActionRow[]): SessionClea
   return [...summaryByLabel.values()].toSorted((a, b) => a.label.localeCompare(b.label));
 }
 
-function renderAppliedResult(
+function renderCleanupResult(
   result: SessionsCleanupResult,
   runtime: RuntimeEnv,
-  json: boolean | undefined,
+  opts: SessionsCleanupOptions,
 ) {
   const partialError = "partialError" in result ? result.partialError : undefined;
-  if (json) {
-    writeRuntimeJson(runtime, result);
+  if (opts.json) {
+    const output =
+      opts.allAgents && !("stores" in result)
+        ? { ...result, allAgents: true, stores: [result] }
+        : result;
+    writeRuntimeJson(runtime, output);
   } else {
     const summaries = "stores" in result ? result.stores : [result];
     for (const [i, summary] of summaries.entries()) {
@@ -125,6 +130,13 @@ function renderAppliedResult(
       }
     }
     if (partialError) {
+      const incomplete = partialError.summary;
+      if (incomplete) {
+        runtime.log(terminalText`Session store: ${incomplete.storePath}`);
+        runtime.log(
+          `Maintenance incomplete. Entries: ${incomplete.beforeCount} -> ${incomplete.afterCount}`,
+        );
+      }
       runtime.error(terminalText`[error] ${partialError.message}`);
     }
   }
@@ -180,7 +192,7 @@ export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runti
   const cfg = await captureRuntimeConfigAsyncReader()();
   const gatewayCleanup = await maybeRunGatewayCleanup(opts, cfg, signal);
   if (gatewayCleanup.delegated) {
-    renderAppliedResult(gatewayCleanup.result, runtime, opts.json);
+    renderCleanupResult(gatewayCleanup.result, runtime, opts);
     return;
   }
 
@@ -197,13 +209,14 @@ export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runti
 
   if (opts.dryRun) {
     if (opts.json) {
-      writeRuntimeJson(
-        runtime,
+      renderCleanupResult(
         serializeSessionCleanupResult({
           mode,
           dryRun: true,
           summaries: previewResults.map((result) => result.summary),
         }),
+        runtime,
+        opts,
       );
       return;
     }
@@ -265,7 +278,15 @@ export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runti
             action: formatCleanupActionCell(row.action, rich),
             key: formatSessionKeyCell(row.key, rich),
             age: formatSessionAgeCell(row.updatedAt, rich),
-            model: formatSessionModelCell(resolveSessionDisplayModelRef(cfg, row)?.model, rich),
+            model: formatSessionModelCell(
+              resolveSessionDisplayModelRef(
+                cfg,
+                row,
+                undefined,
+                resolveSessionRowAgentId(row.key, storeSummary.agentId),
+              )?.model,
+              rich,
+            ),
             flags: formatSessionFlagsCell(row, rich),
           })),
         }).trimEnd(),
@@ -290,9 +311,9 @@ export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runti
     return;
   }
 
-  renderAppliedResult(
+  renderCleanupResult(
     serializeSessionCleanupResult({ mode, dryRun: false, summaries: appliedSummaries, failure }),
     runtime,
-    opts.json,
+    opts,
   );
 }

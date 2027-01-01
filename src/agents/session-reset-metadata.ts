@@ -18,6 +18,7 @@ export function clearRotatedSessionMetadata(entry: InternalSessionEntry): Intern
     sessionDiffBaselineCapture: undefined,
     lastInteractionAt: undefined,
     pendingTranscriptRepair: undefined,
+    idleSummary: undefined,
   };
   clearAllCliSessions(next);
   return next;

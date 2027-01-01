@@ -25,7 +25,10 @@ import {
 } from "../proactive-job-receipt.kernel.js";
 import { CRON_ADMISSION_DEFERRED_RECEIPT_ERROR } from "../service/admission-deferred.js";
 import { isJobEnabled, recomputeJobNextRunAtMs } from "../service/jobs-scheduling.js";
-import { retainManualOneShotOccurrence } from "../service/one-shot-schedule.js";
+import {
+  resolveForcePreservedOneShotAtMs,
+  retainManualOneShotOccurrence,
+} from "../service/one-shot-schedule.js";
 import type { CronJob, CronStoredJob } from "../types.js";
 import { hasCanonicalCronDeliveryMode } from "./delivery-codec.js";
 import { readCronEventClaimInDatabase, transferCronEventInDatabase } from "./event-ingress.js";
@@ -197,6 +200,7 @@ function requestCronRunsInDatabase(
       (request.mode === "scheduled" &&
         input.nowMs < (job.state.admissionDeferred?.retryAtMs ?? 0)) ||
       job.openClawIdSuspension ||
+      job.state.retiredAtMs !== undefined ||
       resolveCronJobConfigRevision(job) !== request.configRevision ||
       (!isJobEnabled(job) && (request.mode !== "force" || isPluginCommandCronJob(job))) ||
       (request.mode === "on-exit" && !matchingExit(job, request)) ||
@@ -289,6 +293,7 @@ function requestCronRunsInDatabase(
       continue;
     }
     const previousEnabled = job.enabled ?? true;
+    let releasedRetryAtMs: number | undefined;
     if (request.mode === "on-exit") {
       job.enabled = false;
       job.updatedAtMs = input.nowMs;
@@ -298,8 +303,37 @@ function requestCronRunsInDatabase(
       delete job.state.startupCatchupAtMs;
       delete job.state.pacedNextRunAtMs;
       delete job.state.forcePreservedNextRunAtMs;
+    } else if (
+      request.preserveSchedule &&
+      job.schedule.kind === "every" &&
+      job.state.nextRunAtMs !== undefined &&
+      job.state.nextRunAtMs === job.state.forcePreservedNextRunAtMs &&
+      job.state.nextRunAtMs > input.nowMs
+    ) {
+      const scheduled = executeSqliteQueryTakeFirstSync(
+        db,
+        query(db)
+          .selectFrom("cron_run_receipts")
+          .select(["started_at_ms", "status"])
+          .where("store_key", "=", input.storeKey)
+          .where("job_id", "=", job.id)
+          .where("request_run_id", "is", null)
+          .where("started_at_ms", ">=", job.state.scheduleActivatedAtMs ?? 0)
+          .orderBy("started_at_ms", "desc")
+          .limit(1),
+      );
+      if (
+        scheduled?.status === "error" &&
+        job.state.nextRunAtMs < scheduled.started_at_ms + job.schedule.everyMs
+      ) {
+        delete job.state.forcePreservedNextRunAtMs;
+      }
     } else if (request.preserveSchedule) {
+      const retained = isJobEnabled(job) ? undefined : resolveForcePreservedOneShotAtMs(job);
       retainManualOneShotOccurrence(job, request.scheduleOwnershipAtMs ?? input.nowMs);
+      if (job.state.forcePreservedNextRunAtMs === undefined) {
+        releasedRetryAtMs = retained;
+      }
     } else {
       delete job.state.forcePreservedNextRunAtMs;
     }
@@ -307,7 +341,11 @@ function requestCronRunsInDatabase(
     if (persistQueuedState) {
       updateCronRuntimeRow(db, input.storeKey, job, previousEnabled);
     }
-    result.accepted.push({ job, runReceipt });
+    result.accepted.push({
+      job,
+      runReceipt,
+      ...(releasedRetryAtMs === undefined ? {} : { releasedRetryAtMs }),
+    });
   }
   return result;
 }
@@ -442,7 +480,8 @@ function drainCronQueueInDatabase(
             receipt.configRevision !== resolveCronJobConfigRevision(job) ||
             job.state.restartResume.phase !== "pending")
         ? "cron: interrupted job is no longer eligible to resume"
-        : job.openClawIdSuspension ||
+        : job.state.retiredAtMs !== undefined ||
+            job.openClawIdSuspension ||
             (!isJobEnabled(job) &&
               ((context.mode !== "force" && context.mode !== "on-exit") ||
                 isPluginCommandCronJob(job))) ||

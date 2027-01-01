@@ -416,7 +416,7 @@ it.each(["operator.write", "operator.read"])(
     staleRunButton.click();
     await page.settle();
     expect(page.textContent).toContain(
-      "Only the owner with automation access or an admin can change this automation.",
+      "Only this automation’s owner or an administrator can change it.",
     );
     expect(page.querySelector(dom.testId("cron-run-now"))).toBeNull();
     expect(
