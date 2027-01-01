@@ -1284,7 +1284,7 @@ function emitDiagnosticEventWithTrust(
       (enriched.type === "harness.run.started" ||
         enriched.type === "harness.run.completed" ||
         enriched.type === "harness.run.error")) ||
-    (internal && enriched.type === "message.processed" && enriched.channel === "cron")
+    (internal && enriched.type === "message.processed")
   ) {
     const owner = cronRun.getStore();
     if (
@@ -1379,7 +1379,11 @@ function emitDiagnosticEventWithTrust(
   if (queued) {
     scheduleAsyncDiagnosticDrain(state);
   } else if (interested) {
-    dispatchDiagnosticEvent(state, enriched, metadata, privateData, { hostPluginId, cronJob });
+    dispatchDiagnosticEvent(state, enriched, metadata, privateData, {
+      hostPluginId,
+      cronJob,
+      otelListenersOnly: options.otelListenersOnly,
+    });
   }
 }
 
@@ -1437,6 +1441,12 @@ export function emitDiagnosticEvent(event: DiagnosticEventInput) {
 
 export function emitDiagnosticEventWithTrustedTraceContext(event: DiagnosticEventInput) {
   emitDiagnosticEventWithTrust(event, false, { trustedTraceContext: true });
+}
+
+export function emitCronCommandTrace(
+  event: Extract<DiagnosticEventInput, { type: "exec.process.completed" }>,
+) {
+  emitDiagnosticEventWithTrust(event, false, { internal: true, otelListenersOnly: true });
 }
 
 export function emitInternalDiagnosticEvent(

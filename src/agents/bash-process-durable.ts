@@ -58,6 +58,7 @@ import {
   hasExitWake,
 } from "./bash-tools.exec-output.js";
 import { settleExecProcessExit } from "./bash-tools.exec-settlement.js";
+import { resolvePendingMaxOutputChars } from "./bash-tools.shared.js";
 import { ensureDurableLogDir, type SpillOwner } from "./sessions/tools/private-temp-file.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
 
@@ -67,10 +68,15 @@ type DurableProcessStore = ReturnType<typeof createDurableProcessStore> & {
 let store: DurableProcessStore | undefined;
 const supervisor = () =>
   process.platform === "darwin" ? launchdDurableSupervisor : systemdDurableSupervisor;
-const warn = () =>
+const readsCancelledByStop = new WeakSet<object>();
+const warn = (error?: unknown) => {
+  if (error instanceof Error && readsCancelledByStop.has(error)) {
+    return;
+  }
   logWarn(
     "exec: durable process observation or persistence failed; inspect process status and the systemd user manager or launchd.",
   );
+};
 const sessions = () => listExecSessionsForCancellation().filter((session) => session.durable);
 async function removeDurableRecord(
   record: DurableProcessRecord,
@@ -136,8 +142,8 @@ async function observe() {
     try {
       await session.durable!.observe();
       poll.blocked = false;
-    } catch {
-      warn();
+    } catch (error) {
+      warn(error);
     } finally {
       poll.due = performance.now() + 5_000;
     }
@@ -385,6 +391,7 @@ async function restoreDurableProcesses(
       : undefined;
     const session = createProcessSession({
       ...record,
+      pendingMaxOutputChars: resolvePendingMaxOutputChars(),
       startedByTaskRunId: restoreTask && !finishedOnRestore ? task : undefined,
       taskOwnershipChecked: Boolean(task),
       totalOutputChars: 0,
@@ -466,8 +473,8 @@ async function restoreDurableProcesses(
       .finally(() => restoredResult?.resolve());
     if (restoredResult) {
       restoredResults.push(restoredResult.promise);
-      void session.durable!.observe().catch(() => {
-        warn();
+      void session.durable!.observe().catch((error: unknown) => {
+        warn(error);
         restoredResult.resolve();
       });
     }
@@ -647,15 +654,18 @@ function bind(
     const observed = await racePromiseWithAbortSignal(
       () => supervisor().read(record.unitName, signal),
       signal,
-      () =>
-        createAbortError(
+      () => {
+        const cancelled = createAbortError(
           "Gateway shutdown interrupted this status check. OpenClaw will check the durable command again after startup.",
-        ),
+        );
+        readsCancelledByStop.add(cancelled);
+        return cancelled;
+      },
     ).catch((error: unknown) => {
       if (!record.result) {
         throw error;
       }
-      warn();
+      warn(error);
       return { state: "unavailable" as const };
     });
     const file = await open(record.logPath, "r").catch((error: unknown) => {
