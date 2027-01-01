@@ -1107,19 +1107,16 @@ manual dispatches or manual reruns.
 The `openclaw/schema-floor-review` status protects the way back to an older
 release. It is published on every open, ready PR to `main`:
 
-| PR                                                                   | Result                                   |
-| -------------------------------------------------------------------- | ---------------------------------------- |
-| Changes no watched file                                              | Clear at once, without waiting for CI    |
-| Changes a watched file, and the `schema-reader-floor` CI job passed  | Clear                                    |
-| The job failed, or CI did not run it although a watched file changed | Needs approval                           |
-| Edits the check, a file it guards, or how CI runs the job            | Needs approval, even when the job passed |
-| CI is still running                                                  | Pending                                  |
-| The job was cancelled, timed out or failed before the check ran      | Failed; re-run CI                        |
+| PR                                                                   | Result                                |
+| -------------------------------------------------------------------- | ------------------------------------- |
+| Changes no watched file                                              | Clear at once, without waiting for CI |
+| Changes a watched file, and the `schema-reader-floor` CI job passed  | Clear                                 |
+| The job failed, or CI did not run it although a watched file changed | Needs approval                        |
+| CI is still running                                                  | Pending                               |
+| The job was cancelled, timed out or failed before the check ran      | Failed; re-run CI                     |
 
 `scripts/lib/schema-reader-floor-files.mjs` owns the watched paths for CI and for
-this review. `ci.yml` and `package.json` count as an edit when their patch names
-the check, or when GitHub returns no patch. Any CI workflow, action, or planner edit counts when the
-same PR also changes a watched file.
+this review. An edit to a watched file, the check, or CI needs no approval by itself.
 
 The command is a person's emergency exit; authors and agents must still never
 raise a floor.

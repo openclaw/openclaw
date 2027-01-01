@@ -1,3 +1,4 @@
+import { captureChatWorkContext } from "../../../../src/chat/work-context.js";
 import { isBangCommandInput } from "../../../../src/shared/bash-command-input.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
@@ -11,6 +12,7 @@ import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts"
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { captureMcpAppContext } from "../../lib/mcp-app-context.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import {
   visibleSessionMatches,
@@ -91,6 +93,27 @@ export function acceptsChatAmbientContext(
   intent?: ChatQueueItem["intent"],
 ): boolean {
   return !intent && !message.startsWith("/") && !isBangCommandInput(message);
+}
+
+export function captureChatSendContext(
+  host: Pick<ChatHost, "client" | "getWorkContext">,
+  message: string,
+  attachments: readonly ChatAttachment[],
+  target: Pick<StoredChatOutboxScope, "sessionKey" | "agentId">,
+): Pick<ChatQueueItem, "workContext" | "appContext"> {
+  if (!acceptsChatAmbientContext(message)) {
+    return {};
+  }
+  const reference = attachments.find((attachment) => attachment.workContext)?.workContext;
+  const ambient = host.getWorkContext?.();
+  const context = reference
+    ? { ...(ambient?.selection ? ambient : undefined), ...reference, title: reference.title }
+    : ambient;
+  const appContext = captureMcpAppContext(host.client, target.sessionKey, target.agentId);
+  return {
+    ...(context ? { workContext: captureChatWorkContext(context) } : {}),
+    ...(appContext ? { appContext } : {}),
+  };
 }
 
 function requiresChatInputConsumption(item: ChatQueueItem): boolean {

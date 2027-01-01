@@ -14,7 +14,7 @@ vi.mock("../../../sessions/session-controller.identity.js", async (importOrigina
   ...(await importOriginal<typeof import("../../../sessions/session-controller.identity.js")>()),
   isCurrentSessionControllerOperation: () => true,
   getSessionControllerEntryForOperation: (operation: unknown) => ({
-    mailbox: { claim: { operation, sources: mailbox.sources } },
+    mailbox: { claim: { operation, inputs: [], sources: mailbox.sources } },
   }),
 }));
 

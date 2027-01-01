@@ -49,6 +49,7 @@ import { armAbortedPartialFallback } from "../server-methods/chat-aborted-partia
 import type { createAssistantCommentaryMediaCustody } from "../server-methods/chat-send-commentary-media.js";
 import type { GatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
 import type { DedupeEntry } from "../server-shared.js";
+import { readCommittedAgentReply } from "./agent-committed-reply.js";
 import { setGatewayDedupeEntries } from "./agent-dedupe.js";
 import { captureAgentJobSession } from "./agent-job.js";
 import { createAgentRunDiagnostics } from "./agent-run-diagnostics.js";
@@ -78,6 +79,7 @@ export function dispatchAgentRunFromGateway(params: {
   followupCompletion?: FollowupCompletionOwner;
   admittedRunEntry: RpcSourceRef | undefined;
   ingressOpts: Parameters<typeof agentCommandFromGatewayIngress>[0];
+  validateCommittedInput?: () => Promise<string | undefined>;
   turnSignal?: AbortSignal;
   loadMedia?: () => Promise<AgentRunMediaCustody | undefined>;
   runId: string;
@@ -340,6 +342,16 @@ export function dispatchAgentRunFromGateway(params: {
   const runAgent = () => {
     try {
       assertCurrent();
+      const validate = params.validateCommittedInput;
+      if (validate && registeredRunEntry) {
+        const identity = getRpcSourceIdentity(registeredRunEntry);
+        return validate().then((id) => {
+          if (!id) {
+            throw new Error("A plugin blocked this message. It was not run again.");
+          }
+          return readCommittedAgentReply(identity, params.runId, id);
+        });
+      }
       return params.loadMedia ? params.loadMedia().then(activateAgent) : activateAgent();
     } catch (error) {
       const failure = toErrorObject(error, formatErrorMessage(error));

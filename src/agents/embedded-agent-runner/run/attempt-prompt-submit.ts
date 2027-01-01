@@ -18,6 +18,7 @@ import {
   type ContextHandoffRecord,
   emitContextHandoff,
   withContextHandoff,
+  withShortenedRequest,
 } from "../../harness/context-handoff.js";
 import type { EmbeddedRunTrigger } from "../../run-trigger.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
@@ -419,6 +420,10 @@ export async function submitEmbeddedAttemptPrompt(input: {
             input.onForegroundRequest?.();
           }
           const stream = await baseStreamFn(model, requestContext, requestOptions);
+          if (requestContext !== context) {
+            const result = stream.result.bind(stream);
+            stream.result = async () => withShortenedRequest(await result());
+          }
           const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
           if (handoff) {
             // Later turns of this model's run keep the view only when its replies record it.
