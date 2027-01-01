@@ -3,6 +3,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../../api/types.ts";
+import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createInitializationContext } from "../chat-application-context.test-support.ts";
 import { syncSelectedSessionMessageSubscription } from "../chat-history-subscription.ts";
@@ -16,6 +17,7 @@ import {
   stubAnimationFrames,
 } from "../chat-view.test-helpers.ts";
 import { projectChatTranscriptMetadata } from "../session-message-cache.ts";
+import { loadNoticeContent } from "../system-notice-kinds.ts";
 import {
   render,
   renderChatThread,
@@ -37,6 +39,8 @@ import {
   requireElement,
   threadProps,
 } from "./chat-transcript.test-support.ts";
+
+await loadNoticeContent.preload();
 
 const transcripts: ReturnType<typeof createTranscript>[] = [];
 function createTestTranscript(...args: Parameters<typeof createTranscript>) {
@@ -90,6 +94,7 @@ it("requests live output when reply navigation reveals an auto-expanded running 
   const host = makeChatPageHost({
     sessionKey,
     chatVerboseLevel: "full",
+    hello: gatewayHelloForMethods(["sessions.messages.subscribe"], ["operator.read"]),
     requestHandlers: {
       "sessions.messages.subscribe": { key: sessionKey },
     },
@@ -112,8 +117,9 @@ it("requests live output when reply navigation reveals an auto-expanded running 
     ],
   };
   const followUp = turn("followup", "user", "Follow up", { replyToId: "original" }, 2000);
+  const later = turn("later", "assistant", "Still working on it", { runId }, 3000);
   const access = replyAccess(() => source);
-  const props = threadProps("reply-tool", sessionKey, [source, followUp], {
+  const props = threadProps("reply-tool", sessionKey, [source, followUp, later], {
     ...createChatPaneResourceProps()(host, createInitializationContext()),
     runId,
     runActive: true,
@@ -140,11 +146,11 @@ it("requests live output when reply navigation reveals an auto-expanded running 
   await expect
     .poll(() => host.chatSessionMessageSubscription?.includeLiveToolOutput === true)
     .toBe(false);
-  const beforeReveal = fullRequests().length;
+  expect(fullRequests()).toHaveLength(1);
   requireElement(container, inlineReply).click();
   expect(access.open).toHaveBeenCalledWith("original");
   props.replyMessageAccess = { ...access, revision: 1, navigationId: "original" };
-  props.messages = [source, followUp];
+  props.messages = [source, followUp, later];
   render(renderChatThread({ ...props }, transcript), container);
   await vi.dynamicImportSettled();
   expect(transcript.revealMessage("original")).toBe(true);
@@ -155,7 +161,7 @@ it("requests live output when reply navigation reveals an auto-expanded running 
       message: "reply target disclosure",
     })
     .toBe("true");
-  await expect.poll(() => fullRequests().length).toBe(beforeReveal + 1);
+  await expect.poll(() => fullRequests().length).toBe(2);
   render(null, container);
 });
 
@@ -417,11 +423,27 @@ const deliveredSend = (automation?: object) => ({
   ...(automation ? { openclawAutomation: automation } : {}),
 });
 
+it("keeps a direct answer unlabeled across a tool result and an unkeyed final section", async () => {
+  const { container, start } = threadView(
+    replyProps([
+      turn("p1", "user", "Earlier", bob),
+      prompt,
+      turn("a3", "assistant", "Checking", { runId: "run-a" }),
+      { ...turn("t4", "toolResult", "Passed"), toolName: "exec", toolCallId: "check" },
+      turn("a5", "assistant", "Ready"),
+    ]),
+  );
+  await start();
+  expectEntryText(container, "a3", "Checking");
+  expectEntryText(container, "a5", "Ready");
+  expect(container.querySelector(replyName)).toBeNull();
+});
+
 it("keeps one reply header when a context handoff is recorded after commentary starts", async () => {
   const run = { runId: "run-a" };
   const messages = [
-    turn("p1", "user", "Earlier", bob),
     prompt,
+    unrelated,
     { ...turn("a3", "assistant", "Checking the layout", run), ...openAIModel, phase: "commentary" },
     {
       ...turn("a4", "assistant", "", {
@@ -443,7 +465,7 @@ it("keeps one reply header when a context handoff is recorded after commentary s
   });
   const { container, start, rerender } = threadView(props);
   await start();
-  expect(container.textContent).toContain("Context handoff");
+  await waitForSolid(() => expect(container.textContent).toContain("Context handoff"));
   expectEntryText(container, "a3", "Checking the layout");
   expectEntryText(container, "a5", "Checking the controls");
   const names = () =>
@@ -474,6 +496,52 @@ const ownerParticipant: ContextSession = {
   participants: [{ identity: { id: "alice", type: "profile" }, label: "Alice" }],
 };
 it.each<ReplyContext>([
+  [
+    "direct answer in a shared chat",
+    [prompt, turn("a4", "assistant", "Ready")],
+    [],
+    outsideParticipant,
+  ],
+  [
+    "an intervening question",
+    [prompt, unrelated, turn("a4", "assistant", "Ready", { runId: "run-a" })],
+    ["Alice"],
+  ],
+  [
+    "an earlier question is identified only by its client and run",
+    [
+      turn("p1", "user", "Earlier", alice),
+      turn("p2", "user", "Check status", {
+        idempotencyKey: "run-a:user",
+        transport: { clients: [{ id: "cli", mode: "cli", displayName: "Task helper" }] },
+      }),
+      unrelated,
+      turn("a4", "assistant", "Ready", { runId: "run-a" }),
+    ],
+    ["via CLI (Task helper)"],
+  ],
+  [
+    "an accepted steer immediately precedes the answer",
+    [
+      prompt,
+      turn("p3", "user", "Also check permissions", {
+        ...bob,
+        idempotencyKey: "steer:user",
+        steerTargetRunId: "run-a",
+      }),
+      turn("a4", "assistant", "Ready", { runId: "run-a" }),
+    ],
+    [],
+  ],
+  [
+    "a background task resumes without a matching prompt",
+    [
+      turn("p1", "user", "Earlier", alice),
+      unrelated,
+      turn("a4", "assistant", "Finished", { runId: "another", continuation: { source: "exec" } }),
+    ],
+    ["Bob"],
+  ],
   ["owned run", [prompt, unrelated, linkedAnswer], ["Alice"]],
   ["1:1 current prompt", [prompt, linkedAnswer], []],
   ["1:1 older prompt", [prompt, olderPrompt, linkedAnswer], ["Alice"]],
@@ -496,6 +564,17 @@ it.each<ReplyContext>([
       prompt,
       deliveredSend({ kind: "session", sessionKey: "agent:main:other" }),
       turn("a5", "assistant", "Foreground answer", { runId: "run-a" }),
+    ],
+    ["Alice"],
+  ],
+  [
+    "a delivery interrupts two sections of the same answer",
+    [
+      turn("p1", "user", "Earlier", bob),
+      prompt,
+      turn("a3", "assistant", "Checking", { runId: "run-a" }),
+      deliveredSend({ kind: "session", sessionKey: "agent:main:other" }),
+      turn("a5", "assistant", "Ready", { runId: "run-a" }),
     ],
     ["Alice"],
   ],

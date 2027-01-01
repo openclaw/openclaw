@@ -1,3 +1,4 @@
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
 import { CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS } from "../../state/openclaw-state-db-additive-columns.js";
 import {
   DOCTOR_OWNED_STATE_TABLES,
@@ -7,6 +8,7 @@ import {
   admitStatePostgres,
   inspectStateSqlite,
   stateEngineSchema,
+  withoutWithdrawnStateIndexes,
 } from "../../state/openclaw-state-db-engine.js";
 import { assertOpenClawStateDatabaseForMaintenance } from "../../state/openclaw-state-db-maintenance.js";
 import { ensureFirstUseAdditiveStateColumnsForStrictMigration } from "../../state/openclaw-state-db-schema-additive.js";
@@ -86,7 +88,7 @@ function createStatePortDescriptor(
     if (
       backup ||
       OPENCLAW_STATE_SCHEMA_VERSION !== 42 ||
-      ![24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41].includes(
+      ![43, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41].includes(
         sourceVersion,
       )
     ) {
@@ -109,8 +111,15 @@ function createStatePortDescriptor(
   const legacyProvisionSource = sourceVersion < 40;
   const legacyApprovalProfile = sourceVersion < 41;
   const legacyWorkerLoss = sourceVersion < 42;
+  const withdrawn = sourceVersion === WITHDRAWN_STATE_SCHEMA_VERSION;
   const currentCatalog: PostgresCatalogFact[] = [
-    ...statePostgresRuntime.expectedCatalog,
+    ...statePostgresRuntime.expectedCatalog.map((fact) =>
+      withdrawn &&
+      fact.kind === "indexes" &&
+      (fact.table === "state_leases" || fact.table === "meeting_transcript_sessions")
+        ? { ...fact, value: Number(fact.value) - 1 }
+        : fact,
+    ),
     ...(source?.expectedCatalog ?? []),
   ].filter(
     (fact) =>
@@ -177,7 +186,8 @@ function createStatePortDescriptor(
     (fact): fact is typeof fact & { value: string[] } => fact.kind === "primaryKey",
   );
   const sourceSql = (sql: string, schemaSql = sql) => {
-    const loss = legacyWorkerLoss ? withLegacyWorkerLossRecovery(sql) : sql;
+    const indexed = withdrawn ? withoutWithdrawnStateIndexes(sql) : sql;
+    const loss = legacyWorkerLoss ? withLegacyWorkerLossRecovery(indexed) : indexed;
     const approval = legacyApprovalProfile ? withLegacyApprovalProfile(loss) : loss;
     const bootstrap = hasBootstrapDeferred
       ? approval

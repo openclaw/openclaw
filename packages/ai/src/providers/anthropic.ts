@@ -71,14 +71,15 @@ async function* iterateAnthropicEvents(
   response: Response,
   decoder: typeof AnthropicStream,
   signal?: AbortSignal,
-): AsyncGenerator<RawMessageStreamEvent> {
+): AsyncGenerator<RawMessageStreamEvent | { type: "error"; error: Error }> {
   if (!response.body) {
     throw new Error("Attempted to iterate over an Anthropic response with no body");
   }
 
   for await (const sse of decoder.rawEvents(response)) {
     if (sse.event === "error") {
-      throw new Error(sse.data);
+      yield { type: "error", error: new Error(sse.data) };
+      return;
     }
 
     notifyLlmRequestActivity(signal);
@@ -101,7 +102,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
   options,
 ) => {
   const stream = new AssistantMessageEventStream();
-  const requestContext = prepareClaudeNoPrefillRequestContext(model, context);
+  const requestContext = prepareClaudeNoPrefillRequestContext(model, context, options);
   let requestOptions = options;
   if (options?.thinkingEnabled === true && !supportsClaudeAdaptiveThinking(model)) {
     const budgetTokens = options.thinkingBudgetTokens ?? ANTHROPIC_MIN_THINKING_BUDGET_TOKENS;

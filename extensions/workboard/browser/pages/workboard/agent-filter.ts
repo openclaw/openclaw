@@ -1,3 +1,4 @@
+/// <reference lib="es2024.collection" />
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AgentsListResult } from "../../api/types.ts";
@@ -93,11 +94,23 @@ function defaultAgentFilterLabel(configuredAgents: readonly WorkboardConfiguredA
   return configuredAgents.find((agent) => agent.isDefault)?.label ?? t("workboard.defaultAgent");
 }
 
+export function buildAgentScopeOptions(agents: readonly WorkboardAgentRow[]) {
+  return buildAssignableAgentPickerOptions({ agents: [...agents], defaultId: "" }, "").filter(
+    (option) => option.value,
+  );
+}
+
 export function buildAgentFilterOptions(
   agentsList: WorkboardAgentsList | null,
   cards: readonly WorkboardCard[],
 ) {
   const configuredAgents = buildConfiguredAgentOptions(agentsList);
+  const labels = new Map(
+    buildAgentScopeOptions(agentsList?.agents ?? []).map(({ value, label }) => [value, label]),
+  );
+  for (const agent of configuredAgents) {
+    agent.label = labels.get(agent.id) ?? agent.label;
+  }
   const configuredIds = new Set(configuredAgents.map((agent) => agent.id));
   const cardAgentIds = [
     ...new Set(
@@ -154,7 +167,7 @@ export function buildAssignableAgentPickerOptions(
       agentsById.set(id, agent);
     }
   }
-  return [
+  const options = [
     {
       id: "",
       label: t("workboard.agentFilterUnassigned", {
@@ -188,6 +201,25 @@ export function buildAssignableAgentPickerOptions(
       icon: effectiveId ? undefined : ("bot" as const),
     };
   });
+  const byName = Map.groupBy(options, (option) => option.label);
+  const ambiguous = new Set<string>();
+  for (const [name, choices] of byName) {
+    if (choices.filter((choice) => choice.value).length > 1) {
+      ambiguous.add(name);
+    }
+  }
+  for (const name of ambiguous) {
+    for (const choice of byName.get(name) ?? []) {
+      const id = choice.value || defaultAgentId;
+      if (id && name !== id) {
+        choice.label = `${name} (${id})`;
+        if (byName.has(choice.label)) {
+          ambiguous.add(choice.label);
+        }
+      }
+    }
+  }
+  return options;
 }
 
 export function normalizeActiveAgentFilter(

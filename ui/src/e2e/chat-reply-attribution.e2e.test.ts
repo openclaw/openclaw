@@ -152,7 +152,12 @@ suite.define(() => {
             { key: sessionKey, label: "Release review", kind: "direct" },
             { key: "agent:main:main", label: "Home", kind: "direct" },
           ],
-          historyMessages: history,
+          historyMessages: sequence([
+            ...history,
+            message("quoted-answer", "assistant", "Thanks for checking.", {
+              replyToId: "peer-first",
+            }),
+          ]),
           presenceUsers: [self, peer].map((person) => ({
             id: person.senderId,
             name: person.senderName,
@@ -239,7 +244,7 @@ suite.define(() => {
   );
 
   it.each(["explicit", "current", "automatic"])(
-    "omits excerpts only for an adjacent %s reply",
+    "keeps the %s reply accessible when search hides the adjacent question",
     async (replyKind) => {
       const source = message("adjacent-prompt", "user", "Check the release checklist.", {
         ...peer,
@@ -273,7 +278,12 @@ suite.define(() => {
           );
           const older = page.locator('.chat-group.assistant:has([data-entry-id="older-answer"])');
           await page.locator('[data-entry-id="older-answer"]').waitFor();
-          await replyButton(adjacent, "Replying to Jordan Lee").waitFor();
+          await adjacent.getByText("The checklist looks good.", { exact: true }).waitFor();
+          if (replyKind === "automatic") {
+            expect(await adjacent.locator(".chat-reply-attribution").count()).toBe(0);
+          } else {
+            await replyButton(adjacent, "Replying to Jordan Lee").waitFor();
+          }
           await replyButton(older, "Replying to Jordan Lee").waitFor();
           expect(await adjacent.locator(".chat-reply-attribution__excerpt").count()).toBe(0);
           expect(await older.locator(".chat-reply-attribution__excerpt").textContent()).toBe(
@@ -385,27 +395,25 @@ suite.define(() => {
       async ({ page }) => {
         await preparePage(page, resumedSession, messages, "dark", true);
         await page.locator('[data-entry-id="resumed-answer"]').waitFor();
-        const answerGroup = page.locator(
-          '.chat-group.assistant:has([data-entry-id="resumed-answer"])',
-        );
-        const line = replyButton(answerGroup, "Replying to Jordan Lee");
+        const run = page.locator(".chat-thread-inner");
+        const line = replyButton(run, "Replying to Jordan Lee");
         const work = page.locator(".chat-work-group");
         await line.waitFor();
         await work.waitFor();
-        await answerGroup.getByRole("img", { name: "OpenClaw", exact: true }).waitFor();
+        await run.getByRole("img", { name: "OpenClaw", exact: true }).waitFor();
         await page
           .locator('.chat-group--peer:has([data-entry-id="review-prompt"]) .chat-avatar:visible')
           .waitFor();
-        expect(await answerGroup.locator(".chat-work-group").count()).toBe(1);
+        expect(await run.locator(".chat-work-group").count()).toBe(1);
         const lineBounds = await line.boundingBox();
         const workBounds = await work.boundingBox();
         expect(lineBounds).not.toBeNull();
         expect(workBounds).not.toBeNull();
         expect(lineBounds!.y + lineBounds!.height).toBeLessThanOrEqual(workBounds!.y);
         await work.getByRole("button").click();
-        await answerGroup.locator(".chat-tool-msg-summary").filter({ hasText: "exec" }).click();
+        await run.locator(".chat-tool-msg-summary").filter({ hasText: "exec" }).click();
         await page.getByText("The focused tests passed.", { exact: true }).waitFor();
-        expect(await answerGroup.locator(".chat-reply-attribution--reply").count()).toBe(1);
+        expect(await run.locator(".chat-reply-attribution--reply").count()).toBe(1);
       },
     );
   });
@@ -443,20 +451,25 @@ suite.define(() => {
           { runId: "edit-run" },
           { toolName: "edit", toolCallId: "edit-rule" },
         ),
-        message("edit-answer", "assistant", "The rule is fixed.", { runId: "edit-run" }),
+        message("edit-answer", "assistant", "The rule is fixed.", {
+          runId: "edit-run",
+          ...(shared ? { replyToId: "edit-prompt" } : {}),
+        }),
       ]);
       await suite.withPage(
         { viewport: { width: 1200, height: 900 }, locale: "en-US" },
         async ({ page }) => {
           await preparePage(page, key, messages, "light", shared);
-          const group = page.locator('.chat-group.assistant:has([data-entry-id="edit-answer"])');
-          await group.locator(".chat-tool-row").waitFor();
+          const run = page.locator(".chat-thread-inner");
+          await run.locator(".chat-tool-row").waitFor();
           if (shared) {
-            await replyButton(group, "Replying to Alice Chen").waitFor();
+            await replyButton(run, "Replying to Alice Chen").waitFor();
           }
-          const [above, below, offset] = await group.evaluate((element) => {
+          const [above, below, offset] = await run.evaluate((element) => {
+            const find = (selector: string) =>
+              element.querySelector(`.chat-group.assistant :is(${selector})`);
             const text = (selector: string) => {
-              const node = element.querySelector(selector);
+              const node = find(selector);
               if (!node) {
                 return undefined;
               }
@@ -465,7 +478,7 @@ suite.define(() => {
               return range.getClientRects()[0]!;
             };
             const center = (selector: string) => {
-              const box = element.querySelector(selector)!.getBoundingClientRect();
+              const box = find(selector)!.getBoundingClientRect();
               return box.top + box.height / 2;
             };
             const row = text(".chat-tool-row__verb")!;
@@ -482,9 +495,7 @@ suite.define(() => {
           } else {
             await page.setViewportSize({ width: 390, height: 844 });
             await page.reload();
-            const toolRow = page.locator(
-              ".chat-virtual-row:not([data-prepared-row]) .chat-tool-row",
-            );
+            const toolRow = page.locator(".chat-virtual-row .chat-tool-row");
             await expect
               .poll(() =>
                 toolRow.evaluateAll(([tool]) => {

@@ -7,7 +7,6 @@ import {
   peekAdjustedParamsForToolCall,
 } from "../agent-tools.before-tool-call.js";
 import { createAgentToolResultMiddlewareApplier } from "../harness/tool-result-middleware.js";
-import type { MemoryScribeWork } from "../knowledge-memory-scribe.js";
 import type { AgentToolResult } from "../runtime/index.js";
 import type { ToolResultEvent } from "../sessions/extensions/types.js";
 import type { ExtensionFactory, SessionManager } from "../sessions/index.js";
@@ -21,7 +20,7 @@ export function buildEmbeddedExtensionFactories(params: {
   sessionId?: string;
   sessionKey?: string;
   runId?: string;
-  memoryScribe?: MemoryScribeWork;
+  formatScribeReport?: (text: string) => string | undefined;
 }): ExtensionFactory[] {
   const factories: ExtensionFactory[] = [];
   const { agentId, sessionKey, runId, sessionManager } = params;
@@ -34,8 +33,8 @@ export function buildEmbeddedExtensionFactories(params: {
     ...(runId ? { runId } : {}),
   });
   factories.push((agent) => {
-    const { memoryScribe } = params;
-    if (memoryScribe) {
+    const { formatScribeReport } = params;
+    if (formatScribeReport) {
       agent.on("message_end", ({ message }) => {
         if (
           message.role !== "assistant" ||
@@ -47,7 +46,7 @@ export function buildEmbeddedExtensionFactories(params: {
           return undefined;
         }
         const reportBlock = message.content.findLast((part) => part.type === "text");
-        const report = memoryScribe.formatReport(
+        const report = formatScribeReport(
           message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
         );
         if (reportBlock?.type !== "text" || report === undefined) {

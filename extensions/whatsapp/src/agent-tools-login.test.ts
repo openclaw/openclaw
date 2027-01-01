@@ -70,7 +70,7 @@ describe("createWhatsAppLoginTool", () => {
           name: "ToolAuthorizationError",
           status: 403,
           message:
-            "OpenClaw didn’t run WhatsApp login. This turn doesn’t have Gateway owner authority. Ask the Gateway owner to run it. Do not retry whatsapp_login.",
+            "OpenClaw didn’t run WhatsApp login. This turn doesn’t have Gateway owner authority. Ask the Gateway owner to perform the requested WhatsApp login action in an owner-authorized chat.",
         });
       }
       expect(startWebLoginWithQrMock).not.toHaveBeenCalled();

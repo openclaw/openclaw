@@ -21,6 +21,7 @@ import { buildConfiguredAgentSystemPrompt } from "./system-prompt-config.js";
 import { buildAgentHarnessBasePrompt } from "./system-prompt-harness-base.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
+import * as gateway from "./tools/in-process-gateway.js";
 
 vi.mock("../tts/tts-settings.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../tts/tts-settings.js")>()),
@@ -51,7 +52,7 @@ function preparedOwner(
   config: OpenClawConfig,
   modelIds: string[],
   agentId = "main",
-  metadataSnapshot = createPluginMetadataSnapshotFixture(),
+  manifestFixture?: Parameters<typeof createPluginMetadataSnapshotFixture>[0],
   provider = "fixture",
 ) {
   const configuredRuntimeModels = modelIds.map((modelId) => ({
@@ -84,7 +85,7 @@ function preparedOwner(
       configuredGeneratedCatalogPluginIds: [],
     },
     {
-      pluginMetadataSnapshot: metadataSnapshot,
+      pluginMetadataSnapshot: createPluginMetadataSnapshotFixture(manifestFixture),
       inlineProviderModels: [],
       remoteCatalog: null,
       configuredCatalogEntries: entries,
@@ -173,6 +174,13 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     expect(await prompt("workspace:another-agent")).not.toContain(hint);
     expect(await prompt(website.id)).not.toContain(hint);
     expect(await prompt(undefined, [])).not.toContain(hint);
+    vi.spyOn(gateway, "getInProcessGatewayToolContext").mockReturnValue({
+      startupRequiredAgentId: "main",
+    } as ReturnType<typeof gateway.getInProcessGatewayToolContext>);
+    expect(await prompt(undefined, ["session_project", "sessions_create"])).toContain(
+      "call sessions_create with its projectId",
+    );
+    expect(await prompt()).toContain("call session_project with action move");
   });
 
   it.each([
@@ -423,7 +431,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     modelIds?: string[];
     agentId?: string;
     provider?: string;
-    metadata?: ReturnType<typeof createPluginMetadataSnapshotFixture>;
+    manifestFixture?: Parameters<typeof createPluginMetadataSnapshotFixture>[0];
     alias: string;
     model?: string;
     excluded?: string[];
@@ -434,7 +442,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       return {
         name: `authored ${kind} alias`,
         provider,
-        metadata: createPluginMetadataSnapshotFixture({
+        manifestFixture: {
           plugins: [
             {
               id: "fixture",
@@ -448,7 +456,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
                 : { modelCatalog: { aliases: { "legacy-fixture": { provider: "fixture" } } } }),
             },
           ],
-        }),
+        },
         config: modelConfig(
           { [authoredRef]: "Friendly" },
           { model: `${provider}/current`, modelPolicy: { allow: ["Friendly"] } },
@@ -518,12 +526,12 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       modelIds = ["current"],
       agentId = "main",
       provider = "fixture",
-      metadata,
+      manifestFixture,
       alias,
       model = "current",
       excluded = [],
     }) => {
-      const owner = preparedOwner(config, modelIds, agentId, metadata, provider);
+      const owner = preparedOwner(config, modelIds, agentId, manifestFixture, provider);
       const prompt = await buildPrompt({
         config,
         agentId,

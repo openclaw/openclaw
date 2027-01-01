@@ -2,7 +2,11 @@ import { MessagePort } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { OpenClawStateWorkerErrorPayload } from "../state/openclaw-state-worker-error.js";
-import type { DiagnosticWorkerRequestFields } from "./diagnostic-process-types.js";
+import type {
+  DiagnosticWorkerRequestFields,
+  PostgresStatementBatch,
+} from "./diagnostic-process-types.js";
+import type { PostgresTrace } from "./diagnostic-trace-propagation.js";
 import type { PostgresPoolEndpoints } from "./postgres-sync/pool-state.js";
 import { readProcessClockNs } from "./process-clock.js";
 import type { SqliteDatabaseAdmissions } from "./sqlite-database-admission.js";
@@ -127,6 +131,7 @@ export type SqliteWorkerRequest = {
   id: number;
   actor: number;
   postgresPool?: PostgresPoolEndpoints;
+  postgresTrace?: PostgresTrace;
   stateContext?: SqliteWorkerStateContext;
   operationAdmission?: MessagePort;
   databaseAdmissionDeadlineAtMs?: number;
@@ -158,6 +163,7 @@ export type SqliteWorkerRequest = {
 
 export type SqliteWorkerReply = {
   id: number;
+  postgresStatements?: PostgresStatementBatch;
   transactionCount?: number;
   timing?: DiagnosticWorkerRequestFields["timing"];
   lockHolderOperation?: string;

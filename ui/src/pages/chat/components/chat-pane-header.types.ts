@@ -10,6 +10,7 @@ import type { ChatHeaderSharingSnapshot } from "../chat-header-viewers-snapshot.
 import type { ChatMobilePeopleMentions } from "../chat-mobile-people-mentions.ts";
 import type { ChatMobilePeople } from "../chat-mobile-people.ts";
 import type { PaneHeaderPresence, PaneSubagentStop } from "../chat-pane-header-view.tsx";
+import type { SideChatSwitcher } from "../side-chats.ts";
 import type { ChatDetailsViewProps } from "./chat-details.tsx";
 import type { ChatDashboardMenu, ChatPaneLayoutMenuProps } from "./chat-header-panel-actions.tsx";
 import type { ChatPanePlacement } from "./chat-pane-placement.tsx";
@@ -49,6 +50,7 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
     key: string;
     title: string;
   } | null;
+  sideChats?: SideChatSwitcher;
   branch: string | null;
   branches: SessionBranch[];
   branchSwitchDisabledReason: string | null;

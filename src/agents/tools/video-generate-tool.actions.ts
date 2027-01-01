@@ -18,6 +18,15 @@ export const createVideoGenerateListActionResult = createMediaGenerateProviderLi
   listProviders: (params) => listRuntimeVideoGenerationProviders(params),
   emptyText: "No video-generation providers are registered.",
   listModes: listSupportedVideoGenerationModes,
+  describeInputs: (provider, modes) => {
+    const image = provider.capabilities.imageToVideo;
+    return modes.includes("imageToVideo") &&
+      image?.enabled &&
+      image.supportedImageRoles?.length === 1 &&
+      image.supportedImageRoles[0] === "reference_image"
+      ? 'reference-image example: imageRoles: ["reference_image"] (one role per image); provider validates model support on submit'
+      : undefined;
+  },
   summarizeCapabilities: (provider, options) => {
     const supportedModes = options?.modes ?? listSupportedVideoGenerationModes(provider);
     const {

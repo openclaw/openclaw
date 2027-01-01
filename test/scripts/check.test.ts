@@ -62,6 +62,7 @@ it("keeps script policy guards in the aggregate preflight", () => {
       exact("environment variable count ratchet", "check:env-var-count", true),
       exact("blanket lint disables", "check:lint-disables"),
       expect.objectContaining(exact("assertion SAFETY comment ratchet", "check:assertion-safety")),
+      exact("configurable timeouts", "check:configurable-timeouts", true),
       exact("test timeout race ratchet", "check:test-timeout-race-ratchet", true),
       exact("first-party mock export ratchet", "check:test-mock-exports", true),
       exact("script TypeScript erasability", "check:script-erasability"),

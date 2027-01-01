@@ -350,6 +350,35 @@ describe("renderUsage", () => {
     expect(textAt(breakdown, ".cost-breakdown-legend")).toContain("$1.80");
   });
 
+  it("marks missing prices in the cost breakdown", () => {
+    const partial = usageTotals(100, 0.004, {
+      inputCost: 0.004,
+      cacheWrite: 50,
+      totalTokens: 150,
+      missingCostEntries: 1,
+    });
+    const base = usageFixture({ totals: partial });
+    base.display.chartMode = "cost";
+    const { container, setData } = mountReactiveUsage(base);
+    const total = () => textAt(container, ".cost-breakdown-total");
+    const header = () => textAt(container, ".cost-breakdown-header");
+    expect(header()).toBe("Known cost by type");
+    expect(total()).toContain("$0.0040 (Partial results)");
+    expect(textAt(container, ".cost-breakdown-legend")).toContain("$0.0040");
+    const show = (totals: typeof partial) => {
+      setData((current) => ({ ...current, totals }));
+      flush();
+    };
+    show({ ...partial, inputCost: 0, totalCost: 0 });
+    expect(total()).toContain("Unpriced");
+    expect(header()).toBe("Known cost by type");
+    // Input may be explicitly free while another type has no price.
+    expect(textAt(container, ".cost-breakdown-legend")).not.toContain("Unpriced");
+    show({ ...partial, inputCost: 0, totalCost: 0, missingCostEntries: 0 });
+    expect(total()).toContain("$0.00");
+    expect(header()).toBe("Cost by type");
+  });
+
   it("refreshes filter order and draft selections when chart mode, agent, or source changes", () => {
     const props = createUsageProps();
     props.data.sessions = [

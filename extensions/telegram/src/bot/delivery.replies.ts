@@ -334,6 +334,7 @@ function createReplyDeliverer(
           const hasCaption = typeof requestParams.caption === "string";
           await deliverAcceptedMedia({
             sender: mediaSender,
+            documentSender: params.reply.spokenText === undefined ? documentSender : undefined,
             mediaUrl,
             requestParams,
             plainCaption: hasCaption ? plainCaption : undefined,
@@ -477,7 +478,7 @@ function createReplyDeliverer(
   return { deliverTextReply, deliverMediaReply };
 }
 
-function describeFailedMedia(text: string | undefined, labels: string[]): string {
+export function describeFailedMedia(text: string | undefined, labels: string[]): string {
   const failures = labels.map(
     (label) => ({ code: "delivery-failed", kind: "document", label }) as const,
   );

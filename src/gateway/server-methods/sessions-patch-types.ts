@@ -74,6 +74,8 @@ export type ExecuteSessionPatchMutationsParams = {
   operatorAuthority?: Promise<{ authority: AdmittedRunOperatorAuthority } | undefined>;
   followSharingRegistration?: SessionMutationAuthorization["followRegistration"];
   readSessionSharing?: SessionMutationAuthorization["readTargetSharing"];
+  onResponseBaseline?: (json: string | undefined) => void;
+  onLabelCommitted?: () => void;
   onCreatedSessionCommitted?: SessionMutationAuthorization["recordCreatedSession"];
   patch: Omit<SessionsPatchParams, keyof SessionPatchTargetIdentity>;
   targets: readonly MutationTarget[];

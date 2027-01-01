@@ -59,6 +59,7 @@ export async function evaluateSystemRunAllowlist(params: {
     evaluation = await evaluateShellAllowlistWithAuthorization({
       ...context,
       command: params.shellCommand,
+      shellArgv: resolveShellWrapperTransportArgv(params.argv) ?? params.argv,
       transportArgv: params.argv,
       env: params.env,
       platform: process.platform,
@@ -72,6 +73,7 @@ export async function evaluateSystemRunAllowlist(params: {
     evaluation = {
       ...(await evaluateExecAllowlist({
         ...context,
+        directNode: true,
         env: params.env,
         analysis,
         enforcePlannedArgv: params.security === "allowlist",
@@ -109,11 +111,26 @@ export function resolvePlannedAllowlistArgv(params: {
   ) {
     return undefined;
   }
-  const plannedAllowlistArgv = resolvePlannedSegmentArgv(
-    expectDefined(params.segments[0], "segments entry at 0"),
-    { safeBin: params.segmentSatisfiedBy[0] === "safeBins" },
-  );
-  return plannedAllowlistArgv && plannedAllowlistArgv.length > 0 ? plannedAllowlistArgv : null;
+  const segment = expectDefined(params.segments[0], "segments entry at 0");
+  const plannedAllowlistArgv = resolvePlannedSegmentArgv(segment, {
+    safeBin: params.segmentSatisfiedBy[0] === "safeBins",
+  });
+  if (!plannedAllowlistArgv?.length) {
+    return null;
+  }
+  const launch = segment.resolution?.shellLaunch;
+  if (!launch?.retainPrefix) {
+    return plannedAllowlistArgv;
+  }
+  const prefix = segment.argv.slice(0, segment.argv.length - plannedAllowlistArgv.length);
+  for (const launcher of launch.launchers) {
+    const position = segment.argv.length - launcher.argv.length;
+    if (!launcher.resolvedRealPath || prefix[position] !== launcher.rawExecutable) {
+      return null;
+    }
+    prefix[position] = launcher.resolvedRealPath;
+  }
+  return [...prefix, ...plannedAllowlistArgv];
 }
 
 export async function resolveSystemRunExecArgv(params: {
