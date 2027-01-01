@@ -522,30 +522,35 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
       : snapshot.runs.filter(
           (check) => check.name === requirement.context && check.head_sha === snapshot.pr.head.sha,
         );
+    const attributed = (candidate) =>
+      useMerge ||
+      candidate.check_suite?.id === gate.check_suite.id ||
+      (candidate.app?.slug === "github-actions" &&
+        Array.isArray(candidate.pull_requests) &&
+        candidate.pull_requests.length === 0 &&
+        currentActionsSuite(snapshot, candidate, gate, useMerge, baseChangedAt)) ||
+      (time(candidate.started_at) >= Math.max(baseChangedAt, time(snapshot.pr.created_at)) &&
+        candidate.pull_requests?.some(
+          (item) =>
+            item.number === snapshot.pr.number &&
+            item.head?.sha === snapshot.pr.head.sha &&
+            item.base?.ref === snapshot.pr.base.ref &&
+            item.base?.repo?.id === snapshot.pr.base.repo.id,
+        ));
     const check = checks
       .filter(
         (candidate) =>
           (requirement.integration_id == null ||
             candidate.app?.id === requirement.integration_id) &&
-          (useMerge ||
-            candidate.check_suite?.id === gate.check_suite.id ||
-            (candidate.app?.slug === "github-actions" &&
-              Array.isArray(candidate.pull_requests) &&
-              candidate.pull_requests.length === 0 &&
-              currentActionsSuite(snapshot, candidate, gate, useMerge, baseChangedAt)) ||
-            (time(candidate.started_at) >= Math.max(baseChangedAt, time(snapshot.pr.created_at)) &&
-              candidate.pull_requests?.some(
-                (item) =>
-                  item.number === snapshot.pr.number &&
-                  item.head?.sha === snapshot.pr.head.sha &&
-                  item.base?.ref === snapshot.pr.base.ref &&
-                  item.base?.repo?.id === snapshot.pr.base.repo.id,
-              ))),
+          (attributed(candidate) || !candidate.pull_requests?.length),
       )
       .filter((candidate) =>
         currentActionsSuite(snapshot, candidate, gate, useMerge, baseChangedAt),
       )
       .toSorted((a, b) => b.id - a.id)[0];
+    if (check && !attributed(check)) {
+      return unknown(`unverified-required-check:${requirement.context}`);
+    }
     const status = useMerge
       ? merge.statuses
           .filter((result) => result.context === requirement.context)

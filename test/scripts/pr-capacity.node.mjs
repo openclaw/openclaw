@@ -1900,7 +1900,28 @@ describe("protected contributor capacity", () => {
     }
     check.pull_requests = structuredClone(s.workflowRuns[0].pull_requests);
     assert.equal((await h.read()).status, "admit");
-    check.conclusion = "failure";
+    const newer = { ...structuredClone(check), id: 901, check_suite: { id: 901 } };
+    s.runs.push(newer);
+    for (const result of [
+      { status: "queued", conclusion: null },
+      { status: "completed", conclusion: "failure" },
+      { status: "completed", conclusion: "success" },
+    ]) {
+      Object.assign(newer, result);
+      for (const association of [[], undefined]) {
+        newer.pull_requests = association;
+        assert.equal((await h.read()).status, "reconcile");
+        await h.run();
+        assert.deepEqual(closed(h), []);
+      }
+      newer.pull_requests = structuredClone(check.pull_requests);
+      assert.equal((await h.read()).status, result.conclusion === "success" ? "admit" : "restrict");
+      newer.pull_requests[0].base.ref = "release";
+      assert.equal((await h.read()).status, "admit");
+    }
+    newer.pull_requests = structuredClone(check.pull_requests);
+    assert.equal((await h.read()).status, "admit");
+    newer.conclusion = "failure";
     assert.equal((await h.read()).status, "restrict");
   });
 
