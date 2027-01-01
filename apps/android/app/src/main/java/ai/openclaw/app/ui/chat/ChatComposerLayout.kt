@@ -18,8 +18,6 @@ import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.providerQualifiedRef
-import ai.openclaw.app.ui.FoldAwareDropdownMenu
-import ai.openclaw.app.ui.FoldAwareMenuItem
 import ai.openclaw.app.ui.design.ClawActionButton
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawPlainIconButton
@@ -78,7 +76,6 @@ import androidx.compose.material.icons.filled.GppMaybe
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
@@ -254,11 +251,15 @@ internal fun ChatComposer(
   recordVoiceNoteEnabled: Boolean,
   onStartVoiceNote: () -> Unit,
   onCancelVoiceNote: () -> Unit,
-  onFinishVoiceNote: () -> Unit,
+  onSendVoiceNote: () -> Unit,
   dictationState: ChatDictationState,
   dictationPartialTranscript: String,
+  dictationLevel: Float,
+  dictationSending: Boolean,
   dictationEnabled: Boolean,
   onToggleDictation: () -> Unit,
+  onCancelDictation: () -> Unit,
+  onSendDictation: () -> Unit,
   talkActive: Boolean,
   onToggleTalk: () -> Unit,
   talkStarting: Boolean,
@@ -373,27 +374,18 @@ internal fun ChatComposer(
     val expanded =
       editorFocused || value.isNotEmpty() || attachments.isNotEmpty() || dictationActive || shareStaging || sendInFlight ||
         (compactHeight && offlineNotice != ChatOfflineNoticeKind.None)
-    val shape = RoundedCornerShape(if (expanded) ClawTheme.radii.editor else ClawTheme.radii.sheet)
-
-    Surface(
-      modifier =
-        Modifier
-          .weight(1f)
-          .onGloballyPositioned(onInputPositioned)
-          .testTag("chat-composer-surface")
-          .dropShadow(shape, Shadow(radius = 3.dp, color = Color.Black.copy(alpha = 0.04f), offset = DpOffset(0.dp, 1.dp))),
-      shape = shape,
-      color = ClawTheme.colors.surface,
-      contentColor = ClawTheme.colors.text,
-      border = BorderStroke(1.dp, ClawTheme.colors.hairline),
+    ComposerSurface(
+      radius = if (expanded) ClawTheme.radii.editor else ClawTheme.radii.sheet,
+      modifier = Modifier.weight(1f).onGloballyPositioned(onInputPositioned).testTag("chat-composer-surface"),
     ) {
       ChatComposerFrame(
         expanded = expanded,
-        attachments = { if (attachments.isNotEmpty() && !compactHeight && !detailsExpanded) ChatDraftAttachments(attachments, onRemove = onRemoveAttachment, onRetry = onRetryAttachment) },
+        attachments = { if (attachments.isNotEmpty() && !dictationActive && !compactHeight && !detailsExpanded) ChatDraftAttachments(attachments, onRemove = onRemoveAttachment, onRetry = onRetryAttachment) },
         editor = {
           ChatTextFieldValueAdapter(
-            value = value,
-            onValueChange = onValueChange,
+            // The words appear where they will land; the draft itself changes only when they are kept.
+            value = if (dictationActive) appendChatDictationTranscript(value, dictationPartialTranscript) else value,
+            onValueChange = { if (!dictationActive) onValueChange(it) },
             keyHandler = hardwareEnterHandler,
           ) { textFieldValue, updateTextFieldValue ->
             val focusRequester = remember { FocusRequester() }
@@ -458,6 +450,7 @@ internal fun ChatComposer(
             BasicTextField(
               value = textFieldValue,
               enabled = inputEnabled,
+              readOnly = dictationActive,
               keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
               // A pending IME callback must not edit the draft behind Details.
               onValueChange = { if (inputEnabled) updateTextFieldValue(it) },
@@ -501,10 +494,33 @@ internal fun ChatComposer(
             )
           }
         },
+        capture =
+          if (!dictationActive) {
+            null
+          } else {
+            {
+              ChatDictationRow(
+                state = dictationState,
+                level = dictationLevel,
+                sending = dictationSending,
+                sendEnabled =
+                  inputEnabled && (hasContent || dictationPartialTranscript.isNotBlank()) &&
+                    chatComposerSendEnabled(
+                      voiceNoteState = voiceNoteState,
+                      talkActive = talkActive,
+                      hasContent = true,
+                      shareStaging = shareStaging || attachments.any { it.preparation != AttachmentPreparation.Ready },
+                      sendInFlight = sendInFlight,
+                      modelUnavailable = modelUnavailableMessage != null,
+                    ),
+                onCancel = onCancelDictation,
+                onFinish = onToggleDictation,
+                onSend = onSendDictation,
+              )
+            }
+          },
         activity = {
           ChatComposerActivity(
-            dictationState = dictationState,
-            partialTranscript = dictationPartialTranscript,
             preparingAttachments = shareStaging,
             queuingMessage = sendInFlight,
             modifier = Modifier.padding(horizontal = 14.dp),
@@ -567,15 +583,14 @@ internal fun ChatComposer(
                 onStartVoiceNote = onStartVoiceNote,
                 onOpenVoiceOptions = if (ownerReady && (dictationEnabled || recordVoiceNoteEnabled)) ({ voiceOptionsExpanded = true }) else null,
               )
-              FoldAwareDropdownMenu(
-                expanded = voiceOptionsExpanded,
-                onDismissRequest = { voiceOptionsExpanded = false },
-                items =
-                  buildList {
-                    if (ownerReady && dictationEnabled) add(FoldAwareMenuItem("dictation", nativeString("Dictation"), onToggleDictation, Icons.Default.Mic))
-                    if (ownerReady && recordVoiceNoteEnabled) add(FoldAwareMenuItem("voice-note", voiceNoteRecordLabel(), onStartVoiceNote, Icons.Default.Mic))
-                  },
-              )
+              if (voiceOptionsExpanded) {
+                ChatVoiceOptionsSheet(
+                  onDictate = onToggleDictation.takeIf { ownerReady && dictationEnabled },
+                  onRecordVoiceNote = onStartVoiceNote.takeIf { ownerReady && recordVoiceNoteEnabled },
+                  onStartTalk = onToggleTalk.takeIf { inputEnabled && !talkStarting },
+                  onDismiss = { voiceOptionsExpanded = false },
+                )
+              }
             }
           }
           when (resolveChatComposerPrimaryAction(talkActive, activeRunCount > 0, hasContent)) {
@@ -648,14 +663,17 @@ internal fun ChatComposer(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         if (voiceNoteState is VoiceNoteRecorderState.Recording || voiceNoteState is VoiceNoteRecorderState.Preparing) {
-          VoiceNoteControls(
-            preparing = voiceNoteState is VoiceNoteRecorderState.Preparing,
-            elapsedMs = voiceNoteElapsedMs,
-            level = voiceNoteLevel,
-            onCancel = onCancelVoiceNote,
-            onDone = onFinishVoiceNote,
-            modifier = Modifier.weight(1f),
-          )
+          ComposerSurface(ClawTheme.radii.editor, Modifier.weight(1f)) {
+            Box(Modifier.padding(start = 4.dp, top = 2.dp, end = 4.dp, bottom = 4.dp)) {
+              ChatVoiceNoteRow(
+                elapsedMs = voiceNoteElapsedMs,
+                level = voiceNoteLevel,
+                preparing = voiceNoteState is VoiceNoteRecorderState.Preparing,
+                onCancel = onCancelVoiceNote,
+                onSend = onSendVoiceNote,
+              )
+            }
+          }
         } else {
           key(owner.gatewayStableId, owner.agentId, owner.sessionKey) { inputContent(paneWidth) }
         }
@@ -693,12 +711,30 @@ internal fun ChatComposer(
   }
 }
 
+@Composable
+private fun ComposerSurface(
+  radius: Dp,
+  modifier: Modifier,
+  content: @Composable () -> Unit,
+) {
+  val shape = RoundedCornerShape(radius)
+  Surface(
+    modifier = modifier.dropShadow(shape, Shadow(radius = 3.dp, color = Color.Black.copy(alpha = 0.04f), offset = DpOffset(0.dp, 1.dp))),
+    shape = shape,
+    color = ClawTheme.colors.surface,
+    contentColor = ClawTheme.colors.text,
+    border = BorderStroke(1.dp, ClawTheme.colors.hairline),
+    content = content,
+  )
+}
+
 /** One set of children for both shapes: moving the editor instead of remounting it keeps its text composition and cursor. */
 @Composable
 private fun ChatComposerFrame(
   expanded: Boolean,
   attachments: @Composable () -> Unit,
   editor: @Composable () -> Unit,
+  capture: (@Composable () -> Unit)?,
   activity: @Composable () -> Unit,
   start: @Composable RowScope.() -> Unit,
   middle: @Composable () -> Unit,
@@ -709,9 +745,15 @@ private fun ChatComposerFrame(
       Box { attachments() }
       Box { editor() }
       Box { activity() }
-      Row(content = start)
-      Box(contentAlignment = Alignment.CenterEnd) { if (expanded) middle() }
-      Row(content = end)
+      Row { if (capture == null) start() }
+      Box(contentAlignment = Alignment.CenterEnd) {
+        if (capture != null) {
+          capture()
+        } else if (expanded) {
+          middle()
+        }
+      }
+      Row { if (capture == null) end() }
     },
   ) { measurables, constraints ->
     val attachmentsItem = measurables.first()
@@ -721,7 +763,7 @@ private fun ChatComposerFrame(
     val loose = Constraints(maxWidth = width)
     val startPart = startItem.measure(loose)
     val endPart = endItem.measure(loose)
-    val controls = maxOf(startPart.height, endPart.height)
+    val controls = if (capture == null) maxOf(startPart.height, endPart.height) else 52.dp.roundToPx()
     val between = (width - edge * 2 - startPart.width - endPart.width).coerceAtLeast(0)
     if (expanded) {
       val top = 2.dp.roundToPx()

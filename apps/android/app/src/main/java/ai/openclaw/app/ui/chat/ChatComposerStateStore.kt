@@ -28,6 +28,8 @@ internal data class ChatComposerSendRequest(
   val owner: ChatComposerOwner,
   val message: String,
   val attachments: List<PendingAttachment>,
+  /** Carries only [attachments]; the draft it was sent from keeps its text and files. */
+  val standalone: Boolean = false,
 )
 
 internal data class ChatComposerSendStart(
@@ -146,6 +148,22 @@ internal class ChatComposerStateStore(
       )
     }
 
+  /** Sends a finished recording by itself. Null leaves the recording with the caller. */
+  fun beginVoiceNoteSend(
+    owner: ChatComposerOwner,
+    mediaAuthorizationId: String,
+    recording: PendingAttachment,
+  ): ChatComposerSendRequest? =
+    synchronized(lock) {
+      if (mediaOwners[mediaAuthorizationId] != owner || owner in sendStatesState.value) return@synchronized null
+      val commandId = UUID.randomUUID().toString()
+      if (!textDrafts.beginAdmission(commandId, owner, "")) return@synchronized null
+      mediaOwners.remove(mediaAuthorizationId)
+      sendStatesState.value =
+        sendStatesState.value + (owner to ChatComposerSendState(activeOperationIds = setOf(commandId)))
+      ChatComposerSendRequest(commandId, owner, message = "", attachments = listOf(recording), standalone = true)
+    }
+
   fun completeSend(
     request: ChatComposerSendRequest,
     accepted: Boolean?,
@@ -167,6 +185,9 @@ internal class ChatComposerStateStore(
           resolvedOwner,
           request.attachments.mapTo(linkedSetOf()) { attachment -> attachment.id },
         )
+      } else if (request.standalone) {
+        // A refused recording exists nowhere else, so it waits in the draft.
+        addAttachments(resolvedOwner, request.attachments)
       }
       finishActiveSendLocked(
         owner = request.owner,

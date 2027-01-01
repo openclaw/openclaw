@@ -624,6 +624,7 @@ internal fun ChatScreen(
     )
   val modelUnavailableMessage = chatModelUnavailableText(modelUnavailableReason)
   val micCaptureActive = micEnabled || micIsListening || micCooldown || talkModeEnabled || talkModeListening
+  var sendVoiceNoteId by remember { mutableStateOf<String?>(null) }
   val voiceNoteRecorder =
     rememberVoiceNoteRecorderController(
       viewModel = viewModel,
@@ -631,7 +632,10 @@ internal fun ChatScreen(
       mainSessionKey = mainSessionKey,
       onFinished = { recordingId, attachment ->
         val lease = voiceNoteCommitCheckpoint.consume(recordingId) ?: return@rememberVoiceNoteRecorderController
-        composerState.addAuthorizedAttachments(lease.owner, lease.authorizationId, listOf(attachment))
+        // Only Send delivers a recording; one that stops at its time limit waits in the draft.
+        val sent = sendVoiceNoteId == recordingId && viewModel.sendChatVoiceNote(lease.owner, lease.authorizationId, attachment, viewModel.chatThinkingLevel.value)
+        if (!sent) composerState.addAuthorizedAttachments(lease.owner, lease.authorizationId, listOf(attachment))
+        sendVoiceNoteId = null
       },
     )
   val voiceNoteState by voiceNoteRecorder.state.collectAsState()
@@ -640,7 +644,9 @@ internal fun ChatScreen(
   val dictationController = rememberChatDictationController(viewModel)
   val dictationState by dictationController.state.collectAsState()
   val dictationPartialTranscript by dictationController.partialTranscript.collectAsState()
+  val dictationLevel by dictationController.inputLevel.collectAsState()
   val dictationActive = dictationState.isActive
+  var sendAfterDictation by remember(composerOwner) { mutableStateOf(false) }
 
   fun importPickedMedia(
     lease: ChatComposerMediaLease,
@@ -665,6 +671,15 @@ internal fun ChatScreen(
       val lease = filePickerOwnerCheckpoint.consume() ?: return@rememberLauncherForActivityResult
       importPickedMedia(lease, listOfNotNull(uri))
     }
+
+  fun submitDraft(owner: ChatComposerOwner) {
+    // Re-read the ViewModel so a stale click callback cannot beat StateFlow recomposition.
+    if (viewModel.chatShareDraftForOwner(owner, mainSessionKey) != null || owner in composerState.sendStates.value) return
+    if (!viewModel.isCurrentChatComposerOwner(owner)) return
+    val result = viewModel.beginChatComposerSend(owner = owner, thinking = viewModel.chatThinkingLevel.value)
+    sendMessageTooLong = result == ChatComposerSendStartResult.MessageTooLong
+    sendCheckpointFull = result == ChatComposerSendStartResult.CheckpointFull
+  }
 
   LaunchedEffect(composerOwner) {
     dictationController.cancel()
@@ -1118,9 +1133,23 @@ internal fun ChatScreen(
         }
       },
       onCancelVoiceNote = voiceNoteRecorder::cancel,
-      onFinishVoiceNote = voiceNoteRecorder::finish,
+      onSendVoiceNote = {
+        sendVoiceNoteId = voiceNoteCommitCheckpoint.activeRequestId
+        voiceNoteRecorder.finish()
+      },
       dictationState = dictationState,
       dictationPartialTranscript = dictationPartialTranscript,
+      dictationLevel = dictationLevel,
+      dictationSending = sendAfterDictation,
+      onCancelDictation = {
+        sendAfterDictation = false
+        dictationController.cancel()
+      },
+      onSendDictation = {
+        sendAfterDictation = true
+        // Speech that already ended is being transcribed; finishing it again would discard the words.
+        if (dictationState != ChatDictationState.Transcribing) dictationController.finish()
+      },
       dictationEnabled =
         !talkActive &&
           pendingRunCount == 0 &&
@@ -1133,13 +1162,12 @@ internal fun ChatScreen(
         } else {
           scope.launch {
             val ownerSnapshot = composerOwner
-            val transcript = dictationController.start()
-            // Recognition can finish after navigation. Only the composer that started
-            // dictation may receive its transcript; otherwise a late result crosses drafts.
-            if (transcript != null && viewModel.isCurrentChatComposerOwner(ownerSnapshot)) {
-              inputDrafts[ownerSnapshot] =
-                appendChatDictationTranscript(inputDrafts[ownerSnapshot], transcript)
-            }
+            val result = dictationController.startForDraft()
+            val send = sendAfterDictation && result?.isFinal == true
+            sendAfterDictation = false
+            if (result == null || !viewModel.isCurrentChatComposerOwner(ownerSnapshot)) return@launch
+            inputDrafts[ownerSnapshot] = appendChatDictationTranscript(inputDrafts[ownerSnapshot], result.text)
+            if (send) submitDraft(ownerSnapshot)
           }
         }
       },
@@ -1168,22 +1196,7 @@ internal fun ChatScreen(
       onRetryConnection = viewModel::refreshGatewayConnection,
       onOpenProvidersModels = ::openProviderSignIn,
       onAbort = viewModel::abortChat,
-      onSend = {
-        // Re-read the ViewModel so a stale click callback cannot beat StateFlow recomposition.
-        val currentShare = viewModel.chatShareDraftForOwner(composerOwner, mainSessionKey)
-        if (currentShare != null || composerOwner in sendStates) {
-          return@ChatComposer
-        }
-        val ownerSnapshot = composerOwner
-        if (!viewModel.isCurrentChatComposerOwner(ownerSnapshot)) return@ChatComposer
-        val result =
-          viewModel.beginChatComposerSend(
-            owner = ownerSnapshot,
-            thinking = thinkingLevel,
-          )
-        sendMessageTooLong = result == ChatComposerSendStartResult.MessageTooLong
-        sendCheckpointFull = result == ChatComposerSendStartResult.CheckpointFull
-      },
+      onSend = { submitDraft(composerOwner) },
     )
   }
 
