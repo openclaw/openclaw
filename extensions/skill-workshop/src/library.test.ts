@@ -852,6 +852,49 @@ describe("archiveUnusedWorkshopSkills", () => {
     expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
   });
 
+  it("counts a case-insensitive replacement once when lstat matches an existing file", async () => {
+    const skillDir = path.join(resolveWorkshopSkillsDir({}, "main"), "case-skill");
+    await lib.createWorkshopSkill(ctx, {
+      name: "case-skill",
+      content: skill("case-skill", "steps"),
+    });
+    await lib.writeWorkshopSkillFile(ctx, {
+      name: "case-skill",
+      filePath: "references/Guide.md",
+      content: `${"g".repeat(26_000)}\n`,
+    });
+    const canonicalPath = path.join(skillDir, "references", "Guide.md");
+    const aliasPath = path.join(skillDir, "references", "guide.md");
+    const canonicalStat = await fs.lstat(canonicalPath);
+    const origLstat = fs.lstat.bind(fs);
+    const spy = vi.spyOn(fs, "lstat").mockImplementation(async (targetPath, opts) => {
+      if (path.resolve(String(targetPath)) === path.resolve(aliasPath)) {
+        return canonicalStat;
+      }
+      return await origLstat(targetPath, opts);
+    });
+    try {
+      await expect(
+        lib.enforceWorkshopSkillMarkdownBytes(
+          { skillDir, target: { config: {}, agentId: "main" } },
+          "case-skill",
+          [["references/guide.md", `${"n".repeat(26_000)}\n`]],
+          {},
+        ),
+      ).resolves.toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+    await expect(
+      lib.enforceWorkshopSkillMarkdownBytes(
+        { skillDir, target: { config: {}, agentId: "main" } },
+        "case-skill",
+        [["references/guide.md", `${"n".repeat(26_000)}\n`]],
+        {},
+      ),
+    ).rejects.toThrow("markdown files would total");
+  });
+
   it("keeps the observation window across observed turns", async () => {
     await baselineStore().delete("main");
     await createNamed("stale");

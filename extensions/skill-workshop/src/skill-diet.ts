@@ -30,7 +30,7 @@ import {
   WorkshopWriteError,
 } from "./library.js";
 import { getWorkshopRuntime, workshopLog } from "./runtime.js";
-import { MAX_BODY_BYTES } from "./skill-lint.js";
+import { findBlockingSkillLintErrorInBundle, MAX_BODY_BYTES } from "./skill-lint.js";
 import { resolveWorkshopSkillsDir } from "./skills-root.js";
 
 type DietSkillTarget = { config: OpenClawConfig; agentId: string; skillName: string };
@@ -308,8 +308,15 @@ function buildCandidate(params: {
   }
   for (const [file, content] of files) {
     validateWorkshopSkillFile(params.config, params.name, file, content, {
-      previousContent: params.liveSkillMd,
+      checkBlockingLint: false,
     });
+  }
+  const blockingLint = findBlockingSkillLintErrorInBundle(
+    files.map(([, content]) => content),
+    params.liveSkillMd,
+  );
+  if (blockingLint) {
+    throw new WorkshopWriteError(blockingLint);
   }
   return { skillMd, references };
 }

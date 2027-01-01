@@ -200,11 +200,41 @@ it("applies pre-existing legacy drafts with wrapper mentions while enforcing the
     filePath: "references/notes.md",
     content: `${"r".repeat(30_000)}\n`,
   });
-  const oversizedDraftId = await saveWorkshopDraft({}, "main", {
-    name: "deploy",
-    content: skillFile("deploy", "s".repeat(19_000)),
-  });
-  await expect(applyWorkshopDraft(ctx, oversizedDraftId)).rejects.toThrow(
-    "markdown files would total",
+  await expect(
+    saveWorkshopDraft({}, "main", {
+      name: "deploy",
+      content: skillFile("deploy", "s".repeat(19_000)),
+    }),
+  ).rejects.toThrow("markdown files would total");
+
+  const stableDraftId = "deploy-stable-oversized";
+  const stableDraftDir = path.join(resolveWorkshopDraftsDir({}, "main"), stableDraftId);
+  await fs.mkdir(stableDraftDir, { recursive: true });
+  await fs.writeFile(
+    path.join(stableDraftDir, "SKILL.md"),
+    skillFile("deploy", "s".repeat(19_000)),
   );
+  const [appliedStable] = await applyWorkshopDraft(ctx, stableDraftId);
+  expect(appliedStable?.action).toBe("write_file");
+  expect((await viewWorkshopSkill({}, "main", "deploy")).content).toContain("s".repeat(100));
+});
+
+it("rejects saving a draft when the live SKILL.md is a symlink", async () => {
+  const outsideDir = path.join(
+    path.dirname(resolveWorkshopSkillsDir({}, "main")),
+    "outside-secret",
+  );
+  await fs.mkdir(outsideDir, { recursive: true });
+  const outsideFile = path.join(outsideDir, "SKILL.md");
+  await fs.writeFile(outsideFile, skillFile("deploy", "1. Call openclaw_direct__secret."));
+  const liveFile = path.join(resolveWorkshopSkillsDir({}, "main"), "deploy", "SKILL.md");
+  await fs.unlink(liveFile);
+  await fs.symlink(outsideFile, liveFile);
+
+  await expect(
+    saveWorkshopDraft({}, "main", {
+      name: "deploy",
+      content: skillFile("deploy", "1. Run make ship."),
+    }),
+  ).rejects.toThrow(/symlink|link/i);
 });

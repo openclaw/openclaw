@@ -8,6 +8,7 @@ import {
   listSkillCopyFiles,
   MAX_SKILL_SUPPORT_FILE_BYTES,
   readSkillCopyFile,
+  readSkillFile,
   SKILL_FILE,
   splitSkillFrontmatter,
 } from "openclaw/plugin-sdk/skill-authoring-runtime";
@@ -18,6 +19,7 @@ import {
 } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { resolveSkillWorkshopConfig } from "./config.js";
 import {
+  enforceWorkshopSkillMarkdownBytes,
   EXISTING_SKILL_NAME_PATTERN,
   mutateSkill,
   NEW_SKILL_NAME_PATTERN,
@@ -112,13 +114,17 @@ export async function saveWorkshopDraft(
       `Invalid skill name "${params.name}": use lowercase letters, digits, or hyphens (e.g. "deploy-staging").`,
     );
   }
-  const liveSkillPath = path.join(
-    resolveWorkshopSkillsDir(config, agentId),
-    params.name,
-    SKILL_FILE,
-  );
-  const previousContent = await fs.readFile(liveSkillPath, "utf8").catch(() => undefined);
+  const liveSkillDir = path.join(resolveWorkshopSkillsDir(config, agentId), params.name);
+  const previousContent =
+    (await readSkillFile({ config, agentId, skillName: params.name, filePath: SKILL_FILE })) ??
+    undefined;
   validateWorkshopSkillFile(config, params.name, SKILL_FILE, params.content, { previousContent });
+  await enforceWorkshopSkillMarkdownBytes(
+    { skillDir: liveSkillDir, target: { config, agentId } },
+    params.name,
+    [[SKILL_FILE, params.content]],
+    config,
+  );
   if ((await listWorkshopDrafts(config, agentId)).length >= MAX_DRAFTS) {
     throw new WorkshopWriteError(
       `${MAX_DRAFTS} drafts are already waiting for review. Save nothing; the user reviews drafts with /learn drafts.`,
@@ -261,7 +267,9 @@ async function applyDraft(
                 `Skill "${name}" changed while the draft was being applied; open the draft again.`,
               );
             }
-            const versionId = await publishSkillOverlay(paths, files);
+            const versionId = await publishSkillOverlay(paths, files, {
+              enforceMarkdownBudget: false,
+            });
             return { summary, ...(versionId ? { versionId } : {}) };
           }),
         ];

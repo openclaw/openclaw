@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { findBlockingSkillLintError, skillWriteAdvisories } from "./skill-lint.js";
+import {
+  findBlockingSkillLintError,
+  findBlockingSkillLintErrorInBundle,
+  skillWriteAdvisories,
+} from "./skill-lint.js";
 
 const skill = (description: string, body: string) =>
   `---\nname: demo\ndescription: ${description}\n---\n\n${body}\n`;
@@ -89,5 +93,26 @@ describe("skillWriteAdvisories", () => {
     expect(findBlockingSkillLintError(`${legacy}3. Call functions.exec too.\n`, legacy)).toMatch(
       /internal harness wrapper "functions\.exec"/,
     );
+
+    const singleLegacy = skill(CLEAN_DESCRIPTION, "1. Call openclaw_direct__node_exec.");
+    expect(
+      findBlockingSkillLintErrorInBundle(
+        [
+          skill(CLEAN_DESCRIPTION, "1. See references/legacy.md."),
+          "# Legacy\nCall openclaw_direct__node_exec.\n",
+        ],
+        singleLegacy,
+      ),
+    ).toBeUndefined();
+    expect(
+      findBlockingSkillLintErrorInBundle(
+        [
+          skill(CLEAN_DESCRIPTION, "1. See references/a.md and references/b.md."),
+          "# openclaw_direct__node_exec\n",
+          "# Legacy\nCall openclaw_direct__node_exec.\n",
+        ],
+        singleLegacy,
+      ),
+    ).toMatch(/internal harness wrapper "openclaw_direct__node_exec"/);
   });
 });

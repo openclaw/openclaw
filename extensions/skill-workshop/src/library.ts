@@ -101,8 +101,15 @@ function workshopSkillMarkdownByteLimit(config: OpenClawConfig): number {
   );
 }
 
-async function enforceWorkshopSkillMarkdownBytes(
-  paths: SkillPaths,
+function sameFileIdentity(
+  left: { dev: number; ino: number },
+  right: { dev: number; ino: number },
+): boolean {
+  return left.ino !== 0 && right.ino !== 0 && left.dev === right.dev && left.ino === right.ino;
+}
+
+export async function enforceWorkshopSkillMarkdownBytes(
+  paths: Pick<SkillPaths, "skillDir" | "target">,
   name: string,
   updates: ReadonlyArray<readonly [string, string | Buffer]>,
   config: OpenClawConfig,
@@ -123,20 +130,64 @@ async function enforceWorkshopSkillMarkdownBytes(
   const existingFiles = (await pathExists(paths.skillDir))
     ? (await listSkillFiles({ ...paths.target, skillName: name })).files
     : [];
-  let previousTotalBytes = 0;
-  let totalBytes = 0;
-  const seen = new Set<string>();
+  const existingEntries: Array<{
+    filePath: string;
+    lower: string;
+    stat: Awaited<ReturnType<typeof fs.lstat>> | undefined;
+    prevBytes: number;
+  }> = [];
+  const existingByPath = new Map<string, (typeof existingEntries)[number]>();
+  const existingByLower = new Map<string, Array<(typeof existingEntries)[number]>>();
   for (const existing of existingFiles) {
     if (!isMarkdownSkillFile(existing)) {
       continue;
     }
     const stat = await fs.lstat(path.join(paths.skillDir, existing)).catch(() => undefined);
-    const prevBytes = stat?.isFile() ? stat.size : 0;
-    previousTotalBytes += prevBytes;
-    totalBytes += markdownUpdates.get(existing) ?? prevBytes;
-    seen.add(existing);
+    const entry = {
+      filePath: existing,
+      lower: existing.toLowerCase(),
+      stat,
+      prevBytes: stat?.isFile() ? stat.size : 0,
+    };
+    existingEntries.push(entry);
+    existingByPath.set(existing, entry);
+    const bucket = existingByLower.get(entry.lower);
+    if (bucket) {
+      bucket.push(entry);
+    } else {
+      existingByLower.set(entry.lower, [entry]);
+    }
   }
+  const resolvedUpdates = new Map<string, number>();
   for (const [filePath, bytes] of markdownUpdates) {
+    let targetKey = filePath;
+    if (!existingByPath.has(filePath)) {
+      const candidates = existingByLower.get(filePath.toLowerCase());
+      if (candidates?.length) {
+        const targetStat = await fs
+          .lstat(path.join(paths.skillDir, filePath))
+          .catch(() => undefined);
+        if (targetStat?.isFile()) {
+          const match = candidates.find(
+            (candidate) => candidate.stat?.isFile() && sameFileIdentity(candidate.stat, targetStat),
+          );
+          if (match) {
+            targetKey = match.filePath;
+          }
+        }
+      }
+    }
+    resolvedUpdates.set(targetKey, bytes);
+  }
+  let previousTotalBytes = 0;
+  let totalBytes = 0;
+  const seen = new Set<string>();
+  for (const entry of existingEntries) {
+    previousTotalBytes += entry.prevBytes;
+    totalBytes += resolvedUpdates.get(entry.filePath) ?? entry.prevBytes;
+    seen.add(entry.filePath);
+  }
+  for (const [filePath, bytes] of resolvedUpdates) {
     if (!seen.has(filePath)) {
       totalBytes += bytes;
     }
@@ -738,13 +789,16 @@ export async function restoreWorkshopSkill(
 export async function publishSkillOverlay(
   paths: MutationPaths,
   files: ReadonlyArray<readonly [string, string | Buffer]>,
+  options?: { enforceMarkdownBudget?: boolean },
 ): Promise<string | undefined> {
-  await enforceWorkshopSkillMarkdownBytes(
-    paths,
-    path.basename(paths.skillDir),
-    files,
-    paths.target.config,
-  );
+  if (options?.enforceMarkdownBudget !== false) {
+    await enforceWorkshopSkillMarkdownBytes(
+      paths,
+      path.basename(paths.skillDir),
+      files,
+      paths.target.config,
+    );
+  }
   const live = await pathExists(paths.skillDir);
   return await publishSkillBundle(paths, "write_file", async (staging) => {
     if (live) {

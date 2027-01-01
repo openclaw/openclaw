@@ -26,19 +26,33 @@ function countInternalHarnessWrappers(
   return counts;
 }
 
-export function findBlockingSkillLintError(
-  content: string,
+export function findBlockingSkillLintErrorInBundle(
+  contents: readonly string[],
   previousContent = "",
 ): string | undefined {
   const previousCounts = previousContent
     ? countInternalHarnessWrappers(previousContent)
     : undefined;
-  for (const [key, { raw, count }] of countInternalHarnessWrappers(content)) {
+  const totalCounts = new Map<string, { raw: string; count: number }>();
+  for (const content of contents) {
+    for (const [key, { raw, count }] of countInternalHarnessWrappers(content)) {
+      const existing = totalCounts.get(key);
+      totalCounts.set(key, { raw: existing?.raw ?? raw, count: (existing?.count ?? 0) + count });
+    }
+  }
+  for (const [key, { raw, count }] of totalCounts) {
     if (count > (previousCounts?.get(key)?.count ?? 0)) {
       return `Skill references internal harness wrapper "${raw}"; name the portable tool or CLI command instead.`;
     }
   }
   return undefined;
+}
+
+export function findBlockingSkillLintError(
+  content: string,
+  previousContent = "",
+): string | undefined {
+  return findBlockingSkillLintErrorInBundle([content], previousContent);
 }
 
 function lintSkillMarkdown(content: string): { rule: string; message: string }[] {

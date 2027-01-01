@@ -60,4 +60,38 @@ describe("resolveGatewayScopedTools input provenance", () => {
     expect(createTools).toHaveBeenCalledOnce();
     expect(createTools.mock.calls[0]?.[0]).toMatchObject({ runId: "wake-run", inputProvenance });
   });
+
+  it("forwards runTrigger and scheduledRun for admitted loopback scheduled/hook turns", async () => {
+    await resolveGatewayScopedTools({
+      cfg: {},
+      sessionKey: "agent:main:main",
+      runId: "hook-run",
+      senderIsOwner: false,
+      surface: "loopback",
+      trigger: "event",
+      scheduledToolPolicy: { version: 1, mode: "trusted" },
+    });
+
+    expect(createTools).toHaveBeenCalledOnce();
+    expect(createTools.mock.calls[0]?.[0]).toMatchObject({
+      runId: "hook-run",
+      runTrigger: "event",
+      scheduledRun: true,
+    });
+  });
+
+  it("leaves scheduledRun undefined for ordinary loopback user turns", async () => {
+    await resolveGatewayScopedTools({
+      cfg: {},
+      sessionKey: "agent:main:main",
+      runId: "user-run",
+      senderIsOwner: true,
+      surface: "loopback",
+      trigger: "user",
+    });
+
+    expect(createTools).toHaveBeenCalledOnce();
+    expect(createTools.mock.calls[0]?.[0]?.runTrigger).toBe("user");
+    expect(createTools.mock.calls[0]?.[0]?.scheduledRun).toBeUndefined();
+  });
 });
