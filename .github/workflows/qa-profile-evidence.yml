@@ -130,7 +130,7 @@ jobs:
   - name: Verify direct dispatch and parent evidence
     id: gate
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-    env:
+    env: &qa-dispatch-identity
       WORKFLOW_REF: ${{ github.workflow_ref }}
       WORKFLOW_SHA: ${{ github.workflow_sha }}
       HOSTED: ${{ runner.environment }}
@@ -240,10 +240,7 @@ jobs:
   - name: Verify direct dispatch and parent evidence
     id: gate
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-    env:
-      WORKFLOW_REF: ${{ github.workflow_ref }}
-      WORKFLOW_SHA: ${{ github.workflow_sha }}
-      HOSTED: ${{ runner.environment }}
+    env: *qa-dispatch-identity
     with:
       retries: 0
       script: |
@@ -355,10 +352,7 @@ jobs:
   - name: Verify direct dispatch and parent evidence
     id: gate
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-    env:
-      WORKFLOW_REF: ${{ github.workflow_ref }}
-      WORKFLOW_SHA: ${{ github.workflow_sha }}
-      HOSTED: ${{ runner.environment }}
+    env: *qa-dispatch-identity
     with:
       retries: 0
       script: |
@@ -472,10 +466,7 @@ jobs:
   - name: Verify direct dispatch and parent evidence
     id: gate
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-    env:
-      WORKFLOW_REF: ${{ github.workflow_ref }}
-      WORKFLOW_SHA: ${{ github.workflow_sha }}
-      HOSTED: ${{ runner.environment }}
+    env: *qa-dispatch-identity
     with:
       retries: 0
       script: |
@@ -596,10 +587,7 @@ jobs:
   - name: Verify direct dispatch and parent evidence
     id: gate
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-    env:
-      WORKFLOW_REF: ${{ github.workflow_ref }}
-      WORKFLOW_SHA: ${{ github.workflow_sha }}
-      HOSTED: ${{ runner.environment }}
+    env: *qa-dispatch-identity
     with:
       retries: 0
       script: |
@@ -706,10 +694,7 @@ jobs:
   - name: Verify direct dispatch and parent evidence
     id: gate
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-    env:
-      WORKFLOW_REF: ${{ github.workflow_ref }}
-      WORKFLOW_SHA: ${{ github.workflow_sha }}
-      HOSTED: ${{ runner.environment }}
+    env: *qa-dispatch-identity
     with:
       retries: 0
       script: |
@@ -801,10 +786,7 @@ jobs:
   - name: Verify direct dispatch and parent evidence
     id: gate
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-    env:
-      WORKFLOW_REF: ${{ github.workflow_ref }}
-      WORKFLOW_SHA: ${{ github.workflow_sha }}
-      HOSTED: ${{ runner.environment }}
+    env: *qa-dispatch-identity
     with:
       retries: 0
       script: |
@@ -891,10 +873,7 @@ jobs:
   - name: Verify direct dispatch and parent evidence
     id: gate
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-    env:
-      WORKFLOW_REF: ${{ github.workflow_ref }}
-      WORKFLOW_SHA: ${{ github.workflow_sha }}
-      HOSTED: ${{ runner.environment }}
+    env: *qa-dispatch-identity
     with:
       retries: 0
       script: |
@@ -996,6 +975,98 @@ jobs:
           core.setOutput("deadline",String(Math.floor(created/1000)+1800));core.setOutput("authorized","true");
         } catch {core.setFailed("agent-tools-037 HOLD: "+check);}
 
+ authorize_config_reload_001:
+  name: Authorize config-reload-001
+  if: inputs.qa_profile == 'config-reload-001'
+  permissions:
+    contents: read
+  runs-on: ubuntu-24.04
+  timeout-minutes: 2
+  outputs:
+    authorized: ${{ steps.gate.outputs.authorized }}
+    deadline: ${{ steps.gate.outputs.deadline }}
+  steps:
+  - name: Verify direct dispatch and parent evidence
+    id: gate
+    uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+    env: *qa-dispatch-identity
+    with:
+      retries: 0
+      script: |
+        const parent = "cc409c275669a5b0154dacace5deaeb2a74378b3";
+        const repo = "openclaw/openclaw", file = ".github/workflows/qa-profile-evidence.yml";
+        const branch = "validation/chaos-claw-healthy-abe3dc4a", current = context.sha;
+        const prior = 53063403610;
+        const deadline = performance.now()+80000;
+        let calls = 0, bytes = 0, check = "origin";
+        const ok = v => { if (!v) throw Error("hold"); };
+        const timeout = () => { const left = Math.floor(deadline-performance.now()); ok(left>0); return AbortSignal.timeout(left); };
+        const get = async (label,path,prefix=false) => {
+          check=label; ok(++calls<=5);
+          const r=await fetch("https://api.github.com/repos/"+repo+path,{
+            redirect:"error", signal:timeout(),
+            headers:{Accept:"application/vnd.github+json","User-Agent":"openclaw-qa-config-reload-001","X-GitHub-Api-Version":"2022-11-28"}});
+          core.info(label+" HTTP="+r.status);
+          ok(r.status===200 && !r.headers.has("retry-after") && (prefix || !r.headers.has("link")));
+          const remaining=r.headers.get("x-ratelimit-remaining");
+          ok(/^\d+$/.test(remaining||"") && Number(remaining)>=8-calls);
+          const parts=[]; let size=0;
+          for await (const part of r.body) {size+=part.length; bytes+=part.length;ok(size<=262144 && bytes<=2097152 && performance.now()<deadline);parts.push(part);}
+          return JSON.parse(Buffer.concat(parts).toString("utf8"));
+        };
+        try {
+          const i=context.payload.inputs||{}, a=context.actor, ref="refs/heads/"+branch;
+          ok(context.eventName==="workflow_dispatch" && context.repo.owner+"/"+context.repo.repo===repo &&
+            context.ref===ref && process.env.WORKFLOW_REF===repo+"/"+file+"@"+ref && process.env.WORKFLOW_SHA===current &&
+            /^[a-f0-9]{40}$/.test(current) && current!==parent && /^[a-z0-9][a-z0-9-]{0,38}$/i.test(a) &&
+            process.env.GITHUB_RUN_ATTEMPT==="1" && process.env.HOSTED==="github-hosted" &&
+            process.env.RUNNER_OS==="Linux" && process.env.RUNNER_ARCH==="X64" && i.qa_profile==="config-reload-001" &&
+            i.ref===current && i.expected_sha===current && i.trusted_ref===parent && String(i.allow_failures)==="false" &&
+            !i.journal_xz && !i.runner_group);
+          check="actor-permission";
+          const perm=await github.rest.repos.getCollaboratorPermissionLevel({...context.repo,username:a,
+            request:{retries:0,signal:timeout()}});
+          ok(["write","maintain","admin"].includes(perm.data.permission));
+          // Coordinator precondition outside these five reads: after remote signature verification,
+          // retain total_count=0 and zero rows for the all-date, all-branch repository-level
+          // /actions/runs?head_sha=<this exact SHA>&per_page=2 BEFORE dispatch. Not a runner fetch.
+          const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=2&page=1",true);
+          const heads=[current,parent],parents=[parent,"eb486dcd569c8ce820e6e28a50fe93e885ec0c08"];
+          ok(Array.isArray(commits) && commits.length===2 && new Set(heads).size===2);
+          for(let n=0;n<2;n++){const c=commits[n];ok(c.sha===heads[n] && c.parents?.length===1 && c.parents[0].sha===parents[n] &&
+            c.commit?.verification?.verified===true && c.commit.verification.reason==="valid");}
+          const oneRun=async(head,profile,id,live)=>{
+            const result=await get(live?"unique-child":"unique-predecessor","/actions/workflows/qa-profile-evidence.yml/runs?event=workflow_dispatch&head_sha="+head+"&per_page=2&page=1");
+            ok(result.total_count===1 && result.workflow_runs?.length===1);const r=result.workflow_runs[0];
+            ok(r.id===id && r.head_sha===head && r.run_attempt===1 && r.path===file && r.event==="workflow_dispatch" &&
+              Number.isSafeInteger(r.workflow_id) && r.workflow_id>0 && r.repository?.full_name===repo && r.head_repository?.full_name===repo &&
+              r.head_branch===branch && r.actor?.login===a && r.triggering_actor?.login===a && r.display_title==="QA Profile Evidence "+profile+" "+head);
+            ok(live?r.status!=="completed" && r.conclusion===null:r.status==="completed" && r.conclusion==="failure");
+            return r;
+          };
+          const previous=await oneRun(parent,"agent-tools-037",prior,false);
+          const fresh=await oneRun(current,"config-reload-001",context.runId,true);
+          const created=Date.parse(fresh.created_at);
+          ok(previous.workflow_id===fresh.workflow_id && Date.parse(previous.created_at)<=created);
+          const jobs=await get("predecessor-jobs","/actions/runs/"+prior+"/attempts/1/jobs?per_page=100&page=1");
+          ok(jobs.total_count===46 && jobs.jobs?.length===46 && new Set(jobs.jobs.map(j=>j.id)).size===46);
+          for(const j of jobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===prior && j.run_attempt===1 &&
+            j.head_sha===parent && j.status==="completed" && j.conclusion===(j.id===164313588126?"success":j.id===164313653783?"failure":"skipped"));
+          const job=(id,name)=>{const hits=jobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
+          const step=(j,n,name,conclusion="success")=>{const hits=j.steps.filter(s=>s.name===name);ok(hits.length===1 && hits[0].number===n &&
+            hits[0].status==="completed" && hits[0].conclusion===conclusion);};
+          step(job(164313588126,"Authorize agent-tools-037"),2,"Verify direct dispatch and parent evidence");
+          const ran=job(164313653783,"Verify local TUI manual-action handoffs");
+          step(ran,6,"Observe five real local TUI manual-action prompts","failure");step(ran,7,"Retain only the bounded verified receipt");
+          const arts=await get("predecessor-artifacts","/actions/runs/"+prior+"/artifacts?per_page=100&page=1");
+          ok(arts.total_count===1 && arts.artifacts?.length===1);const z=arts.artifacts[0];
+          ok(z.id===18371155248 && z.size_in_bytes===1135 && z.name==="agent-tools-037-"+parent+"-"+prior+"-1" && z.expired===false &&
+            z.digest==="sha256:ff8286441f0dd6d36c02d93343c59270b96a207afae2e5bfa86b6fb6eb48763a" && z.workflow_run?.id===prior &&
+            z.workflow_run.head_sha===parent && z.workflow_run.head_branch===branch);
+          ok(calls===5 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
+          core.setOutput("deadline",String(Math.floor(created/1000)+1800));core.setOutput("authorized","true");
+        } catch {core.setFailed("config-reload-001 HOLD: "+check);}
+
  authorize_skill_snapshot_002:
   name: Authorize skill-snapshot-002
   if: inputs.qa_profile == 'skill-snapshot-002'
@@ -1010,10 +1081,7 @@ jobs:
   - name: Verify direct dispatch and parent evidence
     id: gate
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-    env:
-      WORKFLOW_REF: ${{ github.workflow_ref }}
-      WORKFLOW_SHA: ${{ github.workflow_sha }}
-      HOSTED: ${{ runner.environment }}
+    env: *qa-dispatch-identity
     with:
       retries: 0
       script: |
@@ -1105,10 +1173,7 @@ jobs:
   - name: Verify direct dispatch and parent evidence
     id: gate
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-    env:
-      WORKFLOW_REF: ${{ github.workflow_ref }}
-      WORKFLOW_SHA: ${{ github.workflow_sha }}
-      HOSTED: ${{ runner.environment }}
+    env: *qa-dispatch-identity
     with:
       retries: 0
       script: |
@@ -1200,10 +1265,7 @@ jobs:
   - name: Verify direct dispatch and parent evidence
     id: gate
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-    env:
-      WORKFLOW_REF: ${{ github.workflow_ref }}
-      WORKFLOW_SHA: ${{ github.workflow_sha }}
-      HOSTED: ${{ runner.environment }}
+    env: *qa-dispatch-identity
     with:
       retries: 0
       script: |
@@ -1295,10 +1357,7 @@ jobs:
   - name: Verify direct dispatch and parent evidence
     id: gate
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-    env:
-      WORKFLOW_REF: ${{ github.workflow_ref }}
-      WORKFLOW_SHA: ${{ github.workflow_sha }}
-      HOSTED: ${{ runner.environment }}
+    env: *qa-dispatch-identity
     with:
       retries: 0
       script: |
@@ -1402,10 +1461,7 @@ jobs:
   - name: Verify direct dispatch and parent evidence
     id: gate
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-    env:
-      WORKFLOW_REF: ${{ github.workflow_ref }}
-      WORKFLOW_SHA: ${{ github.workflow_sha }}
-      HOSTED: ${{ runner.environment }}
+    env: *qa-dispatch-identity
     with:
       retries: 0
       script: |
@@ -1518,7 +1574,7 @@ jobs:
         } catch {core.setFailed("chat-state-012 HOLD: "+check);}
 
  authorize_actor:
-  if: inputs.qa_profile != 'agent-tools-037' && inputs.qa_profile != 'plugin-lifecycle-001' && inputs.qa_profile != 'chat-state-014' && inputs.qa_profile != 'skill-snapshot-002' && inputs.qa_profile != 'chat-state-019' && inputs.qa_profile != 'chat-state-012' && inputs.qa_profile != 'chat-state-006' && inputs.qa_profile != 'agent-tools-049' && inputs.qa_profile != 'agent-tools-051' && inputs.qa_profile != 'agent-tools-031' && inputs.qa_profile != 'agent-tools-004' && inputs.qa_profile != 'agent-tools-005' && inputs.qa_profile != 'agent-tools-003'
+  if: inputs.qa_profile != 'config-reload-001' && inputs.qa_profile != 'agent-tools-037' && inputs.qa_profile != 'plugin-lifecycle-001' && inputs.qa_profile != 'chat-state-014' && inputs.qa_profile != 'skill-snapshot-002' && inputs.qa_profile != 'chat-state-019' && inputs.qa_profile != 'chat-state-012' && inputs.qa_profile != 'chat-state-006' && inputs.qa_profile != 'agent-tools-049' && inputs.qa_profile != 'agent-tools-051' && inputs.qa_profile != 'agent-tools-031' && inputs.qa_profile != 'agent-tools-004' && inputs.qa_profile != 'agent-tools-005' && inputs.qa_profile != 'agent-tools-003'
   name: Authorize workflow actor
   timeout-minutes: 2
   runs-on: &linux_runner_ubuntu >-
@@ -2873,7 +2929,8 @@ jobs:
   permissions:
     contents: read
   steps:
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  - &qa-checkout-1
+    uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with:
       ref: ${{ github.sha }}
       fetch-depth: 2
@@ -4649,11 +4706,7 @@ jobs:
   permissions:
     contents: read
   steps:
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: ${{ github.sha }}
-      fetch-depth: 2
-      persist-credentials: false
+  - *qa-checkout-1
   - name: Verify approved harness and save only the fixture delta
     env:
       REQUESTED: ${{ inputs.ref }}
@@ -4765,11 +4818,7 @@ jobs:
   permissions:
     contents: read
   steps:
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: ${{ github.sha }}
-      fetch-depth: 2
-      persist-credentials: false
+  - *qa-checkout-1
   - name: Pin this check and the existing synthetic discovery journal
     env:
       REQUESTED: ${{ inputs.ref }}
@@ -4888,11 +4937,7 @@ jobs:
   permissions:
     contents: read
   steps:
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: ${{ github.sha }}
-      fetch-depth: 2
-      persist-credentials: false
+  - *qa-checkout-1
   - name: Bind the manual dispatch to the reviewed candidate and retained public journal
     env:
       REQUESTED: ${{ inputs.ref }}
@@ -5152,7 +5197,8 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_actor.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
+  - &qa-dispatch-window
+    name: Check remaining dispatch window
     env:
       HOSTED_KIND: ${{ runner.environment }}
     run: |
@@ -5160,7 +5206,8 @@ jobs:
       [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
       [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
       (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  - &qa-checkout-2
+    uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with:
       ref: ${{ github.sha }}
       path: harness
@@ -5215,20 +5262,8 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_actor.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: ${{ github.sha }}
-      path: harness
-      fetch-depth: 2
-      persist-credentials: false
+  - *qa-dispatch-window
+  - *qa-checkout-2
   - name: Verify signed child scope
     working-directory: harness
     run: |
@@ -5245,7 +5280,8 @@ jobs:
       3352ec73c8788feac5a2f772323dc97d961975a01ca0d9885082545360935795  scripts/qa/chaos-claw/queue-105-verify.py
       30df254a65d73290dc458320c02ca99f8e44a4dea37538d20d1619606b7ad8dc  scripts/qa/chaos-claw/queue-105.test.ts.txt
       SHA256
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  - &qa-checkout-3
+    uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with:
       ref: 1d192703af089e713df2414981e343d5f0578b05
       path: source
@@ -5278,20 +5314,8 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_actor.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: ${{ github.sha }}
-      path: harness
-      fetch-depth: 2
-      persist-credentials: false
+  - *qa-dispatch-window
+  - *qa-checkout-2
   - name: Verify signed child scope
     working-directory: harness
     run: |
@@ -5307,11 +5331,7 @@ jobs:
       0fb8ca52563a5017cb9943257dba63417543a1f651a386e323ba06560b70d0f7  scripts/qa/chaos-claw/queue-105-ui-prep-run.sh
       e0e2874f9ebe4588362937b8e8542102c66e782e8976464cf02239dab5854127  scripts/qa/chaos-claw/queue-105-ui-prep-verify.py
       SHA256
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: 1d192703af089e713df2414981e343d5f0578b05
-      path: source
-      persist-credentials: false
+  - *qa-checkout-3
   - name: Qualify both images, offline browser and exact runtime build once
     env:
       Q105_PREP_RUNNER_KIND: ${{ runner.environment }}
@@ -5340,20 +5360,8 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_actor.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: ${{ github.sha }}
-      path: harness
-      fetch-depth: 2
-      persist-credentials: false
+  - *qa-dispatch-window
+  - *qa-checkout-2
   - name: Verify signed child scope
     working-directory: harness
     run: |
@@ -5405,20 +5413,8 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_actor.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: ${{ github.sha }}
-      path: harness
-      fetch-depth: 2
-      persist-credentials: false
+  - *qa-dispatch-window
+  - *qa-checkout-2
   - name: Verify signed child scope
     working-directory: harness
     run: |
@@ -5470,20 +5466,8 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_actor.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: ${{ github.sha }}
-      path: harness
-      fetch-depth: 2
-      persist-credentials: false
+  - *qa-dispatch-window
+  - *qa-checkout-2
   - name: Verify signed child scope
     working-directory: harness
     run: |
@@ -5535,15 +5519,9 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_agent_tools_031.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  - *qa-dispatch-window
+  - &qa-checkout-4
+    uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with:
       ref: ${{ github.sha }}
       path: harness
@@ -5609,15 +5587,9 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_agent_tools_004.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  - *qa-dispatch-window
+  - &qa-checkout-5
+    uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with:
       ref: ${{ github.sha }}
       path: harness
@@ -5684,14 +5656,7 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_agent_tools_005.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
+  - *qa-dispatch-window
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with:
       ref: ${{ github.sha }}
@@ -5760,20 +5725,8 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_agent_tools_003.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: ${{ github.sha }}
-      path: harness
-      fetch-depth: 5
-      persist-credentials: false
+  - *qa-dispatch-window
+  - *qa-checkout-5
   - name: Verify signed child scope
     working-directory: harness
     run: |
@@ -5835,20 +5788,8 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_chat_state_019.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: ${{ github.sha }}
-      path: harness
-      fetch-depth: 4
-      persist-credentials: false
+  - *qa-dispatch-window
+  - *qa-checkout-4
   - name: Verify signed child scope
     working-directory: harness
     run: |
@@ -5909,15 +5850,9 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_chat_state_014.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  - *qa-dispatch-window
+  - &qa-checkout-6
+    uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with:
       ref: ${{ github.sha }}
       path: harness
@@ -5982,20 +5917,8 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_plugin_lifecycle_001.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: ${{ github.sha }}
-      path: harness
-      fetch-depth: 3
-      persist-credentials: false
+  - *qa-dispatch-window
+  - *qa-checkout-6
   - name: Verify signed child scope
     working-directory: harness
     run: |
@@ -6055,20 +5978,8 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_agent_tools_037.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: ${{ github.sha }}
-      path: harness
-      fetch-depth: 5
-      persist-credentials: false
+  - *qa-dispatch-window
+  - *qa-checkout-5
   - name: Verify signed child scope
     working-directory: harness
     run: |
@@ -6123,6 +6034,67 @@ jobs:
   - name: Confirm the dispatch evidence window did not expire
     run: test "$(date -u +%s)" -lt "$DEADLINE"
 
+ config_reload_001:
+  name: Verify superseded and applied config revisions
+  needs: authorize_config_reload_001
+  if: >-
+    github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'config-reload-001' &&
+    needs.authorize_config_reload_001.outputs.authorized == 'true' && needs.authorize_config_reload_001.outputs.deadline != ''
+  runs-on: ubuntu-26.04
+  permissions:
+    contents: read
+  timeout-minutes: 28
+  env:
+    DEADLINE: ${{ needs.authorize_config_reload_001.outputs.deadline }}
+  steps:
+  - *qa-dispatch-window
+  - *qa-checkout-6
+  - name: Verify signed child scope
+    working-directory: harness
+    run: |
+      set -euo pipefail
+      parent=cc409c275669a5b0154dacace5deaeb2a74378b3
+      [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
+      # Same public signer as the verified, immutable parent. Ephemeral trust file only.
+      signer="$RUNNER_TEMP/reload-allowed-signers"
+      printf '%s\n' 'qa ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGlfoeXJWO5tYfjGOoPYSvd1iAz3ZOYQ/DLbvYwPXNPH' > "$signer"
+      [[ "$(git show -s --format=%P "$parent")" == "eb486dcd569c8ce820e6e28a50fe93e885ec0c08" ]]
+      for commit in "$parent" "$GITHUB_SHA"; do
+        git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signer" verify-commit "$commit"
+      done
+      changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/config-reload-001-run.sh scripts/qa/chaos-claw/config-reload-001-verify.py scripts/qa/chaos-claw/config-reload-001.test.ts.txt)
+      git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
+      for file in "${changed[@]}"; do
+        [[ -f "$file" && ! -L "$file" ]] || exit 1
+        [[ "$(git ls-tree HEAD -- "$file" | cut -d' ' -f1)" == 100644 ]] || exit 1
+      done
+      sha256sum -c --strict --status <<'SHA256'
+      e9c47609bf0a7d2aeb4d3c49ac0bf01fb55a29dc46b473a1f6c6727455872c26  scripts/qa/chaos-claw/config-reload-001-run.sh
+      5bc910efbbaa1b9d11df78dd67de5d1367b1d7c5e743c95201624971cb67af70  scripts/qa/chaos-claw/config-reload-001-verify.py
+      9980a47c2cd1319b86a37a411eee0dc6fc1444dd8d9d130cfc81acc78038608f  scripts/qa/chaos-claw/config-reload-001.test.ts.txt
+      SHA256
+  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    with:
+      ref: dee258b09ed4964254520c6ba3df0f2d5dbc22f6
+      path: source
+      persist-credentials: false
+  - name: Observe two overlapping config patches on an offline Gateway
+    id: trial
+    env:
+      HOSTED_KIND: ${{ runner.environment }}
+    run: bash harness/scripts/qa/chaos-claw/config-reload-001-run.sh
+  - name: Retain only the bounded verified receipt
+    if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
+    timeout-minutes: 1
+    uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+    with:
+      name: config-reload-001-${{ github.sha }}-${{ github.run_id }}-1
+      path: ${{ runner.temp }}/config-reload-001/receipt.json
+      if-no-files-found: error
+      retention-days: 7
+  - name: Confirm the dispatch evidence window did not expire
+    run: test "$(date -u +%s)" -lt "$DEADLINE"
+
  skill_snapshot_002:
   name: Verify local skill source and instruction precedence
   needs: authorize_skill_snapshot_002
@@ -6136,20 +6108,8 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_skill_snapshot_002.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: ${{ github.sha }}
-      path: harness
-      fetch-depth: 3
-      persist-credentials: false
+  - *qa-dispatch-window
+  - *qa-checkout-6
   - name: Verify signed child scope
     working-directory: harness
     run: |
@@ -6209,20 +6169,8 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_agent_tools_051.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: ${{ github.sha }}
-      path: harness
-      fetch-depth: 3
-      persist-credentials: false
+  - *qa-dispatch-window
+  - *qa-checkout-6
   - name: Verify signed child scope
     working-directory: harness
     run: |
@@ -6282,20 +6230,8 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_agent_tools_049.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: ${{ github.sha }}
-      path: harness
-      fetch-depth: 3
-      persist-credentials: false
+  - *qa-dispatch-window
+  - *qa-checkout-6
   - name: Verify signed child scope
     working-directory: harness
     run: |
@@ -6355,20 +6291,8 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_chat_state_006.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: ${{ github.sha }}
-      path: harness
-      fetch-depth: 4
-      persist-credentials: false
+  - *qa-dispatch-window
+  - *qa-checkout-4
   - name: Verify signed child scope
     working-directory: harness
     run: |
@@ -6429,20 +6353,8 @@ jobs:
   env:
     DEADLINE: ${{ needs.authorize_chat_state_012.outputs.deadline }}
   steps:
-  - name: Check remaining dispatch window
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
-    run: |
-      set -euo pipefail
-      [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-      [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
-      (( $(date -u +%s) < DEADLINE - 120 ))
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
-      ref: ${{ github.sha }}
-      path: harness
-      fetch-depth: 5
-      persist-credentials: false
+  - *qa-dispatch-window
+  - *qa-checkout-5
   - name: Verify signed child scope
     working-directory: harness
     run: |

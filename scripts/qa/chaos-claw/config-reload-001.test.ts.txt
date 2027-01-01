@@ -1,0 +1,175 @@
+import { createHash, randomUUID } from "node:crypto";
+import { readFile, rename, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual as same } from "node:util";
+import { it, vi } from "vitest";
+import { withinTest } from "../../test/helpers/promise.js";
+import { registerConfigWriteListener } from "../config/io.runtime.js";
+import { getRuntimeConfigSnapshot, hasManagedRuntimeConfigWriteOwner, hashRuntimeConfigValue, type RuntimeConfigWriteNotification } from "../config/runtime-snapshot.js";
+import { getRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
+import * as lifecycle from "../plugins/plugin-lifecycle-lease.js";
+import { PLUGIN_LIFECYCLE_LEASE_IDENTITY } from "../plugins/plugin-lifecycle-lease-identity.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import * as leases from "../state/openclaw-state-lease.js";
+import * as owners from "../state/openclaw-state-lease-worker-owner.js";
+import * as stores from "../state/openclaw-state-lease-worker-storage.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { GatewayClientRequestError } from "./client.js";
+import { configHandlers } from "./server-methods/config.js";
+import * as writes from "./server-methods/config-write-flow.js";
+import { connectGatewayClient, disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
+import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
+
+const TITLE="supersedes the first saved seam color while hot reload waits for the plugin lease";
+const base="#102030",A="#426486",B="#bd8642";
+type O=Record<string,unknown>;
+function need(x:unknown):asserts x{if(!x)throw Error("Missing config-reload evidence");}
+const obj=(x:unknown):O=>{need(x && typeof x==="object" && !Array.isArray(x));return x as O;};
+const id=(x:unknown):x is string=>typeof x==="string" && !!x;
+const hash=(x:unknown)=>{need(id(x));return createHash("sha256").update(x).digest("hex");};
+const color=(x:unknown)=>obj(obj(x).ui).seamColor;
+type Client=Awaited<ReturnType<typeof connectGatewayClient>>;
+type Application=NonNullable<ReturnType<typeof getRuntimeConfigWriteApplication>>;
+type Note={event:RuntimeConfigWriteNotification;app:Application;outcome:string};
+it(TITLE,{timeout:140000,retry:0},async({signal})=>{
+  const bind={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
+  let stage="setup",released=false,heldSeen=false,cleanup=false,duplicate=false;
+  const tm:Record<string,number>={};let seq=0;
+  const stamp=(k:string)=>{need(tm[k]===undefined);tm[k]=++seq;};
+  const notes=new Map<string,Note>(),ids=new Map<string,string>(),seenIds=new Set<string>(),e:O={...bind,time:tm};
+  const stop=AbortSignal.any([signal,AbortSignal.timeout(110000)]);
+  const bound=<T,>(work:PromiseLike<T>)=>withinTest(work,stop);
+  async function until(fn:()=>boolean|Promise<boolean>,ms=20000){
+    const end=performance.now()+ms;
+    do{stop.throwIfAborted();need(!duplicate);if(await bound(Promise.resolve(fn())))return;await delay(15,undefined,{signal:stop});}while(performance.now()<end);need(false);
+  }
+  const onSent=(k:string)=>(rid:string)=>{need(id(rid) && !seenIds.has(rid) && !ids.has(k));seenIds.add(rid);ids.set(k,rid);stamp(k+"Sent");};
+  const sentId=(k:string)=>{const x=ids.get(k);need(id(x));return x;};
+  try{await withOpenClawTestState(kernelGatewayTestStateOptions("folio-reload"),async state=>{
+    let gw:Awaited<ReturnType<typeof startGatewayWithClient>>|undefined,second:Client|undefined;
+    let leaseJob:Promise<void>|undefined,unlisten=()=>{},detachAcquire=()=>{};
+    const outstanding:Promise<unknown>[]=[];
+    const release=createDeferredCore(),acquired=createDeferredCore<lifecycle.PluginMetadataLeaseContext>();
+    const db=path.resolve(resolveOpenClawStateSqlitePath(process.env)),holderAbort=new AbortController();
+    need(path.relative(state.stateDir,db).split(path.sep)[0]!==".." && !path.isAbsolute(path.relative(state.stateDir,db)));
+    const holderSignal=AbortSignal.any([holderAbort.signal,stop]);
+    const configPath=state.configPath,token=randomUUID();let connA="",connB="";
+    // Pass-through spies on stock calls only: no fake lease, scheduling callback, result or settlement.
+    const patchSpy=vi.spyOn(configHandlers,"config.patch"),commitSpy=vi.spyOn(writes,"commitGatewayConfigWrite");
+    const pluginSpy=vi.spyOn(lifecycle,"withPluginLifecycleLeaseAsync"),stateSpy=vi.spyOn(leases,"withOpenClawStateLeaseAsync"),
+      ownerSpy=vi.spyOn(owners,"createOpenClawStateLeaseWorkerOwner"),storeSpy=vi.spyOn(stores,"createOpenClawStateLeaseWorkerStorage");
+    try{
+      stage="gateway";need(process.env.OPENCLAW_TEST_MINIMAL_GATEWAY!=="1");
+      gw=await startGatewayWithClient({cfg:{gateway:{mode:"local",reload:{mode:"hybrid"},auth:{mode:"token",token},controlUi:{enabled:false}},
+        agents:{defaults:{workspace:state.workspaceDir}},plugins:{enabled:false},ui:{seamColor:base}},configPath,token,clientDisplayName:"Folio writer A",
+        connectSignal:stop});
+      await bound(gw.server.startupSettled);
+      second=await connectGatewayClient({url:"ws://127.0.0.1:"+gw.port,token,clientDisplayName:"Folio writer B",signal:stop,onHelloOk:x=>{connB=x.server.connId;}});
+      const ca=gw.client,cb=second;
+      need(hasManagedRuntimeConfigWriteOwner(configPath) && getRuntimeConfigSnapshot()?.gateway?.reload?.mode==="hybrid");
+      async function snapshot(c:Client,k:string){
+        const x=await bound(c.request<O>("config.get",{},{signal:stop,onSent:onSent(k)}));
+        need(x.path===configPath && x.valid===true && id(x.hash) && id(x.configRevisionHash) && id(x.appliedConfigHash));
+        return {req:hash(sentId(k)),cas:x.hash,rev:x.configRevisionHash,applied:x.appliedConfigHash,saved:color(x.sourceConfig),runtime:getRuntimeConfigSnapshot()?.ui?.seamColor};
+      }
+      const publicSnap=(s:Awaited<ReturnType<typeof snapshot>>)=>({req:s.req,cas:hash(s.cas),rev:hash(s.rev),applied:hash(s.applied),saved:s.saved,runtime:s.runtime});
+      stage="baseline";const initial=await snapshot(ca,"baseline");need(initial.saved===base && initial.runtime===base && initial.rev===initial.applied && initial.rev!==initial.cas);
+      e.baseline=publicSnap(initial);stamp("baseline");
+      let reloadOffset=-1;
+      unlisten=registerConfigWriteListener(event=>{
+        if(cleanup || event.configPath!==configPath)return;
+        const val=event.sourceConfig.ui?.seamColor;if(val!==A && val!==B)return;
+        const app=getRuntimeConfigWriteApplication(event);if(!app || notes.has(val)){duplicate=true;return;}
+        if(val===A)reloadOffset=pluginSpy.mock.calls.length;
+        const n={event,app,outcome:"pending"};notes.set(val,n);stamp(val===A?"writeA":"writeB");
+        void app.result.then(status=>{n.outcome=typeof status==="string"?status:status.status;
+          if(!cleanup)stamp(val===A?"receiptA":"receiptB");},()=>{n.outcome="error";});
+      });pluginSpy.mockClear();stateSpy.mockClear();ownerSpy.mockClear();storeSpy.mockClear();
+      stage="holder";
+      // Only this detached async branch inherits the holder. Neither WebSocket RPC executes inside it.
+      leaseJob=lifecycle.runOutsidePluginLifecycleLease(()=>lifecycle.withPluginLifecycleLeaseAsync({env:process.env,path:db,signal:holderSignal,waitMs:10000},async lease=>{
+        await lease.assertOwned();need(lease.databasePath===db);acquired.resolve(lease);await release.promise;await lease.assertOwned();
+      }));void leaseJob.catch(()=>{});
+      const holder=await bound(Promise.race([acquired.promise,leaseJob.then(()=>{throw Error("Holder exited");})]));
+      need(!lifecycle.hasPluginLifecycleLease());stamp("holder");
+      const hostStates=stateSpy.mock.calls.filter(([o])=>o.signal===holderSignal && o.scope===PLUGIN_LIFECYCLE_LEASE_IDENTITY.scope && o.key===PLUGIN_LIFECYCLE_LEASE_IDENTITY.key);
+      need(hostStates.length===1);const heldCtx=hostStates[0]![1];need(heldCtx.admission.databasePath===db);
+      const hostOwners=ownerSpy.mock.calls.filter(([o])=>o.sourceContext===heldCtx && o.databasePath===db);
+      need(hostOwners.length===1);const owner=hostOwners[0]![0].identity;need(id(owner.owner));
+      const patch=(c:Client,k:string,value:string,cas:string)=>{
+        const args={raw:JSON.stringify({ui:{seamColor:value}}),baseHash:cas,response:"summary"};
+        const promise=c.request<O>("config.patch",args,{onSent:onSent(k),signal:stop}).then(
+          value=>({ok:true as const,value}),error=>({ok:false as const,error}));
+        outstanding.push(promise);return {args,promise};
+      };
+      // Match the actual server request, published write, raw disk digest and original receipt promise.
+      const writeJoin=async(k:string,val:string,args:O,snap:Awaited<ReturnType<typeof snapshot>>)=>{
+        const rid=sentId(k),handlers=patchSpy.mock.calls.filter(([o])=>o.req.id===rid);
+        need(handlers.length===1);const o=handlers[0]![0];need(o.req.method==="config.patch" && same(o.params,args) && o.client?.connId);
+        const n=notes.get(val);need(n && n.app.claimed);
+        const idx=commitSpy.mock.calls.flatMap(([p],i)=>p.respond===o.respond && p.context===o.context && p.nextConfig.ui?.seamColor===val?[i]:[]);
+        need(idx.length===1);const ret=commitSpy.mock.results[idx[0]!];need(ret?.type==="return");const committed=await bound(ret.value);
+        need(committed.application===n.app.result && committed.hash===n.event.persistedHash && committed.path===configPath);
+        const disk=await readFile(configPath,"utf8");need(color(JSON.parse(disk))===val && hash(disk)===committed.hash);
+        const proj=o.context.configRevisionProjector;
+        need(snap.cas===proj.projectRawHash(n.event.persistedHash) && snap.rev===proj.projectResolvedHash(hashRuntimeConfigValue(n.event.sourceConfig)));
+        return {request:hash(rid),connection:hash(o.client.connId),base:hash(args.baseHash),cas:hash(snap.cas),revision:hash(snap.rev),disk:hash(n.event.persistedHash),color:val,claimed:true,original:true};
+      };
+      stage="write-A";const pa=patch(ca,"patchA",A,initial.cas);await until(()=>notes.has(A));
+      stage="held";
+      type Storage=ReturnType<typeof stores.createOpenClawStateLeaseWorkerStorage>;
+      const observe=(s:Storage)=>vi.spyOn(s,"acquire");let attempts:ReturnType<typeof observe>|undefined;
+      let reloadOwner="",matchedOwner="",heldEpoch=0;let heldOps:unknown;
+      await until(async()=>{
+        need(reloadOffset>=0);const xs=pluginSpy.mock.calls.slice(reloadOffset).filter(([p])=>p.processBound===true && p.onHeld?.name==="acknowledgeLeaseWait");
+        if(!xs.length)return false;need(xs.length===1);
+        const opt=xs[0]![0];const ls=stateSpy.mock.calls.filter(([o])=>o.onHeld===opt.onHeld && o.signal===opt.signal && o.processBound===true && o.scope===owner.scope && o.key===owner.key);
+        if(!ls.length)return false;need(ls.length===1);const context=ls[0]![1];need(context.admission.databasePath===db);
+        const oi=ownerSpy.mock.calls.flatMap(([o],i)=>o.sourceContext===context && o.identity.owner!==owner.owner && o.identity.scope===owner.scope && o.identity.key===owner.key && o.databasePath===db?[i]:[]);
+        const si=storeSpy.mock.calls.flatMap(([c,processBound],i)=>c===context && processBound===true?[i]:[]);
+        if(!oi.length || !si.length)return false;need(oi.length===1 && si.length===1);
+        const os=ownerSpy.mock.results[oi[0]!],ss=storeSpy.mock.results[si[0]!];need(os?.type==="return" && ss?.type==="return");
+        reloadOwner=ownerSpy.mock.calls[oi[0]!]![0].identity.owner;need(id(reloadOwner) && reloadOwner!==owner.owner);
+        if(!attempts){heldOps=os.value;attempts=observe(ss.value);const spy=attempts;detachAcquire=()=>spy.mockRestore();}
+        for(const [i,[ops,,label]] of attempts.mock.calls.entries()){
+          if(ops!==heldOps || label!=="plugins.lifecycle.lease")continue;
+          const result=attempts.mock.results[i];if(result?.type!=="return")continue;
+          const actual=await bound(result.value);if(actual.kind!=="held")continue;
+          need(actual.holder.owner===owner.owner && Number.isSafeInteger(actual.holder.epoch));
+          matchedOwner=actual.holder.owner;heldEpoch=actual.holder.epoch;return true;
+        }
+        return false;
+      });
+      await holder.assertOwned();need(notes.get(A)?.outcome==="pending");heldSeen=true;stamp("held");
+      e.wait={database:hash(db),holder:hash(owner.owner),reportedHolder:hash(matchedOwner),contender:hash(reloadOwner),sameLease:true,epoch:heldEpoch,kind:"held"};
+      stage="saved-A";const sa=await snapshot(cb,"midA");need(sa.saved===A && sa.runtime===base && sa.applied===initial.rev && sa.rev!==initial.rev && sa.cas!==initial.cas);
+      e.savedA=publicSnap(sa);const wa=await writeJoin("patchA",A,pa.args,sa);e.a=wa;connA=wa.connection;need(connA!==hash(connB));stamp("checkedA");
+      stage="write-B";need(notes.get(A)?.outcome==="pending");const pb=patch(cb,"patchB",B,sa.cas);
+      await until(()=>notes.has(B) && notes.get(A)?.outcome!=="pending");
+      need(notes.get(A)?.outcome==="superseded" && notes.get(B)?.outcome==="pending" && notes.get(A)?.app!==notes.get(B)?.app);
+      const ar=await bound(pa.promise);need(!ar.ok && ar.error instanceof GatewayClientRequestError && ar.error.gatewayCode==="UNAVAILABLE" &&
+        ar.error.message.includes("(superseded)") && obj(obj(ar.error.details).persistedConfig).hash===sa.cas);
+      e.terminalA={request:hash(sentId("patchA")),status:notes.get(A)!.outcome,rpc:"UNAVAILABLE",cas:hash(sa.cas)};
+      stage="saved-B";const sb=await snapshot(ca,"midB");need(sb.saved===B && sb.runtime===base && sb.applied===initial.rev && sb.rev!==sa.rev && sb.cas!==sa.cas);
+      e.savedB=publicSnap(sb);const wb=await writeJoin("patchB",B,pb.args,sb);e.b=wb;need(wb.connection===hash(connB));stamp("checkedB");
+      await holder.assertOwned();need(!duplicate && notes.get(B)!.outcome==="pending");stage="release";released=true;stamp("release");release.resolve();
+      await bound(leaseJob);stage="applied";const br=await bound(pb.promise);need(br.ok && br.value.ok===true && br.value.hash===sb.cas && notes.get(B)!.outcome==="applied");
+      e.terminalB={request:hash(sentId("patchB")),status:notes.get(B)!.outcome,rpc:"success",cas:hash(br.value.hash)};stamp("rpcB");
+      stage="final";const final=await snapshot(cb,"final");need(!duplicate && final.saved===B && final.runtime===B && final.cas===sb.cas && final.rev===sb.rev && final.rev===final.applied &&
+        !same(final.rev,final.cas) && notes.size===2 && patchSpy.mock.calls.length===2 && seenIds.size===6);
+      e.final=publicSnap(final);stamp("done");
+    }finally{
+      cleanup=true;release.resolve();
+      try{if(!tm.holder)holderAbort.abort();if(leaseJob)await withinTest(leaseJob,AbortSignal.timeout(15000));}
+      finally{try{await withinTest(Promise.allSettled(outstanding),AbortSignal.timeout(15000));}finally{detachAcquire();unlisten();ownerSpy.mockRestore();storeSpy.mockRestore();stateSpy.mockRestore();pluginSpy.mockRestore();
+        commitSpy.mockRestore();patchSpy.mockRestore();try{if(second)await disconnectGatewayClient(second);}
+        finally{if(gw){try{await disconnectGatewayClient(gw.client);}finally{await gw.server.close({reason:"Config fixture complete"});}}}}}
+    }
+  });
+    const data=JSON.stringify(e);need(Buffer.byteLength(data)<=6000);await writeFile("/evidence/case.tmp",data,{flag:"wx"});await rename("/evidence/case.tmp","/evidence/case.json");stage="complete";
+  }finally{
+    await writeFile("/evidence/diagnostic.json",JSON.stringify({...bind,stage,heldSeen,released,duplicate,a:notes.get(A)?.outcome??"unobserved",b:notes.get(B)?.outcome??"unobserved"}),{flag:"wx"});
+  }
+});
