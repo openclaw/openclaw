@@ -52,9 +52,6 @@ and how. If nothing changes for users, say so.
 Include an observation or testing gap when it helps readers judge the change.
 Run the required checks before submitting. Leave routine results in CI.
 
-For a new or retired product workflow, identify its taxonomy.yaml coverage and
-maturity review. Add missing workflows as unscored until they are assessed.
-
 For visual changes, follow the PR visual-proof standard:
 https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/media.md#pr-visual-proof
 -->
