@@ -307,7 +307,7 @@ struct ChatDelegatedActivityTests {
             ["subagent:a", "subagent:b"])
     }
 
-    @Test func `liveWake stays active across streaming clear and is filtered once settled`() {
+    @Test func `liveWake stays active until history supplies continuation and filters once settled`() throws {
         let model = OpenClawChatViewModel(
             sessionKey: "agent:main:a",
             transport: TestChatTransport(historyResponses: []))
@@ -320,19 +320,38 @@ struct ChatDelegatedActivityTests {
             data: ["phase": AnyCodable("start"), "continuation": AnyCodable(["source": "exec"])]))
         model.clearStreamingActivity()
         #expect(model.liveWake?.runID == "wake-1")
-        func inputs(streamingRunID: String?) -> ChatTranscriptPresentation.Inputs {
+
+        func inputs(
+            messages: [OpenClawChatMessage] = [],
+            streamingRunID: String? = nil) -> ChatTranscriptPresentation.Inputs
+        {
             .init(
-                [],
+                messages,
                 model: model,
                 displayOptions: .assistantTrace,
                 searchActive: false,
                 collapsesWork: true,
                 streamingTextRunID: streamingRunID)
         }
-        let settled = inputs(streamingRunID: nil)
-        let active = inputs(streamingRunID: "wake-1")
+        let unmarked = try Self.messages(
+            #"[{"role":"assistant","timestamp":5200,"content":"Working","__openclaw":{"runId":"wake-1"}}]"#)
+        let persisted = try Self.messages(#"""
+        [{"role":"assistant","timestamp":5200,"content":"Done",
+          "__openclaw":{"runId":"wake-1","continuation":{"source":"exec"}}}]
+        """#)
+
+        let unmarkedFirst = unmarked + persisted
+        let running = inputs(streamingRunID: "wake-1")
+        let pendingHistory = inputs(messages: unmarked)
+        let abortedBeforeMarked = inputs(messages: unmarkedFirst)
+        let afterHistory = inputs(messages: persisted)
+        let settledEmpty = inputs()
         model.liveWake = nil
-        #expect(settled == inputs(streamingRunID: nil))
-        #expect(active != inputs(streamingRunID: "wake-1"))
+
+        #expect(running != inputs(streamingRunID: "wake-1"))
+        #expect(pendingHistory != inputs(messages: unmarked))
+        #expect(abortedBeforeMarked != inputs(messages: unmarkedFirst))
+        #expect(afterHistory == inputs(messages: persisted))
+        #expect(settledEmpty == inputs())
     }
 }
