@@ -133,7 +133,7 @@ vi.mock("@opentelemetry/api", async (importOriginal) => ({
     setSpanContext: telemetryState.tracer.setSpanContext,
   },
   TraceFlags: { NONE: 0, SAMPLED: 1 },
-  SpanStatusCode: { ERROR: 2 },
+  SpanStatusCode: (await importOriginal<typeof import("@opentelemetry/api")>()).SpanStatusCode,
   SpanKind: { CLIENT: 2 },
 }));
 
@@ -2915,9 +2915,10 @@ describe("diagnostics-otel service", () => {
         "chatId sessionKey messageId conversationId content to",
       );
     }
-    const errorSpan = telemetryState.spans.find(
-      (span) => span.name === "openclaw.message.delivery" && span.setStatus.mock.calls.length > 0,
+    const [successSpan, errorSpan] = telemetryState.spans.filter(
+      (span) => span.name === "openclaw.message.delivery",
     );
+    expect(successSpan?.setStatus).toHaveBeenCalledWith({ code: 1 });
     expect(errorSpan?.setStatus).toHaveBeenCalledWith({ code: 2, message: "TypeError" });
   });
 

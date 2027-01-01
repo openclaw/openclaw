@@ -24,6 +24,7 @@ import {
   enqueueSystemEvent,
   peekSystemEventEntries,
 } from "../infra/system-events.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
@@ -379,6 +380,58 @@ void it("observes durable completion outside the initiating request context", as
     t.mock.restoreAll();
   });
 });
+
+for (const [name, stops, cancelled] of [
+  ["doesn't report a status check that fails because the Gateway stops", true, true],
+  ["reports a status check that fails while the Gateway runs", false, false],
+  ["reports a status check that fails by itself just as the Gateway stops", true, false],
+] as const) {
+  void it(name, async (t) => {
+    await scenario(async (state) => {
+      const connection = new GatewayConnectionWork();
+      const log = state.path("exec-warnings.log");
+      setLoggerOverride({ level: "warn", consoleLevel: "silent", file: log });
+      let now = Math.floor(performance.now());
+      t.mock.method(performance, "now", () => now);
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      try {
+        await initializeDurableProcesses({ observationSignal: connection.signal });
+        const { id } = await launch(state, false);
+        const checked = createDeferredCore();
+        const held = createDeferredCore<{ state: "missing" }>();
+        t.mock.method(systemdDurableSupervisor, "read", () => {
+          checked.resolve();
+          return held.promise;
+        });
+        now += 1000;
+        t.mock.timers.tick(1000);
+        await checked.promise;
+        if (!cancelled) {
+          held.reject(new Error("status check failed"));
+        }
+        if (stops) {
+          connection.beginClose(createAgentRunRestartAbortError());
+        }
+        await assert.rejects(getSession(id)!.durable!.drain(), {
+          name: stops ? "AbortError" : "Error",
+        });
+        held.resolve({ state: "missing" });
+        await nextTurn();
+        await flushLogger();
+        const warnings = await fs.readFile(log, "utf8").catch(() => "");
+        assert.equal(
+          warnings.includes("durable process observation or persistence failed"),
+          !cancelled,
+        );
+        assert.equal(getSession(id)?.exited, false);
+      } finally {
+        t.mock.timers.reset();
+        t.mock.restoreAll();
+        setLoggerOverride(null);
+      }
+    });
+  });
+}
 
 void it("retires a chat admission with a durable service and a pending status check", async (t) => {
   await scenario(async (state) => {
