@@ -716,11 +716,18 @@ export function enqueueSessionEventForHost(
     assertCurrent,
     assertEffectCurrent,
     operation: () => operation,
-    sourceReplyDelivered: () =>
+    shouldSuppressFinal: (payload) =>
       sourceDeliveryOutcome?.satisfiesSourceDelivery === true ||
       (options.execDelivery?.reportRoute !== undefined &&
         sourceReplyDelivery === "delivered" &&
-        !hasUnansweredSteeredUserInput(operation)),
+        !hasUnansweredSteeredUserInput(operation)) ||
+      (options.source === "cron" &&
+        options.scheduledAutomation !== undefined &&
+        !hasUnansweredSteeredUserInput(operation) &&
+        ((terminalOutcome !== undefined && terminalOutcome.status !== "ok") ||
+          (payload.isError === true &&
+            (terminalOutcome === undefined ||
+              !getReplyPayloadMetadata(payload)?.toolErrorWarning)))),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const settleJoinedReplies = async (settleCallbacks: () => Promise<void>) => {

@@ -68,7 +68,7 @@ export function createSessionEventReplyDelivery(params: {
   prepareCurrent: () => Promise<void>;
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
-  sourceReplyDelivered: () => boolean;
+  shouldSuppressFinal: (payload: ReplyPayload) => boolean;
   operation?: () => ReplyOperation | undefined;
   onDelivered?: () => void;
 }) {
@@ -145,7 +145,10 @@ export function createSessionEventReplyDelivery(params: {
           target,
           params.route() ?? target.deliveryContext,
         ).destination;
-        if (params.sourceReplyDelivered() && (!route || !ownsSteeredReplyRoute(operation, route))) {
+        if (
+          params.shouldSuppressFinal(payload) &&
+          (!route || !ownsSteeredReplyRoute(operation, route))
+        ) {
           params.onDelivered?.();
           return undefined;
         }
@@ -192,7 +195,7 @@ export function createSessionEventReplyDelivery(params: {
         kind === "final" &&
         !metadata?.precedingInputAnswer &&
         ownsSteeredReplyRoute(operation, route);
-      if (kind === "final" && params.sourceReplyDelivered() && !callbackOwned) {
+      if (kind === "final" && params.shouldSuppressFinal(payload) && !callbackOwned) {
         return undefined;
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);

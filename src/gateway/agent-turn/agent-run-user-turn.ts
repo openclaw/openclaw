@@ -86,7 +86,11 @@ function captureQueuedAgentSource(params: Parameters<typeof prepareAgentRunUserT
   }
   const { message: _message, ...agentRequest } = params.request;
   try {
-    return decodeQueuedOperatorRecoverySource({ ...source, agentRequest });
+    const toolsAllow = params.client?.internal?.pluginSubagentToolsAllow;
+    return decodeQueuedOperatorRecoverySource({
+      ...source,
+      agentRequest: { ...agentRequest, toolsAllow },
+    });
   } catch {
     return undefined;
   }

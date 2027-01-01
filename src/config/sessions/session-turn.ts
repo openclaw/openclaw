@@ -384,6 +384,10 @@ export async function appendSessionTurnInWorker(
             }
           }
         }
+        const saved = accepted.filter((_append, index) => preparation?.messages[index]?.existing);
+        if (options.atomicGroup && saved.length > 0 && saved.length < accepted.length) {
+          throw new Error("SQLite transcript batch was not wholly inserted or replayed");
+        }
         phase.mark("persist.turn.message");
         for (const [index, append] of plan.options.messages.entries()) {
           const hooks = accepted[index]!.workerPreparation;
