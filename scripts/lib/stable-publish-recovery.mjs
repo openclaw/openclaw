@@ -43,9 +43,9 @@ function id(value) {
 function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
-function command(name, args, maxBuffer = 20 * 1024 * 1024) {
+function command(name, args, maxBuffer = 20 * 1024 * 1024, encoding = "utf8") {
   return execFileSync(name, args, {
-    encoding: "utf8",
+    encoding,
     maxBuffer,
     timeout: 120_000,
     stdio: ["ignore", "pipe", "pipe"],
@@ -82,7 +82,7 @@ function validateRecoveryRun(run, expected) {
     head_sha: expected.sha,
     path: expected.workflow,
     event: "workflow_dispatch",
-    status: "completed",
+    status: expected.status ?? "completed",
     conclusion: expected.conclusion,
   })) {
     const actual = key === "path" ? run?.path?.split("@")[0] : run?.[key];
@@ -144,23 +144,70 @@ const HISTORICAL_PUBLISH_STEPS = {
     sha256: "2282fdbc5e1ef4b4472208a3fac24bfd8a641484e012bee945d7d3cf3e6cebde",
   },
 };
+const SPLIT_TOOLING = "95cc1691b135e30c569fb7800da83e227ea50da4";
+const ACTIVATION_TOOLING = "4ac7314c6636dae1621e3d682f6e50f40ef1a086";
+const RECOVERY_STEPS = new Map([
+  [
+    SPLIT_TOOLING,
+    {
+      Publish: {
+        job: "publish_openclaw_npm",
+        number: 19,
+        sha256: "54e4826886241913268bc16fda6f724f3abc1cf6f90581aa376b4883626a9c6d",
+      },
+      "Verify full release validation evidence": {
+        job: "publish_openclaw_npm",
+        number: 9,
+        sha256: "6ef18d958a3cfd97858f297ecf72cc0eb0587ae3e5b6335ecb7621e85d6c0249",
+      },
+      "Copy exact OCI digests, verify attestations, and promote aliases": {
+        job: "Publish Docker images / Publish prepared Docker images",
+        number: 20,
+        sha256: "f6d12d1257bb1bea7714e3e819a4dc73cae6f77d9e47df6f29798d020c269c6c",
+      },
+    },
+  ],
+  [
+    ACTIVATION_TOOLING,
+    {
+      "Complete publish workflows": {
+        job: "Publish plugins, then OpenClaw",
+        number: 39,
+        sha256: "2014a84a5aca7b00745035690ca219b1a5f4932508d6745ad05d451f330acd0d",
+      },
+      "Publish the verified draft release": {
+        job: "Activate GitHub release before Docker",
+        number: 4,
+        sha256: "f43064fb6a416e27b251ea55518be1e14bdadb6eb489994bb5098fc6e8bbac1e",
+      },
+    },
+  ],
+]);
 function historicalPublishStepLog(logs, job, step) {
-  const contract = HISTORICAL_PUBLISH_STEPS[step.name];
+  const contracts = HISTORICAL_PUBLISH_TOOLING.has(job.head_sha)
+    ? HISTORICAL_PUBLISH_STEPS
+    : RECOVERY_STEPS.get(job.head_sha);
+  const contract = contracts?.[step.name];
   requireValue(
-    HISTORICAL_PUBLISH_TOOLING.has(job.head_sha) &&
-      job.name === contract?.job &&
-      contract?.number === step.number,
+    contract && job.name === contract.job && contract.number === step.number,
     "no historical runner-header contract for missing step log.",
   );
-  const wholeJob = one(
-    [...logs].filter(
-      ([name]) =>
-        /^[0-9]+_/u.test(name) &&
-        name.slice(name.indexOf("_") + 1) === `${job.name.replaceAll("/", "_")}.txt`,
-    ),
-    "historical whole-job log",
-  )[1];
-  const lines = new TextDecoder("utf-8", { fatal: true }).decode(wholeJob).split("\n");
+  const bytes = logs
+    ? one(
+        [...logs].filter(
+          ([name]) =>
+            /^[0-9]+_/u.test(name) &&
+            name.slice(name.indexOf("_") + 1) === `${job.name.replaceAll("/", "_")}.txt`,
+        ),
+        "historical whole-job log",
+      )[1]
+    : command(
+        "gh",
+        ["api", "--allow-escape-sequences", `repos/${REPOSITORY}/actions/jobs/${id(job.id)}/logs`],
+        20 * 1024 * 1024,
+        "buffer",
+      );
+  const lines = new TextDecoder("utf-8", { fatal: true }).decode(bytes).split("\n");
   const groups = [];
   for (let index = 0; index < lines.length; index++) {
     const start = /^(\d{4}-\d\d-\d\dT\S+Z) ##\[group\]Run (.*)$/u.exec(lines[index]);
@@ -222,7 +269,7 @@ function readRecoveryStepInputs(log, job, stepName) {
     `${stepName} did not succeed.`,
   );
   const filename = `${job.name.replaceAll("/", "_")}/${step.number}_${stepName.replaceAll("/", "_")}.txt`;
-  const bytes = log.get(filename) ?? historicalPublishStepLog(log, job, step);
+  const bytes = log?.get(filename) ?? historicalPublishStepLog(log, job, step);
   const lines = new TextDecoder("utf-8", { fatal: true })
     .decode(bytes)
     .split("\n")
@@ -551,30 +598,194 @@ function verifyRecoveryDockerIndexes(manifest) {
   return results;
 }
 
-export async function verifyStablePublishRecovery({ evidence, manifest, sourceSha, tag }) {
+function parseResume(inputs) {
+  const runs = {};
+  for (const role of ["original", "npm", "docker", "activation"]) {
+    const match = /^([1-9][0-9]*)\/([1-9][0-9]*)$/u.exec(inputs[role]);
+    requireValue(match, `missing or invalid ${role} run/attempt.`);
+    runs[role] = { id: id(match[1]), attempt: id(match[2]) };
+  }
+  requireValue(
+    new Set(Object.values(runs).map((run) => run.id)).size === 4,
+    "resumed activation requires distinct runs.",
+  );
+  return runs;
+}
+
+export function duplicateDockerApproval(jobs, run, tag, settledReplay) {
+  const name = `Publish Docker images / Approve Docker images for ${tag}`;
+  const pending = one(
+    jobs.filter((job) => (settledReplay ? job.name === name : job.status !== "completed")),
+    "duplicate Docker approval",
+  );
+  const sameAttempt = (job) =>
+    job.run_id === run.id && job.run_attempt === run.run_attempt && job.head_sha === run.head_sha;
+  const duplicatePublishes = jobs.filter(
+    (job) => job.name === "Publish Docker images / Publish prepared Docker images",
+  );
+  const duplicatePublish = settledReplay ? duplicatePublishes[0] : undefined;
+  requireValue(
+    sameAttempt(pending) &&
+      pending.name === name &&
+      (settledReplay
+        ? run.status === "completed" &&
+          pending.status === "completed" &&
+          ["success", "failure", "cancelled"].includes(run.conclusion) &&
+          ["success", "failure", "cancelled", "timed_out"].includes(pending.conclusion) &&
+          duplicatePublishes.length <= 1 &&
+          (!duplicatePublish ||
+            (sameAttempt(duplicatePublish) &&
+              duplicatePublish.status === "completed" &&
+              ["success", "skipped", "failure", "cancelled", "timed_out"].includes(
+                duplicatePublish.conclusion,
+              )))
+        : pending.status === "waiting" && pending.conclusion === null) &&
+      jobs.every(
+        (job) =>
+          job === pending ||
+          job === duplicatePublish ||
+          (job.status === "completed" && ["success", "skipped"].includes(job.conclusion)),
+      ),
+    "unexpected pending or failed activation job.",
+  );
+  return pending;
+}
+
+function activationJobs(jobs, run, tag, settledReplay = false) {
+  const publish = requireRecoveryJob(jobs, run, "Publish plugins, then OpenClaw");
+  const approval = requireRecoveryJob(jobs, run, "Approve GitHub release before Docker");
+  const activation = requireRecoveryJob(jobs, run, "Activate GitHub release before Docker");
+  const approved = one(
+    approval.steps.filter(
+      (step) =>
+        step.name ===
+        'Run echo "Approved the explicitly requested GitHub activation before Docker"',
+    ),
+    "activation approval step",
+  );
+  requireValue(
+    approved.number === 2 &&
+      approved.status === "completed" &&
+      approved.conclusion === "success" &&
+      Date.parse(publish.completed_at) <= Date.parse(approval.started_at) &&
+      Date.parse(approval.completed_at) <= Date.parse(activation.started_at),
+    "activation approval missing or out of order.",
+  );
+  const pending = duplicateDockerApproval(jobs, run, tag, settledReplay);
+  return { publish, approval, activation, pending };
+}
+
+function activationRun(raw, expected, replayConclusion) {
+  return validateRecoveryRun(raw, {
+    ...expected,
+    sha: ACTIVATION_TOOLING,
+    workflow: PUBLISH_WORKFLOW,
+    status: replayConclusion ? "completed" : "waiting",
+    conclusion: replayConclusion,
+  });
+}
+
+function verifyActivation(runs, evidence, sourceSha, validationInputs, replayConclusion) {
+  const expected = runs.activation;
+  const endpoint = `actions/runs/${expected.id}`;
+  const run = activationRun(
+    api(`${endpoint}/attempts/${expected.attempt}`),
+    expected,
+    replayConclusion,
+  );
+  const record = dispatch(run, sourceSha);
+  const jobs = inventory(`${endpoint}/attempts/${expected.attempt}/jobs`, "jobs");
+  const { publish, approval, activation, pending } = activationJobs(
+    jobs,
+    run,
+    evidence.releaseTag,
+    Boolean(replayConclusion),
+  );
+  const plugin = one(
+    evidence.workflowRuns.filter((entry) => entry.label === "Plugin NPM Release"),
+    "plugin evidence",
+  );
+  requireValue(id(record.value.npmRunId) === plugin.id, "activation plugin dispatch mismatch.");
+  expectInputs(readRecoveryStepInputs(null, publish, "Complete publish workflows"), {
+    ...validationInputs,
+    TARGET_SHA: sourceSha,
+    RELEASE_PUBLISH_RUN_ID: expected.id,
+    RELEASE_PUBLISH_RUN_ATTEMPT: expected.attempt,
+    OPENCLAW_NPM_RESUME_RUN_ID: runs.npm.id,
+    CHILD_OPENCLAW_NPM_RUN_ID: runs.npm.id,
+    CHILD_OPENCLAW_NPM_RUN_ATTEMPT: runs.npm.attempt,
+    CHILD_PLUGIN_NPM_RUN_ID: plugin.id,
+  });
+  expectInputs(readRecoveryStepInputs(null, activation, "Publish the verified draft release"), {
+    TARGET_SHA: sourceSha,
+    RELEASE_TAG: evidence.releaseTag,
+  });
+  return {
+    runId: expected.id,
+    runAttempt: expected.attempt,
+    toolingSha: run.head_sha,
+    toolingFullRef: record.value.toolingFullRef,
+    dispatchArtifact: record.artifact,
+    publishJobId: id(publish.id),
+    approvalJobId: id(approval.id),
+    activationJobId: id(activation.id),
+    pendingDockerApprovalJobId: id(pending.id),
+  };
+}
+
+export async function verifyStablePublishRecovery({
+  evidence,
+  manifest,
+  sourceSha,
+  tag,
+  resumedActivation,
+  activationReplayConclusion = null,
+}) {
+  const runs = resumedActivation ? parseResume(resumedActivation) : null;
   requireValue(
     evidence.releaseTag === tag &&
       evidence.releaseTag === `v${evidence.releaseVersion}` &&
-      evidence.releaseSha === sourceSha &&
+      (evidence.releaseSha === sourceSha || (runs && evidence.releaseSha === undefined)) &&
       manifest.targetSha === sourceSha &&
       SHA.test(sourceSha),
     "release source mismatch.",
   );
-  const originalId = id(evidence.releasePublishRunId);
-  const npmId = id(evidence.operatorRecovery?.npmPublishRunId);
-  const dockerId = id(evidence.operatorRecovery?.dockerPromotionRunId);
+  const originalId = runs?.original.id ?? id(evidence.releasePublishRunId);
+  const npmId = runs?.npm.id ?? id(evidence.operatorRecovery?.npmPublishRunId);
+  const dockerId = runs?.docker.id ?? id(evidence.operatorRecovery?.dockerPromotionRunId);
   requireValue(
     originalId !== dockerId && originalId !== npmId && dockerId !== npmId,
     "split recovery requires distinct runs.",
   );
-  requireValue(
-    one(
-      evidence.workflowRuns.filter((entry) => entry.label === "OpenClaw NPM Release"),
-      "npm evidence",
-    ).id === npmId,
-    "npm evidence run mismatch.",
+  const npmEvidence = one(
+    evidence.workflowRuns.filter((entry) => entry.label === "OpenClaw NPM Release"),
+    "npm evidence",
   );
+  requireValue(npmEvidence.id === npmId, "npm evidence run mismatch.");
+  if (runs) {
+    const frv = one(
+      evidence.workflowRuns.filter((entry) => entry.label === "Full Release Validation"),
+      "validation evidence",
+    );
+    const producer = releaseEvidenceProducerTuple(manifest);
+    requireValue(
+      evidence.operatorRecovery === undefined &&
+        evidence.releasePublishRunId === runs.activation.id &&
+        evidence.npmDistTag === "latest" &&
+        frv.targetSha === sourceSha &&
+        id(frv.id) === id(producer.runId) &&
+        id(frv.runAttempt) === id(producer.runAttempt) &&
+        id(npmEvidence.runAttempt) === runs.npm.attempt,
+      "resumed evidence identity mismatch.",
+    );
+  }
   const npm = readSuccessfulRecoveryRun(npmId, NPM_WORKFLOW);
+  if (runs) {
+    requireValue(
+      npm.head_sha === SPLIT_TOOLING && id(npm.run_attempt) === runs.npm.attempt,
+      "npm attempt or tooling mismatch.",
+    );
+  }
   const npmJob = requireRecoveryJob(
     inventory(`actions/runs/${npmId}/attempts/${npm.run_attempt}/jobs`, "jobs"),
     npm,
@@ -584,6 +795,9 @@ export async function verifyStablePublishRecovery({ evidence, manifest, sourceSh
   const npmInputs = readRecoveryStepInputs(npmLog, npmJob, "Publish");
   const originalAttempt = id(npmInputs.RELEASE_PUBLISH_RUN_ATTEMPT);
   expectInputs(npmInputs, { RELEASE_PUBLISH_RUN_ID: originalId, WORKFLOW_SHA: npm.head_sha });
+  if (runs) {
+    requireValue(originalAttempt === runs.original.attempt, "original attempt mismatch.");
+  }
   const original = validateRecoveryRun(
     api(`actions/runs/${originalId}/attempts/${originalAttempt}`),
     {
@@ -611,6 +825,9 @@ export async function verifyStablePublishRecovery({ evidence, manifest, sourceSh
     validationInputs,
   );
   const docker = readSuccessfulRecoveryRun(dockerId, PUBLISH_WORKFLOW, npm.head_sha);
+  if (runs) {
+    requireValue(id(docker.run_attempt) === runs.docker.attempt, "Docker attempt mismatch.");
+  }
   const dockerDispatch = dispatch(docker, sourceSha);
   requireValue(
     dockerDispatch.value.toolingFullRef === originalDispatch.value.toolingFullRef,
@@ -646,6 +863,12 @@ export async function verifyStablePublishRecovery({ evidence, manifest, sourceSh
       PREPARED_MANIFEST_SHA256: prepared.preparedManifestSha256,
     },
   );
+  const activation = runs
+    ? verifyActivation(runs, evidence, sourceSha, validationInputs, activationReplayConclusion)
+    : null;
+  if (runs) {
+    requireRecoveryJob(dockerJobs, docker, "record_docker_only_scope");
+  }
   const producer = api(
     `actions/runs/${id(prepared.preparedRunId)}/attempts/${id(prepared.preparedRunAttempt)}`,
   );
@@ -688,9 +911,36 @@ export async function verifyStablePublishRecovery({ evidence, manifest, sourceSh
         conclusion: "success",
       });
     }
+    if (runs) {
+      validateRecoveryRun(api(`actions/runs/${originalId}`), {
+        ...runs.original,
+        sha: npm.head_sha,
+        workflow: PUBLISH_WORKFLOW,
+        conclusion: "failure",
+      });
+      const current = activationRun(
+        api(`actions/runs/${runs.activation.id}`),
+        runs.activation,
+        activationReplayConclusion,
+      );
+      const jobs = activationJobs(
+        inventory(`actions/runs/${current.id}/attempts/${current.run_attempt}/jobs`, "jobs"),
+        current,
+        tag,
+        Boolean(activationReplayConclusion),
+      );
+      requireValue(
+        id(jobs.publish.id) === activation.publishJobId &&
+          id(jobs.approval.id) === activation.approvalJobId &&
+          id(jobs.activation.id) === activation.activationJobId &&
+          id(jobs.pending.id) === activation.pendingDockerApprovalJobId,
+        "activation jobs changed during verification.",
+      );
+    }
     return {
       npmDockerVerified: true,
-      mode: "split-publication-v1",
+      mode: runs ? "resumed-activation-v1" : "split-publication-v1",
+      ...(activation ? { activation, toolingFullRef: originalDispatch.value.toolingFullRef } : {}),
       releaseTag: tag,
       sourceSha,
       toolingSha: npm.head_sha,

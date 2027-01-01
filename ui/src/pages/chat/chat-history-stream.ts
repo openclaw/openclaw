@@ -82,13 +82,18 @@ export function readRunProjections(state: ChatState, sessionKey: string, agentId
   ).runs;
 }
 
+export const receivedTails = new WeakMap<object, unknown>();
+export { projectedPrompts } from "./chat-outbox-owner.ts";
+export const submittedChatLeaves = new WeakMap<object, (leaf?: string | null) => boolean>();
 export function applyHistoryRun(
   state: ChatHistoryHost,
   {
+    kind,
+    messages: rows,
     inFlightRun: run,
     sessionInfo,
     observation: { run: historyRun },
-  }: Pick<ObservedChatHistoryResult, "inFlightRun" | "sessionInfo" | "observation">,
+  }: ObservedChatHistoryResult & { kind?: "delta" },
   [previousRunProjections, runProjectionsBeforeApply, currentRunProjections]: [
     atRead: ReturnType<typeof readRunProjections>,
     beforeApply: ReturnType<typeof readRunProjections>,
@@ -116,6 +121,7 @@ export function applyHistoryRun(
     ) {
       return;
     }
+    receivedTails.set(sessionInfo, kind ? asOptionalRecord(rows?.at(-1))?.message : rows?.at(-1));
     const localRunId = state.chatRunId?.trim();
     if (
       localRunId &&

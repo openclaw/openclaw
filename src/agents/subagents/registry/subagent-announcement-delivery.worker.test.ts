@@ -1103,7 +1103,7 @@ it("retries native announcement cleanup after hosted deletion preparation times 
   using binding = vi.spyOn(lifecycleDispatch, "bindGatewayLifecycleRequest");
   binding.mockImplementation((...args) => {
     const call = bind(...args);
-    return <T>(request: Parameters<typeof call>[0]) =>
+    return <T>(request: Parameters<typeof call<T>>[0]) =>
       call<T>({
         ...request,
         prepareDispatchCurrent:
@@ -1360,7 +1360,7 @@ it("resumes child deletion after its dispatch guard encounters pending registry 
   using binding = vi.spyOn(lifecycleDispatch, "bindGatewayLifecycleRequest");
   binding.mockImplementation((...args) => {
     const call = bind(...args);
-    return <T>(request: Parameters<typeof call>[0]) =>
+    return <T>(request: Parameters<typeof call<T>>[0]) =>
       call<T>({
         ...request,
         prepareDispatchCurrent:
@@ -1766,7 +1766,7 @@ it.for([
     using binding = vi.spyOn(lifecycleDispatch, "bindGatewayLifecycleRequest");
     binding.mockImplementation((...args) => {
       const call = bind(...args);
-      return <T>(request: Parameters<typeof call>[0]) => {
+      return <T>(request: Parameters<typeof call<T>>[0]) => {
         if (!finalGuard || request.method !== "sessions.delete") {
           return call<T>(request);
         }

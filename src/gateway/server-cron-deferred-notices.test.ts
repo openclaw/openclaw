@@ -28,7 +28,7 @@ import {
 import { waitForCronRunQueue } from "../cron/service/run-queue.js";
 import { captureCronSchedulerWakeForTest } from "../cron/service/scheduler-actor.test-support.js";
 import { markInterruptedStartupRun } from "../cron/service/startup-run-repair.js";
-import { createCronServiceState } from "../cron/service/state.js";
+import { createCronServiceState, type CronServiceDeps } from "../cron/service/state.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
 import * as cronJobRunner from "../cron/service/timer-job-runner.js";
 import { onTimer } from "../cron/service/timer.test-support.js";
@@ -55,10 +55,26 @@ installRequesterCronAuthorityTestHooks();
 const receiver = { agentId: "main", sessionTarget: `session:${SESSION}` } as const;
 const gateway = () => createGatewayCronTargetResolver(process.env, { warn: vi.fn() });
 
+function noticeDeps(
+  adapter: ReturnType<typeof gateway>,
+  overrides?: Pick<CronServiceDeps, "nowMs" | "defaultAgentId" | "runSessionEvent">,
+) {
+  return cronTestDeps({
+    storePath: resolveDefaultCronStorePath(process.env),
+    ...adapter,
+    resolveSessionEventTarget: adapter.resolveCronTarget,
+    ...overrides,
+  });
+}
+
+function noticeNamespace(jobId: string) {
+  return sha256Hex(JSON.stringify([resolveDefaultCronStorePath(process.env), jobId]));
+}
+
 function noticeStore(jobId: string) {
   return createCorePluginStateKeyedStore<{ custody?: unknown; [key: string]: unknown }>({
     ownerId: "core:cron-deferred-notices",
-    namespace: sha256Hex(JSON.stringify([resolveDefaultCronStorePath(process.env), jobId])),
+    namespace: noticeNamespace(jobId),
     retention: "retained",
     env: process.env,
   });
@@ -67,7 +83,7 @@ function noticeStore(jobId: string) {
 async function occurrenceNotices(
   job: ReturnType<typeof cronTestJob>,
   runAtMs: number,
-  starts = true,
+  starts: boolean | "read-only" | "transport-refused" = true,
   adapter = gateway(),
   fire = true,
 ) {
@@ -80,9 +96,20 @@ async function occurrenceNotices(
       resolveSessionEventTarget: adapter.resolveCronTarget,
       runSessionEvent: async ({ sessionPreparation }) => {
         const notices = sessionPreparation!.notices;
-        texts.push(...notices.events.map((event) => event.text));
+        const batch = scheduledNoticeBatches.get(notices.assertCurrent);
         if (starts) {
+          await batch?.markExposure(
+            notices.assertCurrent,
+            starts === "transport-refused" ? "transport" : undefined,
+          );
+        }
+        if (starts !== "transport-refused") {
+          texts.push(...notices.events.map((event) => event.text));
+        }
+        if (starts === true) {
           notices.start();
+        } else if (starts) {
+          await batch?.restoreUnsubmitted();
         }
         return { status: "ok" };
       },
@@ -104,14 +131,7 @@ async function occurrenceNotices(
 it("delivers a deferred webhook to the unconditional turn after a condition check", async () => {
   const adapter = gateway();
   const now = Date.now();
-  const cron = new CronService(
-    cronTestDeps({
-      storePath: resolveDefaultCronStorePath(process.env),
-      ...adapter,
-      resolveSessionEventTarget: adapter.resolveCronTarget,
-      nowMs: () => now,
-    }),
-  );
+  const cron = new CronService(noticeDeps(adapter, { nowMs: () => now }));
   try {
     await cron.add(cronTestInput({ ...receiver, trigger: { script: "return { fire: false };" } }));
     const target = {
@@ -145,10 +165,7 @@ it.each(["keep", "clear"])("delivers on schedule after %s pacing", async (edit) 
   const turns: string[][] = [];
   let now = start - 1;
   const cron = new CronService(
-    cronTestDeps({
-      storePath: resolveDefaultCronStorePath(process.env),
-      ...adapter,
-      resolveSessionEventTarget: adapter.resolveCronTarget,
+    noticeDeps(adapter, {
       nowMs: () => now,
       runSessionEvent: async ({ sessionPreparation }) => {
         const notices = sessionPreparation!.notices;
@@ -230,11 +247,7 @@ it.each(["keep", "clear"])("delivers on schedule after %s pacing", async (edit) 
 
 it("only reads the inbox for paused edits and manual runs that can receive notices", async () => {
   const resolver = gateway();
-  const deps = cronTestDeps({
-    storePath: resolveDefaultCronStorePath(process.env),
-    ...resolver,
-    resolveSessionEventTarget: resolver.resolveCronTarget,
-  });
+  const deps = noticeDeps(resolver);
   const cron = new CronService(deps);
   try {
     const input = cronTestInput({
@@ -816,11 +829,8 @@ it.each(["read error", "second restart"])(
     const turns: string[][] = [];
     const create = (adapter: ReturnType<typeof gateway>) =>
       createCronServiceWithStateForTest(
-        cronTestDeps({
-          storePath: resolveDefaultCronStorePath(process.env),
-          ...adapter,
+        noticeDeps(adapter, {
           nowMs: () => now,
-          resolveSessionEventTarget: adapter.resolveCronTarget,
           runSessionEvent: async ({ sessionPreparation }) => {
             const { notices } = sessionPreparation!;
             await scheduledNoticeBatches
@@ -889,6 +899,33 @@ it.each(["read error", "second restart"])(
   },
 );
 
+it.each([true, "read-only", "transport-refused"] as const)(
+  "keeps only unread notices after a recurring turn: %s",
+  async (start) => {
+    const adapter = gateway();
+    const job = cronTestJob({
+      ...receiver,
+      id: "recurring-cleanup",
+      schedule: { kind: "every", everyMs: 60_000 },
+    });
+    await adapter.deferSessionEvent("Read", job, undefined, () => {}, 100);
+    await adapter.deferSessionEvent("Later", job, undefined, () => {}, 200);
+    const operations = await import("../plugin-state/plugin-state-operation.js");
+    {
+      using _ = vi.spyOn(operations, "deletePluginStateKeys").mockRejectedValue(new Error("busy"));
+      expect(await occurrenceNotices(job, 100, start, adapter)).toEqual(
+        start === "transport-refused" ? [] : ["Read"],
+      );
+      expect(await noticeStore(job.id).count()).toBe(2);
+    }
+    resetSystemEventsForTest();
+    expect(await occurrenceNotices(job, 200)).toEqual(
+      start === "transport-refused" ? ["Read", "Later"] : ["Later"],
+    );
+    expect(await noticeStore(job.id).count()).toBe(0);
+  },
+);
+
 it("recovers only the overflow when adoption cleanup was interrupted", async () => {
   const adapter = gateway();
   const job = cronTestJob({ ...receiver, id: "interrupted" });
@@ -951,13 +988,7 @@ it.each(["every", "cron", "at"] as const)(
   "warns only on the switch to a single %s run with a waiting webhook",
   async (kind) => {
     const adapter = gateway();
-    const cron = new CronService(
-      cronTestDeps({
-        storePath: resolveDefaultCronStorePath(process.env),
-        ...adapter,
-        resolveSessionEventTarget: adapter.resolveCronTarget,
-      }),
-    );
+    const cron = new CronService(noticeDeps(adapter));
     try {
       const schedule =
         kind === "cron"
@@ -1039,16 +1070,43 @@ it.each(scheduleEdits)("keeps notices when editing %s to %s", async (from, to) =
   expect(await occurrenceNotices(edited, earlier)).toEqual(["Bring the umbrella"]);
 });
 
+function januaryAt(time: string, day = "04") {
+  return Date.parse(`2027-01-${day}T${time}:00Z`);
+}
+
+function setTimezone(config: ReturnType<typeof getRuntimeConfig>, userTimezone: string) {
+  setRuntimeConfigSnapshot({
+    ...config,
+    agents: { ...config.agents, defaults: { ...config.agents?.defaults, userTimezone } },
+  });
+}
+
+function activeWindowInput(expr: string) {
+  return cronTestInput({
+    ...receiver,
+    schedule: { kind: "cron", expr, tz: "UTC", staggerMs: 0 },
+    activeHours: { start: "09:00", end: "10:00", timezone: "user" },
+  });
+}
+
+function recordTurns(turns: string[][]) {
+  return (notices: string[]) => {
+    turns.push(notices);
+  };
+}
+
+function openUserTimeService(nowMs: () => number, turns: string[][]) {
+  const service = openNoticeService(nowMs, recordTurns(turns));
+  service.state.deps.resolveUserTimezone = () => getRuntimeConfig().agents?.defaults?.userTimezone;
+  return service;
+}
+
 function openNoticeService(
   nowMs: () => number,
   onTurn: (notices: string[]) => Promise<void> | void,
 ) {
-  const adapter = gateway();
   return createCronServiceWithStateForTest(
-    cronTestDeps({
-      storePath: resolveDefaultCronStorePath(process.env),
-      ...adapter,
-      resolveSessionEventTarget: adapter.resolveCronTarget,
+    noticeDeps(gateway(), {
       nowMs,
       runSessionEvent: async ({ sessionPreparation }) => {
         const { notices } = sessionPreparation!;
@@ -1079,61 +1137,29 @@ it.each([
 ])(
   "delivers a waiting webhook after the user timezone changes ($timezone; unrelated inbox failure: $unrelatedInboxFailure; $scenario)",
   async ({ timezone, unrelatedInboxFailure, scenario }) => {
-    const at = (time: string) => Date.parse(`2027-01-04T${time}:00Z`);
     const sameTimezone = timezone === "UTC";
     const revert = scenario === "partial refresh revert";
     const restart = scenario === "restart past missed slot";
-    const due = at(sameTimezone ? "09:15" : "14:15");
+    const due = januaryAt(sameTimezone ? "09:15" : "14:15");
     const turns: string[][] = [];
-    let now = at(sameTimezone ? "08:14" : "14:14");
+    let now = januaryAt(sameTimezone ? "08:14" : "14:14");
     const startedAt = now;
     using _ = vi.spyOn(performance, "now").mockImplementation(() => now - startedAt);
-    const open = () => {
-      const service = openNoticeService(
-        () => now,
-        (notices) => {
-          turns.push(notices);
-        },
-      );
-      service.state.deps.resolveUserTimezone = () =>
-        getRuntimeConfig().agents?.defaults?.userTimezone;
-      return service;
-    };
+    const open = () => openUserTimeService(() => now, turns);
     let { cron, state } = open();
     const config = getRuntimeConfig();
-    const setTimezone = (userTimezone: string) =>
-      setRuntimeConfigSnapshot({
-        ...config,
-        agents: { ...config.agents, defaults: { ...config.agents?.defaults, userTimezone } },
-      });
+
     let restoreInboxRead: (() => void) | undefined;
     try {
-      setTimezone(revert ? "America/New_York" : "America/Chicago");
+      setTimezone(config, revert ? "America/New_York" : "America/Chicago");
       let { wake } = await captureCronSchedulerWakeForTest(() => cron.start());
       const job = await cron.add(
-        cronTestInput({
-          ...receiver,
-          schedule: {
-            kind: "cron",
-            expr: sameTimezone ? "15 8,9,15 * * 1" : "15 14,15 * * 1",
-            tz: "UTC",
-            staggerMs: 0,
-          },
-          activeHours: { start: "09:00", end: "10:00", timezone: "user" },
-        }),
+        activeWindowInput(sameTimezone ? "15 8,9,15 * * 1" : "15 14,15 * * 1"),
       );
       expect(await sendWebhook(cron)).toMatchObject({ eventOutcome: "queued" });
       if (unrelatedInboxFailure) {
-        const later = await cron.add(
-          cronTestInput({
-            ...receiver,
-            schedule: { kind: "cron", expr: "15 14,15 * * 1", tz: "UTC", staggerMs: 0 },
-            activeHours: { start: "09:00", end: "10:00", timezone: "user" },
-          }),
-        );
-        const namespace =
-          RETAINED_PLUGIN_STATE_NAMESPACE_PREFIX +
-          sha256Hex(JSON.stringify([resolveDefaultCronStorePath(process.env), later.id]));
+        const later = await cron.add(activeWindowInput("15 14,15 * * 1"));
+        const namespace = RETAINED_PLUGIN_STATE_NAMESPACE_PREFIX + noticeNamespace(later.id);
         const entries = pluginStateWorker.listPluginStateInWorker;
         const inboxRead = vi
           .spyOn(pluginStateWorker, "listPluginStateInWorker")
@@ -1146,7 +1172,7 @@ it.each([
         restoreInboxRead = () => inboxRead.mockRestore();
       }
       if (revert) {
-        setTimezone("America/Chicago");
+        setTimezone(config, "America/Chicago");
         await wake(state);
         await waitForCronRunQueue(state);
       }
@@ -1155,20 +1181,20 @@ it.each([
         await cron.waitForIdle();
         resetSystemEventsForTest();
       }
-      setTimezone(timezone);
+      setTimezone(config, timezone);
       if (restart) {
-        now = at("09:05");
+        now = januaryAt("09:05");
         ({ cron, state } = open());
         state.deps.cronConfig = { skipMissedJobs: true };
         ({ wake } = await captureCronSchedulerWakeForTest(() => cron.start()));
-        now = at("09:06");
+        now = januaryAt("09:06");
         await cron.run(job.id, "force");
         expect(turns).toEqual([[]]);
       } else if (sameTimezone) {
-        now = at("08:15");
+        now = januaryAt("08:15");
         await wake(state);
         await waitForCronRunQueue(state);
-        now = at("09:05");
+        now = januaryAt("09:05");
         await cron.run(job.id, "force");
         expect(turns).toEqual([[]]);
       }
@@ -1188,23 +1214,17 @@ it.each([
 it("starts an unrelated due job while another notice inbox queue is blocked", async ({
   signal,
 }) => {
-  const at = (time: string) => Date.parse(`2027-01-04T${time}:00Z`);
-  let now = at("14:14");
+  let now = januaryAt("14:14");
   const startedAt = now;
   using _ = vi.spyOn(performance, "now").mockImplementation(() => now - startedAt);
   const config = getRuntimeConfig();
-  const setTimezone = (userTimezone: string) =>
-    setRuntimeConfigSnapshot({
-      ...config,
-      agents: { ...config.agents, defaults: { ...config.agents?.defaults, userTimezone } },
-    });
+
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const unblockedStarted = Promise.withResolvers<void>();
   const started: string[] = [];
-  const { cron, state } = openNoticeService(
-    () => now,
-    () => {},
+  const { cron, state } = createCronServiceWithStateForTest(
+    noticeDeps(gateway(), { nowMs: () => now }),
   );
   state.readAvailableMemoryBytes = () => 4 * 1024 ** 3;
   state.deps.resolveUserTimezone = () => getRuntimeConfig().agents?.defaults?.userTimezone;
@@ -1220,19 +1240,13 @@ it("starts an unrelated due job while another notice inbox queue is blocked", as
   let ticking: Promise<void> | undefined;
   let restoreInboxRead: (() => void) | undefined;
   try {
-    setTimezone("America/Chicago");
+    setTimezone(config, "America/Chicago");
     const { wake } = await captureCronSchedulerWakeForTest(() => cron.start());
-    const input = cronTestInput({
-      ...receiver,
-      schedule: { kind: "cron", expr: "15 14,15 * * 1", tz: "UTC", staggerMs: 0 },
-      activeHours: { start: "09:00", end: "10:00", timezone: "user" },
-    });
+    const input = activeWindowInput("15 14,15 * * 1");
     const blocked = await cron.add({ ...input, name: "blocked" });
     expect(await sendWebhook(cron)).toMatchObject({ eventOutcome: "queued" });
     await cron.add({ ...input, name: "unblocked" });
-    const namespace =
-      RETAINED_PLUGIN_STATE_NAMESPACE_PREFIX +
-      sha256Hex(JSON.stringify([resolveDefaultCronStorePath(process.env), blocked.id]));
+    const namespace = RETAINED_PLUGIN_STATE_NAMESPACE_PREFIX + noticeNamespace(blocked.id);
     const entries = pluginStateWorker.listPluginStateInWorker;
     const inboxRead = vi
       .spyOn(pluginStateWorker, "listPluginStateInWorker")
@@ -1246,8 +1260,8 @@ it("starts an unrelated due job while another notice inbox queue is blocked", as
     restoreInboxRead = () => inboxRead.mockRestore();
     held = state.deps.planDeferredSessionEventEdit!(blocked);
     await waitForGate(entered.promise, held, "Notice inbox queue did not block", signal);
-    setTimezone("America/New_York");
-    now = at("14:15");
+    setTimezone(config, "America/New_York");
+    now = januaryAt("14:15");
     ticking = wake(state);
     void ticking.catch(unblockedStarted.reject);
     await withinTest(unblockedStarted.promise, signal).catch((cause: unknown) => {
@@ -1270,69 +1284,45 @@ it.each([
 ] as const)("preserves deferred webhook pickup after %s", async (scenario) => {
   const backlog = scenario !== "skipped slot timezone change";
   const nominal = scenario === "unchanged restart nominal backlog";
-  const at = (day: string, time: string) => Date.parse(`2027-01-${day}T${time}:00Z`);
-  let now = at("04", backlog && !nominal ? "09:14" : "07:14");
+  let now = januaryAt(backlog && !nominal ? "09:14" : "07:14");
   const startedAt = now;
   using _ = vi.spyOn(performance, "now").mockImplementation(() => now - startedAt);
   const turns: string[][] = [];
   const config = getRuntimeConfig();
-  const setTimezone = (userTimezone: string) =>
-    setRuntimeConfigSnapshot({
-      ...config,
-      agents: { ...config.agents, defaults: { ...config.agents?.defaults, userTimezone } },
-    });
-  const open = () => {
-    const service = openNoticeService(
-      () => now,
-      (notices) => {
-        turns.push(notices);
-      },
-    );
-    service.state.deps.resolveUserTimezone = () =>
-      getRuntimeConfig().agents?.defaults?.userTimezone;
-    return service;
-  };
+
+  const open = () => openUserTimeService(() => now, turns);
   let { cron, state } = open();
   try {
-    setTimezone("UTC");
+    setTimezone(config, "UTC");
     const { wake } = await captureCronSchedulerWakeForTest(() => cron.start());
     const job = await cron.add(
-      cronTestInput({
-        ...receiver,
-        schedule: {
-          kind: "cron",
-          expr: backlog && !nominal ? "15 9 * * 1" : "15 7-9 * * 1",
-          tz: "UTC",
-          staggerMs: 0,
-        },
-        activeHours: { start: "09:00", end: "10:00", timezone: "user" },
-      }),
+      activeWindowInput(backlog && !nominal ? "15 9 * * 1" : "15 7-9 * * 1"),
     );
     expect(await sendWebhook(cron)).toMatchObject({ eventOutcome: "queued" });
     if (backlog) {
       cron.stop();
       await cron.waitForIdle();
       resetSystemEventsForTest();
-      now = at("04", "12:00");
+      now = januaryAt("12:00");
       ({ cron, state } = open());
       state.deps.cronConfig = { skipMissedJobs: true };
       await captureCronSchedulerWakeForTest(() => cron.start());
-      now = at("05", "09:20");
+      now = januaryAt("09:20", "05");
       await cron.run(job.id, "force");
       expect(turns).toEqual([["Parcel arrived"]]);
     } else {
-      now = at("04", "07:15");
+      now = januaryAt("07:15");
       await wake(state);
       await waitForCronRunQueue(state);
       expect(turns).toEqual([]);
-      now = at("04", "08:10");
-      setTimezone("Europe/Berlin");
+      now = januaryAt("08:10");
+      setTimezone(config, "Europe/Berlin");
       await wake(state);
       await waitForCronRunQueue(state);
-      now = at("04", "08:11");
+      now = januaryAt("08:11");
       await cron.run(job.id, "force");
       expect(turns).toEqual([[]]);
-      now = at("04", "08:15");
+      now = januaryAt("08:15");
       await wake(state);
       await waitForCronRunQueue(state);
       expect(turns).toEqual([[], ["Parcel arrived"]]);
@@ -1345,19 +1335,13 @@ it.each([
 });
 
 it("keeps the reserved turn's webhook when its active window is edited", async ({ signal }) => {
-  const at = (time: string) => Date.parse(`2027-01-04T${time}:00Z`);
-  let now = at("09:14");
+  let now = januaryAt("09:14");
   const startedAt = now;
   using _ = vi.spyOn(performance, "now").mockImplementation(() => now - startedAt);
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const turns: string[][] = [];
-  const { cron, state } = openNoticeService(
-    () => now,
-    (notices) => {
-      turns.push(notices);
-    },
-  );
+  const { cron, state } = openNoticeService(() => now, recordTurns(turns));
   state.deps.resolveUserTimezone = () => "UTC";
   let jobId: string | undefined;
   let running: Promise<unknown> | undefined;
@@ -1373,16 +1357,10 @@ it("keeps the reserved turn's webhook when its active window is edited", async (
     });
   try {
     await cron.start();
-    const job = await cron.add(
-      cronTestInput({
-        ...receiver,
-        schedule: { kind: "cron", expr: "15 9,10 * * 1", tz: "UTC", staggerMs: 0 },
-        activeHours: { start: "09:00", end: "10:00", timezone: "user" },
-      }),
-    );
+    const job = await cron.add(activeWindowInput("15 9,10 * * 1"));
     jobId = job.id;
     expect(await sendWebhook(cron)).toMatchObject({ eventOutcome: "queued" });
-    now = at("09:15");
+    now = januaryAt("09:15");
     running = cron.run(job.id, "due");
     await waitForGate(entered.promise, running, "Run was not reserved", signal);
     await cron.update(job.id, { activeHours: { start: "10:00", end: "11:00", timezone: "user" } });
@@ -1398,9 +1376,8 @@ it("keeps the reserved turn's webhook when its active window is edited", async (
 });
 
 it("keeps the live cutoff consistent after a lost deadline-write reply", async () => {
-  const at = (time: string) => Date.parse(`2027-01-04T${time}:00Z`);
-  const early = at("08:15");
-  const due = at("09:15");
+  const early = januaryAt("08:15");
+  const due = januaryAt("09:15");
   const adapter = gateway();
   const job = cronTestJob({
     ...receiver,
@@ -1413,9 +1390,7 @@ it("keeps the live cutoff consistent after a lost deadline-write reply", async (
     assertCurrent() {},
     onOutcome() {},
   });
-  const namespace =
-    RETAINED_PLUGIN_STATE_NAMESPACE_PREFIX +
-    sha256Hex(JSON.stringify([resolveDefaultCronStorePath(process.env), job.id]));
+  const namespace = RETAINED_PLUGIN_STATE_NAMESPACE_PREFIX + noticeNamespace(job.id);
   const update = pluginStateWorker.comparePluginStateUpdateInWorker;
   const unknown = new SqliteWorkerError("Synthetic lost deadline reply", "outcome-unknown");
   let loseReply = true;
@@ -1430,16 +1405,16 @@ it("keeps the live cutoff consistent after a lost deadline-write reply", async (
       return result;
     });
   try {
-    job.state.runningAtMs = at("09:05");
+    job.state.runningAtMs = januaryAt("09:05");
     await expect(adapter.restoreDeferredSessionEvents(job, undefined, () => due)).rejects.toBe(
       unknown,
     );
     expect(await noticeStore(job.id).entries()).toMatchObject([
       { value: { notBeforeRunAtMs: due } },
     ]);
-    job.state.runningAtMs = at("09:07");
+    job.state.runningAtMs = januaryAt("09:07");
     await adapter.restoreDeferredSessionEvents(job, undefined, () => due);
-    expect(await occurrenceNotices(job, at("09:07"), false, adapter)).toEqual([]);
+    expect(await occurrenceNotices(job, januaryAt("09:07"), false, adapter)).toEqual([]);
     expect(await occurrenceNotices(job, due, true, adapter)).toEqual(["Parcel arrived"]);
   } finally {
     write.mockRestore();
@@ -1451,12 +1426,7 @@ it("delivers a webhook at the first active slot after manual recovery shortens b
   const at = (time: string) => Date.parse(`2030-01-02T${time}Z`);
   const turns: string[][] = [];
   let now = at("08:59");
-  const { cron, state } = openNoticeService(
-    () => now,
-    (notices) => {
-      turns.push(notices);
-    },
-  );
+  const { cron, state } = openNoticeService(() => now, recordTurns(turns));
   try {
     await cron.start();
     const { id } = await cron.add(
@@ -1496,12 +1466,7 @@ it("keeps skipped and upcoming webhook batches separate when editing to a one-sh
   const second = "b".repeat(1200);
   const turns: string[][] = [];
   let now = morning - 60_000;
-  const { cron, state } = openNoticeService(
-    () => now,
-    (notices) => {
-      turns.push(notices);
-    },
-  );
+  const { cron, state } = openNoticeService(() => now, recordTurns(turns));
   try {
     await cron.start();
     const { id } = await cron.add(
@@ -1543,12 +1508,7 @@ it("delivers the waiting webhook when a weekly slot becomes a one-shot at the sa
   const activeHours = { start: "14:15", end: "14:45", timezone: "Asia/Kolkata" };
   const turns: string[][] = [];
   let now = start - 1;
-  const { cron, state } = openNoticeService(
-    () => now,
-    (notices) => {
-      turns.push(notices);
-    },
-  );
+  const { cron, state } = openNoticeService(() => now, recordTurns(turns));
   try {
     await cron.start();
     const { id } = await cron.add(
@@ -1669,11 +1629,8 @@ it("delivers a notice queued during an hourly run to its rescheduled one-shot", 
   const oneShot = slot + 5 * 60_000;
   let now = slot - 1;
   const cron = new CronService(
-    cronTestDeps({
-      storePath: resolveDefaultCronStorePath(process.env),
+    noticeDeps(adapter, {
       defaultAgentId: "main",
-      ...adapter,
-      resolveSessionEventTarget: adapter.resolveCronTarget,
       nowMs: () => now,
     }),
   );
@@ -1707,14 +1664,7 @@ it("keeps an accepted notice with a once watcher's running occurrence after a sc
   const adapter = gateway();
   const slot = Date.parse("2030-01-02T12:00:00Z");
   let now = slot - 1;
-  const cron = new CronService(
-    cronTestDeps({
-      storePath: resolveDefaultCronStorePath(process.env),
-      ...adapter,
-      resolveSessionEventTarget: adapter.resolveCronTarget,
-      nowMs: () => now,
-    }),
-  );
+  const cron = new CronService(noticeDeps(adapter, { nowMs: () => now }));
   const job = await cron.add(
     cronTestInput({
       ...receiver,

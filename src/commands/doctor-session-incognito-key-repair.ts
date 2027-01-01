@@ -1,15 +1,14 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Compilable } from "kysely";
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
+import { note } from "../../packages/terminal-core/src/note.js";
 import { listSessionEntryKeysReadOnly } from "../config/sessions/session-accessor.js";
 import { publishSessionEntryCacheInvalidation } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { attachSessionEntrySnapshots } from "../config/sessions/session-entry-snapshot-values.js";
 import { sessionEntrySnapshotColumns } from "../config/sessions/session-entry-snapshots.js";
+import { getTranscriptKysely } from "../config/sessions/transcript-v2-reads.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  iterateSqliteQuerySync,
-} from "../infra/kysely-sync.js";
+import { executeSqliteQuerySync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import {
   listExistingAgentDatabaseTargets,
   resolveTargetSqliteOptions,
@@ -102,6 +101,13 @@ export async function repairReservedIncognitoSessionKeys(params: {
     (database) => readReservedIncognitoKeyRepairState(database.db),
     { env: params.env },
   );
+  const damaged = sharedState?.damagedTuiSessions ?? [];
+  if (damaged.length > 0) {
+    note(
+      `- ${damaged.length} saved chat ${damaged.length === 1 ? "reference is damaged and was" : "references are damaged and were"} left unchanged: ${damaged.map(sanitizeForLog).join(", ")}.`,
+      "Session SQLite",
+    );
+  }
   const journalRenames = sharedState?.renames ?? [];
   const occupiedKeys = sharedState?.occupiedKeys ?? new Set<string>();
   let hasPostgresAgent = agentEngineInput() !== undefined;
@@ -253,7 +259,7 @@ function applyReservedIncognitoKeyRenameColumns(
   for (const rename of renames) {
     const affected = executeSqliteQuerySync(
       database.db,
-      getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
+      getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db)
         .selectFrom("session_nodes")
         .select("session_key")
         .where((eb) =>
@@ -287,7 +293,7 @@ export function listReservedIncognitoKeys(database: EngineConnection): string[] 
 }
 
 function collectOccupiedSessionKeys(database: EngineConnection): Set<string> {
-  const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database);
+  const db = getTranscriptKysely<OpenClawAgentKyselyDatabase>(database);
   const hasSnapshots = tableExists(database, "session_entry_snapshots");
   const keys = new Set<string>();
   const collectColumns = (query: Compilable<Record<string, string | null>>) => {
