@@ -1,9 +1,14 @@
 import { getRuntimeConfig } from "../../config/io.js";
-import { isDiagnosticsEnabled, emitTrustedDiagnosticEvent } from "../../infra/diagnostic-events.js";
+import {
+  emitTrustedDiagnosticEvent,
+  isDiagnosticsEnabled,
+  runWithIngressDiagnostics,
+} from "../../infra/diagnostic-events.js";
 import {
   createChildDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
+import { hasDiagnosticTracePropagationConsumer } from "../../infra/diagnostic-trace-propagation.js";
 import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunMeta } from "../embedded-agent-runner/types.js";
@@ -16,6 +21,19 @@ type AgentCommandResult = {
     durationMs?: EmbeddedAgentRunMeta["durationMs"];
   };
 };
+
+export async function captureIngressRunTrace<T>(runId: string, run: () => Promise<T>) {
+  if (!hasDiagnosticTracePropagationConsumer()) {
+    return { result: await run(), trace: undefined };
+  }
+  const traces = new Map<string, DiagnosticTraceContext | undefined>([[runId, undefined]]);
+  const result = await runWithIngressDiagnostics((id, trace) => {
+    if (traces.has(id)) {
+      traces.set(id, trace);
+    }
+  }, run);
+  return { result, trace: traces.get(runId) };
+}
 
 export async function emitIngressModelUsageDiagnostic(
   result: AgentCommandResult,
