@@ -491,6 +491,15 @@ describe("exec approvals gateway methods", () => {
       params: { includeLoginStartup: true },
     },
     {
+      label: "Windows CLI node",
+      clientId: "node-host",
+      clientMode: "node",
+      platform: "windows",
+      deviceFamily: "Windows",
+      nativeCheck: true,
+      params: { includeLoginStartup: true },
+    },
+    {
       label: "non-macOS app identity",
       clientId: "openclaw-macos",
       clientMode: "node",
@@ -515,6 +524,9 @@ describe("exec approvals gateway methods", () => {
       file: { version: 1 },
     };
     const invoke = vi.fn().mockResolvedValue({ ok: true, payload });
+    if (identity.nativeCheck) {
+      invoke.mockResolvedValueOnce({ ok: true, payload: { ...payload, hash: "sha256:first" } });
+    }
 
     const context = {
       getRuntimeConfig: () => ({}),
@@ -536,23 +548,29 @@ describe("exec approvals gateway methods", () => {
     const target = { nodeId: "node-1" };
     const respond = await callHandler("exec.approvals.node.get", target, context);
 
-    expect(invoke).toHaveBeenCalledWith({
+    const request = {
       nodeId: "node-1",
       expectedConnId: "conn-1",
       expectedPairingGeneration: "generation-1",
       command,
-      params: identity.params,
       onDispatchReady: expect.any(Function),
-    });
+    };
+    if (identity.nativeCheck) {
+      expect(invoke).toHaveBeenNthCalledWith(1, { ...request, params: {} });
+    }
+    expect(invoke).toHaveBeenCalledTimes(identity.nativeCheck ? 2 : 1);
+    expect(invoke).toHaveBeenLastCalledWith({ ...request, params: identity.params });
     expect(respond).toHaveBeenCalledWith(true, payload, undefined);
+    expect(respond).toHaveBeenCalledOnce();
+    invoke.mockClear();
     const edit = { file: payload.file, baseHash: payload.hash };
     const saved = await callHandler("exec.approvals.node.set", { ...target, ...edit }, context);
-    expect(invoke).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        command: "system.execApprovals.set",
-        params: { ...edit, ...identity.params },
-      }),
-    );
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(invoke).toHaveBeenCalledWith({
+      ...request,
+      command: "system.execApprovals.set",
+      params: { ...edit, ...identity.params },
+    });
     expect(saved).toHaveBeenCalledWith(true, payload, undefined);
   });
 
