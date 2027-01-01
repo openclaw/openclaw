@@ -6,6 +6,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSandboxPath } from "../../agents/sandbox-paths.js";
 import {
   admitSandboxSkillRuntime,
+  createSkillRuntimeBudget,
   type SkillRuntimeBudget,
 } from "../../agents/sandbox/skill-runtime.js";
 import type { SandboxStateOwnerPath } from "../../agents/sandbox/state-owner-path.js";
@@ -638,7 +639,7 @@ export async function syncWorkspaceSkills(params: {
     const packagedSource = [...runtimeSources.values()].find((source) => source.kind === "ready");
     const verifyExisting = async (
       arch: LinuxNodeRuntimeArch,
-      budget?: SkillRuntimeBudget,
+      budget: SkillRuntimeBudget,
       cachedStamp?: string,
     ) => {
       const verified = await filesystem(
@@ -742,7 +743,10 @@ export async function syncWorkspaceSkills(params: {
           return false;
         }
         if (!verifiedOffline.has(arch)) {
-          const verified = await verifyExisting(arch).catch(admissionFailure);
+          const verified = await verifyExisting(
+            arch,
+            createSkillRuntimeBudget(sandboxRuntime.signal),
+          ).catch(admissionFailure);
           assertCurrent?.();
           if (!("executable" in verified) || verified.executable !== sandboxNodeExecutable(arch)) {
             return false;

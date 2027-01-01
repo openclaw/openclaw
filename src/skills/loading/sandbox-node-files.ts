@@ -105,6 +105,12 @@ export async function stageSandboxNode(
       throw error;
     }
   }
+  assertCurrent();
+  const payload = await readSandboxNodePayload(
+    path.join(packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_NODE_ARCHIVE),
+    arch,
+  );
+  assertCurrent();
   await target.mkdir(SANDBOX_NODE_DIRECTORY, { mutationSymlinks: "reject" });
   const { create, publish, cleanup } = await createSandboxSkillStage(
     target,
@@ -113,11 +119,6 @@ export async function stageSandboxNode(
   );
   return settleWithCleanup(
     (async () => {
-      assertCurrent();
-      const payload = await readSandboxNodePayload(
-        path.join(packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_NODE_ARCHIVE),
-        arch,
-      );
       assertCurrent();
       await create("LICENSE", payload.license, 0o444);
       await create("bin/node", payload.executable, 0o555);

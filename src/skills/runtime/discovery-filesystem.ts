@@ -4,6 +4,7 @@ import type { resolveSandboxFsPathWithMounts } from "../../agents/sandbox/fs-pat
 import type { SandboxMountPlanInput } from "../../agents/sandbox/mount-plan.prepare.js";
 import type { SandboxStateOwnerPath } from "../../agents/sandbox/state-owner-path.js";
 import type { SandboxContext } from "../../agents/sandbox/types.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { restoreNativeErrorResponse } from "../../infra/native-error-response.js";
 import { createWorkerMutationAuthority } from "../../infra/worker-mutation-authority.js";
 import { decodeNativeWorkerFailure } from "../../infra/worker-native-error.js";
@@ -63,7 +64,11 @@ export function createSkillsFilesystemOperations(
     budget?: { signal: AbortSignal; timeoutMs: number },
   ) {
     const nativeMode = getFsSafeNativeConfig().mode;
-    const worker = await getWorker();
+    const worker = await racePromiseWithAbortSignal(
+      getWorker,
+      budget?.signal,
+      (signal) => signal.reason,
+    );
     const assertMutation = assertCurrent ?? (budget && (() => budget.signal.throwIfAborted()));
     const authority = assertMutation
       ? createWorkerMutationAuthority(assertMutation, budget?.signal)
@@ -73,7 +78,8 @@ export function createSkillsFilesystemOperations(
       result = await worker.run(
         { ...request, nativeMode, stateOwnerPath, authority: authority?.buffer },
         {
-          timeoutMs: Math.max(120_000, budget?.timeoutMs ?? 0),
+          timeoutMs: budget?.timeoutMs ?? 120_000,
+          signal: budget?.signal,
           onNotification: (notification) => {
             if (notification === "authority") {
               authority?.onNotification();

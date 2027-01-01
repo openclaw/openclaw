@@ -1756,7 +1756,10 @@ it("does not advertise missing packaged Node during a prompt-only sync", async (
   const operations = vi.spyOn(refresh, "syncSkillsFilesystem");
   expect(await f.sync()).toEqual([]);
   expect(f.pending).toHaveBeenCalledWith("Guest is stopped.", "demo");
-  expect(operations.mock.calls.map(([request]) => request.operation)).toContain("verify-node");
+  const verification = operations.mock.calls.find(
+    ([request]) => request.operation === "verify-node",
+  );
+  expect(verification?.[4]).toMatchObject({ signal: expect.any(AbortSignal), timeoutMs: 30_000 });
   expect(operations.mock.calls.map(([request]) => request.operation)).not.toContain("stage-node");
   expect(await fs.readFile(original!.readPath, "utf8")).toContain(executable);
 });

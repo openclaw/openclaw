@@ -371,7 +371,7 @@ async function createContainerSandboxBackend(
               ...options,
               script:
                 'probe=$1; shift; exec /bin/sh -lc "$probe" openclaw-skill-probe "$PATH" "$@" 3>&1 >/dev/null',
-              args: ['exec 1>&3 3>&-; PATH="${PATH}${1:+:$1}"; shift; ' + script, ...(args ?? [])],
+              args: ["exec 1>&3 3>&-; imagePath=$1; shift; " + script, ...(args ?? [])],
             },
             assertCurrent,
           ),

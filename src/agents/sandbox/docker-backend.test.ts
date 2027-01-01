@@ -95,14 +95,17 @@ async function createDockerExecBackend() {
   return createDockerSandboxBackend(backendParams({ scopeKey, readOnlyResourceMounts }));
 }
 
-it.skipIf(process.platform !== "linux").each(["profile", "image"] as const)(
+it.skipIf(process.platform !== "linux").each(["profile", "image", "shadowed image"] as const)(
   "qualifies and retains the absolute Node path from the %s without profile chatter",
   async (origin) => {
     const backend = await createDockerExecBackend();
     mocks.execContainer.mockResolvedValue(engineResult(`${"a".repeat(64)} true false`));
     const directory = path.dirname(process.execPath);
-    const profile = origin === "profile" ? directory : "/unavailable";
-    const image = origin === "image" ? directory : "/unavailable";
+    const profile = origin === "profile" ? directory : tempDirs.make("sandbox-login-bin-");
+    if (origin === "shadowed image") {
+      fs.writeFileSync(path.join(profile, "node"), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+    }
+    const image = origin === "profile" ? "/unavailable" : directory;
     mocks.execContainerRaw.mockImplementation(async (_engine, argv: string[]) => {
       expect(argv.slice(3, 5)).toEqual(["sh", "-c"]);
       expect(argv[5]).toContain('exec /bin/sh -lc "$probe"');

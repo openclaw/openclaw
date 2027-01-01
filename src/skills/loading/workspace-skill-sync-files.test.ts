@@ -12,6 +12,7 @@ import {
   sandboxNodeExecutable,
 } from "../../shared/sandbox-node-runtime.js";
 import { prepareSkillBundle } from "../library/bundle.js";
+import { createSkillsFilesystemOperations } from "../runtime/discovery-filesystem.js";
 import { runSkillsSyncFilesystem } from "./workspace-skill-sync-files.js";
 
 vi.mock("@openclaw/fs-safe/durability", async (importOriginal) => ({
@@ -316,6 +317,72 @@ it.each(["existing", "canceled", "mismatch"])(
   },
 );
 
+it.each(["before", "acquiring", "running"] as const)(
+  "cancels runtime verification %s worker dispatch and waits for started work to settle",
+  async (phase) => {
+    const directory = temporary.make("skills-node-deadline-");
+    const { target } = await runSkillsSyncFilesystem(
+      { operation: "prepare", directory },
+      () => {},
+      () => {},
+    );
+    const controller = new AbortController();
+    const reason = new Error("Sandbox turn canceled");
+    const entered = createDeferred();
+    const finish = createDeferred();
+    let acquired = false;
+    let dispatched: { signal?: AbortSignal; timeoutMs?: number } | undefined;
+    const worker = createSkillsFilesystemOperations(async () => {
+      acquired = true;
+      if (phase === "acquiring") {
+        entered.resolve();
+        await finish.promise;
+      }
+      return {
+        run: async (_request, options) => {
+          dispatched = options;
+          entered.resolve();
+          await finish.promise;
+          throw new Error("worker canceled");
+        },
+      };
+    });
+    if (phase === "before") {
+      controller.abort(reason);
+    }
+    let settled = false;
+    const response = worker
+      .syncSkillsFilesystem(
+        { operation: "verify-node", target, arch: "arm64" },
+        undefined,
+        () => {},
+        undefined,
+        { signal: controller.signal, timeoutMs: 3_000 },
+      )
+      .finally(() => {
+        settled = true;
+      })
+      .catch((error: unknown) => error);
+    try {
+      if (phase !== "before") {
+        await entered.promise;
+        controller.abort(reason);
+      }
+      await nextEventLoopTurn();
+      expect(acquired).toBe(phase !== "before");
+      expect(settled).toBe(phase !== "running");
+      if (phase === "running") {
+        expect(dispatched).toMatchObject({ signal: controller.signal, timeoutMs: 3_000 });
+      } else {
+        expect(dispatched).toBeUndefined();
+      }
+    } finally {
+      finish.resolve();
+    }
+    expect(await response).toBe(reason);
+  },
+);
+
 it("publishes the portable runtime only with its license and removes a canceled first attempt", async () => {
   const directory = temporary.make("skills-portable-node-");
   const native = getFsSafeNativeConfig();
@@ -334,6 +401,10 @@ it("publishes the portable runtime only with its license and removes a canceled 
     const generation = path.dirname(path.dirname(executable));
     const license = path.join(generation, "LICENSE");
     const refusal = new Error("Canceled during runtime publication");
+    source.mockImplementationOnce(async () => {
+      expect(existsSync(generation)).toBe(false);
+      return payload;
+    });
     let stop = true;
     const stage = () =>
       runSkillsSyncFilesystem(
@@ -357,6 +428,13 @@ it("publishes the portable runtime only with its license and removes a canceled 
     expect(digest).toHaveBeenCalledWith(payload, "arm64");
     expect(await fs.readFile(executable)).toEqual(payload.executable);
     expect(await fs.readFile(license)).toEqual(payload.license);
+    await fs.unlink(executable);
+    const before = await fs.stat(license);
+    await expect(stage()).rejects.toMatchObject({ code: "SANDBOX_NODE_REPAIR_REQUIRED" });
+    expect(existsSync(executable)).toBe(false);
+    expect((await fs.stat(license)).ino).toBe(before.ino);
+    expect(await fs.readFile(license)).toEqual(payload.license);
+    expect(source).toHaveBeenCalledTimes(2);
   } finally {
     configureFsSafeNative(native);
   }

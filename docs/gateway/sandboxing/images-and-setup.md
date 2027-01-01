@@ -90,6 +90,8 @@ container's PATH, install packages, enable network access, or restart an active 
 
 For slower hosts, use [operation timeouts](/gateway/configuration-reference#operation-timeouts).
 `sandbox.skill-runtime-admission` allows 30,000 ms for qualification, including staging.
+Cancellation stops queued work. An active filesystem operation finishes cleanup before
+another turn can use the same directory.
 `sandbox.mount-inspect` allows 5,000 ms for each mount check. An earlier caller deadline
 still applies. When building from source, `sandbox.skill-runtime-download` allows 120,000 ms
 to fetch each required Node archive, including its body. Set it in `OPENCLAW_TIMEOUTS`
@@ -117,6 +119,8 @@ Scopes sharing that directory share the executable. It remains available for sto
 and retained skill selections; removing a container does not remove its skills backing directory.
 Reclaim that storage only when the backing directory and its consumers are no longer needed.
 
+An interrupted first copy with native filesystem operations disabled can leave the same
+files as a damaged runtime. OpenClaw preserves both for inspection.
 If a pending helper reports an incomplete or changed Node runtime, stop the Gateway and all
 sandboxes sharing its skills directory. Move only the named subdirectory of `.openclaw-runtime`
 outside the skills directory and keep it for inspection. Restart the Gateway and resume a

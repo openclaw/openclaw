@@ -68,6 +68,12 @@ const RUNTIME_PENDING = `Resume a sandboxed turn to qualify bundled helpers. If 
 
 export type SkillRuntimeBudget = { signal: AbortSignal; timeoutMs: number };
 
+export function createSkillRuntimeBudget(parent?: AbortSignal): SkillRuntimeBudget {
+  const timeoutMs = resolveTimeoutMs("sandbox.skill-runtime-admission", 30_000);
+  const deadline = AbortSignal.timeout(timeoutMs);
+  return { signal: parent ? AbortSignal.any([parent, deadline]) : deadline, timeoutMs };
+}
+
 export async function admitSandboxSkillRuntime(params: {
   backend?: SandboxBackendHandle;
   guestSkillsDir: string;
@@ -88,10 +94,8 @@ export async function admitSandboxSkillRuntime(params: {
     return { kind: "pending", reason: RUNTIME_PENDING };
   }
   owner.assertCurrent();
-  const timeoutMs = resolveTimeoutMs("sandbox.skill-runtime-admission", 30_000);
-  const deadline = AbortSignal.timeout(timeoutMs);
-  const signal = params.signal ? AbortSignal.any([params.signal, deadline]) : deadline;
-  const budget = { signal, timeoutMs };
+  const budget = createSkillRuntimeBudget(params.signal);
+  const { signal } = budget;
   const admissionKey = JSON.stringify([
     owner.targetKey,
     owner.containerId,
@@ -184,9 +188,15 @@ probe() {
         params.requiredRuntime
           ? 'probe "$1" "$2"'
           : `for name in node bun; do
-  runtime=$(command -v "$name") || continue
-  case "$runtime" in /*) ;; */*) runtime="$PWD/$runtime" ;; *) continue ;; esac
-  result=$(probe "$runtime" "" 2>/dev/null) && { printf '%s' "$result"; exit 0; }
+  previous=
+  for search in "$PATH" "\${imagePath:-}"; do
+    [ -n "$search" ] || continue
+    runtime=$(PATH="$search" command -v "$name") || continue
+    case "$runtime" in /*) ;; */*) runtime="$PWD/$runtime" ;; *) continue ;; esac
+    [ "$runtime" != "$previous" ] || continue
+    previous=$runtime
+    result=$(probe "$runtime" "" 2>/dev/null) && { printf '%s' "$result"; exit 0; }
+  done
 done
 exit 3`
       }`,
