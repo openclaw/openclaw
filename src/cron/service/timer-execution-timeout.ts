@@ -23,7 +23,7 @@ import type { CronIdleAdmissionSource, CronIdleAdmissionWait, CronServiceState }
 export type CronExecutionSettlement = Pick<
   CronRunOutcome & CronRunTelemetry,
   "hadPotentialSideEffects" | "sessionId" | "sessionKey" | "usage"
->;
+> & { deliveryNotStarted?: boolean };
 
 export type TimedCronRunOutcome = CronJobExecutionResult & {
   ifEnabledRun?: boolean;

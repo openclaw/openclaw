@@ -283,7 +283,7 @@ export async function loadOpenRouterModelCapabilities(modelId: string): Promise<
  * The cold synchronous read is retained for the v2026.9.8 provider-stream SDK contract.
  *
  * @deprecated Await loadOpenRouterModelCapabilities, then use getLoadedOpenRouterModelCapabilities.
- * Supported through 2026-12-31; removal ships in the first January 2027 stable.
+ * Removal is pending until published plugins have migrated.
  */
 export function getOpenRouterModelCapabilities(
   modelId: string,

@@ -74,7 +74,7 @@ Type `/` to open the command menu. `/help` lists **Available commands**.
 Select **+** beside the composer to attach images, videos, and other files.
 
 - **Camera** takes a photo, directly on Android or with a preview on desktop.
-- Pastes over 1,000 characters replace mid-draft selections in place. Otherwise, if draft text remains, the paste becomes a card. **Send** appends its text. **Show in text field** expands it. **X** discards it.
+- Pastes over 1,000 characters stay inline before trailing text. Otherwise, if draft text remains, the paste becomes a card. **Send** appends its text. **Show in text field** expands it. **X** discards it.
 - Drag a session from the sidebar into the composer to reference it as a [session link](#session-links-in-messages). This does not grant access: the agent can read it only if its session tools already allow it.
 
 #### Compress to fit
@@ -348,12 +348,13 @@ Select **Play** to watch a video in chat. **Open in new tab** opens the playable
 | AVIF, GIF, JPEG, PNG, WebP files   | Inline image                                                                  | 256 KiB                     |
 | External PDF, Office, other binary | Download only                                                                 | —                           |
 
-**View raw text** shows the original source.
+**View raw text** shows source. Enabled [viewer plugins](/plugins/feature-plugins)
+preview matching managed attachments inline; **Download** and **Open** remain.
 
-HTML previews run isolated from your agent and the dashboard. `gateway.controlUi.embedSandbox`
-controls whether scripts run (see [Hosted embeds](#hosted-embeds)). An HTML file can load
-images, media, stylesheets, and scripts from its own folder: at most 64 references, 1 MiB
-per file, and 4 MiB in total. Fonts, CSS `@import`, and JavaScript modules do not load.
+HTML previews are isolated from the agent and dashboard. `gateway.controlUi.embedSandbox`
+controls scripts ([Hosted embeds](#hosted-embeds)). Images, media, stylesheets, and scripts
+from the same folder: 64 references, 1 MiB per file, 4 MiB total.
+Fonts, CSS `@import`, and JavaScript modules do not load.
 
 If the file has its own Content Security Policy, the preview works only with this one
 (`img-src` and `media-src` may be added as `'none'`, `'self'`, or `'self' data:`):

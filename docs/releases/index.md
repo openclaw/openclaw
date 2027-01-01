@@ -14,6 +14,12 @@ who contributed, with links to the source changes.
 ### December 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.12.26" href="/releases/2026.12.26">
+    Fixes missing replies, stalled updates, unexpected model switches, and missed automations.
+  </Card>
+  <Card title="v2026.12.25" href="/releases/2026.12.25">
+    Fixes for missed replies, long chats, interrupted updates, and Gateway startup.
+  </Card>
   <Card title="v2026.12.24" href="/releases/2026.12.24">
     Review plugin installs yourself, restore earlier Knowledge pages, and find old chats more easily.
   </Card>

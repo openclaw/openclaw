@@ -8,7 +8,10 @@ import type { CaptureNativeWaitDecisions } from "./native-subagent-monitor-types
 import { prepareCodexServerNotification } from "./protocol-validators.js";
 import type { JsonObject, CodexServerNotification } from "./protocol.js";
 import { createCodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
-import { createCodexAttemptNotificationController } from "./run-attempt-notification-controller.js";
+import {
+  createCodexAttemptNotificationController,
+  type CodexAttemptNotificationController,
+} from "./run-attempt-notification-controller.js";
 
 export const scope = { threadId: "thread-1", turnId: "turn-1" };
 export const rawCall = (callId: string, name = callId, namespace?: string) => ({
@@ -25,6 +28,7 @@ export function createTerminalReleaseHarness(options?: {
   yieldDetected?: boolean;
   resumed?: boolean;
   unbound?: boolean;
+  pluginRuntimeRefreshPending?: () => boolean;
 }) {
   const order: string[] = [];
   const notificationHandlers = new Set<(notification: unknown) => void>();
@@ -99,7 +103,7 @@ export function createTerminalReleaseHarness(options?: {
         },
         runtime: {
           connection: {
-            params: {},
+            params: { pluginRuntimeRefreshPending: options?.pluginRuntimeRefreshPending },
             attemptStartedAt: 0,
             runAbortController,
             fastModeAutoProgressState: {},
@@ -143,12 +147,10 @@ export function createTerminalReleaseHarness(options?: {
   const controller = createCodexAttemptLifecycleController(
     resources as never,
     turnRuntime as never,
+    (signal) => notifications.waitForNativeTerminalItems(signal),
   );
-  const notifications = createCodexAttemptNotificationController(
-    resources as never,
-    turnRuntime as never,
-    controller,
-  );
+  const notifications: CodexAttemptNotificationController =
+    createCodexAttemptNotificationController(resources as never, turnRuntime as never, controller);
   let responseIndex = 0;
   const notify = async (notification: CodexServerNotification) => {
     const prepared = prepareCodexServerNotification(notification, scope);
