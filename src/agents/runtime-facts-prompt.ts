@@ -35,18 +35,14 @@ export type TurnFactsParams = Omit<ExecutionHostRuntimeFactsParams, "includeEmpt
 
 export async function pendingUpdateExecHint(params: TurnFactsParams): Promise<string | undefined> {
   const campaign = getUpdateSchedule()?.campaign;
-  const proxyActive = isSecretEgressProxyActive();
-  if (
-    !params.sessionKey ||
-    (!proxyActive && (!campaign || (campaign.holdUntilMs ?? 0) > Date.now()))
-  ) {
+  if (!params.sessionKey || !campaign || (campaign.holdUntilMs ?? 0) > Date.now()) {
     return undefined;
   }
   const { capabilityToolNames: tools, bashElevated: elevated } = params;
   const prefix = ["", "gateway_", "sandbox_"].find(
     (p) => tools.has(`${p}exec`) && tools.has(`${p}process`),
   );
-  if (prefix === undefined) {
+  if (prefix === undefined || isSecretEgressProxyActive()) {
     return undefined;
   }
   const { resolveExecElevatedMode } = await import("./bash-tools.exec-target.js");
@@ -58,14 +54,15 @@ export async function pendingUpdateExecHint(params: TurnFactsParams): Promise<st
   if (exec.effectiveHost !== "gateway") {
     return undefined;
   }
-  if (proxyActive) {
-    return `For this turn only: the secret egress proxy is active. Background commands started with \`${prefix}exec\` will not survive a Gateway restart.`;
-  }
   const { canStartDurableExecProcess } = await import("./bash-process-durable.js");
   return (await canStartDurableExecProcess(params))
     ? `A Gateway update restart is pending. For this turn only: for unattended non-PTY \`${prefix}exec\` work over 2 minutes that needs no input and may keep running if this request is stopped, use \`background: true\` with \`timeoutSeconds\` so it survives the restart.`
     : undefined;
 }
+
+const REMINDER_OFFERS_HEADING = "## Reminder offers";
+export const REMINDER_OFFERS_OFF = `${REMINDER_OFFERS_HEADING}\nOff: don't make the one-time reminder offer now. Reminders the user asks for and offers to automate repeated requests are unaffected.`;
+export const REMINDER_OFFERS_ON = `${REMINDER_OFFERS_HEADING}\nOn: when the user's own trip, deadline or price goal comes up, offer reminders once in one multiSelect \`ask_user\`, unless the user doesn't want them; save only those chosen.`;
 
 type Snapshot = {
   kind: RuntimeContextFragment["kind"];
@@ -86,6 +83,7 @@ const SNAPSHOTS: readonly Snapshot[] = [
     absent: NO_RUN_GRANTED_TOOLS,
   },
   { kind: "runtime-instruction", headings: [TURN_ENVIRONMENT_HEADING] },
+  { kind: "runtime-instruction", headings: [REMINDER_OFFERS_HEADING], absent: REMINDER_OFFERS_OFF },
 ];
 
 function snapshotSlot({ kind, text }: RuntimeContextFragment): number {

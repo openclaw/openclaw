@@ -26,6 +26,34 @@ it("refreshes Snoozed membership when an off-page session wakes", () => {
   ).toBe(false);
 });
 
+it("reuses held keys, parent links and ranking for off-window receipts", () => {
+  let reads = 0;
+  const held = Array.from({ length: 200 }, (_, index) => ({
+    ...row(`held-${index}`),
+    get updatedAt() {
+      reads++;
+      return 300 - index;
+    },
+    get childSessions() {
+      reads++;
+      return index === 12 ? ["agent:main:linked"] : undefined;
+    },
+  }));
+  const result = { ...sessionsResult(held), hasMore: true, nextOffset: 200 };
+  const accepts = (key: string, updatedAt: number) =>
+    canApplySessionListSnapshot(
+      result,
+      { session: row(key, { updatedAt }), ancestorSessions: [] },
+      {},
+    );
+  expect(accepts("older", 5)).toBe(true);
+  reads = 0;
+  expect(accepts("another", 10)).toBe(true);
+  expect(accepts("linked", 10)).toBe(false);
+  expect(accepts("newer", 110)).toBe(false);
+  expect(reads).toBeLessThan(10);
+});
+
 it("stops ranking a session once it is inside the shared window", () => {
   let pinReads = 0;
   const pinned = {
@@ -136,6 +164,50 @@ it("checks complete child membership in one pass on a parent update", () => {
   expect(canApply([first, null, "main"])).toBe(false);
   expect(canApply([first, keys[1], " "])).toBe(false);
   expect(canApply([...keys, "main"])).toBe(false);
+});
+
+it("separates global requester windows from worker filters and rechecks cross-agent events", async () => {
+  const base = { spawnedBy: "global", subagentView: "working", limit: 5 } as const;
+  const requester = { ...base, subagentRequesterAgentId: "research" };
+  const local = { ...base, agentId: "research" };
+  const worker = { ...base, agentId: "worker" };
+  const delegated = sessionRow("agent:worker:subagent:review", {
+    agentId: "worker",
+    spawnedBy: "global",
+    childOwnerSessionKeys: ["global"],
+  });
+  const other = sessionRow("agent:worker:subagent:other", {
+    agentId: "worker",
+    spawnedBy: "global",
+  });
+  const { sessions, watch, listRows, request } = rosterReadFixture((params) => {
+    const rows =
+      params.agentId === "worker"
+        ? [other, delegated]
+        : params.subagentRequesterAgentId === "research"
+          ? [delegated]
+          : [];
+    return { ...sessionsResult(rows), hasMore: false, totalCount: rows.length };
+  });
+  for (const query of [local, worker, requester]) {
+    watch(query);
+    await sessions.refreshList(query);
+  }
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(listRows(local)).toEqual([]);
+  expect(listRows(worker)).toEqual([other, delegated]);
+  expect(listRows(requester)).toEqual([delegated]);
+  const event = {
+    reason: "run-end",
+    sessionKey: delegated.key,
+    session: delegated,
+    ancestorSessions: [],
+  };
+  const matches = sessionListEventMatcher(event);
+  expect(matches(local)).toBe(false);
+  expect(matches(worker)).toBe(true);
+  expect(matches(requester)).toBe(true);
+  expect(canApplySessionListSnapshot(sessionsResult([delegated]), event, requester)).toBe(false);
 });
 
 it("skips certified unrelated child changes while revalidating working and finished membership", () => {

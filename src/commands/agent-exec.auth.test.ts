@@ -36,7 +36,6 @@ import { writeConfigMachineState } from "../state/config-machine-state-write.js"
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import type { agentExecCommand } from "./agent-exec.js";
 import { runAgentExecWithMock, type AgentExecRunnerFixture } from "./agent-exec.test-helpers.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -52,7 +51,7 @@ const stored = { version: 1, profiles: { "openai:stored": storedProfile } };
 const noExternal = { externalCli: { mode: "none" }, syncExternalCli: false } as const;
 const run = (
   observe: (options: Parameters<AgentExecRunnerFixture>[0]) => void | Promise<void>,
-  opts: Parameters<typeof agentExecCommand>[1] = {},
+  opts: Parameters<typeof runAgentExecWithMock>[1] = {},
 ) =>
   runAgentExecWithMock("inspect", opts, createTestRuntime(), async (options) => {
     await observe(options);

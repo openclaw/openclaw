@@ -1,3 +1,4 @@
+import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { UserMessage } from "../../packages/llm-core/src/types.js";
 import { wrapPromptDataBlock } from "../agents/sanitize-for-prompt.js";
@@ -34,15 +35,22 @@ export type TranscriptModelOptions = {
 /** Script `notify` output is a passive chat notice; it never becomes input to a requester's turn. */
 export const SCRIPT_NOTICE_IDEMPOTENCY_PREFIX = "cron-script-notice:";
 
-function readVisibleSchedulerNotice(message: unknown) {
+export function isSchedulerNoticeMessage(message: unknown): boolean {
   const entry = asOptionalRecord(message);
   const marker = asOptionalRecord(entry?.openclawDeliveryMirror);
+  return (
+    isOpenClawDeliveryMirrorAssistantMessage(entry) &&
+    marker?.kind === PLUGIN_NOTICE_KIND &&
+    marker.pluginId === "cron" &&
+    marker.type === "system-notice"
+  );
+}
+
+function readVisibleSchedulerNotice(message: unknown) {
+  const entry = asOptionalRecord(message);
   const key = entry?.idempotencyKey;
   if (
-    !isOpenClawDeliveryMirrorAssistantMessage(entry) ||
-    marker?.kind !== PLUGIN_NOTICE_KIND ||
-    marker.pluginId !== "cron" ||
-    marker.type !== "system-notice" ||
+    !isSchedulerNoticeMessage(entry) ||
     (typeof key === "string" && key.startsWith(SCRIPT_NOTICE_IDEMPOTENCY_PREFIX)) ||
     !Array.isArray(entry?.content)
   ) {
@@ -141,9 +149,15 @@ function createTranscriptModelClassifier<T>(
     if (!pending) {
       return;
     }
+    const validTimestamp = reply ? asDateTimestampMs(pending.notice.timestamp) : undefined;
     emit(
       pending.message,
-      reply ? buildSchedulerNoticeContext(pending.message, pending.notice) : "omit",
+      validTimestamp !== undefined
+        ? buildSchedulerNoticeContext(pending.message, {
+            text: pending.notice.text,
+            timestamp: validTimestamp,
+          })
+        : "omit",
     );
     pending = undefined;
     const rows = held;

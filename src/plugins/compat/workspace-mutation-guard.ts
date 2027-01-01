@@ -2,7 +2,7 @@ import type { PluginCompatRecord } from "./types.js";
 
 export const WORKSPACE_MUTATION_GUARD_COMPAT_RECORD = {
   code: "workspace-mutation-guard-callback",
-  status: "deprecated",
+  status: "removal-pending",
   owner: "sdk",
   deprecated: "2026-10-02",
   warningStarts: "2026-10-02",

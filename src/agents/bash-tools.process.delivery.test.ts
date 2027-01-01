@@ -152,6 +152,28 @@ test("lets a chat correction end a process poll without losing later output", as
   });
 });
 
+test("keeps a process poll running for another session's message", async () => {
+  const session = createSession();
+  const tool = createProcessTool();
+  const call = {
+    ...makeCall(tool.name),
+    arguments: { action: "poll", sessionId: session.id, timeout: 30_000 },
+  };
+  const polling = vi.spyOn(await import("./bash-process-registry.js"), "waitForSessionPoll");
+  const { agent, requests } = captureAgent([tool], {}, [[call], [{ type: "text", text: "done" }]]);
+  const run = agent.prompt("Check the process");
+  await vi.waitFor(() => expect(polling).toHaveBeenCalled());
+  const report = user("Report from another session");
+  agent.admitSteeringMessage(report, "after-step")();
+  appendOutput(session, "stdout", "finished output");
+  markExited(session, 0, null, "completed");
+  await run;
+  expect(requests[1]?.slice(-2)).toMatchObject([
+    { role: "toolResult", details: { status: "completed", aggregated: "finished output" } },
+    report,
+  ]);
+});
+
 test("retains a waiting poll completion through failed persistence and acknowledges late receipts", async () => {
   vi.useFakeTimers();
   const h = pollFixture();

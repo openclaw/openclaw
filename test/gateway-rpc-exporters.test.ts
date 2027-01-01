@@ -17,6 +17,7 @@ import {
   startTestGatewayServer,
   trackConnectChallengeNonce,
 } from "../src/gateway/test-helpers.js";
+import { hasModelCallOutputTimingInterest } from "../src/infra/diagnostic-event-listener-presence.js";
 import {
   createQueuedDiagnosticPhaseEmitter,
   emitWorkerRequestDiagnosticEvent,
@@ -192,7 +193,21 @@ async function assertGatewayExporters() {
       controlUiEnabled: false,
     });
     await prometheus.start(serviceContext);
+    expect.soft(hasModelCallOutputTimingInterest()).toBe(false);
+    emitTrustedDiagnosticEventWithPrivateData({
+      type: "model.call.completed",
+      callId: "metrics-only",
+      runId: "metrics-only",
+      model: "synthetic",
+      provider: "test",
+      durationMs: 250,
+    });
+    await waitForDiagnosticEventsDrained();
+    expect(await scrape()).toMatch(
+      /openclaw_model_call_duration_seconds_sum[{].*model="synthetic".*[}] 0[.]25/u,
+    );
     await otel.start(serviceContext);
+    expect(hasModelCallOutputTimingInterest()).toBe(true);
     ws = new WebSocket(`ws://127.0.0.1:${port}`);
     trackConnectChallengeNonce(ws);
     await once(ws, "open", { signal: AbortSignal.timeout(10_000) });
@@ -518,7 +533,12 @@ it("shares PostgreSQL queue capacity through RPC settlement and accounts for omi
         recovered?.spanId,
       ]);
       expect(spans.indexOf(accepted!)).toBeLessThan(spans.indexOf(requests[0]!));
-      expect(spans.filter((span) => span.name === "SELECT agent")).toHaveLength(8193);
+      expect(
+        spans.filter(
+          (span) =>
+            span.name === "SELECT" && span.attributes["openclaw.postgresql.store"] === "agent",
+        ),
+      ).toHaveLength(8193);
     } finally {
       await service.stop?.(ctx);
       lease.revoke();

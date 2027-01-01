@@ -32,6 +32,10 @@ export function isSecretEgressProxyActive(): boolean {
   return getSecretEgressProxyRegistry().activeProxy !== undefined;
 }
 
+export function secretEgressProxyRestrictsTraffic(): boolean {
+  return getSecretEgressProxyRegistry().activeProxy?.restrictsTraffic === true;
+}
+
 export function getSecretEgressCertificateStatus() {
   return getSecretEgressProxyRegistry().activeProxy?.getCertificateStatus();
 }

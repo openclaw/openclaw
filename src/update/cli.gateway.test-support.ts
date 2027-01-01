@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
-import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { waitForFast } from "../../test/helpers/vitest-wait.js";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
 import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
@@ -180,6 +180,84 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
     },
   );
 
+  it("keeps a healthy progress connection past ten seconds and replaces a stalled one", async ({
+    signal,
+  }) => {
+    const reads: WireRequest[] = [];
+    let running: UpdateRunRecord;
+    await withWireGateway(
+      {
+        handleRequest: (request) => {
+          if (request.method !== "update.runs.get") {
+            return false;
+          }
+          reads.push(request);
+          if (reads.length <= 6) {
+            sendMinimalGatewayResponse(request.ws, request.id, { run: running });
+            return true;
+          }
+          return reads.length === 7;
+        },
+      },
+      async (peer) => {
+        running = { ...peer.output, status: "running", phase: "staging", finishedAtMs: null };
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        vi.mocked(sleep).mockImplementation(async (delay, value) => {
+          vi.advanceTimersByTime(delay ?? 0);
+          return value;
+        });
+        try {
+          const result = peer.update({ timeoutMs: 60_000 });
+          await waitForFast(() => expect(reads.length).toBe(7));
+          await vi.advanceTimersByTimeAsync(9_000);
+          expect(reads[6]?.ws.readyState).toBe(WebSocket.OPEN);
+          await vi.advanceTimersByTimeAsync(1_000);
+          await waitForFast(() => expect(reads.length).toBe(8));
+          await withinTest(result, signal);
+        } finally {
+          vi.mocked(sleep).mockReset();
+        }
+        expect(new Set(reads.slice(0, 7).map((read) => read.ws)).size).toBe(1);
+        expect(reads[7]?.ws).not.toBe(reads[6]?.ws);
+        expect(peer.tokens).toHaveLength(3);
+        expect(peer.requests).toEqual(["update.run", ...Array(8).fill("update.runs.get")]);
+        expect(reads.every((read) => read.params?.runId === peer.runId)).toBe(true);
+        expect(peer.json).toEqual([peer.output]);
+      },
+    );
+  });
+
+  it("reconnects for the same update when a poll lands during the close handshake", async () => {
+    let closing: WebSocket | undefined;
+    await withWireGateway(
+      {
+        handleRequest: ({ method, ws, id }) => {
+          if (method !== "update.runs.get" || closing) {
+            return false;
+          }
+          closing = ws;
+          sendMinimalGatewayResponse(ws, id, { run: null });
+          ws.pause();
+          ws.close(1012, "restarting");
+          return true;
+        },
+      },
+      async (peer) => {
+        try {
+          await peer.update({ timeoutMs: 15_000 });
+          expect(peer.requests).toEqual(["update.run", "update.runs.get", "update.runs.get"]);
+          expect(peer.receipts.slice(1).map(({ params }) => params?.runId)).toEqual([
+            peer.runId,
+            peer.runId,
+          ]);
+          expect(peer.json).toEqual([peer.output]);
+        } finally {
+          closing?.resume();
+        }
+      },
+    );
+  });
+
   it("follows the Gateway run when its acknowledgement takes more than 30 seconds", async ({
     signal,
   }) => {
@@ -337,9 +415,6 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
                 return wait;
               });
               sendMinimalGatewayResponse(request.ws, request.id, { run: running });
-              await withinTest(heldClosed.promise, signal);
-              await nextEventLoopTurn();
-              await vi.advanceTimersByTimeAsync(0);
               const { wait } = await withinTest(registered.promise, signal);
               await vi.advanceTimersByTimeAsync(Math.max(0, deadline - Date.now()));
               expect(

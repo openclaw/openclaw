@@ -14,6 +14,8 @@ import * as mediaActivity from "./media-generation-activity.js";
 import {
   buildRuntimeFactsContext,
   omitCarriedSnapshots,
+  REMINDER_OFFERS_OFF,
+  REMINDER_OFFERS_ON,
   pendingUpdateExecHint,
 } from "./runtime-facts-prompt.js";
 
@@ -206,6 +208,18 @@ it.each([undefined, "   "])("does not read media without a session: %j", async (
   );
   expect(read).not.toHaveBeenCalled();
 });
+it("sends the reminder-offer state only when it changes", () => {
+  const instruction = (text: string) => ({ kind: "runtime-instruction" as const, text });
+  const on = [instruction(REMINDER_OFFERS_ON)];
+  const off = [instruction(REMINDER_OFFERS_OFF)];
+  const carrying = (fragments: typeof on) => [
+    buildRuntimeContextCustomMessage("ignored", fragments),
+  ];
+  expect(omitCarriedSnapshots([])(off)).toEqual([]);
+  expect(omitCarriedSnapshots([])(on)).toEqual(on);
+  expect(omitCarriedSnapshots(carrying(on))(on)).toEqual([]);
+  expect(omitCarriedSnapshots(carrying(on))(off)).toEqual(off);
+});
 it("omits snapshots the request already carries unchanged, in either stored carrier form", async () => {
   vi.spyOn(mediaActivity, "listMediaGenerationOperations").mockReturnValue([task("image")]);
   const input = { ...mediaParams, capabilityToolNames: new Set(["image_generate"]) };
@@ -229,7 +243,7 @@ it("omits snapshots the request already carries unchanged, in either stored carr
   ]);
 });
 
-it("warns about active secret egress and recommends durable exec only for pending updates", async () => {
+it("adds the pending-update background hint only when an unheld campaign and durable exec apply", async () => {
   const now = Date.parse("2026-12-17T22:00:00Z");
   vi.spyOn(Date, "now").mockReturnValue(now);
   const schedule = vi.spyOn(updateStatusState, "getUpdateSchedule");
@@ -256,18 +270,6 @@ it("warns about active secret egress and recommends durable exec only for pendin
     (await pendingUpdateExecHint({ ...input, ...override }))?.includes(needle) === true;
 
   schedule.mockReturnValue(null);
-  const restartWarnings = async () =>
-    (await buildRuntimeFactsContext(input)).filter(
-      (f) =>
-        f.kind === "runtime-instruction" && f.text.includes("will not survive a Gateway restart"),
-    );
-  egress.mockReturnValue(true);
-  expect(await restartWarnings()).toHaveLength(1);
-  expect(
-    await pendingUpdateExecHint({ ...input, capabilityToolNames: new Set(["exec"]) }),
-  ).toBeUndefined();
-  egress.mockReturnValue(false);
-  expect(await restartWarnings()).toHaveLength(0);
   expect(await hasHint()).toBe(false);
   withCampaign({ holdUntilMs: now + 60_000 });
   expect(await hasHint()).toBe(false);

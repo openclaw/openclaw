@@ -14,9 +14,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { shouldLogVerbose } from "../globals.js";
 import { logDebug } from "../logger.js";
 import {
+  normalizePeerConstraint,
   normalizeRouteBindingId,
   normalizeRouteBindingRoles,
   routeBindingScopeMatches,
+  type NormalizedPeerConstraint,
 } from "./binding-scope.js";
 import { peerKindMatches } from "./peer-kind-match.js";
 import {
@@ -27,12 +29,6 @@ import {
   normalizeAccountId,
   normalizeAgentId,
 } from "./session-key.js";
-
-type NormalizedPeerConstraint =
-  | { state: "none" }
-  | { state: "invalid" }
-  | { state: "wildcard-kind"; kind: ChatType }
-  | { state: "valid"; kind: ChatType; id: string };
 
 type NormalizedBindingMatch = {
   accountPattern: string;
@@ -241,23 +237,6 @@ function getEvaluatedBindingsForChannelAccount(
   }
 
   return evaluated;
-}
-
-function normalizePeerConstraint(
-  peer: { kind?: string; id?: string } | undefined,
-): NormalizedPeerConstraint {
-  if (!peer) {
-    return { state: "none" };
-  }
-  const kind = normalizeChatType(peer.kind);
-  const id = normalizeRouteBindingId(peer.id);
-  if (!kind || !id) {
-    return { state: "invalid" };
-  }
-  if (id === "*") {
-    return { state: "wildcard-kind", kind };
-  }
-  return { state: "valid", kind, id };
 }
 
 function normalizeBindingMatch(

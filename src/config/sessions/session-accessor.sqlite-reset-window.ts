@@ -379,7 +379,7 @@ function findLatestResetMessageWindow(
       firstKeptActivePosition = firstKept.active_position;
       const candidateRows = iterateSqliteQuerySync(
         projection.database.db,
-        selectActiveTranscriptEventRows(projection.database)
+        selectActiveTranscriptEventRows(projection.database, "metadata")
           .select([
             "active.message_position",
             (includesBoundary
@@ -554,6 +554,17 @@ export function* iterateVisibleMessageRange(
   endExclusive: number,
   standInAboveBytes?: number,
 ): IterableIterator<SessionTranscriptMessageEvent> {
+  for (const row of iterateVisibleMessageRows(projection, start, endExclusive, standInAboveBytes)) {
+    yield parseActiveTranscriptMessageRow(row, projection);
+  }
+}
+
+export function* iterateVisibleMessageRows(
+  projection: CurrentTranscriptProjection,
+  start: number,
+  endExclusive: number,
+  standInAboveBytes?: number,
+): IterableIterator<Parameters<typeof parseActiveTranscriptMessageRow>[0]> {
   for (const range of selectVisibleMessageRanges(projection, start, endExclusive)) {
     const rows =
       standInAboveBytes !== undefined
@@ -577,9 +588,7 @@ export function* iterateVisibleMessageRange(
               start: range.start,
               endExclusive: range.endExclusive,
             });
-    for (const row of rows) {
-      yield parseActiveTranscriptMessageRow(row, projection);
-    }
+    yield* rows;
   }
 }
 
@@ -592,7 +601,7 @@ export function hasUnindexedVisibleMessages(
     (range) =>
       executeSqliteQueryTakeFirstSync(
         projection.database.db,
-        selectMessageRows(projection.database, projection.resolved.sessionId, range)
+        selectMessageRows(projection.database, projection.resolved.sessionId, range, "metadata")
           .leftJoin("transcript_event_identities as identity", (join) =>
             join
               .onRef("identity.session_id", "=", "active.session_id")
@@ -617,7 +626,7 @@ export function hasOversizedVisibleMessages(
   return selectVisibleMessageRanges(projection, start, endExclusive).some((range) => {
     const row = executeSqliteQueryTakeFirstSync(
       projection.database.db,
-      selectMessageRows(projection.database, projection.resolved.sessionId, range)
+      selectMessageRows(projection.database, projection.resolved.sessionId, range, "metadata")
         .select(validity.as("navigation_valid"))
         .where((eb) => eb(transcriptEventReadBytesSql("event"), ">=", maxBytes))
         .where((eb) => eb.or([eb(role, "in", roles), eb(validity, "=", 0)]))
@@ -647,7 +656,12 @@ export function* iterateVisibleMessageMetadata(
         ? iterateSqliteQuerySync(
             projection.database.db,
             selectMessageMetadata(
-              selectMessageRows(projection.database, projection.resolved.sessionId, range)
+              selectMessageRows(
+                projection.database,
+                projection.resolved.sessionId,
+                range,
+                "metadata",
+              )
                 .clearOrderBy()
                 .orderBy("active.message_position", direction),
             ),
@@ -701,6 +715,28 @@ export function* iterateBoundedVisibleMessageMetadata(
   }
 }
 
+export function readCachedVisibleTranscriptStats(
+  database: CurrentTranscriptProjection["database"],
+  sessionId: string,
+  version: CurrentTranscriptProjection["version"],
+): SessionTranscriptContextStats | undefined {
+  if (hasUncommittedSqliteWrites(database.db)) {
+    return undefined;
+  }
+  const cached = resetMessageWindowCache.get(`${database.path}\0${sessionId}\0context`);
+  const stats = cached && "window" in cached ? cached.stats : undefined;
+  if (
+    cached?.database === database.db &&
+    stats &&
+    stats.version.generation === version.generation &&
+    stats.version.rawSeq === version.rawSeq &&
+    stats.version.updatedAt === version.updatedAt
+  ) {
+    return stats.value;
+  }
+  return undefined;
+}
+
 export function readVisibleTranscriptStats(
   projection: CurrentTranscriptProjection,
 ): SessionTranscriptContextStats {
@@ -711,18 +747,13 @@ export function readVisibleTranscriptStats(
     const { eventCount, sizeBytes } = projection.contextMetadata;
     return { eventCount, sizeBytes, boundaryActivePosition: -1 };
   }
-  const key = `${projection.database.path}\0${projection.resolved.sessionId}\0context`;
-  const cacheable = !hasUncommittedSqliteWrites(projection.database.db);
-  const cached = cacheable ? resetMessageWindowCache.get(key) : undefined;
-  const stats = cached && "window" in cached ? cached.stats : undefined;
-  if (
-    cached?.database === projection.database.db &&
-    stats &&
-    stats.version.generation === projection.version.generation &&
-    stats.version.rawSeq === projection.version.rawSeq &&
-    stats.version.updatedAt === projection.version.updatedAt
-  ) {
-    return stats.value;
+  const cached = readCachedVisibleTranscriptStats(
+    projection.database,
+    projection.resolved.sessionId,
+    projection.version,
+  );
+  if (cached) {
+    return cached;
   }
   const window = findLatestResetMessageWindow(projection, "context");
   const kysely = getActiveTranscriptKysely(projection.database);
@@ -818,7 +849,8 @@ export function readVisibleTranscriptStats(
     sizeBytes: (row?.size_bytes ?? 0) + (window?.contextPrefixSizeBytes ?? 0),
     boundaryActivePosition: window?.boundaryActivePosition ?? -1,
   });
-  if (cacheable) {
+  if (!hasUncommittedSqliteWrites(projection.database.db)) {
+    const key = `${projection.database.path}\0${projection.resolved.sessionId}\0context`;
     cacheResetMessageWindow(key, {
       database: projection.database.db,
       generation: projection.generation,

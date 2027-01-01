@@ -327,6 +327,7 @@ function applyGatewaySkipEnv() {
 function resetGatewayMutableTestFixtures(sessionStorePath?: string): void {
   testTailnetIPv4.value = undefined;
   testTailscaleWhois.value = null;
+  testTailscaleWhois.gate = undefined;
   testTailscaleWhois.calls.length = 0;
   agentDiscoveryMock.enabled = false;
   agentDiscoveryMock.discoverCalls = 0;

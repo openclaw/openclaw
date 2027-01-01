@@ -143,7 +143,22 @@ export function assertResolvedFsSandboxAccess(
   }
 }
 
-function resolveFsAccess(policy: ResolvedFsSandboxPolicy, rawPath: string): FsAccessMode {
+export function assertNoExplicitFsSandboxReadDeny(
+  policy: ResolvedFsSandboxPolicy | undefined,
+  rawPath: string,
+): void {
+  if (!policy || policy.unrestricted) {
+    return;
+  }
+  if (resolveFsAccessEntry(policy, rawPath)?.access === "none") {
+    throw new Error(`Codex fs sandbox denied read access to ${rawPath}`);
+  }
+}
+
+function resolveFsAccessEntry(
+  policy: ResolvedFsSandboxPolicy,
+  rawPath: string,
+): { access: FsAccessMode } | undefined {
   const target = normalizeSandboxAbsolutePath(rawPath, "fs path");
   let selected: { specificity: number; rank: number; access: FsAccessMode } | undefined;
   for (const entry of policy.entries) {
@@ -151,6 +166,13 @@ function resolveFsAccess(policy: ResolvedFsSandboxPolicy, rawPath: string): FsAc
       entry.kind === "path" ? pathContains(entry.path, target) : entry.matcher(target);
     if (!matches) {
       continue;
+    }
+    // Matching deny globs apply to the target itself. Their literal prefix is
+    // only the fixed directory before the first wildcard, so it cannot be
+    // compared meaningfully against path entries: treat a match as decisive so
+    // a directory allow cannot reopen a denied path.
+    if (entry.kind === "glob" && entry.access === "none") {
+      return { access: "none" };
     }
     const prefix = entry.kind === "path" ? entry.path : entry.literalPrefix;
     const candidate = {
@@ -166,7 +188,11 @@ function resolveFsAccess(policy: ResolvedFsSandboxPolicy, rawPath: string): FsAc
       selected = candidate;
     }
   }
-  return selected?.access ?? "none";
+  return selected;
+}
+
+function resolveFsAccess(policy: ResolvedFsSandboxPolicy, rawPath: string): FsAccessMode {
+  return resolveFsAccessEntry(policy, rawPath)?.access ?? "none";
 }
 
 export function assertNoReadOnlyDescendant(

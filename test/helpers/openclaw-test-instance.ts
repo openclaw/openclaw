@@ -14,6 +14,7 @@ import {
 } from "../../scripts/lib/local-build-metadata-paths.mts";
 import { hasUnjoinedWork, runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import { formatCliCommand } from "../../src/cli/command-format.js";
+import { withDefaultCatalogRefreshDisabled } from "../../src/gateway/test-helpers.catalog-refresh.js";
 import { hasErrnoCode } from "../../src/infra/errno.js";
 import {
   registerSealedRuntimeProcessEntrypoints,
@@ -755,16 +756,18 @@ export async function createOpenClawTestInstance(
     });
     signal?.throwIfAborted();
     await state.writeConfig(
-      mergeConfig(
-        {
-          gateway: {
-            port,
-            auth: { mode: "token", token: gatewayToken },
-            controlUi: { enabled: false },
+      withDefaultCatalogRefreshDisabled(
+        mergeConfig(
+          {
+            gateway: {
+              port,
+              auth: { mode: "token", token: gatewayToken },
+              controlUi: { enabled: false },
+            },
+            hooks: { enabled: true, token: hookToken, path: "/hooks" },
           },
-          hooks: { enabled: true, token: hookToken, path: "/hooks" },
-        },
-        options.config,
+          options.config,
+        ),
       ),
     );
     if (options.reserveIdlePort === false) {

@@ -41,7 +41,7 @@ import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { cancelChatModelRecovery, refreshCurrentChatSessionList } from "./chat-session.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { invalidateImageLightbox } from "./chat-state-page.ts";
-import { refreshChatMetadata } from "./chat-state-refresh.ts";
+import { resumeChatMetadata } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { publishChatWorkContext } from "./chat-work-context.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
@@ -595,7 +595,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       const state = this.state;
       if (state) {
         this.unreadPatchGuard.beginActivation(state.sessionKey);
-        void refreshChatMetadata(state);
+        resumeChatMetadata(state);
       }
       const deferredHydrationActive = this.resumeDeferredSessionHydration();
       if (state && !deferredHydrationActive) {
@@ -707,11 +707,13 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     if (handoff.composerFallbacks) {
       state.chatComposerFallbackByScope = handoff.composerFallbacks;
     }
-    state.chatAttachments = [...handoff.attachments];
-    state.chatGoalDraftMode = handoff.goalMode ?? null;
-    state.chatReplyTarget = handoff.replyTarget ?? null;
-    state.handleChatDraftChange(handoff.draft, handoff.mentions ?? []);
-    state.composerDraftChanged?.();
+    if (!handoff.keepComposer) {
+      state.chatAttachments = [...handoff.attachments];
+      state.chatGoalDraftMode = handoff.goalMode ?? null;
+      state.chatReplyTarget = handoff.replyTarget ?? null;
+      state.handleChatDraftChange(handoff.draft, handoff.mentions ?? []);
+      state.composerDraftChanged?.();
+    }
     if (handoff.editorAttachmentsIncomplete) {
       this.showIncompleteEditorRestore();
     }
@@ -722,13 +724,14 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
           state.sessionKey !== sessionKey ||
           !this.active ||
           !this.isConnected ||
-          state.chatMessage !== handoff.draft
+          (!handoff.keepComposer && state.chatMessage !== handoff.draft)
         ) {
           return;
         }
         const input = getChatComposerState(this.presentationId).composerTextarea;
         focusComposerInput(input, { preventScroll: true });
-        selectComposerInput(input, handoff.draft.length, handoff.draft.length);
+        const end = state.chatMessage.length;
+        selectComposerInput(input, end, end);
       });
     }
     if (handoff.dictate) {

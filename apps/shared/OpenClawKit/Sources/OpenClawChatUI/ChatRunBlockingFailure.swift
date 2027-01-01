@@ -13,6 +13,7 @@ enum ChatRunBlockingFailure: Equatable {
     case conversationBusy
     /// The ChatGPT plan reached its limit for use in other apps.
     case chatGPTUsageLimit(business: Bool)
+    case replyNotSaved
 
     /// The Gateway's text for a message that didn't run because the conversation changed
     /// (src/shared/run-failure-notice.ts).
@@ -24,7 +25,9 @@ enum ChatRunBlockingFailure: Equatable {
 
     init?(_ chat: OpenClawChatEventPayload) {
         guard chat.state == "error" else { return nil }
-        if chat.errorKind == "state_contention" {
+        if chat.stopReason == "aborted-partial-persistence-failed" {
+            self = .replyNotSaved
+        } else if chat.errorKind == "state_contention" {
             self = .conversationBusy
         } else if let detail = chat.errorDetail, detail.provider == "openai", detail.httpStatus == 429,
                   let code = detail.providerErrorCode,
@@ -49,7 +52,7 @@ enum ChatRunBlockingFailure: Equatable {
             tone: OpenClawChatStatus.Tone,
             systemImage: String? = nil,
             providerMark: String? = nil,
-            action: OpenClawChatStatus.Action) -> OpenClawChatStatus
+            action: OpenClawChatStatus.Action? = nil) -> OpenClawChatStatus
         {
             OpenClawChatStatus(
                 id: Self.stripID,
@@ -74,6 +77,11 @@ enum ChatRunBlockingFailure: Equatable {
                 tone: .info,
                 systemImage: "clock",
                 action: OpenClawChatStatus.Action(title: String(localized: "Check status"), perform: refresh))
+        case .replyNotSaved:
+            return status(
+                String(localized: "Reply not saved. Copy it to keep it"),
+                tone: .error,
+                systemImage: "exclamationmark.circle")
         case .chatGPTUsageLimit(business: false):
             return status(
                 String(localized: "ChatGPT limit reached"),
