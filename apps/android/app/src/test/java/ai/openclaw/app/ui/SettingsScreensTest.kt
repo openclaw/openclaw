@@ -10,17 +10,15 @@ import ai.openclaw.app.GatewayUsageWindowSummary
 import ai.openclaw.app.LocationMode
 import ai.openclaw.app.appearanceAccentPalette
 import ai.openclaw.app.gateway.GatewayEndpoint
-import ai.openclaw.app.gateway.parseGatewayUpdateAvailableSummary
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.verbatimText
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.Locale
 
 class SettingsScreensTest {
   @Test
@@ -34,25 +32,69 @@ class SettingsScreensTest {
 
   @Test
   fun androidDistributionChannelUsesBuildFlavorLabels() {
-    assertEquals("Google Play", androidDistributionChannel("play"))
+    assertEquals("Play", androidDistributionChannel("play"))
     assertEquals("Third-party", androidDistributionChannel("thirdParty"))
     assertEquals("Unknown", androidDistributionChannel(""))
     assertEquals("enterpriseInternal", androidDistributionChannel("enterpriseInternal"))
   }
 
   @Test
-  fun permissionFallbackLocalizesOnlyControlledLabels() {
+  fun aboutAndPermissionFallbacksLocalizeOnlyControlledLabels() {
+    assertEquals("Website", aboutLinkTitle("Website"))
+    assertEquals("Docs", aboutLinkTitle("Docs"))
+    assertEquals("GitHub", aboutLinkTitle("GitHub"))
+    assertEquals("Custom", aboutLinkTitle("Custom"))
     assertEquals("Allow all the time", resolvedBackgroundPermissionLabel("  "))
     assertEquals("Android system label", resolvedBackgroundPermissionLabel(" Android system label "))
   }
 
   @Test
-  fun aboutBuildDetailsIdentifyTheExactBuildAndSkipMissingParts() {
+  fun aboutBuildIdentityFormatsVersionShortCommitAndUtcDate() {
+    val identity =
+      aboutBuildIdentity(
+        versionName = "2026.7.1",
+        versionCode = 2026070102,
+        gitCommit = "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+        buildTimestamp = "2026-07-10T00:30:00.000Z",
+        locale = Locale.US,
+        unknownLabel = "Unknown",
+      )
+
+    assertEquals("2026.7.1 (2026070102)", identity.version)
+    assertEquals("abcdef012345", identity.commit)
+    assertEquals("abcdef0123456789abcdef0123456789abcdef01", identity.fullCommit)
+    assertEquals("Jul 10, 2026", identity.built)
+    assertEquals("2026-07-10T00:30:00.000Z", identity.buildTimestamp)
+  }
+
+  @Test
+  fun aboutBuildIdentityKeepsUnknownFallbacksVisible() {
+    val identity =
+      aboutBuildIdentity(
+        versionName = "dev",
+        versionCode = 1,
+        gitCommit = "unknown",
+        buildTimestamp = "unknown",
+        locale = Locale.US,
+        unknownLabel = "Unbekannt",
+      )
+
+    assertEquals("dev (1)", identity.version)
+    assertEquals("Unbekannt", identity.commit)
+    assertEquals(null, identity.fullCommit)
+    assertEquals("Unbekannt", identity.built)
+    assertEquals(null, identity.buildTimestamp)
+    assertEquals("Unbekannt", aboutCommitAccessibilityValue(identity.fullCommit, "Unbekannt"))
+  }
+
+  @Test
+  fun aboutCommitAccessibilityValueSpellsTheFullHash() {
+    val commit = "abcdef0123456789abcdef0123456789abcdef01"
+
     assertEquals(
-      "OpenClaw 2026.7.1 (2026070102)\nabcdef0\n2026-07-10T00:30:00.000Z",
-      aboutBuildDetails("2026.7.1", 2026070102, "abcdef0", "2026-07-10T00:30:00.000Z"),
+      commit.toCharArray().joinToString(" "),
+      aboutCommitAccessibilityValue(commit, "Unknown"),
     )
-    assertEquals("OpenClaw dev (1)", aboutBuildDetails("dev", 1, "", ""))
   }
 
   @Test
@@ -380,20 +422,12 @@ class SettingsScreensTest {
 
   @Test
   fun accentSwatchDescriptionsNameDefaultAndEveryColor() {
-    val descriptions = (listOf<Long?>(null) + appearanceAccentPalette).map(::appearanceAccentName)
+    val descriptions =
+      (listOf<Long?>(null) + appearanceAccentPalette).map(::appearanceAccentSwatchDescription)
 
-    assertEquals(listOf("Theme default", "Yellow", "Red", "Coral", "Amber", "Mint", "Teal", "Blue", "Violet", "Pink"), descriptions)
-    assertEquals("#267C93", appearanceAccentName(0xFF267C93))
-  }
-
-  @Test
-  fun gatewayBehindItsSourceBranchHasAnUpdateEvenWithTheSameVersion() {
-    fun isBehind(details: String) = parseGatewayUpdateAvailableSummary(Json.parseToJsonElement("""{"currentVersion":"1.0.0",$details}""").jsonObject)?.isBehind
-
-    assertEquals(true, isBehind(""""latestVersion":"1.0.0","commitsBehind":3"""))
-    assertEquals(true, isBehind(""""latestVersion":"1.0.1""""))
-    assertEquals(true, isBehind(""""latestVersion":"1.0.0","channel":"dev""""))
-    assertEquals(false, isBehind(""""latestVersion":"1.0.0","commitsBehind":0"""))
+    assertEquals(appearanceAccentPalette.size + 1, descriptions.toSet().size)
+    assertEquals("Accent color, Default", descriptions.first())
+    assertTrue(descriptions.drop(1).all { it.startsWith("Accent color, #") })
   }
 
   private fun settingsSource(fileName: String): String {

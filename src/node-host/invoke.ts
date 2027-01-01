@@ -37,9 +37,16 @@ import {
   type ExecApprovalsSnapshot,
   type ExecSecurity,
 } from "../infra/exec-approvals.js";
-import { planShellAuthorization } from "../infra/exec-authorization-plan.js";
+import {
+  hasLauncherParent,
+  preparedLauncherBinding,
+  resolveExecutableRealPath,
+} from "../infra/exec-command-resolution.js";
 import { supportsExecHostApprovalFormat } from "../infra/exec-host.js";
-import { extractShellWrapperCommand } from "../infra/exec-wrapper-resolution.js";
+import {
+  extractShellWrapperCommand,
+  resolveShellWrapperTransportArgv,
+} from "../infra/exec-wrapper-resolution.js";
 import { isExecutableFile } from "../infra/executable-path.js";
 import { listHostDirectories } from "../infra/host-directory-listing.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
@@ -139,32 +146,32 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
     if (!shellWrapper.command) {
       return { complete: false, patterns: [] };
     }
-    if (process.platform === "win32") {
+    const windows = process.platform === "win32";
+    const analysis = await evaluateShellAllowlistWithAuthorization({
+      command: shellWrapper.command,
+      shellArgv: resolveShellWrapperTransportArgv(params.argv) ?? params.argv,
+      transportArgv: params.argv,
+      allowlist: windows ? params.allowlist : [],
+      safeBins: new Set(),
+      cwd,
+      env: params.env,
+      platform: process.platform,
+    });
+    if (!analysis.analysisOk) {
+      return { complete: false, patterns: [] };
+    }
+    if (windows && !analysis.segments[0]?.resolution?.dispatch) {
       const transport = buildNodeShellCommand(shellWrapper.command, process.platform);
+      const rule = analysis.segmentAllowlistEntries[0];
+      const { windowsScriptBinding } = analysis;
       if (
-        !params.allowlist.some((rule) => rule.source === "allow-always") ||
-        transport.length !== params.argv.length ||
-        transport.some((arg, index) => arg !== params.argv[index])
-      ) {
-        return { complete: false, patterns: [] };
-      }
-      const evaluation = await evaluateShellAllowlistWithAuthorization({
-        command: shellWrapper.command,
-        transportArgv: params.argv,
-        allowlist: params.allowlist,
-        safeBins: new Set(),
-        cwd,
-        env: params.env,
-        platform: process.platform,
-      });
-      const rule = evaluation.segmentAllowlistEntries[0];
-      const { windowsScriptBinding } = evaluation;
-      if (
-        evaluation.allowlistSatisfied &&
+        transport.length === params.argv.length &&
+        transport.every((arg, index) => arg === params.argv[index]) &&
+        analysis.allowlistSatisfied &&
         rule?.source === "allow-always" &&
         windowsScriptBinding &&
         matchesWindowsPowerShellScriptRule(
-          evaluation.segments,
+          analysis.segments,
           cwd,
           rule,
           transport,
@@ -179,20 +186,13 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
       }
       return { complete: false, patterns: [] };
     }
-    const authorizationPlan = await planShellAuthorization({
-      command: shellWrapper.command,
-      cwd,
-      env: params.env,
-      platform: process.platform,
-    });
-    if (!authorizationPlan.ok) {
-      return { complete: false, patterns: [] };
-    }
-    const candidates = authorizationPlan.groups.flatMap((group) => group.candidates);
-    segments = candidates
-      .filter((candidate) => candidate.allowAlways)
-      .map((candidate) => candidate.sourceSegment);
-    complete = segments.length === candidates.length;
+    const candidates = analysis.authorizationPlan?.ok
+      ? analysis.authorizationPlan.groups.flatMap((group) => group.candidates)
+      : undefined;
+    segments = analysis.segments.filter(
+      (_, index) => !candidates || candidates[index]?.allowAlways,
+    );
+    complete = segments.length === analysis.segments.length;
   } else {
     const analysis = await analyzeArgvCommand({ argv: params.argv, cwd, env: params.env });
     if (!analysis.ok) {
@@ -203,12 +203,43 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
   const coverage = await resolveAllowAlwaysPatternCoverage({
     directNodeAllowlist: shellWrapper?.isWrapper ? undefined : params.allowlist,
     segments,
+    transportArgv: params.argv,
     cwd,
     env: params.env,
     platform: process.platform,
     strictInlineEval: params.strictInlineEval,
   });
-  return { ...coverage, complete: coverage.complete && complete };
+  const launchers = [
+    ...(segments[0]?.resolution?.transport ?? []),
+    ...segments.flatMap(({ resolution }) => resolution?.dispatch ?? []),
+  ];
+  const dispatch = [];
+  if (cwd && process.platform !== "win32") {
+    for (const [index, launcher] of launchers.entries()) {
+      const { resolvedPath: invocation, resolvedRealPath: target, rawExecutable } = launcher;
+      if (!invocation || !target) {
+        break;
+      }
+      let rawTarget: string | undefined;
+      if (hasLauncherParent(rawExecutable)) {
+        const raw = rawExecutable.startsWith("/") ? rawExecutable : `${cwd}/${rawExecutable}`;
+        rawTarget = await resolveExecutableRealPath(raw);
+        if (rawTarget !== target) {
+          throw new Error("Cannot verify the launcher path. Use its absolute path without '..'.");
+        }
+      }
+      dispatch.push({
+        invocation,
+        target,
+        binding: preparedLauncherBinding(params.argv, cwd, index, launcher, rawTarget),
+      });
+    }
+  }
+  return {
+    ...coverage,
+    complete: coverage.complete && complete,
+    ...(dispatch.length && dispatch.length === launchers.length ? { dispatch } : {}),
+  };
 }
 
 export type { NodeInvokeRequestPayload } from "./invoke-types.js";

@@ -2,7 +2,6 @@ package ai.openclaw.app.gateway
 
 import ai.openclaw.app.asArrayOrNull
 import ai.openclaw.app.asJsonStringOrNull
-import ai.openclaw.app.asLongOrNull
 import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
 import ai.openclaw.app.i18n.nativeString
@@ -256,7 +255,6 @@ data class GatewayUpdateAvailableSummary(
   val currentVersion: String?,
   val latestVersion: String?,
   val channel: String?,
-  val commitsBehind: Long?,
 )
 
 internal fun parseGatewayUpdateAvailableSummary(value: JsonObject?): GatewayUpdateAvailableSummary? {
@@ -265,7 +263,6 @@ internal fun parseGatewayUpdateAvailableSummary(value: JsonObject?): GatewayUpda
     currentVersion = value["currentVersion"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
     latestVersion = value["latestVersion"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
     channel = value["channel"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
-    commitsBehind = value["commitsBehind"].asLongOrNull(),
   )
 }
 
@@ -328,11 +325,17 @@ internal data class GatewayCanvasHostRoute(
 
 private const val STABLE_GATEWAY_CONNECTION_MS = 10_000L
 
-/** Preserve the first six retry slots; prolonged outages converge to a finite 30–60s timer band. */
-internal fun gatewayReconnectDelayMs(attempt: Int): Long {
-  val ceilingMs = if (attempt <= 6) 8_000L else 60_000L
+internal fun gatewayReconnectDelayMs(
+  attempt: Int,
+  foreground: Boolean = false,
+): Long {
+  val ceilingMs = if (foreground || attempt <= 6) 8_000L else 60_000L
   val delayMs = minOf(ceilingMs, (350.0 * Math.pow(1.7, attempt.toDouble())).toLong())
-  return if (delayMs == 60_000L) Random.nextLong(30_000L, 60_001L) else delayMs
+  return when {
+    foreground && delayMs == 8_000L -> Random.nextLong(5_000L, 8_001L)
+    delayMs == 60_000L -> Random.nextLong(30_000L, 60_001L)
+    else -> delayMs
+  }
 }
 
 /** Select atomically: a timeout must not cancel a receive that already consumed the wake. */
@@ -364,6 +367,7 @@ class GatewaySession(
   private val connectTimeoutMs: Long = GATEWAY_CONNECT_TIMEOUT_MS,
   private val webSocketFactory: ((OkHttpClient, Request, WebSocketListener) -> WebSocket)? = null,
   private val lifecycleDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val isForeground: () -> Boolean = { false },
   private val ingressAuthorizationProvider: ((GatewayEndpoint) -> GatewayIngressAuthorization?)? = null,
 ) {
   private companion object {
@@ -858,18 +862,6 @@ class GatewaySession(
     return synchronized(lifecycleLock) { image.takeIf { currentConnection === conn && conn.isReady() } }
   }
 
-  internal suspend fun loadSourceFavicon(
-    expectedEndpointStableId: String,
-    config: GatewaySourcePreviewConfig,
-    hostname: String,
-    withEnqueue: (() -> Unit) -> Unit,
-  ): GatewayLoadedImage? {
-    if (!config.automaticallyFetchFavicons) return null
-    val conn = readyConnection(expectedEndpointStableId) ?: return null
-    val image = conn.loadSourceFavicon(config, hostname, guardRequestEnqueue(conn, withEnqueue))
-    return synchronized(lifecycleLock) { image.takeIf { currentConnection === conn && conn.isReady() } }
-  }
-
   suspend fun loadMediaArtifact(
     expectedEndpointStableId: String?,
     sessionKey: String,
@@ -1336,22 +1328,6 @@ class GatewaySession(
         retryPreparingPlayback = playbackRendition,
       )
     }
-
-    suspend fun loadSourceFavicon(
-      config: GatewaySourcePreviewConfig,
-      hostname: String,
-      withEnqueue: (() -> Unit) -> Unit,
-    ): GatewayLoadedImage? =
-      imageLoader.loadFavicon(
-        gatewayUrl = "${if (tlsConfig != null) "https" else "http"}://${formatGatewayAuthority(target.endpoint.host, target.endpoint.port)}",
-        basePath = config.basePath,
-        hostname = hostname,
-        headers = mediaTransportHeaders(),
-        credentials = controlUiReadCredentials,
-        dedicatedHeaderAvailable = GatewayHttpAuthorization.capability in advertisedCapabilities,
-        preserveProxyAuthorization = hasBasicProxyAuthorization,
-        withEnqueue = withEnqueue,
-      )
 
     suspend fun loadInboundImage(
       basePath: String?,
@@ -2584,7 +2560,7 @@ class GatewaySession(
       // Short-lived sockets and failed handshakes share one interruptible retry ladder.
       if (desired !== target || target.reconnectPausedForAuthFailure) continue
       target.attempt = (target.attempt + 1).coerceAtMost(10)
-      if (awaitGatewayReconnectSignal(reconnectSignal, gatewayReconnectDelayMs(target.attempt))) {
+      if (awaitGatewayReconnectSignal(reconnectSignal, gatewayReconnectDelayMs(target.attempt, isForeground()))) {
         target.attempt = 0
       }
     }

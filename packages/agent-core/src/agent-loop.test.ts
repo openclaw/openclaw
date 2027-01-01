@@ -28,6 +28,9 @@ import {
   attachInternalToolResultAcknowledgement,
   attachInternalToolResultProvenance,
   getInternalToolResultProvenance,
+  internalRunsAfterOtherCalls,
+  setInternalBeforeNextModel,
+  setInternalToolRepeatPolicy,
 } from "./internal-hooks.js";
 import type { AssistantMessage, Context, Message } from "./llm.js";
 import { getAgentToolExecutionContext } from "./tool-execution-context.js";
@@ -70,6 +73,67 @@ function captureTools(
 }
 
 describe("Agent lifecycle and continuation", () => {
+  it.each(["terminal", "text-continuation", "tool", "delivered"])(
+    "checks handover only when the loop continues: %s",
+    async (kind) => {
+      const message = makeAssistantMessage(
+        kind === "tool" || kind === "delivered"
+          ? [makeCall("read")]
+          : [{ type: "text", text: "answer" }],
+      );
+      message.endTurn = kind !== "text-continuation";
+      const stream = createAssistantMessageEventStream();
+      finishMessageStream(stream, message);
+      const streamFn = vi.fn(() => stream);
+      const agent = new Agent({
+        initialState: { model, tools: [makeTool("read")] },
+        streamFn,
+        afterToolCall: () => Promise.resolve({ terminate: kind === "delivered" }),
+      });
+      const stop = vi.fn(() => true);
+      setInternalBeforeNextModel(agent, stop);
+      await agent.prompt("answer");
+      expect(agent.state.errorMessage).toBeUndefined();
+      expect(streamFn).toHaveBeenCalledOnce();
+      expect(stop).toHaveBeenCalledTimes(kind === "terminal" || kind === "delivered" ? 0 : 1);
+    },
+  );
+
+  it.each(["getSteeringMessages", "getFollowUpMessages"] as const)(
+    "does not hand over for withdrawn input from %s",
+    async (queue) => {
+      const queued = user("withdrawn");
+      const take = vi.fn((): AgentMessage[] => []);
+      let cancelled = false;
+      const options = {
+        ...config,
+        [queue]: take,
+        consumeQueuedMessageCancellation: () => cancelled,
+      };
+      const stop = vi.fn(() => true);
+      setInternalBeforeNextModel(options, stop);
+      const streamFn = vi.fn(createTurnSequenceStream([[{ type: "text", text: "done" }]]));
+      const messages = await runAgentLoop(
+        [user()],
+        { systemPrompt: "", messages: [], tools: [] },
+        options,
+        (event) => {
+          if (event.type === "turn_end") {
+            take.mockReturnValueOnce([queued]);
+          }
+          if (event.type === "message_start" && event.message === queued) {
+            cancelled = true;
+          }
+        },
+        undefined,
+        streamFn,
+      );
+      expect(streamFn).toHaveBeenCalledOnce();
+      expect(stop).not.toHaveBeenCalled();
+      expect(messages).not.toContain(queued);
+    },
+  );
+
   it("persists and replays interruption guidance after Agent aborts a rejected run", async () => {
     const started = createDeferred();
     const agent = new Agent({
@@ -988,6 +1052,157 @@ describe("agentLoop tool termination", () => {
       "agent_end",
     ]);
     expect(events.at(-1)).toMatchObject({ type: "agent_end" });
+  });
+});
+
+describe("a tool that runs after the other calls", () => {
+  const steer = { role: "user" as const, content: "wait", timestamp: 2 };
+
+  it.each([
+    { order: ["first", "second", "last"], during: "nothing" },
+    { order: ["last", "first", "second"], during: "nothing" },
+    { order: ["first", "last", "second"], during: "a failed call" },
+    { order: ["last", "first", "second"], during: "a new message" },
+    { order: ["last", "first", "second"], during: "a stop" },
+    { order: ["last", "first", "second"], during: "blocked calls and a new message" },
+    { order: ["last", "first", "second"], during: "a waiting message" },
+  ])("handles $order with $during", async ({ order, during }) => {
+    const log: string[] = [];
+    const release = createDeferred();
+    const waiting = during === "a waiting message";
+    const blocked = during === "blocked calls and a new message";
+    if (waiting) {
+      release.resolve();
+    }
+    const requests: Message[][] = [];
+    let resultsBeforeLast: string[] = [];
+    const resultIds = () =>
+      agent.state.messages.flatMap((message) =>
+        message.role === "toolResult" ? [message.toolCallId] : [],
+      );
+    const tools = ["first", "second", "last"].map((name): AgentTool =>
+      Object.assign(makeTool(name), {
+        [internalRunsAfterOtherCalls]: name === "last",
+        execute: async () => {
+          log.push(`${name}:start`);
+          if (name === "last") {
+            resultsBeforeLast = resultIds();
+          }
+          if (name === "second") {
+            if (during === "a new message") {
+              agent.steer(steer);
+            } else if (during === "a stop") {
+              agent.abort();
+            }
+            release.resolve();
+          }
+          await release.promise;
+          await setImmediate();
+          log.push(`${name}:end`);
+          if (name === "first" && during === "a failed call") {
+            throw new Error("refused");
+          }
+          return { content: [{ type: "text" as const, text: name }], details: {} };
+        },
+      }),
+    );
+    const { agent } = captureAgent(tools, {
+      beforeToolCall: async ({ toolCall }) => {
+        if (!blocked || toolCall.name === "last") {
+          return undefined;
+        }
+        if (toolCall.name === "second") {
+          agent.steer(steer);
+        }
+        return { block: true, reason: "local policy" };
+      },
+      streamFn: createTurnSequenceStream(
+        [order.map((name) => makeCall(name)), [{ type: "text", text: "ok" }]],
+        requests,
+        (_context, turn) => {
+          if (waiting && turn === 1) {
+            agent.steer(steer);
+          }
+        },
+      ),
+    });
+    await agent.prompt("go");
+
+    const lastRuns = waiting || during === "nothing" || during === "a failed call";
+    expect(log).toEqual([
+      ...(waiting || blocked ? [] : ["first:start", "second:start", "first:end", "second:end"]),
+      ...(lastRuns ? ["last:start", "last:end"] : []),
+    ]);
+    expect(resultsBeforeLast).toEqual(lastRuns && !waiting ? ["first", "second"] : []);
+    expect(resultIds()).toEqual(waiting ? order : ["first", "second", "last"]);
+    const last = agent.state.messages.find(
+      (message) => message.role === "toolResult" && message.toolCallId === "last",
+    );
+    expect(last).toMatchObject({ isError: !lastRuns });
+    expect(requests).toHaveLength(during === "a stop" ? 1 : 2);
+  });
+
+  it.each([
+    { name: "alone", queued: [] },
+    { name: "with a later queued steer", queued: [steer] },
+  ])("still runs after a live response took the steer $name", async ({ queued }) => {
+    const log: string[] = [];
+    const turns = [[makeCall("last"), makeCall("first")], [{ type: "text" as const, text: "ok" }]];
+    const tools = ["first", "last"].map((name): AgentTool =>
+      Object.assign(makeTool(name), {
+        [internalRunsAfterOtherCalls]: name === "last",
+        execute: async () => {
+          log.push(name);
+          return { content: [{ type: "text" as const, text: name }], details: {} };
+        },
+      }),
+    );
+    const { agent } = captureAgent(tools, {
+      streamFn: (_model, _context, options) => {
+        const stream = createAssistantMessageEventStream();
+        const content = turns.shift() ?? [];
+        void Promise.resolve().then(async () => {
+          if (content.length === 2) {
+            options?.onActiveResponse?.({
+              steer: async () => true,
+              needsContinuation: () => false,
+            });
+            agent.steer({ role: "user", content: "seen live", timestamp: 1 });
+            await setImmediate();
+            queued.forEach((message) => agent.steer(message));
+          }
+          finishMessageStream(stream, makeAssistantMessage(content));
+        });
+        return stream;
+      },
+    });
+    await agent.prompt("go");
+    expect(log).toEqual(["first", "last"]);
+  });
+
+  it("looks up a later tool only when its turn comes", async () => {
+    const opened: string[] = [];
+    const first = Object.assign(makeTool("first"), {
+      execute: async () => {
+        opened.push("second");
+        return { content: [{ type: "text" as const, text: "first" }], details: {} };
+      },
+    });
+    const { agent } = captureAgent([first], {
+      toolExecution: "sequential",
+      resolveDeferredTool: ({ toolCall }) =>
+        opened.includes(toolCall.name) ? makeTool(toolCall.name) : undefined,
+      streamFn: createTurnSequenceStream(
+        [[makeCall("first"), makeCall("second")], [{ type: "text", text: "ok" }]],
+        [],
+      ),
+    });
+    setInternalToolRepeatPolicy(agent, { enabled: false });
+    await agent.prompt("go");
+    expect(agent.state.messages.filter((message) => message.role === "toolResult")).toMatchObject([
+      { toolCallId: "first", isError: false },
+      { toolCallId: "second", isError: false },
+    ]);
   });
 });
 

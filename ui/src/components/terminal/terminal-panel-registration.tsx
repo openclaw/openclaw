@@ -1,4 +1,5 @@
 import { onSettled } from "solid-js";
+import { nativeTerminalToolbar } from "../../app/native-terminal-toolbar.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
@@ -12,6 +13,7 @@ import {
   type TerminalPanelOwner,
   type TerminalPanelMethods,
 } from "./terminal-panel.ts";
+import androidStyles from "../../styles/native-android.css?inline";
 import terminalStyles from "./terminal-panel.css?inline";
 
 type Host = SolidBridgeElement<TerminalInputs, TerminalPanelMethods>;
@@ -66,6 +68,8 @@ export const TerminalPanelHost = defineSolidBridge<TerminalInputs, TerminalPanel
       tabsInHeader: { default: false, type: Boolean },
       page: { default: false, type: Boolean },
       routeTarget: { default: null, attribute: false },
+      toolbar: { default: undefined, attribute: false },
+      onReconnect: { default: undefined, attribute: false },
     },
     propertyChanged: (host, key) => owners.get(host)?.inputsChanged(key),
     updateComplete: (host) => owners.get(host)?.updateComplete,
@@ -112,4 +116,14 @@ function terminalPanel(owner: TerminalPanelOwner) {
     }}
   />;
   return <TerminalPanelView view={state.read} />;
+}
+
+export function FocusTerminalPanel(props: Parameters<typeof TerminalPanelHost>[0]) {
+  const toolbar = nativeTerminalToolbar();
+  return (
+    <>
+      {toolbar && <style>{androidStyles}</style>}
+      <TerminalPanelHost {...props} fullscreen={true} toolbar={toolbar} />
+    </>
+  );
 }

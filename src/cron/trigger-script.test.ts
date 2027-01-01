@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
@@ -12,6 +12,21 @@ import { clearToolSearchCatalog } from "../agents/tool-search.js";
 import { jsonResult, type AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
+import {
+  type DiagnosticEventPayload,
+  onInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
+import {
+  captureCronNoticeTrace,
+  registerDiagnosticTracePropagationBridge,
+  runWithCronAttemptTrace,
+} from "../infra/diagnostic-trace-propagation.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
 type EvaluatorDeps = Parameters<typeof createCronScriptRuntime>[0];
@@ -251,6 +266,80 @@ it("keeps an uncanonicalized alias-name cap fail-closed for exec", async () => {
 
   expect(result).toMatchObject({ kind: "error", code: "internal_error" });
   expect(result.kind === "error" ? result.error : "").toContain("exec is not defined");
+});
+
+it.each(["root", "parent", "off"])("keeps trigger exec under its tool span: %s", async (mode) => {
+  const events: DiagnosticEventPayload[] = [];
+  onTestFinished(onInternalDiagnosticEvent((event) => events.push(event)));
+  if (mode !== "off") {
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        prepareEvent: () => undefined,
+        resolveTraceContext: () => undefined,
+      }),
+    );
+  }
+  const parent = mode === "parent" ? createDiagnosticTraceContext() : undefined;
+  const result = await runWithDiagnosticTraceContext(parent, () =>
+    execEvaluator("gateway")({
+      ...INPUT,
+      toolsAllow: ["exec"],
+      scheduledToolPolicy: { version: 1, mode: "trusted" },
+      script: 'return { fire: (await exec({ command: "printf ready" })).exitCode === 0 };',
+    }),
+  );
+  expect(result).toEqual({ kind: "evaluated", fire: true });
+  await waitForDiagnosticEventsDrained();
+  const starts = events.filter((event) => event.type === "tool.execution.started");
+  const completions = events.filter((event) => event.type === "exec.process.completed");
+  expect(starts).toHaveLength(1);
+  const trace = starts[0]?.trace;
+  if (mode === "off") {
+    expect(trace).toBeUndefined();
+  } else {
+    expect(trace?.spanId).toBeTruthy();
+    expect(trace?.parentSpanId).toBe(parent?.spanId);
+    if (parent) {
+      expect(trace?.traceId).toBe(parent.traceId);
+    }
+  }
+  expect(completions.map((event) => event.trace)).toEqual([trace]);
+});
+
+it("parents the failure notice to the trigger attempt, not a successful cleanup exec", async () => {
+  const events: DiagnosticEventPayload[] = [];
+  onTestFinished(
+    onInternalDiagnosticEvent((event) => events.push(event), {
+      include: ["tool.execution.completed"],
+    }),
+  );
+  const record = vi.fn<(trace: ReturnType<typeof createDiagnosticTraceContext>) => void>();
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      prepareEvent: () => {},
+      recordCronFailure: record,
+      resolveTraceContext: (trace) => trace,
+    }),
+  );
+  const startedAt = Date.now();
+  const notice = await runWithCronAttemptTrace(INPUT.jobId, startedAt, async () => {
+    const result = await execEvaluator("gateway")({
+      ...INPUT,
+      toolsAllow: ["exec"],
+      scheduledToolPolicy: { version: 1, mode: "trusted" },
+      script:
+        'try { JSON.parse((await exec({ command: "printf malformed" })).aggregated); } finally { await exec({ command: "printf cleaned" }); } return { fire: false };',
+    });
+    expect(result).toMatchObject(INTERNAL_ERROR);
+    await waitForDiagnosticEventsDrained();
+    expect(events).toHaveLength(2);
+    return captureCronNoticeTrace(INPUT.jobId, { startedAt, endedAt: Date.now(), kind: "run" })(
+      getActiveDiagnosticTraceContext,
+    );
+  });
+  expect(record).toHaveBeenCalledOnce();
+  const parent = record.mock.calls[0]![0];
+  expect(notice).toMatchObject({ traceId: parent.traceId, parentSpanId: parent.spanId });
 });
 
 it("projects typed exec details into trigger scripts without content wrappers", async () => {

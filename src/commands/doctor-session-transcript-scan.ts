@@ -26,7 +26,7 @@ type DoctorSessionTranscriptScanParams = {
   ) => readonly string[];
 };
 
-function listDoctorSessionTranscriptTargets(params: DoctorSessionTranscriptScanParams) {
+export function listDoctorSessionTranscriptTargets(params: DoctorSessionTranscriptScanParams) {
   return projectExistingAgentDatabaseTargets(
     resolveAllAgentSessionStoreTargetsSync(params.cfg, { env: params.env }),
     params.env,

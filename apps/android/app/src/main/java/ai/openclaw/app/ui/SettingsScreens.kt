@@ -2,7 +2,6 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.GatewaySummaryState
 import ai.openclaw.app.MainViewModel
-import ai.openclaw.app.R
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeText
@@ -10,7 +9,9 @@ import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.ui.design.ClawListItem
 import ai.openclaw.app.ui.design.ClawListPanel
 import ai.openclaw.app.ui.design.ClawPanel
+import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawTextField
 import ai.openclaw.app.ui.design.ClawTheme
 import android.content.Context
 import androidx.compose.foundation.clickable
@@ -23,8 +24,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
@@ -39,19 +38,15 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -89,18 +84,12 @@ internal fun SettingsDetailScreen(
     SettingsRoute.Desktop -> DesktopScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Notifications -> NotificationSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.PhoneCapabilities -> PhoneCapabilitiesScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.General -> GeneralSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
-    SettingsRoute.Language -> LanguageSettingsScreen(onBack = onBack)
     SettingsRoute.Gateway -> GatewaySettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Security -> SecuritySettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
-    SettingsRoute.Appearance -> AppearanceSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
-    SettingsRoute.ThemeFamily -> ThemeFamilySettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
-    SettingsRoute.TextSize -> TextSizeSettingsScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.ThemeSync -> ThemeSyncSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
+    SettingsRoute.Appearance -> AppearanceSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Advanced -> AdvancedSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute, onOpenTab = onOpenTab)
     SettingsRoute.Health -> HealthLogsSettingsScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.About -> AboutSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
-    SettingsRoute.GatewayUpdate -> GatewayUpdateScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute, onOpenTab = onOpenTab)
+    SettingsRoute.About -> AboutSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenLicenses = { onOpenRoute(SettingsRoute.Licenses) })
     SettingsRoute.Licenses -> LicensesSettingsScreen(onBack = onBack)
   }
 }
@@ -111,44 +100,13 @@ private fun ProfileSettingsScreen(
   onBack: () -> Unit,
 ) {
   val displayName by viewModel.displayName.collectAsState()
-  var draft by rememberSaveable(displayName) { mutableStateOf(displayName) }
-  val name = draft.trim()
-  val canSave = name.isNotEmpty() && name != displayName
-  val notice = remember { SettingsNotice() }
-  val saved = nativeString("Device name saved")
-  var renamed by rememberSaveable { mutableStateOf(false) }
-  val save = {
-    viewModel.setDisplayName(name)
-    renamed = true
-    notice.show(saved)
-  }
+  var draft by remember(displayName) { mutableStateOf(displayName.ifBlank { "OpenClaw" }) }
 
-  SettingsPage(
-    title = SettingsRoute.Profile.title.resolveNativeTextResource(),
-    onBack = onBack,
-    footer = { ClawSecondaryButton(nativeString("Save"), save, enabled = canSave) },
-    notice = notice,
-  ) {
-    SettingsGroup {
-      SettingsRow(nativeString("This phone"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_smartphone), detail = "Android")
+  SettingsDetailFrame(subtitle = nativeString("How this phone appears to OpenClaw."), route = SettingsRoute.Profile, onBack = onBack) {
+    ClawPanel(verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
+      ClawTextField(value = draft, onValueChange = { draft = it }, placeholder = nativeString("Device name"))
+      ClawPrimaryButton(text = nativeString("Save Profile"), onClick = { viewModel.setDisplayName(draft) }, enabled = draft.isNotBlank())
     }
-    SettingsField(
-      label = nativeString("Device name"),
-      value = draft,
-      onValueChange = { draft = it },
-      placeholder = nativeString("Device name"),
-      error = if (name.isEmpty()) nativeString("Enter a device name.") else null,
-      keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done),
-      keyboardActions = KeyboardActions(onDone = { if (canSave) save() }),
-    )
-    val gatewayName = namedGateway(viewModel)
-    SettingsNote(
-      when {
-        renamed -> nativeString("Your Gateway sees this name the next time this phone connects.")
-        gatewayName != null -> nativeString("This is the name \$gatewayName sees.", gatewayName)
-        else -> nativeString("This is the name your Gateway sees.")
-      },
-    )
   }
 }
 

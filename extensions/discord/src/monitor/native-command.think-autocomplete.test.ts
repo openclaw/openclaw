@@ -99,5 +99,38 @@ it("reads configured binding choices without preparing its runtime", async () =>
   expect(bindings.ensureConfiguredBindingRouteReady).not.toHaveBeenCalled();
 });
 
+it("reads choices from the agent's global chat", async () => {
+  const { resolveDiscordNativeChoiceContext } = await import("./native-command-model-picker-ui.js");
+  const reader = vi
+    .spyOn(sessions, "getSessionEntryAsync")
+    .mockImplementation(async ({ sessionKey }) => ({
+      sessionId: sessionKey,
+      updatedAt: 1,
+      providerOverride: "openai",
+      modelOverride: sessionKey === "global" ? "gpt-5.4" : "gpt-4.1",
+    }));
+  try {
+    await expect(
+      resolveDiscordNativeChoiceContext({
+        interaction: {} as AutocompleteInteraction,
+        cfg: { session: { scope: "global" } },
+        accountId: "default",
+        threadBindings: createNoopThreadBindingManager("default"),
+        route: {
+          agentId: "ops",
+          channel: "discord",
+          accountId: "default",
+          sessionKey: "agent:ops:main",
+          mainSessionKey: "agent:ops:main",
+          lastRoutePolicy: "main",
+          matchedBy: "default",
+        },
+      }),
+    ).resolves.toMatchObject({ model: "gpt-5.4", agentId: "ops" });
+  } finally {
+    reader.mockRestore();
+  }
+});
+
 installDiscordIngressTestRuntime();
 useBundledProviderPolicyArtifactsForTest(["openai", "anthropic"]);

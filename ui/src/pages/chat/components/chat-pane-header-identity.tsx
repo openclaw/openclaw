@@ -18,6 +18,7 @@ import { isSessionTitlePending, resolveSessionTitleText } from "../../../lib/ses
 import { nativeListener } from "../../../lib/solid-native-listener.ts";
 import type { ChatPaneHeaderProps } from "./chat-pane-header.types.ts";
 import { ChatSessionPublicIndicator } from "./chat-session-sharing-shared.tsx";
+import { SideChatSwitcher } from "./side-chat-switcher.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
@@ -113,6 +114,10 @@ export function IdentityCrumbs(props: IdentityProps) {
           )}
         </Show>
         <SessionCrumb {...props} />
+        <SideChatSwitcher
+          model={props.mobileHost && props.sideChats ? props.sideChats : undefined}
+          mobile
+        />
         <Show when={props.mobileHost && props.publicAccessIndicator}>
           {(access) => <ChatSessionPublicIndicator {...access()} mobile />}
         </Show>

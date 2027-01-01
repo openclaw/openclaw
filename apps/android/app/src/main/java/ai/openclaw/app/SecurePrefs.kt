@@ -45,14 +45,11 @@ data class AppearancePreferenceScope(
 }
 
 @Serializable
-internal data class PendingAppearancePreference(
+private data class PendingAppearancePreference(
   val gatewayStableId: String? = null,
   val profileId: String? = null,
   val key: String,
   val value: String? = null,
-  /** The synced value this edit replaces; unknown for edits queued by an earlier release. */
-  val previous: String? = null,
-  val previousKnown: Boolean = false,
 )
 
 @Serializable
@@ -130,6 +127,7 @@ class SecurePrefs(
     private const val appearanceThemeFamilyKey = "appearance.themeFamily"
     private const val appearanceAccentArgbKey = "appearance.accentArgb"
     private const val gatewayAccentArgbKey = "appearance.gatewayAccentArgb"
+    private const val gatewayAccentOwnerKey = "appearance.gatewayAccentOwner"
     private const val appearancePendingPreferencesKey = "appearance.pendingPreferences"
     private const val appearanceLocalOnlyKeysKey = "appearance.localOnlyKeys"
     private const val appearanceSyncMigrationVersionKey = "appearance.syncMigrationVersion"
@@ -318,9 +316,10 @@ class SecurePrefs(
   private val _appearanceAccentArgb = MutableStateFlow(plainPrefs.takeIf { it.contains(appearanceAccentArgbKey) }?.getLong(appearanceAccentArgbKey, 0L))
   val appearanceAccentArgb: StateFlow<Long?> = _appearanceAccentArgb
 
-  private val _gatewayAccentArgb = MutableStateFlow(plainPrefs.takeIf { it.contains(gatewayAccentArgbKey) }?.getLong(gatewayAccentArgbKey, 0L))
-
-  val gatewayAccentArgb: StateFlow<Long?> = _gatewayAccentArgb
+  private val _gatewayAccentArgb by lazy {
+    MutableStateFlow(if (plainPrefs.contains(gatewayAccentOwnerKey)) savedGatewayAccent(gatewayRegistry.activeStableId.value) else null)
+  }
+  val gatewayAccentArgb: StateFlow<Long?> get() = _gatewayAccentArgb
   private var pendingAppearancePreferences: List<PendingAppearancePreference> = loadPendingAppearancePreferences()
   private var localOnlyAppearancePreferenceKeys: Set<String> = loadLocalOnlyAppearancePreferenceKeys()
   private val appearancePreferenceRevisions = appearanceSyncKeys.associateWith { 0L }.toMutableMap()
@@ -328,9 +327,6 @@ class SecurePrefs(
   init {
     migrateAppearancePreferenceSyncState()
   }
-
-  private val mutableAppearanceSyncRecord = MutableStateFlow(appearanceSyncRecord(fromGateway = false))
-  internal val appearanceSyncRecord: StateFlow<AppearanceSyncRecord> = mutableAppearanceSyncRecord
 
   private val _modelFavorites = MutableStateFlow(loadStringList(chatModelFavoritesKey))
   val modelFavorites: StateFlow<List<String>> = _modelFavorites
@@ -1052,7 +1048,37 @@ class SecurePrefs(
     )
   }
 
-  internal fun setGatewayAccentArgb(argb: Long?) = _gatewayAccentArgb.persist(argb) { if (argb == null) remove(gatewayAccentArgbKey) else putLong(gatewayAccentArgbKey, argb) }
+  private fun savedGatewayAccent(stableId: String?): Long? =
+    if (stableId != null && gatewayAccentOwner() == stableId && plainPrefs.contains(gatewayAccentArgbKey)) {
+      plainPrefs.getLong(gatewayAccentArgbKey, 0L)
+    } else {
+      null
+    }
+
+  internal fun selectGatewayAccent(stableId: String?) {
+    if (stableId == null) return clearGatewayAccent()
+    _gatewayAccentArgb.value = savedGatewayAccent(stableId)
+  }
+
+  internal fun gatewayAccentOwner(): String? = plainPrefs.getString(gatewayAccentOwnerKey, null)
+
+  internal fun clearGatewayAccent() =
+    _gatewayAccentArgb.persist(null) {
+      remove(gatewayAccentOwnerKey)
+      remove(gatewayAccentArgbKey)
+    }
+
+  internal fun setGatewayAccentArgb(
+    stableId: String,
+    argb: Long?,
+  ) {
+    if (stableId != gatewayRegistry.activeStableId.value) return
+    if (argb == null) return clearGatewayAccent()
+    _gatewayAccentArgb.persist(argb) {
+      putString(gatewayAccentOwnerKey, stableId)
+      putLong(gatewayAccentArgbKey, argb)
+    }
+  }
 
   @Synchronized
   fun setAppearanceTextScale(scale: AppearanceTextScale) = _appearanceTextScale.persist(scale) { putInt(appearanceTextScaleKey, scale.percent) }
@@ -1124,23 +1150,8 @@ class SecurePrefs(
       pendingAppearancePreferences = nextPending
       localOnlyAppearancePreferenceKeys = nextLocalOnly
       incrementAppearancePreferenceRevision(key)
-      mutableAppearanceSyncRecord.value = appearanceSyncRecord(fromGateway = false)
     }
   }
-
-  private fun appearanceSyncRecord(fromGateway: Boolean) =
-    AppearanceSyncRecord(
-      pendingByGateway = pendingAppearancePreferences.groupBy { it.gatewayStableId.orEmpty() },
-      localOnly = localOnlyAppearancePreferenceKeys,
-      fromGateway = fromGateway,
-    )
-
-  private fun currentAppearancePreferenceValue(key: String): String? =
-    when (key) {
-      "ui.theme" -> _appearanceThemeFamily.value.rawValue
-      "ui.themeMode" -> _appearanceThemeMode.value.rawValue
-      else -> appearanceAccentPreferenceValue(_appearanceAccentArgb.value)
-    }
 
   @Synchronized
   internal fun applyAppearanceThemeModeFromGateway(
@@ -1148,7 +1159,6 @@ class SecurePrefs(
     expectedRevision: Long,
   ): Boolean {
     if (!gatewayAppearancePreferenceMayApply("ui.themeMode", expectedRevision)) return false
-    noteAppearanceFromGateway(changed = mode != _appearanceThemeMode.value)
     setAppearanceThemeMode(mode)
     return true
   }
@@ -1159,7 +1169,6 @@ class SecurePrefs(
     expectedRevision: Long,
   ): Boolean {
     if (!gatewayAppearancePreferenceMayApply("ui.theme", expectedRevision)) return false
-    noteAppearanceFromGateway(changed = family != _appearanceThemeFamily.value)
     setAppearanceThemeFamily(family)
     return true
   }
@@ -1170,13 +1179,8 @@ class SecurePrefs(
     expectedRevision: Long,
   ): Boolean {
     if (!gatewayAppearancePreferenceMayApply("ui.accent", expectedRevision)) return false
-    noteAppearanceFromGateway(changed = argb != _appearanceAccentArgb.value)
     setAppearanceAccentArgb(argb)
     return true
-  }
-
-  private fun noteAppearanceFromGateway(changed: Boolean) {
-    if (changed) mutableAppearanceSyncRecord.value = appearanceSyncRecord(fromGateway = true)
   }
 
   private fun gatewayAppearancePreferenceMayApply(
@@ -1266,7 +1270,6 @@ class SecurePrefs(
     }
     pendingAppearancePreferences = next
     incrementAppearancePreferenceRevision(key)
-    mutableAppearanceSyncRecord.value = appearanceSyncRecord(fromGateway = false)
     return true
   }
 
@@ -1279,7 +1282,6 @@ class SecurePrefs(
     scope: AppearancePreferenceScope?,
   ): List<PendingAppearancePreference> {
     require(scope?.profileId != null) { "Appearance sync requires a confirmed profile" }
-    val queued = pendingAppearancePreferences.lastOrNull { it.key == key && it.matches(scope) }
     return deduplicatePendingAppearancePreferences(
       pendingAppearancePreferences +
         PendingAppearancePreference(
@@ -1287,8 +1289,6 @@ class SecurePrefs(
           profileId = scope.profileId,
           key = key,
           value = value,
-          previous = if (queued == null) currentAppearancePreferenceValue(key) else queued.previous,
-          previousKnown = queued?.previousKnown ?: (key !in localOnlyAppearancePreferenceKeys),
         ),
     )
   }
