@@ -92,6 +92,14 @@ export function createOverlayReadback(host: {
       unsettledApprovals.set(approval.id, unsettled);
       return readBack(unsettled);
     },
+    record(approvalId: string, outcome: ApprovalOutcome) {
+      const unsettled = unsettledApprovals.get(approvalId);
+      if (unsettled) {
+        unsettledApprovals.delete(approvalId);
+        present(unsettled, outcome);
+        host.publish();
+      }
+    },
     async check(approvalId: string) {
       const unsettled = unsettledApprovals.get(approvalId);
       if (unsettled && !unsettled.reading) {
