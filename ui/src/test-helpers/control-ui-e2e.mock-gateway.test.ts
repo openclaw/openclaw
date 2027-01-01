@@ -1792,6 +1792,32 @@ it.for(["absent", "null", "sourceConfig", "resolved", "both"] as const)(
     await flushMockTimers();
     const latest = await reloaded.request("reload", "config.get", {});
     expect(latest).toEqual(read);
+
+    const defaults = { models: { mode: "merge" } };
+    const refreshed = { ...effective, ...defaults };
+    getGateway(gatewayPage.window).setMethodResponse("config.get", {
+      ...latest,
+      config: refreshed,
+      runtimeConfig: refreshed,
+    });
+    expect((await reloaded.request("refresh", "config.get", {})).config).toEqual(refreshed);
+    gatewayPage.execute(script);
+    const client = gatewayPage.connect();
+    await flushMockTimers();
+    const light = { themeMode: "light" };
+    const raw = JSON.stringify({ ui: { prefs: light } });
+    const next = await client.request("edit", "config.patch", { raw });
+    const changed = { ...defaults, ui: { ...config.ui, prefs: light } };
+    const after = await client.request("after", "config.get", {});
+    expect(JSON.parse(String(after.raw))).toEqual({ ui: { ...authored.ui, prefs: light } });
+    expect(after.config).toEqual(changed);
+    expect(after.runtimeConfig).toEqual(changed);
+    await client.request("remove", "config.set", { baseHash: next.hash, raw: "{}" });
+    expect(await client.request("reset", "config.get", {})).toMatchObject({
+      raw: "{}",
+      config: defaults,
+      runtimeConfig: defaults,
+    });
   },
 );
 

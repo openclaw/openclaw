@@ -959,16 +959,16 @@ function installControlUiMockGateway(
     );
   }
 
-  function configProjection() {
+  function configDefaults() {
     if (refreshedDefaults) {
-      return { source: {}, ...refreshedDefaults };
+      return refreshedDefaults;
     }
     const fixture = readMockSnapshot(configFixture, true);
+    const source = fixture ? mockConfigSource(fixture) : {};
     const config = fixture?.config ?? {};
     return {
-      source: fixture ? mockConfigSource(fixture) : {},
-      config,
-      runtimeConfig: fixture?.runtimeConfig ?? config,
+      config: withFixtureDefaults(source, {}, config),
+      runtimeConfig: withFixtureDefaults(source, {}, fixture?.runtimeConfig ?? config),
     };
   }
 
@@ -987,16 +987,16 @@ function installControlUiMockGateway(
       !preferenceFixtures.sameValue(saved.config, updated.config) ||
       !preferenceFixtures.sameValue(before, after)
     ) {
-      const projection = configProjection();
-      const refresh = (oldValue: unknown, newValue: unknown, effective: unknown) =>
-        withFixtureDefaults(
-          oldValue,
-          newValue,
-          withFixtureDefaults(projection.source, {}, effective),
-        );
+      const defaults = configDefaults();
+      const source = mockConfigSource(saved);
+      // Learn changes to inherited settings only. A resolved expression belongs to
+      // this file and must disappear when the author removes the expression.
+      const inherited = (value: unknown) => withFixtureDefaults(source, {}, value);
+      const refresh = (oldValue: unknown, newValue: unknown, baseline: unknown) =>
+        withFixtureDefaults(inherited(oldValue), inherited(newValue), baseline);
       refreshedDefaults = {
-        config: refresh(saved.config, updated.config, projection.config),
-        runtimeConfig: refresh(before, after, projection.runtimeConfig),
+        config: refresh(saved.config, updated.config, defaults.config),
+        runtimeConfig: refresh(before, after, defaults.runtimeConfig),
       };
     }
     return readMockSnapshot(updated, true);
@@ -1091,7 +1091,12 @@ function installControlUiMockGateway(
     parsed = config,
   ) {
     const hash = `mock-config-hash-${++configRevision}`;
-    const projection = configProjection();
+    const defaults = configDefaults();
+    const source = mockConfigSource(snapshot);
+    // Edit the latest effective values so untouched expressions stay resolved.
+    // Then restore defaults exposed by removing an override.
+    const project = (effective: unknown, inherited: unknown) =>
+      withFixtureDefaults({}, withFixtureDefaults(source, config, effective), inherited);
     const wasApplied =
       snapshot.appliedConfigHash === (snapshot.configRevisionHash ?? snapshot.hash);
     const appliesRevision = method === "config.apply" || (method === "config.patch" && wasApplied);
@@ -1102,13 +1107,11 @@ function installControlUiMockGateway(
       ...(isRecord(snapshot.parsed) || (snapshot.valid === false && snapshot.parsed === null)
         ? { parsed }
         : {}),
-      config: withFixtureDefaults(projection.source, config, projection.config),
+      config: project(snapshot.config, defaults.config),
       ...(isRecord(snapshot.sourceConfig) ? { sourceConfig: config } : {}),
       ...(isRecord(snapshot.resolved) ? { resolved: config } : {}),
       ...(isRecord(snapshot.runtimeConfig)
-        ? {
-            runtimeConfig: withFixtureDefaults(projection.source, config, projection.runtimeConfig),
-          }
+        ? { runtimeConfig: project(snapshot.runtimeConfig, defaults.runtimeConfig) }
         : {}),
       valid: true,
       issues: [],
