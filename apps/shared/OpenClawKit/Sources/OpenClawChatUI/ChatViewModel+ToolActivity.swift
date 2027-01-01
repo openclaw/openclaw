@@ -11,7 +11,6 @@ extension OpenClawChatViewModel {
     func clearStreamingActivity() {
         self.cliAssistantStream = nil
         self.runStartup = nil
-        self.liveWake = nil
         self.turnToolCallsById = [:]
         self.updateStreamingAssistantText(nil)
     }
@@ -25,11 +24,6 @@ extension OpenClawChatViewModel {
     private func clearLiveText(ofEndedRun runID: String) {
         if Self.belongs(self.cliAssistantStream?.runID, toEndedRun: runID) { self.cliAssistantStream = nil }
         if Self.belongs(self.runStartup?.runID, toEndedRun: runID) { self.runStartup = nil }
-        if Self.belongs(self.liveWake?.runID, toEndedRun: runID),
-           !self.provisionalFinalMessagesByID.values.contains(where: { $0.runId == runID })
-        {
-            self.liveWake = nil
-        }
         if Self.belongs(self.streamingAssistantRunID, toEndedRun: runID) { self.updateStreamingAssistantText(nil) }
     }
 
