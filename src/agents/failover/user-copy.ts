@@ -108,10 +108,17 @@ function formatLongRetryDelay(message: string): string {
     if (!Number.isSafeInteger(Math.ceil(delay)) || delay < 60) {
       return match;
     }
-    const unit = delay >= 86_400 ? "day" : delay >= 3_600 ? "hour" : "minute";
-    const secondsPerUnit = unit === "day" ? 86_400 : unit === "hour" ? 3_600 : 60;
-    const count = Math.round(delay / secondsPerUnit);
-    return `${prefix}about ${count} ${unit}${count === 1 ? "" : "s"}`;
+    const minutes = Math.ceil(delay / 60);
+    const parts = [
+      [Math.floor(minutes / 1_440), "day"],
+      [Math.floor(minutes / 60) % 24, "hour"],
+      [minutes % 60, "minute"],
+    ] as const;
+    const wait = parts
+      .filter(([count]) => count > 0)
+      .map(([count, unit]) => `${count} ${unit}${count === 1 ? "" : "s"}`)
+      .join(", ");
+    return prefix + wait;
   });
 }
 

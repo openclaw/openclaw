@@ -28,13 +28,15 @@ vi.mock(import("@muse-code/sdk"), async (importOriginal) => {
 });
 
 const writes = vi.hoisted(() => ({
-  append: vi.fn(async (params: { messages: unknown[] }) => params.messages),
-  publish: vi.fn(async (): Promise<void> => undefined),
+  append: vi.fn<TranscriptRuntime.SessionTurnHistory["append"]>(async (messages) => {
+    await writes.saved();
+    return messages.map((message) => ({ message, messageId: "saved", appended: true }));
+  }),
+  saved: vi.fn(async (): Promise<void> => undefined),
 }));
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof TranscriptRuntime>()),
-  appendSessionTranscriptMessagesByIdentity: writes.append,
-  publishSessionTranscriptUpdateByIdentity: writes.publish,
+  createSessionTurnHistory: () => ({ append: writes.append, user: async () => {} }),
 }));
 vi.mock("openclaw/plugin-sdk/exec-approvals-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof ExecApprovalsRuntime>()),
@@ -63,7 +65,7 @@ beforeEach(async () => {
   workspace = await mkdtemp(join(tmpdir(), "muse-gap-"));
   runtime = undefined;
   writes.append.mockClear();
-  writes.publish.mockReset();
+  writes.saved.mockReset();
   vi.stubEnv("OPENCLAW_STATE_DIR", join(workspace, "state"));
   vi.stubEnv("MUSE_GAP_RECEIPT", join(workspace, "receipt.jsonl"));
   vi.spyOn(SessionManager, "openModelContextAsync").mockResolvedValue(SessionManager.inMemory());
@@ -180,7 +182,7 @@ it.each([
           release: () => undefined,
         }),
       };
-      writes.publish.mockImplementation(async () => {
+      writes.saved.mockImplementation(async () => {
         model.abort();
         if (mode === "interrupted-publish") {
           model.signal.throwIfAborted();
@@ -189,7 +191,7 @@ it.each([
     } else if (mode === "host-revoked") {
       host = await createAgentHarnessHostCapabilitiesForTest({ attempt: params, pluginId: "muse" });
       params.hostCapabilities = host.capabilities;
-      writes.publish.mockImplementation(async () => host?.close());
+      writes.saved.mockImplementation(async () => host?.close());
     }
     const notices: Array<{ runId: string; sessionKey?: string; data: Record<string, unknown> }> =
       [];
@@ -262,7 +264,7 @@ it.each([
         result.messagesSnapshot.filter((message) => message.role === "toolResult"),
       ).toHaveLength(recovered ? 1 : 0);
       expect(writes.append).toHaveBeenCalledTimes(recovered ? 2 : 1);
-      expect(writes.publish).toHaveBeenCalledTimes(recovered ? 2 : 1);
+      expect(writes.saved).toHaveBeenCalledTimes(recovered ? 2 : 1);
       expect(result.assistantTexts).toEqual(
         mode === "interrupted-publish" ? [] : ["The synthetic task finished."],
       );
