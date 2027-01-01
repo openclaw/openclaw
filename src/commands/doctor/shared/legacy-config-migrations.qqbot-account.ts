@@ -1,5 +1,6 @@
 import { getRecord } from "../../../config/legacy.shared.js";
 import { isBlockedObjectKey } from "../../../infra/prototype-keys.js";
+import { normalizeAccountId } from "../../../routing/account-id.js";
 
 function hasEnvironmentValue(name: "QQBOT_APP_ID" | "QQBOT_CLIENT_SECRET"): boolean {
   return Boolean(process.env[name]?.trim());
@@ -53,8 +54,9 @@ function parkDisabledMainBot(
   ) {
     return undefined;
   }
+  const usedIds = new Set(Object.keys(accounts).map((id) => normalizeAccountId(id)));
   let accountId = "main-bot";
-  for (let suffix = 2; Object.hasOwn(accounts, accountId); suffix += 1) {
+  for (let suffix = 2; usedIds.has(accountId); suffix += 1) {
     accountId = `main-bot-${suffix}`;
   }
   const { accounts: _accounts, defaultAccount: _defaultAccount, ...settings } = qqbot;

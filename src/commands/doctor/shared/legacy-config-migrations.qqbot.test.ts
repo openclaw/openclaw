@@ -798,6 +798,22 @@ describe("Tencent QQBot 2.0 config migrations", () => {
   });
 
   it.each([
+    [["Main-Bot"], "main-bot-2"],
+    [["main bot", "MAIN-BOT-2"], "main-bot-3"],
+    [["work"], "main-bot"],
+  ])("gives a moved main bot its own name next to %j", (names, expected) => {
+    const named = Object.fromEntries(names.map((name) => [name, { ...groupsOff, appId: "3" }]));
+    const { config, qqbot } = migrateChannel({
+      appId: "2",
+      clientSecret: "synthetic",
+      accounts: { default: { enabled: false }, ...named },
+    });
+    expect(Object.keys(getRecord(qqbot?.accounts) ?? {})).toEqual([...names, expected]);
+    expect(qqbot).toHaveProperty(["accounts", expected, "appId"], "2");
+    expect(migrate(config).changes).toEqual([]);
+  });
+
+  it.each([
     ["stays off when only the main bot is on", false, true, { work: groupsOff }, false],
     ["is turned off with its only bot", true, false, {}, false],
     ["is on when its main bot is", undefined, true, { work: groupsOff }, true],
