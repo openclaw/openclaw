@@ -282,6 +282,17 @@ export function resolveFailureAlert(
   return route ? { ...route, channel: route.channel ?? "last" } : null;
 }
 
+export function hasCronFailureAlertRoute(alert: CronJob["failureAlert"]) {
+  return Boolean(
+    alert &&
+    (alert.channel !== undefined ||
+      alert.to !== undefined ||
+      alert.accountId !== undefined ||
+      alert.threadId !== undefined ||
+      alert.mode !== undefined),
+  );
+}
+
 export function resolveFailureAlertRoute(
   state: {
     deps: Pick<
@@ -325,18 +336,10 @@ export function resolveFailureAlertRoute(
       ? { ...job, delivery: { ...job.delivery, failureDestination } }
       : job;
 
-  const hasJobRoute = Boolean(
-    jobConfig &&
-    (jobConfig.channel !== undefined ||
-      jobConfig.to !== undefined ||
-      jobConfig.accountId !== undefined ||
-      jobConfig.threadId !== undefined ||
-      jobConfig.mode !== undefined),
-  );
   const alternateRoute = resolveFailureDestination(
     routedJob,
     globalConfig,
-    hasJobRoute ? jobConfig : undefined,
+    hasCronFailureAlertRoute(jobConfig) ? jobConfig : undefined,
   );
   const primaryFields = hasCanonicalCronDeliveryMode(job.delivery)
     ? resolveCronDeliveryFields(job, defaults)

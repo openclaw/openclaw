@@ -2338,6 +2338,7 @@ describe("cron method validation", () => {
       for (const [request, updated] of [
         [replay, false],
         [edited, true],
+        [{ ...edited, failureAlert: { after: 2 } }, false],
         [edited, false],
       ] as const) {
         expectCronReply(
@@ -2390,6 +2391,15 @@ describe("cron method validation", () => {
       );
       expectResponseError(await setAlert(telegram), failureAlertChannelError);
       expect(await readSaved()).toStrictEqual(withStandalone);
+      expectCronReply(
+        await invoke("cron.add", { ...replay, failureAlert: { after: 2 } }),
+        expect.objectContaining({ updated: true }),
+      );
+      expect(await readSaved()).toMatchObject({
+        payload: params.payload,
+        failureAlert: standalone,
+        delivery: selected.delivery,
+      });
       Object.assign(config, telegramSlackConfig());
       expectCronReply(await setAlert(null), expect.objectContaining({ id: selected.id }));
       Object.assign(config, slackConfig());

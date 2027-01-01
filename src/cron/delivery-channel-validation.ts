@@ -9,7 +9,11 @@ import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
 import { isDeliverableMessageChannel, normalizeMessageChannel } from "../utils/message-channel.js";
 import { resolveCronDeliveryDefaultsScope } from "./delivery-defaults.js";
-import { isFailureAlertEnabled, resolveFailureAlertRoute } from "./service/failure-alerts.js";
+import {
+  hasCronFailureAlertRoute,
+  isFailureAlertEnabled,
+  resolveFailureAlertRoute,
+} from "./service/failure-alerts.js";
 import { resolveCronFailureAlertSessionRoute } from "./service/notification-intents.js";
 import { assertCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
 import type { CronDelivery, CronFailureAlert, CronJobCreate, CronStoredJob } from "./types.js";
@@ -297,18 +301,22 @@ export async function assertValidCronCreateDelivery(
     defaultAgentId,
   };
   await assertValidCronAnnounceDelivery({ ...validation, replayedFailureChannel });
+  const explicitAlert =
+    replayedFailureChannel && !hasCronFailureAlertRoute(requestedFailureAlert)
+      ? undefined
+      : requestedFailureAlert;
   if (
     replayedFailureChannel &&
-    requestedFailureAlert &&
-    !isDeepStrictEqual(requestedFailureAlert, job.failureAlert)
+    explicitAlert &&
+    !isDeepStrictEqual(explicitAlert, job.failureAlert)
   ) {
-    await assertValidCronFailureAlert({ ...validation, failureAlert: requestedFailureAlert });
+    await assertValidCronFailureAlert({ ...validation, failureAlert: explicitAlert });
   }
   await assertValidCronFailureAlert({
     ...validation,
     replayedFailureChannel,
     retainedFrom:
-      requestedFailureAlert !== undefined || (job.enabled && previousJob?.enabled === false)
+      explicitAlert !== undefined || (job.enabled && previousJob?.enabled === false)
         ? undefined
         : previousJob,
   });
