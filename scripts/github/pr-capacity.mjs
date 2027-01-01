@@ -16,10 +16,15 @@ const CAPACITY_LABEL = "r: too-many-prs";
 const CAPACITY_OVERRIDE = "r: too-many-prs-override";
 
 export function capacityAdmissionKey(pr) {
-  return admissionKey({
-    ...pr,
-    labels: labelsOf(pr).filter((label) => !/^size: (xs|s|m|l|xl)$/.test(label)),
-  });
+  return JSON.stringify([
+    admissionKey({
+      ...pr,
+      labels: labelsOf(pr).filter((label) => !/^size: (xs|s|m|l|xl)$/.test(label)),
+    }),
+    pr.draft,
+    pr.base?.ref,
+    pr.base?.repo?.id,
+  ]);
 }
 
 export function capacityEpisode(snapshot) {

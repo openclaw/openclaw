@@ -750,24 +750,38 @@ describe("protected contributor capacity", () => {
     assert.deepEqual(closed(h), [21]);
   });
 
-  it("does not retry away a substantive candidate change", async () => {
-    const h = harness(inventory(21));
-    const read = h.github.graphql;
-    let changed = false;
-    h.github.graphql = async (query, variables) => {
-      const result = await read(query, variables);
-      if (variables.login && !changed) {
-        changed = true;
-        h.state.get(21).pr.title = "fix: changed admission input";
-        h.state.get(21).pr.updated_at = new Date(NOW).toISOString();
-      }
-      return result;
-    };
-    await h.run();
-    assert.ok(changed);
-    assert.deepEqual(closed(h), []);
-    assert.ok(h.messages.some((message) => message.includes("Candidate changed")));
-  });
+  for (const field of ["title", "draft", "base-ref", "base-repository"]) {
+    it(`does not retry away a candidate's changed ${field}`, async () => {
+      const h = harness(inventory(21));
+      const read = h.github.graphql;
+      let changed = false;
+      h.github.graphql = async (query, variables) => {
+        const result = await read(query, variables);
+        if (variables.login && !changed) {
+          changed = true;
+          const pr = h.state.get(21).pr;
+          if (field === "title") {
+            pr.title = "fix: changed admission input";
+          } else if (field === "draft") {
+            pr.draft = true;
+          } else if (field === "base-ref") {
+            pr.base.ref = "release";
+          } else {
+            pr.base.repo.id = 2;
+          }
+          pr.updated_at = new Date(NOW).toISOString();
+        }
+        return result;
+      };
+      await h.run();
+      assert.ok(changed);
+      assert.deepEqual(closed(h), []);
+      assert.ok(h.messages.some((message) => message.includes("Candidate changed")));
+      h.github.graphql = read;
+      await h.run();
+      assert.deepEqual(closed(h), [21]);
+    });
+  }
 
   for (const label of ["hold", "r: too-many-prs-override", READY]) {
     it(`does not ignore a concurrent ${label} change as cosmetic`, async () => {
@@ -1762,8 +1776,15 @@ describe("protected contributor capacity", () => {
         updated_at: "2026-12-21T00:00:00Z",
       });
       assert.equal((await h.read()).status, "reconcile");
-      await h.run();
-      assert.deepEqual(closed(h), []);
+      const newer = s.workflowRuns.at(-1);
+      const association = structuredClone(newer.pull_requests);
+      for (const ambiguous of [[], undefined]) {
+        newer.pull_requests = ambiguous;
+        assert.equal((await h.read()).status, "reconcile");
+        await h.run();
+        assert.deepEqual(closed(h), []);
+      }
+      newer.pull_requests = association;
       check.check_suite.id = 901;
       assert.equal((await h.read()).status, "admit");
     });

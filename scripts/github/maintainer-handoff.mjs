@@ -439,6 +439,14 @@ function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
   ) {
     return false;
   }
+  const associated = (run) =>
+    run.pull_requests?.some(
+      (item) =>
+        item.number === pr.number &&
+        item.head?.sha === pr.head.sha &&
+        item.base?.ref === pr.base.ref &&
+        item.base?.repo?.id === pr.base.repo.id,
+    );
   const latest = history
     .filter(
       (run) =>
@@ -454,22 +462,19 @@ function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
         ].includes(run.event) &&
         sourceMatches(pr, run) &&
         time(run.created_at) >= Math.max(baseChangedAt, time(pr.created_at)) &&
-        (useMerge ||
-          (check.name === gate.name &&
-            suite.path?.split("@", 1)[0] === ".github/workflows/ci.yml" &&
-            snapshot.uniqueSource === true &&
-            Array.isArray(run.pull_requests) &&
-            run.pull_requests.length === 0) ||
-          run.pull_requests?.some(
-            (item) =>
-              item.number === pr.number &&
-              item.head?.sha === pr.head.sha &&
-              item.base?.ref === pr.base.ref &&
-              item.base?.repo?.id === pr.base.repo.id,
-          )),
+        (useMerge || !run.pull_requests?.length || associated(run)),
     )
     .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id)[0];
-  return latest?.check_suite_id === check.check_suite?.id;
+  return (
+    latest?.check_suite_id === check.check_suite?.id &&
+    (useMerge ||
+      associated(latest) ||
+      (check.name === gate.name &&
+        suite.path?.split("@", 1)[0] === ".github/workflows/ci.yml" &&
+        snapshot.uniqueSource === true &&
+        Array.isArray(latest.pull_requests) &&
+        latest.pull_requests.length === 0))
+  );
 }
 
 function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
