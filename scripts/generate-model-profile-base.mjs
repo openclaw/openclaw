@@ -1442,7 +1442,7 @@ function validatedSelectorOnlyBinding(binding, source, profileId, prepared) {
     if ("route" in binding) {
       throw new Error(`Class profile selectors cannot declare an exact model route: ${source}`);
     }
-    return { classId };
+    return { selector: { classId } };
   }
   if (!("canonicalModelId" in selector)) {
     throw new Error(`Invalid plugin profile binding: ${source}`);
@@ -1504,7 +1504,7 @@ function validatedSelectorOnlyBinding(binding, source, profileId, prepared) {
       { fallbackProfileId: "openclaw/base", explicit: { profileId, source: "defaults-explicit" } },
     );
   }
-  return { canonicalModelId };
+  return { selector: { canonicalModelId }, wireModelId };
 }
 
 /** @param {import("agentprofiles").AgentProfileV2Resource} profile */
@@ -1653,13 +1653,23 @@ export async function generateModelProfileModules(
       if (!association || "model" in association) {
         const id = resourceId(profile);
         const chain = prepared.data.chains[id];
-        const selector = selectorOnlyBindings.get(id);
-        const layered =
-          unboundIds.has(id) ||
-          (selector &&
-            "canonicalModelId" in selector &&
-            chain.some((ancestor) => unboundIds.has(resourceId(ancestor))));
-        if (layered) {
+        const registration = selectorOnlyBindings.get(id);
+        const wireModelId =
+          registration && "wireModelId" in registration ? registration.wireModelId : undefined;
+        const layeredExact =
+          wireModelId !== undefined &&
+          chain.some((ancestor) => unboundIds.has(resourceId(ancestor)));
+        if (
+          layeredExact &&
+          !chain.some(({ appliesTo }) =>
+            isDeepStrictEqual(appliesTo?.modelIds, [{ exact: wireModelId }]),
+          )
+        ) {
+          throw new Error(
+            `Layered exact profile requires an exclusive wire model in its ancestry: ${id} (${wireModelId})`,
+          );
+        }
+        if (unboundIds.has(id) || layeredExact) {
           if (resourceId(chain[0]) !== baseId) {
             throw new Error(`Layered chat profile must extend ${baseId}: ${id}`);
           }
@@ -1703,7 +1713,7 @@ export async function generateModelProfileModules(
   for (const { exportStem, source, binding, association: manifestDefault, profile } of entries) {
     const { namespace, name } = profile.metadata;
     const profileId = `${namespace}/${name}`;
-    const selectorOnly = selectorOnlyBindings.get(profileId);
+    const selectorOnly = selectorOnlyBindings.get(profileId)?.selector;
     const hostTarget = `${profileDir}/${name}.generated.ts`;
     const hostScalar = manifestDefault && "target" in manifestDefault;
     if (

@@ -337,12 +337,13 @@ function putLayeredInventory() {
     spec: { common: common({ cache: { retention: "short" }, generation: { verbosity: "low" } }) },
   };
   put(routeSource, route);
-  put(thinkingSource, {
+  const model = {
     ...resource("synthetic-model"),
     extends: "openclaw/synthetic-route",
     appliesTo: { modelIds: [{ exact: layeredContext.wireModelId }] },
     spec: { common: common({ cache: { retention: "long" } }) },
-  });
+  };
+  put(thinkingSource, model);
   const recipe = [
     ["FAMILY", familySource],
     ["ROUTE", routeSource],
@@ -355,7 +356,7 @@ function putLayeredInventory() {
       },
     ],
   ] as const satisfies readonly ProfileSource[];
-  return { family, route, recipe };
+  return { family, route, model, recipe };
 }
 
 async function compileGeneratedModule(source: string) {
@@ -364,8 +365,18 @@ async function compileGeneratedModule(source: string) {
 }
 
 it("loads generated ancestor resources into the actual host resolver", async () => {
-  const { recipe } = putLayeredInventory();
-  const outputs = await generateModelProfileModules(recipe, { compileHostRegistry: true });
+  const { route, model, recipe } = putLayeredInventory();
+  const routeModelId = "layered-route-defaults";
+  put(routeSource, { ...route, appliesTo: model.appliesTo });
+  put(thinkingSource, { ...model, appliesTo: undefined });
+  const boundRoute = [
+    recipe[1][0],
+    routeSource,
+    { selector: { canonicalModelId: routeModelId }, route: recipe[2][2].route },
+  ] as const satisfies ProfileSource;
+  const outputs = await generateModelProfileModules([recipe[0], boundRoute, recipe[2]], {
+    compileHostRegistry: true,
+  });
   const compiledInventory = await compileGeneratedModule(
     expectDefined(
       outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts"),
@@ -404,7 +415,29 @@ it("loads generated ancestor resources into the actual host resolver", async () 
       pluginId: "openai",
       artifactBasename: "provider-policy-api",
     });
+    const direct = resolveBuiltInModelProfile(
+      { ...layeredContext, canonicalModelId: routeModelId },
+      undefined,
+      policy,
+    );
+    expect(direct.resolved.profileId).toBe("openclaw/synthetic-route");
+    expect(direct.resolved.common?.behavior?.chat?.defaults).toEqual({
+      cache: { retention: "short" },
+      generation: { verbosity: "low" },
+      tools: { parallelCalls: false },
+    });
     const selected = resolveBuiltInModelProfile(layeredContext, undefined, policy);
+    const selection = { agent: selected.resolved.profileId };
+    expect(resolveBuiltInModelProfile(layeredContext, selection, policy).resolved.profileId).toBe(
+      selected.resolved.profileId,
+    );
+    expect(() =>
+      resolveBuiltInModelProfile(
+        { ...layeredContext, wireModelId: "wire/unlisted-model" },
+        selection,
+        policy,
+      ),
+    ).toThrow("Explicit profile does not apply");
     const report = buildModelProfileReport(selected);
     expect(selected.resolved.selection.source).toBe("model");
     expect(report.ancestry.map(({ profileId }) => profileId)).toEqual([
@@ -463,10 +496,10 @@ it("loads generated ancestor resources into the actual host resolver", async () 
         baseUrl: "https://api.openai.com/v1",
       },
     } as const;
-    const cache = createModelProfileCacheResolver(requestRoute, () => selected);
-    expect(cache(requestRoute)).toMatchObject({ retention: "long" });
+    const resolveCachePreference = createModelProfileCacheResolver(requestRoute, () => selected);
+    expect(resolveCachePreference(requestRoute)).toMatchObject({ retention: "long" });
     expect(
-      cache({
+      resolveCachePreference({
         ...requestRoute,
         model: { ...requestRoute.model, id: layeredContext.canonicalModelId },
       }),
@@ -475,6 +508,20 @@ it("loads generated ancestor resources into the actual host resolver", async () 
     vi.doUnmock("../../src/agents/model-profiles/plugin-bindings.generated.js");
     vi.doUnmock("../../src/agents/model-profiles/public-ids.generated.js");
     vi.resetModules();
+  }
+});
+
+it("requires an exclusive wire model guard on newly layered exact selectors", async () => {
+  const { recipe, model } = putLayeredInventory();
+  for (const modelIds of [
+    undefined,
+    [{ prefix: "wire/" }],
+    [{ exact: layeredContext.wireModelId }, { exact: "wire/unlisted-model" }],
+  ]) {
+    put(thinkingSource, { ...model, appliesTo: modelIds ? { modelIds } : undefined });
+    await expect(
+      generateModelProfileModules(recipe, { compileHostRegistry: true }),
+    ).rejects.toThrow("Layered exact profile requires an exclusive wire model in its ancestry");
   }
 });
 
