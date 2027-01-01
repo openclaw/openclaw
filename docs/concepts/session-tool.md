@@ -364,19 +364,17 @@ Some targets behave differently:
 
 ### Read the result
 
-Look for `status: "accepted"` and `targetDisposition: "queued"`. Rejections can include `runId`.
+`status: "error"` may include a partial `reply` after an output-limit stop. Rejections can include `runId`.
 
-| Field                | Meaning                                                                                     |
-| -------------------- | ------------------------------------------------------------------------------------------- |
-| `targetDisposition`  | `steered`: joins active work. `queued`: a new turn.                                         |
-| `delivery.status`    | `pending`: a later result for your child or yourself. `skipped`: no later delivery.         |
-| `status: "no_reply"` | No text, or the target replied directly.                                                    |
-| `replyTruncated`     | Incomplete reply. Ask for the rest or a file.                                               |
-| `note`               | Queued in the active run, not read yet. Do not resend.                                      |
-| `replyWait`          | `{ status: "unavailable", reason }`: your role cannot watch that run. Read the reply later. |
-| `sentBeforeError`    | Already sent. Check the run before retrying.                                                |
-
-`status: "error"` may include a partial `reply` after an output-limit stop.
+| Field                | Meaning                                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `targetDisposition`  | `steered`: joined the active run. `queued`: starts its own turn.                                                   |
+| `delivery.status`    | `pending`: the result comes back later, only for your own child or yourself. `skipped`: nothing more is delivered. |
+| `status: "no_reply"` | No text, or the target replied directly.                                                                           |
+| `replyTruncated`     | Incomplete reply. Ask for the rest or a file.                                                                      |
+| `note`               | Queued in the active run, not read yet. Do not resend.                                                             |
+| `replyWait`          | `{ status: "unavailable", reason }`: your role cannot watch that run. Read the reply later.                        |
+| `sentBeforeError`    | Already sent. Check the run before retrying.                                                                       |
 
 <Warning>
 A reply timeout or a failed run can follow delivery. Check `sentBeforeError` before resending.

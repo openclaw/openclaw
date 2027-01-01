@@ -255,6 +255,7 @@ beforeEach(() => {
 it.each([
   ["completed stop", "completed", undefined, "completed", "stop"],
   ["output cutoff", "completed", undefined, "failed", "max_tokens"],
+  ["runtime failure reason", "completed", undefined, "failed", "error"],
   ["cancelled result", "cancelled", undefined, "failed", "stop"],
   ["runtime timeout", "completed", "timeout", "failed", "stop"],
   ["transcript cancellation", "completed", "transcript", "failed", "stop"],

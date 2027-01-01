@@ -147,9 +147,10 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     { destination: "source", delivered: false },
     { destination: "requester", delivered: false },
     { destination: "source", delivered: true },
+    { destination: "source", delivered: false, silent: true },
   ])(
-    "retains cutoff replies for $destination (delivered: $delivered)",
-    async ({ destination, delivered }) => {
+    "retains cutoff replies for $destination (delivered: $delivered, silent: $silent)",
+    async ({ destination, delivered, silent }) => {
       const full = `${"a".repeat(5_000)}TAIL`;
       const transport = callGatewayMock.getMockImplementation()!;
       callGatewayMock.mockImplementation(async (options: CallGatewayOptions) =>
@@ -170,7 +171,9 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
         status: "error",
         stopReason: "max_tokens",
         error: "output limit",
-        terminalReply: { disposition: "visible", text: `${"a".repeat(4_095)}…` },
+        terminalReply: silent
+          ? { disposition: "silent" }
+          : { disposition: "visible", text: `${"a".repeat(4_095)}…` },
         ...(delivered ? { terminalReceipt: deliveredReceipt("run-test") } : {}),
       });
       const notify = vi.fn<NonNullable<FlowOptions["deliverRequesterReply"]>>(async () => {});
@@ -188,7 +191,8 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
         message: expect.not.stringContaining("may not have received"),
       });
       expect(result).toMatchObject({
-        message: delivered ? expect.not.stringContaining(full) : expect.stringContaining(full),
+        message:
+          delivered || silent ? expect.not.stringContaining(full) : expect.stringContaining(full),
       });
       expect(notify).toHaveBeenCalledTimes(destination === "requester" ? 1 : 0);
       expect(gatewayCalls.filter((call) => call.method === "send")).toHaveLength(

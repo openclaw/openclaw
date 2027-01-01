@@ -106,6 +106,7 @@ export async function runSessionsSendA2AFlow(params: {
           displayKey: params.displayKey,
           error: wait.error,
           sourceReplyDelivered: wait.sourceReplyDelivered,
+          stopReason: wait.stopReason,
           replyText: reply,
         }),
         reply && replyTruncated ? SESSIONS_SEND_TRUNCATION_NOTE : undefined,
