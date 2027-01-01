@@ -898,21 +898,26 @@ function writePrekConfig(home: string, bytes: Buffer) {
   return undefined;
 }
 
+function* prekHomes() {
+  const configured = process.env.PREK_HOME;
+  if (configured) {
+    yield /^~(?:[\\/]|$)/u.test(configured) ? homedir() + configured.slice(1) : configured;
+  } else {
+    const cache =
+      process.platform === "win32"
+        ? process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local")
+        : cacheHome();
+    yield cache + sep + "prek";
+  }
+  yield resolve(workflowToolCache(), "prek");
+  if (process.env.XDG_CACHE_HOME) {
+    yield join(homedir(), ".cache", "openclaw", "check-workflows", "prek");
+  }
+}
+
 /** Keep the normalized hook config registered so prek GC preserves its offline environment. */
 export function preparePrekConfig(contents: string) {
-  const cache =
-    process.platform === "win32"
-      ? process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local")
-      : cacheHome();
-  const configured = process.env.PREK_HOME || cache + sep + "prek";
-  const requested = /^~(?:[\\/]|$)/u.test(configured)
-    ? homedir() + configured.slice(1)
-    : configured;
-  for (const dir of new Set([
-    requested,
-    resolve(workflowToolCache(), "prek"),
-    join(homedir(), ".cache", "openclaw", "check-workflows", "prek"),
-  ])) {
+  for (const dir of prekHomes()) {
     const home = tryToolInstall(() => protectedPrekHome(dir));
     const file = home && tryToolInstall(() => writePrekConfig(home, Buffer.from(contents)));
     if (home && file) {

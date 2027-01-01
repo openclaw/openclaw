@@ -187,8 +187,8 @@ describe("check-workflows", () => {
       `exit ${scenario.zizmorStatus ?? 0}`,
     ]);
     writeCommand(bin, "node", ['echo "node $*" >> "$MARKER"']);
-    const home = tempDirs.make("workflow-home-");
-    const run = (skip = "", userHome = home) =>
+    const privateHome = tempDirs.make("workflow-home-");
+    const run = (skip = "", userHome = privateHome) =>
       spawnSync(testNodeExecPath, [scriptPath], {
         cwd: temp,
         encoding: "utf8",
@@ -296,7 +296,9 @@ describe("check-workflows", () => {
           expect(statSync(file).mode & 0o777).toBe(0o770);
           if (file === temp) {
             const store = readFileSync(`${marker}.home`, "utf8").trimEnd();
-            expect(store).toBe(path.join(home, ".cache", "openclaw", "check-workflows", "prek"));
+            expect(store).toBe(
+              path.join(privateHome, ".cache", "openclaw", "check-workflows", "prek"),
+            );
             writeFileSync(marker, "");
             const blocked = run("", temp);
             expect(blocked.status).toBe(1);
@@ -591,6 +593,15 @@ describe("check-workflows", () => {
         "files: '/(?P<prefix>release-)?build-(?P=prefix)checks\\.yml$'",
         ["release-build-release-checks.yml"],
       ],
+      [
+        "files: '/(?P<prefix>release-)?build-\\1checks\\.yml$'",
+        ["release-build-release-checks.yml"],
+      ],
+      [
+        "files: '/(release-)?(?P<stem>build-)\\1checks\\.yml$'",
+        ["release-build-release-checks.yml"],
+      ],
+      ["files: '/(?:([a-z]+)?\\1run|run)\\.yml$'", ["run.yml"]],
       ["files: '/(?:(?P<tag>x)?(?P=tag)run|run)\\.yml$'", ["run.yml"]],
       ["files: '(?x)/(?P<release>run)\\.yml$ # (?P=ignored)'", ["run.yml"]],
       ["files: '/\\(\\?P<raw>\\)\\.yml$'", ["(?P<raw>).yml"]],
@@ -1109,20 +1120,33 @@ describe("check-workflows", () => {
         const physical = path.join(base, "private", "linked");
         mkdirSync(physical, { recursive: true });
         symlinkSync(physical, link);
-        const probe = spawnSync(
-          testNodeExecPath,
-          [
-            "--input-type=module",
-            "-e",
-            'import {preparePrekConfig} from "./scripts/lib/workflow-lint-tools.mts"; console.log(JSON.stringify(preparePrekConfig("one")));',
-          ],
-          {
-            encoding: "utf8",
-            env: { ...process.env, HOME: base, PREK_HOME: "~/current/../hooks-store" },
-          },
-        );
-        expect(probe.status, probe.stderr).toBe(0);
-        expect(JSON.parse(probe.stdout)).toEqual(first);
+        for (const requestedHome of ["~/current/../hooks-store", requested]) {
+          const probe = spawnSync(
+            testNodeExecPath,
+            [
+              "--input-type=module",
+              "-e",
+              `import os from "node:os";
+              import {syncBuiltinESMExports} from "node:module";
+              import {preparePrekConfig} from "./scripts/lib/workflow-lint-tools.mts";
+              if (!process.env.HOME) {
+                os.homedir = () => { throw new Error("no passwd entry"); };
+                syncBuiltinESMExports();
+              }
+              console.log(JSON.stringify(preparePrekConfig("one")));`,
+            ],
+            {
+              encoding: "utf8",
+              env: {
+                ...process.env,
+                HOME: requestedHome === requested ? undefined : base,
+                PREK_HOME: requestedHome,
+              },
+            },
+          );
+          expect(probe.status, probe.stderr).toBe(0);
+          expect(JSON.parse(probe.stdout)).toEqual(first);
+        }
         expect(existsSync(path.join(base, "hooks-store"))).toBe(false);
         expect(first.home).toBe(requested);
         expect(preparePrekConfig("one")).toEqual(first);

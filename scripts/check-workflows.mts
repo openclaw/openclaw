@@ -152,6 +152,9 @@ async function hookPattern(source: string, files: string[]) {
     const char = pattern[i]!;
     if (char === "\\" && i + 1 < pattern.length) {
       const next = pattern[++i]!;
+      if (!inClass && /[1-9]/u.test(next)) {
+        backreferences = true;
+      }
       if (!inClass && next === "A") {
         compact += "(?<![\\s\\S])";
       } else if (!inClass && (next === "Z" || next === "z")) {
@@ -207,8 +210,9 @@ async function hookPattern(source: string, files: string[]) {
       compact += char;
     }
   }
+  const validated = new RegExp(compact, mode.replace("x", "") + "u");
   if (!backreferences) {
-    return new RegExp(compact, mode.replace("x", "") + "u");
+    return validated;
   }
   const [{ createOnigurumaEngine }, { default: wasm }] = await Promise.all([
     import("@shikijs/engine-oniguruma"),
