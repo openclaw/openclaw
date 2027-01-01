@@ -427,6 +427,8 @@ export async function runCronSessionTurn(
       deliveryState: result.deliveryAmbiguous
         ? ({
             status: "unknown",
+            error: result.deliveryError,
+            deliverySuppressionReason: result.deliverySuppressionReason,
             failureNotification: { status: "not-requested" },
           } satisfies CronResolvedDeliveryState)
         : undefined,

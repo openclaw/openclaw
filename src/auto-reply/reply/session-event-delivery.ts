@@ -73,7 +73,6 @@ export function createSessionEventReplyDelivery(params: {
   assertEffectCurrent: () => void;
   errorReason?: () => SessionEventOutcome["errorReason"];
   shouldSuppressFinal: (payload: ReplyPayload) => boolean;
-  owesPersonalReply?: () => boolean;
   onDelivered?: () => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
@@ -101,6 +100,7 @@ export function createSessionEventReplyDelivery(params: {
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
     readonly shownInSession: boolean;
+    resolveStaleError: () => Promise<string | undefined>;
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
     delivered: false,
@@ -113,6 +113,14 @@ export function createSessionEventReplyDelivery(params: {
     get shownInSession() {
       const current = conversation();
       return current !== undefined && !current.route?.channel;
+    },
+    async resolveStaleError() {
+      if (job?.payload.kind !== "agentTurn") {
+        return undefined;
+      }
+      const { resolveStaleCronDeliveryError } =
+        await import("../../cron/isolated-agent/delivery-dispatch-policy.js");
+      return resolveStaleCronDeliveryError({ job, runStartedAt });
     },
     async deliver(payload, kind) {
       await params.prepareCurrent();
@@ -194,17 +202,10 @@ export function createSessionEventReplyDelivery(params: {
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted = true;
-      if (job?.payload.kind === "agentTurn" && !params.owesPersonalReply?.()) {
-        const { resolveStaleCronDeliveryError } =
-          await import("../../cron/isolated-agent/delivery-dispatch-policy.js");
-        const stale = resolveStaleCronDeliveryError({
-          job,
-          runStartedAt,
-        });
-        if (stale) {
-          state.deliveryError = stale;
-          return;
-        }
+      const stale = await state.resolveStaleError();
+      if (stale) {
+        state.deliveryError = stale;
+        return;
       }
       const assertDeliveryCurrent = () => {
         params.assertEffectCurrent();

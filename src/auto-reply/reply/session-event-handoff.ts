@@ -690,6 +690,11 @@ export function enqueueSessionEventForHost(
         delivery.deliveryError !== undefined &&
         automationResult?.result?.outcome === "no_change" &&
         owesJoinedChannelReply(operation);
+      if (onlyPersonalReplyFailed) {
+        deliverySuppressionReason = "silent";
+      } else if (delivery.deliveryAmbiguous) {
+        deliverySuppressionReason = undefined;
+      }
       resolve({
         status,
         executionStarted: startedAtMs !== undefined,
@@ -701,9 +706,9 @@ export function enqueueSessionEventForHost(
         answered: answered || sentBeforeFailure !== "missing" || delivery.answerMayArrive,
         conversationResultCommitted,
         deliveryAttempted: delivery.deliveryAttempted,
-        deliveryAmbiguous: delivery.deliveryAmbiguous && !onlyPersonalReplyFailed,
+        deliveryAmbiguous: delivery.deliveryAmbiguous,
         deliveryError: delivery.deliveryError,
-        deliverySuppressionReason: onlyPersonalReplyFailed ? "silent" : deliverySuppressionReason,
+        deliverySuppressionReason,
         admissionDeferredReason:
           startedAtMs === undefined ? automationAdmission.admissionDeferredReason : undefined,
         admissionDeferred:
@@ -755,7 +760,6 @@ export function enqueueSessionEventForHost(
     assertCurrent,
     assertEffectCurrent,
     errorReason: () => errorReason,
-    owesPersonalReply: () => owesJoinedChannelReply(operation),
     shouldSuppressFinal: (payload) =>
       (sourceDeliveryOutcome?.satisfiesSourceDelivery === true &&
         !owesJoinedChannelReply(operation)) ||
@@ -1002,6 +1006,7 @@ export function enqueueSessionEventForHost(
         ? run()
         : runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), run);
     };
+    const stale = await delivery.resolveStaleError();
     const result = await dispatchTurn({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,
@@ -1039,7 +1044,7 @@ export function enqueueSessionEventForHost(
         scheduledAutomation: withScheduledSessionProviderAdmission(
           options.scheduledAutomation && {
             ...options.scheduledAutomation,
-            readReplyRoute: () => delivery.channelRoute,
+            readReplyRoute: () => (stale ? undefined : delivery.channelRoute),
           },
           (provider) => {
             waitingProvider = provider;

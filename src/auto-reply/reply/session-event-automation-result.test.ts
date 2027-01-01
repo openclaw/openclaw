@@ -75,6 +75,7 @@ import {
 import { abortSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
+import { readScheduledReplyAutomation } from "../../sessions/session-controller.steer.js";
 import { captureSessionControllerStop } from "../../sessions/session-controller.stop.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
@@ -1098,13 +1099,13 @@ it.for<{
     meta: { durationMs: 1, terminalReply: { disposition: "silent" as const } },
     sent: [],
   },
-  { ...joined, label: "answers a person who joined a quiet job", sent: ["Joined answer"] },
   {
-    ...joined,
-    label: "answers a person who joined a job that started hours late",
+    label: "lets nobody join a job that started hours late",
     late: true,
-    sent: ["Joined answer"],
+    meta: { durationMs: 1 },
+    sent: [],
   },
+  { ...joined, label: "answers a person who joined a quiet job", sent: ["Joined answer"] },
   {
     ...joined,
     label: "answers a person who joined after the report was sent",
@@ -1143,8 +1144,10 @@ it.for<{
       if (rejected) {
         sendText.mockRejectedValue(rejected);
       }
+      let joinable: boolean | undefined;
       model.mockReset().mockImplementation(async (params) => {
         await admitModelTurn(params);
+        joinable = Boolean(readScheduledReplyAutomation(params.replyOperation)?.readReplyRoute?.());
         const route = { provider: "telegram", to: "-100001", accountId: "default" };
         if (quiet) {
           const operation = expectDefined(params.replyOperation, "job operation");
@@ -1182,17 +1185,16 @@ it.for<{
       });
       const job = makeCronJob({
         ...silentJob("notice-only-job", scope.sessionKey, request),
-        ...(late
-          ? {
-              schedule: { kind: "every" as const, everyMs: 3_600_000 },
-              state: { nextRunAtMs: Date.now() - 4 * 3_600_000 },
-            }
-          : {}),
         pacing: { min: "1m" },
         delivery: { mode: "announce" as const, channel: "telegram", to: "-100001" },
+        ...(late && {
+          schedule: { kind: "every" as const, everyMs: 3_600_000 },
+          state: { nextRunAtMs: Date.now() - 4 * 3_600_000 },
+        }),
       });
       try {
         const outcome = await runScheduledEvent(state, signal, job, request);
+        expect(joinable).toBe(!late);
         expect(outcome, outcome.error).toMatchObject({
           status: thrown ? "error" : "ok",
           ...(quiet && !thrown ? { nextCheck: { delayMs: 300_000 } } : {}),
@@ -1201,18 +1203,19 @@ it.for<{
           thrown ? ["error"] : [],
         );
         if (rejected) {
-          expect(outcome.deliveryState).toBeUndefined();
-          const delivery = resolveDeliveryState({
-            job,
-            runStatus: outcome.status,
-            delivered: outcome.delivered,
-            error: outcome.deliveryError,
-            deliverySuppressionReason: outcome.deliverySuppressionReason,
-          });
-          expect(delivery).toMatchObject({
-            status: "not-delivered",
-            error: expect.stringContaining("chat rejected it"),
-          });
+          const delivery =
+            outcome.deliveryState ??
+            resolveDeliveryState({
+              job,
+              runStatus: outcome.status,
+              delivered: outcome.delivered,
+              error: outcome.deliveryError,
+              deliverySuppressionReason: outcome.deliverySuppressionReason,
+            });
+          expect(delivery.error).toContain("chat rejected it");
+          expect(delivery.status).toBe(
+            rejected instanceof PlatformMessageNotDispatchedError ? "not-delivered" : "unknown",
+          );
           expect(
             resolveAdmittedCronCompletionStatus(
               job,
