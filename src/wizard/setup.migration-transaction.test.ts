@@ -562,19 +562,26 @@ it.each([
   },
 );
 
-it.each(["", "work", "default"])(
-  "keeps provider retry guidance when resuming a pending import saved with profile '%s'",
-  async (profile) => {
+it.each([
+  ["", "work"],
+  ["work", "work"],
+  ["default", "default"],
+  ["default", ""],
+  ["container", ""],
+])(
+  "keeps provider retry guidance when resuming from '%s' as '%s'",
+  async (profile, resumeProfile) => {
     delete process.env.OPENCLAW_CONTAINER_HINT;
-    if (profile) {
+    delete process.env.OPENCLAW_PROFILE;
+    if (profile === "container") {
+      process.env.OPENCLAW_CONTAINER_HINT = "test.box";
+    } else if (profile) {
       process.env.OPENCLAW_PROFILE = profile;
-    } else {
-      delete process.env.OPENCLAW_PROFILE;
     }
     const prefix =
       "Some post-promotion migration activation steps are still pending. Retry only those steps with ";
     const warning = prefix + "the account reconnected.";
-    const step = prefix + "the provider console open.";
+    const step = prefix + "openclaw --profile default onboard --flow import --import-from other.";
     const host = (selector: string) =>
       prefix + `openclaw${selector} onboard --flow import --import-from claude.`;
     let attempts = 0;
@@ -591,13 +598,21 @@ it.each(["", "work", "default"])(
     };
     await fixture.run();
     const saved = (await readImportReport(fixture.root)).report;
-    expect(saved.warnings).toEqual([warning, host(profile ? ` --profile ${profile}` : "")]);
-    expect(saved.nextSteps).toEqual([host(profile ? ` --profile ${profile}` : ""), step]);
+    const original = host(
+      profile === "container" ? " --container test.box" : profile ? ` --profile ${profile}` : "",
+    );
+    expect(saved.warnings).toEqual([warning, original]);
+    expect(saved.nextSteps).toEqual([original, step]);
 
-    process.env.OPENCLAW_PROFILE = profile || "work";
+    delete process.env.OPENCLAW_CONTAINER_HINT;
+    if (resumeProfile) {
+      process.env.OPENCLAW_PROFILE = resumeProfile;
+    } else {
+      delete process.env.OPENCLAW_PROFILE;
+    }
     await fixture.run();
     const pending = (await readImportReport(fixture.root)).report;
-    const retry = host(` --profile ${profile || "work"}`);
+    const retry = host(resumeProfile ? ` --profile ${resumeProfile}` : "");
     expect.soft(pending.warnings).toEqual([warning, retry]);
     expect.soft(pending.nextSteps).toEqual([retry, step]);
 

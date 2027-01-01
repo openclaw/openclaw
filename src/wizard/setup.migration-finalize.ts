@@ -100,9 +100,14 @@ function mergeDeferredMigrationResults(
   if (!previous) {
     return next;
   }
-  const retry = deferredRetryInstruction(previous.providerId);
-  const legacyRetry = deferredRetryInstruction(previous.providerId, "openclaw");
-  const keepPrevious = (message: string) => message !== retry && message !== legacyRetry;
+  const keepPrevious = (message: string) => {
+    const selector = /openclaw --(profile|container) (\S+) onboard /.exec(message);
+    const cli = formatRecoveryCommand("openclaw", {
+      OPENCLAW_PROFILE: selector?.[1] === "profile" ? selector[2] : undefined,
+      OPENCLAW_CONTAINER_HINT: selector?.[1] === "container" ? selector[2] : undefined,
+    });
+    return message !== deferredRetryInstruction(previous.providerId, cli);
+  };
   const previousById = new Map(previous.items.map((item) => [item.id, item]));
   const items = next.items.map((item) =>
     item.status === "skipped" && item.reason === COMPLETED_AFTER_PROMOTION_REASON
