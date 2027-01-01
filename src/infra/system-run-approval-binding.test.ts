@@ -1222,6 +1222,11 @@ describe("mutable file operand binding", () => {
           ],
           ["bash -lc 'node --check ./report.js >lint.txt'", "report.js"],
           ["bash -lc 'node --test ./report.test.js > report.tap'", "report.test.js"],
+          ["bash -lc 'node --test=true ./report.test.js >report.log'", "report.test.js"],
+          [
+            "bash -lc 'node --test --test-isolation none --test=input.txt -- report.js >out'",
+            "report.js",
+          ],
           [
             "bash -lc 'node --test --no-warnings=true ./report.test.js >report.log'",
             "report.test.js",
@@ -2714,6 +2719,9 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'node --test --no-warnings=true loader.js app.ts >out'", interpreter],
           ["bash -lc 'node --experimental-quic --require loader.js app.ts >out'", interpreter],
           ["bash -lc 'node --test >out'", interpreter],
+          ["bash -lc 'node --test=true >out'", interpreter],
+          ["bash -lc 'node --test=true loader.js app.ts >out'", interpreter],
+          ["bash -lc 'node inspect --test=true app.ts >out'", interpreter],
           ["bash -lc 'node --test -- loader.js app.ts >out'", interpreter],
           ["bash -lc 'node --test --test-force-exit loader.js app.ts >out'", interpreter],
           ["bash -lc 'node --test --test-shard=1/1 >out'", interpreter],

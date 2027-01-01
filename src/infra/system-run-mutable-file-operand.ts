@@ -466,14 +466,18 @@ function resolveOptionFilteredPositionalIndex(params: {
   return null;
 }
 
-function readNodeOptions(argv: string[], startIndex: number) {
-  let index = startIndex;
+function readNodeOptions(argv: string[], inspectStart?: number) {
+  let index = inspectStart ?? 1;
   let check = false;
+  let test = false;
   let next = argv[index] ?? "";
   while (next.startsWith("-")) {
     const option = parseInlineOptionToken(next);
     const name = option.name.replaceAll("_", "-");
-    if (NODE_RUNTIME_VALUE_OPTIONS.has(name)) {
+    if (name === "--test" && inspectStart === undefined) {
+      test = true;
+      index++;
+    } else if (NODE_RUNTIME_VALUE_OPTIONS.has(name)) {
       const value = option.hasInlineValue ? option.inlineValue : argv[index + 1];
       if (
         !value ||
@@ -500,7 +504,7 @@ function readNodeOptions(argv: string[], startIndex: number) {
     }
     next = argv[index] ?? "";
   }
-  return { index, check };
+  return { index, check, test };
 }
 
 function pythonScriptOperand(argv: string[]): number | null {
@@ -1137,11 +1141,9 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     }
     if (executable.startsWith("node") && isInterpreterLikeSafeBin(executable)) {
       const { argv, baseIndex } = unwrapped;
-      const options = readNodeOptions(argv, 1);
+      const options = readNodeOptions(argv);
       let index = options.index;
-      const next = argv[index] ?? "";
-      if (next === "--test") {
-        index = readNodeOptions(argv, index + 1).index;
+      if (options.test) {
         if (argv[index] === "--") {
           index++;
         }
@@ -1158,6 +1160,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         }
         return { ok: true, argvIndex: baseIndex + index };
       }
+      const next = argv[index] ?? "";
       const diagnostic = next.startsWith("--") ? next.replaceAll("_", "-") : next;
       if (
         (index === argv.length - 1 &&
