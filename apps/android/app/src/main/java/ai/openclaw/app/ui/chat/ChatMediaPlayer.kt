@@ -11,29 +11,15 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.widget.Toast
 import androidx.annotation.OptIn
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -49,10 +35,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -69,8 +53,6 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -133,7 +115,7 @@ private object ChatInlineMediaSessionCallback : MediaSession.Callback {
   }
 }
 
-private object ChatMediaPlaybackArbiter {
+internal object ChatMediaPlaybackArbiter {
   private data class AudioFocusHandle(
     val manager: AudioManager,
     val request: AudioFocusRequest,
@@ -149,11 +131,28 @@ private object ChatMediaPlaybackArbiter {
 
   private val mainHandler = Handler(Looper.getMainLooper())
   private val claims = ChatMediaPlaybackClaims<ActivePlayback>(::pauseAndAbandon, ::stopAndRelease)
+
+  private var pending: ActivePlayback? = null
   private var playbackIntentGeneration = 0L
+  private var embedStop: (() -> Unit)? = null
+
+  @Synchronized
+  fun startEmbed(onStop: () -> Unit) {
+    pauseAll()
+    embedStop = onStop
+  }
+
+  @Synchronized
+  fun stopEmbed(onStop: (() -> Unit)? = embedStop) {
+    if (onStop == null || embedStop !== onStop) return
+    embedStop = null
+    onStop()
+  }
 
   @Synchronized
   fun claimPlaybackIntent(preservePlayer: ExoPlayer? = null): Long {
-    if (claims.active?.player !== preservePlayer) claims.releaseActive()
+    stopEmbed()
+    if (pending?.player !== preservePlayer) releasePending()
     playbackIntentGeneration += 1L
     return playbackIntentGeneration
   }
@@ -168,19 +167,20 @@ private object ChatMediaPlaybackArbiter {
 
   @Synchronized
   fun pauseAll() {
+    stopEmbed()
     playbackIntentGeneration += 1L
+    releasePending()
     claims.pauseIf { true }
   }
 
   @Synchronized
-  fun registerPrepared(
+  fun registerPending(
     player: ExoPlayer,
     intentGeneration: Long,
     onReleased: () -> Unit,
   ): Boolean {
     if (playbackIntentGeneration != intentGeneration) return false
-    if (claims.active?.player === player) return true
-    claims.claim(ActivePlayback(player = player, onReleased = onReleased))
+    pending = ActivePlayback(player = player, onReleased = onReleased)
     return true
   }
 
@@ -192,8 +192,10 @@ private object ChatMediaPlaybackArbiter {
     onReleased: () -> Unit,
   ): Boolean {
     if (playbackIntentGeneration != intentGeneration) return false
-    val existing = claims.active?.takeIf { it.player === player }
-    if (existing?.audioFocus != null) return true
+    val playback =
+      listOfNotNull(claims.active, pending).firstOrNull { it.player === player }
+        ?: ActivePlayback(player = player, onReleased = onReleased)
+    if (playback.audioFocus != null) return true
 
     val audioManager = context.getSystemService(AudioManager::class.java)
     val focusRequest =
@@ -214,7 +216,8 @@ private object ChatMediaPlaybackArbiter {
     if (audioManager.requestAudioFocus(focusRequest) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
       return false
     }
-    val playback = existing ?: ActivePlayback(player = player, onReleased = onReleased).also(claims::claim)
+    if (pending === playback) pending = null
+    claims.claim(playback)
     playback.audioFocus = AudioFocusHandle(manager = audioManager, request = focusRequest)
     try {
       playback.mediaSession =
@@ -233,7 +236,17 @@ private object ChatMediaPlaybackArbiter {
   fun pause(player: ExoPlayer) = claims.pauseIf { it.player === player }
 
   @Synchronized
-  fun release(player: ExoPlayer): Boolean = claims.releaseIf { it.player === player }
+  fun release(player: ExoPlayer): Boolean {
+    if (pending?.player !== player) return claims.releaseIf { it.player === player }
+    releasePending()
+    return true
+  }
+
+  private fun releasePending() {
+    val previous = pending ?: return
+    pending = null
+    stopAndRelease(previous)
+  }
 
   private fun pauseAndAbandon(playback: ActivePlayback) {
     playback.player.pause()
@@ -257,19 +270,23 @@ internal fun ChatMediaPlayerCard(
   kind: GatewayMediaKind,
   playbackBlocked: Boolean,
   loadMedia: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
+  resolverReady: Boolean = true,
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
   val currentPlaybackBlocked by rememberUpdatedState(playbackBlocked)
   val scope = rememberCoroutineScope()
+  val poster = if (kind == GatewayMediaKind.Video) rememberChatVideoPoster(content, resolverReady, loadMedia) else null
   var player by remember(content.artifactId, kind) { mutableStateOf<ExoPlayer?>(null) }
   var tempFile by remember(content.artifactId, kind) { mutableStateOf<File?>(null) }
   var loading by remember(content.artifactId, kind) { mutableStateOf(false) }
-  var error by remember(content.artifactId, kind) { mutableStateOf<String?>(null) }
+  var failed by remember(content.artifactId, kind) { mutableStateOf(false) }
   var isPlaying by remember(content.artifactId, kind) { mutableStateOf(false) }
+  var expanded by remember(content.artifactId, kind) { mutableStateOf(false) }
   var positionMs by remember(content.artifactId, kind) { mutableLongStateOf(0L) }
-  var durationMs by remember(content.artifactId, kind) { mutableLongStateOf(content.durationMs?.coerceAtLeast(0L) ?: 0L) }
+  var preparedDurationMs by remember(content.artifactId, kind) { mutableLongStateOf(0L) }
   var playbackIntent by remember(content.artifactId, kind) { mutableLongStateOf(0L) }
+  val durationMs = listOf(preparedDurationMs, content.durationMs ?: 0L, poster?.durationMs ?: 0L).firstOrNull { it > 0L } ?: 0L
 
   fun clearPlayerState(
     released: ExoPlayer,
@@ -279,94 +296,85 @@ internal fun ChatMediaPlayerCard(
       player = null
       loading = false
       isPlaying = false
-      positionMs = 0L
     }
     if (tempFile === releasedFile) tempFile = null
     releasedFile?.delete()
   }
 
-  fun disposeUnclaimedPlayer(
+  fun release(
     released: ExoPlayer,
     releasedFile: File?,
   ) {
+    if (ChatMediaPlaybackArbiter.release(released)) return
     released.release()
     clearPlayerState(released, releasedFile)
   }
 
-  fun requestPlayback(
+  fun startPlayback(
     requested: ExoPlayer,
     requestedFile: File?,
     intentGeneration: Long,
-  ): Boolean =
-    ChatMediaPlaybackArbiter.requestPlayback(
-      context = context,
-      player = requested,
-      intentGeneration = intentGeneration,
-      onReleased = { clearPlayerState(requested, requestedFile) },
-    )
-
-  fun play() {
-    if (playbackBlocked) return
-    val existing = player
-    if (existing != null) {
-      val intentGeneration = ChatMediaPlaybackArbiter.claimPlaybackIntent(preservePlayer = existing)
-      playbackIntent = intentGeneration
-      error = null
-      if (requestPlayback(existing, tempFile, intentGeneration)) {
-        if (existing.playbackState == Player.STATE_ENDED) existing.seekToDefaultPosition()
-        existing.play()
-      } else {
-        error = nativeString("Audio playback is unavailable")
-      }
+  ) {
+    if (currentPlaybackBlocked || !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+    val granted =
+      ChatMediaPlaybackArbiter.requestPlayback(
+        context = context,
+        player = requested,
+        intentGeneration = intentGeneration,
+        onReleased = { clearPlayerState(requested, requestedFile) },
+      )
+    if (!granted) {
+      Toast.makeText(context, nativeString("Couldn’t start playback. Try again."), Toast.LENGTH_SHORT).show()
       return
     }
+    if (requested.playbackState == Player.STATE_ENDED) requested.seekToDefaultPosition()
+    requested.play()
+  }
+
+  fun fail() {
+    loading = false
+    expanded = false
+    failed = true
+  }
+
+  fun load(autoplay: Boolean) {
+    if (loading) return
     val artifactId = content.artifactId?.trim()?.takeIf(String::isNotEmpty)
     if (artifactId == null) {
-      error = nativeString("Media unavailable")
+      fail()
       return
     }
-    if (loading) return
-    val intentGeneration = ChatMediaPlaybackArbiter.claimPlaybackIntent()
-    playbackIntent = intentGeneration
+    val intentGeneration = if (autoplay) ChatMediaPlaybackArbiter.claimPlaybackIntent() else 0L
+    if (autoplay) playbackIntent = intentGeneration
+
+    fun superseded() = autoplay && !ChatMediaPlaybackArbiter.isCurrentIntent(intentGeneration)
     loading = true
-    error = null
+    failed = false
     scope.launch {
       val loaded =
         try {
           loadMedia(artifactId, kind, content.playback == "transcode")
-        } catch (error: CancellationException) {
-          throw error
+        } catch (cancelled: CancellationException) {
+          throw cancelled
         } catch (_: Throwable) {
           null
         }
-      if (loaded == null) {
-        loading = false
-        error = nativeString("Media unavailable")
-        return@launch
-      }
-      if (!ChatMediaPlaybackArbiter.isCurrentIntent(intentGeneration)) {
+      if (superseded()) {
         loading = false
         return@launch
       }
-      val prepared = prepareMediaSource(context = context, loaded = loaded)
-      if (prepared == null) {
+      val prepared = loaded?.let { prepareMediaSource(context = context, loaded = it) }
+      if (prepared == null || superseded()) {
+        prepared?.tempFile?.delete()
         loading = false
-        error = nativeString("Media unavailable")
+        if (prepared == null) fail()
         return@launch
       }
-      if (!ChatMediaPlaybackArbiter.isCurrentIntent(intentGeneration)) {
-        prepared.tempFile?.delete()
-        loading = false
-        return@launch
-      }
-      tempFile?.delete()
-      tempFile = prepared.tempFile
+      val resumeMs = positionMs.takeIf { durationMs <= 0L || it < durationMs } ?: 0L
       val created =
-        runCatching { buildMediaPlayer(context = context, source = prepared) }.getOrElse {
+        runCatching { buildMediaPlayer(context = context, source = prepared, startPositionMs = resumeMs) }.getOrElse {
           prepared.tempFile?.delete()
-          tempFile = null
-          loading = false
-          error = nativeString("Media unavailable")
+          fail()
           return@launch
         }
       created.addListener(
@@ -376,39 +384,48 @@ internal fun ChatMediaPlayerCard(
           }
 
           override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_READY) loading = false
-            if (playbackState == Player.STATE_ENDED) {
-              ChatMediaPlaybackArbiter.pause(created)
+            if (playbackState == Player.STATE_READY && loading) {
+              loading = false
+              created.duration.takeIf { it != C.TIME_UNSET && it > 0L }?.let { preparedDurationMs = it }
+              if (autoplay) startPlayback(created, prepared.tempFile, intentGeneration)
             }
+            if (playbackState == Player.STATE_ENDED) ChatMediaPlaybackArbiter.pause(created)
           }
 
           override fun onPlayerError(playbackException: PlaybackException) {
-            if (!ChatMediaPlaybackArbiter.release(created)) {
-              disposeUnclaimedPlayer(created, prepared.tempFile)
-            }
-            error = nativeString("Media unavailable")
+            release(created, prepared.tempFile)
+            fail()
           }
         },
       )
+      tempFile = prepared.tempFile
       player = created
-      if (content.playback != "transcode") loading = false
-      if (
-        !ChatMediaPlaybackArbiter.registerPrepared(
-          player = created,
-          intentGeneration = intentGeneration,
-          onReleased = { clearPlayerState(created, prepared.tempFile) },
-        )
-      ) {
-        disposeUnclaimedPlayer(created, prepared.tempFile)
+      if (autoplay && !ChatMediaPlaybackArbiter.registerPending(created, intentGeneration) { clearPlayerState(created, prepared.tempFile) }) {
+        release(created, prepared.tempFile)
         return@launch
       }
-      val shouldPlay =
-        !currentPlaybackBlocked &&
-          lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-      if (shouldPlay && requestPlayback(created, prepared.tempFile, intentGeneration)) {
-        created.play()
-      } else if (shouldPlay) {
-        error = nativeString("Audio playback is unavailable")
+      created.prepare()
+    }
+  }
+
+  fun toggle() {
+    val current = player
+    when {
+      isPlaying -> {
+        current?.let(ChatMediaPlaybackArbiter::pause)
+      }
+
+      playbackBlocked -> {
+        Toast.makeText(context, nativeString("Paused for voice playback"), Toast.LENGTH_SHORT).show()
+      }
+
+      current != null -> {
+        playbackIntent = ChatMediaPlaybackArbiter.claimPlaybackIntent(preservePlayer = current)
+        startPlayback(current, tempFile, playbackIntent)
+      }
+
+      else -> {
+        load(autoplay = true)
       }
     }
   }
@@ -416,8 +433,8 @@ internal fun ChatMediaPlayerCard(
   LaunchedEffect(player) {
     val activePlayer = player ?: return@LaunchedEffect
     while (currentCoroutineContext().isActive) {
-      positionMs = activePlayer.currentPosition.coerceAtLeast(0L)
-      activePlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L }?.let { durationMs = it }
+      if (!loading) positionMs = activePlayer.currentPosition.coerceAtLeast(0L)
+      activePlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L }?.let { preparedDurationMs = it }
       delay(if (activePlayer.isPlaying) 250L else 1_000L)
     }
   }
@@ -435,186 +452,51 @@ internal fun ChatMediaPlayerCard(
   DisposableEffect(content.artifactId, kind) {
     onDispose {
       ChatMediaPlaybackArbiter.cancelIntent(playbackIntent)
-      player?.let { activePlayer ->
-        val activeFile = tempFile
-        if (!ChatMediaPlaybackArbiter.release(activePlayer)) {
-          activePlayer.release()
-          activeFile?.delete()
-        }
-      }
+      player?.let { release(it, tempFile) }
       tempFile?.delete()
     }
   }
 
-  val presentation =
-    MediaPlaybackPresentation(
-      content = content,
-      loading = loading,
+  if (failed) {
+    ChatMediaUnavailable(kind, onRetry = { load(autoplay = false) })
+    return
+  }
+  val controls =
+    ChatMediaControlsState(
+      kind = kind,
+      loadingLabel =
+        when {
+          !loading -> null
+          content.playback == "transcode" -> nativeString("Preparing playback…")
+          kind == GatewayMediaKind.Audio -> nativeString("Loading audio")
+          else -> nativeString("Loading video")
+        },
       isPlaying = isPlaying,
-      playbackBlocked = playbackBlocked,
-      error = error,
-      onToggle = { if (isPlaying) player?.let(ChatMediaPlaybackArbiter::pause) else play() },
-    )
-  if (kind == GatewayMediaKind.Video) {
-    presentation.VideoPlayerSurface(player)
-  } else {
-    presentation.AudioPlayerSurface(
       positionMs = positionMs,
       durationMs = durationMs,
-      onSeek = { value ->
-        val target = value.toLong().coerceIn(0L, durationMs.coerceAtLeast(0L))
-        positionMs = target
-        player?.seekTo(target)
+      seekEnabled = durationMs > 0L && !playbackBlocked,
+      onToggle = { toggle() },
+      onSeek = { target ->
+        positionMs = target.coerceIn(0L, durationMs)
+        player?.seekTo(positionMs)
       },
-      seekEnabled = player != null,
     )
-  }
-}
-
-private data class MediaPlaybackPresentation(
-  val content: ChatMessageContent,
-  val loading: Boolean,
-  val isPlaying: Boolean,
-  val playbackBlocked: Boolean,
-  val error: String?,
-  val onToggle: () -> Unit,
-)
-
-@Composable
-private fun MediaPlaybackPresentation.AudioPlayerSurface(
-  positionMs: Long,
-  durationMs: Long,
-  onSeek: (Float) -> Unit,
-  seekEnabled: Boolean,
-) {
-  Surface(
-    shape = RoundedCornerShape(10.dp),
-    color = ClawTheme.colors.surfacePressed.copy(alpha = 0.72f),
-    border = BorderStroke(1.dp, ClawTheme.colors.border.copy(alpha = 0.6f)),
-  ) {
-    Column(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-      verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Surface(
-          onClick = onToggle,
-          enabled = !playbackBlocked && !loading,
-          shape = CircleShape,
-          color = ClawTheme.colors.primary,
-          contentColor = ClawTheme.colors.primaryText,
-        ) {
-          Box(modifier = Modifier.size(ClawTheme.spacing.touchTarget), contentAlignment = Alignment.Center) {
-            if (loading) {
-              CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-            } else {
-              Icon(
-                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = if (isPlaying) nativeString("Pause audio") else nativeString("Play audio"),
-                modifier = Modifier.size(19.dp),
-              )
-            }
-          }
-        }
-        Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(16.dp), tint = ClawTheme.colors.textMuted)
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = content.fileName?.takeIf { it.isNotBlank() && !isGeneratedVoiceNoteName(it) } ?: nativeString("Voice note"),
-            style = ClawTheme.type.body,
-            color = ClawTheme.colors.text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          MediaPlaybackStatus()
-        }
-      }
-      Slider(
-        modifier = Modifier.semantics { contentDescription = nativeString("Audio position") },
-        value = positionMs.coerceIn(0L, durationMs.coerceAtLeast(0L)).toFloat(),
-        onValueChange = onSeek,
-        valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat(),
-        enabled = seekEnabled && durationMs > 0L && error == null && !playbackBlocked,
-      )
-      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(formatVoiceNoteDuration(positionMs), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-        Text(formatVoiceNoteDuration(durationMs), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-      }
-    }
+  if (kind == GatewayMediaKind.Video) {
+    ChatVideoPlayer(
+      state = controls,
+      title = content.alt?.takeIf(String::isNotBlank) ?: content.fileName?.takeIf(String::isNotBlank) ?: nativeString("Video"),
+      player = player,
+      poster = poster,
+      expanded = expanded,
+      onExpandedChange = { expanded = it },
+    )
+  } else {
+    ChatAudioPlayer(controls)
   }
 }
 
 @OptIn(UnstableApi::class)
-@Composable
-private fun MediaPlaybackPresentation.VideoPlayerSurface(player: ExoPlayer?) {
-  val ratio =
-    remember(content.width, content.height) {
-      val width = content.width?.takeIf { it > 0 }
-      val height = content.height?.takeIf { it > 0 }
-      if (width != null && height != null) width.toFloat() / height.toFloat() else 16f / 9f
-    }
-  Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-    Box(
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .aspectRatio(ratio.coerceIn(0.5f, 2.4f))
-          .background(ClawTheme.colors.surfacePressed, RoundedCornerShape(10.dp)),
-      contentAlignment = Alignment.Center,
-    ) {
-      if (player != null) {
-        AndroidView(
-          factory = { viewContext ->
-            PlayerView(viewContext).apply {
-              useController = false
-              resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-              this.player = player
-            }
-          },
-          update = { it.player = player },
-          modifier = Modifier.matchParentSize(),
-        )
-      } else {
-        Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(36.dp), tint = ClawTheme.colors.textMuted)
-      }
-      Box(
-        modifier = Modifier.matchParentSize().clickable(enabled = !playbackBlocked && !loading, onClick = onToggle),
-        contentAlignment = Alignment.Center,
-      ) {
-        if (loading) {
-          CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
-        } else if (!isPlaying) {
-          Surface(shape = CircleShape, color = ClawTheme.colors.primary, contentColor = ClawTheme.colors.primaryText) {
-            Icon(Icons.Default.PlayArrow, contentDescription = nativeString("Play video"), modifier = Modifier.padding(10.dp).size(24.dp))
-          }
-        }
-      }
-    }
-    Text(
-      text = content.fileName?.takeIf(String::isNotBlank) ?: nativeString("Video"),
-      style = ClawTheme.type.caption,
-      color = ClawTheme.colors.textMuted,
-    )
-    MediaPlaybackStatus()
-  }
-}
-
-@Composable
-private fun MediaPlaybackPresentation.MediaPlaybackStatus() {
-  val status =
-    when {
-      error != null -> error
-      loading && content.playback == "transcode" -> nativeString("Preparing playback…")
-      playbackBlocked -> nativeString("Paused for voice playback")
-      else -> null
-    }
-  status?.let { Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted) }
-}
-
-@OptIn(UnstableApi::class)
-private suspend fun prepareMediaSource(
+internal suspend fun prepareMediaSource(
   context: Context,
   loaded: GatewayLoadedMedia,
 ): PreparedMediaSource? {
@@ -673,6 +555,7 @@ private suspend fun writeBufferedMediaFile(
 private fun buildMediaPlayer(
   context: Context,
   source: PreparedMediaSource,
+  startPositionMs: Long,
 ): ExoPlayer {
   val player =
     ExoPlayer
@@ -693,12 +576,12 @@ private fun buildMediaPlayer(
       .setUri(source.uri)
       .apply { source.mimeType?.let(::setMimeType) }
       .build(),
+    startPositionMs,
   )
-  player.prepare()
   return player
 }
 
-private data class PreparedMediaSource(
+internal data class PreparedMediaSource(
   val uri: String,
   val mimeType: String?,
   val dataSourceFactory: DataSource.Factory,

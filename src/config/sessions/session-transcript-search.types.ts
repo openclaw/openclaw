@@ -11,7 +11,7 @@ export type SessionTranscriptSearchResult = {
 };
 
 export type SessionTranscriptSearchReadResult = Omit<SessionTranscriptSearchResult, "indexing"> & {
-  found: boolean;
+  staleSessionIds?: string[];
 };
 
 export type SessionTranscriptSearchParams = {
@@ -29,4 +29,5 @@ export type SessionTranscriptSearchParams = {
   storePath?: string;
   sessionKey?: string;
   filterCandidates?: boolean;
+  stopFlag?: Int32Array<SharedArrayBuffer>;
 };

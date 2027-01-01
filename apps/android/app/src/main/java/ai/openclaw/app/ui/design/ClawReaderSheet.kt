@@ -75,8 +75,8 @@ private val readerResize = tween<Float>(durationMillis = 230, easing = CubicBezi
 internal fun ClawReaderSheet(
   title: String,
   onDismissRequest: () -> Unit,
-  onBack: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
+  onBack: (() -> Unit)? = null,
   actions: @Composable RowScope.() -> Unit = {},
   footer: (@Composable () -> Unit)? = null,
   content: @Composable ColumnScope.() -> Unit,

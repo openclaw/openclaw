@@ -187,7 +187,9 @@ export async function buildDiscordNativeInteractionContext(params: {
       GroupSubject: isGuild ? guildName : undefined,
       GroupChannel: groupChannel,
       GroupPolicyChannel: isThreadChannel
-        ? channelContext.threadParentSlug && `#${channelContext.threadParentSlug}`
+        ? context.channelConfig?.matchSource === "parent"
+          ? context.channelConfig.matchKey
+          : channelContext.threadParentSlug && `#${channelContext.threadParentSlug}`
         : undefined,
       ChannelStructuredContext: channelStructuredContext,
       OwnerAllowFrom: ownerAllowFrom,

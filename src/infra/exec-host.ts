@@ -15,6 +15,7 @@ const EXEC_HOST_MAX_REQUEST_BYTES = 1024 * 1024;
 
 export type ExecHostRequest = {
   command: string[];
+  requestedExecutables?: Record<number, string>;
   rawCommand?: string | null;
   cwd?: string | null;
   env?: Record<string, string> | null;
