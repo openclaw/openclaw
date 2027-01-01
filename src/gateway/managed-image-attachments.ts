@@ -405,19 +405,25 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
 
   const scheduled = params?.scheduledSweep;
   let firstSession = true;
+  let pauseBudgetMs = (scheduled?.intervalMs ?? 0) / 2;
   let deferredRead: WorkerTaskError["recheckCapacity"] | "resumed";
   const assertCallerCurrent = captureChannelReadScope()?.assertCurrent ?? (() => {});
   const readShownRecords = async (
     target: { sessionKey: string; agentId: string },
     records: ReadonlyMap<string, ManagedImageRecord>,
-    sessionCount: number,
+    plannedReads: number,
   ): Promise<ReadonlySet<string> | "unknown" | "stop"> => {
     if (scheduled) {
       if (scheduled.signal.aborted) {
         return "stop";
       }
-      const pauseMs = Math.min(500, Math.floor(scheduled.intervalMs / (2 * sessionCount)));
+      const pauseMs = Math.min(
+        500,
+        Math.floor(scheduled.intervalMs / (4 * plannedReads)),
+        Math.floor(pauseBudgetMs),
+      );
       if (!firstSession && pauseMs > 0) {
+        pauseBudgetMs -= pauseMs;
         try {
           await timers.setTimeout(pauseMs, undefined, { signal: scheduled.signal });
         } catch (error) {
@@ -523,7 +529,7 @@ async function dropRecordsShownByForks(params: {
   readShownRecords: (
     target: { sessionKey: string; agentId: string },
     records: ReadonlyMap<string, ManagedImageRecord>,
-    sessionCount: number,
+    plannedReads: number,
   ) => Promise<ReadonlySet<string> | "unknown" | "stop">;
   signal: AbortSignal | undefined;
 }): Promise<boolean> {
@@ -562,13 +568,15 @@ async function dropRecordsShownByForks(params: {
     passesWithoutNewForks = 0;
     for (const onlyRecordedSource of [true, false]) {
       for (const { target, source } of forks) {
-        const wanted = onlyRecordedSource
-          ? new Map([...records].filter(([, record]) => record.sessionKey === source))
-          : records;
+        const wanted = new Map(
+          [...records].filter(
+            ([, record]) => (record.sessionKey === source) === onlyRecordedSource,
+          ),
+        );
         if (wanted.size === 0) {
           continue;
         }
-        const shown = await params.readShownRecords(target, wanted, forks.length);
+        const shown = await params.readShownRecords(target, wanted, 2 * forks.length);
         if (typeof shown === "string") {
           return false;
         }

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import timers from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
@@ -260,6 +261,38 @@ describe("managed attachment fork retention", () => {
     });
     await cleanup();
     expect(await readManagedImageRecord(attachmentId, state.stateDir)).not.toBeNull();
+  });
+
+  it("keeps pauses within half the interval while checking original chats and forks", async () => {
+    const intervalMs = 1200;
+    for (const name of ["first", "second", "third"]) {
+      await createFixture(state.stateDir, {
+        attachmentId: randomUUID(),
+        sessionKey: `agent:main:deleted-${name}`,
+        agentId: "main",
+        messageId: "attached",
+        createdAt: timestamp,
+      });
+      await seedChat(
+        "main",
+        name,
+        { forkSource: { sessionKey, sessionId: "deleted" } },
+        "another-message",
+      );
+    }
+    const pauses: number[] = [];
+    using delays = vi.spyOn(timers, "setTimeout");
+    delays.mockImplementation(async (ms) => {
+      pauses.push(ms ?? 0);
+      return undefined as never;
+    });
+    await cleanupManagedOutgoingMediaRecords({
+      stateDir: state.stateDir,
+      scheduledSweep: { intervalMs, signal: new AbortController().signal },
+    });
+    expect(pauses.length).toBeGreaterThan(3);
+    expect(pauses.reduce((total, ms) => total + ms, 0)).toBeLessThanOrEqual(intervalMs / 2);
+    expect(await readManagedImageRecord(attachmentId, state.stateDir)).toBeNull();
   });
 
   it("deletes nothing after the sweep is stopped while it looks for forks", async () => {

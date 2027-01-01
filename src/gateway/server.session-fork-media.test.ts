@@ -3,6 +3,7 @@ import https from "node:https";
 import { buffer } from "node:stream/consumers";
 import { expect, it } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
+import { makeAssistantMessageFixture } from "../agents/test-helpers/assistant-message-fixtures.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
@@ -79,7 +80,14 @@ it("opens inherited files through each fork until the last chat showing them is 
         await appendTranscriptMessage(scope, {
           eventId: id,
           parentId: `${id}-request`,
-          message: { role: "assistant", content: blocks } as never,
+          message: {
+            ...makeAssistantMessageFixture({
+              content: [{ type: "text", text: id }],
+              stopReason: "stop",
+              errorMessage: undefined,
+            }),
+            openclawDisplayContent: blocks,
+          },
         });
         expect(await attachManagedOutgoingMediaToMessage({ messageId: id, blocks })).toBe(true);
         return { artifactId: String(blocks[0]?.artifactId), body };
