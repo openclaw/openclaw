@@ -222,7 +222,7 @@ internal fun pluginIcon(category: String?): ImageVector =
 internal fun pluginSourceLabel(source: GatewayPluginSource): String =
   when (source) {
     GatewayPluginSource.BuiltIn -> nativeString("Built-in")
-    GatewayPluginSource.ClawHub -> "ClawHub"
+    GatewayPluginSource.ClawHub -> nativeString("ClawHub")
     GatewayPluginSource.Installed -> nativeString("Installed")
   }
 

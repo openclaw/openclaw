@@ -149,11 +149,11 @@ private fun recommendationDetail(
   val listing = access?.listing(recommendation.id)
   val standing =
     when {
-      listing == null -> return if (recommendation.official) nativeString("Official") else "ClawHub"
+      listing == null -> return if (recommendation.official) nativeString("Official") else nativeString("ClawHub")
       listing.installed -> return nativeString("Installed")
       listing.install != null && !access.adminAccess -> nativeString("Admin required")
       listing.official -> nativeString("Official")
-      else -> "ClawHub"
+      else -> nativeString("ClawHub")
     }
   return listOfNotNull(listing.publisherHandle, standing).joinToString(" · ")
 }
