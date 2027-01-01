@@ -2524,6 +2524,56 @@ describe("cron method validation", () => {
     }
   });
 
+  it("validates the retained channel before rearming an enabled but exhausted stream", async () => {
+    setRuntimeConfig(slackConfig());
+    const { cron, storePath, invoke } = await storedCronGateway(() =>
+      Object.keys(getRuntimeConfig().channels ?? {}),
+    );
+    const schedule = { kind: "stream" as const, command: ["fixture-watcher-command"] };
+    const delivery = { mode: "announce", channel: "slack", to: "channel:C123" } as const;
+    const failureAlert = { channel: "telegram", to: "123" };
+    const job = createCronJob({
+      agentId: "main",
+      declarationKey: "exhausted-report",
+      enabled: true,
+      schedule,
+      delivery,
+      failureAlert,
+      state: { streamRestartExhausted: true, streamConsecutiveFailures: 5 },
+    });
+    const { enabled: _enabled, ...params } = agentTurnCronParams({
+      agentId: job.agentId,
+      declarationKey: job.declarationKey,
+      schedule,
+      delivery,
+      payload: { ...job.payload, message: "Revised stream prompt" },
+      failureAlert: { after: 2 },
+    });
+    try {
+      await saveCronStore(storePath, { version: 1, jobs: [job] });
+      expectCronReply(await invoke("cron.add", params), expect.objectContaining({ updated: true }));
+      const before = await loadCronStore(storePath);
+      expect(before.jobs).toMatchObject([
+        { id: job.id, enabled: true, failureAlert, state: job.state },
+      ]);
+      const rearm = { ...params, enabled: true };
+      expectResponseError(await invoke("cron.add", rearm), failureAlertChannelError);
+      expect(await loadCronStore(storePath)).toStrictEqual(before);
+      setRuntimeConfig(telegramSlackConfig());
+      expectCronReply(await invoke("cron.add", rearm), expect.objectContaining({ updated: true }));
+      const restored = expectDefined((await loadCronStore(storePath)).jobs[0], "rearmed stream");
+      expect(restored).toMatchObject({
+        id: job.id,
+        enabled: true,
+        failureAlert,
+        state: { streamConsecutiveFailures: 0 },
+      });
+      expect(restored.state.streamRestartExhausted).toBeUndefined();
+    } finally {
+      cron.stop();
+    }
+  });
+
   it.each([{ channel: "slack", to: "channel:C456" }, undefined, false] as const)(
     "rejects an unavailable requested channel before editing a keyed Slack job with saved alert %j",
     async (savedAlert) => {

@@ -728,5 +728,8 @@ export function applyDeclarativeJobSpec(
     },
     opts.configuredChannels,
   );
-  return replay && !reenable ? job.delivery?.failureDestination?.channel : undefined;
+  return {
+    reenabled: reenable,
+    replayedFailureChannel: replay ? job.delivery?.failureDestination?.channel : undefined,
+  };
 }

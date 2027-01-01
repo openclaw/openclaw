@@ -286,12 +286,12 @@ export async function assertValidCronCreateDelivery(
   defaultAgentId?: string,
   configuredChannels?: readonly string[],
   declaration?: {
-    previousJob?: CronStoredJob;
+    retainedFrom?: CronStoredJob;
     replayedFailureChannel?: string;
     requestedFailureAlert?: CronJobCreate["failureAlert"];
   },
 ) {
-  const { previousJob, replayedFailureChannel, requestedFailureAlert } = declaration ?? {};
+  const { retainedFrom, replayedFailureChannel, requestedFailureAlert } = declaration ?? {};
   const validation = {
     cfg,
     configuredChannels,
@@ -308,7 +308,6 @@ export async function assertValidCronCreateDelivery(
   await assertValidCronFailureAlert({
     ...validation,
     replayedFailureChannel,
-    retainedFrom:
-      requestsRoute || (job.enabled && previousJob?.enabled === false) ? undefined : previousJob,
+    retainedFrom: requestsRoute ? undefined : retainedFrom,
   });
 }

@@ -342,13 +342,13 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
                     );
                   }
                 },
-          validateJob: (job, configuredChannels, previousJob, replayedFailureChannel) => {
+          validateJob: (job, configuredChannels, retainedFrom, replayedFailureChannel) => {
             if (job.enabled && job.payload.kind === "command" && creatorAuthority) {
               assertScheduledAutomationHostAllowed(creatorAuthority, "create this automation");
             }
             return jobCreate.declarationKey
               ? assertValidCronCreateDelivery(cfg, job, defaultAgentId, configuredChannels, {
-                  previousJob,
+                  retainedFrom,
                   replayedFailureChannel,
                   requestedFailureAlert: jobCreate.failureAlert,
                 })

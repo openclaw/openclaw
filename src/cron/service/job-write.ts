@@ -186,14 +186,15 @@ async function planWrite<T>(state: CronServiceState, write: CronJobWrite<T>, fac
       validateCronJobWrite(state, mutation, plan);
       if (plan.job && write.validateJob) {
         const job = plan.job;
-        const previous = plan.created
-          ? undefined
-          : plan.previous.jobs.find((entry) => entry.id === job.id);
+        const retainedFrom =
+          plan.created || plan.declaration?.reenabled
+            ? undefined
+            : plan.previous.jobs.find((entry) => entry.id === job.id);
         await write.validateJob(
           job,
           snapshot.scheduler?.config.configuredChannels,
-          previous,
-          plan.replayedFailureChannel,
+          retainedFrom,
+          retainedFrom && plan.declaration?.replayedFailureChannel,
         );
       }
     }

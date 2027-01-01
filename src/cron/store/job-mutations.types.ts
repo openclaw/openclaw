@@ -81,7 +81,7 @@ export type CronJobMutationPlan = {
   previous: CronStoreFile;
   next: CronStoreFile;
   job?: CronStoredJob;
-  replayedFailureChannel?: string;
+  declaration?: { reenabled: boolean; replayedFailureChannel?: string };
   reauthorization?: CronReauthorizationResult;
   created?: boolean;
   updated?: boolean;
