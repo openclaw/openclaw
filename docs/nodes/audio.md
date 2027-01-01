@@ -222,7 +222,6 @@ To keep transcripts out of one Telegram group, leave the global setting on and t
   channels: {
     telegram: {
       groups: {
-        "*": {}, // keep other groups admitted
         "-1001234567890": {
           echoTranscript: false,
           topics: { "99": { echoTranscript: true } },
@@ -235,7 +234,12 @@ To keep transcripts out of one Telegram group, leave the global setting on and t
 
 A group without its own `echoTranscript` uses the value from `groups."*"`. No group or topic can turn echo on while the global setting is off.
 
-The first group ID you list turns `groups` into an allowlist, even with `groupPolicy: "open"`. Without `"*"`, the bot stops answering in groups you did not list. See [Telegram group access](/channels/telegram/access-control).
+`groups` is also the list of allowed groups:
+
+- If you already list groups there, add `echoTranscript` to the existing entry. Don't add `"*"`, because it admits every group.
+- If you don't have `groups` yet, the first ID you add makes the bot stop answering in all other groups. Add `"*": {}` only if it should keep answering there.
+
+See [Telegram group access](/channels/telegram/access-control).
 
 ## Notes and limits
 
