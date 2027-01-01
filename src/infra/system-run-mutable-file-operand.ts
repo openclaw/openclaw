@@ -99,7 +99,7 @@ export function unwrapArgvForMutableOperand(argv: string[]) {
   let uncertainCwd = false;
   let unboundLauncher = false;
   let unboundPosix = false;
-  let unboundPowerShell = false;
+  let packageManagerExec = false;
   let unboundLookup = false;
   let changedLookup = false;
   let ambiguousUtility = false;
@@ -156,7 +156,7 @@ export function unwrapArgvForMutableOperand(argv: string[]) {
         next = wrapper.argv;
       } else {
         next = unwrapKnownPackageManagerExecInvocation(current);
-        unboundPowerShell ||= next !== null;
+        packageManagerExec ||= next !== null;
       }
     }
     if (!next) {
@@ -185,13 +185,14 @@ export function unwrapArgvForMutableOperand(argv: string[]) {
   return {
     argv: current,
     baseIndex,
+    packageManagerExec,
     opaqueMultiplexerSeen,
     uncertainCwd,
     unboundLauncher:
       ambiguousUtility ||
       (fileWrapper && unboundLookup) ||
       ((unboundLauncher || unboundPosix) && isPosixScriptShell(current[0] ?? "")) ||
-      ((unboundLauncher || unboundPowerShell || unboundLookup) && powerShell?.kind === "file"),
+      ((unboundLauncher || packageManagerExec || unboundLookup) && powerShell?.kind === "file"),
     powerShell,
     launchers,
     dispatches,

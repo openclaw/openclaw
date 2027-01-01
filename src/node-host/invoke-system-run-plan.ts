@@ -856,6 +856,7 @@ export async function resolveSystemRunFiles(params: {
       stat &&
       params.bindOperand &&
       !operand.snapshot &&
+      !unwrapped.packageManagerExec &&
       program.resolvedRealPath
         ? await snapshotFileOperandAtPath({
             argvIndex: unwrapped.baseIndex,

@@ -217,13 +217,22 @@ async function expectShellPayloadApprovalDenied(fileName: string, body: string) 
 }
 
 async function expectMutableFileOperandApprovalPlan(fixture: ScriptOperandFixture, cwd: string) {
-  const prepared = await buildSystemRunApprovalPlan({ command: fixture.command, cwd });
-  requireSuccess(prepared);
-  expect(prepared.plan.mutableFileOperand).toEqual({
-    argvIndex: fixture.expectedArgvIndex,
-    path: fs.realpathSync(fixture.scriptPath),
-    sha256: sha256FileSync(fixture.scriptPath),
-  });
+  const { command, scriptPath, expectedArgvIndex } = fixture;
+  const prepare = async () => {
+    const result = await buildSystemRunApprovalPlan({ command, cwd });
+    requireSuccess(result);
+    const operand = result.plan.mutableFileOperand;
+    expect(operand).toMatchObject({
+      argvIndex: expectedArgvIndex,
+      path: fs.realpathSync(scriptPath),
+    });
+    return operand?.sha256;
+  };
+  const original = await prepare();
+  await expectSnapshotRejectsRewrite(command, cwd, scriptPath, expectedArgvIndex);
+  expect(await prepare()).not.toBe(original);
+  writeScriptOperandFixture(fixture);
+  expect(await prepare()).toBe(original);
 }
 
 function writeScriptOperandFixture(fixture: ScriptOperandFixture) {
@@ -606,21 +615,7 @@ describe("hardenApprovedExecutionPaths", () => {
 
   it("captures mutable shell script operands in approval plans", async () => {
     const { fixture, tmp } = makeScriptFixture("openclaw-approval-script-plan-");
-    const prepare = async () => {
-      const result = await buildSystemRunApprovalPlan({ command: fixture.command, cwd: tmp });
-      requireSuccess(result);
-      const operand = result.plan.mutableFileOperand;
-      expect(operand).toMatchObject({
-        argvIndex: fixture.expectedArgvIndex,
-        path: fs.realpathSync(fixture.scriptPath),
-      });
-      return operand?.sha256;
-    };
-    const original = await prepare();
-    fs.writeFileSync(fixture.scriptPath, fixture.initialBody + "\n");
-    expect(await prepare()).not.toBe(original);
-    fs.writeFileSync(fixture.scriptPath, fixture.initialBody);
-    expect(await prepare()).toBe(original);
+    await expectMutableFileOperandApprovalPlan(fixture, tmp);
   });
 
   it("captures the execution host cwd when an approval request omits cwd", async () => {
