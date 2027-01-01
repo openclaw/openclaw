@@ -128,7 +128,12 @@ function holdSlackResponse() {
   };
 }
 
-async function prepareAdapter(outputDir: string, agentE2e = false, signal?: AbortSignal) {
+async function prepareAdapter(
+  outputDir: string,
+  agentE2e = false,
+  signal?: AbortSignal,
+  scenarioIds?: string[],
+) {
   const adapter = await createSlackQaTransportAdapter({
     channelId: "slack",
     driver: "live",
@@ -141,7 +146,7 @@ async function prepareAdapter(outputDir: string, agentE2e = false, signal?: Abor
         throwIfFailed: mocks.heartbeatThrowIfFailed,
       }),
     },
-    adapterOptions: { agentE2e },
+    adapterOptions: { agentE2e, scenarioIds },
     messages: createQaBusState(),
   });
   const input = {
@@ -264,6 +269,32 @@ function busObservationFixture() {
 }
 
 describe("Slack live adapter reconciliation", () => {
+  it.each(["exec", "plugin"])(
+    "stages the isolated Codex %s approval before startup",
+    async (kind) => {
+      const { adapter } = await prepareAdapter(tempDirs.make("slack-approval-"), false, undefined, [
+        `slack-codex-approval-${kind}-native`,
+      ]);
+      const model = "openai/test";
+      const cfg = adapter.configureScenarioGateway?.({}, model);
+      expect(cfg).toMatchObject({
+        agents: { defaults: { models: { [model]: { agentRuntime: { id: "codex" } } } } },
+        approvals: {
+          exec: { enabled: true, mode: "session" },
+          plugin: { enabled: true, mode: "session" },
+        },
+        channels: {
+          slack: {
+            accounts: { sut: { execApprovals: { approvers: ["U-driver"], target: "channel" } } },
+          },
+        },
+      });
+      expect(adapter.configureScenarioGateway?.(cfg!, model)).toEqual(cfg);
+      await adapter.cleanup?.();
+      await adapter.cleanupAfterGatewayStop?.();
+    },
+  );
+
   it("does not acquire a capture reader before a capture is requested", async () => {
     const { adapter, input } = await prepareAdapter(tempDirs.make("slack-lazy-capture-"));
     await adapter.prepareFlow?.(input);

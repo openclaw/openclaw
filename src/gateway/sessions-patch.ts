@@ -52,6 +52,7 @@ import {
   buildSessionCreationStamp,
   type SessionCreatedVia,
 } from "../config/sessions/session-entry-provenance.js";
+import type { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
 import {
   advancePendingModelFallback,
   createAgentPatchedSessionModelFallback,
@@ -93,6 +94,10 @@ import {
   isSessionStatusModelPatchOrigin,
 } from "./session-model-patch-origin.js";
 import { invalidSessionRequest as invalid } from "./session-request-error.js";
+import {
+  resolveEffectiveSessionModelRef,
+  shouldClearSessionModelPin,
+} from "./session-utils-model-selection.js";
 import { validateSessionPatchAdmission } from "./sessions-patch-admission.js";
 import { applySessionContextWindowPatch } from "./sessions-patch-context-window.js";
 import { applySessionsPatchDisplayMetadata } from "./sessions-patch-display-metadata.js";
@@ -107,6 +112,7 @@ type SessionPatchProjectionParams = {
   cfg: OpenClawConfig;
   creation?: { via: SessionCreatedVia; actor?: SessionEntry["createdActor"] };
   existingEntry?: SessionEntry;
+  validationSelection?: ReturnType<typeof inheritSessionSelection>;
   isLabelInUse: (label: string) => boolean;
   storeKey: string;
   agentId?: string;
@@ -226,7 +232,9 @@ function* projectSessionPatchSteps(
         modelId: model,
         agentId: sessionAgentId,
         sessionKey: storeKey,
-        sessionEntry: entry,
+        sessionEntry: params.validationSelection
+          ? { ...entry, ...params.validationSelection }
+          : entry,
       })
     );
   };
@@ -271,6 +279,12 @@ function* projectSessionPatchSteps(
     ...(params.preparedSessionRoot ? { sessionRoot: params.preparedSessionRoot } : {}),
     ...(creation && params.existingEntry === undefined ? buildSessionCreationStamp(creation) : {}),
   };
+  const inheritedModel = params.validationSelection
+    ? resolveSessionModelRef(cfg, { ...next, ...params.validationSelection }, sessionAgentId)
+    : undefined;
+  if (params.validationSelection && !inheritedModel) {
+    return invalid(NO_MODEL_CONFIGURED_MESSAGE);
+  }
   if (existing && !existing.sessionId) {
     delete next.label;
     delete next.autoLabel;
@@ -377,9 +391,13 @@ function* projectSessionPatchSteps(
     const normalized = normalizeThinkLevel(rawThinking);
     if (!normalized) {
       const hintProvider =
-        normalizeOptionalString(existing?.providerOverride) || getResolvedDefault()?.provider;
+        inheritedModel?.provider ||
+        normalizeOptionalString(existing?.providerOverride) ||
+        getResolvedDefault()?.provider;
       const hintModel =
-        normalizeOptionalString(existing?.modelOverride) || getResolvedDefault()?.model;
+        inheritedModel?.model ||
+        normalizeOptionalString(existing?.modelOverride) ||
+        getResolvedDefault()?.model;
       if (!hintProvider || !hintModel) {
         return invalid(NO_MODEL_CONFIGURED_MESSAGE);
       }
@@ -498,7 +516,12 @@ function* projectSessionPatchSteps(
   }
   if ("model" in patch) {
     const statusModelPatch = isSessionStatusModelPatchOrigin();
-    const previousModel = resolveSessionModelRef(cfg, next, sessionAgentId);
+    const previousModel = resolveEffectiveSessionModelRef({
+      cfg,
+      agentId: sessionAgentId,
+      entry: next,
+      sessionKey: storeKey,
+    });
     const speedModel = resolveSessionSpeedModelRef(cfg, existing, sessionAgentId);
     const agentModelFallback = isAgentSessionModelPatchOrigin()
       ? next.modelFallback?.source === "agent-patch"
@@ -554,6 +577,11 @@ function* projectSessionPatchSteps(
         return invalid(resolved.error);
       }
       selection = resolved;
+      selection.isDefault = shouldClearSessionModelPin(selection, next, {
+        cfg,
+        agentId: sessionAgentId,
+        sessionKey: storeKey,
+      });
     }
     if (selection) {
       const prepared = prepareSessionPatchModelSelection({
@@ -581,6 +609,8 @@ function* projectSessionPatchSteps(
         cfg,
         provider: selection.provider,
         previousProvider: previousModel?.provider,
+        model: selection.model,
+        previousModel: previousModel?.model,
         rawRuntime: patch.agentRuntime ?? undefined,
         sessionEntry: next,
       });
@@ -665,8 +695,10 @@ function* projectSessionPatchSteps(
   }
 
   if (typeof rawThinking === "string") {
-    const effectiveProvider = next.providerOverride ?? getResolvedDefault()?.provider;
-    const effectiveModel = next.modelOverride ?? getResolvedDefault()?.model;
+    const effectiveProvider =
+      inheritedModel?.provider ?? next.providerOverride ?? getResolvedDefault()?.provider;
+    const effectiveModel =
+      inheritedModel?.model ?? next.modelOverride ?? getResolvedDefault()?.model;
     if (!effectiveProvider || !effectiveModel) {
       return invalid(NO_MODEL_CONFIGURED_MESSAGE);
     }
@@ -687,6 +719,7 @@ function* projectSessionPatchSteps(
 
   const contextWindowPatch = yield* applySessionContextWindowPatch({
     resolveDefaultModel: getResolvedDefault,
+    modelSelection: inheritedModel,
     loadModelCatalog: loadPreparedModelCatalogForPatch,
     runtimeId: resolveThinkingRuntime,
     routeVariants: () => loadedModelCatalog?.routeVariants,

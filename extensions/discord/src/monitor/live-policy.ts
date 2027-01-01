@@ -14,7 +14,7 @@ import { resolveDiscordAllowlistConfig } from "./provider.allowlist.js";
 import { resolveDiscordRestFetch } from "./rest-fetch.js";
 
 type ResolvedAllowlist = Awaited<ReturnType<typeof resolveDiscordAllowlistConfig>>;
-export type DiscordLivePolicy = {
+type DiscordLivePolicy = {
   isCurrent: () => boolean;
   accountId: string;
   cfg: OpenClawConfig;

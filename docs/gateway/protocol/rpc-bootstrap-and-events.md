@@ -76,10 +76,18 @@ normal full row array.
 `session.message` bodies, or `false` to stop. Set the initial preference with
 `includeSessionMessageBodies: true` in `connect`.
 
-Clients that advertise `roster-message-bodies-optional` receive `session.message`
-without `message` unless they have an exact subscription for that session or requested
-bodies. Other clients always receive complete messages. In the Control UI, a plugin with
-an `onEvent("session.message", ...)` listener receives complete bodies automatically.
+A roster `session.message` carries `message` only when the client has an exact
+`sessions.messages.subscribe` subscription for that session or requested bodies:
+
+- Messages with role `custom` (plugin and extension records) omit `message` for every
+  other client.
+- Clients that advertise `roster-message-bodies-optional` also receive other roles
+  without `message`. Other clients receive complete bodies for all other roles.
+
+To render a session's custom rows live, subscribe to it with
+`sessions.messages.subscribe`. In the Control UI, a plugin with an
+`onEvent("session.message", ...)` listener requests bodies, so it receives complete
+messages of every role automatically.
 
 ## Session message subscriptions and narration
 
@@ -235,7 +243,7 @@ A patch needs the same agent/key and exact held `base` version. If it does not m
 discard the event and reconnect. Both ends keep at most 1,024 rows, least recently used
 first. List and describe replies do not establish baselines.
 
-`session-event-field-refs`, used together with it, replaces duplicate envelope values
+`session-event-field-refs` works with full rows or `session-row-deltas`. It replaces duplicate envelope values
 with `sessionFieldRefs`: zero-based indexes into the decoded `session` row's own field
 names, sorted in JavaScript's default string order. Restore those fields to the envelope.
 An invalid index or a conflict with an explicit field uses the same reconnect recovery.

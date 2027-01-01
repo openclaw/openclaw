@@ -69,12 +69,12 @@ Register each capability inside `register(api)` alongside your existing
     | `local`                | `true` for transcription on the Gateway host, `false` for a cloud service. Shows a **Local** or **Cloud** badge in Settings → Talk. Omit it if unknown. |
     | `apiKeyRequired: true` | The provider needs an API key.                                                                                                  |
 
-    Hints do not change routing or readiness. A provider that checks saved keys only when `selectedExplicitly` is set in
-    `isConfiguredAsync` shows setup guidance until the user selects it. Transcription and voice readiness checks can run
-    at the same time, so share one in-flight client initialization.
+    Hints do not change routing or readiness. If a saved key is checked only after selection, `isConfiguredAsync` should
+    check it only when `selectedExplicitly` is set; users then see setup guidance until they select the provider.
+    Transcription and voice readiness checks can run at the same time, so share one client initialization.
 
-    `listRealtimeTranscriptionProviders(cfg, providerIds)` optionally finds candidates named in plugin config, within
-    plugin allow/deny policy.
+    `listRealtimeTranscriptionProviders(cfg, providerIds)` finds candidates named in plugin config, within plugin
+    allow/deny policy.
 
     Prefer `createRealtimeTranscriptionWebSocketSession(...)`. It handles proxies, reconnects, queueing, and close
     flushing; your plugin only maps upstream events.
@@ -116,8 +116,7 @@ Register each capability inside `register(api)` alongside your existing
     ```
 
     Forward the optional synchronous `assertCurrent` callback. The helper checks it before connecting, sending, and
-    finalizing; if it throws, queued audio is discarded without calling `onClose`. Custom transports must do the same,
-    including on reconnect.
+    finalizing; if it throws, queued audio is discarded without calling `onClose`. Custom transports must do the same, including on reconnect.
 
     Batch STT helpers:
 
@@ -185,6 +184,7 @@ Register each capability inside `register(api)` alongside your existing
     | `handleBargeIn`                             | Implement when the transport detects interruption and the provider can truncate or clear the active response.                                                                                                                         |
     | `handlesInputAudioBargeIn`                  | Set when the provider owns interruption from incoming audio. Forward buffer clears through `onClearAudio("barge-in")`. Without it, OpenClaw detects input audio locally.                                                              |
     | `bridge.outputAudioMode: "continuous"`      | For streams without response boundaries, such as GPT-Live. Omit `handleBargeIn` and report `supportsBargeIn: false`; host interruption is rejected. Isolate microphone input from injected assistant audio. Default: `"response"`. |
+    | `bridge.outputAudioTargetMs`                | Browser Talk and Voice Call compact excess digital silence past this playout target, preserving voiced audio and playback marks.                                                                                                       |
     | `bridge.announcesResponseStart: false`      | The provider never sends `response.created`, such as Google Live. The first output after a finished response starts the next one.                                                                                                      |
     | `bridge.pacesInputAudio: true`              | The provider buffers PCM at its sample rate and supplies silence between writes, so transports add none.                                                                                                                              |
 
@@ -198,7 +198,7 @@ Register each capability inside `register(api)` alongside your existing
       works.
     - For cumulative provisional transcripts, pass `{ textMode: "snapshot" }` as the fourth `onTranscript` argument. Send one
       final per utterance, at the real completion boundary.
-    - `onEvent` observes diagnostics. It does not confirm receipt or block a frame.
+    - `onEvent` observes diagnostics. It does not confirm receipt.
 
     #### Tool results and close
 
@@ -214,19 +214,18 @@ Register each capability inside `register(api)` alongside your existing
     #### Worker-owned audio output
 
     Continuous mono PCM16/24 kHz bridges may implement `setAudioOutputPort(output)`, called before connecting.
-    `RealtimeVoiceAudioOutputPort` carries a transferable Node `MessagePort` and a shared close fence whose first `Int32` is
-    `0` while open and permanently `1` after revocation. Send PCM and clear events through the port instead of `onAudio` and
-    `onClearAudio`; keep other callbacks on the host.
+    `RealtimeVoiceAudioOutputPort` carries a transferable Node `MessagePort` and a shared close fence. The fence's first
+    `Int32` is `0` while open and permanently `1` after revocation. Send PCM and clear events through the port instead of
+    `onAudio` and `onClearAudio`; keep other callbacks on the host.
 
-    `createRealtimeVoiceAudioPortSender` provides a bounded, ordered queue. The receiver checks the fence before accepting
-    audio, replies `{ type: "ack" }`, and can send `{ type: "flush", marker }` to get `{ type: "flushed", marker }` once queued
-    PCM is acknowledged. That does not prove audible playback. Revoke the fence before teardown. Do not use this path to
-    bypass host response or wake-name admission.
+    `createRealtimeVoiceAudioPortSender` provides a bounded, ordered queue. The receiver replies `{ type: "ack" }`, and can
+    send `{ type: "flush", marker }` to get `{ type: "flushed", marker }` once queued PCM is acknowledged. That does not prove
+    audible playback. Revoke the fence before teardown. Host response and wake-name checks still apply to this path.
 
     #### Gateway-owned control
 
-    A browser-session request with `clientControl: { owner: "gateway" }` negotiates server-owned control. That
-    claim decides ownership, not the presence of `gatewayControl` callbacks or a model name. Keep vendor authentication private, bind
+    A browser-session request with `clientControl: { owner: "gateway" }` asks for server-owned control. Rely on that field,
+    not on the presence of `gatewayControl` callbacks or a model name. Keep vendor authentication private, bind
     `submitToolResult` and `sendUserMessage` with `gatewayControl.bindControl(...)`, and forward readiness, transcripts, and
     terminal events through the supplied callbacks. `bindBridge(fullBridge)` remains for the 2026.8.1 SDK contract and is
     removed only with a versioned SDK break.

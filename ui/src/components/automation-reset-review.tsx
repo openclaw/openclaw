@@ -16,6 +16,11 @@ const projectRecovery = createSharedOwnerProjection(
   (owner: ReturnType<typeof automationRecovery>) => owner.state,
 );
 
+export function hasPausedAutomations(gateway: ApplicationGateway) {
+  const state = projectRecovery(automationRecovery(gateway)).read();
+  return !state.loaded || state.jobs.length > 0 || Boolean(state.error) || state.busy;
+}
+
 export function AutomationResetReview(props: { gateway: ApplicationGateway }) {
   const owner = () => automationRecovery(props.gateway);
   const state = () => projectRecovery(owner()).read();

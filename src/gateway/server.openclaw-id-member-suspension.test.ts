@@ -42,6 +42,10 @@ type CutOff =
   | "openclaw-id-remove";
 type Hold = { marker: string; aborted: boolean; release: () => void };
 
+function isRoleReduction(cutOff: CutOff) {
+  return cutOff !== "control" && cutOff !== "openclaw-id-remove";
+}
+
 const ROLES: Record<string, GatewayOperatorRoleDefinition> = {
   "member-label": {
     sessions: { others: "none" },
@@ -402,7 +406,12 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
     }
     if (cutOff !== "control") {
       expect(report.cut).toMatchObject({ ok: true });
-      await until(() => holds.get("HOLD_TURN")?.aborted === true, 3000);
+      await until(
+        () =>
+          holds.get("HOLD_TURN")?.aborted === true &&
+          (!isRoleReduction(cutOff) || holds.get("CHILD_HOLD")?.aborted === true),
+        3000,
+      );
     }
     report.inFlightTurnAborted = holds.get("HOLD_TURN")?.aborted ?? "never started";
     for (const hold of holds.values()) {
@@ -470,12 +479,15 @@ it.for<CutOff>([
   );
   expect(report.inFlightTurnAborted).toBe(cut);
   expect(report.queuedFollowupRanAfterCut).toBe(!cut);
-  expect(report.childRunAborted).toBe(false);
+  expect(report.childRunAborted).toBe(isRoleReduction(cutOff));
   expect(report.cronTurnReachedModelAfterCut).toBe(!cut);
   if (cut) {
     expect(report.cronRuns).toMatchObject({
       entries: [
-        { status: "error", error: expect.stringMatching(/created this automation was refused/) },
+        {
+          status: "error",
+          error: expect.stringMatching(/^OpenClaw did not (run this automation|start a session)/),
+        },
       ],
     });
   }

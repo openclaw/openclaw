@@ -223,13 +223,24 @@ export class RealtimeTalkPcmOutputQueue {
     return this.sources.size > 0;
   }
 
+  get playbackBoundary(): number {
+    return this.playhead;
+  }
+
   get playbackDelayMs(): number {
+    return this.remainingDelayMs(this.playhead);
+  }
+
+  remainingDelayMs(boundary: number): number {
     return this.context
-      ? Math.max(0, Math.ceil((this.playhead - this.context.currentTime) * 1000))
+      ? Math.max(
+          0,
+          Math.ceil((Math.min(this.playhead, boundary) - this.context.currentTime) * 1000),
+        )
       : 0;
   }
 
-  play(base64: string): RealtimeTalkPcmOutputQueuePlayResult {
+  play(base64: string, outputAudioTargetMs?: number): RealtimeTalkPcmOutputQueuePlayResult {
     const outputContext = this.context;
     const outputSampleRateHz = this.sampleRateHz;
     if (!outputContext) {
@@ -243,7 +254,10 @@ export class RealtimeTalkPcmOutputQueue {
     if (
       this.sources.size >= REALTIME_TALK_PCM_OUTPUT_MAX_SOURCES ||
       remainingSeconds <= 0 ||
-      sampleCount / outputSampleRateHz > remainingSeconds
+      sampleCount / outputSampleRateHz >
+        (outputAudioTargetMs === undefined
+          ? remainingSeconds
+          : REALTIME_TALK_PCM_OUTPUT_MAX_QUEUED_SECONDS)
     ) {
       return "overflow";
     }
@@ -257,6 +271,27 @@ export class RealtimeTalkPcmOutputQueue {
       }
     } catch {
       return "ignored";
+    }
+    if (
+      outputAudioTargetMs !== undefined &&
+      (queuedSeconds + samples.length / outputSampleRateHz) * 1000 > outputAudioTargetMs
+    ) {
+      // Shorten only whole silent frames. A voiced burst can exceed the target until
+      // playback catches up. Clipping it would drop words or cut off an interruption.
+      const frameSamples = Math.max(1, Math.round(outputSampleRateHz / 100));
+      const budget = Math.floor((outputAudioTargetMs / 1000 - queuedSeconds) * outputSampleRateHz);
+      let kept = 0;
+      for (let i = 0; i < samples.length; i += frameSamples) {
+        const end = Math.min(i + frameSamples, samples.length);
+        if (kept + end - i > budget && samples.subarray(i, end).every((value) => value === 0)) {
+          continue;
+        }
+        if (kept !== i) {
+          samples.copyWithin(kept, i, end);
+        }
+        kept += end - i;
+      }
+      samples = samples.subarray(0, kept);
     }
     if (samples.length === 0) {
       return "ignored";

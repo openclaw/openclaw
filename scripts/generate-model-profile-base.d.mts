@@ -17,7 +17,7 @@ export type ProfileSource = readonly [
         pluginOnly?: true;
       }
     | {
-        provider: string;
+        provider: string | readonly string[];
         canonicalModelId: string | readonly string[];
         defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
         fallback: "defaultThinkingLevel";
@@ -29,6 +29,12 @@ export type ProfileSource = readonly [
         classId: string;
         fallback: "cacheRetention" | "defaultThinkingLevel";
         pluginOnly?: true;
+      }
+    | {
+        provider: string;
+        classId: string;
+        fallback: "defaultMaxOutputTokens";
+        pluginOnly: true;
       }
     | {
         provider: string;

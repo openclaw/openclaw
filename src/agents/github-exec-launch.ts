@@ -1,24 +1,25 @@
-import { realpathSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { getWindowsNativeRedirectStartup } from "../../cli-invocation.mjs";
-import { CLI_PARENT_BOUND_PRELOAD } from "../../cli-parent-lifetime.mjs";
+import { fileURLToPath } from "node:url";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
+import {
+  type NativeRedirectStage,
+  resolveWindowsNativeRedirect,
+} from "../infra/windows-native-redirect.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { GITHUB_EXEC_CREDENTIAL_UNAVAILABLE } from "./github-exec-credential.js";
 import { GITHUB_PUBLIC_HOST, resolveConfiguredGitHubHost } from "./github-host.js";
 import { buildGitHubHeadlessBusGuard } from "./github-session-bus.js";
 
 const log = createSubsystemLogger("agents/github-exec");
-type NativeRedirectStage = "native-roots" | "native-layout" | "native-startup-import";
 
 function skipNativeRedirect(stage: NativeRedirectStage): undefined {
   log.debug("Managed GitHub resolver startup", { stage });
   return undefined;
 }
 
-function resolveWindowsNativeRedirect(workerUrl: URL) {
+function resolveGitHubNativeRedirect(workerUrl: URL) {
   if (process.platform !== "win32" || workerUrl.protocol !== "file:") {
     return undefined;
   }
@@ -26,54 +27,12 @@ function resolveWindowsNativeRedirect(workerUrl: URL) {
   if (path.basename(workerPath) !== "github-exec-launcher.js") {
     return undefined;
   }
-  const startup = getWindowsNativeRedirectStartup();
-  if (!startup || (!startup.appRoot && !startup.stagedRoot)) {
-    return undefined;
-  }
-  const { appRoot, stagedRoot, execArgv } = startup;
-  if (!appRoot || !stagedRoot || !path.isAbsolute(appRoot) || !path.isAbsolute(stagedRoot)) {
-    return skipNativeRedirect("native-roots");
-  }
   const derivedAppRoot = path.resolve(workerPath, "..", "..", "..");
   const expectedWorker = path.join(derivedAppRoot, "dist", "agents", "github-exec-launcher.js");
   if (workerPath !== expectedWorker) {
     return skipNativeRedirect("native-layout");
   }
-  const preloadPath = (root: string) => path.join(root, "..", "node", "native-redirect.mjs");
-  try {
-    const realAppRoot = realpathSync.native(derivedAppRoot);
-    if (
-      path.basename(realAppRoot).toLowerCase() !== "app" ||
-      realpathSync.native(appRoot) !== realAppRoot
-    ) {
-      return skipNativeRedirect("native-roots");
-    }
-    let offset = execArgv[0] === "--import" && execArgv[1] === CLI_PARENT_BOUND_PRELOAD ? 2 : 0;
-    if (/^--stack[-_]size=\d+$/u.test(execArgv[offset] ?? "")) {
-      offset++;
-    }
-    if (execArgv[offset] === "--import" && execArgv[offset + 1] === CLI_PARENT_BOUND_PRELOAD) {
-      offset += 2;
-    }
-    const option = execArgv[offset];
-    const operand =
-      option === "--import" ? execArgv[offset + 1] : option?.match(/^--import=(.+)$/u)?.[1];
-    const expectedPreload = preloadPath(realAppRoot);
-    if (!operand || operand.includes("?") || operand.includes("#")) {
-      return skipNativeRedirect("native-startup-import");
-    }
-    const operandPath = fileURLToPath(operand);
-    const allowed = [preloadPath(appRoot), expectedPreload];
-    if (!allowed.some((file) => path.resolve(file).toLowerCase() === operandPath.toLowerCase())) {
-      return skipNativeRedirect("native-startup-import");
-    }
-    if (realpathSync.native(operandPath) !== expectedPreload) {
-      return skipNativeRedirect("native-layout");
-    }
-    return { preload: pathToFileURL(expectedPreload).href, appRoot, stagedRoot };
-  } catch {
-    return skipNativeRedirect("native-layout");
-  }
+  return resolveWindowsNativeRedirect(derivedAppRoot, skipNativeRedirect);
 }
 
 export function buildGitHubExecLaunchArgv(
@@ -83,11 +42,12 @@ export function buildGitHubExecLaunchArgv(
     githubHost?: string;
     externalCommandShell?: { shell: string; args: readonly string[] };
     bashEnv?: string;
+    tokenFromStdin?: boolean;
   },
 ): string[] {
   const workerUrl = resolveRuntimeProcessEntrypointUrl("githubExec");
   const host = resolveConfiguredGitHubHost({ gateway: { github: { host: options?.githubHost } } });
-  const nativeRedirect = resolveWindowsNativeRedirect(workerUrl);
+  const nativeRedirect = resolveGitHubNativeRedirect(workerUrl);
   const launcher = [
     process.execPath,
     ...(nativeRedirect ? ["--import", nativeRedirect.preload] : []),
@@ -146,6 +106,9 @@ export function buildGitHubExecLaunchArgv(
   const bashEnv = options?.bashEnv
     ? `[ -n "\${BASH_ENV:-}" ] || export BASH_ENV=${quoteCliArg(options.bashEnv)}; `
     : "";
-  const bootstrap = `set +x; GH_TOKEN="$(${enterResolverDir}; exec ${launcher.map(quoteCliArg).join(" ")})" || exit $?; export OPENCLAW_GITHUB_LAUNCH="$(printf %s "$GH_TOKEN" | command -p cksum):"${quoteCliArg(`${host}:${profileDir}`)}; GH_HOST=${quoteCliArg(host)}; ${publicToken ? "GH_ENTERPRISE_TOKEN=;" : "GH_ENTERPRISE_TOKEN=$GH_TOKEN; GH_TOKEN=;"} GITHUB_TOKEN=; GITHUB_ENTERPRISE_TOKEN=; export GH_HOST GH_TOKEN GH_ENTERPRISE_TOKEN GITHUB_TOKEN GITHUB_ENTERPRISE_TOKEN; ${headlessBus} ${bashEnv}exec "$@"`;
+  const readToken = options?.tokenFromStdin
+    ? `unset GH_TOKEN; IFS= read -r GH_TOKEN && [ -n "$GH_TOKEN" ] || { printf '%s\\n' ${quoteCliArg(GITHUB_EXEC_CREDENTIAL_UNAVAILABLE)} 'GitHub Identity stage: credential-read' >&2; exit 1; }`
+    : `GH_TOKEN="$(${enterResolverDir}; exec ${launcher.map(quoteCliArg).join(" ")})" || exit $?`;
+  const bootstrap = `set +x; ${readToken}; export OPENCLAW_GITHUB_LAUNCH="$(printf %s "$GH_TOKEN" | command -p cksum):"${quoteCliArg(`${host}:${profileDir}`)}; GH_HOST=${quoteCliArg(host)}; ${publicToken ? "GH_ENTERPRISE_TOKEN=;" : "GH_ENTERPRISE_TOKEN=$GH_TOKEN; GH_TOKEN=;"} GITHUB_TOKEN=; GITHUB_ENTERPRISE_TOKEN=; export GH_HOST GH_TOKEN GH_ENTERPRISE_TOKEN GITHUB_TOKEN GITHUB_ENTERPRISE_TOKEN; ${headlessBus} ${bashEnv}exec "$@"`;
   return ["/bin/sh", "-c", bootstrap, "openclaw-github-exec", ...argv];
 }
