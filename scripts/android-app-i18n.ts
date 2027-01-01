@@ -541,7 +541,7 @@ const ALLOWED_UI_LITERALS = new Map<string, ReadonlySet<string>>([
     new Set(["$versionName-dev"]),
   ],
   [
-    "apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt",
+    "apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatWorkSummary.kt",
     new Set(["$completedCount/${steps.size}", "✓"]),
   ],
   [
