@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
+import type { ChannelThreadingToolContext } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
@@ -269,7 +270,10 @@ describe("runMessageAction context isolation", () => {
       }[action];
       const run = (
         actionParams: Record<string, unknown>,
-        { currentChannelId = `telegram:${chat}:topic:5`, currentThreadTs = "5" } = {},
+        toolContext: Partial<ChannelThreadingToolContext> = {
+          currentChannelId: `telegram:${chat}:topic:5`,
+          currentThreadTs: "5",
+        },
       ) =>
         runDryAction({
           cfg: {
@@ -278,7 +282,7 @@ describe("runMessageAction context isolation", () => {
           } as OpenClawConfig,
           action,
           actionParams: { channel: "telegram", ...content, ...actionParams },
-          toolContext: { currentChannelId, currentThreadTs, currentChannelProvider: "telegram" },
+          toolContext: { ...toolContext, currentChannelProvider: "telegram" },
         });
       const bareSource = { currentChannelId: `telegram:${chat}`, currentThreadTs: "5" };
       const general = { currentChannelId: `telegram:${chat}`, currentThreadTs: "1" };
@@ -323,6 +327,22 @@ describe("runMessageAction context isolation", () => {
       await expect(run({ target: `${chat}:topic:5` }, general)).rejects.toThrow(
         /Cross-context messaging denied/,
       );
+      for (const aliases of [
+        { currentMessagingTarget: `telegram:${chat}:topic:5`, currentChannelId: chat },
+        { currentMessagingTarget: chat, currentChannelId: `telegram:${chat}:topic:5` },
+      ]) {
+        for (const params of [
+          { target: chat, topLevel: true },
+          { target: chat, threadId: null },
+        ]) {
+          await expect(run(params, aliases), JSON.stringify(aliases)).rejects.toThrow(
+            /Cross-context messaging denied/,
+          );
+        }
+        await expect(run({ target: `${chat}:topic:5` }, aliases)).resolves.toMatchObject({
+          channel: "telegram",
+        });
+      }
       const named = {
         currentChannelId: "telegram:@forumname:topic:5",
         currentThreadTs: "5",

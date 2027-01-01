@@ -12,6 +12,7 @@ import type {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
+import { resolveDeliveryConversations } from "./delivery-conversations.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import { resolveActionDeliveryTargetAlias } from "./message-action-spec.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
@@ -71,30 +72,6 @@ function isCrossContextTarget(params: {
       matchesToolContextTarget: getChannelPlugin(channel)?.threading?.matchesToolContextTarget,
     }),
   );
-}
-
-function resolveDeliveryConversations(params: {
-  plugin: ReturnType<typeof getChannelPlugin>;
-  to: string;
-  args: Record<string, unknown>;
-  toolContext?: ChannelThreadingToolContext;
-}): { destination: string; sources: string[]; threadId: unknown } | undefined {
-  const { plugin, toolContext } = params;
-  const resolve = (to: string, args: Record<string, unknown>) =>
-    plugin?.messaging?.prepareOutboundConversationPermissionKeys?.({
-      to,
-      params: args,
-      toolContext,
-    })[0];
-  const selected = { ...params.args };
-  const destination = resolve(params.to, selected);
-  if (destination === undefined) {
-    return undefined;
-  }
-  const sources = [toolContext?.currentMessagingTarget, toolContext?.currentChannelId].flatMap(
-    (source) => (source?.trim() && resolve(source, {})) || [],
-  );
-  return { destination, sources, threadId: selected.threadId };
 }
 
 function mergeMessagePolicy<T extends object>(global: T | undefined, agent: T | undefined) {
