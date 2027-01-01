@@ -114,6 +114,8 @@ struct ChatTranscriptTypographyTests {
             let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
             let expected = UIFontMetrics(forTextStyle: .body).scaledFont(for: base, compatibleWith: traits).pointSize
             let actual = font.resolve(in: environment.fontResolutionContext).pointSize
+            let work = OpenClawChatTypography.transcriptWork.resolve(in: environment.fontResolutionContext)
+            #expect(work.pointSize == actual)
             #expect(actual == expected)
             #expect(actual >= 11)
         }
@@ -380,7 +382,8 @@ struct ChatTranscriptTypographyTests {
         let visit = ChatSideChatVisit(key: "agent:main:main", appModel: app, incognito: false)
         let blue = Color(.sRGB, red: 91 / 255, green: 156 / 255, blue: 246 / 255)
         let window = try self.window(ChatSideChatSheet(
-            visit: visit, assistantName: "Molty", userAccent: blue, options: [])
+            visit: visit, assistantName: "Molty", userAccent: blue, options: [],
+            dictationControl: nil, voiceNoteControl: nil, onClose: {})
             .environment(app))
         defer { self.close(window) }
         for _ in 0..<50 where visit.model.messages.isEmpty {

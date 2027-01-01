@@ -18,6 +18,10 @@ const TOOL_ALLOW_BY_MESSAGE_PROVIDER: Readonly<Record<string, readonly string[]>
   node: NODE_MESSAGE_PROVIDER_TOOLS,
 };
 
+function readMessageProviderTools(table: typeof TOOL_ALLOW_BY_MESSAGE_PROVIDER, provider: string) {
+  return Object.hasOwn(table, provider) ? table[provider] : undefined;
+}
+
 export function isToolPolicyMessageProvider(messageProvider: string | undefined): boolean {
   const normalizedProvider = normalizeOptionalLowercaseString(messageProvider);
   return (
@@ -35,7 +39,7 @@ export function messageProviderExcludesTool(
   if (!normalizedProvider) {
     return false;
   }
-  const allowedTools = TOOL_ALLOW_BY_MESSAGE_PROVIDER[normalizedProvider];
+  const allowedTools = readMessageProviderTools(TOOL_ALLOW_BY_MESSAGE_PROVIDER, normalizedProvider);
   return allowedTools !== undefined && allowedTools.length > 0 && !allowedTools.includes(toolName);
 }
 
@@ -47,12 +51,12 @@ export function filterToolsByMessageProvider<TTool extends { name: string }>(
   if (!normalizedProvider) {
     return [...tools];
   }
-  const allowedTools = TOOL_ALLOW_BY_MESSAGE_PROVIDER[normalizedProvider];
+  const allowedTools = readMessageProviderTools(TOOL_ALLOW_BY_MESSAGE_PROVIDER, normalizedProvider);
   if (allowedTools && allowedTools.length > 0) {
     const allowedSet = new Set(allowedTools);
     return tools.filter((tool) => allowedSet.has(tool.name));
   }
-  const deniedTools = TOOL_DENY_BY_MESSAGE_PROVIDER[normalizedProvider];
+  const deniedTools = readMessageProviderTools(TOOL_DENY_BY_MESSAGE_PROVIDER, normalizedProvider);
   if (!deniedTools || deniedTools.length === 0) {
     return [...tools];
   }

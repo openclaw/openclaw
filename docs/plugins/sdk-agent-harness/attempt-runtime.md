@@ -215,8 +215,8 @@ wait for plugin hooks, use `awaitAgentEndSideEffects(...)`. Both take the same
 `{ event, ctx }` payload as `runAgentHarnessAgentEndHook(...)`, and their failures do not
 change the attempt result.
 
-The synchronous `runAgentEndSideEffects(...)` is deprecated through 2026-12-31 and is
-removed in the first January 2027 stable release.
+The synchronous `runAgentEndSideEffects(...)` is deprecated, with removal
+pending.
 
 | Field                         | Set it to                                                                                                                                                 |
 | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -68,15 +68,18 @@ describe("chat pane history submission reconciliation", () => {
 it.each(["incoming", "switch", "cursor"])(
   "rechecks the active transcript after yielding an older page: %s",
   async (event) => {
-    const messages = Array.from({ length: 1000 }, (_, i) => nativeHistoryMessage(i + 1));
+    const messages = Array.from({ length: 70 }, (_, i) => nativeHistoryMessage(i + 931));
     const { pane, state } = createNativeShowEarlierPane(
       vi.fn(async () => ({
         messages,
         hasMore: false,
+        sessionId: "session-id",
         totalMessages: 1002,
       })),
       1001,
     );
+    state.currentSessionId = "session-id";
+    state.chatMessagesBySession = new Map();
     const tail = [...state.chatMessages];
     const live = nativeHistoryMessage(1003);
     using pause = vi.spyOn(tasks, "yieldChatTask").mockImplementationOnce(async () => {
@@ -86,10 +89,19 @@ it.each(["incoming", "switch", "cursor"])(
         state.chatHistoryPagination = { hasMore: true, nextOffset: 3, olderCursor: "changed" };
       } else {
         reduceChatSessionProjection(state, { type: "messagePersisted", message: live });
+        state.chatHistoryPagination = { ...state.chatHistoryPagination, totalMessages: 1003 };
       }
     });
     await pane.loadOlderMessages(true);
     expect(pause).toHaveBeenCalledOnce();
     expect(state.chatMessages).toEqual(event !== "incoming" ? tail : [...messages, ...tail, live]);
+    if (event === "incoming") {
+      expect(state.chatHistoryPagination.totalMessages).toBe(1003);
+      expect(
+        readChatSessionSnapshot(state.chatMessagesBySession, state, {
+          sessionKey: state.sessionKey,
+        })?.pagination.totalMessages,
+      ).toBe(1003);
+    }
   },
 );

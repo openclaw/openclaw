@@ -509,3 +509,29 @@ describe.each(["JSON", "JSONC"])(
     });
   },
 );
+
+it.each([
+  [{}, "openclaw doctor --fix"],
+  [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor --fix"],
+  [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
+  [{ OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo doctor --fix"],
+] as const)(
+  "keeps the CLI context %j in the pending model catalog note and fixHint",
+  async (extraEnv, expectedCommand) => {
+    const agentDir = createAgentDir();
+    writeLegacyCatalog(agentDir, "ollama", generatedCatalog("ollama"));
+    const reportFindings = vi.fn();
+    await maybeMigrateLegacyPluginModelCatalogs({
+      ...migrationParams([agentDir], false),
+      env: extraEnv,
+      reportFindings,
+    });
+    expect(terminalNote.note).toHaveBeenCalledWith(
+      expect.stringContaining(`Run ${expectedCommand} to verify and repair these catalogs.`),
+      "Plugin model catalogs",
+    );
+    expect(reportFindings.mock.calls.at(-1)?.[0]).toEqual([
+      expect.objectContaining({ fixHint: expect.stringContaining(expectedCommand) }),
+    ]);
+  },
+);

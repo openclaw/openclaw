@@ -147,7 +147,7 @@ function assertCodexSessionSyncAccess(target: SessionTranscriptReadScope, method
   assertTranscriptSyncAccess(target, method, "createCodexSessionContextReader");
 }
 
-/** @deprecated Use createCodexSessionContextReader with the captured admission. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use createCodexSessionContextReader with the captured admission. Removal is pending until published plugins have migrated. */
 export function validateCodexSessionTranscriptReadAdmission(
   ...args: Parameters<typeof validateSessionTranscriptContextAdmission>
 ): void {
@@ -160,7 +160,7 @@ export function validateCodexSessionTranscriptReadAdmission(
   validateSessionTranscriptContextAdmission(...args);
 }
 
-/** @deprecated Use createCodexSessionContextReader with a prepared current source. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use createCodexSessionContextReader with a prepared current source. Removal is pending until published plugins have migrated. */
 export function validateCodexSessionTranscriptContextVersion(
   ...args: Parameters<typeof validateSessionTranscriptContextVersion>
 ): void {
@@ -173,7 +173,7 @@ export function validateCodexSessionTranscriptContextVersion(
   validateSessionTranscriptContextVersion(...args);
 }
 
-/** @deprecated Use createCodexSessionContextReader. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use createCodexSessionContextReader. Removal is pending until published plugins have migrated. */
 export function readCodexSessionContext<T>(
   target: SessionTranscriptRuntimeTarget,
   read: (
@@ -249,7 +249,7 @@ export type CodexSessionTranscriptMirrorWriteLockContext = Omit<
   }>;
 };
 
-/** @deprecated Use withCodexSessionTranscriptMirrorWrite. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use withCodexSessionTranscriptMirrorWrite. Removal is pending until published plugins have migrated. */
 export async function withCodexSessionTranscriptMirrorWriteLock<T>(
   params: InternalSessionTranscriptWriteLockParams,
   run: (context: CodexSessionTranscriptMirrorWriteLockContext) => Promise<T> | T,

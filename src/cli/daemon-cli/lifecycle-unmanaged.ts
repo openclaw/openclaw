@@ -24,6 +24,7 @@ import {
   type GatewayRestartIntent,
   writeGatewayRestartIntentSync,
 } from "../../infra/restart-intent.js";
+import { getSelfAndAncestorPidsSync } from "../../infra/restart-stale-pids.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { formatCliCommand } from "../command-format.js";
 import { appendGatewayLifecycleAudit } from "./lifecycle-audit.js";
@@ -39,6 +40,7 @@ import {
   renderGatewayPortHealthDiagnostics,
   waitForGatewayHealthyListener,
 } from "./restart-health.js";
+import { processHoldsLoopbackPort } from "./restart-port-ownership.js";
 import type { DaemonLifecycleOptions } from "./types.js";
 
 async function assertUnmanagedGatewayRestartEnabled(port: number): Promise<void> {
@@ -74,13 +76,28 @@ export async function signalGatewayRestart(
     processLabel: string;
     auditSource: "cli" | "supervisor";
     ownerLease?: GatewayOwnerLeaseIdentity;
+    lockOwnerPid?: number;
     env?: NodeJS.ProcessEnv;
   },
 ) {
   const restartIntent = params.restartIntent?.force
     ? { force: true, drainBudgetMs: params.restartIntent.waitMs }
     : params.restartIntent;
-  const pids = findVerifiedGatewayListenerPidsOnPortSync(port, { env: params.env });
+  const recordedPid = params.ownerLease?.pid ?? params.lockOwnerPid;
+  let identifiedThroughProc = false;
+  const findListenerPids = async () => {
+    const pids = findVerifiedGatewayListenerPidsOnPortSync(port, { env: params.env });
+    if (pids.length > 0 || recordedPid === undefined) {
+      return pids;
+    }
+    const commandRunsUnderGateway = getSelfAndAncestorPidsSync().has(recordedPid);
+    if (commandRunsUnderGateway || !(await processHoldsLoopbackPort(recordedPid, port))) {
+      return pids;
+    }
+    identifiedThroughProc = true;
+    return [recordedPid];
+  };
+  const pids = await findListenerPids();
   if (pids.length === 0) {
     return null;
   }
@@ -108,7 +125,7 @@ export async function signalGatewayRestart(
   }
   const assertTargetCurrent = async () => {
     const currentLockIdentity = await readActiveGatewayLockIdentity({ env: params.env });
-    const currentPids = findVerifiedGatewayListenerPidsOnPortSync(port, { env: params.env });
+    const currentPids = await findListenerPids();
     if (currentPids.length !== 1 || currentPids[0] !== pid) {
       throw new Error(`Gateway listener changed before restart on port ${port}`);
     }
@@ -193,6 +210,7 @@ export async function signalGatewayRestart(
     result: "restarted" as const,
     pid,
     previousLockIdentity,
+    requireVerifiedListener: identifiedThroughProc,
     message: `Gateway restart request sent to ${params.processLabel} process on port ${port}: ${pid}.`,
   };
 }
@@ -239,6 +257,7 @@ export async function runExternalSupervisorRestart(opts: DaemonLifecycleOptions)
       enforceRestartConfig: false,
       processLabel: "externally supervised",
       auditSource: "supervisor",
+      lockOwnerPid: lockIdentity.pid,
     });
   } catch (err) {
     fail(`Gateway restart failed: ${String(err)}`);
@@ -259,6 +278,7 @@ export async function runExternalSupervisorRestart(opts: DaemonLifecycleOptions)
       attempts: healthWait.attempts,
       delayMs: DEFAULT_RESTART_HEALTH_DELAY_MS,
       previousLockIdentity: signaled.previousLockIdentity,
+      requireVerifiedListener: signaled.requireVerifiedListener,
       waitIndefinitelyForPreviousOwner: healthWait.waitIndefinitelyForPreviousOwner,
       signal: getAsyncWorkSignal(),
     });
