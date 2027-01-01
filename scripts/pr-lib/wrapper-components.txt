@@ -2686,6 +2686,7 @@ tsconfig.json
 .github/actions/setup-security-review/package.json
 .github/security-review-policy.yml
 .github/workflows/security-review.yml
+scripts/github/actions-attempt.mjs
 scripts/github/dependency-guard.mjs
 scripts/github/dependency-manifests.mjs
 scripts/github/guard-review.mjs
