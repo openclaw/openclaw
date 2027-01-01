@@ -2088,7 +2088,11 @@ it.each(["write", "readback"] as const)(
       get.mockRestore();
       set.mockRestore();
     }
-    resumeChatQueue(host);
+    if (failure === "readback") {
+      await resumeStoredChatOutboxes(host);
+    } else {
+      resumeChatQueue(host);
+    }
     await waitForFast(() => expect(messages()).toEqual(["First follow-up", "Second follow-up"]));
     expect(host.chatQueue).toEqual([]);
   },

@@ -686,8 +686,8 @@ class ChatOutboxGatewayOwner {
     const stored = readStoredChatOutboxResult(host, scope);
     const durable = stored.status === "ready" ? (stored.outbox?.queue ?? []) : [];
     const durableIds = new Set(durable.map((item) => item.id));
-    const rebase = (committed: boolean) => {
-      const applied = new Set<string>(committed ? changed : []);
+    const rebase = (committed: boolean, writeUnverified = false) => {
+      const applied = new Set<string>(committed || writeUnverified ? changed : []);
       const apply = (item: ChatQueueItem, local = false) => {
         const paused = parked.has(item.id);
         if (changed.has(item.id) && (paused || local || (committed && durableIds.has(item.id)))) {
@@ -724,20 +724,20 @@ class ChatOutboxGatewayOwner {
         expected: item,
         next: { ...item, sendPaused: parked.has(item.id) ? (true as const) : undefined },
       }));
-    if (
-      updates.length &&
-      updateStoredChatComposerQueueItems(
-        host,
-        scope.sessionKey,
-        updates,
-        scope.agentId,
-        undefined,
-        () => rebase(true),
-      ) === "committed"
-    ) {
+    const result = updates.length
+      ? updateStoredChatComposerQueueItems(
+          host,
+          scope.sessionKey,
+          updates,
+          scope.agentId,
+          undefined,
+          () => rebase(true),
+        )
+      : undefined;
+    if (result === "committed") {
       return;
     }
-    rebase(updates.length === 0 && stored.status === "ready");
+    rebase(updates.length === 0 && stored.status === "ready", result === "unverified");
     this.publish();
   }
 
