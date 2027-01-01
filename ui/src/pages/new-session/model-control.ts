@@ -41,7 +41,6 @@ import {
   resolveDraftModelControls,
   resolveDraftAccessProgram,
   resolveDraftModelSelectionBlockedReason,
-  resolveOfferedThinkingLevel,
   type NewSessionModelMetadata,
 } from "./model-target.ts";
 import { hasNewSessionModelPreference, type NewSessionPreference } from "./preferences.ts";
@@ -511,17 +510,15 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       : this.selected;
   }
 
-  thinkingLevelForSubmission(
-    agent = this.pendingAgent,
-    defaults = this.pendingContext?.sessions.state.result?.defaults,
-  ): string {
-    return resolveOfferedThinkingLevel({
+  thinkingLevelForSubmission(): string {
+    const { thinkingSession } = resolveDraftModelControls({
       model: this.effectiveModel,
       selection: this,
       metadata: this.metadataState,
-      agent,
-      defaults,
+      agent: this.pendingAgent,
+      defaults: this.pendingContext?.sessions.state.result?.defaults,
     });
+    return thinkingSession.thinkingLevel ?? "";
   }
 
   accountSelectionReady(): boolean {
@@ -707,16 +704,10 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     const agentDefaultsAvailable = options.agent !== undefined;
     const { defaultTarget: _defaultTarget, ...modelControls } = resolveDraftModelControls({
       model: this.effectiveModel,
-      selection: {
-        agentRuntime: this.agentRuntime,
-        contextWindow: this.contextWindow,
-        thinkingLevel: this.thinkingLevelForSubmission(options.agent, sourceResult?.defaults),
-        fastMode: this.fastMode,
-      },
+      selection: this,
       metadata: this.metadataState,
       agent: options.agent,
       defaults: sourceResult?.defaults,
-      recoverEffortLevels: true,
     });
     const client = snapshot?.client;
     const scope = this.metadataScope;

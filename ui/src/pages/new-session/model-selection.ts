@@ -12,7 +12,6 @@ import {
   normalizeChatFastModeInput,
   type ChatFastModeSelectValue,
 } from "../../lib/chat/model-select-state.ts";
-import { normalizeThinkingOptionValue } from "../../lib/chat/thinking.ts";
 import { selectableRuntimeId } from "../../lib/model-runtime-choice.ts";
 import type { DraftCloudProfile } from "./discovery.ts";
 import {
@@ -62,7 +61,6 @@ function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): stri
 
 export abstract class NewSessionModelSelection {
   abstract accessProgramForSubmission(): CyberAccessProgram | undefined;
-  abstract thinkingLevelForSubmission(): string;
   abstract resolveAgentRuntime(): ModelCatalogEntry["agentRuntime"];
   abstract hostedEnvironments(): Array<{ id: string; model?: string }>;
   abstract hostEnvironmentRuntime():
@@ -329,11 +327,10 @@ export abstract class NewSessionModelSelection {
     effectiveModel: string,
     catalogReady: boolean,
   ) {
-    const offeredLevel = this.thinkingLevelForSubmission();
     const selection = reconcileDraftModelSelection({
       model,
       agentRuntime,
-      thinkingLevel: offeredLevel,
+      thinkingLevel: this.thinkingLevel,
       fastMode: this.fastMode,
       ...options,
       modelSwitch: model !== effectiveModel || agentRuntime !== this.agentRuntime,
@@ -341,9 +338,7 @@ export abstract class NewSessionModelSelection {
     if (
       selection.model === effectiveModel &&
       selection.agentRuntime === this.agentRuntime &&
-      selection.fastMode === this.fastMode &&
-      normalizeThinkingOptionValue(selection.thinkingLevel) ===
-        normalizeThinkingOptionValue(offeredLevel)
+      selection.fastMode === this.fastMode
     ) {
       return false;
     }

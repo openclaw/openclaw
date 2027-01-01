@@ -101,7 +101,6 @@ export function resolveDraftModelControls(params: {
   metadata: NewSessionModelMetadata;
   agent?: GatewayAgentRow;
   defaults?: SessionsListResult["defaults"];
-  recoverEffortLevels?: boolean;
 }) {
   const { model, selection, metadata, agent, defaults } = params;
   const policy = metadata.modelSelectionPolicy;
@@ -129,9 +128,7 @@ export function resolveDraftModelControls(params: {
   ] as const;
   const submissionProfile = resolveThinkingProfileForSession(...thinkingArgs);
   const thinkingProfile =
-    params.recoverEffortLevels && entry?.reasoning !== false
-      ? resolveThinkingDisplayProfile(...thinkingArgs)
-      : submissionProfile;
+    entry?.reasoning === false ? submissionProfile : resolveThinkingDisplayProfile(...thinkingArgs);
   const thinkingSession = resolveDraftThinkingTarget(selectedTarget, undefined, selection);
   const thinkingDefaults = {
     modelProvider: defaultTarget?.provider ?? null,
@@ -159,6 +156,32 @@ export function resolveDraftModelControls(params: {
       thinkingLevels: submissionProfile?.thinkingLevels,
       thinkingDefault: submissionProfile?.thinkingDefault,
     });
+  const pickerDefaults = {
+    ...thinkingDefaults,
+    ...(keepThinkingReset ? { keepThinkingReset } : {}),
+  };
+  const offersSavedLevel = () => {
+    const value = normalizeThinkingOptionValue(selection.thinkingLevel);
+    const levels = resolveThinkingProfileForSession(
+      thinkingSession,
+      pickerDefaults,
+      metadata.catalog,
+    )?.thinkingLevels;
+    if (entry?.reasoning !== false && !hasConfirmedThinkingLevels(levels)) {
+      return (
+        !levels ||
+        metadata.status === "error" ||
+        levels.some((level) => normalizeThinkingOptionValue(level.id) === value)
+      );
+    }
+    return resolveChatThinkingSelectState({
+      catalog: metadata.catalog,
+      defaults: pickerDefaults,
+      session: thinkingSession,
+      sessionKey: "",
+      sessionsResult: null,
+    }).options.some((option) => option.value === value);
+  };
   const modelCatalogState: ChatModelCatalogState = {
     hasSnapshot: agent !== undefined && metadata.hasSnapshot,
     initialized: !metadata.retired && (metadata.initialized ?? metadata.hasSnapshot),
@@ -189,11 +212,11 @@ export function resolveDraftModelControls(params: {
       fastMode: selection.fastMode,
       effectiveFastMode: selection.fastMode ?? entry?.effectiveFastMode,
     },
-    thinkingDefaults: {
-      ...thinkingDefaults,
-      ...(keepThinkingReset ? { keepThinkingReset } : {}),
-    },
-    thinkingSession,
+    thinkingDefaults: pickerDefaults,
+    thinkingSession:
+      !metadata.hasSnapshot || offersSavedLevel()
+        ? thinkingSession
+        : { ...thinkingSession, thinkingLevel: undefined },
   };
 }
 
@@ -438,45 +461,6 @@ export function reconcileDraftModelSelection(params: {
     thinkingLevel: params.thinkingLevel,
     repaired,
   };
-}
-
-export function resolveOfferedThinkingLevel(params: {
-  model: string;
-  selection: Pick<DraftModelControlSelection, "agentRuntime" | "thinkingLevel">;
-  metadata: NewSessionModelMetadata;
-  agent?: GatewayAgentRow;
-  defaults?: SessionsListResult["defaults"];
-}): string {
-  const { model, selection, metadata } = params;
-  const { catalog, modelSelectionPolicy } = metadata;
-  const agent = modelSelectionPolicy?.restricted ? undefined : params.agent;
-  const defaults = modelSelectionPolicy?.restricted ? undefined : params.defaults;
-  if (!selection.thinkingLevel || !metadata.hasSnapshot) {
-    return selection.thinkingLevel;
-  }
-  const target =
-    resolveDraftModelTarget(model, undefined, catalog, selection.agentRuntime) ??
-    resolveDraftDefaultModelTarget({ agent, defaults, catalog, modelSelectionPolicy });
-  if (target?.entry?.reasoning === false) {
-    return "";
-  }
-  const levels = resolveThinkingDisplayProfile(
-    resolveDraftThinkingTarget(target, model ? undefined : agent, {
-      agentRuntime: selection.agentRuntime,
-    }),
-    model ? undefined : defaults,
-    catalog,
-  )?.thinkingLevels;
-  const confirmed = hasConfirmedThinkingLevels(levels);
-  if (!levels || (!confirmed && metadata.status === "error")) {
-    return selection.thinkingLevel;
-  }
-  const value = normalizeThinkingOptionValue(selection.thinkingLevel);
-  return levels.some(
-    (level) => !(confirmed && level.fallback) && normalizeThinkingOptionValue(level.id) === value,
-  )
-    ? selection.thinkingLevel
-    : "";
 }
 
 export function resolveDraftDevicePlacementUnsupportedReason(
