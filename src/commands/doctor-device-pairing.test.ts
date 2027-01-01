@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HealthFinding } from "../flows/health-checks.js";
 import {
   clearDeviceAuthToken,
   loadDeviceAuthToken,
@@ -259,7 +260,134 @@ describe("collectDevicePairingHealthFindings", () => {
 
       expect(findings).toHaveLength(1);
       const message = findings.map((finding) => finding.message).join("\n");
-      expectText(message, ["stale device-token pattern", "openclaw devices rotate"]);
+      expectText(message, [
+        "stale device-token pattern",
+        "reconnect with shared gateway auth from a client that requests all of its gateway scopes [operator.read]",
+      ]);
+      expect(message).not.toContain("openclaw devices rotate");
+      expect(message).toContain("Do not use openclaw tui for this");
+    });
+  });
+
+  async function collectWithCachedScopes(params: {
+    role: string;
+    cached: string[];
+    gateway: string[];
+  }) {
+    const { role, cached, gateway } = params;
+    let result: { deviceId: string; findings: HealthFinding[] } | undefined;
+    await withState(async () => {
+      const { deviceId } = loadOrCreateDeviceIdentity();
+      await seedDeviceAuthToken({ deviceId, role, token: "cached-token", scopes: cached });
+      callGatewayMock.mockResolvedValue({
+        pending: [],
+        paired: [
+          pairedDevice({
+            deviceId,
+            roles: [role],
+            scopes: gateway,
+            tokens: [{ role, scopes: gateway, createdAtMs: 1 }],
+          }),
+        ],
+      });
+      result = { deviceId, findings: await collect("local", true) };
+    });
+    if (!result) {
+      throw new Error("Expected device pairing findings");
+    }
+    return result;
+  }
+
+  it.each([
+    {
+      name: "admin already covers an extra cached scope",
+      role: "operator",
+      cached: ["operator.admin", "operator.approvals"],
+      gateway: ["operator.admin"],
+    },
+    {
+      name: "admin already covers extra gateway scopes",
+      role: "operator",
+      cached: ["operator.admin"],
+      gateway: ["operator.admin", "operator.approvals", "operator.pairing"],
+    },
+    { name: "a node token has no scopes", role: "node", cached: [], gateway: [] },
+  ])("accepts cached scopes that grant the same access: $name", async (params) => {
+    expect((await collectWithCachedScopes(params)).findings).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: "narrower than an admin token",
+      cached: ["operator.read"],
+      gateway: ["operator.admin", "operator.read", "operator.write"],
+      rotate: false,
+      reconnect: "[operator.admin, operator.read, operator.write], such as openclaw tui.",
+    },
+    {
+      name: "narrower than a token without admin",
+      cached: ["operator.read"],
+      gateway: ["operator.read", "operator.write"],
+      rotate: false,
+      reconnect:
+        "[operator.read, operator.write]. Do not use openclaw tui for this, because it requests operator.admin and can add that access.",
+    },
+    {
+      name: "broader than the gateway token",
+      cached: ["operator.admin"],
+      gateway: ["operator.read"],
+      rotate: true,
+      reconnect:
+        "[operator.read]. Do not use openclaw tui for this, because it requests operator.admin and can add that access.",
+    },
+  ])(
+    "gives a recovery that clears the warning when cached scopes are $name",
+    async ({ cached, gateway, rotate, reconnect }) => {
+      const { deviceId, findings } = await collectWithCachedScopes({
+        role: "operator",
+        cached,
+        gateway,
+      });
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]?.requirement).toBe("local-scopes-mismatch");
+      const fixHint = findings[0]?.fixHint ?? "";
+      expect(fixHint).toBe(
+        `${
+          rotate
+            ? `Rotate the token with openclaw devices rotate --device ${deviceId} --role operator. Then, reconnect`
+            : "To refresh it, reconnect"
+        } with shared gateway auth from a client that requests all of its gateway scopes ${reconnect}`,
+      );
+      expect(findings[0]?.message).toContain(fixHint);
+    },
+  );
+
+  it("leaves a legacy node token with operator scopes to its paired-record repair", async () => {
+    let deviceId = "";
+    await withState(async () => {
+      ({ deviceId } = loadOrCreateDeviceIdentity());
+      await seedDeviceAuthToken({ deviceId, role: "node", token: "cached-token", scopes: [] });
+      callGatewayMock.mockResolvedValue({
+        pending: [],
+        paired: [
+          pairedDevice({
+            deviceId,
+            roles: ["node"],
+            scopes: [],
+            tokens: [{ role: "node", scopes: ["operator.read"], createdAtMs: 1 }],
+          }),
+        ],
+      });
+
+      const findings = await collect("local", true);
+
+      expect(findings).toEqual([
+        expect.objectContaining({
+          requirement: "token-outside-approved-scope",
+          fixHint: `Rotate it with openclaw devices rotate --device ${deviceId} --role node --no-scopes.`,
+        }),
+      ]);
     });
   });
 
