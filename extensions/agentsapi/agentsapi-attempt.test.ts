@@ -542,6 +542,72 @@ describe("Agents API completed reply settlement", () => {
     expect(capturedInput).not.toContain("Private answer");
   });
 
+  it("keeps a queued restart input saved before a hidden checkpoint", async () => {
+    const fixture = await createAttempt();
+    allowFollowup();
+    fixture.params.privateCompletion = true;
+    const privateRecorder = await fixture.recorder("Private request", "private-user");
+    await privateRecorder.persistApproved();
+    fixture.params.prompt = "Private request";
+    fixture.params.userTurnTranscriptRecorder = privateRecorder;
+    const queuedRecorder = await fixture.recorder("Queued request", "queued-user");
+    const privateTurn = createTurn({ id: "turn-private-hidden" });
+    const privateItem: AgentsApiItem = {
+      ...completedItem,
+      id: "answer-private-hidden",
+      turn_id: privateTurn.id,
+      content: [{ type: "output_text", text: "Private answer" }],
+    };
+    fixture.params.runId = "private-hidden";
+    readTurn.mockResolvedValue(privateTurn);
+    readItems.mockResolvedValue([privateItem]);
+    createSession.mockImplementationOnce((options) => ({
+      ...completedSession(options, privateTurn, privateItem),
+      run: async () => {
+        await queuedRecorder.persistApproved();
+        options.onSettled?.();
+        await options.onReconcile?.(privateTurn, [privateItem]);
+        return { turn: privateTurn, cancelled: false, terminatedByTool: false };
+      },
+    }));
+    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+    const raw = await SessionManager.openAsync(fixture.target, fixture.params.workspaceDir);
+    expect(JSON.stringify(raw.getBranch())).toContain("Private answer");
+
+    delete fixture.params.privateCompletion;
+    const restartRecorder = await fixture.recorder("Restart continuation", "restart-user");
+    await restartRecorder.persistApproved();
+    fixture.params.prompt = "Restart continuation";
+    fixture.params.userTurnTranscriptRecorder = restartRecorder;
+    fixture.params.inputProvenance = { kind: "internal_system", sourceTool: "restart" };
+    let capturedInput = "";
+    const nextTurn = createTurn({ id: "turn-restart-after-hidden" });
+    const nextItem: AgentsApiItem = {
+      ...completedItem,
+      id: "answer-restart-after-hidden",
+      turn_id: nextTurn.id,
+      content: [{ type: "output_text", text: "Restart answer" }],
+    };
+    fixture.params.runId = "restart-after-hidden";
+    readTurn.mockResolvedValue(nextTurn);
+    readItems.mockResolvedValue([nextItem]);
+    createSession.mockImplementationOnce((options) => ({
+      ...completedSession(options, nextTurn, nextItem),
+      run: async (input: string, persistInput?: () => Promise<void>, onSubmitted?: () => void) => {
+        capturedInput = input;
+        await persistInput?.();
+        onSubmitted?.();
+        options.onSettled?.();
+        await options.onReconcile?.(nextTurn, [nextItem]);
+        return { turn: nextTurn, cancelled: false, terminatedByTool: false };
+      },
+    }));
+    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+    expect(capturedInput).toContain("Queued request");
+    expect(capturedInput).toContain("Restart continuation");
+    expect(capturedInput).not.toContain("Private answer");
+  });
+
   it("keeps a compaction summary created after the native checkpoint", async () => {
     const fixture = await createAttempt();
     allowFollowup();

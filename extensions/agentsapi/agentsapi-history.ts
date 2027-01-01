@@ -359,17 +359,12 @@ export function buildAgentsApiHistoryContext(
     return turnId || undefined;
   });
   const checkpointIndex = answeredTurns.findLastIndex((turnId) => turnId !== undefined);
-  const checkpointTurn = checkpointIndex >= 0 ? answeredTurns[checkpointIndex] : undefined;
-  const previousTurn = answeredTurns.findLastIndex(
-    (turnId) => turnId !== undefined && turnId !== checkpointTurn,
-  );
-  const possiblyUnsent =
-    includePossiblyUnsent && checkpointIndex >= 0
-      ? messages
-          .slice(previousTurn + 1, checkpointIndex + 1)
-          .filter((message) => message.role === "user")
-      : [];
+  const durableTurn =
+    prefix && completedCheckpoint?.key.startsWith(prefix)
+      ? completedCheckpoint.key.slice(prefix.length).split(":", 2)[0] || undefined
+      : undefined;
   let start = checkpointIndex + 1;
+  let restartBoundary: number | undefined;
   let selectedMessages: (typeof messages)[number][] | undefined;
   if (prefix && completedCheckpoint) {
     let sourceStart = -1;
@@ -395,6 +390,7 @@ export function buildAgentsApiHistoryContext(
       }
     }
     if (filteredMessages) {
+      restartBoundary = sourceStart;
       let first = 0;
       while (
         first < filteredMessages.length &&
@@ -405,10 +401,14 @@ export function buildAgentsApiHistoryContext(
       selectedMessages = filteredMessages.slice(first);
     } else {
       const after = new Set(completedCheckpoint.after);
-      const matchedMessages = after.size
-        ? messages.filter((message) => messageAliases(message).some((alias) => after.has(alias)))
-        : [];
-      if (matchedMessages.length) {
+      const matchedIndex = after.size
+        ? messages.findIndex((message) => messageAliases(message).some((alias) => after.has(alias)))
+        : -1;
+      if (matchedIndex >= 0) {
+        restartBoundary = matchedIndex;
+        const matchedMessages = messages.filter((message) =>
+          messageAliases(message).some((alias) => after.has(alias)),
+        );
         let first = 0;
         while (
           first < matchedMessages.length &&
@@ -425,8 +425,10 @@ export function buildAgentsApiHistoryContext(
         );
         if (exact >= 0) {
           start = exact + 1;
+          restartBoundary = exact + 1;
         } else {
           start = messages.length;
+          restartBoundary = messages.length;
         }
       }
     }
@@ -439,6 +441,16 @@ export function buildAgentsApiHistoryContext(
     }
     selectedMessages = messages.slice(start);
   }
+  const restartTurn =
+    durableTurn ?? (checkpointIndex >= 0 ? answeredTurns[checkpointIndex] : undefined);
+  const boundary = restartBoundary ?? checkpointIndex + 1;
+  const previousTurn = answeredTurns.findLastIndex(
+    (turnId, index) => turnId !== undefined && turnId !== restartTurn && index < boundary,
+  );
+  const possiblyUnsent =
+    includePossiblyUnsent && restartTurn !== undefined
+      ? messages.slice(previousTurn + 1, boundary).filter((message) => message.role === "user")
+      : [];
   const records = [...possiblyUnsent, ...selectedMessages].flatMap(projectHistoryMessage);
   if (!records.length) {
     return "";

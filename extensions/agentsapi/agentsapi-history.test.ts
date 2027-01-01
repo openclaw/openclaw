@@ -497,3 +497,53 @@ it("repeats the newest answered turn's user messages after a restart", () => {
     expect(history).not.toContain("LATE ANSWER");
   }
 });
+
+it("keeps unsent restart inputs before a hidden checkpoint", () => {
+  const oldRequest = { role: "user" as const, content: "OLD REQUEST", timestamp: 1 };
+  const oldAnswer = {
+    ...createAgentHarnessAssistantMessage(
+      { api: "openai-responses", provider: "openai", modelId: "fixture" },
+      "Old answer",
+      { aborted: false, timestamp: 5 },
+    ),
+    idempotencyKey: "agentsapi:session-1:turn-0:answer",
+  };
+  const queuedRequest = { role: "user" as const, content: "QUEUED REQUEST", timestamp: 10 };
+  const privateAnswer = {
+    role: "assistant" as const,
+    content: [{ type: "text" as const, text: "Private answer" }],
+    stopReason: "stop" as const,
+    timestamp: 20,
+    idempotencyKey: "agentsapi:session-1:turn-1:item-1:answer",
+  };
+  const continuation = { role: "user" as const, content: "CONTINUE", timestamp: 30 };
+  const entries = [
+    { id: "old", type: "message", message: oldRequest },
+    { id: "old-answer", type: "message", message: oldAnswer },
+    { id: "queued", type: "message", message: queuedRequest },
+    { id: "private-answer", type: "message", message: privateAnswer },
+    { id: "continue", type: "message", message: continuation },
+  ];
+  const checkpoint = findAgentsApiCompletedCheckpoint(entries, "session-1");
+  expect(checkpoint).toEqual({
+    key: "agentsapi:session-1:turn-1:item-1:answer",
+    after: ["row:user:30"],
+    afterEntryIds: ["continue"],
+  });
+  const transcript = [oldRequest, oldAnswer, queuedRequest, continuation];
+  for (const projectedEntries of [undefined, entries]) {
+    const history = buildAgentsApiHistoryContext(
+      transcript,
+      "session-1",
+      8192,
+      undefined,
+      checkpoint,
+      projectedEntries,
+      true,
+    );
+    expect(history).toContain("QUEUED REQUEST");
+    expect(history).toContain("CONTINUE");
+    expect(history).not.toContain("OLD REQUEST");
+    expect(history).not.toContain("Private answer");
+  }
+});
