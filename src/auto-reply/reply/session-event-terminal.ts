@@ -51,6 +51,7 @@ export function resolveSessionEventTerminalOutcome(params: {
   const result = operation?.result;
   const failed = result?.kind === "failed";
   const aborted = result?.kind === "aborted";
+  const stalled = failed && result.code === "run_stalled";
   const terminalSignal = operation?.abortSignal.aborted ? operation.abortSignal : signal;
   const cause = failed ? result.cause : undefined;
   const terminalError = cause ?? failure;
@@ -59,11 +60,11 @@ export function resolveSessionEventTerminalOutcome(params: {
   }
   failure ??= genericFailure;
   terminalOutcome = mergeAgentRunTerminalOutcome(
-    terminalOutcome,
+    stalled ? undefined : terminalOutcome,
     buildAgentRunTerminalOutcomeFromLifecycleEvent({
       phase: failed || aborted || failure ? "error" : "end",
       data: {
-        ...(failed && result.code === "run_stalled" ? { status: "timeout" } : {}),
+        ...(stalled ? { status: "timeout" } : {}),
         ...(aborted ? { aborted: true } : {}),
         ...(aborted && result.code === "aborted_for_supersession"
           ? { stopReason: AGENT_RUN_SUPERSEDED_STOP_REASON }

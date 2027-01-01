@@ -14,6 +14,7 @@ import {
 } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { withAgentDeletion } from "../../agents/agent-lifecycle-registry.js";
+import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agents/agent-run-terminal-outcome.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
 import {
   createAgentRunDirectAbortError,
@@ -92,6 +93,7 @@ import {
   readSessionEventTargetRequesterSteerEligible,
   readSessionEventTargetTurnSender,
 } from "./session-event-target.js";
+import { resolveSessionEventTerminalOutcome } from "./session-event-terminal.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
 const dispatch = vi.hoisted(() =>
   vi.fn<typeof import("../dispatch.js").dispatchInboundMessageWithRoutedChannelDispatcher>(() => {
@@ -1677,4 +1679,32 @@ describe("session event requester origin", () => {
     expect(eligible([unattested, a1])).toBeUndefined();
     expect(eligible([a1, unattested])).toBeUndefined();
   });
+});
+
+baseIt.each([
+  { stop: "abortForStall", status: "failed" },
+  { stop: "abortByUser", status: "cancelled" },
+] as const)("reports $status after $stop cut off the model call", ({ stop, status }) => {
+  const operation = createReplyOperation({
+    sessionKey: "agent:main:stalled-event",
+    sessionId: "stalled-event",
+    resetTriggered: false,
+  });
+  try {
+    operation[stop]();
+    const modelCall = buildAgentRunTerminalOutcomeFromLifecycleEvent({
+      phase: "error",
+      abortSignal: operation.abortSignal,
+    });
+    expect(modelCall.reason).toBe("cancelled");
+    expect(
+      resolveSessionEventTerminalOutcome({
+        operation,
+        signal: new AbortController().signal,
+        terminalOutcome: modelCall,
+      }).status,
+    ).toBe(status);
+  } finally {
+    operation.complete();
+  }
 });
