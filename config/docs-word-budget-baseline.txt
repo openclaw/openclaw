@@ -40,7 +40,7 @@ docs/plugins/sdk-overview/capabilities.md	39
 docs/plugins/sdk-overview/infrastructure.md	38
 docs/plugins/sdk-provider-plugins.md	34
 docs/plugins/sdk-runtime.md	41
-docs/plugins/sdk-runtime/agent.md	50
+docs/plugins/sdk-runtime/agent.md	49
 docs/plugins/sdk-runtime/background-work.md	31
 docs/plugins/sdk-runtime/gateway-and-nodes.md	39
 docs/plugins/sdk-runtime/state-and-system.md	39
