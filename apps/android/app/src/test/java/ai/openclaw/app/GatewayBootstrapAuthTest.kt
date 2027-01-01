@@ -1667,8 +1667,12 @@ class GatewayBootstrapAuthTest {
       )
       val endpoint = gatewayEndpoint()
       prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+      prefs.gatewayRegistry.setActive(endpoint.stableId)
       prefs.saveGatewayCredentials(endpoint.stableId, bootstrapToken = "synthetic-bootstrap")
-      val selection = runtime.switchToGateway(endpoint.stableId) as GatewayTargetSelection.Selected
+      val opening = checkNotNull(runtime.beginGatewayConnectionOperation { true })
+      runtime.setForeground(true)
+      assertTrue("Foreground entry must not replace a connection that is already opening", opening())
+      val selection = runtime.switchToGateway(endpoint.stableId, opening) as GatewayTargetSelection.Selected
       val frame = withTimeout(5_000) { connectFrame.await() }
       assertEquals("connect", frame["method"]?.jsonPrimitive?.content)
       waitForDesiredConnection(runtime, "nodeSession")

@@ -3770,6 +3770,7 @@ class NodeRuntime internal constructor(
           refreshGatewayConnection()
         }
       } else {
+        if (gatewayConnectionOperation?.invoke() == true) return@synchronized
         val preferred = prefs.gatewayRegistry.activeEntry() ?: return@synchronized
         val endpoint = resolveRegistryEndpoint(preferred)
         if (endpoint != null) {
