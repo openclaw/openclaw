@@ -353,8 +353,11 @@ test(
   "A2A settles messages steered into A2A and command-exit turns",
   { timeout: 120_000 },
   async ({ signal, onTestFinished }) => {
-    let mode: "a2a" | "command-exit" = "a2a";
-    let phase: "start" | "yield" | "wake" | "answer" | "collect" = "start";
+    let mode: "a2a" | "command-exit" | "command-exit-yield" = "a2a";
+    let phase: "start" | "yield" | "wake" | "answer" | "collect" | "yield-again" | "second-wake" =
+      "start";
+    const nextBackgroundRelease = createDeferred();
+    const resumedAgain = createDeferred();
     let backgroundRelease = createDeferred();
     let foregroundRelease = createDeferred();
     let foregroundStarted = createDeferred();
@@ -368,6 +371,11 @@ test(
       `node -e "fetch('${baseUrl}/${gate}').then(r => r.text()).then(console.log)"`;
     const provider = createTrackedProvider(
       async (raw, response, request) => {
+        if (request.url === "/v1/second-background") {
+          await nextBackgroundRelease.promise;
+          response.end("A2A_SECOND_BACKGROUND_DONE");
+          return;
+        }
         if (request.url === "/v1/background") {
           await backgroundRelease.promise;
           response.end("A2A_BACKGROUND_DONE");
@@ -400,12 +408,20 @@ test(
           call("exec", {
             command: command(mode === "a2a" ? "foreground" : "background"),
             yieldMs: mode === "a2a" ? 120_000 : 1000,
-            replyOnExit: mode === "command-exit",
+            replyOnExit: mode !== "a2a",
           });
         } else if (phase === "yield") {
           phase = "wake";
           yieldRequested.resolve();
           call("sessions_yield", { acknowledgment: "A2A_WAITING_FOR_COMMAND" });
+        } else if (phase === "yield-again") {
+          phase = "second-wake";
+          call("sessions_yield", { acknowledgment: "A2A_WAITING_FOR_SECOND_COMMAND" });
+        } else if (phase === "second-wake") {
+          expect(input.includes("A2A_SECOND_BACKGROUND_DONE")).toBe(true);
+          expect(input.includes("A2A_JOIN_REQUEST")).toBe(true);
+          resumedAgain.resolve();
+          reply("A2A_JOIN_ANSWER");
         } else if (phase === "wake") {
           expect(input.includes("A2A_BACKGROUND_DONE")).toBe(true);
           phase = "answer";
@@ -419,7 +435,16 @@ test(
             call("process", { action: "poll", sessionId, timeout: 30_000 });
           } else {
             expect(input.includes("A2A_FOREGROUND_DONE")).toBe(true);
-            reply("A2A_JOIN_ANSWER");
+            if (mode === "command-exit-yield") {
+              phase = "yield-again";
+              call("exec", {
+                command: command("second-background"),
+                yieldMs: 1000,
+                replyOnExit: true,
+              });
+            } else {
+              reply("A2A_JOIN_ANSWER");
+            }
           }
         }
       },
@@ -431,6 +456,7 @@ test(
         async () => {
           backgroundRelease.resolve();
           foregroundRelease.resolve();
+          nextBackgroundRelease.resolve();
         },
         cleanupGateway,
         () => provider.close(),
@@ -498,7 +524,8 @@ test(
       status: { state: "TASK_STATE_COMPLETED" },
       artifacts: [{ parts: [{ text: "A2A_JOIN_ANSWER" }] }],
     };
-    for (mode of ["a2a", "command-exit"] as const) {
+    const failed = { status: { state: "TASK_STATE_FAILED" }, artifacts: [] };
+    for (mode of ["a2a", "command-exit", "command-exit-yield"] as const) {
       phase = "start";
       backgroundRelease = createDeferred();
       foregroundRelease = createDeferred();
@@ -530,7 +557,7 @@ test(
         return payload!.runId;
       };
       const firstRun = runFor();
-      if (mode === "command-exit") {
+      if (mode !== "a2a") {
         expect(
           await client.request("agent.wait", { runId: firstRun, timeoutMs: 20_000 }),
         ).toMatchObject({ status: "ok", yielded: true });
@@ -538,7 +565,7 @@ test(
         await withinTest(foregroundStarted.promise, signal);
       }
       const consumingRun = runFor();
-      if (mode === "command-exit") {
+      if (mode !== "a2a") {
         expect(consumingRun).not.toBe(firstRun);
       }
       const second = await send("A2A_JOIN_REQUEST");
@@ -550,6 +577,17 @@ test(
         timeoutMs: 20_000,
       });
       expect(terminal.status).toBe("ok");
+      if (mode === "command-exit-yield") {
+        expect(terminal).toMatchObject({ yielded: true });
+        await expect.poll(() => get(second.id)).toMatchObject(failed);
+        nextBackgroundRelease.resolve();
+        await withinTest(resumedAgain.promise, signal);
+        const resumedRun = runFor();
+        expect(resumedRun).not.toBe(consumingRun);
+        expect(
+          await client.request("agent.wait", { runId: resumedRun, timeoutMs: 20_000 }),
+        ).toMatchObject({ status: "ok" });
+      }
       const history = await client.request<{
         messages: Array<{ role: string; content?: unknown }>;
       }>("chat.history", { sessionKey: key, limit: 100 });
@@ -564,8 +602,12 @@ test(
       if (mode === "a2a") {
         expect(await get(first.id)).toMatchObject(completed);
       }
-      await expect.poll(() => get(second.id), { timeout: 3000 }).toMatchObject(completed);
-      expect(gateway.logs()).not.toContain("no url configured for outbound A2A");
+      await expect
+        .poll(() => get(second.id), { timeout: 3000 })
+        .toMatchObject(mode === "command-exit-yield" ? failed : completed);
+      if (mode !== "command-exit-yield") {
+        expect(gateway.logs()).not.toContain("no url configured for outbound A2A");
+      }
     }
   },
 );

@@ -144,6 +144,10 @@ export function prepareSourceReplyContinuation(
       }
       const settlement = await completion?.settle(runId, { status: "ok", yielded: true });
       if (settlement && settlement.kind !== "yielded") {
+        await finishSteeredReplyCompletion(params.replyOperation, {
+          kind: "failed",
+          error: settlement.reply.error ?? "Agent run failed",
+        });
         return;
       }
       retained = true;
