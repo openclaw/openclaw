@@ -696,15 +696,25 @@ it("reads a cut reply in a global chat from the agent the question went to", asy
   await h.nextCapture.promise;
 });
 
-it("keeps the spoken code cue even when speech cleanup removes the block", async () => {
-  const h = harness();
-  const fence = "```js\n-------------------------\n```";
-  await startStream(h, fence);
-  h.answer(fence);
-  await vi.waitFor(() => expect(h.spoken()).toEqual([{ text: fence }]));
-  await finishPlayback();
-  await h.nextCapture.promise;
-});
+it.each(["openai", undefined])(
+  "only requests a cue for a silent code-only reply on Talk (provider: %s)",
+  async (provider) => {
+    const h = harness(provider);
+    const fence = "```js\n-------------------------\n```";
+    await startStream(h, fence);
+    h.answer(fence);
+    if (provider) {
+      await vi.waitFor(() => expect(h.called("talk.speak")).toBe(true));
+      await speechStarted.promise;
+      const audio = await finishPlayback();
+      expect(audio.played).toEqual([fence]);
+    }
+    await vi.waitFor(() =>
+      expect(h.state.realtimeTalk.snapshot.realtimeTalkStatus).toBe("listening"),
+    );
+    expect(h.spoken()).toEqual([]);
+  },
+);
 
 it("keeps a fenced code block in one speech request", async () => {
   const h = harness();

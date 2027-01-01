@@ -202,7 +202,9 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
         prefix += segment;
         const clip = segment.trim();
         if (clip) {
-          if (!isCodeHeavySpeechText(clip) && !normalizeSpeechText(clip)) {
+          const spokenAsCue =
+            this.options.speechMethod === "talk.speak" && isCodeHeavySpeechText(clip);
+          if (!spokenAsCue && !normalizeSpeechText(clip)) {
             queued.push({ paragraph, text: clip });
             continue;
           }
