@@ -160,6 +160,14 @@ enum ChatSideChat {
 struct ChatSideChatOwner: Equatable {
     let gateway: String
     let profileID: String?
+
+    @MainActor
+    static func current(in appModel: NodeAppModel) -> ChatSideChatOwner? {
+        guard let gateway = appModel.chatTranscriptCacheGatewayID else { return nil }
+        return ChatSideChatOwner(
+            gateway: appModel.chatViewModelOwnerID(for: gateway),
+            profileID: appModel.connection.operator.connectedInfo?.profileID)
+    }
 }
 
 struct ChatSideChatLookup {
@@ -198,16 +206,6 @@ struct ChatSideChatDraft {
 
     func opensBeforeLatest(parent: OpenClawChatSessionTarget, owner: ChatSideChatOwner?) -> Bool {
         !self.isSetAside && self.resumes(parent: parent, owner: owner)
-    }
-}
-
-struct ChatSideChatPlace: Equatable {
-    let key: String
-    let parent: OpenClawChatSessionTarget
-    let owner: ChatSideChatOwner
-
-    func resumes(parent: OpenClawChatSessionTarget, owner: ChatSideChatOwner?) -> Bool {
-        self.parent == parent && self.owner == owner
     }
 }
 
@@ -307,9 +305,17 @@ final class ChatSideChatOpening {
 struct ChatSideChatVisit: Identifiable {
     let id = UUID()
     let model: OpenClawChatViewModel
+    private let owner: ChatSideChatOwner?
+
+    func keepsVoiceNote(owned: Bool, in appModel: NodeAppModel) -> Bool {
+        guard owned, let owner = self.owner, owner.gateway == appModel.chatViewModelOwnerID else { return false }
+        guard let connected = appModel.connection.operator.connectedInfo else { return true }
+        return owner.profileID == connected.profileID
+    }
 
     init(key: String, appModel: NodeAppModel, incognito: Bool) {
         let isPrivate = incognito || OpenClawChatSessionEntry(key: key).isIncognitoSession
+        self.owner = isPrivate ? nil : ChatSideChatOwner.current(in: appModel)
         let store = isPrivate ? nil : appModel.makeChatOfflineStore()
         let owner = appModel.chatViewModelOwnerID
         self.model = OpenClawChatViewModel(

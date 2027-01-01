@@ -170,17 +170,25 @@ struct ChatSideChatTests {
         #expect(draft.resumes(parent: parent, owner: owner))
     }
 
-    @Test func `a voice note a reconnect set aside returns only for the same chat, Gateway and person`() {
-        let parent = OpenClawChatSessionTarget(sessionKey: "agent:main:main", agentID: "main")
-        let owner = ChatSideChatOwner(gateway: "gateway|a", profileID: "ana")
-        let place = ChatSideChatPlace(key: "agent:main:dashboard:side", parent: parent, owner: owner)
+    @Test @MainActor func `a pending side chat note stays available offline and only returns to its owner`() {
+        let app = NodeAppModel()
+        defer { app.voiceWake.stop() }
+        app.connectedGatewayID = "gateway-a"
+        let account = GatewaySessionInfo(profileID: "ana")
+        app.apply(.connected(account), to: .operator, route: nil)
+        let visit = ChatSideChatVisit(key: "agent:main:dashboard:side", appModel: app, incognito: false)
+        defer { visit.model.detachTransport() }
 
-        #expect(place.resumes(parent: parent, owner: owner))
-        #expect(!place.resumes(parent: parent, owner: ChatSideChatOwner(gateway: "gateway|a", profileID: "ben")))
-        #expect(!place.resumes(parent: parent, owner: ChatSideChatOwner(gateway: "gateway|b", profileID: "ana")))
-        #expect(!place.resumes(parent: parent, owner: nil))
-        #expect(!place.resumes(
-            parent: OpenClawChatSessionTarget(sessionKey: "agent:main:other", agentID: "main"), owner: owner))
+        app.apply(.dropped, to: .operator, route: nil)
+        #expect(visit.keepsVoiceNote(owned: true, in: app))
+        app.apply(.connected(account), to: .operator, route: nil)
+        #expect(visit.keepsVoiceNote(owned: true, in: app))
+        #expect(!visit.keepsVoiceNote(owned: false, in: app))
+        app.apply(.connected(GatewaySessionInfo(profileID: "ben")), to: .operator, route: nil)
+        #expect(!visit.keepsVoiceNote(owned: true, in: app))
+        app.connectedGatewayID = "gateway-b"
+        app.apply(.connected(account), to: .operator, route: nil)
+        #expect(!visit.keepsVoiceNote(owned: true, in: app))
     }
 
     @Test func `side chats list the most recently used first and only for their own chat`() throws {

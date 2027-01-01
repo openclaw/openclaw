@@ -126,8 +126,6 @@ struct ChatProTab: View {
     @State private var keepsSideChatDraft = false
     /// The shared voice-note recorder holds a note started in Side chat. The parent chat never shows or sends it.
     @State private var sideChatOwnsVoiceNote = false
-    @State private var sideChatPlace: ChatSideChatPlace?
-    @State private var sideChatNoteHolder: ChatSideChatPlace?
     /// Dictation was already running in the parent chat when Side chat opened; its words belong to the parent.
     @State private var parentHoldsDictation = false
     @State private var sideChatRequest: UUID?
@@ -140,23 +138,12 @@ struct ChatProTab: View {
     }
 
     private var sideChatOwner: ChatSideChatOwner? {
-        guard let gateway = self.appModel.chatTranscriptCacheGatewayID else { return nil }
-        return ChatSideChatOwner(
-            gateway: self.appModel.chatViewModelOwnerID(for: gateway),
-            profileID: self.appModel.connection.operator.connectedInfo?.profileID)
+        ChatSideChatOwner.current(in: self.appModel)
     }
 
     private func presentSideChat(_ visit: ChatSideChatVisit) {
         self.parentHoldsDictation = ChatSideChat.parentHoldsDictation(
             dictating: self.appModel.chatDictationPhase != .idle, sheetOpening: true, heldBefore: false)
-        if let model = self.viewModel, model.activeSessionEntry()?.isIncognitoSession == false,
-           let owner = self.sideChatOwner
-        {
-            self.sideChatPlace = ChatSideChatPlace(
-                key: visit.model.sessionKey, parent: model.currentSessionTarget, owner: owner)
-        } else {
-            self.sideChatPlace = nil
-        }
         self.sideChat = visit
     }
 
@@ -207,37 +194,8 @@ struct ChatProTab: View {
             }
             self.sideChatDraft = nil
         }
-        let key = visit.model.sessionKey
-        if self.sideChatNoteHolder?.key != key, self.sideChat?.model.sessionKey != key {
-            self.discardSideChatVoiceNote()
-        }
+        self.discardSideChatVoiceNote()
         visit.model.detachTransport()
-    }
-
-    private func carrySideChatVoiceNote() -> ChatSideChatPlace? {
-        var carried = self.sideChatNoteHolder
-        if let visit = self.sideChat, visit.id != self.sideChatDraft?.visit.id, self.sideChatOwnsVoiceNote,
-           let place = self.sideChatPlace, place.key == visit.model.sessionKey
-        {
-            carried = place
-        }
-        guard let held = carried else { return nil }
-        self.sideChatNoteHolder = nil
-        if self.appModel.connection.operator.connectedInfo == nil {
-            self.sideChatNoteHolder = held
-            return nil
-        }
-        if let target = self.viewModel?.currentSessionTarget, held.resumes(parent: target, owner: self.sideChatOwner) {
-            return held
-        }
-        self.discardSideChatVoiceNote()
-        return nil
-    }
-
-    private func releaseSideChatNoteHolder() {
-        guard self.sideChatNoteHolder != nil else { return }
-        self.sideChatNoteHolder = nil
-        self.discardSideChatVoiceNote()
     }
 
     private func discardSideChatDraft() {
@@ -932,7 +890,9 @@ struct ChatProTab: View {
                     recorderBusy: owns, sheetOpen: self.sideChat != nil, ownedBefore: self.sideChatOwnsVoiceNote)
             }
             .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
-                // A reconnect closes the sheet; an unsent draft stays for the same Gateway and person.
+                if self.sideChat?.keepsVoiceNote(owned: self.sideChatOwnsVoiceNote, in: self.appModel) == true {
+                    return
+                }
                 if let draft = self.sideChatDraft, draft.visit.model.isAwaitingSessionOpen {
                     if let owner = self.sideChatOwner, owner.profileID != nil, owner != draft.owner {
                         self.discardSideChatDraft()
@@ -940,19 +900,7 @@ struct ChatProTab: View {
                         self.keepsSideChatDraft = self.sideChat?.id == draft.visit.id
                     }
                 }
-                let reopened = self.carrySideChatVoiceNote()
                 self.sideChat = nil
-                if let reopened {
-                    self.presentSideChat(ChatSideChatVisit(
-                        key: reopened.key,
-                        appModel: self.appModel,
-                        incognito: false))
-                } else if self.sideChatOwnsVoiceNote, self.appModel.connection.operator.connectedInfo != nil,
-                          let target = self.viewModel?.currentSessionTarget, let owner = self.sideChatOwner,
-                          self.resumeSideChatDraft(parent: target, owner: owner)
-                {
-                    self.keepsSideChatDraft = false
-                }
             }
             .onDisappear {
                 self.sideChatRequest = nil
@@ -962,7 +910,6 @@ struct ChatProTab: View {
                 }
                 // A kept draft and its voice note end with this presenter.
                 self.discardSideChatDraft()
-                self.sideChatNoteHolder = nil
                 self.discardSideChatVoiceNote()
             }
             .task(id: self.sideChatGeneration) {
@@ -993,7 +940,6 @@ struct ChatProTab: View {
                 self.showsPeople = false
                 self.showsShare = false
                 self.discardSideChatDraft()
-                self.releaseSideChatNoteHolder()
                 self.sideChat = nil
                 self.sideChatRequest = nil
             }
