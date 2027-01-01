@@ -244,6 +244,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
   }
 
   const allowlistResolved = await resolveDiscordAllowlistConfig({
+    abortSignal: opts.abortSignal,
     accountId: account.accountId,
     token,
     guildEntries,
@@ -314,15 +315,24 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
     voiceEnabled,
   });
   const voiceManagerRef: { current: DiscordVoiceManager | null } = { current: null };
+  if (opts.abortSignal?.aborted) {
+    return;
+  }
   const threadBindings = threadBindingsEnabled
-    ? await discordProviderSessionRuntime.createThreadBindingManager({
-        accountId: account.accountId,
-        token,
-        cfg,
-        idleTimeoutMs: threadBindingIdleTimeoutMs,
-        maxAgeMs: threadBindingMaxAgeMs,
-      })
+    ? await discordProviderSessionRuntime.createThreadBindingManager(
+        {
+          accountId: account.accountId,
+          token,
+          cfg,
+          idleTimeoutMs: threadBindingIdleTimeoutMs,
+          maxAgeMs: threadBindingMaxAgeMs,
+        },
+        { abortSignal: opts.abortSignal },
+      )
     : discordProviderSessionRuntime.createNoopThreadBindingManager(account.accountId);
+  if (!threadBindings) {
+    return;
+  }
   let lifecycleStarted = false;
   let gatewaySupervisor: ReturnType<typeof createDiscordGatewaySupervisor> | undefined;
   let deactivateMessageHandler: (() => Promise<void>) | undefined;

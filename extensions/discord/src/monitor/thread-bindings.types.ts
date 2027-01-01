@@ -27,6 +27,7 @@ export type ThreadBindingManager = {
   listBySessionKey: (targetSessionKey: string) => ThreadBindingRecord[];
   listBindings: () => ThreadBindingRecord[];
   touchThread: (params: {
+    assertCurrent?: () => void;
     threadId: string;
     at?: number;
     persist?: boolean;
@@ -61,6 +62,7 @@ export type ThreadBindingManager = {
     farewellText?: string;
   }) => Promise<ThreadBindingRecord | null>;
   unbindBySessionKey: (params: {
+    assertCurrent?: () => void;
     targetSessionKey: string;
     targetKind?: ThreadBindingTargetKind;
     reason?: string;

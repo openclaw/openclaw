@@ -146,9 +146,10 @@ export function createAccountScopedBindingAdapterV2<T>(
         bindingId,
       });
       if (conversationId) {
+        // The writer checks authority before committing. Retirement after
+        // acknowledgement cannot turn that committed touch into a failure.
         await params.touchConversationAsync(conversationId, at);
       }
-      params.assertCurrent();
     },
     assertCurrent: params.assertCurrent,
     listBySessionAsync: async (sessionKey) => {

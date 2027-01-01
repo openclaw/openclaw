@@ -52,6 +52,15 @@ function registerBindingOwner(initial: SessionBindingRecord) {
   };
 }
 
+function bindingContext() {
+  return withConversationBindingRouteFacts(
+    { sessionKey: "agent:main:bound", agentId: "main", SessionKey: "agent:main:bound" },
+    resolveConversationBindingSelection(ownerBinding),
+    "main",
+    conversation,
+  ) as MsgContext & { sessionKey: string; agentId: string };
+}
+
 function startClaimDuringReload() {
   const previous = new PluginInstance("claim-owner");
   const replacement = new PluginInstance("claim-owner");
@@ -68,12 +77,7 @@ function startClaimDuringReload() {
   const runner = createHookRunner(registry, { catchErrors: true });
   const release = previous.reserveReplacement();
   previous.quiesce();
-  const ctx = withConversationBindingRouteFacts(
-    { sessionKey: "agent:main:bound", agentId: "main", SessionKey: "agent:main:bound" },
-    resolveConversationBindingSelection(ownerBinding),
-    "main",
-    conversation,
-  ) as MsgContext & { sessionKey: string; agentId: string };
+  const ctx = bindingContext();
   const prepare = vi.fn(() => assertPreparedConversationBindingRouteCurrent(ctx));
   const claim = runner.runInboundClaimForPluginOutcome(
     "claim-owner",
@@ -102,6 +106,18 @@ afterEach(() => {
 });
 
 describe("plugin-owned conversation claim across a plugin reload", () => {
+  it("requests a retry if the owner changes during inspection with identical binding facts", async () => {
+    registerBindingOwner(ownerBinding);
+    const read = assertPreparedConversationBindingRouteCurrent(bindingContext());
+    const rejected = expect(read).rejects.toMatchObject({
+      name: "SessionWorkStartChangedError",
+      code: "SESSION_WORK_START_CHANGED",
+      message: "Conversation binding owner changed while preparing the reply. Retry the message.",
+    });
+    registerBindingOwner(ownerBinding);
+    await rejected;
+  });
+
   it("delivers the claim to the replacement while the binding still belongs to the plugin", async () => {
     registerBindingOwner(ownerBinding);
     const reload = startClaimDuringReload();

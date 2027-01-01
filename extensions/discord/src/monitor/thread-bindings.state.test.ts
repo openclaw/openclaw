@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type {
@@ -81,6 +82,27 @@ const storeOptions = { namespace: "thread-bindings", maxEntries: 10_000 };
 const bindingScope = { channel: "discord", accountId: "work" };
 const nativeStore = (options: OpenKeyedStoreOptions = storeOptions) =>
   createPluginStateSyncKeyedStoreForTests<ThreadBindingRecord>("discord", options);
+
+function installSQLiteStore(when: "before" | "after", pause: () => Promise<void>) {
+  stores.openKeyedStoreV2.mockImplementation((options) => {
+    const store = createPluginStateKeyedStoreV2ForTests<ThreadBindingRecord>("discord", options, {
+      assertCurrent() {},
+    });
+    return {
+      ...store,
+      register: async (...args: Parameters<typeof store.register>) => {
+        if (when === "before") {
+          await pause();
+        }
+        await store.register(...args);
+        if (when === "after") {
+          await pause();
+        }
+      },
+    };
+  });
+  stores.openSyncKeyedStore.mockImplementation(nativeStore);
+}
 
 function expectStoredField<K extends keyof ThreadBindingRecord>(
   store: Pick<PluginStateSyncKeyedStore<ThreadBindingRecord>, "lookup">,
@@ -270,6 +292,325 @@ it("does not turn revoked bind authority into an in-memory fallback", async () =
   expect(manager.getByThreadId("thread-1")).toEqual(persistedBinding().value);
 });
 
+it.each([false, true])(
+  "keeps inherited SQLite expiry through replacement and reload (auxiliary first=%s)",
+  async (auxiliaryFirst) => {
+    await withOpenClawTestState({ label: "discord-binding-expiry" }, async () => {
+      try {
+        installSQLiteStore("after", async () => {});
+        const store = nativeStore();
+        const old = { idleTimeoutMs: 86_400_000, maxAgeMs: 0 };
+        const next = { idleTimeoutMs: 0, maxAgeMs: 3_600_000 };
+        const at = Date.now() - 7_200_000;
+        const original = persistedBinding(undefined, { boundAt: at, lastActivityAt: at });
+        const partial = persistedBinding(undefined, {
+          threadId: "partial",
+          idleTimeoutMs: 0,
+          boundAt: at,
+          lastActivityAt: at,
+        });
+        const sibling = persistedBinding(undefined, { accountId: "personal" });
+        for (const row of [original, partial, sibling]) {
+          store.register(row.key, row.value);
+        }
+        const options = { cfg: EMPTY_DISCORD_TEST_CONFIG, accountId: "work", enableSweeper: false };
+        const createAuxiliary = () =>
+          createThreadBindingManager({ ...options, ...old, persist: false });
+        const first = auxiliaryFirst ? await createAuxiliary() : undefined;
+        const provider = await createThreadBindingManager(
+          { ...options, ...old, persist: true },
+          {},
+        );
+        assert(provider);
+        const auxiliary = first ?? (await createAuxiliary());
+        const lookup = (conversationId: string) =>
+          getSessionBindingService().resolveByConversationAsync({
+            ...bindingScope,
+            conversationId,
+          });
+        await expect(lookup("thread-1")).resolves.toMatchObject({
+          expiresAt: at + old.idleTimeoutMs,
+        });
+        await provider.stop();
+        const replacement = await createThreadBindingManager(
+          { ...options, ...next, persist: true },
+          {},
+        );
+        assert(replacement);
+        await expect(lookup("thread-1")).resolves.toMatchObject({
+          expiresAt: at + old.idleTimeoutMs,
+        });
+        expect(store.lookup(original.key)).toEqual({ ...original.value, ...old });
+        expect(store.lookup(partial.key)).toEqual({ ...partial.value, maxAgeMs: 0 });
+        expect(store.lookup(sibling.key)).toEqual(sibling.value);
+        const created = await replacement.bindTarget({
+          ...replacementTarget,
+          threadId: "thread-2",
+        });
+        assert(created);
+        expect(store.lookup("work:thread-2")).toMatchObject(next);
+        await auxiliary.stop();
+        await replacement.stop();
+        await resetThreadBindingsForTests();
+        const reopened = await createThreadBindingManager(
+          { ...options, ...next, persist: true },
+          {},
+        );
+        assert(reopened);
+        await expect(lookup("thread-1")).resolves.toMatchObject({
+          expiresAt: at + old.idleTimeoutMs,
+        });
+        await expect(lookup("thread-2")).resolves.toMatchObject({
+          expiresAt: created.boundAt + next.maxAgeMs,
+        });
+        await reopened.stop();
+      } finally {
+        await resetThreadBindingsForTests();
+        resetPluginStateStoreForTests();
+      }
+    });
+  },
+);
+
+it.each([
+  ["before", "touch"],
+  ["after", "touch"],
+  ["before", "delete"],
+  ["after", "delete"],
+  ["before", "abort"],
+  ["after", "abort"],
+] as const)("checks expiry ownership %s SQLite commit during %s", async (when, action) => {
+  await withOpenClawTestState({ label: "discord-binding-recheck" }, async () => {
+    try {
+      const row = persistedBinding();
+      const store = nativeStore();
+      store.register(row.key, row.value);
+      const controller = new AbortController();
+      let changed = false;
+      installSQLiteStore(when, async () => {
+        if (changed) {
+          return;
+        }
+        changed = true;
+        if (action === "abort") {
+          controller.abort();
+        } else if (action === "touch") {
+          auxiliary.touchThreadSync({ threadId: "thread-1", at: 300 });
+        } else {
+          unbind({ targetSessionKey: row.value.targetSessionKey, sendFarewell: false });
+        }
+      });
+      const auxiliary = await persistentManager();
+      const current = await createThreadBindingManager(
+        {
+          cfg: EMPTY_DISCORD_TEST_CONFIG,
+          accountId: "work",
+          persist: true,
+          enableSweeper: false,
+          maxAgeMs: 3_600_000,
+        },
+        { abortSignal: controller.signal },
+      );
+      expect(changed).toBe(true);
+      if (action === "abort") {
+        expect(current).toBeUndefined();
+        expect(auxiliary.getMaxAgeMs()).toBe(0);
+        expect(store.lookup(row.key)?.maxAgeMs).toBe(when === "after" ? 0 : undefined);
+      } else {
+        assert(current);
+        expect(current.getMaxAgeMs()).toBe(3_600_000);
+        if (action === "touch") {
+          expect(store.lookup(row.key)).toMatchObject({ lastActivityAt: 300, maxAgeMs: 0 });
+        } else {
+          expect(store.lookup(row.key)).toBeUndefined();
+        }
+        await current.stop();
+      }
+      expect(auxiliary.getByThreadId("thread-1")).toEqual(store.lookup(row.key));
+      await auxiliary.stop();
+    } finally {
+      await resetThreadBindingsForTests();
+      resetPluginStateStoreForTests();
+    }
+  });
+});
+
+it("keeps routing while an inherited expiry save is deferred across provider stops", async () => {
+  await withOpenClawTestState({ label: "discord-expiry-deferred" }, async () => {
+    try {
+      let writes = 0;
+      installSQLiteStore("before", async () => {
+        writes++;
+        if (writes === 2 || writes === 3) {
+          throw new Error("expiry write unavailable");
+        }
+      });
+      const store = nativeStore();
+      const at = Date.now() - 7_200_000;
+      const ids = ["thread-1", "thread-2"];
+      for (const threadId of ids) {
+        const row = persistedBinding(undefined, { threadId, boundAt: at, lastActivityAt: at });
+        store.register(row.key, row.value);
+      }
+      const start = (maxAgeMs: number) =>
+        createThreadBindingManager(
+          {
+            cfg: EMPTY_DISCORD_TEST_CONFIG,
+            accountId: "work",
+            persist: true,
+            enableSweeper: false,
+            idleTimeoutMs: 0,
+            maxAgeMs,
+          },
+          {},
+        );
+      const expectBoth = async () => {
+        for (const conversationId of ids) {
+          await expect(
+            getSessionBindingService().resolveByConversationAsync({
+              ...bindingScope,
+              conversationId,
+            }),
+          ).resolves.toMatchObject({ targetSessionKey: "agent:main:subagent:child" });
+        }
+      };
+      const original = await start(0);
+      assert(original);
+      expect(writes).toBe(2);
+      expect(ids.filter((id) => store.lookup("work:" + id)?.maxAgeMs === 0)).toHaveLength(1);
+      await expectBoth();
+      await original.stop();
+
+      const deferred = await start(3_600_000);
+      assert(deferred);
+      expect(writes).toBe(3);
+      expect(deferred.getMaxAgeMs()).toBe(0);
+      await expectBoth();
+      await expect(
+        deferred.bindTarget({ ...replacementTarget, threadId: "during" }),
+      ).resolves.toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 0 });
+      await deferred.stop();
+
+      const beforeRecovery = writes;
+      const recovered = await start(3_600_000);
+      assert(recovered);
+      expect(writes).toBe(beforeRecovery + 1);
+      expect(recovered.getMaxAgeMs()).toBe(3_600_000);
+      await expect(
+        recovered.bindTarget({ ...replacementTarget, threadId: "after" }),
+      ).resolves.toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 3_600_000 });
+      for (const id of ids) {
+        expect(store.lookup("work:" + id)).toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 0 });
+      }
+      await recovered.stop();
+      await resetThreadBindingsForTests();
+      const reopened = await start(3_600_000);
+      assert(reopened);
+      await expectBoth();
+      expect(reopened.getByThreadId("during")?.maxAgeMs).toBe(0);
+      expect(reopened.getByThreadId("after")?.maxAgeMs).toBe(3_600_000);
+      await reopened.stop();
+    } finally {
+      await resetThreadBindingsForTests();
+      resetPluginStateStoreForTests();
+    }
+  });
+});
+
+it("defers new expiry limits even after a failed best-effort touch", async () => {
+  const row = persistedBinding();
+  const rows = installCanonicalRows([row]);
+  const current = await persistentManager();
+  stores.register
+    .mockRejectedValueOnce(new Error("touch failed"))
+    .mockRejectedValueOnce(new Error("window save failed"));
+  await current.touchThread({ threadId: "thread-1", at: 300 });
+  const replace = () =>
+    createThreadBindingManager(
+      {
+        cfg: EMPTY_DISCORD_TEST_CONFIG,
+        accountId: "work",
+        persist: true,
+        enableSweeper: false,
+        maxAgeMs: 3_600_000,
+      },
+      {},
+    );
+  const deferred = await replace();
+  assert(deferred);
+  expect(deferred.getMaxAgeMs()).toBe(0);
+  await deferred.stop();
+  expect(current.getMaxAgeMs()).toBe(0);
+  expect(current.getByThreadId("thread-1")?.maxAgeMs).toBeUndefined();
+  expect(rows.get(row.key)).toEqual(row.value);
+  const provider = await replace();
+  assert(provider);
+  expect(rows.get(row.key)).toMatchObject({ lastActivityAt: 300, maxAgeMs: 0 });
+  expect(provider.getMaxAgeMs()).toBe(3_600_000);
+  await provider.stop();
+  await current.stop();
+});
+
+it.each([true, false])(
+  "returns the acknowledged touch outcome on retirement (target first=%s)",
+  async (targetFirst) => {
+    await withOpenClawTestState({ label: "discord-provider-touch" }, async () => {
+      const entered = createDeferred<void>();
+      const finish = createDeferred<void>();
+      let outcome: Promise<void> | undefined;
+      try {
+        installSQLiteStore("after", async () => {
+          entered.resolve();
+          await finish.promise;
+        });
+        const store = nativeStore();
+        for (const threadId of ["thread-a", "thread-b"]) {
+          const row = persistedBinding(undefined, { threadId, idleTimeoutMs: 0, maxAgeMs: 0 });
+          store.register(row.key, row.value);
+        }
+        const provider = await createThreadBindingManager(
+          {
+            accountId: "work",
+            cfg: EMPTY_DISCORD_TEST_CONFIG,
+            persist: true,
+            enableSweeper: false,
+          },
+          {},
+        );
+        assert(provider);
+        const auxiliary = await createTestManager();
+        // Use snapshot order. SQLite does not promise insertion order when restoring bindings.
+        const selected = provider.listBindings()[targetFirst ? 0 : 1];
+        assert(selected);
+        const { threadId } = selected;
+        const bindingId = "work:" + threadId;
+        const touch = getSessionBindingService().touchAsync(bindingId, 200, bindingScope);
+        outcome = targetFirst
+          ? expect(touch).resolves.toBeUndefined()
+          : expect(touch).rejects.toThrow("changed during persistence after 1 acknowledged writes");
+        await Promise.race([
+          entered.promise,
+          outcome.then(() => {
+            throw new Error("touch settled before any write was acknowledged");
+          }),
+        ]);
+        await provider.stop();
+        finish.resolve();
+        await outcome;
+        const expected = targetFirst ? 200 : 100;
+        expect(store.lookup(bindingId)?.lastActivityAt).toBe(expected);
+        expect(auxiliary.getByThreadId(threadId)?.lastActivityAt).toBe(expected);
+        await auxiliary.stop();
+      } finally {
+        finish.resolve();
+        await Promise.allSettled([outcome]);
+        await resetThreadBindingsForTests();
+        resetPluginStateStoreForTests();
+      }
+    });
+  },
+);
+
 it.each([
   "committed-intro-unbind",
   "committed-intro-touch",
@@ -297,24 +638,7 @@ it.each([
       : undefined;
     const queuedOperation = boundary.startsWith("queued-");
     const removes = boundary === "committed-intro-unbind" || boundary === "queued-unbind";
-    stores.openKeyedStoreV2.mockImplementation((options) => {
-      const store = createPluginStateKeyedStoreV2ForTests<ThreadBindingRecord>("discord", options, {
-        assertCurrent() {},
-      });
-      return {
-        ...store,
-        register: async (...args: Parameters<typeof store.register>) => {
-          if (boundary === "stopping-unbind") {
-            await pause();
-          }
-          await store.register(...args);
-          if (queuedOperation || introOperation) {
-            await pause();
-          }
-        },
-      };
-    });
-    stores.openSyncKeyedStore.mockImplementation(nativeStore);
+    installSQLiteStore(boundary === "stopping-unbind" ? "before" : "after", pause);
     const saved = persistedBinding();
     const originalTarget = { targetSessionKey: saved.value.targetSessionKey };
     const bindingTarget = introOperation

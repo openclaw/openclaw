@@ -4,6 +4,7 @@ import {
   rethrowIncognitoSessionError,
 } from "openclaw/plugin-sdk/acp-runtime";
 import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { expect, it, vi } from "vitest";
 import { getDiscordRuntime } from "../runtime.js";
@@ -15,6 +16,11 @@ import {
   installThreadBindingLifecycleTestHooks,
   useRealAcpSessionEntryRead,
 } from "./thread-bindings.lifecycle.test-support.js";
+import { createThreadBindingManager } from "./thread-bindings.manager.js";
+import {
+  drainThreadBindingMutations,
+  runThreadBindingMutation,
+} from "./thread-bindings.persistence.js";
 import { resetThreadBindingsForTests } from "./thread-bindings.test-support.js";
 import type { ThreadBindingRecord } from "./thread-bindings.types.js";
 
@@ -319,6 +325,38 @@ it("forwards classification facts/current authority and refuses native creation 
   );
   expect(forwardedAuthorityCalls).toBe(1);
   expect(hoisted.createThreadDiscord).not.toHaveBeenCalled();
+});
+
+it("ignores a cancelled startup queued behind a binding mutation", async () => {
+  const options = { accountId: "runtime", cfg: EMPTY_DISCORD_TEST_CONFIG };
+  const current = await createTestThreadBindingManager({ ...options, token: "token-new" });
+  const controller = new AbortController();
+  const gate = createDeferred<void>();
+  const holding = runThreadBindingMutation(() => gate.promise);
+  const held = drainThreadBindingMutations();
+  const late = createThreadBindingManager(
+    { ...options, token: "token-old" },
+    { abortSignal: controller.signal },
+  );
+  try {
+    await vi.waitFor(() => expect(drainThreadBindingMutations()).not.toBe(held));
+    controller.abort();
+  } finally {
+    gate.resolve();
+    await holding;
+  }
+
+  const obsolete = await late;
+  await obsolete?.stop();
+  await bindTestThread(current, {
+    threadId: undefined,
+    createThread: true,
+    webhookId: undefined,
+    webhookToken: undefined,
+  });
+  expectThreadCreate("parent-1", { ...options, token: "token-new" });
+  expect(obsolete).toBeUndefined();
+  await current.stop();
 });
 
 it("keeps current config and refreshed tokens after a retired manager stops again", async () => {

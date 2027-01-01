@@ -21,13 +21,25 @@ import type {
   ThreadBindingTargetKind,
 } from "./thread-bindings.types.js";
 
+export type ThreadBindingDefaults = { idleTimeoutMs: number; maxAgeMs: number };
+
+export type ThreadBindingOwner = ThreadBindingManager & {
+  acquireLease: (provider?: {
+    defaults: ThreadBindingDefaults;
+    persist: boolean;
+    enableSweeper: boolean;
+    abortSignal?: AbortSignal;
+  }) => ThreadBindingManager;
+};
+
 type ThreadBindingsGlobalState = {
-  managersByAccountId: Map<string, ThreadBindingManager>;
+  managersByAccountId: Map<string, ThreadBindingOwner>;
   bindingsByThreadId: Map<string, ThreadBindingRecord>;
   bindingsBySessionKey: Map<string, Set<string>>;
   tokensByAccountId: Map<string, string>;
   reusableWebhooksByAccountChannel: Map<string, { webhookId: string; webhookToken: string }>;
   persistByAccountId: Map<string, boolean>;
+  deferredExpiryDefaults: Map<string, ThreadBindingDefaults>;
   loadedBindings: boolean;
   loadingBindings?: Promise<void>;
   loadedPersistentBindings: boolean;
@@ -48,6 +60,7 @@ function createThreadBindingsGlobalState(): ThreadBindingsGlobalState {
     tokensByAccountId: new Map(),
     reusableWebhooksByAccountChannel: new Map(),
     persistByAccountId: new Map(),
+    deferredExpiryDefaults: new Map(),
     loadedBindings: false,
     loadedPersistentBindings: false,
     persistenceAvailable: true,
@@ -331,6 +344,7 @@ export function removeBindingRecord(bindingKeyRaw: string): ThreadBindingRecord 
 function beginBindingsLoad() {
   THREAD_BINDINGS_STATE.loadedBindings = true;
   BINDINGS_BY_THREAD_ID.clear();
+  THREAD_BINDINGS_STATE.deferredExpiryDefaults.clear();
   BINDINGS_BY_SESSION_KEY.clear();
   REUSABLE_WEBHOOKS_BY_ACCOUNT_CHANNEL.clear();
   THREAD_BINDINGS_STATE.loadedPersistentBindings = false;

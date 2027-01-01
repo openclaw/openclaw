@@ -1,6 +1,7 @@
 import { normalizeAccountId } from "openclaw/plugin-sdk/routing";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { assertSessionBindingAdapterSelected } from "openclaw/plugin-sdk/thread-bindings-runtime";
 import {
   createAccountScopedBindingAdapterV2,
   projectThreadBindingRecord,
@@ -34,7 +35,19 @@ export function createThreadBindingSessionAdapter(params: {
   resolveCurrentCfg: () => OpenClawConfig;
   resolveCurrentToken: () => string | undefined;
   assertCurrent: () => void;
+  abortSignal?: AbortSignal;
 }): SessionBindingAdapterV2 {
+  const scope = { channel: "discord", accountId: params.accountId };
+  const assertCurrent = () => {
+    assertSessionBindingAdapterSelected(scope, adapter);
+    params.assertCurrent();
+  };
+  // Shutdown can wait for voice cleanup. The selected adapter still serves
+  // session-wide reads, but the retiring provider cannot start another write.
+  const assertWritable = () => {
+    assertCurrent();
+    params.abortSignal?.throwIfAborted();
+  };
   const serializeBinding = (record: ThreadBindingRecord): SessionBindingRecord => {
     const defaults = params.defaults;
     const bindingId = resolveBindingRecordKey(record) ?? `${record.accountId}:${record.threadId}`;
@@ -57,15 +70,18 @@ export function createThreadBindingSessionAdapter(params: {
     });
   };
 
-  return createAccountScopedBindingAdapterV2({
-    assertCurrent: params.assertCurrent,
-    channel: "discord",
-    accountId: params.accountId,
+  const adapter: SessionBindingAdapterV2 = createAccountScopedBindingAdapterV2({
+    assertCurrent,
+    ...scope,
     capabilities: {
       placements: ["current", "child"],
     },
     bind: async (input) => {
-      const assertCurrent = input.assertCurrent;
+      const assertBindingCurrent = () => {
+        assertWritable();
+        input.assertCurrent?.();
+      };
+      assertBindingCurrent();
       if (input.conversation.channel !== "discord") {
         return null;
       }
@@ -89,13 +105,9 @@ export function createThreadBindingSessionAdapter(params: {
         metadata: { ...previous?.metadata, ...metadata },
         agentId: normalizeOptionalString(metadata.agentId) ?? previous?.agentId,
         channel: "Discord",
-        assertCurrent: () => {
-          params.assertCurrent();
-          assertCurrent?.();
-        },
+        assertCurrent: assertBindingCurrent,
       });
-      params.assertCurrent();
-      assertCurrent?.();
+      assertBindingCurrent();
       const threadId = createThread ? undefined : conversationId || undefined;
       let channelId: string | undefined;
 
@@ -125,7 +137,7 @@ export function createThreadBindingSessionAdapter(params: {
         boundBy: normalizeOptionalString(metadata.boundBy),
         introText: normalizeOptionalString(metadata.introText),
         metadata,
-        ...(assertCurrent ? { assertCurrent } : {}),
+        assertCurrent: assertBindingCurrent,
       });
       return bound ? serializeBinding(bound) : null;
     },
@@ -138,7 +150,7 @@ export function createThreadBindingSessionAdapter(params: {
       return {
         records,
         assertCurrent: () => {
-          params.assertCurrent();
+          assertCurrent();
           if (
             refs.some(
               (ref, index) => params.manager.getByThreadId(ref.conversationId) !== records[index],
@@ -152,13 +164,29 @@ export function createThreadBindingSessionAdapter(params: {
     listBySessionKey: params.manager.listBySessionKey,
     getByConversation: (ref) => params.manager.getByThreadId(ref.conversationId),
     touchConversation: (threadId, at) =>
-      params.manager.touchThreadSync({ threadId, at, persist: true }),
+      params.manager.touchThreadSync({
+        threadId,
+        at,
+        persist: true,
+        assertCurrent: assertWritable,
+      }),
     touchConversationAsync: (threadId, at) =>
-      params.manager.touchThread({ threadId, at, persist: true }),
-    unbindConversation: (threadId, reason) => params.manager.unbindThread({ threadId, reason }),
+      params.manager.touchThread({
+        threadId,
+        at,
+        persist: true,
+        assertCurrent: assertWritable,
+      }),
+    unbindConversation: (threadId, reason) =>
+      params.manager.unbindThread({ threadId, reason, assertCurrent: assertWritable }),
     unbindBySessionKey: (targetSessionKey, reason) =>
-      params.manager.unbindBySessionKey({ targetSessionKey, reason }),
+      params.manager.unbindBySessionKey({
+        targetSessionKey,
+        reason,
+        assertCurrent: assertWritable,
+      }),
   });
+  return adapter;
 }
 
 export function createNoopThreadBindingManager(accountIdRaw?: string): ThreadBindingManager {
@@ -166,11 +194,8 @@ export function createNoopThreadBindingManager(accountIdRaw?: string): ThreadBin
   let stopped = false;
   const adapter: SessionBindingAdapterV2 = {
     version: 2,
-    assertCurrent: () => {
-      if (stopped) {
-        throw new Error("Discord thread binding manager was retired");
-      }
-    },
+    assertCurrent: () =>
+      assertSessionBindingAdapterSelected({ channel: "discord", accountId }, adapter),
     channel: "discord",
     accountId,
     capabilities: { bindSupported: false, unbindSupported: false, placements: [] },

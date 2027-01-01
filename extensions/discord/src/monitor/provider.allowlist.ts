@@ -126,6 +126,7 @@ function collectGuildUserEntries(guildEntries: GuildEntries): Set<string> {
 }
 
 export async function resolveDiscordAllowlistConfig(params: {
+  abortSignal?: AbortSignal;
   accountId: string;
   token: string;
   guildEntries: GuildEntries | undefined;
@@ -266,7 +267,9 @@ export async function resolveDiscordAllowlistConfig(params: {
       }
     })();
   }
-  setDiscordPolicyBindings(params.accountId, channelPolicyBindings, guildPolicyBindings);
+  if (!params.abortSignal?.aborted) {
+    setDiscordPolicyBindings(params.accountId, channelPolicyBindings, guildPolicyBindings);
+  }
 
   if (isDangerousNameMatchingEnabled(params.discordConfig)) {
     allowFrom = await resolveUserAllowlist(

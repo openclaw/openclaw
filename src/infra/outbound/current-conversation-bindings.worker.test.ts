@@ -465,6 +465,44 @@ it("keeps account touch bytes identical and rejects a manager shadowed by anothe
   expect(row.get(original.bindingId)).toEqual(expected);
 });
 
+it("rejects a session list if an account is disabled during the generic SQLite read", async () => {
+  const manager = createManager(managerOptions());
+  const disabled: SessionBindingAdapter = {
+    channel: "fixture",
+    accountId: "owner",
+    listBySession: () => [],
+    resolveByConversation: () => null,
+  };
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+    unregisterSessionBindingAdapter({ ...disabled, adapter: disabled });
+    manager.stop();
+  });
+  const key = "agent:main:listed";
+  const bound = await bindSession(record("listed", "owner").conversation, key, {
+    boundBy: "operator",
+  });
+  await expect(service.listBySessionAsync(key)).resolves.toEqual([bound]);
+
+  // Only the unscoped read encounters this expired row. The account's
+  // result is already buffered when SQLite asks to prune the generic binding.
+  const expired = await bindSession(internalConversation("expired-other"), key);
+  seed({ ...expired, expiresAt: 1 });
+  const query = bindingRows();
+  expect(query.get(expired.bindingId)).toBeDefined();
+  probe.admission(admission, (request, grant, admit) => {
+    if (request.stage === "transaction") {
+      registerSessionBindingAdapter(disabled);
+    }
+    admit(request, grant);
+  });
+  await expect(service.listBySessionAsync(key)).rejects.toMatchObject({
+    code: "BINDING_ADAPTER_UNAVAILABLE",
+  });
+  expect(query.get(expired.bindingId)).toBeUndefined();
+  expect(query.get(bound.bindingId)).toBeDefined();
+});
+
 it("joins expiry pruning refused by the stopped manager without deleting its row", async () => {
   const manager = createManager(managerOptions());
   onTestFinished(() => {

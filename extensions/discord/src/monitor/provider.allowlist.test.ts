@@ -10,6 +10,7 @@ import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import * as channels from "../resolve-channels.js";
 import * as users from "../resolve-users.js";
 import { resolveDiscordGuildEntry, resolveDiscordChannelConfigWithFallback } from "./allow-list.js";
+import { createDiscordLivePolicyReader } from "./live-policy.js";
 import { resolveDiscordAllowlistConfig } from "./provider.allowlist.js";
 
 const denyExec = { deny: ["exec"] };
@@ -122,6 +123,58 @@ it.each(["unresolved", "failed", "removed"])(
 
     expect(getDiscordChannelPolicyBinding("work", "145", "ops")).toBeUndefined();
     expect(findDiscordGuildPolicyKey("work", "145")).toBeUndefined();
+  },
+);
+
+it.each(["resolved", "unresolved", "failed"])(
+  "keeps the replacement provider's mappings when an aborted lookup finishes (%s)",
+  async (outcome) => {
+    const controller = new AbortController();
+    const lookup = Promise.withResolvers<channels.DiscordChannelResolution[]>();
+    vi.mocked(channels.resolveDiscordChannelAllowlist)
+      .mockReturnValueOnce(lookup.promise)
+      .mockResolvedValueOnce([resolvedChannel("ops/general")]);
+    const previous = { previous: { channels: { general: {} } } };
+    const cfg = { channels: { discord: { guilds: previous } } };
+    // The reader must forward cancellation into the lookup. Rejecting the
+    // read afterwards alone would still let stale mappings reach tool policy.
+    const earlier =
+      outcome === "resolved"
+        ? expect(
+            createDiscordLivePolicyReader({
+              cfg,
+              readConfig: () => cfg,
+              accountId: "default",
+              token: "synthetic-token",
+              discordRestFetch: vi.fn(),
+              abortSignal: controller.signal,
+            })(),
+          ).rejects.toMatchObject({ name: "AbortError" })
+        : resolve({ abortSignal: controller.signal, guildEntries: previous });
+    const guilds = { ops: { channels: { general: { tools: allowRead } } } };
+    try {
+      expect(channels.resolveDiscordChannelAllowlist).toHaveBeenCalledOnce();
+      controller.abort();
+      await resolve({ guildEntries: guilds });
+    } finally {
+      if (outcome === "failed") {
+        lookup.reject(new Error("synthetic lookup failure"));
+      } else {
+        lookup.resolve(outcome === "resolved" ? [resolvedChannel("previous/general")] : []);
+      }
+      await earlier;
+    }
+
+    expect(findDiscordGuildPolicyKey("default", "145")).toBe("ops");
+    expect(getDiscordChannelPolicyBinding("default", "ops", "general")).toBe("246");
+    expect(
+      resolveDiscordGroupToolPolicy({
+        accountId: "default",
+        groupSpace: "145",
+        groupId: "246",
+        cfg: { channels: { discord: { guilds } } },
+      }),
+    ).toEqual(allowRead);
   },
 );
 
