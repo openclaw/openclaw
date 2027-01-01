@@ -3,10 +3,7 @@ import {
   type DispatchProcessedNote,
 } from "../../auto-reply/reply/dispatch-processed-outcome.js";
 import { clearChannelHistoryIfEnabled } from "../../auto-reply/reply/history.js";
-import {
-  createDiagnosticTraceContextFromActiveScope,
-  runWithDiagnosticTraceContext,
-} from "../../infra/diagnostic-trace-context.js";
+import { runWithPreparedMessageTrace } from "../../infra/diagnostic-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getPluginServiceSchedulerBinding } from "../../plugins/service-scheduler-binding.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
@@ -141,8 +138,7 @@ export async function runPreparedChannelTurnCore<
   params: PreparedChannelTurn<TDispatchResult>,
   options: { suppressObserveOnlyDispatch: boolean },
 ): Promise<ChannelTurnResult<TDispatchResult>> {
-  const trace = createDiagnosticTraceContextFromActiveScope();
-  return await runWithDiagnosticTraceContext(trace, async () => {
+  return await runWithPreparedMessageTrace(async () => {
     const admission = params.admission ?? ({ kind: "dispatch" } as const);
     const outboundEchoDrop = resolveOutboundEchoDrop(params);
     if (outboundEchoDrop) {
@@ -303,7 +299,7 @@ export async function runPreparedChannelTurnCore<
     } finally {
       clearPendingHistoryAfterTurn(params.history);
     }
-  });
+  }, params.runDispatchLifecycle);
 }
 
 export async function runPreparedChannelTurn<

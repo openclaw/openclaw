@@ -726,7 +726,7 @@ function buildFailureAlertPayload(params: {
         : refusal &&
             params.failureNotificationDetail?.kind !== "missing-creator-channel" &&
             params.failureNotificationDetail?.kind !== "sender-not-owner"
-          ? [cronRefusalDetail(refusal)]
+          ? [cronRefusalDetail(refusal, params.job)]
           : cronFailureDetailLines(
               keyHint || accountHint || unconfirmedAuth ? "auth_permanent" : errorReason,
               params.failureNotificationDetail,
