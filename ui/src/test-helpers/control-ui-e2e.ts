@@ -1044,6 +1044,12 @@ function installControlUiMockGateway(
     if (waitingChatInputs.some((waiting) => waiting.runId === runId)) {
       return true;
     }
+    const replaced = waitingChatInputs.find((waiting) => waiting.runId === params.replacesQueued);
+    if (replaced) {
+      Object.assign(replaced, { runId, params });
+      emitChatInputChange(replaced.sessionKey, "agent.input.queued");
+      return true;
+    }
     const row = sessions.read(
       typeof params.sessionKey === "string" ? params.sessionKey : scenario.sessionKey,
     );
