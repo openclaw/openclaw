@@ -244,12 +244,13 @@ it("settles an in-flight question only on original browsers that retain access",
   await Promise.resolve();
   expect(mocks.send).toHaveBeenCalledOnce();
 
-  const current = subscriptions.map((subscription) =>
-    subscription.deviceId === "rebound"
-      ? Object.assign({}, subscription, { userProfileId: "another-person" })
-      : subscription,
+  const rebound = askingBrowser("rebound");
+  rebound.userProfileId = "another-person";
+  setBrowsers(
+    ...subscriptions.filter((subscription) => subscription.deviceId !== "rebound"),
+    rebound,
+    askingBrowser("new-browser"),
   );
-  setBrowsers(...current, askingBrowser("new-browser"));
   mocks.paired.mockReturnValue(
     mocks.paired().filter((device: { deviceId: string }) => device.deviceId !== "revoked"),
   );
