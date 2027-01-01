@@ -29,7 +29,11 @@ import {
 } from "../config/sessions/session-transcript-worker-resources.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
-import { DEFAULT_WORKER_PENDING_TASKS } from "../infra/worker-task-capacity.js";
+import {
+  DEFAULT_WORKER_PENDING_BYTES,
+  DEFAULT_WORKER_PENDING_TASKS,
+} from "../infra/worker-task-capacity.js";
+import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { getRpcSourceIdentity } from "../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { observeGatewayRunExecution } from "./agent-command.test-helpers.js";
@@ -293,22 +297,31 @@ test("rejects a foreign write-only device without cancellation effects", async (
   }
 });
 
-async function fillAfterSetup(
-  reads: MockInstance<typeof sessionStoreLane.pool.run>,
-  lane = sessionStoreLane,
-) {
-  for (const read of reads.mock.results) {
-    if (read.type === "return") {
-      await read.value;
+async function fillAfterSetup(lane = sessionStoreLane) {
+  const { pool } = lane;
+  while (pool.getSnapshot().pendingTasks > 0) {
+    try {
+      await pool.run(
+        () => {
+          throw new Error("Expected setup reads to hold the pool byte budget");
+        },
+        { inputBytes: DEFAULT_WORKER_PENDING_BYTES },
+      );
+    } catch (error) {
+      if (
+        !(error instanceof WorkerTaskError) ||
+        error.code !== "overloaded" ||
+        !error.capacityAvailable
+      ) {
+        throw error;
+      }
+      await error.capacityAvailable;
     }
   }
-  reads.mockRestore();
   return fillSessionStoreQueue(lane);
 }
 
 test("confirms Stop while ordinary session reads are still pending", async () => {
-  using storeReads = vi.spyOn(sessionStoreLane.pool, "run");
-  using historyReads = vi.spyOn(historyLane.pool, "run");
   const owner = await openOperator("busy-owner");
   const foreign = await openOperator("busy-foreign");
   const run = await startNativeRun(owner, "busy");
@@ -317,8 +330,8 @@ test("confirms Stop while ordinary session reads are still pending", async () =>
     await patchSessionEntryCore(scope, () => ({ queueOrder: [run.runId] }));
     expect(loadExactSessionEntryReadOnly(scope)?.entry.queueOrder).toEqual([run.runId]);
     await flushPendingSessionsChangedEvents();
-    await using store = await fillAfterSetup(storeReads);
-    await using history = await fillAfterSetup(historyReads, historyLane);
+    await using store = await fillAfterSetup();
+    await using history = await fillAfterSetup(historyLane);
     const pools = [store.pool, history.pool];
     for (const pool of pools) {
       expect(pool.getSnapshot().pendingTasks).toBe(DEFAULT_WORKER_PENDING_TASKS);
@@ -408,7 +421,6 @@ test.each(["chat.abort", "sessions.abort"])(
 );
 
 test("keeps a tracked automatic timeout waiting for ordinary read capacity", async () => {
-  using reads = vi.spyOn(sessionStoreLane.pool, "run");
   const owner = await openOperator("timeout-owner");
   const run = await startNativeRun(owner, "automatic-timeout");
   try {
@@ -423,7 +435,7 @@ test("keeps a tracked automatic timeout waiting for ordinary read capacity", asy
       ),
     ).toEqual([{ runId: run.runId, state: "pending" }]);
     await flushPendingSessionsChangedEvents();
-    await using queue = await fillAfterSetup(reads);
+    await using queue = await fillAfterSetup();
     emitAgentEvent({
       ...scope,
       sessionId,
@@ -455,7 +467,6 @@ test("keeps a tracked automatic timeout waiting for ordinary read capacity", asy
 });
 
 test("confirms embedded Stop after a blocked predecessor and start have committed", async () => {
-  using reads = vi.spyOn(sessionStoreLane.pool, "run");
   const owner = await openOperator("embedded-owner", ["operator.admin"]);
   const scope = { sessionKey: "agent:main:busy-embedded", agentId: "main" };
   const sessionId = "busy-embedded-session";
@@ -473,7 +484,7 @@ test("confirms embedded Stop after a blocked predecessor and start have committe
       lifecycleRunId: previous,
     });
     await flushPendingSessionsChangedEvents();
-    await using queue = await fillAfterSetup(reads);
+    await using queue = await fillAfterSetup();
     emitAgentEvent({
       ...scope,
       sessionId,
