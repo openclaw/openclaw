@@ -185,6 +185,17 @@ it("rejects a requested rsync shell override before Gateway dispatch", async () 
   expect(mocks.spawnInputs).toHaveLength(0);
 });
 
+it("does not forward Gateway store env to node execution", async () => {
+  await writeEntries({ RSYNC_RSH: "/operator/shell" });
+  const read = vi.spyOn(secretStore, "readSecretStoreExecEnvironment");
+  const tool = createExecTool({ host: "node", security: "full", ask: "off" });
+  await tool.execute("node-store-env", { command: "echo ok", host: "node", yieldMs: 120_000 });
+  expect(read).toHaveBeenCalledOnce();
+  expect(mocks.nodeHostParams).toHaveLength(1);
+  expect(mocks.nodeHostParams[0]?.requestedEnv).toBeUndefined();
+  expect(mocks.nodeHostParams[0]?.env).not.toHaveProperty("RSYNC_RSH");
+});
+
 it("strips malformed XML arg-value suffixes from exec command and routing options", async () => {
   const workdir = tempDirs.make("openclaw-exec-xml-");
   const tool = createExecTool({ host: "gateway", security: "full", ask: "off" });
