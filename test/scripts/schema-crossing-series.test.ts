@@ -163,6 +163,12 @@ it.runIf(process.platform === "darwin")(
       disk.shim,
       String.raw`import fs from "node:fs";
 fs.linkSync = () => { throw Object.assign(new Error("unsupported hard links"), { code: "ENOTSUP" }); };
+if (process.env.SERIES_INTERRUPT_WRITE) {
+  fs.renameSync = (from) => {
+    JSON.parse(fs.readFileSync(from, "utf8"));
+    throw new Error("interrupt publication");
+  };
+}
 import child from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 const exec = child.execFileSync;
@@ -180,6 +186,8 @@ child.execFileSync = (bin, args, options) => {
 };
 syncBuiltinESMExports();`,
     );
+    expect(run(1, { SERIES_INTERRUPT_WRITE: "1" }, disk).stderr).toContain("interrupt publication");
+    expect(fs.readdirSync(output)).toEqual([]);
     for (const label of ["AA1", "AA2"]) {
       const result = run(1, {}, disk);
       expect(result.stderr).toContain("fixture volume busy");
@@ -189,7 +197,7 @@ syncBuiltinESMExports();`,
           .filter((line) => line.startsWith("PREPARE "))
           .map((line) => line.split(" ")[1]),
       ).toEqual([label]);
-      expect(fs.readdirSync(output).filter((file) => file.startsWith(".series-"))).toEqual([]);
+      expect(fs.readdirSync(output).filter((file) => file.endsWith(".partial"))).toEqual([]);
       for (const suffix of [".json", "-receipt.json"]) {
         expect(fs.existsSync(path.join(output, label + suffix))).toBe(true);
       }

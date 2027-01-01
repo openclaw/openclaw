@@ -95,10 +95,19 @@ function readJson(file) {
 }
 
 function publish(file, data) {
-  using staging = fs.mkdtempDisposableSync(path.join(path.dirname(file), ".series-"));
-  const temporary = path.join(staging.path, "result.json");
-  fs.writeFileSync(temporary, JSON.stringify(data, null, 2), { flag: "wx", mode: 0o600 });
-  fs.copyFileSync(temporary, file, fs.constants.COPYFILE_EXCL);
+  const temporary = file + ".partial";
+  const fd = fs.openSync(temporary, "wx", 0o600);
+  try {
+    fs.writeFileSync(fd, JSON.stringify(data, null, 2));
+    fs.fsyncSync(fd);
+    assert(!fs.lstatSync(file, { throwIfNoEntry: false }), "Refusing to replace " + file);
+    fs.renameSync(temporary, file);
+  } catch (error) {
+    fs.unlinkSync(temporary);
+    throw error;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function verifyMount(image, staging) {
@@ -320,6 +329,10 @@ async function main() {
   if (fs.existsSync(manifest)) {
     assert.deepEqual(readJson(manifest), identity, "Proof inputs changed. Use a new series.");
   } else {
+    assert(
+      !fs.existsSync(manifest + ".partial"),
+      "Reconcile interrupted publication of " + manifest,
+    );
     assert(!fs.readdirSync(output).length, "Use an empty directory for a new series");
     publish(manifest, identity);
   }
