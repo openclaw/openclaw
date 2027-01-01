@@ -704,6 +704,10 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
           ([folderPath, code]) => ({ path: folderPath, ...(code ? { code } : {}) }),
         ),
         automaticRebuildNotice: this.automaticRebuildNotice,
+        unreadableMemoryFiles: Array.from(this.reportedUnreadableFiles, ([path, code]) => ({
+          path,
+          code,
+        })),
         embeddingRefusal: refusal,
       },
     };

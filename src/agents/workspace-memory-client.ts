@@ -118,12 +118,26 @@ export function createWorkspaceMemoryFileClient(options: {
       }
       return result.files.map(gateway);
     },
-    async inspectFile(file, _workspace, multimodal) {
-      const result = await call<Awaited<ReturnType<MemoryWorkspaceFiles["inspectFile"]>>>({
+    async inspectFile(file, _workspace, multimodal, onUnreadableFile) {
+      type Entry = Awaited<ReturnType<MemoryWorkspaceFiles["inspectFile"]>>;
+      const request = {
         operation: "inspect",
         filePath: host(file),
         multimodal,
-      });
+      };
+      let result: Entry;
+      if (onUnreadableFile) {
+        const reply = await call<{ entry: Entry; unreadable?: { path: string; code: string } }>({
+          ...request,
+          reportUnreadable: true,
+        });
+        if (reply.unreadable) {
+          onUnreadableFile(reply.unreadable.path, reply.unreadable.code);
+        }
+        result = reply.entry;
+      } else {
+        result = await call<Entry>(request);
+      }
       return result ? { ...result, absPath: gateway(result.absPath) } : null;
     },
     async readFile({ workspaceDir: _workspace, extraPaths, relPath, ...params }) {

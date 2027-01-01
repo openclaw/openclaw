@@ -46,6 +46,7 @@ type FileCommand =
       operation: "inspect";
       filePath: string;
       multimodal?: Parameters<MemoryWorkspaceFiles["inspectFile"]>[2];
+      reportUnreadable?: boolean;
     }
   | {
       operation: "read";
@@ -166,9 +167,23 @@ export async function serveMemoryFiles(options: {
         result = { files, skipped, ...(unreadable.length ? { unreadable } : {}) };
         break;
       }
-      case "inspect":
-        result = await buildFileEntry(request.filePath, workspace, request.multimodal);
+      case "inspect": {
+        let unreadable: { path: string; code: string } | undefined;
+        const entry = await buildFileEntry(
+          request.filePath,
+          workspace,
+          request.multimodal,
+          request.reportUnreadable
+            ? (filePath, code) => {
+                unreadable = { path: filePath, code };
+              }
+            : undefined,
+        );
+        result = request.reportUnreadable
+          ? { entry, ...(unreadable ? { unreadable } : {}) }
+          : entry;
         break;
+      }
       case "read":
         result = await readMemoryFile({ ...request.params, workspaceDir: workspace });
         break;
