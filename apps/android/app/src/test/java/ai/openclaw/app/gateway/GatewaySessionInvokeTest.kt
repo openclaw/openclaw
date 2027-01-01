@@ -1382,7 +1382,7 @@ class GatewaySessionInvokeTest {
             val deviceId = testDeviceIdentityStore(RuntimeEnvironment.getApplication()).loadOrCreate().deviceId
             assertEquals("new-node", store.loadToken(gatewayId, deviceId, "node"))
             assertEquals("new-operator", store.loadToken(gatewayId, deviceId, "operator"))
-            assertFalse(connected.isCompleted)
+            assertFalse(harness.connected.isCompleted)
           }
           assertFalse(oldHandoff.completed)
           assertEquals(if (replacement) "new-setup" else "setup", prefs.loadGatewayCredentials(gatewayId).bootstrapToken)
