@@ -79,7 +79,9 @@ struct ChatSessionSidebarFamiliesTests {
         side.archived = true
         #expect(ChatSessionSidebarModel.familyTree(from: [side], homeKeys: []).map(\.id) == [side.key])
         main.archived = true
-        #expect(ChatSessionSidebarModel.familyTree(from: [main, side], homeKeys: []).map(\.id) == [main.key])
+        #expect(self.sections([main, side]) == ["recent: agent:main:main-chat,>agent:main:side"])
+        side.archivedWithParent = true
+        #expect(self.sections([main, side]) == ["recent: agent:main:main-chat"])
     }
 
     @Test func `a side chat moved to the top level gets its own row`() throws {

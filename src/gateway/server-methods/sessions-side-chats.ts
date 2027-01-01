@@ -1,10 +1,7 @@
 import { finishInterruptedSessionPurges } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
+import { wasArchivedWithMainChat } from "../../config/sessions/session-entry-provenance.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import {
-  isSideChatOf,
-  listSideChats,
-  wasArchivedWithMainChat,
-} from "../../config/sessions/session-subagent-archive.js";
+import { isSideChatOf, listSideChats } from "../../config/sessions/session-subagent-archive.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";

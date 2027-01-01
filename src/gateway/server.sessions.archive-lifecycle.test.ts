@@ -429,6 +429,23 @@ test("side chats follow their main chat until they are moved to the sidebar", as
   await expect.poll(() => read(otherAgent)?.archivedAt).toEqual(expect.any(Number));
   expect(read(moved)?.archivedAt).toBeUndefined();
   expect(read(fork)?.archivedAt).toBeUndefined();
+  const listed = await directSessionReq<{
+    sessions: Array<{ key: string; archivedWithParent?: boolean }>;
+  }>("sessions.list", { archived: true }, actor);
+  const archivedWithParent = new Map(
+    listed.payload?.sessions.map((row) => [row.key, row.archivedWithParent]),
+  );
+  expect(archivedWithParent.get(sideChat)).toBe(true);
+  expect(archivedWithParent.has(putAway)).toBe(true);
+  expect(archivedWithParent.get(putAway)).toBeUndefined();
+  const archivedList = await directSessionReq<{ sessions: Array<{ key: string }> }>(
+    "sessions.list",
+    { archived: true, excludeSideChats: true },
+    actor,
+  );
+  expect(archivedList.payload?.sessions.map(({ key }) => key).toSorted()).toEqual(
+    [mainChat, putAway].toSorted(),
+  );
 
   await patch(mainChat, "main-chat", { archived: false });
   await expect.poll(() => read(sideChat)?.archivedAt).toBeUndefined();

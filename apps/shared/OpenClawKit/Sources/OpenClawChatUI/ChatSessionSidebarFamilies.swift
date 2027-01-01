@@ -12,7 +12,8 @@ extension ChatSessionSidebarModel {
         guard !candidates.isEmpty else { return sessions }
         let archived = Set(rows.filter(\.isArchived).map { key($0.key) })
         let sideChats = candidates.filter { row in
-            !row.isArchived || row.parentSessionKey.map { archived.contains(key($0)) } == true
+            !row.isArchived ||
+                (row.archivedWithParent == true && row.parentSessionKey.map { archived.contains(key($0)) } == true)
         }
         let folded = Set(sideChats.map { key($0.key) })
         let byParent = Dictionary(grouping: sideChats.filter { !$0.isArchived }) { key($0.parentSessionKey ?? "") }

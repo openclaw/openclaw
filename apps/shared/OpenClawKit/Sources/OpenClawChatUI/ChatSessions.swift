@@ -633,6 +633,7 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var incognito: Bool?
     public var archivedBy: CreatedActor?
     public var archiveReason: String?
+    public var archivedWithParent: Bool?
     public var projectId: String?
     public var workspaceDir: String?
     public var spawnedWorkspaceDir: String?

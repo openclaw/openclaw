@@ -289,6 +289,13 @@ export function isSideChatEntry(
   return entry.createdSurface === "side-chat" && !entry.sidebarRoot && !entry.$sidebarParentKey;
 }
 
+export function wasArchivedWithMainChat(entry: {
+  archivedAt?: number;
+  $archivedWithParentAt?: number;
+}): boolean {
+  return entry.archivedAt !== undefined && entry.$archivedWithParentAt === entry.archivedAt;
+}
+
 export function preserveCreationStamp<
   T extends Partial<ReturnType<typeof buildSessionCreationStamp>> & SidebarPlacement,
 >(

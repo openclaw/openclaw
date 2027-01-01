@@ -34,6 +34,7 @@ extension ChatSessionSidebarModel {
         merge("incognito", \.incognito)
         merge("archivedBy", \.archivedBy)
         merge("archiveReason", \.archiveReason)
+        merge("archivedWithParent", \.archivedWithParent)
         merge("projectId", \.projectId)
         merge("workspaceDir", \.workspaceDir)
         merge("spawnedWorkspaceDir", \.spawnedWorkspaceDir)

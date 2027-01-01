@@ -82,9 +82,13 @@ it("keeps side chats off the list and shows their activity on the main chat", ()
 
   const archived = { ...sideChat, archived: true };
   expect(project([archived]).map((row) => row.key)).toEqual([sideChatKey]);
-  expect(project([{ ...main, archived: true }, archived]).map((row) => row.key)).toEqual([
+  const shownKeys = (rows: GatewaySessionRow[]) =>
+    project(rows).flatMap((row) => [row.key].concat(row.children.map((child) => child.key)));
+  const archivedMain = { ...main, archived: true };
+  expect(shownKeys([archivedMain, { ...archived, archivedWithParent: true }])).toEqual([
     conversationKey,
   ]);
+  expect(shownKeys([archivedMain, archived])).toContain(sideChatKey);
 });
 
 it("reattaches a persistent session through hidden runs and reveals its visible ancestor", () => {

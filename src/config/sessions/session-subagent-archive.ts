@@ -35,10 +35,6 @@ export function isSideChatOf(entry: SessionEntry, mainChatKey: string): boolean 
   return sideChatParentKey(entry) === mainChatKey;
 }
 
-export function wasArchivedWithMainChat(entry: SessionEntry): boolean {
-  return entry.archivedAt !== undefined && entry.$archivedWithParentAt === entry.archivedAt;
-}
-
 type SideChat = SessionEntrySummary & {
   store: SessionStoreTarget;
   target: { key: string; agentId: string; expectedSessionId: string };

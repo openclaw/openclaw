@@ -1,5 +1,6 @@
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { wasArchivedWithMainChat } from "../config/sessions/session-entry-provenance.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
 import {
@@ -7,10 +8,7 @@ import {
   sessionEntryCommitGuardOptions,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
-import {
-  listSideChats,
-  wasArchivedWithMainChat,
-} from "../config/sessions/session-subagent-archive.js";
+import { listSideChats } from "../config/sessions/session-subagent-archive.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
 import {

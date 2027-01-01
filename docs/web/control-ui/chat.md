@@ -400,7 +400,7 @@ After a skill warning, choose **Cancel reply** and resend. Failed file sends kee
 
 **Show context** displays the copy. Only busy chats stop at the last completed reply. [Compacted or reset messages](/reference/session-management-compaction/schema#forks) usually stay in the original chat, which keeps its draft and excludes the side exchange.
 
-The latest reopens; switch in its header. Empty ones in wide, non-incognito chats start on first send.
+The latest reopens; switch or archive in its header. Empty ones in wide, non-incognito chats start on first send.
 
 Side chats, including other people's, are archived, restored, and deleted with their main chat. Its sidebar row marks running or unread ones. **Move to top level** makes one an ordinary session.
 

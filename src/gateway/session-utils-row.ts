@@ -33,7 +33,10 @@ import {
 import { resolveSessionModelOverrideSource } from "../config/sessions/model-override-provenance.js";
 import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
 import { projectPublicForkSource } from "../config/sessions/session-entry-projection.js";
-import { isSideChatEntry } from "../config/sessions/session-entry-provenance.js";
+import {
+  isSideChatEntry,
+  wasArchivedWithMainChat,
+} from "../config/sessions/session-entry-provenance.js";
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildProjectedAgentRunIndex } from "../infra/agent-run-registry.js";
@@ -442,6 +445,7 @@ export function materializeSessionRow(
     archived: entry?.archivedAt !== undefined,
     ...definedSessionRowField("archivedAt", entry?.archivedAt),
     ...definedSessionRowField("archiveReason", entry?.archiveReason),
+    ...(entry && wasArchivedWithMainChat(entry) ? { archivedWithParent: true } : {}),
     pinned: pinnedAt !== undefined,
     sidebarRoot: entry?.sidebarRoot === true,
     ...definedSessionRowField("sidebarParentKey", entry?.$sidebarParentKey),

@@ -13,6 +13,7 @@ import {
   MAX_SESSION_PARTICIPANTS,
   resolveSessionCreatorActor,
   sessionCreatorProfileId,
+  wasArchivedWithMainChat,
 } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -708,7 +709,8 @@ export function filterSessionEntries(
       (opts.excludeSideChats === true &&
         isSideChatEntry(entry) &&
         (entry.archivedAt === undefined ||
-          params.getTarget(entry.parentSessionKey ?? "")?.entry.archivedAt !== undefined)) ||
+          (wasArchivedWithMainChat(entry) &&
+            params.getTarget(entry.parentSessionKey ?? "")?.entry.archivedAt !== undefined))) ||
       (opts.excludeSubagents === true && selection.isSubagent) ||
       (opts.excludeSubagentKeys === true && isSubagentSessionKey(storeKey)) ||
       (!includeGlobal && storeKey === "global") ||
