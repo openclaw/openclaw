@@ -115,4 +115,65 @@ describe("LruCache", () => {
     cache.set("fourth", "ddd");
     expect([...cache.keys()]).toEqual(["third", "fourth"]);
   });
+
+  it.each(["delete", "deleteValue", "set", "replaceExisting", "prune"] as const)(
+    "releases recorded byte charges after in-place size mutation during %s",
+    (op) => {
+      for (const mutatedWeight of [3, 7]) {
+        const cache = new LruCache<{ weight: number }>(10, {
+          maxBytes: 5,
+          sizeOf: (value) => value.weight,
+        });
+        const original = { weight: 5 };
+        cache.set("original", original);
+        original.weight = mutatedWeight;
+
+        switch (op) {
+          case "delete":
+            expect(cache.delete("original")).toBe(true);
+            break;
+          case "deleteValue":
+            cache.deleteValue(original);
+            break;
+          case "set":
+            cache.set("original", { weight: 1 });
+            expect(cache.delete("original")).toBe(true);
+            break;
+          case "replaceExisting":
+            expect(cache.replaceExisting("original", { weight: 1 })).toBe(true);
+            expect(cache.delete("original")).toBe(true);
+            break;
+          case "prune":
+            break;
+        }
+
+        expect(cache.size).toBe(op === "prune" ? 1 : 0);
+
+        cache.set("first", { weight: 3 });
+        cache.set("second", { weight: 2 });
+        expect([...cache.keys()]).toEqual(["first", "second"]);
+
+        cache.set("third", { weight: 2 });
+        expect([...cache.keys()]).toEqual(["second", "third"]);
+      }
+    },
+  );
+
+  it("preserves eviction order when replaceExisting updates a mutated entry", () => {
+    const cache = new LruCache<{ weight: number }>(10, {
+      maxBytes: 5,
+      sizeOf: (value) => value.weight,
+    });
+    const first = { weight: 3 };
+    cache.set("first", first);
+    cache.set("second", { weight: 2 });
+    first.weight = 1;
+
+    expect(cache.replaceExisting("first", { weight: 2 })).toBe(true);
+    cache.set("third", { weight: 1 });
+    expect([...cache.keys()]).toEqual(["first", "second", "third"]);
+
+    cache.set("fourth", { weight: 2 });
+    expect([...cache.keys()]).toEqual(["second", "third", "fourth"]);
+  });
 });

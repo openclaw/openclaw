@@ -3,6 +3,7 @@ export class LruCache<T> {
   readonly #maxBytes: number;
   readonly #sizeOf: ((value: T) => number) | undefined;
   readonly #entries = new Map<string, T>();
+  readonly #entryBytes: Map<string, number> | undefined;
   #bytes = 0;
 
   constructor(maxEntries: number, options?: { maxBytes: number; sizeOf: (value: T) => number }) {
@@ -10,6 +11,7 @@ export class LruCache<T> {
       Number.isFinite(maxEntries) && maxEntries > 0 ? Math.max(1, Math.floor(maxEntries)) : 1;
     this.#maxBytes = options?.maxBytes ?? Number.POSITIVE_INFINITY;
     this.#sizeOf = options?.sizeOf;
+    this.#entryBytes = options?.sizeOf ? new Map() : undefined;
   }
 
   get size(): number {
@@ -18,6 +20,7 @@ export class LruCache<T> {
 
   clear(): void {
     this.#entries.clear();
+    this.#entryBytes?.clear();
     this.#bytes = 0;
   }
 
@@ -29,7 +32,8 @@ export class LruCache<T> {
     if (!this.#entries.has(cacheKey)) {
       return false;
     }
-    this.#bytes -= this.#sizeOf?.(this.#getExisting(cacheKey)) ?? 0;
+    this.#bytes -= this.#entryBytes?.get(cacheKey) ?? 0;
+    this.#entryBytes?.delete(cacheKey);
     return this.#entries.delete(cacheKey);
   }
 
@@ -56,9 +60,13 @@ export class LruCache<T> {
   }
 
   set(cacheKey: string, value: T): void {
+    const bytes = this.#sizeOf?.(value) ?? 0;
     this.delete(cacheKey);
     this.#entries.set(cacheKey, value);
-    this.#bytes += this.#sizeOf?.(value) ?? 0;
+    if (this.#entryBytes) {
+      this.#entryBytes.set(cacheKey, bytes);
+      this.#bytes += bytes;
+    }
     this.#prune();
   }
 
@@ -67,8 +75,11 @@ export class LruCache<T> {
       return false;
     }
     // Background refreshes change the retained charge without making an entry recently used.
-    const previous = this.#getExisting(cacheKey);
-    this.#bytes += (this.#sizeOf?.(value) ?? 0) - (this.#sizeOf?.(previous) ?? 0);
+    const bytes = this.#sizeOf?.(value) ?? 0;
+    if (this.#entryBytes) {
+      this.#bytes += bytes - (this.#entryBytes.get(cacheKey) ?? 0);
+      this.#entryBytes.set(cacheKey, bytes);
+    }
     this.#entries.set(cacheKey, value);
     this.#prune();
     return true;
