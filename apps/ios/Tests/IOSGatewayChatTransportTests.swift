@@ -543,6 +543,7 @@ struct IOSGatewayChatTransportTests {
             await model.loadComposerCapabilities()
             try #require(model.startNewChatDraft(agentID: "reviewer"))
             await model.bootstrapTask?.value
+            model.sessionId = nil
             await model.loadComposerCapabilities()
 
             #expect(model.composerCapabilityCatalog.skillsAvailable)
