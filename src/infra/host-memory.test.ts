@@ -196,6 +196,31 @@ it.each([
   },
 );
 
+it.each([
+  { name: "masked service", mask: "/service", limit: "0" },
+  { name: "masked limit", mask: "/service/memory.swap.max", limit: "0" },
+  { name: "missing limit", mask: "", limit: undefined },
+  { name: "malformed limit", mask: "", limit: "unknown" },
+])("withholds CLI swap credit for a delegated $name", async ({ mask, limit }) => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  const mount = "/sys/fs/cgroup";
+  const base = `30 1 0:27 /pod ${mount} rw - cgroup2 cgroup rw`;
+  const files = new Map([
+    ["/proc/meminfo", "MemAvailable: 524288 kB\nSwapFree: 2097152 kB\n"],
+    ["/proc/self/cgroup", "0::/pod/service"],
+    [
+      "/proc/self/mountinfo",
+      mask ? `${base}\n31 30 0:28 / ${mount}${mask} ro - tmpfs tmpfs rw` : base,
+    ],
+    [`${mount}/memory.swap.max`, "max"],
+  ]);
+  if (limit !== undefined) {
+    files.set(`${mount}/service/memory.swap.max`, limit);
+  }
+  mockCgroupFiles(files);
+  await expectCliSwapAdmission(0.5, false);
+});
+
 it("admits a CLI live session under Bun on macOS unless reclaimable memory is low", async () => {
   const context = buildPreparedCliRunContext({ provider: "claude-cli", sessionId: "bun-macos" });
   const signal = new AbortController().signal;

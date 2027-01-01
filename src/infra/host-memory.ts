@@ -74,13 +74,32 @@ export function readLinuxFreeSwapBytes(): number {
     if (!available) {
       return 0;
     }
-    const view = readCgroupV2View();
-    for (const directory of view?.directories ?? []) {
-      const limit = readCgroupV2Number(directory, "memory.swap.max", view?.overmounts);
-      if (limit === undefined) {
+    const membership = readCgroupV2Membership();
+    if (!membership) {
+      return available;
+    }
+    const view = readCgroupV2View(membership);
+    if (!view?.verified || !view.leaf || view.directories[0] !== view.leaf) {
+      return 0;
+    }
+    for (const directory of view.directories) {
+      const max = readCgroupV2File(directory, "memory.swap.max", view.overmounts)?.trim();
+      if (max === "max") {
         continue;
       }
-      const used = readCgroupV2Number(directory, "memory.swap.current", view?.overmounts);
+      if (
+        max === undefined &&
+        directory === CGROUP_V2_MOUNT &&
+        !view.delegated &&
+        !view.overmounts.has(path.join(directory, "memory.swap.max"))
+      ) {
+        continue;
+      }
+      if (!max || !/^\d+$/u.test(max)) {
+        return 0;
+      }
+      const limit = Number(max);
+      const used = readCgroupV2Number(directory, "memory.swap.current", view.overmounts);
       if (used === undefined || used >= limit) {
         return 0;
       }
