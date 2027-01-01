@@ -54,6 +54,7 @@ data class ChatMessage(
   val provenance: ChatMessageProvenance? = null,
   val transcriptMarker: ChatTranscriptMarker? = null,
   val senderLabel: String? = null,
+  val submittedContext: List<ChatSubmittedContext> = emptyList(),
   val provider: String? = null,
   val model: String? = null,
   val deliveryMirror: ChatDeliveryMirror? = null,

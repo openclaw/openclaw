@@ -8,6 +8,7 @@ import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.asLongOrNull
 import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
+import ai.openclaw.app.boolean
 import ai.openclaw.app.gateway.ChatSendAck
 import ai.openclaw.app.gateway.GatewayHelloSummary
 import ai.openclaw.app.gateway.GatewayLoadedImage
@@ -78,6 +79,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
@@ -2923,6 +2925,62 @@ class ChatController internal constructor(
       .mapNotNull { it.asObjectOrNull() }
       .filter { "inviteAccessOptions" !in it && it["invitePending"].asBooleanOrNull() != true }
       .mapNotNull { person -> ChatMentionCandidate(person.nonBlankString("profileId") ?: return@mapNotNull null, person.nonBlankString("displayName") ?: return@mapNotNull null) }
+  }
+
+  internal suspend fun loadContextReport(session: ChatSessionEntry): JsonObject? {
+    val key = sessionSettingsKey(normalizeRequestedSessionKey(session.key))
+    val lease = captureRequestLease(key.gatewayScope) ?: return null
+    return try {
+      readChatContextReport(session.copy(key = key.sessionKey, ownerAgentId = key.ownerAgentId ?: session.ownerAgentId)) { method, params -> lease.request(method, params) }
+    } catch (err: CancellationException) {
+      throw err
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  private val compactions = mutableMapOf<SessionSettingsKey, Deferred<ChatCompaction>>()
+
+  internal suspend fun compactSession(sessionKey: String): ChatCompaction {
+    val selection = currentSessionActionSnapshot(sessionKey) ?: return ChatCompaction.Failed
+    val key = sessionSettingsKey(selection.sessionKey, selection.gatewayScope, selection.ownerAgentId)
+    val task =
+      synchronized(compactions) {
+        compactions[key] ?: scope.async(start = CoroutineStart.LAZY) { compactSelectedSession(selection) }.also { pending ->
+          compactions[key] = pending
+          pending.invokeOnCompletion { synchronized(compactions) { compactions.remove(key, pending) } }
+        }
+      }
+    return task.await()
+  }
+
+  private suspend fun compactSelectedSession(key: SessionActionSnapshot): ChatCompaction {
+    val lease = captureRequestLease(key.gatewayScope) ?: return ChatCompaction.Failed
+    val params =
+      buildJsonObject {
+        put("key", key.sessionKey)
+        put("agentId", key.ownerAgentId)
+      }
+    return try {
+      val response =
+        lease.request("sessions.compact", params.toString(), timeoutMs = 0) { enqueue ->
+          if (!isCurrentSessionAction(key) || selectedActiveRunPresentationState.value.count > 0 || _pendingRunCount.value > 0) {
+            throw GatewayRequestNotEnqueued("Chat is no longer idle or selected")
+          }
+          enqueue()
+        }
+      val result = json.parseToJsonElement(response).asObjectOrNull()
+      if (isCurrentSessionAction(key)) refreshCurrentHistoryBestEffort(purpose = HistoryRefreshPurpose.Transcript)
+      when {
+        !result.boolean("ok") -> ChatCompaction.Failed
+        result.boolean("compacted") -> ChatCompaction.Done
+        else -> ChatCompaction.NothingToCompact
+      }
+    } catch (err: CancellationException) {
+      throw err
+    } catch (_: Exception) {
+      ChatCompaction.Failed
+    }
   }
 
   internal suspend fun loadSessionConnectors(sessionKey: String): ChatConnectorCatalog {
@@ -9167,6 +9225,7 @@ class ChatController internal constructor(
       provenance = parseChatMessageProvenance(obj["provenance"]),
       transcriptMarker = parseChatTranscriptMarker(obj, role),
       senderLabel = obj["senderLabel"].asJsonStringOrNull()?.trim()?.takeIf { role == "user" && it.isNotEmpty() },
+      submittedContext = if (role == "user") parseSubmittedContext(metadata) else emptyList(),
       provider = obj["provider"].asJsonStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
       model = obj["model"].asJsonStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
       deliveryMirror = parseChatDeliveryMirror(obj["openclawDeliveryMirror"]),

@@ -475,7 +475,6 @@ internal fun ChatScreen(
     rememberChatPicker(viewModel) {
       viewModel.gatewayConnectionDisplay.value.isConnected && operatorScopesAllowRead(viewModel.operatorScopes.value)
     }
-  var composerAnchor by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
   val reviewDiff = rememberChatPicker(viewModel)
   val attachmentPicker = rememberChatPicker(viewModel)
@@ -959,7 +958,6 @@ internal fun ChatScreen(
   ) { onJumpToLatest, compactHeight, tabletop ->
     ChatComposer(
       owner = composerOwner,
-      onInputPositioned = { composerAnchor = it },
       agentName = viewModel.chatComposerAgentName(composerOwner),
       ownerReady = composerOwnerReady,
       compactHeight = compactHeight,
@@ -1220,15 +1218,11 @@ internal fun ChatScreen(
 
   contextPicker.visible?.let { opening ->
     key(opening) {
-      ChatComposerPopover(
-        geometry = opening.geometry,
-        title = nativeString("Context window"),
-        composerAnchor = composerAnchor,
-        admit = { contextPicker.admit(opening) },
+      ChatContextSheet(
+        viewModel = viewModel,
         onDismiss = { contextPicker.retire(opening) },
-      ) {
-        ChatContextPopoverContent(contextUsage, messages)
-      }
+        modifier = Modifier.foldAwareSheet(opening.geometry),
+      )
     }
   }
 
@@ -1517,6 +1511,8 @@ internal fun branchMetadataText(branch: SessionBranch): String {
 
 internal data class ChatContextSummary(
   val fraction: Float,
+  val percent: Int,
+  val overLimit: Boolean,
   val approximate: Boolean,
   val detail: String,
 )
@@ -1527,12 +1523,14 @@ internal fun chatContextSummary(
 ): ChatContextSummary? {
   val used = usage.totalTokens?.takeIf { it >= 0L } ?: return null
   val context = usage.contextTokens?.takeIf { it > 0L } ?: return null
-  val fraction = (used.toDouble() / context.toDouble()).coerceIn(0.0, 1.0).toFloat()
+  val share = used.toDouble() / context.toDouble()
   val approximate = usage.totalTokensFresh == false
   val approximation = if (approximate) "~" else ""
-  val percent = (fraction * 100).roundToInt()
+  val percent = (share * 100).roundToInt()
   return ChatContextSummary(
-    fraction = fraction,
+    fraction = share.coerceIn(0.0, 1.0).toFloat(),
+    percent = percent,
+    overLimit = used > context,
     approximate = approximate,
     detail = "$approximation${formatCompactTokenCount(used, locale)} / ${formatCompactTokenCount(context, locale)} \u00b7 $approximation$percent%",
   )

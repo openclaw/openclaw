@@ -89,8 +89,6 @@ import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -174,7 +172,6 @@ internal fun minimumChatInputHeight(): Dp {
 @Composable
 internal fun ChatComposer(
   owner: ChatComposerOwner,
-  onInputPositioned: (LayoutCoordinates) -> Unit,
   agentName: String?,
   ownerReady: Boolean,
   compactHeight: Boolean,
@@ -346,7 +343,7 @@ internal fun ChatComposer(
         (compactHeight && offlineNotice != ChatOfflineNoticeKind.None)
     ComposerSurface(
       radius = if (expanded) ClawTheme.radii.editor else ClawTheme.radii.sheet,
-      modifier = Modifier.weight(1f).onGloballyPositioned(onInputPositioned).testTag("chat-composer-surface"),
+      modifier = Modifier.weight(1f).testTag("chat-composer-surface"),
     ) {
       ChatComposerFrame(
         expanded = expanded,
