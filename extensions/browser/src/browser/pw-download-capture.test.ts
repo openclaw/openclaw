@@ -15,7 +15,7 @@ import {
 import { isSandboxBrowser } from "./pw-session-cdp-transport.js";
 import { ensurePageState } from "./pw-session-state.js";
 import * as pwSession from "./pw-session.js";
-import { waitForDownloadViaPlaywright } from "./pw-tools-core.downloads.js";
+import { downloadViaPlaywright, waitForDownloadViaPlaywright } from "./pw-tools-core.downloads.js";
 import { runActionExecution } from "./pw-tools-core.interactions.execution.js";
 
 vi.mock("./pw-session.js", { spy: true });
@@ -451,17 +451,35 @@ describe("downloads that finish on the browser's own filesystem", () => {
     await expect(fs.readFile(result.path)).resolves.toEqual(contents);
   });
 
-  it("leaves a browser that is not the sandbox to Playwright's own copy", async () => {
-    const newSession = vi.fn(async () => {});
-    const { page, state, emit, rootDir } = await openRemotePage(newSession, undefined, {
-      sandbox: false,
-    });
-    const capture = createDownloadCaptureForPage(page, state, 5_000, { outputRoot: rootDir });
-    const outcome = expect(capture.promise).rejects.toThrow("output directory changed");
-    emit();
-    await outcome;
-    expect(newSession).not.toHaveBeenCalled();
-  });
+  it.each([true, false])(
+    "streams a missing clicked download only for an attached browser (local filesystem: %s)",
+    async (browserFilesystemLocal) => {
+      const read = vi.fn(async () => {});
+      const { page, state, emit, rootDir } = await openRemotePage(read, undefined, {
+        sandbox: false,
+      });
+      state.roleRefsMode = "aria";
+      Object.assign(page, {
+        url: () => "https://example.com/",
+        locator: () => ({ click: async () => void emit() }),
+      });
+      const output = path.join(rootDir, "report.bin");
+      const saved = downloadViaPlaywright({
+        ...target,
+        browserFilesystemLocal,
+        ref: "f0e2",
+        rootDir,
+        path: output,
+      });
+      if (browserFilesystemLocal) {
+        await expect(saved).rejects.toThrow("output directory changed");
+        expect(read).not.toHaveBeenCalled();
+      } else {
+        await saved;
+        await expect(fs.readFile(output)).resolves.toEqual(contents);
+      }
+    },
+  );
 
   it("closes the stream at once when a cancel arrives during the missing-file check", async () => {
     const probing = Promise.withResolvers<void>();
