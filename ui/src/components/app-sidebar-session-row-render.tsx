@@ -461,23 +461,37 @@ function renderRecentSessionRow(params: RecentSessionParams) {
 }
 export function renderChildSessionLoadError(
   host: () => SessionListHost,
-  parentKey: string,
+  parent: string | readonly string[],
   sessionLabel?: string,
 ) {
-  const error = createMemo(() => host().sessionData.childSessionErrorsByParent.get(parentKey));
+  const keys = typeof parent === "string" ? [parent] : parent;
+  const error = createMemo(() => {
+    const errors = host().sessionData.childSessionErrorsByParent;
+    if (typeof parent === "string") {
+      return errors.get(parent);
+    }
+    return [...new Set(keys.map((key) => errors.get(key)).filter(Boolean))].join(" ");
+  });
   return (
     <Show when={error()}>
       <InlineAlert
         tone="danger"
         class="sidebar-session-error"
-        data-child-session-error={parentKey}
+        data-child-session-error={keys[0]}
         action={
           <button
             class="sidebar-session-tree__show-more"
             type="button"
-            data-retry-child-sessions={parentKey}
+            data-retry-child-sessions={keys[0]}
             aria-label={sessionLabel ? `${t("common.retry")}: ${sessionLabel}` : undefined}
-            onClick={() => host().sessionData.retryChildSessions(parentKey)}
+            onClick={() => {
+              const data = host().sessionData;
+              for (const key of keys) {
+                if (data.childSessionErrorsByParent.has(key)) {
+                  data.retryChildSessions(key);
+                }
+              }
+            }}
           >
             {t("common.retry")}
           </button>

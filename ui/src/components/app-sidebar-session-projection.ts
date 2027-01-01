@@ -104,6 +104,8 @@ type SidebarProjectionInput = {
   };
 };
 
+type RunningChildParent = { label: string; keys: readonly string[] };
+
 export type SidebarVisibleSections = {
   sections: (SidebarSessionSection<SidebarRecentSession> & {
     totalRowCount: number;
@@ -119,7 +121,7 @@ export type SidebarVisibleSections = {
   visibleRows: SidebarRecentSession[];
   needsListButton?: boolean;
   grouped?: SidebarVisibleSections;
-  runningChildParents?: ReadonlyMap<string, string>;
+  runningChildParents?: readonly RunningChildParent[];
   /** The route kept a row the ordinary page window would not have shown. */
   routeShapedWindow?: boolean;
 };
@@ -182,13 +184,19 @@ export function runningChildFeedback(
   >,
   parents?: SidebarVisibleSections["runningChildParents"],
 ) {
-  const failed: [string, string][] = [];
+  const failed: RunningChildParent[] = [];
   let pending = false;
-  for (const [key, label] of parents ?? []) {
-    if (data.childSessionErrorsByParent.has(key)) {
-      failed.push([key, label]);
-    } else if (data.loadingChildSessionKeys.has(key) || !data.loadedChildSessionKeys.has(key)) {
-      pending = true;
+  for (const { keys, label } of parents ?? []) {
+    let errors: string[] | undefined;
+    for (const key of keys) {
+      if (data.childSessionErrorsByParent.has(key)) {
+        (errors ??= []).push(key);
+      } else if (data.loadingChildSessionKeys.has(key) || !data.loadedChildSessionKeys.has(key)) {
+        pending = true;
+      }
+    }
+    if (errors) {
+      failed.push({ keys: errors, label });
     }
   }
   return { failed, pending };
@@ -665,7 +673,9 @@ export class SidebarSessionProjection {
     this.#previousInput = { ...input, subtitle: { ...input.subtitle } };
 
     const observed = new Set<string>();
-    const runningChildParents = input.runningOnly ? new Map<string, string>() : undefined;
+    const runningChildParents: RunningChildParent[] | undefined = input.runningOnly
+      ? []
+      : undefined;
     const running: SidebarRecentSession[] | undefined = input.runningOnly ? [] : undefined;
     const pending = [...input.rows, ...(input.referencedRows ?? [])];
     for (const session of pending) {
@@ -676,10 +686,10 @@ export class SidebarSessionProjection {
       if (running) {
         const directlyRunning = isSidebarRunWorking(session);
         if (session.hasActiveSubagentRun && !directlyRunning) {
-          runningChildParents?.set(session.key, session.label);
-          for (const key of session.childLoadParentKeys ?? []) {
-            runningChildParents?.set(key, session.label);
-          }
+          runningChildParents?.push({
+            label: session.label,
+            keys: session.childLoadParentKeys?.length ? session.childLoadParentKeys : [session.key],
+          });
         }
         if (directlyRunning || session.subagentSummary?.hasRunningDescendant) {
           running.push(

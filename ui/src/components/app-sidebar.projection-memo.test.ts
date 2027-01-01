@@ -1165,28 +1165,30 @@ describe("sidebar projection memo", () => {
         hello: gatewayHelloForMethods(["sessions.catalog.list", "sessions.create"]),
       });
       await update(sidebar, () => setSessionsGrouping(owner.sessionOrganizer, grouping));
-      const expectActions = () => {
+      const notes = () => sidebar.querySelector(`[data-session-key="${key("notes")}"]`);
+      const expectActions = (expanded: boolean) => {
         const other = sidebar.querySelector('[data-session-section="ungrouped"]');
-        expect(other?.querySelector(".sidebar-session-group-toggle")).toBeTruthy();
+        const toggle = other?.querySelector<HTMLButtonElement>(".sidebar-session-group-toggle");
+        expect(toggle?.getAttribute("aria-expanded")).toBe(String(expanded));
         expect(other?.querySelector(".sidebar-new-session")).toBeTruthy();
         expect(other?.querySelector(".sidebar-session-group-open")).toBeTruthy();
+        expect(Boolean(notes())).toBe(expanded);
+        return toggle!;
       };
-      expectActions();
+      expectActions(true).click();
+      await settleLitElement(sidebar);
+      expectActions(false);
       sidebar.sessionData.sessionCatalogs = catalogPage([
         { threadId: "external", name: "Reference" },
       ]).catalogs;
       sidebar.invalidate();
       await settleLitElement(sidebar);
       expect(sidebar.querySelector('[data-session-section^="catalog:"]')).not.toBeNull();
-      expectActions();
-      sidebar
-        .querySelector<HTMLButtonElement>(
-          '[data-session-section="ungrouped"] .sidebar-session-group-toggle',
-        )!
-        .click();
+      expectActions(false).click();
       await settleLitElement(sidebar);
-      const notes = () => sidebar.querySelector(`[data-session-key="${key("notes")}"]`);
-      expect(notes()).toBeNull();
+      expectActions(true).click();
+      await settleLitElement(sidebar);
+      expectActions(false);
       sidebar.sessionData.sessionCatalogRefreshStatus = {
         ...sidebar.sessionData.sessionCatalogRefreshStatus,
         hasLoaded: true,

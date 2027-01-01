@@ -310,15 +310,20 @@ export function memoizedSidebarSections(
   const catalogRows = host.catalogSessionRows();
   const grouping = host.effectiveSessionsGrouping();
   const catalogStatus = host.sessionData.sessionCatalogRefreshStatus;
+  const previous = memo.current?.grouped ?? memo.current;
+  const catalogSettled = catalogStatus.hasLoaded || Boolean(catalogStatus.error);
+  const savedOtherCollapse =
+    host.collapsedSessionSections.has("ungrouped") &&
+    (catalogSettled ||
+      !previous?.sections.some(
+        (section) => section.id === "ungrouped" && section.renderHeader && !section.labelOnly,
+      ));
   const reserveOtherHeader =
     grouping !== "none" &&
     (catalogs.length > 0 ||
-      (!host.collapsedSessionSections.has("ungrouped") &&
+      (!savedOtherCollapse &&
         canCallGatewayMethod(context?.gateway.snapshot, "sessions.catalog.list", "operator.read")));
-  const loneOther =
-    reserveOtherHeader &&
-    catalogs.length === 0 &&
-    (catalogStatus.hasLoaded || Boolean(catalogStatus.error));
+  const loneOther = reserveOtherHeader && catalogs.length === 0 && catalogSettled;
   const dragged = host.sessionOrganizer.draggingSession;
   const draggingPinToOther = host.sessionOrganizer.draggingPinToOther;
   const showEmptyOther =
@@ -327,7 +332,6 @@ export function memoizedSidebarSections(
     host.sessionsStatusFilter !== "active" ||
     (dragged !== null && dragged.kind !== "group" && canWriteSidebarGroups(host));
   const route = host.sidebarRouteSelection();
-  const previous = memo.current?.grouped ?? memo.current;
   // The route keeps a row past its section's limit and reveals the path to a child row. When
   // every routed row is already a visible root and the previous route did not change the page
   // window, neither changes the sections, so switching between such rows reuses them; the

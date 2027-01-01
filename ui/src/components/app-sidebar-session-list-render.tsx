@@ -17,7 +17,10 @@ import {
   renderSessionFilterEmpty,
   renderSessionListError,
 } from "./app-sidebar-session-filter-summary.tsx";
-import { runningChildFeedback } from "./app-sidebar-session-projection.ts";
+import {
+  runningChildFeedback,
+  type SidebarVisibleSections,
+} from "./app-sidebar-session-projection.ts";
 import type {
   RenderableSessionSection,
   SidebarSessionListHost,
@@ -154,7 +157,7 @@ function renderSessionListBody(params: Parameters<typeof renderSessionList>[0]) 
 }
 export function SessionListFeedback(props: {
   host: SidebarSessionListHost;
-  parents?: ReadonlyMap<string, string>;
+  parents?: SidebarVisibleSections["runningChildParents"];
   empty: boolean;
   settled: boolean;
 }) {
@@ -162,7 +165,7 @@ export function SessionListFeedback(props: {
   return (
     <>
       <For each={checks().failed}>
-        {([key, label]) => renderChildSessionLoadError(() => props.host, key, label)}
+        {({ keys, label }) => renderChildSessionLoadError(() => props.host, keys, label)}
       </For>
       <Show when={checks().pending && props.empty && props.host.connected}>
         <span class="sidebar-session-empty-hint" role="status">
@@ -180,7 +183,7 @@ export function SessionListFeedback(props: {
 
 export function renderSessionList(params: {
   host: SidebarSessionListHost;
-  runningChildParents?: ReadonlyMap<string, string>;
+  runningChildParents?: SidebarVisibleSections["runningChildParents"];
   empty: boolean;
   sections: RenderableSessionSection[];
   nativeSessionsHaveMore: boolean;

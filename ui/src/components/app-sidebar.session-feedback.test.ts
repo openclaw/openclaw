@@ -1405,6 +1405,77 @@ describe("sidebar session feedback", () => {
     },
   );
 
+  it("offers one retry for failed reads under the same visible chat", async () => {
+    const key = "agent:main:project";
+    const worker = "agent:main:subagent:review";
+    const nested = "agent:main:subagent:build";
+    const parent: GatewaySessionRow = {
+      key,
+      kind: "direct",
+      agentId: "main",
+      label: "Review notes",
+      childSessions: [worker],
+      hasActiveSubagentRun: true,
+    };
+    const middle: GatewaySessionRow = {
+      key: worker,
+      kind: "direct",
+      agentId: "main",
+      spawnedBy: key,
+      childSessions: [nested],
+    };
+    const { sidebar, sessions } = await mountRoster(undefined, [parent, middle]);
+    const list = sessions.list.getMockImplementation()!;
+    const reads: string[] = [];
+    const failing = new Set([key, worker]);
+    sessions.list.mockImplementation(async (options) => {
+      const target = options?.spawnedBy;
+      if (!target) {
+        return list(options);
+      }
+      reads.push(target);
+      if (failing.has(target)) {
+        throw new Error(target === key ? "Chat unavailable" : "Worker unavailable");
+      }
+      const child: GatewaySessionRow = {
+        key: nested,
+        kind: "direct",
+        agentId: "main",
+        spawnedBy: worker,
+        hasActiveRun: true,
+        status: "running",
+      };
+      return { ...sessions.result, sessions: [target === key ? middle : child], count: 1 };
+    });
+    sidebar.toggleRunningSessions();
+    await vi.waitFor(() => expect(sidebar.sessionData.childSessionErrorsByParent.size).toBe(2));
+    await settleLitElement(sidebar);
+    expect(reads.toSorted()).toEqual([key, worker].toSorted());
+    const retries = () =>
+      sidebar.querySelectorAll<HTMLButtonElement>("[data-retry-child-sessions]");
+    expect([...retries()].map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Retry: Review notes",
+    ]);
+    expect(sidebar.textContent).toContain("Chat unavailable");
+    expect(sidebar.textContent).toContain("Worker unavailable");
+    failing.delete(key);
+    retries()[0]!.click();
+    await vi.waitFor(() =>
+      expect([...sidebar.sessionData.childSessionErrorsByParent.keys()]).toEqual([worker]),
+    );
+    await settleLitElement(sidebar);
+    expect(reads.slice(2).toSorted()).toEqual([key, worker].toSorted());
+    expect(retries()).toHaveLength(1);
+    expect(retries()[0]?.getAttribute("aria-label")).toBe("Retry: Review notes");
+    expect(sidebar.textContent).not.toContain("Chat unavailable");
+    expect(sidebar.textContent).toContain("Worker unavailable");
+    failing.clear();
+    retries()[0]!.click();
+    await vi.waitFor(() => expect(sessionKeys(sidebar)).toEqual([key]));
+    expect(reads.slice(4)).toEqual([worker]);
+    expect(retries()).toHaveLength(0);
+  });
+
   it.each([
     { parent: "idle", status: "queued", mode: "chip" },
     { parent: "idle", status: "running", mode: "chip" },
