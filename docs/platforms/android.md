@@ -182,6 +182,8 @@ Tap the microphone to dictate. Switching apps stops dictation and keeps the prev
 
 The offline queue budget does not raise these limits. A file within the limit must still be a supported type.
 
+Supported files include PDF, Word, Excel and PowerPoint documents, CSV, Markdown, plain text and ZIP archives, so a chat export shared from another app (for example **Export chat** in WhatsApp) stages as a draft. The app does not unpack archives. A text or ZIP file the sending app labels as a generic binary is omitted with the usual notice.
+
 ### Reactions
 
 Tap a reaction chip to toggle yours, or long-press a message and choose **Add reaction**. Controls follow operator and session-sharing permissions. See [Reactions](/concepts/multi-user#reactions).

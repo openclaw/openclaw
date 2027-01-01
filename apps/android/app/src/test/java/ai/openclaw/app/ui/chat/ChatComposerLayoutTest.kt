@@ -5706,10 +5706,10 @@ class ChatComposerLayoutTest {
     val existing = PendingAttachment("existing", "existing.pdf", "application/pdf", "YQ==")
     val caption = "Keep this draft"
     val directory = File(app.cacheDir, "chat-files").apply { mkdirs() }
-    val rejected = File.createTempFile("notes-", ".txt", directory)
+    val rejected = File.createTempFile("notes-", ".json", directory)
     val supported = File.createTempFile("sheet-", ".csv", directory)
     val documentUri = registerComposerDocuments("ai.openclaw.test.picker-documents", listOf(rejected, supported))
-    val warning = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
+    val warning = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, Markdown, TXT, or ZIP file.")
 
     try {
       supported.writeText("a,b")
@@ -5778,7 +5778,7 @@ class ChatComposerLayoutTest {
           mimeType = { "application/octet-stream" },
         )
       val readWarning = nativeString("Could not read the file name to determine its type. Select the file again.")
-      val unsupported = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
+      val unsupported = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, Markdown, TXT, or ZIP file.")
 
       val other = nativeString("Other files could not be added. Check file size limits and try adding them one at a time.")
 
@@ -5843,11 +5843,11 @@ class ChatComposerLayoutTest {
     val model = showChatForDocumentImport()
     val owner = model.captureChatShareOwner()
     val attempted = ConcurrentLinkedQueue<File>()
-    val files = (1..8).map { File(app.cacheDir, "unsupported-$it.txt") } + File(app.cacheDir, "overflow.mp4")
+    val files = (1..8).map { File(app.cacheDir, "unsupported-$it.json") } + File(app.cacheDir, "overflow.mp4")
     val uri =
       registerComposerDocuments("ai.openclaw.test.overlong-gallery", files) { file ->
         attempted.add(file)
-        if (file.extension == "txt") "text/plain" else "video/mp4"
+        if (file.extension == "json") "application/json" else "video/mp4"
       }
 
     composeRule.onNodeWithContentDescription(nativeString("Add attachment")).performClick()
@@ -5870,7 +5870,7 @@ class ChatComposerLayoutTest {
       model.chatComposerState.attachments.value[owner]
         .isNullOrEmpty(),
     )
-    val unsupported = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
+    val unsupported = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, Markdown, TXT, or ZIP file.")
     composeRule.onNodeWithText("$unsupported " + nativeString("Other files could not be added. Check file size limits and try adding them one at a time.")).assertIsDisplayed()
   }
 
@@ -5886,7 +5886,7 @@ class ChatComposerLayoutTest {
       val alias = "text/comma-separated-values"
       val first = File(directory, "first.csv").apply { writeText("1,2") }
       val second = File(directory, "second.csv").apply { writeText("3,4") }
-      val text = File(directory, "note.txt").apply { writeText("keep") }
+      val text = File(directory, "note.json").apply { writeText("keep") }
       val pdf = File(directory, "report.pdf")
       RandomAccessFile(pdf, "rw").use { it.setLength(chatComposerAttachmentDecodedByteLimit("application/pdf") + 1) }
       val documentUri =
@@ -5912,7 +5912,7 @@ class ChatComposerLayoutTest {
       assertTrue(offersOpenClaw(share("text/x-csv")))
       assertTrue(offersOpenClaw(share("text/x-markdown")))
       assertFalse(offersOpenClaw(share("application/json")))
-      assertFalse(offersOpenClaw(share("text/plain")))
+      assertTrue(offersOpenClaw(share("text/plain")))
 
       val caption = "Keep this draft"
       val existing = PendingAttachment("existing", "existing.pdf", "application/pdf", "YQ==")
@@ -5922,7 +5922,7 @@ class ChatComposerLayoutTest {
         assertTrue(model.handleShareLaunchIntent(share("*/*", text, pdf)))
       }
       val warning =
-        nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.") +
+        nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, Markdown, TXT, or ZIP file.") +
           " " + nativeString("Other files could not be added. Check file size limits and try adding them one at a time.")
       composeRule.waitUntil {
         composeRule.runOnIdle { model.chatComposerState.attachmentNotices.value[owner] == setOf(ChatComposerAttachmentNotice.UnsupportedType, ChatComposerAttachmentNotice.Attachment) }

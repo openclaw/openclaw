@@ -103,7 +103,7 @@ class ChatAttachmentImportTest {
       val models = ViewModelStore().apply { put("attachment-import", model) }
       val owner = ChatComposerOwner("gateway-a", "main", "main")
       val document = registerDocument(ReadCase("omitted", 144L * 1024 * 1024, 144L * 1024 * 1024))
-      val text = registerDocument(ReadCase("unsupported", 8, 8), name = "note.txt", mimeType = "text/plain")
+      val text = registerDocument(ReadCase("unsupported", 8, 8), name = "note.json", mimeType = "application/json")
 
       suspend fun importBatch(uris: List<Uri>) {
         model.chatComposerState.clearAttachmentOmission(owner)

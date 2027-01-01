@@ -4048,7 +4048,7 @@ private fun attachmentOmissionGuidance(reasons: Set<ChatComposerAttachmentNotice
   val parts =
     buildList {
       if (ChatComposerAttachmentNotice.UnsupportedType in reasons) {
-        add(nativeText("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file."))
+        add(nativeText("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, Markdown, TXT, or ZIP file."))
       }
       if (ChatComposerAttachmentNotice.UnreadableMetadata in reasons) {
         add(nativeText("Could not read the file name to determine its type. Select the file again."))
