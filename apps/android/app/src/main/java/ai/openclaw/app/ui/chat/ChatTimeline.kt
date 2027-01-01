@@ -1,5 +1,7 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.GatewayExecApprovalRecord
+import ai.openclaw.app.chat.ChatCommandReviewStatus
 import ai.openclaw.app.chat.ChatConnectorSignInRequest
 import ai.openclaw.app.chat.ChatDeliveryMirror
 import ai.openclaw.app.chat.ChatMessage
@@ -90,6 +92,10 @@ internal sealed class ChatTimelineItem {
   data class WorkspaceConflict(
     val key: String,
     val conflict: ChatWorkspaceConflict,
+  ) : ChatTimelineItem()
+
+  data class CommandReceipt(
+    val receipt: ChatCommandReceipt,
   ) : ChatTimelineItem()
 
   data class WorkedSummary(
@@ -229,6 +235,9 @@ internal fun prepareChatHistory(
   )
 }
 
+/** Newest rows come first, so a decision goes just below the last message sent before it. */
+private fun List<ChatTimelineItem>.decisionIndex(created: Long): Int = indexOfFirst { item -> ((item as? ChatTimelineItem.Message)?.message?.timestampMs ?: Long.MAX_VALUE) <= created }.takeIf { it >= 0 } ?: size
+
 internal fun PreparedChatHistory.buildTimeline(
   pendingRunCount: Int,
   pendingToolCalls: List<ChatPendingToolCall>,
@@ -237,6 +246,7 @@ internal fun PreparedChatHistory.buildTimeline(
   recoveryOutboxItems: List<ChatOutboxItem> = emptyList(),
   questions: List<ChatQuestionPrompt> = emptyList(),
   connectorSignIns: List<ChatConnectorSignInRequest> = emptyList(),
+  approvals: List<GatewayExecApprovalRecord> = emptyList(),
   activeRunId: String? = null,
   subagentRunning: Boolean = false,
 ): ChatTimeline {
@@ -267,6 +277,7 @@ internal fun PreparedChatHistory.buildTimeline(
           } else {
             span.preservedRowIndexes.asReversed().forEach { add(rows[it]) }
             val work = span.workRowIndexes.map { rows[it] }
+            addAll(work.asReversed().flatMap { it.stoppedReviews() })
             add(ChatTimelineItem.WorkedSummary(span.key, span.durationMs, span.outcomes, work))
           }
           rowIndex = span.start - 1
@@ -275,10 +286,21 @@ internal fun PreparedChatHistory.buildTimeline(
           add(rows[rowIndex--])
         }
       }
+      approvals
+        .sortedBy { it.request.createdAtMs ?: it.resolvedAtMs }
+        .map { decisionIndex(it.request.createdAtMs ?: it.resolvedAtMs) to ChatTimelineItem.CommandReceipt(ChatCommandReceipt.Approval(it)) }
+        .sortedByDescending { it.first }
+        .forEach { (index, receipt) -> add(index, receipt) }
     }
   // A queued message already answers the refusal, so it retires the notice before the Gateway accepts it.
   val permissionNotice = nodePermission?.takeIf { outboxItems.isEmpty() }?.let(ChatTimelineItem::NodePermission)
-  val items = listOfNotNull(permissionNotice) + projectToolActivity(sourceItems, pendingToolCalls).withLiveActivity().withIncomingGroups().withCatalogLimits()
+  val activity =
+    projectToolActivity(sourceItems, pendingToolCalls)
+      .withLiveActivity()
+      .withAutomaticReviews()
+      .withIncomingGroups()
+      .withCatalogLimits()
+  val items = listOfNotNull(permissionNotice) + activity
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
   val latestContentIndex = 0.takeIf { items.isNotEmpty() }
   // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable
@@ -303,7 +325,7 @@ internal fun PreparedChatHistory.buildTimeline(
           outboxItems + recoveryOutboxItems,
           questions,
           waitingForSubagents,
-        )
+        ) + (items.first() as? ChatTimelineItem.CommandReceipt)?.let { ":decision=${it.receipt.key}" }.orEmpty()
       },
   )
 }
@@ -352,6 +374,22 @@ private fun List<ChatTimelineItem>.withCatalogLimits(): List<ChatTimelineItem> =
     val message = (item as? ChatTimelineItem.Message)?.message
     if (message?.catalogTruncated == true) listOf(ChatTimelineItem.CatalogLimit(message.id), item) else listOf(item)
   }
+
+/** A command stopped by its reviewer keeps that decision under the work it belongs to. */
+private fun List<ChatTimelineItem>.withAutomaticReviews(): List<ChatTimelineItem> = flatMap { it.stoppedReviews() + it }
+
+private fun ChatTimelineItem.stoppedReviews(): List<ChatTimelineItem.CommandReceipt> =
+  (this as? ChatTimelineItem.ToolActivity)
+    ?.tools
+    .orEmpty()
+    .mapNotNull { tool ->
+      val review =
+        tool.activity.reviews
+          .lastOrNull()
+          ?.takeUnless { it.status == ChatCommandReviewStatus.Allowed || it.status == ChatCommandReviewStatus.Reviewing } ?: return@mapNotNull null
+      val command = completedCommandText(tool.activity) ?: readableToolName(tool.activity.name)
+      ChatTimelineItem.CommandReceipt(ChatCommandReceipt.Automatic("${tool.identity.first}:${tool.identity.second}:${review.id}", command, review))
+    }.asReversed()
 
 // Gateway projects sessions_send user inputs as assistant rows; they still start a new turn.
 internal fun ChatMessage.isForwardedBoundary(): Boolean =
@@ -637,6 +675,7 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.QuestionPrompt -> "question:${item.prompt.record.id}"
     is ChatTimelineItem.ConnectorSignIn -> "connector-signin:${item.request.serverName}"
     is ChatTimelineItem.WorkspaceConflict -> item.key
+    is ChatTimelineItem.CommandReceipt -> "command-review:${item.receipt.key}"
     is ChatTimelineItem.WorkedSummary -> "worked:${item.key}"
     is ChatTimelineItem.NodePermission -> "node-permission:${item.permission.nodeId}:${item.permission.command}"
     is ChatTimelineItem.CatalogLimit -> "catalog-limit:${item.messageId}"
@@ -856,6 +895,7 @@ private fun mergeToolActivity(
     exitCode = next.exitCode ?: previous.exitCode,
     durationMs = next.durationMs ?: previous.durationMs,
     catalogTruncated = next.catalogTruncated || previous.catalogTruncated,
+    reviews = next.reviews.ifEmpty { previous.reviews },
     activity = if (next.activityPrepared) next.activity else previous.activity,
     activityPrepared = next.activityPrepared || previous.activityPrepared,
   )
