@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { resolveShellReceiver } from "../../agents/shell-utils.js";
 import {
   assertGatewayShellPin,
+  resolveShellReceiver,
   verifyGatewayShellFile,
 } from "../../agents/workspace-write-scope.js";
 import {

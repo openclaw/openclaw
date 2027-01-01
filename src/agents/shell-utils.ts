@@ -9,13 +9,12 @@ import {
   isExecutableFile,
   isExecutableFileAsync,
   resolveExecutableFromPathEnv,
-  resolveExecutableFromPathEnvAsync,
 } from "../infra/executable-path.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { getBinDir } from "./config.js";
 import {
   assertGatewayShellPin,
-  verifyGatewayShellFile,
+  resolveShellReceiver,
   GatewayShellError,
 } from "./workspace-write-scope.js";
 
@@ -206,21 +205,6 @@ export async function getShellConfig(): Promise<ShellConfig> {
 
 const shellDrift =
   "The Gateway shell changed before launch. Check the shell installation and retry.";
-
-export async function resolveShellReceiver(shell: string, cwd: string, env: NodeJS.ProcessEnv) {
-  const file = shell.includes("/")
-    ? path.isAbsolute(shell)
-      ? shell
-      : path.resolve(cwd) + "/" + shell
-    : await resolveExecutableFromPathEnvAsync(shell, env.PATH ?? "/usr/bin:/bin", env, {
-        cwd,
-        useCache: false,
-      });
-  if (!file) {
-    throw new GatewayShellError("Cannot find the Gateway shell. Check the shell path and retry.");
-  }
-  return { file, ...(await verifyGatewayShellFile(file)) };
-}
 
 export async function bindGatewayShell(cwd: string, env: NodeJS.ProcessEnv, defaultCwd = cwd) {
   const selected = await getShellConfig();

@@ -7,6 +7,7 @@ import {
   resolvePathPrefix,
   resolvePathPrefixSync,
 } from "@openclaw/fs-safe/advanced";
+import { resolveExecutableFromPathEnvAsync } from "../infra/executable-path.js";
 import { readGitMetadataFile } from "../infra/git-root.js";
 import {
   hasNodeErrorCode,
@@ -584,6 +585,21 @@ export function checkSynchronousLoginShell(
 ) {
   const { realPath, stat } = checkGatewayShellFile(file, writes);
   checkWorkspaceWriters(realPath, stat, true).next();
+}
+
+export async function resolveShellReceiver(shell: string, cwd: string, env: NodeJS.ProcessEnv) {
+  const file = shell.includes("/")
+    ? path.isAbsolute(shell)
+      ? shell
+      : path.resolve(cwd) + "/" + shell
+    : await resolveExecutableFromPathEnvAsync(shell, env.PATH ?? "/usr/bin:/bin", env, {
+        cwd,
+        useCache: false,
+      });
+  if (!file) {
+    throw new GatewayShellError("Cannot find the Gateway shell. Check the shell path and retry.");
+  }
+  return { file, ...(await verifyGatewayShellFile(file)) };
 }
 
 export async function verifyGatewayShellFile(file: string) {

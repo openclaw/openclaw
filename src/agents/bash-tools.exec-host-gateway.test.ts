@@ -214,8 +214,15 @@ type GatewayResult = Awaited<ReturnType<typeof processGatewayAllowlist>>;
 const expectCall = (mock: unknown, fields: object) =>
   expect(mock).toHaveBeenCalledWith(expect.objectContaining(fields));
 
+function expectCommit(fields: object, assertCurrent?: () => void) {
+  expect(commitAuthorizationMock).toHaveBeenCalledWith(
+    expect.objectContaining(fields),
+    assertCurrent,
+  );
+}
+
 function expectAuthorization(fields: object) {
-  expectCall(commitAuthorizationMock, {
+  expectCommit({
     authorization: expect.objectContaining(fields),
   });
 }
@@ -967,7 +974,14 @@ describe("processGatewayAllowlist", () => {
     approvalDecisionMock.mockReturnValue(approval.promise);
     mockCompletedProcess();
 
+    const assertPinned = vi.fn<() => void>();
     const result = await runGatewayAllowlist({
+      shellBinding: {
+        config: { shell: "/bin/sh", args: ["-c"], commandTransport: "argv" },
+        assertCurrent: async () => {},
+        assertRequest: async () => {},
+        assertPinned,
+      },
       approvalFollowupMode: "agent",
       command,
       ask: "on-miss",
@@ -996,14 +1010,17 @@ describe("processGatewayAllowlist", () => {
       ...durable,
       notifyOnExit: false,
     });
-    expectCall(commitAuthorizationMock, {
-      authorization: expect.objectContaining({ source: "explicit-approval" }),
-      allowAlwaysDecision: {
-        kind: "patterns",
-        commandText: "sh -c 'git status'",
-        patterns: [{ pattern: "/usr/bin/git", argPattern: expectedGitArgPattern }],
+    expectCommit(
+      {
+        authorization: expect.objectContaining({ source: "explicit-approval" }),
+        allowAlwaysDecision: {
+          kind: "patterns",
+          commandText: "sh -c 'git status'",
+          patterns: [{ pattern: "/usr/bin/git", argPattern: expectedGitArgPattern }],
+        },
       },
-    });
+      assertPinned,
+    );
   });
 
   it.runIf(process.platform !== "win32")(
@@ -1264,7 +1281,7 @@ describe("processGatewayAllowlist", () => {
       expect(requireSentFollowupText()).toContain("approval-state-write-failed");
       expect(runExecProcessMock).not.toHaveBeenCalled();
       expect(commitAuthorizationMock).toHaveBeenCalledOnce();
-      expectCall(commitAuthorizationMock, {
+      expectCommit({
         authorization: expect.objectContaining({ source: "explicit-approval" }),
         allowAlwaysDecision: expect.any(Object),
       });
