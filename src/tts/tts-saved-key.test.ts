@@ -37,6 +37,8 @@ function withSpeech(
     envKey?: string;
     refuse?: boolean;
     twoAgents?: boolean;
+    apiProvider?: "elevenlabs" | "openai" | "xiaomi";
+    reflectedError?: string;
   },
   run: (context: {
     cfg: OpenClawConfig;
@@ -57,8 +59,15 @@ function withSpeech(
       const keys: unknown[] = [];
       await withServer(
         (request, response) => {
-          keys.push(request.headers["xi-api-key"]);
-          if (options.refuse) {
+          keys.push(
+            request.headers["xi-api-key"] ??
+              request.headers["api-key"] ??
+              request.headers.authorization?.replace(/^Bearer /u, ""),
+          );
+          if (options.reflectedError) {
+            response.writeHead(403, { "content-type": "application/json" });
+            response.end(JSON.stringify({ message: options.reflectedError }));
+          } else if (options.refuse) {
             response.writeHead(401, { "content-type": "application/json" });
             response.end(JSON.stringify({ detail: { message: "Invalid API key" } }));
           } else if (request.method === "GET") {
@@ -72,11 +81,11 @@ function withSpeech(
         async (baseUrl) => {
           const cfg: OpenClawConfig = {
             agents: { entries: { main: {}, ...(options.twoAgents ? { work: {} } : {}) } },
-            plugins: { allow: ["elevenlabs"] },
+            plugins: { allow: [options.apiProvider ?? "elevenlabs"] },
             tts: {
               ...(options.provider ? { provider: options.provider } : {}),
               providers: {
-                elevenlabs: {
+                [options.apiProvider ?? "elevenlabs"]: {
                   baseUrl,
                   ...(options.configKey ? { apiKey: options.configKey } : {}),
                 },
@@ -172,6 +181,30 @@ describe("speech with a saved ElevenLabs key", () => {
       await expect(synthesizeSpeech({ text, cfg })).resolves.toMatchObject({ success: true });
       expect(keys).toEqual(["speech-key"]);
     }));
+
+  it.each(["elevenlabs", "openai", "xiaomi"] as const)(
+    "%s masks the supplied speech key before formatting a native error",
+    (provider) => {
+      const key = "A1b2C3_native_speech_fixture_D4e5F6";
+      return withSpeech(
+        {
+          provider,
+          apiProvider: provider,
+          configKey: key,
+          reflectedError: "Request refused " + key + "; check account access.",
+        },
+        async ({ cfg, keys }) => {
+          const result = await synthesizeSpeech({ text, cfg });
+          expect(result.success).toBe(false);
+          expect(result.error).toContain("403");
+          expect(result.error).toContain("Request refused ***; check account access.");
+          expect(result.error).not.toContain(key.slice(0, 6));
+          expect(result.error).not.toContain(key.slice(-4));
+          expect(keys).toEqual([key]);
+        },
+      );
+    },
+  );
 
   it("uses the saved key for the voice list and every kind of speech", () =>
     withSpeech({ provider: "elevenlabs" }, async ({ cfg, keys, state }) => {

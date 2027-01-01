@@ -183,8 +183,11 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
         auditContext: "xiaomi.tts",
       });
       try {
-        await assertOkOrThrowProviderError(response, "Xiaomi TTS API error");
-        const body = await readProviderJsonResponse<unknown>(response, "Xiaomi TTS API");
+        const requestHeaders = { "api-key": config.apiKey };
+        await assertOkOrThrowProviderError(response, "Xiaomi TTS API error", { requestHeaders });
+        const body = await readProviderJsonResponse<unknown>(response, "Xiaomi TTS API", {
+          requestHeaders,
+        });
         const root = asOptionalRecord(body);
         const choices = Array.isArray(root?.choices) ? root.choices : [];
         const firstChoice = asOptionalRecord(choices[0]);
