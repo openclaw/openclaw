@@ -31,6 +31,15 @@ function fileStamp({ exactIdentity, stat }: Pick<OpenResult, "exactIdentity" | "
   ].join(":");
 }
 
+function executableStamp(file: Pick<OpenResult, "exactIdentity" | "stat">) {
+  if (process.platform !== "win32" && (file.stat.mode & 0o111) === 0) {
+    throw new Error(
+      "Prepared sandbox Node is not executable. Restore its execute permissions and retry.",
+    );
+  }
+  return fileStamp(file);
+}
+
 export async function verifyExistingSandboxNode(
   target: Root,
   arch: LinuxNodeRuntimeArch,
@@ -44,7 +53,7 @@ export async function verifyExistingSandboxNode(
   if (cachedStamp) {
     await using binary = await target.open(nodePath, policy);
     await using notice = await target.open(licensePath, policy);
-    if (`${fileStamp(binary)}/${fileStamp(notice)}` === cachedStamp) {
+    if (`${executableStamp(binary)}/${fileStamp(notice)}` === cachedStamp) {
       assertCurrent();
       return { executable: nodePath, stamp: cachedStamp };
     }
@@ -54,6 +63,7 @@ export async function verifyExistingSandboxNode(
     maxBytes: expected.executableBytes,
     ...policy,
   });
+  const stamp = executableStamp(executable);
   const license = await target.read(licensePath, {
     maxBytes: 1024 * 1024,
     ...policy,
@@ -67,7 +77,7 @@ export async function verifyExistingSandboxNode(
     );
   }
   assertCurrent();
-  return { executable: nodePath, stamp: `${fileStamp(executable)}/${fileStamp(license)}` };
+  return { executable: nodePath, stamp: `${stamp}/${fileStamp(license)}` };
 }
 
 export async function stageSandboxNode(
