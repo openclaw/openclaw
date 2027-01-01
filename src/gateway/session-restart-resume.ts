@@ -917,13 +917,12 @@ async function resumeRestartStore(
             const { orphanedRun, marker, reason } = resolved;
             const childResume =
               skip === "subagent" && Boolean(parked || selected.resumeAfterRestart || orphanedRun);
+            const ownsTurn = (!skip || childResume) && reason !== "scope-changed";
             skipReason = reason ?? skipReason;
             const entry = {
               ...selected,
               resumeAfterRestart:
-                (!parked || parked === "resume" || stop?.aborted) && (!skip || childResume)
-                  ? marker
-                  : undefined,
+                (!parked || parked === "resume" || stop?.aborted) && ownsTurn ? marker : undefined,
               mainRestartRecovery: undefined,
               ...(orphanedRun
                 ? derivePersistedSessionLifecyclePatch({
@@ -946,7 +945,7 @@ async function resumeRestartStore(
             return {
               result: marker
                 ? { entry, marker, parked, skip, childResume }
-                : reason === "reply-completed"
+                : ownsTurn
                   ? { queueSessionId: entry.sessionId }
                   : undefined,
               replacements:

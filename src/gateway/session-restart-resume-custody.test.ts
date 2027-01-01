@@ -34,6 +34,7 @@ import * as restartRecovery from "../config/sessions/session-restart-recovery.js
 import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
+import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { captureWaitingRestartTurns } from "../sessions/session-restart-waiting-turns.js";
@@ -86,6 +87,8 @@ it.each([
   { requester: "preserved without a row", ended: false, correction: false },
   { requester: "retry preserves unstaged", ended: false, correction: false },
   { requester: "retry clears unstaged", ended: false, correction: false },
+  { requester: "preserve new input on clear", ended: false, correction: false },
+  { requester: "legacy clear", ended: false, correction: false },
   { requester: "delivered clear", ended: false, correction: false },
   { requester: "generic marker", ended: false, correction: false },
   { requester: "replaced terminal run", ended: false, correction: false },
@@ -162,7 +165,15 @@ it.each([
         const generic = requester === "generic marker" || replacedTerminal;
         const missed = requester === "missed during discovery";
         const delivered = requester === "delivered clear";
-        const clear = delivered || requester === "generic marker" || missed || retryClear;
+        const newInput = requester === "preserve new input on clear";
+        const legacyClear = requester === "legacy clear";
+        const clear =
+          newInput ||
+          legacyClear ||
+          delivered ||
+          requester === "generic marker" ||
+          missed ||
+          retryClear;
         const replaced =
           requester === "replaced without a row" ||
           requester === "replaced before selection" ||
@@ -203,18 +214,24 @@ it.each([
                   },
                 }
               : {}),
-            ...(generic
+            ...(legacyClear
               ? {
-                  lifecycleRunId: "interrupted",
-                  activeWriterRunId: "interrupted",
-                  resumeAfterRestart: {},
+                  status: "interrupted",
+                  abortedLastRun: true,
+                  mainRestartRecovery: { cycleId: "old-cycle" },
                 }
-              : {
-                  resumeAfterRestart: {
-                    sourceRunId: "interrupted",
-                    operatorSource: requesterOperatorSource,
-                  },
-                }),
+              : generic
+                ? {
+                    lifecycleRunId: "interrupted",
+                    activeWriterRunId: "interrupted",
+                    resumeAfterRestart: {},
+                  }
+                : {
+                    resumeAfterRestart: {
+                      sourceRunId: "interrupted",
+                      operatorSource: requesterOperatorSource,
+                    },
+                  }),
           });
         }
         if (correction === "scope") {
@@ -348,6 +365,24 @@ it.each([
             2,
           );
         }
+        if (newInput) {
+          insertPending.run(
+            "current-input",
+            target.sessionKey,
+            target.sessionId,
+            "current:user",
+            "current",
+            "request:current-request-hash",
+            JSON.stringify({
+              role: "user",
+              content: "later",
+              timestamp: 3,
+              idempotencyKey: "current:user",
+            }),
+            getAgentEventLifecycleGeneration(),
+            3,
+          );
+        }
         if (failedPeer) {
           insertPending.run(
             "failed-input",
@@ -382,7 +417,7 @@ it.each([
           const restart = { context, signal: lifetime.signal, log: { warn: vi.fn() } };
           if (stopped) {
             const before = (await readSessionQueuedInputPage(target)).rows;
-            expect(before).toHaveLength(withoutRow ? 0 : 1);
+            expect(before).toHaveLength(withoutRow ? 0 : newInput ? 2 : 1);
             const create = admission.createRestartAdmissionQueue;
             const waiting = createDeferredCore();
             const release = createDeferredCore();
@@ -425,7 +460,7 @@ it.each([
                     storePath,
                     sessionKeys: [sessionKey],
                     sessionId: target.sessionId,
-                    runId: "interrupted",
+                    ...(legacyClear ? {} : { runId: "interrupted" }),
                   },
                   context.resolveGatewayContext,
                 );
@@ -478,6 +513,10 @@ it.each([
                 const saved = await readSessionEntryReadOnlyInWorker(target);
                 expect(saved).toBeDefined();
                 expect(saved?.resumeAfterRestart).toBeUndefined();
+                if (legacyClear) {
+                  expect(saved?.mainRestartRecovery).toBeUndefined();
+                  expect(saved?.status).toBe("interrupted");
+                }
                 if (delivered) {
                   expect(saved).toMatchObject({ status: "done", lastRunId: "interrupted" });
                 }
@@ -558,7 +597,10 @@ it.each([
             } else {
               await recovery;
             }
-            expect((await readSessionQueuedInputPage(target)).rows).toEqual(clear ? [] : before);
+            const remaining = (await readSessionQueuedInputPage(target)).rows;
+            expect(remaining).toEqual(
+              clear ? before.filter((row) => row.input_id === "current-input") : before,
+            );
             expect(resume.mock.calls.map(([resumed]) => resumed)).toEqual(
               clear ? [] : [child.runId],
             );
