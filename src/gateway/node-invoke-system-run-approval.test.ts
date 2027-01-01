@@ -502,6 +502,8 @@ describe("sanitizeSystemRunParamsForForwarding", () => {
             caps,
             rawParams: {
               ...fallbackRunParams({ command: echoSafeArgv, runId: record.id }),
+              timeoutMs: 0,
+              companionInvokeReserveMs: 65_000,
               ...(reason === "no-approval-route"
                 ? { approvalSource: "ask-fallback-allowlist" }
                 : {}),
@@ -519,6 +521,7 @@ describe("sanitizeSystemRunParamsForForwarding", () => {
           params: {
             command: echoSafeArgv,
             approvalSource: "ask-fallback-allowlist",
+            companionInvokeReserveMs: 65_000,
           },
         });
         expectRejectedForwardingResult(await forward(), "APPROVAL_REQUIRED");
@@ -534,6 +537,8 @@ describe("sanitizeSystemRunParamsForForwarding", () => {
     const rawParams = {
       command: echoSafeArgv,
       systemRunPlan: { allowlist: makeTimedOutRecord().request.systemRunPlan },
+      timeoutMs: 0,
+      companionInvokeReserveMs: 65_000,
     };
     const forward = (caps: string[]) =>
       sanitizeSystemRunParamsForForwarding({ client, caps, rawParams });
@@ -543,6 +548,34 @@ describe("sanitizeSystemRunParamsForForwarding", () => {
       params: rawParams,
     });
   });
+
+  test.each([
+    [true, 0, 65_000, 65_000],
+    [true, 0, 1.5, undefined],
+    [true, 0, Number.MAX_SAFE_INTEGER + 1, undefined],
+    [true, 5000, 65_000, undefined],
+    [false, 0, 65_000, undefined],
+  ] as const)(
+    "filters the companion reserve for allowlist=%s, timeout=%s, reserve=%s",
+    async (requireNodeAllowlist, timeoutMs, companionInvokeReserveMs, expected) => {
+      const result = await sanitizeSystemRunParamsForForwarding({
+        client,
+        caps: ["system.run.allowlist.v1"],
+        rawParams: {
+          command: echoSafeArgv,
+          requireNodeAllowlist,
+          timeoutMs,
+          companionInvokeReserveMs,
+        },
+      });
+      expect(result).toMatchObject({ ok: true, params: { timeoutMs } });
+      if (expected === undefined) {
+        expect(result).not.toHaveProperty("params.companionInvokeReserveMs");
+      } else {
+        expect(result).toHaveProperty("params.companionInvokeReserveMs", expected);
+      }
+    },
+  );
 
   test("rejects timed-out fallback without authenticated provenance", async () => {
     const result = await sanitizeApprovedRun({

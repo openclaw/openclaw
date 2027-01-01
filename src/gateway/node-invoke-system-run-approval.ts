@@ -255,6 +255,15 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
   if (p.pty === true && opts.caps?.includes(NODE_SYSTEM_RUN_PTY_CAPABILITY)) {
     next.pty = true;
   }
+  const paramsForDispatch = (needsProbe: boolean) => {
+    if (needsProbe && p.timeoutMs === 0) {
+      const reserve = asPositiveSafeInteger(p.companionInvokeReserveMs);
+      if (reserve !== undefined) {
+        next.companionInvokeReserveMs = reserve;
+      }
+    }
+    return next;
+  };
 
   if (!wantsApprovalOverride) {
     const cmdTextResolution = resolveSystemRunCommandRequest({
@@ -268,7 +277,7 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
         details: cmdTextResolution.details,
       };
     }
-    return { ok: true, params: next };
+    return { ok: true, params: paramsForDispatch(requireAllowlist) };
   }
 
   const runId = normalizeNullableString(p.runId);
@@ -458,16 +467,10 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
     } else {
       next.approved = true;
       next.approvalDecision = approvalDecision;
-      if (approvalDecision === "allow-always" && p.timeoutMs === 0) {
-        const reserve = asPositiveSafeInteger(p.companionInvokeReserveMs);
-        if (reserve !== undefined) {
-          next.companionInvokeReserveMs = reserve;
-        }
-      }
     }
     return {
       ok: true,
-      params: next,
+      params: paramsForDispatch(requireAllowlist || approvalDecision === "allow-always"),
       approvalAuthority: { recordId: runId, decision: approvalDecision },
     };
   }
@@ -496,7 +499,7 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
     next.approvalSource = restricted ? "ask-fallback-allowlist" : "ask-fallback";
     return {
       ok: true,
-      params: next,
+      params: paramsForDispatch(restricted),
       approvalAuthority: { recordId: runId, decision: "allow-once" },
     };
   }

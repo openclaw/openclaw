@@ -1070,6 +1070,12 @@ export async function resolveSystemRunFiles(params: {
     return operand;
   }
   const program = direct ? await resolveExternalLauncher(unwrapped.argv, lookup) : undefined;
+  const scopedDirectory = Boolean(
+    params.delegated &&
+    (params.boundScriptSegments?.size ||
+      (params.cwdBoundSegments?.size &&
+        (!program || dispatches.length || !(await isDirectoryIndependentProgram(program))))),
+  );
   const reviewedDirectory = Boolean(
     program &&
     (relativeInput ||
@@ -1103,11 +1109,11 @@ export async function resolveSystemRunFiles(params: {
       snapshot: reviewedDirectory && file.snapshot ? bindDirectory(file.snapshot) : file.snapshot,
       shellBound: file !== operand,
       reviewedScript,
-      reviewedDirectory,
+      reviewedDirectory: reviewedDirectory || scopedDirectory,
     };
   }
   if (posixScript && !operand.snapshot && !directScript && !scriptStartup && !directScope) {
-    return operand;
+    return { ...operand, reviewedDirectory: scopedDirectory };
   }
   if (unwrapped.uncertainCwd || unwrapped.unboundLauncher || (direct && unwrapped.unboundLookup)) {
     return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
@@ -1183,7 +1189,7 @@ export async function resolveSystemRunFiles(params: {
       };
     }
     if (!operand.snapshot && !dispatches.length) {
-      return operand;
+      return { ...operand, reviewedDirectory: scopedDirectory };
     }
   }
   let scopedLauncher = typeof directScope === "object" ? directScope : undefined;
@@ -1586,7 +1592,7 @@ export async function resolveSystemRunFiles(params: {
     bindProgram(argvIndex, resolvedPath, false, launch.position);
   }
   if ((direct && !bindDispatch) || (posixScript && !params.bindOperand && !params.delegated)) {
-    return operand;
+    return { ...operand, reviewedDirectory: scopedDirectory };
   }
   if (pins.length && shellCommand) {
     const rendered = renderBoundShellLaunchers(shellCommand, pins, scopes);
@@ -1663,7 +1669,7 @@ export async function resolveSystemRunFiles(params: {
     ok: true,
     receivers,
     reviewedScript,
-    reviewedDirectory: directoryInput || directScript,
+    reviewedDirectory: directoryInput || directScript || scopedDirectory,
     reviewedExecutables: reviewedExecutables.length
       ? reviewedExecutables.toSorted((a, b) => a.position - b.position).map(({ file }) => file)
       : undefined,

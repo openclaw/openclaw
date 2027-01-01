@@ -1139,11 +1139,7 @@ async function executeSystemRunPhase(
       return;
     }
     let reviewedFiles: ExecHostRequest["reviewedFiles"];
-    if (
-      requiresReviewedFiles(files) ||
-      phase.cwdBoundSegments?.size ||
-      phase.boundScriptSegments?.size
-    ) {
+    if (requiresReviewedFiles(files)) {
       const stat = phase.approvedCwdSnapshot?.stat;
       if (!stat) {
         await phase.deny(APPROVAL_CWD_DRIFT_DENIED_MESSAGE);

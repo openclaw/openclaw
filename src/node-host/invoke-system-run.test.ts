@@ -2308,6 +2308,40 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "keeps a saved direct Mac invocation compatible with a companion that checks its own directory rule",
+    async () => {
+      const cwd = fixtureDir("app-saved-");
+      const command = ["/usr/bin/printf", "OK"];
+      const rule = {
+        pattern: fs.realpathSync("/usr/bin/printf"),
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(command, cwd),
+        source: "allow-always" as const,
+      };
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [rule] } }),
+      );
+      const run = await runMac({
+        command,
+        cwd,
+        security: "full",
+        ask: "off",
+        runViaResponse: macSuccess(),
+      });
+      expect(invokeResult(run.sendInvokeResult).error).toBeUndefined();
+      const { request } = readMacCall(run.requestExecHost);
+      expect(request).toMatchObject({ command, cwd });
+      expect(request).not.toHaveProperty("reviewedFiles");
+      const other = await runMac({
+        command,
+        cwd: fixtureDir("app-other-"),
+        security: "full",
+        ask: "off",
+      });
+      expect(other.requestExecHost).not.toHaveBeenCalled();
+    },
+  );
+
   it.skipIf(process.platform === "win32").each([
     ["env /usr/bin/printf OK", false],
     ["env LANG=C /usr/bin/printf OK", true],
