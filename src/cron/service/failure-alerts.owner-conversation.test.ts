@@ -20,10 +20,12 @@ import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shar
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { createCliDeps } from "../isolated-agent.delivery.test-helpers.js";
 import { installCompletionChannel } from "../isolated-agent/current-session-completion.test-fixtures.js";
+import { cronTestDeps, cronTestInput } from "../service.fixture-builders.test-support.js";
 import { CronService } from "../service.js";
 import { createNoopLogger } from "../service.test-harness.js";
 import { loadCronStore } from "../store.js";
 import { cronNotificationJob } from "./notification-intents.js";
+import type { CronServiceDeps } from "./state.js";
 
 const sessionKey = "agent:main:dashboard:owner";
 afterEach(() => {
@@ -212,6 +214,115 @@ it("delivers a routeless named-session alert to its creating conversation", asyn
     expect(await transcript()).toContain("Automation failed");
   });
 });
+
+it.each([
+  ["auth", "allow", "current owner"],
+  ["auth_permanent", "allow", "missing owner"],
+  ["auth", "block", "blocked DM"],
+] as const)(
+  "keeps %s notices out of the creating group (direct policy: %s, %s)",
+  async (reason, directPolicy, destination) => {
+    await withOwnerConversation(async ({ storePath, cfg }) => {
+      const group = "agent:main:telegram:group:-100123";
+      await recordSession(cfg.session.store, group, "creator-group", "-100123");
+      const registry = captureActivePluginRegistrySnapshot();
+      const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "owner-receipt" }));
+      const enqueueSessionEvent = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
+      const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>((params) =>
+        sendGatewayCronFailureAlert({
+          ...params,
+          deps: createCliDeps(),
+          logger: createNoopLogger(),
+          resolveCronAgent: () => ({
+            agentId: "main",
+            cfg: {
+              ...cfg,
+              channels: { telegram: { enabled: true } },
+              commands: {
+                ownerAllowFrom:
+                  destination === "missing owner" ? [] : ["account:telegram:default:222222222"],
+              },
+            },
+          }),
+        }),
+      );
+      const cron = new CronService(
+        cronTestDeps({
+          storePath,
+          cronEnabled: false,
+          cronConfig: { failureAlert: { mode: "webhook", channel: "slack" } },
+          enqueueSessionEvent,
+          sendCronFailureAlert: send,
+          runIsolatedAgentJob: async () => ({
+            status: "error",
+            error: "Synthetic sign-in failure",
+            errorClassification: { kind: "reason", reason },
+          }),
+        }),
+      );
+      try {
+        const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>(
+          { pluginId: "telegram", artifactBasename: "api.ts" },
+        );
+        installCompletionChannel(
+          "telegram",
+          { deliveryMode: "direct", sendText },
+          {
+            targetPrefixes: ["telegram"],
+            inferTargetChatType: telegramPlugin.messaging?.inferTargetChatType,
+          },
+        );
+        await cron.start();
+        const job = await cron.add(
+          cronTestInput({
+            agentId: "main",
+            owner: { agentId: "main", sessionKey: group },
+            sessionKey: group,
+            delivery: {
+              mode: "announce",
+              target: "owner",
+              channel: "telegram",
+              directPolicy,
+              failureDestination: { mode: "webhook", to: "https://example.test/old" },
+            },
+          }),
+        );
+        const edited = await cron.update(job.id, {
+          delivery: { failureDestination: { mode: "announce" } },
+        });
+        expect(edited.delivery?.failureDestination).toStrictEqual({
+          mode: "announce",
+          channel: undefined,
+        });
+        await cron.run(job.id, "force");
+        expect(send).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ target: "owner", directPolicy, to: undefined }),
+        );
+        const delivery = send.mock.results[0]?.value;
+        const delivered = destination === "current owner";
+        if (delivered) {
+          await delivery;
+          expect(sendText).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ to: "222222222" }),
+          );
+        } else {
+          await expect(delivery).rejects.toThrow(
+            destination === "missing owner" ? "no-route" : "dm-blocked",
+          );
+          expect(sendText).not.toHaveBeenCalled();
+        }
+        expect(enqueueSessionEvent).not.toHaveBeenCalled();
+        expect((await loadCronStore(storePath)).jobs[0]?.state).toMatchObject({
+          lastFailureNotificationDelivered: delivered,
+          lastFailureNotificationDeliveryStatus: delivered ? "delivered" : "not-delivered",
+        });
+      } finally {
+        cron.stop();
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    });
+  },
+);
 
 it.each(["sent", "refused"] as const)(
   "settles the isolated failure alert from its owner's native send (%s)",

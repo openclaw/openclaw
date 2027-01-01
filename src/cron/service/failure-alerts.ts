@@ -1425,6 +1425,11 @@ function maybeEmitFailureAlert(
       reserveRenewalNotice(current, ownerIncident, job.state.lastFailureNotificationId, now);
     }
   }
+  transportOnly ||=
+    ownerConversation &&
+    needsOwnerAction &&
+    !missingCreatorChannel &&
+    alertConfig.target === "owner";
   const sessionNotice: CronSessionNotice = missingCreatorChannel
     ? { noticeMode: "owner-post" }
     : params.hadPotentialSideEffects || transportOnly
