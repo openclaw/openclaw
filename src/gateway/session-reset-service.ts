@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -265,7 +266,7 @@ async function performPreparedGatewaySessionReset({
   if (isModelSelectionLocked(initialResetEntry)) {
     return invalidSessionRequest(MODEL_SELECTION_LOCKED_RESET_MESSAGE);
   }
-  const requestBoundaryId = params.requestId && `reset:${params.requestId}`;
+  const requestBoundaryId = params.requestId && `reset:${sha256Hex(params.requestId)}`;
   if (requestBoundaryId && initialResetEntry?.sessionId) {
     const { onActivePath } = await readSessionTranscriptAnchorsAsync(
       {

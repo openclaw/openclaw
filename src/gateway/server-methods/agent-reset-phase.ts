@@ -167,7 +167,8 @@ export async function runAgentResetPhase(params: {
     };
   }
 
-  const deliver = params.request.deliver === true && !("repeated" in resetResult);
+  const repeated = "repeated" in resetResult;
+  const deliver = params.request.deliver === true && !repeated;
   try {
     const deliverySession = deliver
       ? await loadBareSessionResetDeliverySession({
@@ -205,11 +206,13 @@ export async function runAgentResetPhase(params: {
       entry: { ts: Date.now(), ok: true, payload: responsePayload },
     });
     params.respond(true, responsePayload, undefined, { runId: params.runId });
-    emitSessionsChanged(params.context, {
-      sessionKey: resetResult.key,
-      ...(params.agentId ? { agentId: params.agentId } : {}),
-      reason: resetReason,
-    });
+    if (!repeated) {
+      emitSessionsChanged(params.context, {
+        sessionKey: resetResult.key,
+        ...(params.agentId ? { agentId: params.agentId } : {}),
+        reason: resetReason,
+      });
+    }
     return { ...next, stop: true, accepted: true };
   } catch (err) {
     const error = errorShape(ErrorCodes.INVALID_REQUEST, formatForLog(err));

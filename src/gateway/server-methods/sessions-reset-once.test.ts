@@ -45,5 +45,11 @@ it("clears a chat once per reset request", async () => {
     const second = await revisionAfter("second");
     expect(second).not.toBe(first);
     expect(await revisionAfter("first")).toBe(second);
+    const spaced = await revisionAfter("first ");
+    expect(spaced).not.toBe(second);
+    expect(await revisionAfter("first ")).toBe(spaced);
+    const long = await revisionAfter("long".repeat(4_000));
+    expect(long).not.toBe(spaced);
+    expect(await revisionAfter("long".repeat(4_000))).toBe(long);
   });
 });
