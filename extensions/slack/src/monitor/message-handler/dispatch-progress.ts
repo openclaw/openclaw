@@ -260,6 +260,7 @@ export function createSlackProgressRuntime(runtimeParams: {
     try {
       delivery.streamLedger.record({ chunks });
       await appendSlackStream({ session, chunks });
+      delivery.acknowledgeStreamChunks(session, chunks);
       nativeStream.commitNarration(narrationUpdate.next);
       nativeStream.completionSent = true;
       delivery.observedReplyDelivery ||= session.delivered;

@@ -82,6 +82,7 @@ export function createSlackNativeProgressTransport(params: {
       ...(update.text ? { text: update.text } : {}),
       ...(update.chunks?.length ? { chunks: update.chunks } : {}),
     });
+    delivery.acknowledgeStreamChunks(session, update.chunks);
     const delivered = markDelivered(delivery.nativeProgressStreamThreadTs);
     return update.chunks?.length ? delivered : true;
   };

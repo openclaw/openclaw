@@ -231,7 +231,12 @@ describe("slack stream message age", () => {
         title: "Two",
         status: "in_progress" as const,
       },
-      { type: "task_update" as const, id: "plan_step_3", title: "Three", status: "pending" as const },
+      {
+        type: "task_update" as const,
+        id: "plan_step_3",
+        title: "Three",
+        status: "pending" as const,
+      },
     ];
     const closeout = planSlackRolloverCloseout({
       previous,
@@ -258,7 +263,6 @@ describe("slack stream message age", () => {
     expect(closeout.snapshot.tasks.get("plan_step_2")?.status).toBe("complete");
     expect(closeout.snapshot.tasks.has("plan_step_3")).toBe(false);
 
-    // Also verify empty-previous snapshots keep newly admitted pending steps unrecorded.
     const fromEmpty = planSlackRolloverCloseout({
       previous: EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT,
       full: plan,
@@ -275,5 +279,32 @@ describe("slack stream message age", () => {
       status: "complete",
     });
     expect(fromEmpty.snapshot.tasks.has("plan_step_1")).toBe(false);
+
+    const renamedPending = planSlackRolloverCloseout({
+      previous: {
+        planTitle: "Plan",
+        tasks: new Map([["plan_step_1", { title: "Deploy", status: "pending" as const }]]),
+      },
+      full: [
+        { type: "plan_update" as const, title: "Plan" },
+        {
+          type: "task_update" as const,
+          id: "plan_step_1",
+          title: "Deploy to staging",
+          status: "pending" as const,
+        },
+      ],
+      title: "Thinking, continued below",
+    });
+    expect(renamedPending.chunks).toContainEqual({
+      type: "task_update",
+      id: "plan_step_1",
+      title: "Deploy",
+      status: "complete",
+    });
+    expect(renamedPending.snapshot.tasks.get("plan_step_1")).toEqual({
+      title: "Deploy",
+      status: "pending",
+    });
   });
 });
