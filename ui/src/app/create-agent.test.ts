@@ -336,6 +336,8 @@ describe("application agent creation", () => {
     await settledNavigation();
 
     expect(failed).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Sign in again."));
+    await createApplicationAgent(context, { name: "Scout", avatar: null }, failed);
+    expect(failed).toHaveBeenLastCalledWith("Reconnect to create an agent.");
     expect(context.router.getState().location.pathname).toBe("/chat/main");
     expect(context.chatSubmissions.creation).toBeUndefined();
     expect(request.mock.calls.filter(([method]) => method === "agents.create")).toHaveLength(1);

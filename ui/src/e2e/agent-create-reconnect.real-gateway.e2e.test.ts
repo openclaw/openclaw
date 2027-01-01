@@ -138,6 +138,13 @@ suite.define(() => {
             const actionsBox = await dialog.locator(".agent-create-dialog__actions").boundingBox();
             expect(alertBox!.y + alertBox!.height).toBeLessThanOrEqual(actionsBox!.y);
             expect(await dialog.locator('input[name="name"]').inputValue()).toBe(name);
+            await dialog.locator('button[type="submit"]').click();
+            await dialog
+              .getByRole("alert")
+              .getByText("Configuration is not readable.")
+              .waitFor({ timeout: 60_000 });
+            expect(creates).toHaveLength(1);
+            expect(await dialog.locator('input[name="name"]').inputValue()).toBe(name);
             failing = false;
             await dialog.locator('button[type="submit"]').click();
           } else {

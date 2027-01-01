@@ -112,6 +112,8 @@ describe("agent creation outcome recovery", () => {
     request.mockRejectedValueOnce(new Error("Read unavailable"));
     await expect(create()).rejects.toThrow("Response lost");
     const attemptedId = started.mock.calls[0]![0];
+    request.mockRejectedValueOnce(new Error("Still unreadable"));
+    await expect(create()).rejects.toThrow("Still unreadable");
     harness.publish(false);
     request.mockResolvedValueOnce({ defaultId: "main", agents: [] });
     harness.publish(true);
@@ -121,7 +123,7 @@ describe("agent creation outcome recovery", () => {
       agentId: attemptedId,
       onboarding: { status },
     });
-    expect(started.mock.calls).toEqual([[attemptedId], [attemptedId]]);
+    expect(started.mock.calls).toEqual([[attemptedId], [attemptedId], [attemptedId]]);
     expect(request.mock.calls.filter(([method]) => method === "agents.create")).toHaveLength(1);
   });
 
