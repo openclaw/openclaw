@@ -187,12 +187,6 @@ export function createAgentsApiSession(options: {
     },
     async run(prompt: string, persistInput: () => Promise<void>, onSubmitted: () => void) {
       signal.throwIfAborted();
-      let onFirstEvent = options.onFirstEvent;
-      const markFirstEvent = () => {
-        assertCurrent();
-        onFirstEvent?.();
-        onFirstEvent = undefined;
-      };
       let joinedTurnId: string | undefined;
       let alreadyAnswered = false;
       if (!options.initialInputSubmitted) {
@@ -230,7 +224,6 @@ export function createAgentsApiSession(options: {
             submitted = true;
             reconciliationPending = true;
             admittedMessageCount = inputs.length;
-            markFirstEvent();
           } else if (joinedTurnId) {
             for (const item of inputs) {
               priorInputItemIds.add(item.id);
@@ -337,6 +330,15 @@ export function createAgentsApiSession(options: {
         sessionId,
         AbortSignal.any([signal, streamController.signal]),
       );
+      let onFirstEvent = options.onFirstEvent;
+      const markFirstEvent = () => {
+        assertCurrent();
+        onFirstEvent?.();
+        onFirstEvent = undefined;
+      };
+      if (alreadyAnswered) {
+        markFirstEvent();
+      }
       const bufferedEvents: AgentsApiEvent[] = [];
       const readUntilSubmission = async () => {
         while (true) {

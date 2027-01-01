@@ -358,6 +358,7 @@ describe("Agents API native session receipts", () => {
     const reading = deferred<void>();
     const release = deferred<void>();
     const observed: string[] = [];
+    const connected = stream.nextSubscription().then(() => observed.push("connected"));
     const { session, result } = startSession(
       createSession({
         countUndeliveredInputs: async () => 1,
@@ -375,11 +376,11 @@ describe("Agents API native session receipts", () => {
       }),
     );
     try {
-      await reading.promise;
-      expect(observed).toEqual(["progress"]);
+      await Promise.all([connected, reading.promise]);
+      expect(observed).toEqual(["connected", "progress"]);
       release.resolve();
       await expect(result).resolves.toMatchObject({ turn: { id: "turn-fixture" } });
-      expect(observed).toEqual(["progress", "history", "turn-fixture"]);
+      expect(observed).toEqual(["connected", "progress", "history", "turn-fixture"]);
       expect(inputTypes).toEqual([]);
     } finally {
       release.resolve();
