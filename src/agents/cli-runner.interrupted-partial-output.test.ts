@@ -5,10 +5,8 @@ import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import * as stream from "./cli-output.test-helpers.js";
 import { runCliAgent, runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
-import { createCliStreamRefusalError } from "./cli-runner/exit-error.js";
 import * as cliPreparation from "./cli-runner/prepare.runtime.js";
 import * as cliTranscript from "./command/attempt-execution.helpers.js";
-import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "./failover/error.js";
 import {
   createAgentRunDeadlineError,
   createAgentRunDirectAbortError,
@@ -73,7 +71,7 @@ async function interrupt(mode: Mode, ...frames: unknown[]) {
   executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
     const parser = stream.createClaudeParser({ ...options, onCommentaryText: note });
     stream.finishCliFrames(parser, ...frames);
-    if (mode !== "pending" && mode !== "finished" && mode !== "filtered" && mode !== "bound") {
+    if (modes.some((value) => value === mode)) {
       expect(note.mock.calls).toEqual([["Checking."]]);
     }
     controller.abort(reason);
@@ -88,7 +86,7 @@ async function interrupt(mode: Mode, ...frames: unknown[]) {
 
 describe("runPreparedCliAgent interrupted partial output", () => {
   it.each(modes)("settles one pre-tool note and one answer on %s", async (mode) => {
-    const tool = { type: "tool_use", id: "call", name: "Read", input: {} };
+    const tool = readCall;
     const rows = await interrupt(
       mode,
       { type: "init", session_id: sessionId },
@@ -118,8 +116,10 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     }
   });
   const { claudeTextDelta: delta, claudeMessageStart: start } = stream;
+  const terminal = (text: string) => ({ type: "result", result: text });
+  const interim = (text: string) => ({ ...terminal(text), openclaw_interim_result: true });
   const first = delta("First.", 0);
-  const completion = { type: "result", result: "First. More.", openclaw_interim_result: true };
+  const completion = interim("First. More.");
   const next = [completion, start("next"), delta("Next.", 0)];
   const fence = "```xml",
     example = "<invoke>\n```";
@@ -140,7 +140,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       ["Accepted."],
     ],
     [
-      "F1 split protocol tail",
+      "split protocol tail",
       [delta('<invoke name="Read">\n', 0), delta("path: x\n</invoke>\nleaked tail", 1)],
       [],
     ],
@@ -165,8 +165,8 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     ["whitespace", [space, readCall, ready]],
     ["leading call", [readCall, space, ready]],
     ["hidden thinking", [block("<think>hidden</think>"), readCall, ready]],
-    ["F5a protocol carrier", [block('<invoke name="Read">'), readCall, ready]],
-    ["F5b transformed carrier", [block("[internal]"), readCall, ready]],
+    ["rejected protocol before a tool", [block('<invoke name="Read">'), readCall, ready]],
+    ["empty replacement before a tool", [block("[internal]"), readCall, ready]],
     ["discarded middle", [ready, space, readCall]],
   ] as const)("saves only visible text around a tool: %s", async (_label, parts) => {
     const rows = await interrupt("filtered", record(...parts));
@@ -176,7 +176,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     ["tool", readCall],
     ["thinking", { type: "thinking", thinking: "" }],
     ["empty text", block("")],
-  ] as const)("F6 saves Checking. once after a stream-only %s", async (_kind, orphan) => {
+  ] as const)("saves Checking. once after a stream-only %s", async (_kind, orphan) => {
     const frames = [
       start("response"),
       stream.claudeBlockStart(orphan, 0),
@@ -189,38 +189,31 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     expect(rows).toMatchObject([{ content: [checking], __openclaw: { externalId: "record" } }]);
   });
   const one = block("One.");
-  const terminal = (text: string) => ({ type: "result", result: text });
-  const interim = (text: string) => ({ ...terminal(text), openclaw_interim_result: true });
+  const checkingRecord = record(block("Checking."));
+  const cumulative = { ...record(block("Checking."), readCall), uuid: "cumulative" };
+  const deltas = [delta("One. ", 0), delta("Two.", 1), interim("One. Two.")];
+  const withTool = [start("response"), delta("Note.", 0), stream.claudeBlockStart(readCall, 1)];
   const same = record(one),
     repeat = { ...same, uuid: "repeat" };
   const other = { ...repeat, message: { ...repeat.message, id: "another" } };
   it.each([
+    ["multiple deltas", [start("response"), ...deltas], ["One. Two."]],
     [
-      "N6 multiple deltas",
-      [start("response"), delta("One. ", 0), delta("Two.", 1), interim("One. Two.")],
-      ["One. Two."],
-    ],
-    [
-      "N6 tool boundary",
-      [
-        start("response"),
-        delta("Note.", 0),
-        stream.claudeBlockStart(readCall, 1),
-        delta("One. ", 2),
-        delta("Two.", 3),
-        interim("One. Two."),
-      ],
+      "interim after a tool",
+      [...withTool, delta("One. ", 2), delta("Two.", 3), interim("One. Two.")],
       ["Note.", "One. Two."],
     ],
-    ["N8 repeated native snapshot", [same, repeat], ["One."]],
+    ["repeated native snapshot", [same, repeat], ["One."]],
+    ["cumulative snapshot ending in a tool", [checkingRecord, cumulative], ["Checking."]],
+    ["equal blocks in one record", [record(one, one)], ["One.", "One."]],
     ["independent identical replies", [same, other], ["One.", "One."]],
     [
-      "N9 literal reasoning tag",
+      "literal reasoning tag in a later block",
       [delta("Example: ", 0), delta("<think>literal</think>", 1)],
       ["Example:", "<think>literal</think>"],
     ],
     [
-      "N10 inline invoke",
+      "inline invoke example",
       [delta("Use ", 0), delta("<invoke> tags in XML.", 1)],
       ["Use", "<invoke> tags in XML."],
     ],
@@ -228,17 +221,12 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     const rows = await interrupt("pending", ...frames);
     expect(rows.map((row) => row.content)).toMatchObject(expected.map((text) => [block(text)]));
   });
-  it("N7 late record claims the interim text once", async () => {
-    const rows = await interrupt(
-      "pending",
-      start("response"),
-      delta("One.", 0),
-      interim("One."),
-      same,
-    );
+  it("a late record claims the interim text once", async () => {
+    const frames = [start("response"), delta("One.", 0), interim("One."), same];
+    const rows = await interrupt("pending", ...frames);
     expect(rows).toMatchObject([{ content: [one], __openclaw: { externalId: "record" } }]);
   });
-  it("N11 saves a result without stream or record once", async () => {
+  it("saves a result without stream or record once", async () => {
     expect(await interrupt("finished", terminal("Done."))).toMatchObject([
       { stopReason: "aborted", content: [block("Done.")] },
     ]);
@@ -261,10 +249,9 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     expect(rows).toMatchObject([{ content: [one] }]);
   });
   it("settles the completed native reply if restart wins after the result", async () => {
-    const content = [{ type: "text", text: "Done." }];
-    const message = { id: "complete", role: "assistant", content };
-    const native = { type: "assistant", session_id: sessionId, uuid: "done", message };
-    const last = { type: "result", result: "Done." };
+    const content = [block("Done.")];
+    const native = { ...record(...content), uuid: "done" },
+      last = terminal("Done.");
     const done = { stopReason: "aborted", __openclaw: { externalId: "done" }, content };
     expect(await interrupt("finished", native, last)).toMatchObject([done]);
     const rows = await interrupt("finished", interim("First."), native, last);
@@ -328,7 +315,6 @@ describe("runPreparedCliAgent interrupted partial output", () => {
 });
 
 describe("runPreparedCliAgent directly stopped first turn", () => {
-  const restart = createAgentRunRestartAbortError();
   const transcriptProbe = vi.fn(async (_params: { sessionId?: string }) => true);
 
   beforeEach(() => {
@@ -342,7 +328,6 @@ describe("runPreparedCliAgent directly stopped first turn", () => {
 
   it.each([
     { name: "a flushed first turn", bind: true },
-    { name: "a flushed first binding", bind: true, abort: restart, protocol: true },
     {
       name: "a flushed turn after session invalidation",
       bind: true,
@@ -361,7 +346,6 @@ describe("runPreparedCliAgent directly stopped first turn", () => {
       refused,
       abort,
       reusableSessionId,
-      protocol,
       unflushed,
       noOperator,
     }) => {
@@ -400,17 +384,7 @@ describe("runPreparedCliAgent directly stopped first turn", () => {
       }
       executePreparedCliRunMock.mockImplementation(async () => {
         stop.abort(reason);
-        const output = partialOutput("aborted");
-        if (protocol) {
-          const block = { text: "Kept." };
-          throw createCliStreamRefusalError(
-            "protocol",
-            context.params,
-            { ...output, restartBlocks: [block] },
-            { code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE },
-          );
-        }
-        return output;
+        return partialOutput("aborted");
       });
       const run = noOperator ? runCliAgent(context.params) : runPreparedCliAgent(context);
       await expect(run).rejects.toBe(reason);

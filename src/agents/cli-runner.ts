@@ -435,7 +435,7 @@ async function runPreparedCliAgentOwned(
         env: resolveCliChildEnv(context.preparedBackend).env,
       }))
     ) {
-      return;
+      return undefined;
     }
     try {
       const reseedReceipt = buildCliReseedReceipt({
@@ -452,10 +452,12 @@ async function runPreparedCliAgentOwned(
       await (replacesInvalidatedSessionId
         ? params.persistStoppedFirstCliSession(binding, { replacesInvalidatedSessionId })
         : params.persistStoppedFirstCliSession(binding));
+      return sessionId;
     } catch (persistError) {
       log.warn(
         `CLI run ${params.runId} could not keep its stopped first session: ${formatErrorMessage(persistError)}`,
       );
+      return undefined;
     }
   };
 
@@ -467,13 +469,15 @@ async function runPreparedCliAgentOwned(
       cliSessionIdToUse && forkCliSessionOnResume
         ? (options?.resumeAt ?? context.params.cliSessionResumeAt)
         : undefined;
-    const persistCliSessionForkSuccessor =
-      options?.onForkSuccessorPersisted && context.params.persistCliSessionForkSuccessor
-        ? async (sessionId: string) => {
-            await context.params.persistCliSessionForkSuccessor?.(sessionId);
-            options.onForkSuccessorPersisted?.(sessionId);
-          }
-        : context.params.persistCliSessionForkSuccessor;
+    const boundSessionIds = cliSessionIdToUse ? [cliSessionIdToUse] : [];
+    const persistSuccessor = params.persistCliSessionForkSuccessor;
+    const persistCliSessionForkSuccessor = persistSuccessor
+      ? async (sessionId: string) => {
+          await persistSuccessor(sessionId);
+          boundSessionIds.push(sessionId);
+          options?.onForkSuccessorPersisted?.(sessionId);
+        }
+      : undefined;
     const attemptContext =
       timeoutMs === params.timeoutMs &&
       forkCliSessionOnResume === context.params.forkCliSessionOnResume &&
@@ -507,7 +511,7 @@ async function runPreparedCliAgentOwned(
         const rows = resolveCliRestartRows(
           output,
           nativeReplies.replies,
-          cliSessionIdToUse,
+          boundSessionIds,
           transforms,
         );
         if (
@@ -555,7 +559,10 @@ async function runPreparedCliAgentOwned(
       const refused = readCliStreamRefusalOutput(error);
       if (refused) {
         stopFallbackAfterToolEffects(error, refused);
-        await persistStoppedFirstCliSession(error, refused, cliSessionIdToUse);
+        const bound = await persistStoppedFirstCliSession(error, refused, cliSessionIdToUse);
+        if (bound) {
+          boundSessionIds.push(bound);
+        }
         if (
           refused.restartBlocks &&
           isCliPartialOutputRejected(error) &&

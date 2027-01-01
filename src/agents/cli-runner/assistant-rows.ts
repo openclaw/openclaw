@@ -14,12 +14,12 @@ import { cliNativeReplyKey } from "./assistant-identity.js";
 export function resolveCliRestartRows(
   output: CliOutput,
   replies: ReadonlyMap<string, CliNativeReply>,
-  resumedSessionId: string | undefined,
+  boundSessionIds: readonly string[],
   replacements?: PluginTextReplacement[],
 ): CliRestartBlock[] {
   if (!output.restartBlocks) {
     return [...replies.values()]
-      .filter((reply) => reply.cliSessionId !== resumedSessionId)
+      .filter((reply) => !boundSessionIds.includes(reply.cliSessionId))
       .map(({ text, phase, cliSessionId, externalId }) => ({
         text,
         phase,
@@ -28,7 +28,7 @@ export function resolveCliRestartRows(
   }
   const rows: CliRestartBlock[] = [];
   for (const { text, phase, nativeIdentity } of output.restartBlocks) {
-    if (nativeIdentity && nativeIdentity.cliSessionId === resumedSessionId) {
+    if (nativeIdentity && boundSessionIds.includes(nativeIdentity.cliSessionId)) {
       continue;
     }
     const visible = applyPluginTextReplacements(text, replacements);

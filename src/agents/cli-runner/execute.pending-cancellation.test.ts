@@ -4,9 +4,9 @@ import * as privateTempWorkspace from "@openclaw/fs-safe/temp";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type { CliSessionBinding } from "../../config/sessions.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-accessor.js";
 import { readSessionHistoryPageInWorker } from "../../config/sessions/session-history-worker-runtime.js";
-import * as deliveryCheckpoint from "../../config/sessions/session-message-rewrite.js";
 import { appendAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
 import * as mcp from "../../gateway/mcp-http.loopback-runtime.js";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
@@ -24,6 +24,7 @@ import {
   joinJsonlFrames,
 } from "../cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "../cli-runner.js";
+import { resolveClaudeCliProjectDirForWorkspace } from "../command/claude-cli-project-dir.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as failoverErrors from "../failover-error.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
@@ -196,13 +197,16 @@ describe("CLI execution cancellation", () => {
 
   afterEach(restoreTimersAndMocks);
 
-  it.each(["read", "send", "completed"] as const)("bound CLI history after %s", async (mode) => {
-    const bind = vi.spyOn(deliveryCheckpoint, "bindCliDeliveryMirrorCheckpoint");
-    const completed = mode === "completed";
-    const cliId = "sdk-session";
-    const checking = "Checking.",
+  const modes = ["read", "send", "fork read", "fork send", "fork result", "first refusal"] as const;
+  it.each(modes)("native history after %s", async (mode) => {
+    const fork = mode.startsWith("fork"),
+      refusal = mode === "first refusal";
+    const send = mode.endsWith("send"),
+      finished = mode === "fork result";
+    const cliId = "sdk-session",
+      checking = "Checking.",
       progress = "Progress.",
-      partial = "Partial";
+      partial = finished ? "Finished." : "Partial";
     const frames: unknown[] = [];
     const record = (uuid: string, content: unknown[], role = "assistant") => {
       const frame = { type: role, uuid, session_id: cliId, message: { id: uuid, role, content } };
@@ -219,11 +223,37 @@ describe("CLI execution cancellation", () => {
     const root = tempDirs.make("cli-delivery-");
     const storePath = path.join(root, "agents/main/agent/openclaw-agent.sqlite");
     const target = { agentId: "main", sessionId, sessionKey: "agent:main:main", storePath };
-    const binding = { sessionId: cliId };
-    const entry = { sessionId, updatedAt: 1, cliSessionBindings: { "claude-cli": binding } };
+    const binding = fork
+      ? { sessionId: "parent", forkNextResume: true as const, resumeCheckpointId: "prior" }
+      : { sessionId: cliId };
+    const provider = "claude-cli";
+    const cliSessionBindings: Record<string, CliSessionBinding> = refusal
+      ? {}
+      : { [provider]: binding };
+    const entry = { sessionId, updatedAt: 1, cliSessionBindings };
+    const persist = async (id: string) => {
+      cliSessionBindings[provider] = { sessionId: id };
+      await upsertSessionEntry({ ...target, entry });
+    };
+    const dir = resolveClaudeCliProjectDirForWorkspace({ workspaceDir: root, configDir: root });
+    await fs.mkdir(dir, { recursive: true });
+    context.workspaceDir = root;
+    context.params.provider = provider;
+    context.preparedBackend.env = { CLAUDE_CONFIG_DIR: root };
+    if (!refusal) {
+      context.reusableCliSession = { mode: "reuse", sessionId: binding.sessionId };
+      context.params.cliSessionBinding = binding;
+    }
+    if (fork) {
+      context.preparedBackend.backend.forkArg = "--fork-session";
+      context.preparedBackend.backend.resumeAtArg = "--resume-session-at";
+      context.params.forkCliSessionOnResume = true;
+      context.params.cliSessionResumeAt = "prior";
+      context.params.claimCliSessionFork = async () => true;
+      context.params.persistCliSessionForkSuccessor = persist;
+    }
+    context.params.persistStoppedFirstCliSession = (b) => persist(b.sessionId);
     await upsertSessionEntry({ ...target, entry });
-    context.reusableCliSession = { mode: "reuse", sessionId: cliId };
-    context.params.cliSessionBinding = binding;
     Object.assign(context.params, target, { sessionTarget: target });
     context.mcpDeliveryCapture = true;
     context.params.messageChannel = "webchat";
@@ -236,19 +266,16 @@ describe("CLI execution cancellation", () => {
       async function* (execution) {
         yield { type: "system", subtype: "init", session_id: cliId };
         yield* reply("checking", checking);
-        if (mode === "read") {
+        if (!send) {
           yield record("read", [{ type: "tool_use", id: "read-1", name: "Read", input: {} }]);
-          yield record(
-            "read-result",
-            [{ type: "tool_result", tool_use_id: "read-1", content: "done" }],
-            "user",
-          );
+          const result = { type: "tool_result", tool_use_id: "read-1", content: "done" };
+          yield record("read-result", [result], "user");
         } else {
           const final = false;
           const args = { action: "send", message: progress, final };
           const name = "mcp__openclaw__message";
-          const send = { type: "tool_use", id: "send-1", name, input: args };
-          yield record("send", [send]);
+          const callBlock = { type: "tool_use", id: "send-1", name, input: args };
+          yield record("send", [callBlock]);
           const key = execution.env.OPENCLAW_MCP_CLI_CAPTURE_KEY;
           const requestCaptureHandle = mcp.markMcpLoopbackRequestStarted(key);
           const tool = { toolName: "message", args };
@@ -263,33 +290,27 @@ describe("CLI execution cancellation", () => {
           mcp.recordMcpLoopbackToolCallResult({ ...capture, outcome: "completed", result });
           mcp.markMcpLoopbackToolCallFinished(call);
           mcp.markMcpLoopbackRequestFinished(requestCaptureHandle);
-          const receipt = { type: "tool_result", tool_use_id: send.id, ...result };
+          const receipt = { type: "tool_result", tool_use_id: callBlock.id, ...result };
           yield record("receipt", [receipt], "user");
         }
-        if (completed) {
-          yield* reply("done", "Finished.");
-          yield { type: "result", result: "Finished." };
-          return;
+        if (finished) {
+          yield* reply("done", partial);
+          yield { type: "result", result: partial };
+        } else {
+          yield claudeMessageStart("partial");
+          yield claudeTextDelta(partial + (refusal ? '\n<invoke name="Read">' : ""), 0);
         }
-        yield claudeMessageStart("partial");
-        yield claudeTextDelta(partial, 0);
+        await fs.writeFile(path.join(dir, cliId + ".jsonl"), joinJsonlFrames(...frames));
         controller.abort(reason);
         throw new Error("Interrupted fixture");
       },
       process.execPath,
     );
     const run = wrapPreparedCliRunWithTestAdmission(runPreparedCliAgent)(context);
-    if (completed) {
-      await run;
-      expect(bind).not.toHaveBeenCalled();
-      return;
-    }
     await expect(run).rejects.toBe(reason);
+    expect(cliSessionBindings[provider]?.sessionId).toBe(cliId);
     await waitForSessionTranscriptProjection(target);
-    const dir = path.join(root, "project");
-    await fs.mkdir(dir);
-    await fs.writeFile(path.join(dir, cliId + ".jsonl"), joinJsonlFrames(...frames));
-    const request = { ...target, provider: "claude-cli", entry, cliHistoryProjectsDir: root };
+    const request = { ...target, provider, entry, cliHistoryProjectsDir: path.dirname(dir) };
     const owner = { sessionAgentId: target.agentId, canonicalKey: target.sessionKey };
     const limits = { max: 25, maxHistoryBytes: 65536, effectiveMaxChars: 4096 };
     const params = { ...request, ...owner, ...limits, offset: undefined, messageId: undefined };
@@ -297,9 +318,11 @@ describe("CLI execution cancellation", () => {
     const visible = page.messages.map(
       (row) => extractAssistantTranscriptSourceText(row) || readChatHistoryMessageId(row),
     );
-    const middle = mode === "read" ? ["read"] : ["send", progress];
+    const middle = send ? ["send", progress] : ["read"];
     expect(visible).toEqual([checking, ...middle, partial]);
-    expect(bind).not.toHaveBeenCalled();
+    if (finished) {
+      expect(page.messages.at(-1)).not.toHaveProperty("stopReason", "aborted");
+    }
   });
 
   it.each([true, false])(

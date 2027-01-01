@@ -142,7 +142,7 @@ export function createClaudeRestartStream() {
           last === pendingInterim || (identified && blocks.length > messageStart)
             ? last
             : undefined;
-        if (content.length === 1 && !current.has(index) && previous?.text === part.text) {
+        if (i === 0 && !current.has(index) && previous?.text === part.text) {
           repeatedRecord ||= Boolean(previous.nativeIdentity);
           previous.nativeIdentity ??= { cliSessionId, externalId };
           current.set(index, previous);
