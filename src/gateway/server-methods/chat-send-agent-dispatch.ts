@@ -548,7 +548,7 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
                   entry: source,
                   producer: { abortSignal: operation.abortSignal, completed },
                 });
-              } else {
+              } else if (!options) {
                 context.logGateway.warn(
                   `chat.send run ${clientRunId} has no active turn; a stopped reply will not be saved`,
                 );
