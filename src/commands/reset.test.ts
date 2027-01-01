@@ -1,10 +1,17 @@
-import { confirm } from "@clack/prompts";
+import { confirm, select } from "@clack/prompts";
 import { beforeEach, expect, it, vi } from "vitest";
+import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import * as cleanup from "./cleanup-command.test-support.js";
 import { resetCommand } from "./reset.js";
 
-vi.mock("@clack/prompts", () => ({ cancel: vi.fn(), confirm: vi.fn(), isCancel: vi.fn() }));
+vi.mock("@clack/prompts", () => ({
+  cancel: vi.fn(),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  isCancel: vi.fn(),
+}));
 
+const stdin = createCliTtyMock([process.stdin]);
 const runtime = cleanup.createCleanupCommandRuntime();
 const run = (scope: Parameters<typeof resetCommand>[1]["scope"] = "full", dryRun = false) =>
   resetCommand(runtime, { scope, yes: true, nonInteractive: true, dryRun });
@@ -16,7 +23,27 @@ const expectIncomplete = async (scope?: Parameters<typeof resetCommand>[1]["scop
 beforeEach(() => {
   cleanup.resetCleanupCommandMocks();
   cleanup.silenceCleanupCommandRuntime(runtime);
+  stdin.set(false);
+  return () => stdin.restore();
 });
+
+it.each([
+  { options: { dryRun: true }, preview: "reset --scope config --dry-run" },
+  { options: { scope: "full" as const }, preview: "reset --scope full --dry-run" },
+])(
+  "gives a safe preview instead of prompting without a terminal for $options",
+  async ({ options, preview }) => {
+    await expect(resetCommand(runtime, options)).rejects.toMatchObject({
+      name: "ExitError",
+      code: 1,
+    });
+    expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining(preview));
+    expect(select).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(cleanup.gatewayService.stop).not.toHaveBeenCalled();
+    expect(cleanup.removeStateAndLinkedPaths).not.toHaveBeenCalled();
+  },
+);
 
 it("previews config removal without confirmation", async () => {
   await resetCommand(runtime, { scope: "config", dryRun: true });
@@ -36,6 +63,7 @@ it("previews a full reset without confirmation", async () => {
 });
 
 it("keeps the config when reset confirmation is declined", async () => {
+  stdin.set(true);
   vi.mocked(confirm).mockResolvedValueOnce(false);
   await expect(resetCommand(runtime, { scope: "config", dryRun: false })).rejects.toMatchObject({
     name: "ExitError",
