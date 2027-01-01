@@ -314,6 +314,26 @@ describe("session index scheduling", () => {
     expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
   });
 
+  it("starts a requested upgrade at the retry deadline during a turn", async () => {
+    const sync = vi.spyOn(
+      harness as unknown as { sync: (params: { reason?: string }) => Promise<void> },
+      "sync",
+    );
+    sync.mockRejectedValueOnce(new Error("provider outage"));
+    await append("failed");
+    await advanceSessionTime(30_000);
+    expect(sync).toHaveBeenCalledOnce();
+
+    activity.listener?.(true);
+    harness.formatUpgradePending = true;
+    harness["requestIndexRecovery"](true);
+    await advanceSessionTime(59_999);
+    expect(harness.syncCalls).toEqual([]);
+    await advanceSessionTime(1);
+    expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
+    sync.mockRestore();
+  });
+
   it("lets a search restart the rebuild after automatic retries stop", async () => {
     await append("stopped");
     harness["sessionRetryAt"] = Infinity;

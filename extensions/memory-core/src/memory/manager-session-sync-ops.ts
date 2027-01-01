@@ -503,6 +503,9 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     if (recovery) {
       this.sessionRecoveryAt = performance.now() + SESSION_MAX_DEFERRAL_MS;
       if (performance.now() < this.sessionRetryAt) {
+        if (this.formatUpgradeRequested) {
+          this.sessionRecoveryAt = Math.min(this.sessionRecoveryAt, this.sessionRetryAt);
+        }
         this.scheduleSessionIndexPass();
         return;
       }
