@@ -59,6 +59,51 @@ describe("automation invocation tools", () => {
     ownedClaim = undefined;
   });
 
+  it("self-scope refusal omits next_check for an unpaced run", async () => {
+    const { tool } = createInvocation(false);
+    let message = "";
+    try {
+      await tool.execute("add-refusal", { action: "add" });
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toContain("Automations tool is restricted to the current automation.");
+    const allowedPart = message.split(" Allowed actions: ")[1]?.split(" (")[0] ?? "";
+    expect(allowedPart).not.toContain("next_check");
+    expect(message).toContain(
+      "next_check requires pacing or a one-shot session continuation, so it is not available to this run",
+    );
+  });
+
+  it("self-scope refusal still offers next_check for a paced run", async () => {
+    const { tool } = createInvocation(true);
+    let message = "";
+    try {
+      await tool.execute("add-refusal", { action: "add" });
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    const allowedPart = message.split(" Allowed actions: ")[1]?.split(" (")[0] ?? "";
+    expect(allowedPart).toContain("next_check");
+  });
+
+  it("self-scope refusal omits every invocation-only action when no invocation is active", async () => {
+    const tool = createTestCronTool({ runId, selfRemoveOnlyJobId: jobId });
+    let message = "";
+    try {
+      await tool.execute("add-refusal", { action: "add" });
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    const allowedPart = message.split(" Allowed actions: ")[1]?.split(" (")[0] ?? "";
+    for (const action of ["next_check", "scratch_get", "scratch_set", "record_result"]) {
+      expect(message).not.toContain(action);
+    }
+    expect(allowedPart).toContain("status");
+    expect(allowedPart).toContain("list");
+    expect(message).not.toContain("next_check requires pacing");
+  });
+
   it.each(["inactive", "active", "paced"] as const)(
     "describes available invocation actions for a %s automation",
     (state) => {
