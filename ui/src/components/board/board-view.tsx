@@ -1,6 +1,6 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, Errored, For, onSettled, Show } from "solid-js";
-import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
+import { isNativeAndroidHost, isNativeMobileHost } from "../../app/native-web-chrome.ts";
 import { registerBoardDocumentEnglish } from "../../i18n/locales/en-board-document.ts";
 import { BOARD_GRID_COLUMNS } from "../../lib/board/grid-constants.ts";
 import {
@@ -10,12 +10,15 @@ import {
   layout,
 } from "../../lib/board/grid.ts";
 import { isPluginPage } from "../../lib/board/plugin-page.ts";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { resolveSessionTitleText } from "../../lib/session-display.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
-import "../../styles/board.css";
+import { retainShadowStyles } from "../solid/shadow-styles.ts";
 import { BoardTabs } from "./board-tabs.tsx";
+import "../../styles/board.css";
 import {
   createBoardViewState,
   orderedWidgets,
@@ -25,6 +28,7 @@ import {
 } from "./board-view-state.ts";
 import type { BoardWidgetCellMethods, BoardWidgetCellProps } from "./board-widget-cell-options.ts";
 import { BoardWidgetCell } from "./board-widget-cell.solid.tsx";
+import androidMenuStyles from "./board-widget-menu-android.css?inline";
 
 registerEnglishCatalog(registerBoardDocumentEnglish);
 
@@ -43,10 +47,21 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
   const [layoutRevision, setLayoutRevision] = createSignal(0, { ownedWrite: true });
   const invalidateLayout = () => setLayoutRevision((value) => value + 1);
   const entries = new Map<string, CellEntry>();
-  const owner = createBoardViewState(props, host, () =>
-    [...entries.values()].flatMap(({ element }) => (element ? [element] : [])),
+  const context = useOptionalApplication();
+  const owner = createBoardViewState(
+    props,
+    host,
+    () => [...entries.values()].flatMap(({ element }) => (element ? [element] : [])),
+    () => {
+      const key = props.snapshot?.sessionKey;
+      const row = context?.sessions?.state.result?.sessions.find((entry) => entry.key === key);
+      return key ? resolveSessionTitleText(key, row) : undefined;
+    },
   );
   views.set(host, owner);
+  onSettled(() =>
+    isNativeAndroidHost() ? retainShadowStyles(host.ownerDocument, [androidMenuStyles]) : undefined,
+  );
   let disposed = false;
   const cellKey = (name: string) =>
     JSON.stringify([

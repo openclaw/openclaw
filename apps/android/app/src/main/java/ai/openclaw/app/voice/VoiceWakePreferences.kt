@@ -20,6 +20,9 @@ internal object VoiceWakePreferences {
   }
 }
 
+/** Progress of the last request to store wake words on the Gateway. */
+internal enum class VoiceWakeWordsSave { Saving, Saved, Failed }
+
 internal data class VoiceWakeMatch(
   val trigger: String,
   val command: String,

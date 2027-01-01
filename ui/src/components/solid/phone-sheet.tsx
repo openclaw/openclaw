@@ -21,6 +21,7 @@ export function PhoneSheet(props: {
   triggerId?: string;
   triggerClass?: JSX.HTMLAttributes<HTMLButtonElement>["class"];
   triggerTitle?: string;
+  triggerAriaLabel?: string;
   children?: JSX.Element;
   onOpenChange?(open: boolean): void;
   ref?(handle: PopoverHandle): void;
@@ -51,11 +52,6 @@ export function PhoneSheet(props: {
     }
     moved = false;
     for (const element of [panel, backdrop]) {
-      for (const animation of element.getAnimations()) {
-        if (animation.effect?.getTiming().fill === "forwards") {
-          animation.cancel();
-        }
-      }
       element.style.removeProperty("transform");
       element.style.removeProperty("opacity");
       element.style.removeProperty("pointer-events");
@@ -88,6 +84,7 @@ export function PhoneSheet(props: {
       triggerId={props.triggerId}
       triggerClass={props.triggerClass}
       triggerTitle={props.triggerTitle}
+      triggerAriaLabel={props.triggerAriaLabel}
       class={["oc-sheet", props.class]}
       dismissOutsidePointer={false}
       dismissOutsideFocus={false}

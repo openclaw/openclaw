@@ -114,6 +114,7 @@ describe("refreshSlashCommands", () => {
       agentId: "main",
       sessionKey: "agent:main:sam",
       includeArgs: true,
+      provider: "webchat",
       scope: "text",
     });
     await refresh("agent:main:alex");
@@ -157,7 +158,7 @@ describe("refreshSlashCommands", () => {
     expect(commandByName("alpha_skill")).toBeDefined();
     const projectRequest = (projectId: string) => [
       "commands.list",
-      { agentId: "main", projectId, includeArgs: true, scope: "text" },
+      { agentId: "main", projectId, includeArgs: true, provider: "webchat", scope: "text" },
     ];
     expect(request.mock.calls).toEqual([
       projectRequest("project-alpha"),
@@ -187,6 +188,7 @@ describe("refreshSlashCommands", () => {
       agentId: "main",
       sessionKey,
       includeArgs: true,
+      provider: "webchat",
       scope: "text",
     });
     await refreshScoped('["wt",null]');
@@ -205,6 +207,7 @@ describe("refreshSlashCommands", () => {
     await refreshSlashCommands({ client });
     expect(request).toHaveBeenCalledWith("commands.list", {
       includeArgs: true,
+      provider: "webchat",
       scope: "text",
     });
     expect(commandByName("pair")).toMatchObject({

@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import * as harnessRegistry from "../agents/harness/registry.js";
 import { loadSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
@@ -103,9 +103,13 @@ async function history(socket: WebSocket) {
 
 const waitForRun = (socket: WebSocket, runId: string, timeoutMs = 1_000) =>
   rpcReq(socket, "agent.wait", { runId, timeoutMs });
-async function startAgent(runId: string, sessionKey = "main") {
+async function startAgent(runId: string) {
   expect(
-    await rpcReq(ws, "agent", { sessionKey, message: "hold this run open", idempotencyKey: runId }),
+    await rpcReq(ws, "agent", {
+      sessionKey: "agent:main:stale-wait-snapshot",
+      message: "hold this run open",
+      idempotencyKey: runId,
+    }),
   ).toMatchObject({ ok: true, payload: { status: "accepted" } });
 }
 
@@ -282,19 +286,24 @@ test.for(["agent", "chat"] as const)(
       async () => {
         const blocked = createDeferred();
         let release = blocked.resolve;
-        if (active === "agent") {
-          vi.mocked(agentCommandMock).mockImplementationOnce(async () => {
-            await blocked.promise;
-            return undefined;
-          });
-        }
         try {
           if (active === "agent") {
             await sendChatAndExpectStarted(runId);
             await waitForAgentRunDrained(runId);
+            const started = createDeferred<string | undefined>();
+            agentCommandMock.mockImplementationOnce((command) => {
+              started.resolve(command.runId);
+              return blocked.promise;
+            });
             await startAgent(runId);
+            const startedRunId = await awaitGateBeforeSettlement(
+              started.promise,
+              gatewaySuite.requestExecution.waitForCompletion(runId),
+              "Agent finished before reaching the blocked command",
+            );
+            expect(startedRunId).toBe(runId);
           } else {
-            await startAgent(runId, "agent:main:stale-wait-snapshot");
+            await startAgent(runId);
             expect(await waitForRun(ws, runId)).toMatchObject({
               ok: true,
               payload: { status: "ok" },

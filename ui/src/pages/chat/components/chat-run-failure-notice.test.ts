@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { RunFailureCause } from "../../../../../src/shared/run-failure-notice.js";
+import {
+  readRunFailureNotice,
+  type RunFailureCause,
+} from "../../../../../src/shared/run-failure-notice.js";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { mountSolid as mountStatefulSolid } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
@@ -215,6 +218,17 @@ it("offers a Claude reset only when known, without replaying the saved diagnosti
     "Continue from where you stopped. Check which actions already completed before retrying anything.",
     { recoveryRunId: "run-a" },
   );
+});
+
+it("explains a catalog change recorded by an older gateway", () => {
+  const summary =
+    "⚠️ Model settings changed during this reply. Check what finished before retrying.";
+  const runError = readRunFailureNotice({ openclawRunError: { runId: "run-a", summary } });
+  expect(runError).toBeDefined();
+  drawNotice({ ...failure(summary), runError: runError! });
+  expect(part("title")?.textContent).toBe("Model settings changed during this reply.");
+  expect(part("description")?.textContent).toBe("Check what finished before retrying.");
+  expect(container.textContent).not.toContain("An unexpected error");
 });
 
 it("renders a cached fallback failure without mounting raw diagnostics or a focus target", async () => {

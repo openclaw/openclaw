@@ -57,5 +57,7 @@ the `off` thinking level for Kimi. For Kimi reasoning, use
 ## Prompt caching
 
 Fireworks enables [prefix caching](https://docs.fireworks.ai/guides/prompt-caching)
-automatically, and OpenClaw sends a hint to improve reuse.
-`cacheRetention: "none"` stops the hint but not the cache.
+automatically. When preparing an embedded agent session for the native Fireworks
+endpoint, OpenClaw derives a hashed cache key for that session and model route.
+An explicit cache key takes precedence. `cacheRetention: "none"` stops the hint
+but not the cache.

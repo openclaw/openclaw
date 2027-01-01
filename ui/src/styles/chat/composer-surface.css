@@ -1062,10 +1062,6 @@
   .agent-chat__composer-context {
     margin-left: 0;
   }
-
-  .agent-chat__composer-shell {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 @media (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {

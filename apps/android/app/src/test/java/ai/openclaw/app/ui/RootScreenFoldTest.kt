@@ -293,11 +293,11 @@ class RootScreenFoldTest {
       }
       for (width in listOf(840.dp, 839.dp, 1000.dp)) {
         resize(width)
-        composeRule.onNodeWithText("Trust this gateway?").assertIsDisplayed()
+        composeRule.onNodeWithText("Trust this Gateway?").assertIsDisplayed()
         composeRule.onNodeWithTag("sidebar-permanent").assertDoesNotExist()
       }
       composeRule.runOnIdle { pending.value = null }
-      composeRule.onNodeWithText("Trust this gateway?").assertDoesNotExist()
+      composeRule.onNodeWithText("Trust this Gateway?").assertDoesNotExist()
       composeRule.onNodeWithTag("sidebar-permanent").assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Search settings").performTouchInput { click() }
       composeRule.onNodeWithContentDescription("Close search").assertIsDisplayed()
@@ -308,7 +308,8 @@ class RootScreenFoldTest {
   @Config(qualifiers = "w1000dp-h650dp-mdpi")
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun expandedWidthRoundTripPreservesAnOffTailLogicalGlyphAndExplicitFollowing() {
-    val text = (1..80).joinToString("\n") { "Reading point $it: this earlier response must remain readable while navigation changes beside it." }
+    // Longer replies fold once a newer one exists.
+    val text = (1..60).joinToString("\n") { "Reading point $it: this earlier response must remain readable while navigation changes beside it." }
     withRoot(
       completed = true,
       destination = HomeDestination.Chat,
@@ -370,11 +371,11 @@ class RootScreenFoldTest {
       val before = renderedText(text)
       val character =
         text.indices.first { index ->
-          val glyph = before.second.getBoundingBox(index).translate(before.first.positionInRoot)
+          val glyph = before.second.getBoundingBox(index).translate(placedInRoot(before.first))
           !text[index].isWhitespace() && glyph.width > 0f && glyph.height > 0f &&
             glyph.top >= clip.top && glyph.bottom <= clip.bottom
         }
-      val originalGlyph = before.second.getBoundingBox(character).translate(before.first.positionInRoot)
+      val originalGlyph = before.second.getBoundingBox(character).translate(placedInRoot(before.first))
       assertTrue("Read inside the old response, not its beginning or the live tail", character > 0 && character < text.lastIndex)
       val relativeY = originalGlyph.top - clip.top
       val session = model.chatSessionKey.value
@@ -383,7 +384,7 @@ class RootScreenFoldTest {
         resize(width)
         val currentClip = transcript.fetchSemanticsNode().boundsInRoot
         val after = renderedText(text)
-        val glyph = after.second.getBoundingBox(character).translate(after.first.positionInRoot)
+        val glyph = after.second.getBoundingBox(character).translate(placedInRoot(after.first))
         assertEquals(text, after.second.layoutInput.text.text)
         assertEquals(session, model.chatSessionKey.value)
         assertEquals("Resizing must not replace or append history", messages, model.chatMessages.value)
@@ -433,7 +434,7 @@ class RootScreenFoldTest {
         composeRule.onNodeWithTag("sidebar-permanent").assertDoesNotExist()
       }
       composeRule.onNodeWithContentDescription("Close search").performClick()
-      composeRule.onNodeWithTag("sidebar-search-toggle").assertIsDisplayed()
+      composeRule.onNodeWithTag("sidebar-search").assertIsDisplayed()
       composeRule.onNodeWithText("Theme family").assertDoesNotExist()
     }
   }
@@ -452,7 +453,7 @@ class RootScreenFoldTest {
       assertTrue(windowBounds(composeRule.onNodeWithContentDescription("Show Sidebar")).bottom <= hinge.top)
       val transcript = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
       assertTrue("The actual transcript stays above the fold", windowBounds(transcript).bottom <= hinge.top)
-      for (label in listOf("Send", "Add attachment")) {
+      for (label in listOf("Send message", "Add")) {
         val action = windowBounds(composeRule.onNodeWithContentDescription(label))
         assertTrue("The complete $label action stays below the fold: $action", action.top >= hinge.bottom && action.height() >= 48 && action.bottom <= view.height)
       }
@@ -460,7 +461,7 @@ class RootScreenFoldTest {
         windowBounds(
           composeRule.onNode(
             SemanticsMatcher("Voice input action") {
-              it.config.contains(SemanticsActions.OnClick) && it.config[SemanticsActions.OnClick].label == "Dictation"
+              it.config.contains(SemanticsActions.OnClick) && it.config[SemanticsActions.OnClick].label == "Dictate"
             },
           ),
         )
@@ -473,32 +474,6 @@ class RootScreenFoldTest {
       emit(emptyList())
       editor.assertIsFocused().assertTextEquals("Tabletop b draft")
       assertEquals(editorId, editor.fetchSemanticsNode().id)
-    }
-  }
-
-  @Test
-  fun sidebarLongPressDragReordersPages() {
-    withRoot(completed = true, destination = HomeDestination.Chat) { model ->
-      model.setSidebarPageOrder(listOf("agents"))
-      model.setSidebarVisiblePages(model.sidebarPageOrder.value)
-      composeRule.onNodeWithContentDescription("Show Sidebar").performClick()
-      val row = composeRule.onNode(hasText("Agents") and hasAnyAncestor(hasTestTag("sidebar-drawer")))
-      val initialOrder = model.sidebarPageOrder.value
-      row.performTouchInput {
-        down(center)
-        advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1L)
-        moveBy(Offset(0f, 1f))
-        moveBy(Offset(0f, 60f))
-      }
-      val firstOrder = composeRule.runOnIdle { model.sidebarPageOrder.value }
-      assertTrue("Accept the first held move", firstOrder.indexOf("agents") > initialOrder.indexOf("agents"))
-      composeRule.onRoot().performTouchInput {
-        moveBy(Offset(0f, 60f))
-        up()
-      }
-      composeRule.runOnIdle {
-        assertTrue("A held gesture can reorder more than once", model.sidebarPageOrder.value.indexOf("agents") > firstOrder.indexOf("agents"))
-      }
     }
   }
 
@@ -545,7 +520,7 @@ class RootScreenFoldTest {
         },
       ) { model ->
         composeRule.onNodeWithContentDescription("Show Sidebar").performClick()
-        composeRule.onNodeWithText("Recent").performScrollTo().performClick()
+        composeRule.onNodeWithText("Recent").performScrollTo()
         val row = composeRule.onNodeWithText("Android QA").performScrollTo()
         val session = model.chatSessions.value.single { it.key == "discord:android" }
         val expectedPatch =
@@ -574,8 +549,7 @@ class RootScreenFoldTest {
   @Test
   fun tabletopKeepsNativeDrawerDragsAndPredictiveBackAcrossPositiveRelocation() {
     withRoot(completed = true, destination = HomeDestination.Chat) { model ->
-      model.setSidebarPageOrder(listOf("agents"))
-      model.setSidebarVisiblePages(model.sidebarPageOrder.value)
+      model.setSidebarPages(listOf("agents"))
       composeRule.onNodeWithContentDescription("Show Sidebar").performClick()
       val sheet = composeRule.onNodeWithTag("sidebar-drawer")
       val original = windowBounds(sheet)
@@ -601,7 +575,7 @@ class RootScreenFoldTest {
         up()
       }
       composeRule.mainClock.advanceTimeBy(1_000)
-      composeRule.onNodeWithTag("sidebar-close").assertIsNotDisplayed()
+      composeRule.onNodeWithTag("sidebar-new-chat").assertIsNotDisplayed()
 
       composeRule.onRoot().performTouchInput {
         down(Offset(2f, 400f))
@@ -622,40 +596,40 @@ class RootScreenFoldTest {
         up()
       }
       composeRule.mainClock.advanceTimeBy(1_000)
-      composeRule.onNodeWithTag("sidebar-close").assertIsDisplayed()
+      composeRule.onNodeWithTag("sidebar-new-chat").assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Close navigation menu").assertIsDisplayed()
 
-      val closeButton = composeRule.onNodeWithTag("sidebar-close")
-      val idleCloseHeight = closeButton.fetchSemanticsNode().boundsInRoot.height
+      val drawerContent = composeRule.onNodeWithTag("sidebar-new-chat")
+      val idleContentHeight = drawerContent.fetchSemanticsNode().boundsInRoot.height
       composeRule.runOnIdle {
         backDispatcher.dispatchOnBackStarted(BackEventCompat(0f, 400f, 0f, BackEventCompat.EDGE_LEFT))
         backDispatcher.dispatchOnBackProgressed(BackEventCompat(80f, 400f, 0.4f, BackEventCompat.EDGE_LEFT))
       }
       composeRule.mainClock.advanceTimeBy(32)
       val predictive = windowBounds(sheet)
-      assertTrue("Predictive Back must visibly scale the real drawer content", closeButton.fetchSemanticsNode().boundsInRoot.height < idleCloseHeight)
+      assertTrue("Predictive Back must visibly scale the real drawer content", drawerContent.fetchSemanticsNode().boundsInRoot.height < idleContentHeight)
       emit(listOf(testFold(Rect(0, 300, view.width, 320))))
       composeRule.mainClock.advanceTimeBy(160)
       val relocatedPredictive = windowBounds(sheet)
       assertEquals("Y-only relocation keeps the native sheet width", predictive.width(), relocatedPredictive.width())
-      val relocatedCloseHeight = closeButton.fetchSemanticsNode().boundsInRoot.height
-      assertTrue("Relocation must not clear active predictive scaling", relocatedCloseHeight < idleCloseHeight)
-      composeRule.onNodeWithTag("sidebar-close").assertIsDisplayed()
+      val relocatedContentHeight = drawerContent.fetchSemanticsNode().boundsInRoot.height
+      assertTrue("Relocation must not clear active predictive scaling", relocatedContentHeight < idleContentHeight)
+      composeRule.onNodeWithTag("sidebar-new-chat").assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Close navigation menu").assertIsDisplayed()
       composeRule.runOnIdle {
         backDispatcher.dispatchOnBackProgressed(BackEventCompat(160f, 400f, 0.7f, BackEventCompat.EDGE_LEFT))
       }
       composeRule.mainClock.advanceTimeBy(32)
-      assertTrue("The same predictive gesture must accept further progress", closeButton.fetchSemanticsNode().boundsInRoot.height < relocatedCloseHeight)
+      assertTrue("The same predictive gesture must accept further progress", drawerContent.fetchSemanticsNode().boundsInRoot.height < relocatedContentHeight)
       composeRule.runOnIdle { backDispatcher.onBackPressed() }
       composeRule.mainClock.advanceTimeBy(1_000)
-      composeRule.onNodeWithTag("sidebar-close").assertIsNotDisplayed()
+      composeRule.onNodeWithTag("sidebar-new-chat").assertIsNotDisplayed()
       composeRule.onNodeWithContentDescription("Show Sidebar").performClick()
       composeRule.mainClock.advanceTimeBy(1_000)
-      composeRule.onNodeWithTag("sidebar-close").assertIsDisplayed()
+      composeRule.onNodeWithTag("sidebar-new-chat").assertIsDisplayed()
       composeRule.runOnIdle { backDispatcher.onBackPressed() }
       composeRule.mainClock.advanceTimeBy(1_000)
-      composeRule.onNodeWithTag("sidebar-close").assertIsNotDisplayed()
+      composeRule.onNodeWithTag("sidebar-new-chat").assertIsNotDisplayed()
       Settings.Global.putFloat(view.context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
       composeRule.mainClock.advanceTimeBy(32)
       composeRule.mainClock.autoAdvance = true
@@ -663,11 +637,12 @@ class RootScreenFoldTest {
   }
 
   @Test
-  fun tabletopKeepsSidebarSearchOwnerAndScrolledExpansion() {
-    withRoot(completed = true, destination = HomeDestination.Chat) {
+  fun tabletopKeepsTheSidebarScrollPosition() {
+    withRoot(completed = true, destination = HomeDestination.Chat) { model ->
+      model.setSidebarPages(SidebarDestination.entries.map { it.stableId })
       emit(listOf(testFold(Rect(0, 400, view.width, 420))))
       composeRule.onNodeWithContentDescription("Show Sidebar").performClick()
-      composeRule.onNodeWithText("Recent").performScrollTo().performClick()
+      composeRule.onNodeWithText("Recent").performScrollTo()
       composeRule.onNodeWithText("Android QA").performScrollTo().assertIsDisplayed()
       val scroll = composeRule.onNode(hasScrollAction() and hasAnyAncestor(hasTestTag("sidebar-drawer")))
       val position = scroll.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
@@ -675,20 +650,6 @@ class RootScreenFoldTest {
       emit(listOf(testFold(Rect(0, 420, view.width, 440))))
       assertEquals(position, scroll.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value())
       composeRule.onNodeWithText("Android QA").assertIsDisplayed()
-      composeRule.onNodeWithTag("sidebar-search-toggle").performClick()
-      val search = composeRule.onNodeWithTag("sidebar-search")
-      search.performClick().performTextReplacement("retained search")
-      search.performTextInputSelection(TextRange(9, 15))
-      val editorId = search.fetchSemanticsNode().id
-      for (folds in listOf(listOf(testFold(Rect(0, 300, view.width, 320))), emptyList())) {
-        emit(folds)
-        search.assertIsFocused().assertTextContains("retained search")
-        assertEquals(editorId, search.fetchSemanticsNode().id)
-        assertEquals(TextRange(9, 15), search.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
-      }
-      composeRule.onRoot().performKeyInput { pressKey(Key.B) }
-      search.assertIsFocused().assertTextContains("retained b")
-      assertEquals(editorId, search.fetchSemanticsNode().id)
     }
   }
 
@@ -702,7 +663,7 @@ class RootScreenFoldTest {
       val focusedAfterMove = mutableListOf<Boolean>()
       val hinge = Rect(400, 0, 420, view.height)
       emit(listOf(testFold(hinge)))
-      val sidebarSearch = composeRule.onNodeWithTag("sidebar-search-toggle").assertIsDisplayed()
+      val sidebarSearch = composeRule.onNodeWithTag("sidebar-search").assertIsDisplayed()
       assertTrue(windowBounds(sidebarSearch).right <= hinge.left)
       assertTrue(windowBounds(editor).left >= hinge.right)
       assertEquals(editorId, editor.fetchSemanticsNode().id)
@@ -711,7 +672,7 @@ class RootScreenFoldTest {
       editor.assertIsFocused()
       composeRule.onRoot().performKeyInput { pressKey(Key.B) }
       editor.assertTextEquals("Keep this draftb")
-      composeRule.onNodeWithTag("sidebar-close").assertDoesNotExist()
+      composeRule.onNodeWithContentDescription("Close navigation menu").assertDoesNotExist()
       emit(emptyList())
       editor.assertTextEquals("Keep this draftb")
       focusedAfterMove += editor.fetchSemanticsNode().config[SemanticsProperties.Focused]
@@ -720,7 +681,7 @@ class RootScreenFoldTest {
       editor.assertTextEquals("Keep this draftbf")
       assertEquals(editorId, editor.fetchSemanticsNode().id)
       composeRule.onNodeWithContentDescription("Show Sidebar").performClick()
-      composeRule.onNodeWithTag("sidebar-close").assertIsDisplayed()
+      composeRule.onNodeWithTag("sidebar-new-chat").assertIsDisplayed()
       composeRule.runOnIdle { backDispatcher.onBackPressed() }
       editor.assertIsDisplayed().assertTextEquals("Keep this draftbf")
       assertEquals("Keep editor focus through both reparentings", listOf(true, true), focusedAfterMove)
@@ -815,78 +776,6 @@ class RootScreenFoldTest {
       composeRule.runOnIdle { focusManager.clearFocus() }
       emit(fold)
       editor.assertIsNotFocused()
-      composeRule.onNodeWithTag("sidebar-search-toggle").performTouchInput { click() }
-      val search = composeRule.onNodeWithTag("sidebar-search")
-      editor.performClick().assertIsFocused()
-      search.performClick().performTextReplacement("current intent")
-      search.assertIsFocused()
-      editor.assertIsNotFocused()
-      composeRule.runOnIdle { direction = LayoutDirection.Rtl }
-      search.assertIsFocused()
-      editor.assertIsNotFocused()
-      emit(emptyList())
-      search.assertIsNotDisplayed().assertIsNotFocused()
-      editor.assertIsNotFocused()
-      emit(fold)
-      search.assertIsNotFocused()
-      editor.assertIsNotFocused()
-      search.performClick().assertIsFocused()
-      editor.performClick().assertIsFocused()
-      emit(emptyList())
-      editor.assertIsFocused()
-      search.assertIsNotFocused()
-      resize(1000.dp)
-      editor.assertIsFocused()
-      search.assertIsNotFocused()
-      search.performClick().assertIsFocused()
-      resize(800.dp)
-      search.assertIsNotDisplayed().assertIsNotFocused()
-      editor.assertIsNotFocused()
-      resize(1000.dp)
-      search.assertIsNotFocused()
-      editor.assertIsNotFocused()
-    }
-  }
-
-  @Test
-  fun bookKeepsSidebarSearchAcrossModalMovesAndUsesOffCenterRtlPlanes() {
-    withRoot(completed = true) {
-      composeRule.onNodeWithTag("sidebar-open-settings").performClick()
-      composeRule.onNodeWithTag("sidebar-search-toggle").performClick()
-      val search = composeRule.onNodeWithTag("sidebar-search")
-      search.performClick().performTextReplacement("retained search")
-      val editorId = search.fetchSemanticsNode().id
-      val focusedAfterMove = mutableListOf<Boolean>()
-      val hinge = Rect(400, 0, 420, view.height)
-      emit(listOf(testFold(hinge)))
-      assertEquals(editorId, search.fetchSemanticsNode().id)
-      search.assertTextContains("retained search")
-      focusedAfterMove += search.fetchSemanticsNode().config[SemanticsProperties.Focused]
-      assertTrue(windowBounds(search).right <= hinge.left)
-      composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
-      composeRule.runOnIdle { direction = LayoutDirection.Rtl }
-      search.assertTextContains("retained search")
-      focusedAfterMove += search.fetchSemanticsNode().config[SemanticsProperties.Focused]
-      assertEquals(editorId, search.fetchSemanticsNode().id)
-      assertTrue(windowBounds(search).left >= hinge.right)
-      assertTrue(windowBounds(composeRule.onNodeWithContentDescription("Search settings")).right <= hinge.left)
-      emit(emptyList())
-      search.assertIsNotDisplayed().assertIsNotFocused()
-      composeRule.onNodeWithTag("sidebar-open-settings").performClick()
-      search.assertTextContains("retained search").assertIsDisplayed()
-      assertEquals(editorId, search.fetchSemanticsNode().id)
-      assertEquals("Keep search focus through the book and RTL transitions", listOf(true, true), focusedAfterMove)
-      search.performClick().performTextInputSelection(TextRange(9, 15))
-      resize(1000.dp)
-      search.assertIsFocused().assertTextContains("retained search")
-      assertEquals(TextRange(9, 15), search.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
-      assertTrue("RTL navigation must use the physical right side", windowBounds(search).left >= 640)
-      resize(800.dp)
-      search.assertIsNotDisplayed().assertIsNotFocused()
-      composeRule.onNodeWithTag("sidebar-open-settings").performClick()
-      search.assertIsDisplayed().assertTextContains("retained search")
-      assertEquals(editorId, search.fetchSemanticsNode().id)
-      assertEquals(TextRange(9, 15), search.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
     }
   }
 
@@ -896,7 +785,7 @@ class RootScreenFoldTest {
     withRoot(completed = true) {
       val hinge = Rect(400, 0, 420, view.height)
       emit(listOf(testFold(hinge)))
-      composeRule.onNodeWithText("Recent").performScrollTo().performClick()
+      composeRule.onNodeWithText("Recent").performScrollTo()
       composeRule.onNodeWithText("Android QA").performScrollTo().assertIsDisplayed()
       val sidebarScroll = hasScrollAction() and hasAnyAncestor(hasTestTag("sidebar-permanent") or hasTestTag("sidebar-drawer"))
       val scroll =
@@ -975,10 +864,10 @@ class RootScreenFoldTest {
         composeRule.onNodeWithContentDescription("Search settings").assertDoesNotExist()
         setPermanentSidebar(expandedWindow, visible = false)
         composeRule.onNodeWithTag("sidebar-open-overview").performClick()
-        composeRule.onNodeWithTag("sidebar-close").assertIsDisplayed()
+        composeRule.onNodeWithTag("sidebar-new-chat").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Close navigation menu").assertIsDisplayed()
         composeRule.mainClock.autoAdvance = false
-        composeRule.onNodeWithTag("sidebar-close").performClick()
+        composeRule.onNodeWithContentDescription("Close navigation menu").performClick()
         composeRule.mainClock.advanceTimeBy(32)
         setPermanentSidebar(expandedWindow, visible = true)
         composeRule.mainClock.autoAdvance = true
@@ -999,7 +888,7 @@ class RootScreenFoldTest {
     withRoot(completed = true) {
       for (expandedWindow in listOf(false, true)) {
         composeRule.onNodeWithTag("sidebar-open-settings").performClick()
-        composeRule.onNodeWithTag("sidebar-close").assertIsDisplayed()
+        composeRule.onNodeWithTag("sidebar-new-chat").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Close navigation menu").assertIsDisplayed()
         composeRule.runOnIdle {
           backDispatcher.dispatchOnBackStarted(BackEventCompat(0f, 300f, 0f, BackEventCompat.EDGE_LEFT))
@@ -1016,13 +905,13 @@ class RootScreenFoldTest {
         composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
         setPermanentSidebar(expandedWindow, visible = false)
         composeRule.onNodeWithTag("sidebar-open-settings").performClick()
-        composeRule.onNodeWithTag("sidebar-close").assertIsDisplayed()
+        composeRule.onNodeWithTag("sidebar-new-chat").assertIsDisplayed()
         composeRule.runOnIdle {
           backDispatcher.dispatchOnBackStarted(BackEventCompat(0f, 300f, 0f, BackEventCompat.EDGE_LEFT))
           backDispatcher.dispatchOnBackProgressed(BackEventCompat(80f, 300f, 0.4f, BackEventCompat.EDGE_LEFT))
           backDispatcher.onBackPressed()
         }
-        composeRule.onNodeWithTag("sidebar-close").assertIsNotDisplayed()
+        composeRule.onNodeWithTag("sidebar-new-chat").assertIsNotDisplayed()
         composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
       }
     }
@@ -1049,27 +938,16 @@ class RootScreenFoldTest {
   }
 
   @Test
-  fun permanentTransitionCancelsHeldSidebarDragAndRestoresCompactDrawerGestures() {
-    withRoot(completed = true) { model ->
+  fun permanentTransitionRestoresCompactDrawerGestures() {
+    withRoot(completed = true) {
       for (expandedWindow in listOf(false, true)) {
         composeRule.onNodeWithTag("sidebar-open-settings").performClick()
-        val order = model.sidebarPageOrder.value
-        composeRule.onNode(hasText("Home") and hasAnyAncestor(hasTestTag("sidebar-drawer"))).performTouchInput {
-          down(center)
-          advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1L)
-          moveBy(Offset(0f, 1f))
-        }
         setPermanentSidebar(expandedWindow, visible = true)
-        composeRule.onRoot().performTouchInput {
-          moveBy(Offset(0f, 130f))
-          up()
-        }
-        composeRule.runOnIdle { assertEquals("A stale drag must not reorder the new host", order, model.sidebarPageOrder.value) }
         setPermanentSidebar(expandedWindow, visible = false)
         composeRule.onNodeWithTag("sidebar-open-settings").performClick()
-        composeRule.onNodeWithTag("sidebar-close").assertIsDisplayed()
+        composeRule.onNodeWithTag("sidebar-new-chat").assertIsDisplayed()
         composeRule.onNodeWithTag("sidebar-drawer").performTouchInput { swipeLeft() }
-        composeRule.onNodeWithTag("sidebar-close").assertIsNotDisplayed()
+        composeRule.onNodeWithTag("sidebar-new-chat").assertIsNotDisplayed()
         composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
       }
     }
@@ -1267,3 +1145,9 @@ class RootScreenFoldTest {
     assertFalse("Interactive content overlaps the separating hinge: content=$bounds hinge=$hinge", Rect.intersects(bounds, hinge))
   }
 }
+
+/** Where the node is drawn. [SemanticsNode.positionInRoot] can keep the place it had before the list scrolled. */
+internal fun placedInRoot(node: SemanticsNode): Offset =
+  generateSequence(node.layoutInfo.coordinates) { it.parentCoordinates }
+    .zipWithNext { child, parent -> parent.localPositionOf(child, Offset.Zero) }
+    .fold(Offset.Zero, Offset::plus)
