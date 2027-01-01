@@ -35,7 +35,7 @@ function resolveColdStartPaths(cfg: OpenClawConfig, id: string) {
   }
 }
 
-export function buildColdStartAgentLocalStatuses(cfg: OpenClawConfig) {
+function buildColdStartAgentLocalStatuses(cfg: OpenClawConfig) {
   const agentIds = listAgentIds(cfg);
   return {
     defaultId: tryResolveDefaultAgentId(cfg) ?? tryResolveLegacyCompatibilityAgentId(cfg) ?? null,

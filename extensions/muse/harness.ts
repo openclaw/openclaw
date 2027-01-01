@@ -31,7 +31,7 @@ import {
   resolveExecApprovalsFromFile,
 } from "openclaw/plugin-sdk/exec-approvals-runtime";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
-import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
+import { asDateTimestampMs, MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
@@ -528,18 +528,27 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         if (result.outcome.params.terminal === "failed") {
           const turnError = result.outcome.params.error;
           const quota = turnError?.quota;
+          const resetAtMs = asDateTimestampMs(quota?.resetsAtMs);
+          const rateLimitResetAt = resetAtMs !== undefined && resetAtMs > 0 ? resetAtMs : undefined;
+          const resetHint = rateLimitResetAt
+            ? `; resets at ${new Date(rateLimitResetAt).toISOString()}`
+            : "";
           const authRequired = turnError?.kind === "authRequired";
           throw Object.assign(
             new Error(
               quota
-                ? `Muse usage limit reached (${quota.limitKind}); resets at ${new Date(quota.resetsAtMs).toISOString()}. ${turnError.message}`
+                ? `Muse usage limit reached (${quota.limitKind})${resetHint}. ${turnError.message}`
                 : authRequired
                   ? `Muse Code is not signed in on the Gateway host (${turnError.message}). Run \`muse login\` there, or set META_API_KEY for the Gateway.`
                   : (turnError?.message ??
                     result.outcome.params.reason ??
                     "Muse model request failed. Run muse to check login and model access."),
             ),
-            quota ? { status: 429 } : authRequired ? { status: 401 } : {},
+            quota
+              ? { status: 429, ...(rateLimitResetAt ? { rateLimitResetAt } : {}) }
+              : authRequired
+                ? { status: 401 }
+                : {},
           );
         }
         if (result.outcome.params.terminal === "cancelled" && !failure) {

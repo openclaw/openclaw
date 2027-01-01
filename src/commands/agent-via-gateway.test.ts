@@ -1012,6 +1012,91 @@ it("surfaces duplicate in-flight gateway runs without pretending a reply arrived
   expect(process.exitCode).toBe(1);
 });
 
+it("keeps waiting for its own running turn on one connection and prints that turn's reply", async () => {
+  const waits = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
+  const running = { runId: "idem-1", status: "in_flight", sessionKey: "agent:main:main" };
+  const answers = [running, running, gatewaySuccessReply("hello")];
+  const calls: unknown[][] = [];
+  const count = (method: string) => calls.filter(([called]) => called === method).length;
+  const request = vi.fn(async (...call: unknown[]) => {
+    calls.push(call);
+    return call[0] === "agent"
+      ? answers[count("agent") - 1]
+      : waits[count("agent.wait") - 1]?.promise;
+  });
+  const unresolved = { runId: "idem-1", status: "in_flight" };
+  callGateway.mockImplementation(async (input) => {
+    await input.onResponse?.(request, new AbortController().signal, unresolved, () => {});
+    return unresolved;
+  });
+
+  const run = runTo({ runId: "idem-1" });
+  await vi.waitUntil(() => count("agent.wait") === 1, { timeout: 30_000 });
+  expect(count("agent")).toBe(1);
+  vi.useFakeTimers();
+  waits[0]?.resolve({ runId: "idem-1", status: "timeout" });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect([count("agent"), count("agent.wait")]).toEqual([2, 2]);
+  expect(runtime.log).not.toHaveBeenCalled();
+  waits[1]?.resolve({ runId: "idem-1", status: "ok" });
+  await vi.advanceTimersByTimeAsync(5_000);
+  await run;
+
+  const wait = ["agent.wait", { runId: "idem-1" }, { timeoutMs: null }];
+  const ask = ["agent", gatewayParams(), { expectFinal: true, timeoutMs: null }];
+  expect(calls).toEqual([ask, wait, ask, wait, ask]);
+  expect(gatewayParams().idempotencyKey).toBe("idem-1");
+  expect(callGateway).toHaveBeenCalledTimes(1);
+  expect(runtime.log).toHaveBeenCalledExactlyOnceWith("hello");
+  expect(runtime.error).not.toHaveBeenCalled();
+});
+
+it("does not send a session reset again while its turn is running", async () => {
+  const request = vi.fn();
+  const running = { runId: "idem-1", status: "in_flight", sessionKey: "agent:main:main" };
+  callGateway.mockImplementation(async (input) => {
+    await input.onResponse?.(request, new AbortController().signal, running, () => {});
+    return running;
+  });
+
+  await runTo({ runId: "idem-1", message: "/reset summarize the report" });
+
+  expect(callGateway).toHaveBeenCalledTimes(1);
+  expect(request).not.toHaveBeenCalled();
+  expect(process.exitCode).toBe(1);
+});
+
+it("aborts the running turn it waits for in that turn's chat", async () => {
+  const signals = captureAgentCliSignals();
+  const aborts: unknown[] = [];
+  mockAbortableAgent(async (input) => {
+    const call = input as {
+      signal?: AbortSignal;
+      onResponse: (...args: unknown[]) => Promise<void>;
+      onSignalAbort: (request: unknown) => Promise<void>;
+    };
+    const aborted = rejectOnGatewayAbort(call.signal, () =>
+      call.onSignalAbort(async (method: string, params: unknown) => {
+        aborts.push([method, params]);
+        return { ok: true, aborted: true, runIds: ["idem-1"] };
+      }),
+    );
+    const wait = async () => {
+      signals.emit("SIGTERM");
+      return await aborted;
+    };
+    const running = { runId: "idem-1", status: "in_flight", sessionKey: "agent:main:resolved" };
+    await call.onResponse(wait, new AbortController().signal, running, () => {});
+  });
+
+  await runTo({ runId: "idem-1" });
+
+  expect(aborts).toEqual([
+    ["chat.abort", expect.objectContaining({ sessionKey: "agent:main:resolved", runId: "idem-1" })],
+  ]);
+  expect(runtime.exit).toHaveBeenCalledWith(143);
+});
+
 it("promotes gateway deliveryStatus to the top-level JSON response", async () => {
   const deliveryStatus = {
     requested: true,
