@@ -80,6 +80,7 @@ export function ProviderCatalog(props: {
   let catalogElement: HTMLDivElement | undefined;
   let searchInput: HTMLInputElement | undefined;
   let selectedTrigger: HTMLButtonElement | undefined;
+  let selectedId: string | undefined;
   let manualInput: HTMLInputElement | undefined;
   let manualElement: HTMLDivElement | undefined;
   const routeQuery = createMemo(() => props.providerQuery ?? "");
@@ -349,6 +350,11 @@ export function ProviderCatalog(props: {
             <button
               type="button"
               class="btn btn--sm plugin-catalog-card__install oc-action oc-action-secondary"
+              ref={(element) => {
+                if (selectedId === entry().id) {
+                  selectedTrigger = element;
+                }
+              }}
               data-auth-choice={entry().absent ? undefined : entry().authChoice}
               data-prepare-choice={entry().absent ? undefined : entry().prepareChoice}
               data-candidate-kind={entry().absent ? undefined : entry().candidateKind}
@@ -361,6 +367,7 @@ export function ProviderCatalog(props: {
               disabled={entry().disabled}
               onClick={(event) => {
                 selectedTrigger = event.currentTarget;
+                selectedId = entry().id;
                 entry().select(event.currentTarget);
               }}
             >
@@ -387,12 +394,40 @@ export function ProviderCatalog(props: {
     () => ({
       visible: props.active && !wizardOpen(),
       manual: Boolean(manual()),
+      choices: entries(),
+      refreshing: Boolean(props.inventory.refreshing || props.setup?.detecting),
       onShown: props.setup?.onDiscoveryShown,
     }),
     {
-      requested: (next, previous) =>
-        next.visible && (!previous?.visible || next.manual !== previous.manual),
-      ready: () => searchInput?.isConnected === true,
+      requested: (next, previous) => {
+        if (!next.visible) {
+          return false;
+        }
+        if (!previous?.visible || next.manual !== previous.manual) {
+          return true;
+        }
+        if (
+          selectedId &&
+          previous.refreshing &&
+          !next.refreshing &&
+          document.activeElement === document.body
+        ) {
+          return true;
+        }
+        return undefined;
+      },
+      ready: (next) => {
+        if (!searchInput?.isConnected) {
+          return false;
+        }
+        if (next.manual || !selectedId) {
+          return true;
+        }
+        const choice = next.choices.find((entry) => entry.id === selectedId);
+        return choice
+          ? !choice.disabled && selectedTrigger?.isConnected === true
+          : !next.refreshing;
+      },
       focus: (next) => {
         next.onShown?.();
         const input = next.manual

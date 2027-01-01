@@ -765,6 +765,7 @@ it.each(
     expect(search.value).toBe("ollama");
     expect(local.getAttribute("aria-selected")).toBe("true");
     expect(page.querySelectorAll("openclaw-modal-dialog")).toHaveLength(1);
+    await waitForSolid(() => expect(document.activeElement === trigger()).toBe(true));
   },
 );
 

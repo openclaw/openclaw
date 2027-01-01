@@ -416,7 +416,13 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
             </div>
             <Show when={canRecover()}>
               <openclaw-modal-actions class="oc-dialog__footer model-setup-wizard__footer">
-                <button type="button" class="btn" onClick={() => props.onClose()}>
+                <button
+                  ref={autofocusRef}
+                  autofocus
+                  type="button"
+                  class="btn"
+                  onClick={() => props.onClose()}
+                >
                   {t("common.close")}
                 </button>
                 <button
