@@ -371,7 +371,12 @@ export class MarkdownDomReconciler {
       return true;
     }
     const preview = this.#findPreviewText(this.#tail.children);
-    return Boolean(preview && this.#source.endsWith(preview.node.data));
+    const rows = preview?.node.parentElement?.closest("table")?.rows;
+    return Boolean(
+      preview &&
+      this.#source.endsWith(preview.node.data) &&
+      (!rows || rows[rows.length - 1]!.contains(preview.node)),
+    );
   }
 
   #findPreviewPath(nodes: RenderedNode[]): RenderedNode[] | undefined {

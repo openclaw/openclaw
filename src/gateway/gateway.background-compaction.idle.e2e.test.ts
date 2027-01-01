@@ -608,15 +608,15 @@ describe("late return with a utility model (400k)", () => {
     expect(requests).toEqual(["answer"]);
   }, 180_000);
 
-  it("answers from an excerpt when keep-warm is off", async () => {
-    const key = "agent:main:late-return-disabled";
-    fx.keepWarm = false;
+  it("asks for the summary again when the connection drops", async () => {
+    const key = "agent:main:late-return-disconnect";
     await leaveForTwoHours(key);
-    fx.summaries = "write";
+    fx.summaries = "disconnect once";
     await send(key, "Asked two hours later", 20_000);
-    expect(summaryBodies).toEqual([]);
-    expect(answers[0]).toContain("Earlier messages omitted.");
-    expect(compactions(key)).toBe(0);
+    expect(requests.slice(0, 3)).toEqual(["summary", "summary", "answer"]);
+    expect(summaryModels()).toEqual([OTHER_MODEL, OTHER_MODEL]);
+    expect(answers[0]).toContain("carried-by-checkpoint");
+    expect(compactions(key)).toBe(1);
   }, 180_000);
 
   it("keeps the history of notes that are still due at a second late return", async () => {
@@ -641,6 +641,17 @@ describe("late return with a utility model (400k)", () => {
     expect(answers.at(-1)).toContain("Earlier messages omitted.");
     expect(stored(key)?.idleSummary?.source.entryId).toBe(owed);
     expect(compactions(key)).toBe(1);
+  }, 180_000);
+
+  it("answers from an excerpt when keep-warm is off", async () => {
+    const key = "agent:main:late-return-disabled";
+    fx.keepWarm = false;
+    await leaveForTwoHours(key);
+    fx.summaries = "write";
+    await send(key, "Asked two hours later", 20_000);
+    expect(summaryBodies).toEqual([]);
+    expect(answers[0]).toContain("Earlier messages omitted.");
+    expect(compactions(key)).toBe(0);
   }, 180_000);
 
   it("does not ask for lasting facts when memory notes are off", async () => {

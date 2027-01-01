@@ -235,6 +235,33 @@ authorization code. `openclaw mcp login` and separate accounts do not use the re
 For servers that Codex connects to, `connectionTimeoutMs` limits startup and
 `requestTimeoutMs` limits tool calls. Without them, Codex uses its own defaults.
 
+For a local Codex app-server using OpenClaw operator OAuth, you can keep the same
+thread when the access token renews. Codex keeps the HTTP headers it received
+when the thread started, even after an MCP reload. Until Codex supports resolving
+credentials before each request, OpenClaw uses an authenticated loopback adapter
+for that server and sign-in only. Codex 0.180.0 or newer uses a direct,
+authenticated local connection even when outbound proxies are configured. Older
+custom app-servers keep their previous connection behavior.
+
+An existing saved thread adopts the adapter only when its server, account and
+tool policy still match and Codex confirms that the old configuration unloaded.
+If another native client keeps the thread loaded, close that subscription and
+retry; OpenClaw preserves the saved thread. Changed server or tool policy keeps
+the normal new-thread or approval behavior. Existing incognito threads retain
+their previous connection until they are replaced.
+
+For same-origin startup or event-stream redirects, use HTTPS unless the server
+URL uses `localhost` or an IP address. Redirects apply only to that request. If
+the server redirects tool calls, configure the final MCP URL directly. OpenClaw
+never retries redirected or rejected tool calls automatically. Each JSON-RPC
+request can contain up to 10 MiB, including any encoded attachments.
+
+Signing out or replacing the grant stops delivery on the old connection. If a
+separate process changes the grant, an idle stream can stay open until the next
+event arrives. OpenClaw checks the grant again and closes the stream without
+delivering that event. Removing the server from the session or disconnecting
+the app-server also closes its streams.
+
 ## Related
 
 - [Connect MCP servers](/tools/mcp)

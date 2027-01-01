@@ -157,7 +157,6 @@ export function prepareChatSessionAbort(
     ({ entry }) => isRpcSourceQueued(entry) && !isPreparingAgentInput(entry.input),
   );
   const queuedPlan = selectAuthorizedRpcSourceRuns(keepQueued ? [] : queuedSources, authority);
-  const ownsQueue = !selectAuthorizedRpcSourceRuns(queuedSources, authority).hasUnauthorizedRuns;
   const {
     authorizedRuns,
     matchedRunIds: matchedActiveRunIds,
@@ -362,16 +361,30 @@ export function prepareChatSessionAbort(
           matchesGateway(input) &&
           inIncarnation(input),
       );
-    if (ownsQueue && !waitingSends.some(refusesStop)) {
-      params.onStopAuthorized?.(
-        [
-          ...queuedSources.flatMap(({ entry }) =>
-            entry.adapter.kind === "agent" && !entry.input.sentByChat ? [] : [entry.input],
-          ),
-          ...waitingSends,
-        ].filter((input) => !targetByInput.has(input)),
-        canRequesterAbortChatRun({}, requester),
-      );
+    const waiting = [
+      ...queuedSources.flatMap(({ entry }) =>
+        entry.adapter.kind === "agent" && !entry.input.sentByChat ? [] : [entry.input],
+      ),
+      ...waitingSends,
+    ].filter((input) => !targetByInput.has(input));
+    const pausesOnlyFor =
+      requester.isAdmin || requester.sessionAuthority
+        ? undefined
+        : requester.personalAuthority?.profileId;
+    const held = waiting.filter((input) => {
+      const initiatingPersonalOperator = inputStartedBy(input);
+      return pausesOnlyFor && initiatingPersonalOperator
+        ? initiatingPersonalOperator.profileId === pausesOnlyFor
+        : canRequesterAbortChatRun(
+            { requester: input.sourceAdapter?.requester, initiatingPersonalOperator },
+            requester,
+          );
+    });
+    if (
+      pausesOnlyFor ||
+      (held.length === waiting.length && (held.length || canRequesterAbortChatRun({}, requester)))
+    ) {
+      params.onStopAuthorized?.(held, pausesOnlyFor);
     }
     const onCancelled: NonNullable<SessionStopRequest["onCancelled"]> = (target) => {
       for (const retirement of mcpRetirements.get(target) ?? []) {
