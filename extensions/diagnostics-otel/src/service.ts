@@ -736,11 +736,12 @@ export function createDiagnosticsOtelService(
                 { parentContext: ROOT_CONTEXT, startTimeMs: startedAtMs },
               );
               diagnosticsTrace.activeTrustedSpans.set(spanId, span);
-              return (failed) => {
+              return (outcome) => {
                 if (diagnosticsTrace.activeTrustedSpans.get(spanId) !== span) {
                   return;
                 }
-                if (failed) {
+                span.setAttribute("openclaw.outcome", outcome);
+                if (outcome === "failed") {
                   span.setAttribute("error.type", "_OTHER");
                   span.setStatus({ code: SpanStatusCode.ERROR });
                 }

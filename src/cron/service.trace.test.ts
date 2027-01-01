@@ -9,6 +9,7 @@ import type {
   OpenClawPluginServiceContext,
 } from "../plugins/plugin-registration.types.js";
 import { createExporterDiagnosticsForTest } from "../plugins/service-diagnostics.test-support.js";
+import * as commandExec from "../process/exec.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { runCronCommandJob } from "./command-runner.js";
@@ -60,8 +61,22 @@ it("exports each command and script tool under its own cron attempt", async () =
         storePath: state.statePath("cron", "jobs.json"),
         defaultAgentId: "main",
         cronEnabled: false,
-        runCommandJob: runCronCommandJob,
+        isExecutionIdle: () => false,
+        runCommandJob: (params) => {
+          if (params.job.displayName !== "Watchdog") {
+            return runCronCommandJob(params);
+          }
+          const timeout = new Error("deadline");
+          timeout.name = "TimeoutError";
+          return runCronCommandJob({ ...params, abortSignal: AbortSignal.abort(timeout) });
+        },
         admitScheduledOccurrence: async () => TEST_SCHEDULED_OCCURRENCE,
+        captureSessionEventTarget: async () => ({
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          sessionId: "script-wake",
+          generation: "original",
+        }),
         enqueueSessionEvent: async () => {
           logMessageDispatchStarted({ channel: "webchat", source: "replyResolver" });
           logMessageProcessed({ channel: "webchat", outcome: "completed", durationMs: 1 });
@@ -71,7 +86,7 @@ it("exports each command and script tool under its own cron attempt", async () =
           const result = await scripts.executePayload(request);
           return result.kind === "error"
             ? { status: "error", error: result.error }
-            : { status: "ok" };
+            : { status: "ok", wake: result.wake };
         },
       }),
     );
@@ -101,7 +116,7 @@ it("exports each command and script tool under its own cron attempt", async () =
           payload: {
             kind: "script",
             toolsAllow: ["read"],
-            script: 'await read({path: "report.txt"}); return {};',
+            script: 'await read({path: "report.txt"}); return {wake: "now"};',
           },
           delivery: { mode: "none" },
         }),
@@ -112,14 +127,54 @@ it("exports each command and script tool under its own cron attempt", async () =
         cron.getJob(script.id)?.state.lastRunStatus,
         cron.getJob(script.id)?.state.lastError,
       ).toBe("ok");
+      const idle = await cron.add(
+        cronTestInput({
+          displayName: "Idle only",
+          idleOnly: true,
+          schedule: { kind: "at", at: new Date(Date.now() + 60_000).toISOString() },
+          payload: { kind: "command", argv: [process.execPath, "-v"] },
+          delivery: { mode: "none" },
+        }),
+      );
+      await cron.run(idle.id, "force");
+      expect(cron.getJob(idle.id)?.enabled).toBe(true);
+      const watchdog = await cron.add(
+        cronTestInput({
+          displayName: "Watchdog",
+          payload: { kind: "command", argv: [process.execPath, "-v"] },
+          delivery: { mode: "none" },
+        }),
+      );
+      using launch = vi.spyOn(commandExec, "runCommandWithTimeout").mockResolvedValueOnce({
+        code: null,
+        signal: "SIGTERM",
+        killed: true,
+        termination: "signal",
+        stdout: "",
+        stderr: "",
+      });
+      await cron.run(watchdog.id, "force");
+      expect(launch).toHaveBeenCalledOnce();
+      expect(cron.getJob(watchdog.id)?.state.lastError).toBe("command timed out");
       await waitForDiagnosticEventsDrained();
     } finally {
       await service.stop?.(ctx);
     }
     const spans = receiver.capturedSpans;
     const attempts = spans.filter((span) => span.name === "openclaw.cron.run");
-    expect(attempts).toHaveLength(3);
-    expect(new Set(attempts.map((span) => span.traceId)).size).toBe(3);
+    expect(attempts).toHaveLength(5);
+    expect(new Set(attempts.map((span) => span.traceId)).size).toBe(5);
+    const idle = attempts.find((s) => s.attributes["openclaw.cron.job_name"] === "Idle only");
+    expect.soft(idle?.statusCode).not.toBe(2);
+    expect.soft(idle?.attributes["openclaw.outcome"]).toBe("deferred");
+    expect
+      .soft(spans.some((s) => s.parentSpanId === idle?.spanId && s.name === "openclaw.exec"))
+      .toBe(false);
+    const watchdog = attempts.find((s) => s.attributes["openclaw.cron.job_name"] === "Watchdog");
+    const interrupted = spans.find(
+      (s) => s.parentSpanId === watchdog?.spanId && s.name === "openclaw.exec",
+    );
+    expect.soft(interrupted?.attributes["openclaw.exec.timed_out"]).toBe(true);
     expect(receiver.capturedBodyText.traces?.join("")).not.toMatch(
       /private-(command|name|content)/,
     );
@@ -127,6 +182,11 @@ it("exports each command and script tool under its own cron attempt", async () =
       (span) => span.attributes["openclaw.cron.job_name"] === "Read report",
     );
     expect(read?.spanId).toBeTruthy();
+    expect
+      .soft(
+        spans.filter((s) => s.name === "openclaw.message.processed" && s.traceId === read?.traceId),
+      )
+      .toMatchObject([{ parentSpanId: read?.spanId }]);
     expect(spans.filter((span) => span.name === "openclaw.tool.execution")).toMatchObject([
       { traceId: read?.traceId, parentSpanId: read?.spanId },
     ]);

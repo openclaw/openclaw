@@ -18,7 +18,7 @@ import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { resolveCronContinuationSessionKey } from "../session-target.js";
 import { cronSourceIdentity, ownsCronSource } from "../source-schedule.js";
 import type { CronQueuedRun } from "../store/run-queue.types.js";
-import { hasUnstartedCronAdmission } from "./admission-deferred.js";
+import { hasUnstartedCronAdmission, isDeferredCronAdmission } from "./admission-deferred.js";
 import { normalizeCronRunErrorText } from "./execution-errors.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import { assertExecutionPolicy } from "./jobs-validation.js";
@@ -328,8 +328,11 @@ export async function launchCronRun(
           }
         : {}),
     };
-    result = await runWithCronExecutionTrace(executionJob, () =>
-      executeJobCoreWithTimeout(state, executionJob, runOptions),
+    result = await runWithCronExecutionTrace(
+      executionJob,
+      () => executeJobCoreWithTimeout(state, executionJob, runOptions),
+      (outcome) =>
+        isDeferredCronAdmission(executionJob, outcome) ? "deferred" : outcome.completionStatus,
     );
   } catch (error) {
     result = authorCronRunCompletion(executionJob, {

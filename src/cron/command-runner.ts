@@ -125,6 +125,7 @@ export async function runCronCommandJob(params: {
   let failure: unknown;
   const produced: { result?: SpawnResult } = {};
   let completed = false;
+  let timedOut = false;
   try {
     let result: SpawnResult;
     let cleanupFailure: Error | undefined;
@@ -167,12 +168,8 @@ export async function runCronCommandJob(params: {
       params.abortSignal.reason.name === "TimeoutError"
         ? "timeout"
         : result.termination;
-    const ok =
-      result.code === 0 &&
-      !result.killed &&
-      termination !== "timeout" &&
-      termination !== "no-output-timeout" &&
-      termination !== "signal";
+    timedOut = termination === "timeout" || termination === "no-output-timeout";
+    const ok = result.code === 0 && !result.killed && !timedOut && termination !== "signal";
     const status: CronRunStatus = ok && !cleanupFailure ? "ok" : "error";
     const silent = !result.stdoutTruncatedBytes && result.stdout.trim() === SILENT_REPLY_TOKEN;
     const rawSummary = buildCronCommandSummary({
@@ -277,7 +274,7 @@ export async function runCronCommandJob(params: {
         commandLength: command.length,
         exitCode: result?.code ?? undefined,
         exitSignal: result?.signal ?? undefined,
-        timedOut: result?.termination === "timeout" || result?.termination === "no-output-timeout",
+        timedOut,
       });
     }
   }

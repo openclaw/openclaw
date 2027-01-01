@@ -31,6 +31,7 @@ type ObserverPurpose = "session-observer" | "session-activity-summary";
 type BackgroundCompletionPurpose = ObserverPurpose | "conversation-label" | "skill-diet";
 type BackgroundOperation = BackgroundCompletionPurpose | "skill-workshop-review";
 type ResolvedTurnTrace = { trace: DiagnosticTraceContext; traceFlags: string };
+type CronTraceOutcome = "succeeded" | "failed" | "unknown" | "deferred";
 
 export function isBackgroundCompletionPurpose(
   purpose: string | undefined,
@@ -63,7 +64,7 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
     trace: DiagnosticTraceContext,
     startedAtMs: number,
     job: { id: string; name?: string },
-  ) => ((failed: boolean) => void) | undefined;
+  ) => ((outcome: CronTraceOutcome) => void) | undefined;
   recordCronFailure?: (
     trace: DiagnosticTraceContext,
     startedAtMs: number,
@@ -129,9 +130,10 @@ export function runWithCronAttemptTrace<T>(jobId: string, startedAtMs: number, r
     : run();
 }
 
-export function runWithCronExecutionTrace<T extends { completionStatus: string }>(
+export function runWithCronExecutionTrace<T>(
   job: { id: string; displayName?: string },
   run: () => Promise<T>,
+  classify: (result: T) => CronTraceOutcome,
 ): Promise<T> {
   const attempt = cronAttempt.getStore();
   const bridge = tracePropagationState.activeBridge;
@@ -147,14 +149,12 @@ export function runWithCronExecutionTrace<T extends { completionStatus: string }
     return run();
   }
   attempt.root = trace;
-  return runWithTracedOperation(
-    trace,
+  return runWithTracedOperation(trace, bridge, run, {
     end,
-    bridge,
-    run,
-    (result) => result.completionStatus === "failed",
-    "operation",
-  );
+    classify,
+    failure: "failed",
+    logScope: "operation",
+  });
 }
 
 export function getCronExecutionTrace(jobId: string) {
@@ -275,33 +275,35 @@ export function runWithBackgroundCompletionTrace<T>(
   if (!observer && !end) {
     return run();
   }
-  return runWithTracedOperation(
-    trace,
+  return runWithTracedOperation(trace, bridge, run, {
     end,
-    bridge,
-    run,
-    isFailure,
-    observer ? "operation" : "caller",
-  );
+    classify: (result) => isFailure?.(result) ?? false,
+    failure: true,
+    logScope: observer ? "operation" : "caller",
+  });
 }
 
-function runWithTracedOperation<T>(
+function runWithTracedOperation<T, Outcome>(
   trace: DiagnosticTraceContext,
-  end: ((failed: boolean) => void) | undefined,
   bridge: RegisteredDiagnosticTracePropagationBridge | undefined,
   run: () => Promise<T>,
-  isFailure: ((result: T) => boolean) | undefined,
-  logScope: "operation" | "caller",
+  options: {
+    end: ((outcome: Outcome) => void) | undefined;
+    classify: (result: T) => Outcome;
+    failure: Outcome;
+    logScope: "operation" | "caller";
+  },
 ): Promise<T> {
+  const { end, classify, failure, logScope } = options;
   const execute = async () => {
-    let failed = true;
+    let outcome = failure;
     try {
       const result = await run();
-      failed = isFailure?.(result) ?? false;
+      outcome = classify(result);
       return result;
     } finally {
       try {
-        end?.(failed);
+        end?.(outcome);
       } catch {}
     }
   };
