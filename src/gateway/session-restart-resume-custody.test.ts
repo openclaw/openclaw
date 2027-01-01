@@ -86,7 +86,11 @@ describe("which results go on after a restart", () => {
       overrides: { pauseReason: "sessions_yield" },
       goesOn: true,
     },
-    { name: "already read", overrides: { delivery: { status: "delivered" } }, goesOn: false },
+    {
+      name: "already read and cleaned up",
+      overrides: { delivery: { status: "delivered" }, cleanupCompletedAt: 2 },
+      goesOn: false,
+    },
     { name: "for another agent's chat", overrides: { requesterAgentId: "other" }, goesOn: false },
   ] as const)("a result $name: $goesOn", ({ overrides, goesOn }) =>
     withParent({}, async () => {
