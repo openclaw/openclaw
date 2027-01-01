@@ -8,6 +8,7 @@ import {
 import { isTranscriptMessageAppendCurrentTail } from "../../config/sessions/session-accessor.sqlite-transcript-append-result.js";
 import { prepareTranscriptMessageAppendForWorker } from "../../config/sessions/session-accessor.sqlite-transcript-message-append.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
+import { transcriptWriteKeys } from "../../config/sessions/session-actor-command.js";
 import type { SessionManagerIncognitoDatabase } from "../../config/sessions/session-manager-write-contract.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target-paths.js";
 import { captureSessionStoreReadCandidate } from "../../config/sessions/session-store-read-candidates.js";
@@ -133,14 +134,18 @@ type AdmittedWork<T, Admission = SessionManagerWriteAdmission> = (
   admission?: Admission,
 ) => T | Promise<T>;
 type RewriteWork<T> = AdmittedWork<T, Pick<SessionManagerWriteAdmission, "assertCurrent">>;
+type WriteScope = "store" | "transcript";
 type AfterWrite<T> = (written: T) => T | Promise<T>;
 
 export function withSessionManagerWrite<T>(
   manager: SessionManagerOwner,
   write: AdmittedWork<T>,
   afterWriteAdmission?: AfterWrite<T>,
+  scope: WriteScope = "store",
 ): Promise<T> {
-  return trackAsyncWork(() => withSessionManagerAdmission(manager, { write, afterWriteAdmission }));
+  return trackAsyncWork(() =>
+    withSessionManagerAdmission(manager, { write, afterWriteAdmission, scope }),
+  );
 }
 
 export class TranscriptRewriteReadPending extends Error {
@@ -178,7 +183,7 @@ export function withSessionManagerRewrite<T>(
 async function withSessionManagerAdmission<T>(
   manager: SessionManagerOwner,
   work:
-    | { write: AdmittedWork<T>; afterWriteAdmission?: AfterWrite<T> }
+    | { write: AdmittedWork<T>; afterWriteAdmission?: AfterWrite<T>; scope: WriteScope }
     | { rewrite: RewriteWork<T>; signal?: AbortSignal },
 ): Promise<T> {
   const write = "rewrite" in work ? work.rewrite : work.write;
@@ -241,7 +246,13 @@ async function withSessionManagerAdmission<T>(
       }),
     );
   }
-  const options = toDatabaseOptions(resolveSqliteReadScope(identity));
+  const options = {
+    ...toDatabaseOptions(resolveSqliteReadScope(identity)),
+    admissionScope:
+      "write" in work && work.scope === "transcript" && identity.sessionKey
+        ? { chatKeys: transcriptWriteKeys(identity.sessionKey, identity.sessionId) }
+        : undefined,
+  };
   options.env = captureSessionTranscriptStorageEnvironment(options.env ?? process.env);
   options.path = resolveOpenClawAgentSqlitePath(options);
   const captured = captureOpenClawAgentDatabaseExecutionAsync(options).then(
@@ -455,6 +466,9 @@ export async function appendSessionTranscriptNote(
   const input = {
     target: captured,
     candidate,
+    admissionScope: captured.sessionKey
+      ? { chatKeys: transcriptWriteKeys(captured.sessionKey, captured.sessionId) }
+      : undefined,
     ...append,
     assertCurrent,
   };
@@ -486,7 +500,12 @@ export async function appendSessionTranscriptNote(
     assertCurrent();
     return await trackAsyncWork(() =>
       runOpenClawAgentWriteAdmission(
-        { agentId: captured.agentId, path: unresolved.path, env: captured.env },
+        {
+          agentId: captured.agentId,
+          path: unresolved.path,
+          env: captured.env,
+          admissionScope: input.admissionScope,
+        },
         async () => {
           assertCurrent();
           const { appendSessionTranscriptMessage } = await runInDetachedAsyncContext(

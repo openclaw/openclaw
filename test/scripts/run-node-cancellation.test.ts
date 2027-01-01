@@ -26,12 +26,14 @@ it.for([
     const resume = createDeferred();
     const lockDir = path.join(tmp, ".artifacts", "run-node-build.lock");
     let joined = false;
+    let postbuildSignal: AbortSignal | undefined;
     const attempt = runNodeCommand(tmp, {
       process: fakeProcess,
       spawn: cli,
       spawnSync,
       env: { OPENCLAW_FORCE_RUNTIME_POSTBUILD: "1" },
-      runRuntimePostBuild: async () => {
+      runRuntimePostBuild: async (params) => {
+        postbuildSignal = params?.signal;
         started.resolve();
         await resume.promise;
         joined = true;
@@ -50,6 +52,7 @@ it.for([
       exitCode: await attempt,
       cliLaunches: cli.mock.calls.length,
       joined,
+      postbuildAborted: postbuildSignal?.aborted,
       lockHeldAfterSignal,
       lockReleased: !fs.existsSync(lockDir),
       stamped: fs.existsSync(path.join(tmp, RUNTIME_POSTBUILD_STAMP)),
@@ -58,6 +61,7 @@ it.for([
       exitCode,
       cliLaunches: 0,
       joined: true,
+      postbuildAborted: true,
       lockHeldAfterSignal: true,
       lockReleased: true,
       stamped: false,

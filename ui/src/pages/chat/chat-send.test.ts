@@ -713,7 +713,7 @@ describe("refreshChat", () => {
     }
   });
 
-  it("drains a message submitted during startup after stale active history becomes idle", async () => {
+  it("sends a message submitted during startup once the history has arrived", async () => {
     const sessionKey = "agent:main:dashboard";
     const message = "Continue after history loads";
     const startup = createDeferred<ChatHistoryResult>();
@@ -758,29 +758,28 @@ describe("refreshChat", () => {
     });
 
     expect(host.chatQueue).toEqual([]);
-    await handleSendChat(host);
+    const sending = handleSendChat(host);
+    await waitForFast(() => expectItems(host.chatQueue, { text: message }));
     expect(host.chatMessage).toBe("");
-    expectItems(host.chatQueue, { text: message, sendState: "waiting-idle" });
     expectNoRpc(host.request, "chat.send");
 
     startup.resolve(idleHistory);
     await refresh;
-    await waitForFast(() => {
-      expectRpc(
-        host.request,
-        "chat.send",
-        expect.objectContaining({ sessionKey, sessionId: "dashboard-session", message }),
-      );
-      expect(host.chatQueue).toEqual([]);
-    });
+    await sending;
+    await waitForFast(() => expect(host.chatQueue).toEqual([]));
+    expectRpc(
+      host.request,
+      "chat.send",
+      expect.objectContaining({ sessionKey, sessionId: "dashboard-session", message }),
+    );
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
   });
 
   it.each([
-    { mode: "queue", sends: 0 },
-    { mode: "followup", sends: 0 },
-    { mode: "steer", sends: 1 },
-  ] as const)("$mode mode while the agent waits for a command: $sends sent", async (follow) => {
+    { mode: "queue", queueMode: "followup" },
+    { mode: "followup", queueMode: "followup" },
+    { mode: "steer", queueMode: "steer" },
+  ] as const)("sends in $mode mode while the agent waits for a command", async (follow) => {
     const sessionKey = "agent:main:dashboard";
     const waitedForRun: unknown[] = [];
     const recordQueue = () =>
@@ -821,15 +820,11 @@ describe("refreshChat", () => {
     recordQueue();
     await sending;
     expect(waitedForRun).not.toContain(true);
-    if (follow.sends > 0) {
-      expect(waitedForRun.length).toBeGreaterThan(0);
-    }
-    expect(requestCalls(host.request, "chat.send")).toHaveLength(follow.sends);
-    expect(host.chatQueue).toHaveLength(1 - follow.sends);
-    for (const held of host.chatQueue) {
-      await steerQueuedChatMessage(host, held.id);
-    }
-    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(waitedForRun.length).toBeGreaterThan(0);
+    expect(requestCalls(host.request, "chat.send").map((call) => call[1])).toMatchObject([
+      { message: "Next task", queueMode: follow.queueMode },
+    ]);
+    expect(host.chatQueue).toEqual([]);
   });
 
   it.each(["Steer", "Goal"] as const)(
@@ -899,9 +894,9 @@ describe("refreshChat", () => {
     host.chatMessage = "Read this now";
     await handleSendChat(host, undefined, { followUpMode: "steer" });
     expect(requestCalls(host.request, "chat.send").map((call) => call[1])).toEqual([
+      expect.objectContaining({ message: "Held for the end", queueMode: "followup" }),
       expect.objectContaining({ message: "Read this now", queueMode: "steer" }),
     ]);
-    expect(host.chatQueue.map((item) => item.text)).toEqual(["Held for the end"]);
   });
 
   it("keeps a restored queue when newer session state is active", async () => {

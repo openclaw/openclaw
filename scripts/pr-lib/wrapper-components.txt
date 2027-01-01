@@ -527,6 +527,7 @@ src/infra/database-engine/sqlite-memory-search-fragments.ts
 src/infra/database-engine/sqlite-memory-vector-schema.ts
 src/infra/database-engine/sqlite-search-schema.ts
 src/infra/database-engine/sqlite-store-inspection.ts
+src/infra/database-engine/sqlite-vector-query.ts
 src/infra/database-engine/sqlite-vector-subprocess.ts
 src/infra/database-engine/sqlite-vector-types.ts
 src/infra/database-engine/sqlite-vector.ts
@@ -1124,6 +1125,7 @@ src/infra/agent-run-usage.ts
 src/infra/approval-resolution-ref.ts
 src/infra/backoff.ts
 src/infra/backup-audit-paths.ts
+src/infra/backup-scratch-listing.ts
 src/infra/backup-scratch.ts
 src/infra/backup-volatile-filter.ts
 src/infra/boundary-file-read.ts
@@ -2249,6 +2251,7 @@ src/shared/dot-path.ts
 src/shared/effect-authority.ts
 src/shared/env-var-candidates.ts
 src/shared/fast-mode.ts
+src/shared/fnv1a.ts
 src/shared/freebsd-process-identity-native.ts
 src/shared/freebsd-process-identity.ts
 src/shared/gateway-edge-auth-headers.ts

@@ -9,16 +9,17 @@ import ai.openclaw.app.GatewayUsageProviderSummary
 import ai.openclaw.app.GatewayUsageWindowSummary
 import ai.openclaw.app.LocationMode
 import ai.openclaw.app.appearanceAccentPalette
-import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.parseGatewayUpdateAvailableSummary
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.verbatimText
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.Locale
 
 class SettingsScreensTest {
   @Test
@@ -32,69 +33,25 @@ class SettingsScreensTest {
 
   @Test
   fun androidDistributionChannelUsesBuildFlavorLabels() {
-    assertEquals("Play", androidDistributionChannel("play"))
+    assertEquals("Google Play", androidDistributionChannel("play"))
     assertEquals("Third-party", androidDistributionChannel("thirdParty"))
     assertEquals("Unknown", androidDistributionChannel(""))
     assertEquals("enterpriseInternal", androidDistributionChannel("enterpriseInternal"))
   }
 
   @Test
-  fun aboutAndPermissionFallbacksLocalizeOnlyControlledLabels() {
-    assertEquals("Website", aboutLinkTitle("Website"))
-    assertEquals("Docs", aboutLinkTitle("Docs"))
-    assertEquals("GitHub", aboutLinkTitle("GitHub"))
-    assertEquals("Custom", aboutLinkTitle("Custom"))
+  fun permissionFallbackLocalizesOnlyControlledLabels() {
     assertEquals("Allow all the time", resolvedBackgroundPermissionLabel("  "))
     assertEquals("Android system label", resolvedBackgroundPermissionLabel(" Android system label "))
   }
 
   @Test
-  fun aboutBuildIdentityFormatsVersionShortCommitAndUtcDate() {
-    val identity =
-      aboutBuildIdentity(
-        versionName = "2026.7.1",
-        versionCode = 2026070102,
-        gitCommit = "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
-        buildTimestamp = "2026-07-10T00:30:00.000Z",
-        locale = Locale.US,
-        unknownLabel = "Unknown",
-      )
-
-    assertEquals("2026.7.1 (2026070102)", identity.version)
-    assertEquals("abcdef012345", identity.commit)
-    assertEquals("abcdef0123456789abcdef0123456789abcdef01", identity.fullCommit)
-    assertEquals("Jul 10, 2026", identity.built)
-    assertEquals("2026-07-10T00:30:00.000Z", identity.buildTimestamp)
-  }
-
-  @Test
-  fun aboutBuildIdentityKeepsUnknownFallbacksVisible() {
-    val identity =
-      aboutBuildIdentity(
-        versionName = "dev",
-        versionCode = 1,
-        gitCommit = "unknown",
-        buildTimestamp = "unknown",
-        locale = Locale.US,
-        unknownLabel = "Unbekannt",
-      )
-
-    assertEquals("dev (1)", identity.version)
-    assertEquals("Unbekannt", identity.commit)
-    assertEquals(null, identity.fullCommit)
-    assertEquals("Unbekannt", identity.built)
-    assertEquals(null, identity.buildTimestamp)
-    assertEquals("Unbekannt", aboutCommitAccessibilityValue(identity.fullCommit, "Unbekannt"))
-  }
-
-  @Test
-  fun aboutCommitAccessibilityValueSpellsTheFullHash() {
-    val commit = "abcdef0123456789abcdef0123456789abcdef01"
-
+  fun aboutBuildDetailsIdentifyTheExactBuildAndSkipMissingParts() {
     assertEquals(
-      commit.toCharArray().joinToString(" "),
-      aboutCommitAccessibilityValue(commit, "Unknown"),
+      "OpenClaw 2026.7.1 (2026070102)\nabcdef0\n2026-07-10T00:30:00.000Z",
+      aboutBuildDetails("2026.7.1", 2026070102, "abcdef0", "2026-07-10T00:30:00.000Z"),
     )
+    assertEquals("OpenClaw dev (1)", aboutBuildDetails("dev", 1, "", ""))
   }
 
   @Test
@@ -170,29 +127,13 @@ class SettingsScreensTest {
   }
 
   @Test
-  fun gatewayAccessExplainsLimitedConnectionsAndUpgradePath() {
-    assertEquals("Not available", gatewayAccessLabel(isConnected = false, operatorAdminScopeAvailable = false))
+  fun limitedGatewayAccessPointsAtTheRoleWhenPairingAgainCannotHelp() {
+    assertEquals("Unavailable", gatewayAccessLabel(isConnected = false, operatorAdminScopeAvailable = false))
     assertEquals("Limited", gatewayAccessLabel(isConnected = true, operatorAdminScopeAvailable = false))
     assertEquals("Full", gatewayAccessLabel(isConnected = true, operatorAdminScopeAvailable = true))
-    val deviceLimited = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = true)
-    assertTrue(deviceLimited.contains("full-access setup code"))
-    assertTrue(deviceLimited.contains("wss://"))
-    assertTrue(deviceLimited.contains("Tailscale Serve"))
-    assertTrue(deviceLimited.contains("settings and upgrades"))
-  }
-
-  @Test
-  fun gatewayLimitedAccessGuidanceFollowsTheRoleCeiling() {
-    val roleLimited = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = false)
-    assertTrue(roleLimited.contains("Ask a Gateway admin"))
-    assertTrue(roleLimited.contains("pairing again will not change it"))
-    assertFalse(roleLimited.contains("setup code"))
-
-    val unknown = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = null)
-    assertTrue(unknown.contains("full-access setup code"))
-    assertTrue(unknown.contains("ask a Gateway admin"))
-
-    assertFalse(gatewayLimitedAccessUpgradeText(roleAllowsAdmin = true).contains("Ask a Gateway admin"))
+    assertTrue(gatewayLimitedAccessText(roleAllowsAdmin = false).contains("Ask a Gateway admin"))
+    assertFalse(gatewayLimitedAccessText(roleAllowsAdmin = true).contains("Gateway admin"))
+    assertTrue(gatewayLimitedAccessText(roleAllowsAdmin = null).contains("openclaw qr"))
   }
 
   @Test
@@ -375,7 +316,7 @@ class SettingsScreensTest {
 
   @Test
   fun approvalCardShowsTheWholeMonospacedCommandBeforeStackedActions() {
-    val source = settingsScreensSource()
+    val source = settingsSource("ApprovalsSettingsScreen.kt")
     val cardStart = source.indexOf("private fun ExecApprovalCard(")
     val reviewCall = source.indexOf("ExecApprovalCommandReview(", cardStart)
     val actionsCall = source.indexOf("execApprovalActions(", reviewCall)
@@ -394,49 +335,30 @@ class SettingsScreensTest {
   }
 
   @Test
-  fun gatewayPairingSurfacesStayProminentUntilPaired() {
-    assertTrue(gatewayShowsScanHero(pairedGatewayCount = 0))
-    assertFalse(gatewayShowsScanHero(pairedGatewayCount = 1))
-
-    val endpoint = GatewayEndpoint(stableId = "gw", name = "Studio", host = "10.0.0.5", port = 18789)
-    assertEquals("10.0.0.5:18789", gatewayDiscoveredRowSubtitle(endpoint))
-  }
-
-  @Test
-  fun gatewayScreenOrdersPairingAheadOfManualSetup() {
-    val source = settingsScreensSource()
-    val screenStart = source.indexOf("private fun GatewaySettingsScreen(")
-    // Pairing stays reachable without scrolling; management precedes technical details.
-    val trailingScan = source.indexOf("trailingAction = {", screenStart)
-    val scanHero = source.indexOf("nativeString(\"Scan QR to Pair\")", screenStart)
-    val addAction = source.indexOf("nativeString(\"Add Gateway\")", screenStart)
-    val pairedPanel = source.indexOf("nativeString(\"Gateways\")", screenStart)
-    val manualPanel = source.indexOf("nativeString(\"Manual Gateway\")", screenStart)
-    assertTrue(screenStart >= 0 && trailingScan > screenStart && scanHero > trailingScan)
-    assertTrue(pairedPanel > scanHero && addAction > pairedPanel && manualPanel > addAction)
-    // Discovered gateways retain per-row Connect behind their own disclosure.
-    val discoveredRows = source.indexOf("discoveredGateways.forEachIndexed", screenStart)
-    val discoveryDisclosure = source.indexOf("if (showDiscovery)", screenStart)
-    assertTrue(discoveredRows > discoveryDisclosure && discoveryDisclosure > pairedPanel)
-  }
-
-  @Test
   fun accentSwatchDescriptionsNameDefaultAndEveryColor() {
-    val descriptions =
-      (listOf<Long?>(null) + appearanceAccentPalette).map(::appearanceAccentSwatchDescription)
+    val descriptions = (listOf<Long?>(null) + appearanceAccentPalette).map(::appearanceAccentName)
 
-    assertEquals(appearanceAccentPalette.size + 1, descriptions.toSet().size)
-    assertEquals("Accent color, Default", descriptions.first())
-    assertTrue(descriptions.drop(1).all { it.startsWith("Accent color, #") })
+    assertEquals(listOf("Theme default", "Yellow", "Red", "Coral", "Amber", "Mint", "Teal", "Blue", "Violet", "Pink"), descriptions)
+    assertEquals("#267C93", appearanceAccentName(0xFF267C93))
   }
 
-  private fun settingsScreensSource(): String {
+  @Test
+  fun gatewayBehindItsSourceBranchHasAnUpdateEvenWithTheSameVersion() {
+    fun isBehind(details: String) = parseGatewayUpdateAvailableSummary(Json.parseToJsonElement("""{"currentVersion":"1.0.0",$details}""").jsonObject)?.isBehind
+
+    assertEquals(true, isBehind(""""latestVersion":"1.0.0","commitsBehind":3"""))
+    assertEquals(true, isBehind(""""latestVersion":"1.0.1""""))
+    assertEquals(true, isBehind(""""latestVersion":"1.0.0","channel":"dev""""))
+    assertEquals(false, isBehind(""""latestVersion":"1.0.0","commitsBehind":0"""))
+  }
+
+  private fun settingsSource(fileName: String): String {
     val candidates =
       listOf(
-        Path.of("src/main/java/ai/openclaw/app/ui/SettingsScreens.kt"),
-        Path.of("apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt"),
+        Path.of("src/main/java/ai/openclaw/app/ui/$fileName"),
+        Path.of("apps/android/app/src/main/java/ai/openclaw/app/ui/$fileName"),
       )
-    val path = candidates.firstOrNull(Files::exists) ?: error("SettingsScreens.kt not found")
+    val path = candidates.firstOrNull(Files::exists) ?: error("$fileName not found")
     return Files.readString(path)
   }
 

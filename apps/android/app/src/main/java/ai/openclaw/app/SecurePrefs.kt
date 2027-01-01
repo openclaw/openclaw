@@ -2,6 +2,8 @@
 
 package ai.openclaw.app
 
+import ai.openclaw.app.chat.ChatDisplayOptions
+import ai.openclaw.app.chat.ChatEndPullDestination
 import ai.openclaw.app.gateway.GatewayBasicProxyAuthorization
 import ai.openclaw.app.gateway.GatewayBootstrapHandoff
 import ai.openclaw.app.gateway.GatewayCustomHeaders
@@ -44,11 +46,14 @@ data class AppearancePreferenceScope(
 }
 
 @Serializable
-private data class PendingAppearancePreference(
+internal data class PendingAppearancePreference(
   val gatewayStableId: String? = null,
   val profileId: String? = null,
   val key: String,
   val value: String? = null,
+  /** The synced value this edit replaces; unknown for edits queued by an earlier release. */
+  val previous: String? = null,
+  val previousKnown: Boolean = false,
 )
 
 @Serializable
@@ -125,6 +130,8 @@ class SecurePrefs(
     private const val appearanceThemeModeKey = "appearance.themeMode"
     private const val appearanceThemeFamilyKey = "appearance.themeFamily"
     private const val appearanceAccentArgbKey = "appearance.accentArgb"
+    private const val gatewayAccentArgbKey = "appearance.gatewayAccentArgb"
+    private const val gatewayAccentOwnerKey = "appearance.gatewayAccentOwner"
     private const val appearancePendingPreferencesKey = "appearance.pendingPreferences"
     private const val appearanceLocalOnlyKeysKey = "appearance.localOnlyKeys"
     private const val appearanceSyncMigrationVersionKey = "appearance.syncMigrationVersion"
@@ -268,6 +275,24 @@ class SecurePrefs(
   val voiceWakeWords: StateFlow<List<String>> = _voiceWakeWords
 
   private val _speakerEnabled = MutableStateFlow(plainPrefs.getBoolean("voice.speakerEnabled", true))
+
+  private val mutableChatDisplayOptions =
+    MutableStateFlow(
+      ChatDisplayOptions(
+        showToolCalls = plainPrefs.getBoolean(chatDisplayKey(ChatDisplayPreference.ToolCalls), true),
+        keepCommentary = plainPrefs.getBoolean(chatDisplayKey(ChatDisplayPreference.Commentary), true),
+      ),
+    )
+  internal val chatDisplayOptions: StateFlow<ChatDisplayOptions> = mutableChatDisplayOptions
+
+  private val _chatWrapCodeLines = MutableStateFlow(plainPrefs.getBoolean("chat.wrapCodeLines", true))
+  val chatWrapCodeLines: StateFlow<Boolean> = _chatWrapCodeLines
+
+  private val _chatEndPullEnabled = MutableStateFlow(plainPrefs.getBoolean("chat.endPull.enabled", false))
+  val chatEndPullEnabled: StateFlow<Boolean> = _chatEndPullEnabled
+
+  private val _chatEndPullDestination = MutableStateFlow(ChatEndPullDestination.fromRawValue(plainPrefs.getString("chat.endPull.destination", null)))
+  val chatEndPullDestination: StateFlow<ChatEndPullDestination> = _chatEndPullDestination
   val speakerEnabled: StateFlow<Boolean> = _speakerEnabled
   private val talkChimes = TalkChime.entries.associateWith { MutableStateFlow(plainPrefs.getBoolean(it.key, true)) }
 
@@ -300,6 +325,11 @@ class SecurePrefs(
 
   private val _appearanceAccentArgb = MutableStateFlow(plainPrefs.takeIf { it.contains(appearanceAccentArgbKey) }?.getLong(appearanceAccentArgbKey, 0L))
   val appearanceAccentArgb: StateFlow<Long?> = _appearanceAccentArgb
+
+  private val _gatewayAccentArgb by lazy {
+    MutableStateFlow(if (plainPrefs.contains(gatewayAccentOwnerKey)) savedGatewayAccent(gatewayRegistry.activeStableId.value) else null)
+  }
+  val gatewayAccentArgb: StateFlow<Long?> get() = _gatewayAccentArgb
   private var pendingAppearancePreferences: List<PendingAppearancePreference> = loadPendingAppearancePreferences()
   private var localOnlyAppearancePreferenceKeys: Set<String> = loadLocalOnlyAppearancePreferenceKeys()
   private val appearancePreferenceRevisions = appearanceSyncKeys.associateWith { 0L }.toMutableMap()
@@ -307,6 +337,9 @@ class SecurePrefs(
   init {
     migrateAppearancePreferenceSyncState()
   }
+
+  private val mutableAppearanceSyncRecord = MutableStateFlow(appearanceSyncRecord(fromGateway = false))
+  internal val appearanceSyncRecord: StateFlow<AppearanceSyncRecord> = mutableAppearanceSyncRecord
 
   private val _modelFavorites = MutableStateFlow(loadStringList(chatModelFavoritesKey))
   val modelFavorites: StateFlow<List<String>> = _modelFavorites
@@ -939,6 +972,64 @@ class SecurePrefs(
 
   fun setVoiceWakeWords(words: List<String>) = _voiceWakeWords.persistStringList(voiceWakeWordsKey, VoiceWakePreferences.sanitizeTriggerWords(words))
 
+  fun setChatWrapCodeLines(value: Boolean) = _chatWrapCodeLines.persistBoolean("chat.wrapCodeLines", value)
+
+  fun setChatEndPullEnabled(value: Boolean) = _chatEndPullEnabled.persistBoolean("chat.endPull.enabled", value)
+
+  fun setChatEndPullDestination(value: ChatEndPullDestination) = _chatEndPullDestination.persist(value) { putString("chat.endPull.destination", value.rawValue) }
+
+  private fun chatDisplayKey(preference: ChatDisplayPreference) = "chat.display.${preference.key}"
+
+  // A choice not yet confirmed by the Gateway it was made for outranks the shared one, across restarts and read-only access.
+  private fun chatDisplayOwedKey(preference: ChatDisplayPreference) = "chat.display.owed.${preference.key}"
+
+  /** The Gateway that has not accepted this phone's choice yet, or null when the choice is a shared one. */
+  internal fun chatDisplayPreferenceOwedTo(preference: ChatDisplayPreference): String? = plainPrefs.getString(chatDisplayOwedKey(preference), null)
+
+  internal fun chatDisplayPreference(preference: ChatDisplayPreference): Boolean =
+    when (preference) {
+      ChatDisplayPreference.ToolCalls -> mutableChatDisplayOptions.value.showToolCalls
+      ChatDisplayPreference.Commentary -> mutableChatDisplayOptions.value.keepCommentary
+    }
+
+  @Synchronized
+  internal fun setChatDisplayPreference(
+    preference: ChatDisplayPreference,
+    value: Boolean,
+  ) = saveChatDisplayPreference(preference, value, owedTo = gatewayRegistry.activeStableId.value.orEmpty())
+
+  @Synchronized
+  internal fun adoptChatDisplayPreference(
+    preference: ChatDisplayPreference,
+    value: Boolean,
+  ) {
+    if (chatDisplayPreferenceOwedTo(preference) == null) saveChatDisplayPreference(preference, value, owedTo = null)
+  }
+
+  @Synchronized
+  internal fun markChatDisplayPreferenceShared(
+    preference: ChatDisplayPreference,
+    value: Boolean,
+  ) {
+    if (chatDisplayPreference(preference) == value) saveChatDisplayPreference(preference, value, owedTo = null)
+  }
+
+  private fun saveChatDisplayPreference(
+    preference: ChatDisplayPreference,
+    value: Boolean,
+    owedTo: String?,
+  ) {
+    val next =
+      when (preference) {
+        ChatDisplayPreference.ToolCalls -> mutableChatDisplayOptions.value.copy(showToolCalls = value)
+        ChatDisplayPreference.Commentary -> mutableChatDisplayOptions.value.copy(keepCommentary = value)
+      }
+    mutableChatDisplayOptions.persist(next) {
+      putBoolean(chatDisplayKey(preference), value)
+      putString(chatDisplayOwedKey(preference), owedTo)
+    }
+  }
+
   fun setSpeakerEnabled(value: Boolean) = _speakerEnabled.persistBoolean("voice.speakerEnabled", value)
 
   fun setPreferredCameraFacing(value: String) = _preferredCameraFacing.persistString(preferredCameraFacingKey, value.takeIf { it == "back" } ?: "front")
@@ -972,6 +1063,38 @@ class SecurePrefs(
           !preference.profileId.isNullOrBlank()
       },
     )
+  }
+
+  private fun savedGatewayAccent(stableId: String?): Long? =
+    if (stableId != null && gatewayAccentOwner() == stableId && plainPrefs.contains(gatewayAccentArgbKey)) {
+      plainPrefs.getLong(gatewayAccentArgbKey, 0L)
+    } else {
+      null
+    }
+
+  internal fun selectGatewayAccent(stableId: String?) {
+    if (stableId == null) return clearGatewayAccent()
+    _gatewayAccentArgb.value = savedGatewayAccent(stableId)
+  }
+
+  internal fun gatewayAccentOwner(): String? = plainPrefs.getString(gatewayAccentOwnerKey, null)
+
+  internal fun clearGatewayAccent() =
+    _gatewayAccentArgb.persist(null) {
+      remove(gatewayAccentOwnerKey)
+      remove(gatewayAccentArgbKey)
+    }
+
+  internal fun setGatewayAccentArgb(
+    stableId: String,
+    argb: Long?,
+  ) {
+    if (stableId != gatewayRegistry.activeStableId.value) return
+    if (argb == null) return clearGatewayAccent()
+    _gatewayAccentArgb.persist(argb) {
+      putString(gatewayAccentOwnerKey, stableId)
+      putLong(gatewayAccentArgbKey, argb)
+    }
   }
 
   @Synchronized
@@ -1044,8 +1167,23 @@ class SecurePrefs(
       pendingAppearancePreferences = nextPending
       localOnlyAppearancePreferenceKeys = nextLocalOnly
       incrementAppearancePreferenceRevision(key)
+      mutableAppearanceSyncRecord.value = appearanceSyncRecord(fromGateway = false)
     }
   }
+
+  private fun appearanceSyncRecord(fromGateway: Boolean) =
+    AppearanceSyncRecord(
+      pendingByGateway = pendingAppearancePreferences.groupBy { it.gatewayStableId.orEmpty() },
+      localOnly = localOnlyAppearancePreferenceKeys,
+      fromGateway = fromGateway,
+    )
+
+  private fun currentAppearancePreferenceValue(key: String): String? =
+    when (key) {
+      "ui.theme" -> _appearanceThemeFamily.value.rawValue
+      "ui.themeMode" -> _appearanceThemeMode.value.rawValue
+      else -> appearanceAccentPreferenceValue(_appearanceAccentArgb.value)
+    }
 
   @Synchronized
   internal fun applyAppearanceThemeModeFromGateway(
@@ -1053,6 +1191,7 @@ class SecurePrefs(
     expectedRevision: Long,
   ): Boolean {
     if (!gatewayAppearancePreferenceMayApply("ui.themeMode", expectedRevision)) return false
+    noteAppearanceFromGateway(changed = mode != _appearanceThemeMode.value)
     setAppearanceThemeMode(mode)
     return true
   }
@@ -1063,6 +1202,7 @@ class SecurePrefs(
     expectedRevision: Long,
   ): Boolean {
     if (!gatewayAppearancePreferenceMayApply("ui.theme", expectedRevision)) return false
+    noteAppearanceFromGateway(changed = family != _appearanceThemeFamily.value)
     setAppearanceThemeFamily(family)
     return true
   }
@@ -1073,8 +1213,13 @@ class SecurePrefs(
     expectedRevision: Long,
   ): Boolean {
     if (!gatewayAppearancePreferenceMayApply("ui.accent", expectedRevision)) return false
+    noteAppearanceFromGateway(changed = argb != _appearanceAccentArgb.value)
     setAppearanceAccentArgb(argb)
     return true
+  }
+
+  private fun noteAppearanceFromGateway(changed: Boolean) {
+    if (changed) mutableAppearanceSyncRecord.value = appearanceSyncRecord(fromGateway = true)
   }
 
   private fun gatewayAppearancePreferenceMayApply(
@@ -1164,6 +1309,7 @@ class SecurePrefs(
     }
     pendingAppearancePreferences = next
     incrementAppearancePreferenceRevision(key)
+    mutableAppearanceSyncRecord.value = appearanceSyncRecord(fromGateway = false)
     return true
   }
 
@@ -1176,6 +1322,7 @@ class SecurePrefs(
     scope: AppearancePreferenceScope?,
   ): List<PendingAppearancePreference> {
     require(scope?.profileId != null) { "Appearance sync requires a confirmed profile" }
+    val queued = pendingAppearancePreferences.lastOrNull { it.key == key && it.matches(scope) }
     return deduplicatePendingAppearancePreferences(
       pendingAppearancePreferences +
         PendingAppearancePreference(
@@ -1183,6 +1330,8 @@ class SecurePrefs(
           profileId = scope.profileId,
           key = key,
           value = value,
+          previous = if (queued == null) currentAppearancePreferenceValue(key) else queued.previous,
+          previousKnown = queued?.previousKnown ?: (key !in localOnlyAppearancePreferenceKeys),
         ),
     )
   }
