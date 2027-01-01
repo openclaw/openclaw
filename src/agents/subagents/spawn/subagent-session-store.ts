@@ -264,7 +264,7 @@ export async function withPreparedSessionCapabilityRead<T>(
 
 export async function prepareSessionCapabilityRead<T>(read: () => T) {
   const prepared = await prepareCapabilityReads(read, true);
-  return { read: prepared.read, release: prepared.release };
+  return { read: prepared.read, evaluate: prepared.evaluate, release: prepared.release };
 }
 
 async function prepareCapabilityReads<T>(
@@ -286,12 +286,12 @@ async function prepareCapabilityReads<T>(
       cleanup();
     }
   };
-  const replay = () => {
+  const evaluate = <R>(resolve: () => R) => {
     if (!active) {
       throw new Error("Session capability read is no longer active");
     }
     try {
-      return preparedReads.run(scope, read);
+      return preparedReads.run(scope, resolve);
     } catch (error) {
       if (error instanceof SessionCapabilityReadRequired) {
         throw new SessionCapabilityMetadataChangedError(
@@ -305,7 +305,12 @@ async function prepareCapabilityReads<T>(
   try {
     for (;;) {
       try {
-        return { value: preparedReads.run(scope, read), read: replay, release };
+        return {
+          value: preparedReads.run(scope, read),
+          read: () => evaluate(read),
+          evaluate,
+          release,
+        };
       } catch (error) {
         if (!(error instanceof SessionCapabilityReadRequired)) {
           throw error;

@@ -439,6 +439,19 @@ export function prepareReplyToolAuthority(
     releases.add(release);
     return { assertCurrent: predicate.assertCurrent, release };
   };
+  const resolveProjection = (
+    input: ReplyToolAuthorityInput,
+    route: ReplyToolAuthorityRoute | undefined,
+    entry: SessionEntry | undefined,
+  ) =>
+    resolvePreparedReplyToolAuthorityFingerprint(
+      input,
+      route,
+      entry,
+      narrow,
+      memoryCapabilities,
+      grantRead?.grant,
+    );
   const prepareEntry = async (
     input: ReplyToolAuthorityInput,
     route: ReplyToolAuthorityRoute | undefined,
@@ -453,24 +466,18 @@ export function prepareReplyToolAuthority(
       throw new Error("Tool authority classification source changed");
     }
     const assertEntry = retainEntry(entry);
-    let selectedInput = input;
-    let selectedRoute = route;
-    const prepared = await prepareSessionCapabilityRead(() => {
+    const resolve = (next: ReplyToolAuthorityInput, nextRoute?: ReplyToolAuthorityRoute) => {
       assertOpen();
       capturedReadPlan?.assertCurrent();
       assertEntry?.assertCurrent();
-      return resolvePreparedReplyToolAuthorityFingerprint(
-        selectedInput,
-        selectedRoute,
-        readMemoryEntry ? readMemoryEntry() : entry,
-        narrow,
-        memoryCapabilities,
-        grantRead?.grant,
-      );
-    }).catch((error: unknown) => {
-      assertEntry?.release();
-      throw error;
-    });
+      return resolveProjection(next, nextRoute, readMemoryEntry ? readMemoryEntry() : entry);
+    };
+    const prepared = await prepareSessionCapabilityRead(() => resolve(input, route)).catch(
+      (error: unknown) => {
+        assertEntry?.release();
+        throw error;
+      },
+    );
     try {
       await capturedReadPlan?.revalidate();
     } catch (error) {
@@ -484,9 +491,7 @@ export function prepareReplyToolAuthority(
       evaluate(nextInput: ReplyToolAuthorityInput, nextRoute: ReplyToolAuthorityRoute | undefined) {
         assertOpen();
         capturedReadPlan?.assertLegacyCurrent();
-        selectedInput = nextInput;
-        selectedRoute = nextRoute;
-        return prepared.read();
+        return prepared.evaluate(() => resolve(nextInput, nextRoute));
       },
     };
   };
@@ -542,7 +547,7 @@ export function prepareReplyToolAuthority(
   };
   type PreparedFingerprint = Awaited<ReturnType<typeof prepare>>;
   let fingerprintRead: PreparedFingerprint | undefined;
-  let projectionRead: PreparedFingerprint | undefined;
+  let projectionRead: Pick<PreparedFingerprint, "evaluate"> | undefined;
   const projectAsync = async (
     caller: ReplyToolAuthorityOverlay | ReplyToolAuthorityRequester,
     route: ReplyToolAuthorityRoute,
@@ -719,16 +724,7 @@ export function prepareReplyToolAuthority(
             );
           }
           for (const input of policyInputs) {
-            if (
-              resolvePreparedReplyToolAuthorityFingerprint(
-                input,
-                route,
-                entry,
-                narrow,
-                undefined,
-                grant,
-              ) !== expected
-            ) {
+            if (resolveProjection(input, route, entry) !== expected) {
               throw new MessageInjectionPolicyMismatchError("tool_authority_mismatch");
             }
           }
@@ -751,6 +747,16 @@ export function prepareReplyToolAuthority(
           assertEntry(currentEntry);
         });
         releases.add(policy.release);
+        if (caller && !("kind" in caller)) {
+          projectionRead = {
+            evaluate(input, selectedRoute) {
+              assertOpen();
+              plan?.assertLegacyCurrent();
+              receipt?.assertCurrent();
+              return policy.evaluate(() => resolveProjection(input, selectedRoute, currentEntry));
+            },
+          };
+        }
         const assertPrepared: PreparedQuestionCallerRead["assertPrepared"] = (currentReads) => {
           installCurrent(currentReads);
           policy.read();
