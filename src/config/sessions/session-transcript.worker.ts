@@ -42,6 +42,7 @@ function isSessionReadProtocolRace(error: unknown): boolean {
 }
 
 const diagnosticMaintenanceOperations = new Set<SessionTranscriptMaintenanceRead["operation"]>([
+  "branch-navigation",
   "code-mode-store",
   "custom-branch",
   "identity",

@@ -214,6 +214,35 @@ export type SessionTranscriptRawDeltaParams = SessionTranscriptTargetParams &
   SessionTranscriptRawDeltaLimits;
 export type { SessionTranscriptRawDeltaResult };
 
+export type SessionTranscriptBranchNavigationParams = SessionTranscriptTargetParams & {
+  signal?: AbortSignal;
+};
+
+export type SessionTranscriptBranchNavigationEntry = Record<string, unknown>;
+
+export async function readSessionTranscriptBranchNavigation(
+  params: SessionTranscriptBranchNavigationParams,
+): Promise<SessionTranscriptBranchNavigationEntry[]> {
+  const { signal, ...targetParams } = params;
+  const agentId =
+    targetParams.agentId ?? (await resolveSessionTranscriptIdentity(targetParams)).agentId;
+  const scope = bindSessionTranscriptStoreScope({ ...targetParams, agentId });
+  signal?.throwIfAborted();
+  const reader = prepareSessionTranscriptHydration(
+    {
+      agentId,
+      sessionId: targetParams.sessionId,
+      sessionKey: targetParams.sessionKey,
+      storePath: scope.storePath,
+    },
+    undefined,
+    signal,
+  );
+  const facts = await reader.readMaintenance({ operation: "branch-navigation" });
+  reader.assertCurrent();
+  return (facts.events ?? []).filter(isRecord);
+}
+
 export type SessionTranscriptVisibleMessageDeltaParams = Pick<
   SessionTranscriptTargetParams,
   "agentId" | "sessionId" | "sessionKey" | "storePath"

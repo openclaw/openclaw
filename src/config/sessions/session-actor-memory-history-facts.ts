@@ -1,3 +1,4 @@
+import type { SessionTreeEntry } from "@openclaw/agent-core";
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { selectResetKeptEntries } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
@@ -52,7 +53,9 @@ import {
   findSessionTranscriptHeader,
   isIndexedSessionEntry,
 } from "./session-entry-codec.js";
+import { normalizeSessionContextEntryBoundaries } from "./session-entry-navigation.js";
 import { extractSessionBranchHeadline } from "./session-message-cut-content.js";
+import { projectSessionModelContextNavigation } from "./session-model-context-navigation.js";
 import {
   readSessionTranscriptAccountingTail,
   selectSessionTranscriptAccountingTail,
@@ -71,6 +74,7 @@ import { projectSessionTranscriptReportFacts } from "./session-transcript-report
 import { TranscriptReportNavigation } from "./session-transcript-report-policy.js";
 import { projectAssistantTranscriptText } from "./transcript-assistant-delivery-read.js";
 import {
+  scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
   selectSessionTranscriptTreeTipNodes,
 } from "./transcript-tree.js";
@@ -220,6 +224,28 @@ function maintenance(
   request: SessionTranscriptMaintenanceRead,
 ): SessionTranscriptMaintenanceFacts {
   const kind = "transcript-maintenance";
+  if (request.operation === "branch-navigation") {
+    const tree = scanSessionTranscriptTree(window.events.map(({ event }) => event));
+    const branch = selectSessionTranscriptTreePathNodes(tree, tree.leafId).map(
+      ({ entry, parentId }) => {
+        const projected = projectSessionModelContextNavigation(entry as SessionTreeEntry);
+        const rawMessage = asOptionalRecord(asOptionalRecord(entry)?.message);
+        if (
+          projected.type === "message" &&
+          typeof rawMessage?.idempotencyKey === "string" &&
+          rawMessage.idempotencyKey
+        ) {
+          Object.assign(projected.message, { idempotencyKey: rawMessage.idempotencyKey });
+        }
+        return Object.assign(projected, { parentId });
+      },
+    );
+    return {
+      kind,
+      version: { ...window.hot.transcript.version },
+      events: normalizeSessionContextEntryBoundaries(branch, tree.nodes),
+    };
+  }
   if (request.operation === "custom-branch" || request.operation === "code-mode-store") {
     const version = {
       ...window.hot.transcript.version,

@@ -42,6 +42,7 @@ import {
   appendSessionYieldContext,
   formatSessionTranscriptMemoryHitKey,
   readLatestAssistantTextByIdentity,
+  readSessionTranscriptBranchNavigation,
   readSessionTranscriptEvents,
   readVisibleSessionTranscriptMessageEntries,
   resolveSessionTranscriptMemoryHitKeyToSessionKeys,
@@ -299,6 +300,89 @@ describe("session transcript runtime SDK", () => {
         ),
       }),
     ).toEqual([scope.sessionKey]);
+  });
+
+  it("reads branch navigation metadata without hydrating message payloads", async () => {
+    const scope = await createScope("branch-navigation");
+    const largePayload = "payload-body-".repeat(20_000);
+    await appendTranscriptMessage(scope, {
+      eventId: "user",
+      message: { role: "user", content: largePayload, timestamp: 1 },
+    });
+    await appendTranscriptMessage(scope, {
+      eventId: "checkpoint",
+      parentId: "user",
+      message: {
+        role: "assistant",
+        content: largePayload,
+        idempotencyKey: "agentsapi:session-1:turn-1:answer",
+        stopReason: "stop",
+        excludeFromContext: true,
+        timestamp: 2,
+      },
+    });
+    await appendTranscriptMessage(scope, {
+      eventId: "pending-result",
+      parentId: "checkpoint",
+      message: {
+        role: "assistant",
+        provider: "openclaw",
+        model: "automation-result",
+        content: [{ type: "text", text: "Deferred background result" }],
+        excludeFromContext: true,
+        openclawModelPlacement: "pending",
+        timestamp: 3,
+      },
+    });
+    await appendTranscriptEvent(scope, {
+      type: "custom",
+      id: "placement",
+      parentId: "pending-result",
+      customType: "openclaw.background-result-placement",
+      data: { afterEntryId: "checkpoint", resultEntryIds: ["pending-result"], largePayload },
+    });
+    await appendTranscriptEvent(scope, {
+      type: "compaction",
+      id: "compaction",
+      parentId: "placement",
+      summary: "summary ".repeat(20_000),
+      firstKeptEntryId: "pending-result",
+      tokensBefore: 100,
+      timestamp: "2027-01-01T00:00:04.000Z",
+    });
+
+    const navigation = await readSessionTranscriptBranchNavigation(scope);
+    expect(navigation.map((entry) => entry.id)).toEqual([
+      "user",
+      "checkpoint",
+      "pending-result",
+      "placement",
+      "compaction",
+    ]);
+    expect(navigation.find((entry) => entry.id === "checkpoint")).toMatchObject({
+      type: "message",
+      message: {
+        role: "assistant",
+        idempotencyKey: "agentsapi:session-1:turn-1:answer",
+        stopReason: "stop",
+        excludeFromContext: true,
+        content: [],
+      },
+    });
+    expect(navigation.find((entry) => entry.id === "placement")).toMatchObject({
+      type: "custom",
+      customType: "openclaw.background-result-placement",
+      data: { afterEntryId: "checkpoint", resultEntryIds: ["pending-result"] },
+    });
+    expect(navigation.find((entry) => entry.id === "compaction")).toMatchObject({
+      type: "compaction",
+      summary: "",
+      firstKeptEntryId: "pending-result",
+      tokensBefore: 100,
+    });
+    expect(JSON.stringify(navigation)).not.toContain("payload-body-");
+    expect(JSON.stringify(navigation)).not.toContain("Deferred background result");
+    expect(JSON.stringify(navigation)).not.toContain("summary summary");
   });
 
   it("can avoid synthetic fallback keys for strict live-store checks", () => {

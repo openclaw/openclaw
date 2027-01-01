@@ -21,7 +21,10 @@ import {
   type EmbeddedRunAttemptResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
-import { createSessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
+import {
+  createSessionTurnHistory,
+  readSessionTranscriptBranchNavigation,
+} from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createAgentsApiAttemptHooks } from "./agentsapi-attempt-hooks.js";
 import type { AgentsApiBinding } from "./agentsapi-bindings.js";
@@ -370,14 +373,11 @@ export async function runAgentsApiAttempt(
       admittedMessage,
     );
     if (historyContext && remoteSessionId) {
-      const raw = await SessionManager.openAsync(
-        target,
-        params.workspaceDir,
-        undefined,
-        controller.signal,
-      );
+      const branch = await readSessionTranscriptBranchNavigation({
+        ...target,
+        signal: controller.signal,
+      });
       assertCurrent();
-      const branch = raw.getBranch();
       const checkpoint = findAgentsApiCompletedCheckpoint(branch, remoteSessionId);
       if (checkpoint) {
         historyContext = buildAgentsApiHistoryContext(

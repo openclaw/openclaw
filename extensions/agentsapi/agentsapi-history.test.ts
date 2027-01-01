@@ -218,6 +218,51 @@ it("keeps a projected scheduler notice after a hidden checkpoint", () => {
   expect(history).not.toContain("Consumed request");
 });
 
+it("identifies a scheduler notice from metadata without the delivery mirror body", () => {
+  const checkpoint = findAgentsApiCompletedCheckpoint(
+    [
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          idempotencyKey: "agentsapi:session-1:turn-1",
+          stopReason: "stop",
+          timestamp: 20,
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          provider: "openclaw",
+          model: "delivery-mirror",
+          timestamp: 30,
+          content: [],
+        },
+      },
+    ],
+    "session-1",
+  );
+  expect(checkpoint?.after).toEqual(["notice:30"]);
+  const history = buildAgentsApiHistoryContext(
+    [
+      { role: "user", content: "Consumed request", timestamp: 10 },
+      {
+        role: "user",
+        synthetic: true,
+        timestamp: 30,
+        content: [{ type: "text", text: "Projected notice" }],
+      } as AgentMessage,
+    ],
+    "session-1",
+    8192,
+    undefined,
+    checkpoint,
+  );
+  expect(history).toContain("Projected notice");
+  expect(history).not.toContain("Consumed request");
+});
+
 it("keeps a compaction summary created after the native checkpoint without retained pre-checkpoint rows", () => {
   const compactionTimestamp = "2027-01-01T00:00:02.000Z";
   const oldMessage = {
@@ -346,6 +391,67 @@ it("uses durable row identity for duplicate keyless tool results across a checkp
     );
     expect(history).toContain("call-new");
     expect(history).not.toContain("call-old");
+    expect(history).not.toContain("OLD REQUEST");
+  }
+});
+
+it("keeps a background result placed after the native checkpoint", () => {
+  const placedMessage = createAgentHarnessAssistantMessage(
+    { api: "openai-responses", provider: "openclaw", modelId: "automation-result" },
+    "Deferred background result",
+    { aborted: false, timestamp: 15 },
+  );
+  const pendingMessage = {
+    ...placedMessage,
+    excludeFromContext: true,
+    openclawModelPlacement: "pending",
+  };
+  const oldUser = { role: "user" as const, content: "OLD REQUEST", timestamp: 1 };
+  const newUser = { role: "user" as const, content: "Continue", timestamp: 30 };
+  const entries = [
+    { id: "old-user", type: "message", message: oldUser },
+    { id: "pending-result", type: "message", message: pendingMessage },
+    {
+      id: "checkpoint",
+      type: "message",
+      message: {
+        role: "assistant",
+        idempotencyKey: "agentsapi:session-1:turn-1:answer",
+        stopReason: "stop",
+        timestamp: 20,
+      },
+    },
+    {
+      id: "placement",
+      type: "custom",
+      customType: "openclaw.background-result-placement",
+      data: { afterEntryId: "checkpoint", resultEntryIds: ["pending-result"] },
+    },
+    { id: "new-user", type: "message", message: newUser },
+  ];
+  const checkpoint = findAgentsApiCompletedCheckpoint(entries, "session-1");
+  expect(checkpoint).toEqual({
+    key: "agentsapi:session-1:turn-1:answer",
+    after: ["row:user:30", "row:assistant:15"],
+    afterEntryIds: ["placement", "pending-result", "new-user"],
+  });
+  const transcript = [oldUser, placedMessage, newUser];
+  const modelEntries = [
+    { id: "old-user", type: "message", message: oldUser },
+    { id: "pending-result", type: "message", message: placedMessage },
+    { id: "new-user", type: "message", message: newUser },
+  ];
+  for (const projectedEntries of [undefined, modelEntries]) {
+    const history = buildAgentsApiHistoryContext(
+      transcript,
+      "session-1",
+      8192,
+      undefined,
+      checkpoint,
+      projectedEntries,
+    );
+    expect(history).toContain("Deferred background result");
+    expect(history).toContain("Continue");
     expect(history).not.toContain("OLD REQUEST");
   }
 });

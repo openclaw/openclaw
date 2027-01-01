@@ -20,7 +20,11 @@ import {
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { createSessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
-import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
+import {
+  awaitGateBeforeSettlement,
+  makeAgentAssistantMessage,
+  withinTest,
+} from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../test-support/message-fixtures.test-support.js";
 import { runAgentsApiAttempt, type AgentsApiPromptHistories } from "./agentsapi-attempt.js";
@@ -590,6 +594,74 @@ describe("Agents API completed reply settlement", () => {
     expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
     expect(capturedInput).toContain("Summary after native checkpoint");
     expect(capturedInput).toContain("Other runtime work");
+    expect(capturedInput).not.toContain("First request");
+    expect(capturedInput).not.toContain("First answer");
+  });
+
+  it("keeps a background result placed after the native checkpoint", async () => {
+    const fixture = await createAttempt();
+    allowFollowup();
+    const pendingBase = makeAgentAssistantMessage({
+      provider: "openclaw",
+      model: "automation-result",
+      content: [{ type: "text", text: "Deferred background result" }],
+      timestamp: Date.now(),
+    });
+    const initialManager = await SessionManager.openAsync(
+      fixture.target,
+      fixture.params.workspaceDir,
+    );
+    const pending = {
+      ...pendingBase,
+      excludeFromContext: true as const,
+      openclawModelPlacement: "pending" as const,
+    };
+    const pendingId = await initialManager.appendMessageAsync(pending);
+    assert(pendingId);
+
+    const firstRecorder = await fixture.recorder("First request", "first-user");
+    await firstRecorder.persistApproved();
+    fixture.params.prompt = "First request";
+    fixture.params.userTurnTranscriptRecorder = firstRecorder;
+    fixture.completeNext("first", "First answer");
+    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+
+    const manager = await SessionManager.openAsync(fixture.target, fixture.params.workspaceDir);
+    const afterEntryId = manager.getBranch().at(-1)?.id;
+    assert(afterEntryId);
+    await manager.appendCustomEntryAsync("openclaw.background-result-placement", {
+      afterEntryId,
+      resultEntryIds: [pendingId],
+    });
+
+    const nextRecorder = await fixture.recorder("Next request", "next-user");
+    await nextRecorder.persistApproved();
+    fixture.params.prompt = "Next request";
+    fixture.params.userTurnTranscriptRecorder = nextRecorder;
+    let capturedInput = "";
+    const nextTurn = createTurn({ id: "turn-after-placement" });
+    const nextItem: AgentsApiItem = {
+      ...completedItem,
+      id: "answer-after-placement",
+      turn_id: nextTurn.id,
+      content: [{ type: "output_text", text: "Next answer" }],
+    };
+    fixture.params.runId = "after-placement";
+    readTurn.mockResolvedValue(nextTurn);
+    readItems.mockResolvedValue([nextItem]);
+    createSession.mockImplementationOnce((options) => ({
+      ...completedSession(options, nextTurn, nextItem),
+      run: async (input: string, persistInput?: () => Promise<void>, onSubmitted?: () => void) => {
+        capturedInput = input;
+        await persistInput?.();
+        onSubmitted?.();
+        options.onSettled?.();
+        await options.onReconcile?.(nextTurn, [nextItem]);
+        return { turn: nextTurn, cancelled: false, terminatedByTool: false };
+      },
+    }));
+    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+    expect(capturedInput).toContain("Deferred background result");
     expect(capturedInput).not.toContain("First request");
     expect(capturedInput).not.toContain("First answer");
   });

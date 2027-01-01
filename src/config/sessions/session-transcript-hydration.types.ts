@@ -29,6 +29,7 @@ export type SessionTranscriptMaintenanceCheckpoint = {
 };
 
 export type SessionTranscriptMaintenanceRead =
+  | { operation: "branch-navigation" }
   | {
       operation: "code-mode-store";
       leafEntryId: string | null;

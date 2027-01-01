@@ -96,6 +96,11 @@ vi.mock("openclaw/plugin-sdk/agent-sessions", async (importOriginal) => ({
   },
 }));
 
+vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>()),
+  readSessionTranscriptBranchNavigation: async () => [],
+}));
+
 vi.mock("./agentsapi-tools.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agentsapi-tools.js")>()),
   buildAgentsApiToolSurface: (): AgentsApiToolSurface => ({
