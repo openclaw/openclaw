@@ -58,7 +58,7 @@ import { showToast } from "../../lib/toast.ts";
 import { confirmCronTakeOver } from "./confirm-take-over.tsx";
 import { createCronPresentation, resolveCronModelAgentId } from "./cron-page-presentation.ts";
 import { createDeliveryConversations, requiresDirectoryReload } from "./delivery-conversations.ts";
-import { dropSavedCronDraft, keepCronDraft, takeCronDraft } from "./editor-drafts.ts";
+import * as drafts from "./editor-drafts.ts";
 import { createCronEventEditor } from "./event-editor.ts";
 import { resolveCronEventPatch, validateCronEventSelection } from "./event-source.ts";
 import * as cronRoute from "./route-model.ts";
@@ -100,9 +100,22 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
   let pendingRunScroll = false;
   const runRows = new Map<HTMLElement, () => CronRunLogEntry>();
   let draftScope: ReturnType<typeof gatewayPresentationScope> | undefined;
+  let blankForm: CronFormState | undefined;
+  const submittedForms = new Set<CronFormState>();
   const keepDraft = () => {
+    if (
+      draftScope &&
+      blankForm &&
+      cron.cronCreateOpen &&
+      !cron.cronEditingJob &&
+      !cron.cronCloningJob &&
+      !submittedForms.has(cron.cronForm) &&
+      JSON.stringify(cron.cronForm) !== JSON.stringify(blankForm)
+    ) {
+      drafts.keepNewCronDraft(draftScope, blankForm.agentId, cron.cronForm);
+    }
     if (draftScope) {
-      keepCronDraft(draftScope, cron);
+      drafts.keepCronDraft(draftScope, cron);
     }
   };
   const canCreateCron = () => readGatewayOperatorAccess(context().gateway.snapshot).canAdmin;
@@ -583,7 +596,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     if (cron.cronEditingJob !== job) {
       keepDraft();
       draftScope = gatewayPresentationScope(context().gateway);
-      const draft = takeCronDraft(draftScope, job.id);
+      const draft = drafts.takeCronDraft(draftScope, job.id);
       if (draft) {
         resumeCronDraft(cron, draft, job);
       } else {
@@ -610,9 +623,18 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       return;
     }
     resetEditor(true);
+    blankForm = cron.cronForm;
+    draftScope = gatewayPresentationScope(context().gateway);
     if (patch) {
       patchForm(patch);
       return;
+    }
+    const kept = drafts.takeNewCronDraft(draftScope, blankForm.agentId);
+    if (kept) {
+      cron.cronForm = kept;
+      cron.cronFieldErrors = validateCronForm(kept);
+      deliveryDirectory.openEditor();
+      ensureEditorCatalog();
     }
     publishCronState();
   }
@@ -728,9 +750,11 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       const scope = draftScope;
       const saving = addCronJob(cronState);
       const submitted = cronState.cronForm;
+      submittedForms.add(submitted);
       const result = await saving;
+      submittedForms.delete(submitted);
       if (result.saved && scope && editedJobId) {
-        dropSavedCronDraft(scope, editedJobId, submitted);
+        drafts.dropSavedCronDraft(scope, editedJobId, submitted);
       }
       if (!result.saved) {
         deliveryDirectory.reconcileRoute(cronState, connectionScope, editorGeneration);
@@ -784,6 +808,9 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
           deliveryDirectory.reconcileRoute(cron, gateway.capture(), deliveryDirectory.generation);
         }
         publishCronState();
+      } else {
+        cancelCronEdit(cron, context().agentSelection.state.selectedId);
+        blankForm = cron.cronForm;
       }
       cronRoute.closeJobSettings(context(), cron);
     },
